@@ -66,8 +66,14 @@ pub(crate) fn module_loaded_by_other_tests(
         .filter(|file| !read_files.contains(file))
         .map(normalized_module_path)
         .chain(project.setup_files().map(str::to_string))
-        .chain(is_method.then(|| owner_module.to_string()))
         .collect();
+    if is_method {
+        // A mock under `__mocks__` stands in for a module the class loads.
+        seen.extend(project.in_folder("__mocks__").map(str::to_string));
+        if !seen.insert(owner_module.to_string()) {
+            return true;
+        }
+    }
     // A related test may still use a wrapper of the owner it does not import.
     for file in read_files {
         let text = project.texts.get(&normalized_module_path(file));
@@ -91,12 +97,15 @@ pub(crate) fn module_loaded_by_other_tests(
             return true;
         };
         if has_computed_import(source) && !imports_listed_paths(source)
-            || module != owner_module && words(source).any(|word| word == owner_name)
+            || !(is_method && module == owner_module)
+                && words(source).any(|word| word == owner_name)
         {
             return true;
         }
         let imported = imported_modules(source);
         let mut next = [globbed, auto].concat();
+        // A file does not import its own names.
+        next.retain(|next| *next != module);
         for specifier in import_specifiers(source).into_iter().chain(loaded.clone()) {
             let path = specifier.split(['?', '#']).next().unwrap_or_default();
             let is_asset = Path::new(path)

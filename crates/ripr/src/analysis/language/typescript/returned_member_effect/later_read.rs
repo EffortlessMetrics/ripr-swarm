@@ -49,6 +49,8 @@ where
             {
                 old.shown.append(&mut new.shown.clone());
                 new.shown.append(&mut old.shown.clone());
+                old.shown_on_assign.append(&mut new.shown_on_assign.clone());
+                new.shown_on_assign.append(&mut old.shown_on_assign.clone());
             }
             // The write went to another ref, or ran from other members.
             if before != after {
@@ -711,7 +713,7 @@ fn later_read<'p>(
     // A name shows the write when it is the ref, a `computed` whose getter
     // reads a name that shows it, or a function that does, itself or in a
     // function it calls. A function that only overwrites the ref shows nothing.
-    // A setter shows what it reads to whoever writes the `computed`.
+    // A setter shows what it reads only to whoever writes the `computed`.
     let is_function =
         |name: &str| unit(name).is_some_and(|unit| matches!(unit.value, UnitValue::Function));
     let refs = || shown.iter().filter(|name| is_ref(name)).cloned();
@@ -720,18 +722,16 @@ fn later_read<'p>(
         _ => unit.span,
     };
     let showing = grow(refs(), &units, |unit, showing| {
-        let is_read = |found: &NameUse| {
-            showing.contains(&found.name) && !(found.overwrites && is_ref(&found.name))
-        };
-        let setter_reads = match &unit.value {
-            UnitValue::Derived {
-                setter: Some(setter),
-                ..
-            } => uses.within(setter.span).any(is_read),
-            _ => false,
-        };
-        setter_reads || uses.within(reader(unit)).any(is_read)
+        reads_in(&uses, &units, reader(unit), showing, SETTER_DEPTH)
     });
+    let shows_on_assign: BTreeSet<String> = units
+        .iter()
+        .filter(|unit| {
+            setter_span(unit)
+                .is_some_and(|span| reads_in(&uses, &units, span, &showing, SETTER_DEPTH))
+        })
+        .map(|unit| unit.name.clone())
+        .collect();
     // A name whose value holds what the write left: it returns a name that
     // does, and writes none of them on the way.
     let answering = grow(refs(), &units, |unit, answering| {
@@ -749,6 +749,7 @@ fn later_read<'p>(
     });
     let scope = LaterRead {
         shown: keys_of(&|name| showing.contains(name)),
+        shown_on_assign: keys_of(&|name| shows_on_assign.contains(name)),
         deferring: keys_of(&|name| deferring.contains(name)),
         calls: keys_of(&|name| runs.contains_key(name)),
         assigns: keys_of(&|name| setters.contains(name)),
@@ -768,6 +769,37 @@ fn later_read<'p>(
         key: readable.clone(),
         runner: runner.clone(),
         scope,
+    })
+}
+
+/// How many setters that write each other's `computed` are followed.
+const SETTER_DEPTH: usize = 8;
+
+fn setter_span(unit: &Unit<'_>) -> Option<Span> {
+    match &unit.value {
+        UnitValue::Derived { setter, .. } => setter.as_ref().map(|setter| setter.span),
+        _ => None,
+    }
+}
+
+/// Whether the code in `span` reads a name in `showing`, itself or in a setter
+/// it runs. Overwriting the ref reads nothing.
+fn reads_in(
+    uses: &OwnerUses,
+    units: &[Unit<'_>],
+    span: Span,
+    showing: &BTreeSet<String>,
+    depth: usize,
+) -> bool {
+    uses.within(span).any(|found| {
+        let unit = units.iter().find(|unit| unit.name == found.name);
+        let is_ref = unit.is_some_and(|unit| matches!(unit.value, UnitValue::Ref));
+        showing.contains(&found.name) && !(found.overwrites && is_ref)
+            || depth > 0
+                && found.kind == UseKind::Assign
+                && unit
+                    .and_then(setter_span)
+                    .is_some_and(|span| reads_in(uses, units, span, showing, depth - 1))
     })
 }
 
@@ -895,6 +927,8 @@ pub(crate) struct LaterRead {
     calls: BTreeSet<String>,
     /// Assigning to `.value` of one of these runs the write.
     assigns: BTreeSet<String>,
+    /// Assigning to `.value` of one of these reads the ref.
+    shown_on_assign: BTreeSet<String>,
 }
 
 impl LaterRead {
@@ -916,10 +950,10 @@ impl LaterRead {
             return None;
         }
         Some(run.is_some_and(|run| {
-            order
-                .iter()
-                .skip(run + 1)
-                .any(|used| self.shown.contains(used.key()))
+            order.iter().skip(run + 1).any(|used| {
+                self.shown.contains(used.key())
+                    || matches!(used, MemberUse::Assign(key) if self.shown_on_assign.contains(key))
+            })
         }))
     }
 }

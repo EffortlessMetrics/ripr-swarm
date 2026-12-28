@@ -775,7 +775,8 @@ start from the written value, and a call of `close` that sets `false` does not.
 A function that only calls such functions shows nothing either.
 A member that reads the ref on one side of the edit alone (`= true` made
 `= !name.value`) shows it too.
-A `computed` shows the ref only when its getter or its setter reads it.
+A `computed` shows the ref only when its getter reads it, or its setter to what
+writes the `computed`.
 The owner may be a static method that the tests call as `Class.method(..)`
 (#22351), unless its class has a decorator, a static block or a static field
 that uses `this` or `super`, its file names the class other than to declare or

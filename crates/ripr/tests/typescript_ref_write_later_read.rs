@@ -322,6 +322,7 @@ fn check_writes(table: &str) -> Result<(), String> {
 fn a_member_that_reads_the_ref_on_one_side_shows_it() -> Result<(), String> {
     check_writes(
         r"
+    count.value = 1\n =>     count.value = 0\n | weakly_exposed | a setter that reads it, of a `computed` only read | const bump = () => {\n    const next = 2\n    count.value = next ==> const seen = ref(0)\n  const both = computed({ get: () => seen.value, set: (v: number) => {\n    seen.value = count.value + v\n  } })\n  const bump = () => {\n    count.value = 1 | const { bump } = useCount(log); bump() | //
     count.value = 1\n =>     count.value = 0\n | exposed | a setter that reads it before it writes | const bump = () => {\n    const next = 2\n    count.value = next ==> const seen = ref(0)\n  const both = computed({ get: () => seen.value, set: () => {\n    seen.value = count.value\n    count.value = 1\n  } })\n  const bump = () => {\n    both.value = 1 | const { bump } = useCount(log); bump(); log.pop(); bump() | //
     count.value = 1\n =>     count.value = 0\n | weakly_exposed | a setter that reads it and nothing writes | const bump = () => {\n    const next = 2\n    count.value = next ==> const model = computed({ get: () => count.value, set: (v: number) => {\n    if (v !== count.value) count.value = v\n  } })\n  const bump = () => {\n    count.value = 1 | const { bump } = useCount(log); bump() | //
     count.value = 1\n =>     count.value = +!count.value\n | weakly_exposed | one call | const next = 2\n    count.value = next ==> count.value = 1 | const { bump } = useCount(log); bump() | //
@@ -711,6 +712,27 @@ fn a_static_method_that_other_code_replaces_keeps_the_credit() -> Result<(), Str
                 "{named}import {{ install }} from './patch'\n{class}{METHOD_BODY}{end}install()\n"
             ),
             vec![("src/patch.ts", patch)],
+        ),
+        (
+            "a mock of a module it loads",
+            format!("{named}import './patch'\n{class}{METHOD_BODY}{end}"),
+            vec![
+                ("src/patch.ts", "export const patch = 1\n"),
+                ("src/__mocks__/patch.ts", patch),
+            ],
+        ),
+        (
+            "a setup file",
+            format!("{named}{class}{METHOD_BODY}{end}"),
+            vec![(
+                "vitest.config.ts",
+                "export default { test: { setupFiles: ['./src/m.ts'] } }\n",
+            )],
+        ),
+        (
+            "control",
+            format!("{named}{class}{METHOD_BODY}{end}"),
+            vec![("nuxt.config.ts", "export default defineNuxtConfig({})\n")],
         ),
         (
             "control",
