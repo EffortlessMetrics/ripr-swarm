@@ -9750,6 +9750,16 @@ fn module_qualified_ufcs_does_not_resolve_by_type_leaf_segment_alone() {
 }
 
 #[test]
+fn ufcs_inside_assertion_macro_still_resolves_owner_type() {
+    let body = "let v = V::default();\nassert_eq!(V::name(&v), \"ab\");";
+    let summary = test("tests/t.rs", "t", body);
+    assert!(
+        method_call_resolves_to_impl_type(&summary, "name", "V"),
+        "assert_eq!(V::name(..)) must still credit the owner UFCS spelling (#22216 review)"
+    );
+}
+
+#[test]
 fn annotation_compatibility_does_not_expand_initializer_admission() {
     for body in [
         "let s: Site<[u8; 4]> = make(); s.build();",

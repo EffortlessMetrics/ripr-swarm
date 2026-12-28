@@ -1010,6 +1010,7 @@ impl Overrides<'_> {
                     masked,
                     &body.body,
                     true,
+                    None,
                 ) || trait_call_on_unit_value(masked, at, name, self.trait_name, ty)
                     || qualified_annotation_names(body, masked, at, ty, self.overriding, index)
                     || call_on_override_value(masked, body, at, name, self, ty, index)
@@ -2211,9 +2212,10 @@ pub(super) fn inherent_twin_takes_every_call(
         return false;
     }
     sites.all(|at| {
-        call_site_resolves_to_type(&masked, at, name, &base, None, &masked, &test.body, true)
-            && (at_the_owner_step
-                || receiver_is_an_owned_value(&masked, at, &base, &test.body, index))
+        call_site_resolves_to_type(
+            &masked, at, name, &base, None, &masked, &test.body, true, None,
+        ) && (at_the_owner_step
+            || receiver_is_an_owned_value(&masked, at, &base, &test.body, index))
     })
 }
 

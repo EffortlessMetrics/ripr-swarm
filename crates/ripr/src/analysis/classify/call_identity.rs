@@ -6001,6 +6001,9 @@ fn every_assertion_ufcs_path_calls_a_rival_impl(
             pinned = true;
         }
     }
+    if pinned && super::related_tests::test_assertion_observes_inherent_owner(index, owner, test) {
+        return false;
+    }
     pinned
 }
 
@@ -7513,6 +7516,73 @@ fn source_spells_rename_to(source: &str, name: &str) -> bool {
 /// function and never the owner. A qualified
 /// spelling (`super::discount(..)`) or a value mention that may still reach
 /// the owner keeps the prior relation.
+/// Whether an assertion line's owner-name calls (including alias-expanded
+/// facts) settle on the production owner (#22216 free-function form).
+pub(in crate::analysis) fn test_assertion_observes_free_owner_call(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let Some(identity) = shared_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let name = &owner.name;
+    test.assertions.iter().any(|assertion| {
+        test.calls
+            .iter()
+            .filter(|call| call.line == assertion.line && call.name == *name)
+            .flat_map(|call| call_sites(&call.text, name, true))
+            .any(|(qualifier, is_method)| {
+                !is_method
+                    && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
+                        == CallTarget::Owner
+            })
+    })
+}
+
+/// Assertion-local rival-module bindings (`let f = p::name; f(..)`) without
+/// any assertion that settles on the owner (#22216).
+pub(in crate::analysis) fn test_assertion_settles_only_on_rival_free_fn(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if test_assertion_observes_free_owner_call(index, owner, test) {
+        return false;
+    }
+    let Some(identity) = shared_owner_call_identity(index, owner) else {
+        return false;
+    };
+    let name = &owner.name;
+    let mut pinned = false;
+    for assertion in &test.assertions {
+        let mut line_pins = false;
+        for call in test
+            .calls
+            .iter()
+            .filter(|call| call.line == assertion.line && call.name == *name)
+        {
+            let sites = call_sites(&call.text, name, true);
+            if sites.is_empty() {
+                continue;
+            }
+            if sites.iter().all(|(qualifier, is_method)| {
+                !is_method
+                    && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
+                        == CallTarget::Other
+            }) {
+                line_pins = true;
+            } else {
+                return false;
+            }
+        }
+        if line_pins {
+            pinned = true;
+        }
+    }
+    pinned
+}
+
 pub(in crate::analysis) fn test_calls_only_a_renamed_other_function(
     index: &RustIndex,
     owner: &FunctionSummary,
