@@ -182,6 +182,11 @@ fn a_one_line_method_reads_like_the_same_method_over_several_lines() -> Result<(
             "5, 5",
             "2, 5",
         ),
+        (
+            "  ok(a: number, b: number): (x: number) => boolean { return a <= b; }",
+            "5, 5",
+            "2, 5",
+        ),
     ] {
         let source = module(method);
         let at_boundary = class_of(&source, &call("new N()", boundary_args, "true"))?;

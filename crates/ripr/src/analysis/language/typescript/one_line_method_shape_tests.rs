@@ -54,6 +54,10 @@ fn relational_one_line_methods_read_like_multi_line_equivalents() {
             "  ok(a: number): ReturnType<() => boolean> {\n    return a <= b;\n  }",
             "  ok(a: number): ReturnType<() => boolean> { return a <= b; }",
         ),
+        (
+            "  ok(a: number): (x: number) => boolean {\n    return a <= b;\n  }",
+            "  ok(a: number): (x: number) => boolean { return a <= b; }",
+        ),
     ] {
         assert!(
             reads_returned_predicate(one_line),

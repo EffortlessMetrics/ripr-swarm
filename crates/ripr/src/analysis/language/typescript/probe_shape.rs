@@ -177,7 +177,7 @@ fn type_annotation_then_body(annotated: &str) -> Option<usize> {
                 angle += 1;
                 idx += 1;
             }
-            '=' if angle > 0 && bytes.get(idx + 1) == Some(&b'>') => {
+            '=' if bytes.get(idx + 1) == Some(&b'>') => {
                 idx += 2;
             }
             '>' => {
