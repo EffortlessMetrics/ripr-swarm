@@ -116,6 +116,7 @@ mod slice_counter_boundary;
 mod stop_reason_contract;
 mod targeted_calls;
 mod text;
+mod text_boundary;
 mod transitive_reach;
 mod unary_tail;
 mod uncalled_chain;
@@ -383,6 +384,7 @@ pub(in crate::analysis) use reveal::{
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
+pub(in crate::analysis) use text_boundary::refine_text_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};
 pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
 pub(in crate::analysis) use written_field_read::{WrittenField, assertion_misses_written_field};

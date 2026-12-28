@@ -11717,6 +11717,33 @@ pub(crate) struct OwnerLineContext<'a> {
     /// reaches the owner; a `no_static_path` finding becomes unknown and names
     /// it.
     pub(crate) unrecognized_runner: Option<String>,
+    /// #21299: the old side of the file and what else runs the owner, for an
+    /// owner in a file whose diff touches a `.value`.
+    pub(crate) ref_write: Option<RefWriteFacts<'a>>,
+}
+
+/// What a claim about a Vue ref write needs beyond the owner's current source
+/// (#21299).
+#[derive(Clone)]
+pub(crate) struct RefWriteFacts<'a> {
+    /// The file before the edit; `None` when it cannot be rebuilt.
+    pub(crate) old_source: Option<String>,
+    pub(crate) removed_lines: Vec<crate::analysis::diff::ChangedLine>,
+    /// A test file with no assertion ripr relates to the owner still loads
+    /// the owner's module.
+    pub(crate) loaded_by_other_tests: std::rc::Rc<dyn Fn() -> bool + 'a>,
+}
+
+impl RefWriteFacts<'_> {
+    /// The one removed line that reads `text`, by its number in the old file.
+    /// `at` is its place in the current file, for a line nothing replaced.
+    fn old_line(&self, text: &str, at: Option<usize>) -> Option<usize> {
+        let mut found = self.removed_lines.iter().filter(|removed| {
+            removed.text.trim() == text.trim() && at.is_none_or(|at| removed.new_side_line == at)
+        });
+        let line = found.next()?.line;
+        found.next().is_none().then_some(line)
+    }
 }
 
 pub(crate) fn owner_line_context<'a>(
@@ -11786,6 +11813,7 @@ pub(crate) fn owner_line_context<'a>(
         changed_module: None,
         named_object_sites: Vec::new(),
         unrecognized_runner: None,
+        ref_write: None,
     }
 }
 
@@ -13834,6 +13862,7 @@ fn classify_resolved_owner_once(
         reexport_index,
         alias_map,
         workspace_root,
+        ref_write: context.ref_write.as_ref(),
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
     // #18936: every related assertion already expects the returned literal. A
@@ -15485,6 +15514,7 @@ struct TsPostLadderContext<'a> {
     reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
+    ref_write: Option<&'a RefWriteFacts<'a>>,
 }
 
 /// Missing-evidence line for an edit the owner's own tests do not notice,
@@ -16257,38 +16287,25 @@ fn ts_unread_returned_member(
         return None;
     }
     let source = read(&owner.file)?;
-    let scopes = effect_scopes(
-        OwnerPlace {
-            file: &owner.file,
-            source: &source,
-            start_line: owner.start_line,
-            end_line: owner.end_line,
-            imports: &owner.imports,
-        },
-        ChangedText {
-            line: context.line,
-            text: context.line_text,
-            old: context.old_line_text,
-        },
-    );
+    let place = OwnerPlace {
+        file: &owner.file,
+        source: &source,
+        start_line: owner.start_line,
+        end_line: owner.end_line,
+        imports: &owner.imports,
+    };
+    let change = ChangedText {
+        line: context.line,
+        text: context.line_text,
+        old: context.old_line_text,
+    };
+    let scopes = effect_scopes(place, change);
     let unread_by = |scope: &EffectScope, candidate: &TypeScriptRelatedCandidate<'_>| {
         let test = candidate.test;
         let Some(test_source) = read(&test.file) else {
             return false;
         };
-        let mut owner_names = vec![owner.name.as_str()];
-        owner_names.extend(import_alias_owner_locals(
-            test,
-            owner,
-            context.alias_map,
-            context.workspace_root,
-        ));
-        owner_names.extend(default_import_owner_locals(
-            test,
-            owner,
-            context.alias_map,
-            context.workspace_root,
-        ));
+        let owner_names = ts_owner_names(context, test);
         let (keys, renders) = match scope {
             EffectScope::Teardown { .. } => {
                 return !may_observe_teardown(&test_source)
@@ -16299,6 +16316,8 @@ fn ts_unread_returned_member(
             }
             EffectScope::ReturnedClosure { keys, .. } => (keys, false),
             EffectScope::ReturnedValue { keys, renders, .. } => (keys, *renders),
+            // Read by `ts_unread_ref_write`.
+            EffectScope::LaterRead { .. } => return false,
         };
         let Some(members) = tested_members(&test.file, &test.body_text, &owner_names) else {
             return false;
@@ -16326,11 +16345,115 @@ fn ts_unread_returned_member(
             && steady
             && !super::returned_member_effect::setup_hook_names(&test_source, &owner_names)
     };
-    scopes.into_iter().find(|scope| {
-        witnesses
-            .iter()
-            .all(|candidate| unread_by(scope, candidate))
-    })
+    scopes
+        .into_iter()
+        .find(|scope| {
+            witnesses
+                .iter()
+                .all(|candidate| unread_by(scope, candidate))
+        })
+        .or_else(|| ts_unread_ref_write(context, place, change))
+}
+
+/// The names `test` may call the owner by.
+fn ts_owner_names<'t>(context: &TsPostLadderContext<'t>, test: &'t TypeScriptTest) -> Vec<&'t str> {
+    let mut names = vec![context.owner.name.as_str()];
+    names.extend(import_alias_owner_locals(
+        test,
+        context.owner,
+        context.alias_map,
+        context.workspace_root,
+    ));
+    names.extend(default_import_owner_locals(
+        test,
+        context.owner,
+        context.alias_map,
+        context.workspace_root,
+    ));
+    names
+}
+
+/// #21299: a write to an owner-local Vue ref no test reads after it ran. Every
+/// test of every related file counts, whatever it asserts with: a
+/// `toBeGreaterThan`, a `vi.waitFor` or a `throw` after the write notices the
+/// edit too.
+fn ts_unread_ref_write(
+    context: &TsPostLadderContext<'_>,
+    place: super::returned_member_effect::OwnerPlace<'_>,
+    change: super::returned_member_effect::ChangedText<'_>,
+) -> Option<super::returned_member_effect::EffectScope> {
+    use super::returned_member_effect::{
+        EffectScope, is_test_library, later_read_scope, names_owner_outside_tests, tested_members,
+    };
+    let facts = context.ref_write?;
+    let root = context.workspace_root?;
+    let old_file = |text: &str, at: Option<usize>| {
+        Some((facts.old_source.as_deref()?, facts.old_line(text, at)?))
+    };
+    let found = later_read_scope(place, change, old_file)?;
+    let EffectScope::LaterRead { scope, .. } = &found else {
+        return None;
+    };
+    let files: std::collections::BTreeSet<&Path> = context
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .map(|candidate| candidate.test.file.as_path())
+        .collect();
+    // Reading a value with one of these for the write runs code.
+    let conversions = ["valueOf", "toPrimitive", "toString() {"];
+    let converts = |source: &str| conversions.iter().any(|name| source.contains(name));
+    // A test the owner's own file holds is in no related file.
+    if place.source.contains("import.meta.vitest") || converts(place.source) {
+        return None;
+    }
+    let unread_in =
+        |file: &Path| {
+            let Some(source) =
+                super::read_source_text(&root.join(file)).map(super::bounded_read::normalize_crlf)
+            else {
+                return false;
+            };
+            let tests: Vec<&TypeScriptTest> = context
+                .all_tests
+                .iter()
+                .filter(|test| test.file == file)
+                .collect();
+            // Every test of a file holds the file's imports and mocks.
+            let Some(first) = tests.first() else {
+                return false;
+            };
+            let names = ts_owner_names(context, first);
+            first.imports_in_file.iter().all(|import| {
+                is_test_library(&import.source) || names.contains(&import.local.as_str())
+            }) && !first
+                .mocks_in_file
+                .iter()
+                .any(|mock| mock.specifier.contains("vue"))
+                && !super::offpath_mocks::loads_modules_dynamically(&source)
+                && super::offpath_mocks::imported_modules(&source)
+                    .into_iter()
+                    .all(|module| {
+                        // `import './more'` names nothing, and may hold more tests.
+                        is_test_library(module)
+                            || first
+                                .imports_in_file
+                                .iter()
+                                .any(|import| import.source == module)
+                    })
+                && !converts(&source)
+                && !names_owner_outside_tests(file, &source, &names, &tests)
+                && tests.iter().all(|test| {
+                    let body = ts_mask_literals_and_comments(&test.body_text);
+                    !names
+                        .iter()
+                        .any(|name| ts_references_identifier(&body, name))
+                        || tested_members(file, &test.body_text, &names)
+                            .and_then(|members| scope.read_by(&members))
+                            == Some(false)
+                })
+        };
+    (files.into_iter().all(unread_in) && !(facts.loaded_by_other_tests)()).then_some(found)
 }
 
 /// RIPR-SPEC-0246 rule 6: `true` only when the changed line is located in a

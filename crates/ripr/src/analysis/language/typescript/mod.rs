@@ -620,6 +620,53 @@ fn changed_owner_line_context<'a>(
     context
 }
 
+/// What the Vue ref reader needs beyond the owner's current source (#21299).
+/// `None` for a file whose diff touches no `.value`.
+fn ref_write_facts<'a>(
+    owner: &TypeScriptOwner,
+    all_tests: &'a [TypeScriptTest],
+    context: &OwnerLineContext<'a>,
+    source: Option<&str>,
+    changed: &crate::analysis::diff::ChangedFile,
+    module_graph: &'a offpath_mocks::ModuleGraphInputs<'a>,
+) -> Option<classifier::RefWriteFacts<'a>> {
+    changed
+        .added_lines
+        .iter()
+        .chain(&changed.removed_lines)
+        .any(|line| line.text.contains(".value"))
+        .then_some(())?;
+    let read_files: std::collections::HashSet<&'a Path> = context
+        .related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .map(|candidate| candidate.test.file.as_path())
+        .collect();
+    let owner_module = normalized_module_path(&owner.file);
+    let owner_name = owner.name.clone();
+    let answer = std::cell::OnceCell::new();
+    Some(classifier::RefWriteFacts {
+        old_source: comment_whitespace_only::reconstruct_old_source(
+            source?,
+            &changed.added_lines,
+            &changed.removed_lines,
+        ),
+        removed_lines: changed.removed_lines.clone(),
+        // The import walk reads every test file, so it waits until the rule
+        // would otherwise withdraw the credit.
+        loaded_by_other_tests: std::rc::Rc::new(move || {
+            *answer.get_or_init(|| {
+                offpath_mocks::module_loaded_by_other_tests(
+                    (&owner_module, &owner_name),
+                    all_tests,
+                    &read_files,
+                    module_graph,
+                )
+            })
+        }),
+    })
+}
+
 /// First owner in source order whose span contains `line`, over a
 /// start-line-sorted slice and its prefix-max of end lines (#10021).
 /// `file_owners` must be sorted by `start_line` (stable, so equal start
@@ -2225,6 +2272,16 @@ impl TypeScriptAdapter {
                                 .clone();
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
+                            context.ref_write = ref_write_facts(
+                                owner,
+                                &all_tests,
+                                &context,
+                                source_by_normalized
+                                    .get(&changed_norm)
+                                    .map(|source| source.as_str()),
+                                changed,
+                                &module_graph,
+                            );
                             context.changed_paths = changed_files
                                 .iter()
                                 .map(|changed| changed.path.clone())
@@ -2504,6 +2561,16 @@ impl TypeScriptAdapter {
                             .clone_from(&removed_throw_candidates);
                         context.collection_member_scan.workspace_read_complete =
                             workspace_read_complete;
+                        context.ref_write = ref_write_facts(
+                            owner,
+                            &all_tests,
+                            &context,
+                            source_by_normalized
+                                .get(&changed_norm)
+                                .map(|source| source.as_str()),
+                            changed,
+                            &module_graph,
+                        );
                         context.versions.clone_from(&versions);
                         context
                     });
