@@ -401,6 +401,12 @@ pub(crate) struct TypeScriptTest {
     /// file by `extract_tests`.
     #[serde(default)]
     pub(crate) function_replacements_in_file: Shared<String>,
+    /// Members whose every spy in the containing test file leaves a class
+    /// method running (#22372), see
+    /// `method_replacement_guard::harmless_spy_members`. Populated once per
+    /// file by `extract_tests`.
+    #[serde(default)]
+    pub(crate) harmless_spies_in_file: Shared<String>,
     /// Whether the containing test file binds or writes the `require`
     /// identifier itself (see `inline_require::file_binds_require`), so a
     /// literal `require("...")` there may not reach the module system.
@@ -738,6 +744,8 @@ pub(crate) fn reshare_file_lists(tests: &mut [TypeScriptTest]) {
             .share_with(&previous.member_replacements_in_file);
         test.function_replacements_in_file
             .share_with(&previous.function_replacements_in_file);
+        test.harmless_spies_in_file
+            .share_with(&previous.harmless_spies_in_file);
         test.dynamic_load_specifiers_in_file
             .share_with(&previous.dynamic_load_specifiers_in_file);
         test.mock_factories_in_file
