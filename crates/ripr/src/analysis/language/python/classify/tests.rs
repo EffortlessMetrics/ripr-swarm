@@ -2972,6 +2972,42 @@ fn module_qualified_and_result_local_owner_output_is_observed() -> Result<(), St
     Ok(())
 }
 
+/// #22151: when a listed strong assertion is marked "could not confirm", the
+/// reason says so and names the test. It must not say the assertion misses the
+/// owner's output. An assertion on something else keeps the plain request.
+#[test]
+fn an_unconfirmed_strong_assertion_is_not_called_blind() -> Result<(), String> {
+    let source = "def pair(n):\n    return [1, n]\n";
+    let classify =
+        |tests: &str| classify_case(source, tests, 2, "    return [n, 1]", "    return [1, n]");
+    let unconfirmed = classify(
+        "from src.subject import pair\n\ndef test_pair():\n    assert sorted(pair(2)) == [1, 2]\n",
+    )?;
+    assert_eq!(unconfirmed.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        unconfirmed.related_tests[0].miss,
+        Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
+    assert_eq!(
+        unconfirmed.missing,
+        vec![
+            "A strong Python oracle reaches `pair`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_pair` (tests/test_subject.py:3); if it still passes, check that a test runs `pair`, and add an assertion that fails when the line is wrong.".to_string()
+        ]
+    );
+
+    let elsewhere = classify(
+        "from src.subject import pair\n\ndef test_pair():\n    pair(2)\n    total = 1 + 1\n    assert total == 2\n",
+    )?;
+    assert_eq!(elsewhere.class, ExposureClass::WeaklyExposed);
+    assert_eq!(elsewhere.related_tests[0].miss, None);
+    assert!(
+        elsewhere.missing[0].contains("does not observe the changed owner's output"),
+        "{:?}",
+        elsewhere.missing
+    );
+    Ok(())
+}
+
 /// Discriminating negatives for #4567. The boundary gate still applies to a
 /// module-qualified call (off-boundary input stays weak and names the
 /// boundary), a result local that is rebound is not the owner's output, and a

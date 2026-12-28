@@ -1,5 +1,6 @@
 //! Oracle analysis for the TypeScript preview adapter.
 
+use super::one_value_check::single_value_matcher;
 use super::*;
 
 mod assertion_options;
@@ -1849,6 +1850,29 @@ pub(crate) fn expect_assertion_from_expression(
             _ => expected_value_or_variant,
         };
 
+    // `toBeNull()` and `toBeUndefined()` name the one value they accept. Under
+    // `.rejects` that value is the reason, not the result.
+    let single_value = single_value_matcher(matcher, observed_expression.as_deref()).filter(|_| {
+        !negated
+            && async_modifier != Some("rejects")
+            && !bindings.registers_matchers
+            && outer_call.arguments.is_empty()
+            && matches!(oracle_kind, OracleKind::SmokeOnly)
+            && !has_spread_argument(expect_call)
+            && !expect_call
+                .arguments
+                .first()
+                .is_some_and(is_derived_property_observation)
+    });
+    let expected_value_or_variant = match single_value {
+        Some(expected) => {
+            oracle_kind = OracleKind::ExactValue;
+            oracle_strength = OracleStrength::Strong;
+            Some(expected.to_string())
+        }
+        None => expected_value_or_variant,
+    };
+
     // RIPR-SPEC-0243 rule 9b (#18871): a boolean projection compared with
     // `true` / `false` is not an exact check on the changed value.
     (oracle_kind, oracle_strength) = demote_boolean_projection(
@@ -1864,6 +1888,7 @@ pub(crate) fn expect_assertion_from_expression(
         context.projection_scope,
         matcher,
         async_modifier == Some("resolves"),
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -1911,6 +1936,13 @@ pub(super) fn inline_thrower_matches(thrower: &Argument<'_>, asynchronous: bool)
         }
         _ => false,
     }
+}
+
+/// `check(...values)`: the first argument is not one expression.
+fn has_spread_argument(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    call.arguments
+        .iter()
+        .any(|argument| matches!(argument, Argument::SpreadElement(_)))
 }
 
 /// Match an AVA / `node:test`-style assertion `<receiver>.method(actual, expected?)`
@@ -2037,6 +2069,26 @@ pub(crate) fn ava_assertion_from_expression(
         (oracle_kind, oracle_strength)
     };
 
+    // AVA's own `t.true` / `t.false` name the one value they accept. A second
+    // argument is the failure message.
+    let single_value = single_value_matcher(method, observed_expression.as_deref())
+        .filter(|_| ava_runner && !has_spread_argument(call));
+    let (oracle_kind, oracle_strength, expected_value_or_variant, has_dynamic_matcher_arg) =
+        match single_value {
+            Some(expected) => (
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+                Some(expected.to_string()),
+                false,
+            ),
+            None => (
+                oracle_kind,
+                oracle_strength,
+                expected_value_or_variant,
+                has_dynamic_matcher_arg,
+            ),
+        };
+
     // RIPR-SPEC-0243 rule 9b (#18871).
     let (oracle_kind, oracle_strength) = demote_boolean_projection(
         (oracle_kind, oracle_strength),
@@ -2045,6 +2097,7 @@ pub(crate) fn ava_assertion_from_expression(
         projection_scope,
         method,
         false,
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -2135,6 +2188,9 @@ pub(crate) enum AssertFlavor {
     Chai,
     /// `uvu/assert`: `is` uses strict equality, `equal` compares deeply.
     Uvu,
+    /// ubq's `assert` (`import { assert } from "ubqtest"`, #21703): `equal` is
+    /// `Object.is` and `deepEqual` is strict deep equality.
+    Ubq,
 }
 
 /// Module-level bindings through which a test file reaches an assertion
@@ -2319,6 +2375,23 @@ impl TypeScriptAssertionBindings {
                                 ));
                             }
                             _ => {}
+                        }
+                    }
+                }
+                if import.source.value == "ubqtest"
+                    && import.import_kind != ImportOrExportKind::Type
+                {
+                    for specifier in import.specifiers.iter().flatten() {
+                        if let ImportDeclarationSpecifier::ImportSpecifier(named) = specifier
+                            && named.import_kind != ImportOrExportKind::Type
+                            && super::owners::module_export_name_text(&named.imported).as_deref()
+                                == Some("assert")
+                        {
+                            bindings.assert_objects.push((
+                                named.local.name.to_string(),
+                                true,
+                                AssertFlavor::Ubq,
+                            ));
                         }
                     }
                 }
@@ -2783,6 +2856,19 @@ pub(crate) fn oracle_for_assert_method(
             _ => (OracleKind::Unknown, OracleStrength::Unknown),
         };
     }
+    if flavor == AssertFlavor::Ubq {
+        return match method {
+            "equal" | "deepEqual" => exact,
+            "notEqual" | "match" | "matchOnly" | "contains" | "notContains" | "containsMatch"
+            | "greaterThan" | "greaterThanOrEqual" | "lessThan" | "lessThanOrEqual" | "close" => {
+                relational
+            }
+            // The callable `assert(value)`; ubq has no `assert.ok`.
+            "ok" => smoke,
+            "throws" | "rejects" => broad_error,
+            _ => (OracleKind::Unknown, OracleStrength::Unknown),
+        };
+    }
     let chai = flavor == AssertFlavor::Chai;
     match method {
         "strictEqual" | "deepStrictEqual" => exact,
@@ -2931,6 +3017,11 @@ pub(crate) fn module_assert_assertion_from_expression(
         Expression::StaticMemberExpression(member) => {
             let (receiver, flavor) = bindings.assert_object_text(&member.object)?;
             let method = member.property.name.as_str();
+            // `ok` stands for the callable form below; `assert.ok(..)` throws
+            // in ubq whatever the value is.
+            if flavor == AssertFlavor::Ubq && method == "ok" {
+                return None;
+            }
             (method, flavor, format!("{receiver}.{method}"))
         }
         _ => return None,
@@ -2986,6 +3077,11 @@ fn assert_call_assertion(
     // string `message` pins the error. chai's `assert.throws` signature
     // differs and keeps the broad reading.
     let error_payload = match method {
+        // ubq tests a regex against the message alone, as `toThrow` does.
+        "throws" | "rejects" if flavor == AssertFlavor::Ubq => call
+            .arguments
+            .get(1)
+            .and_then(|arg| ubq_error_payload(method == "rejects", arg, source)),
         "throws" | "rejects" if flavor != AssertFlavor::Chai => call
             .arguments
             .get(1)
@@ -3082,6 +3178,18 @@ fn assert_call_assertion(
         }
         (None, None) => expected_argument_metadata(expected_arg, source),
     };
+    // chai `assert.isTrue(x)`, `isFalse`, `isNull` and `isUndefined` compare
+    // with `===`.
+    let single_value = single_value_matcher(method, observed_expression.as_deref())
+        .filter(|_| flavor == AssertFlavor::Chai && !has_spread_argument(call));
+    let (expected_value_or_variant, has_dynamic_matcher_arg) = match single_value {
+        Some(expected) => {
+            oracle_kind = OracleKind::ExactValue;
+            oracle_strength = OracleStrength::Strong;
+            (Some(expected.to_string()), false)
+        }
+        None => (expected_value_or_variant, has_dynamic_matcher_arg),
+    };
     // RIPR-SPEC-0243 rule 9b (#18871).
     (oracle_kind, oracle_strength) = demote_boolean_projection(
         (oracle_kind, oracle_strength),
@@ -3090,6 +3198,7 @@ fn assert_call_assertion(
         context.projection_scope,
         method,
         false,
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -3122,9 +3231,35 @@ fn assert_call_assertion(
         loose_literal_pin,
         expected_object_const: None,
         settles_subject: false,
+        // ubq's `equal` is `Object.is` (#21703).
         compares_reference_identity: (flavor == AssertFlavor::Uvu && method == "is")
+            || (flavor == AssertFlavor::Ubq && method == "equal")
             || TypeScriptAssertion::node_assert_compares_reference_identity(method),
     })
+}
+
+/// The exact error payload of a ubq `assert.throws` / `assert.rejects` second
+/// argument (#21703). A regex is tested against `error.message`, so an
+/// anchored one reads as `toThrow(/^..$/)` does. An object is a partial
+/// pattern whose string `message` is compared exactly, as in `node:assert`.
+/// A class or an error instance stays broad.
+fn ubq_error_payload(
+    rejects: bool,
+    arg: &Argument<'_>,
+    source: &str,
+) -> Option<TypeScriptErrorPayload> {
+    match arg {
+        Argument::RegExpLiteral(_) => Some(TypeScriptErrorPayload {
+            expected: anchored_regex_payload_text(arg, source)?,
+            kind: if rejects {
+                TypeScriptErrorPayloadKind::RejectsThrowRegex
+            } else {
+                TypeScriptErrorPayloadKind::ThrowsRegex
+            },
+        }),
+        Argument::ObjectExpression(_) => node_assert_error_payload(rejects, arg, source),
+        _ => None,
+    }
 }
 
 /// The exact error payload of a `node:assert` `throws` / `rejects` second
@@ -3437,8 +3572,17 @@ pub(crate) fn chai_expect_assertion_from_expression(
     let expected_arg = terminal_call
         .and_then(|call| call.arguments.first())
         .filter(|_| takes_expected);
-    let (expected_value_or_variant, has_dynamic_matcher_arg) =
-        expected_argument_metadata(expected_arg, source);
+    // `.to.be.true`, `.false`, `.null` and `.undefined` compare with `===`.
+    let single_value = single_value_matcher(terminal, observed_expression.as_deref())
+        .filter(|_| terminal_call.is_none() && !negated && !has_spread_argument(expect_call));
+    let (expected_value_or_variant, has_dynamic_matcher_arg) = match single_value {
+        Some(expected) => {
+            oracle_kind = OracleKind::ExactValue;
+            oracle_strength = OracleStrength::Strong;
+            (Some(expected.to_string()), false)
+        }
+        None => expected_argument_metadata(expected_arg, source),
+    };
     // The Jest builder's exact-value caps hold for a chai equality as well
     // (RIPR-SPEC-0243 rule 9 and the two partial-check caps beside it): a
     // self-comparing dynamic expected, a top-level asymmetric matcher, and an
@@ -3471,6 +3615,7 @@ pub(crate) fn chai_expect_assertion_from_expression(
         context.projection_scope,
         terminal,
         false,
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -4970,6 +5115,18 @@ fn repair_callable_evidence(
     let Some(observed) = assertion.observed_expression.as_deref() else {
         return Vec::new();
     };
+    // Beside a check that names no thrown error, the repair calls the owner as
+    // if it returned its value. A test that waits for a promise says it may
+    // not, so an index import does not complete that repair. Nor does it in a
+    // test with a `return`, after which nothing runs.
+    let waits_or_returns = || {
+        let body = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+        ["await", ".resolves", ".rejects", ".then("]
+            .iter()
+            .any(|wait| body.contains(wait))
+            || super::throw_reach::holds_return(&body)
+    };
+    let index_import_completes = assertion.error_payload.is_some() || !waits_or_returns();
     let imports: Vec<_> = test
         .imports_in_file
         .iter()
@@ -4987,7 +5144,18 @@ fn repair_callable_evidence(
                         "default" => owner.exported_as_default && !owner.commonjs_whole_function,
                         _ => false,
                     })
-                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                && (import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                    // The package's index file hands on the owner's own name.
+                    || import.imported.as_deref() == Some(owner.name.as_str())
+                        && index_import_completes
+                        && reexport_index.resolve_to_owner(
+                            test,
+                            &import.source,
+                            &owner.name,
+                            owner,
+                            alias_map,
+                            workspace_root,
+                        ))
         })
         .collect();
     let erased: std::collections::BTreeSet<_> = test

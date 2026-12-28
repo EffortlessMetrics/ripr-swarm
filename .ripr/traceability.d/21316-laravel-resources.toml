@@ -1,0 +1,6 @@
+# #21316: a Laravel app's front end selects the TypeScript adapter.
+[[extend]]
+id = "RIPR-SPEC-0026"
+tests = [
+  "crates/ripr-contract/src/config/typescript/tests.rs::jest_and_laravel_layouts_select_the_adapter",
+]

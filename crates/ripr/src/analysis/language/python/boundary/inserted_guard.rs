@@ -557,7 +557,12 @@ impl<'a> Arm<'a> {
     /// evaluator computes, or one pair of equal values where both are spelled
     /// alike: the body is one `return`, or rebinds one name, and
     /// the statement a call that skips it runs next is a `return`.
-    fn results(&self, owner: &PythonOwner, row: &CallRow) -> Option<(Value, Value)> {
+    fn results(
+        &self,
+        owner: &PythonOwner,
+        row: &CallRow,
+        filled: Option<Filled<'_>>,
+    ) -> Option<(Value, Value)> {
         let Some(Stmt::Return(next)) = self.next else {
             return None;
         };
@@ -581,14 +586,26 @@ impl<'a> Arm<'a> {
             .iter()
             .filter(|(name, _)| {
                 owner.term_facts.is_stable_parameter(name)
+                    || filled.is_some_and(|filled| filled.parameter == name.as_str())
                     || (matches!(body, Stmt::Assign(_)) && !stored.contains(name.as_str()))
             })
             .filter_map(|(name, binding)| {
-                Some((name.clone(), constant_arithmetic::literal(&binding.value)?))
+                let put = filled
+                    .filter(|filled| filled.parameter == name.as_str())
+                    .and_then(|filled| filled.value);
+                let value = put.map_or(binding.value.as_str(), |value| self.text(value));
+                Some((name.clone(), constant_arithmetic::literal(value)?))
             })
             .collect();
         let next = next.value.as_deref()?;
-        if self.returns_alike() || self.returns_empty(body, next, row) {
+        let returns_same = match filled {
+            Some(Filled {
+                parameter,
+                value: Some(value),
+            }) => returns_filled(body, next, parameter, value),
+            _ => self.returns_empty(body, next, row),
+        };
+        if self.returns_alike() || returns_same {
             return Some((Value::Bool(true), Value::Bool(true)));
         }
         let old = computed(next, &bindings)?;
@@ -633,9 +650,54 @@ impl<'a> Arm<'a> {
 
     /// Whether the call gets different values from the new and the old code.
     /// None when they are not both computed.
-    fn tells(&self, owner: &PythonOwner, row: &CallRow) -> Option<bool> {
-        let (new, old) = self.results(owner, row)?;
+    fn tells(
+        &self,
+        owner: &PythonOwner,
+        row: &CallRow,
+        filled: Option<Filled<'_>>,
+    ) -> Option<bool> {
+        let (new, old) = self.results(owner, row, filled)?;
         Some(!equal_values(&new, &old)?)
+    }
+}
+
+/// Whether the body returns the very value the owner fills in for `parameter`
+/// and the next statement returns `parameter`.
+fn returns_filled(body: &Stmt, next: &Expr, parameter: &str, value: &Expr) -> bool {
+    let Stmt::Return(new) = body else {
+        return false;
+    };
+    matches!(next, Expr::Name(name) if name.id.as_str() == parameter)
+        && new
+            .value
+            .as_deref()
+            .and_then(display)
+            .is_some_and(|new| display(value) == Some(new))
+}
+
+/// The type and the constants of a list or tuple display, `list()` or
+/// `tuple()`, or a string.
+fn display(expr: &Expr) -> Option<(&str, Vec<&ast::Constant>)> {
+    fn constants(items: &[Expr]) -> Option<Vec<&ast::Constant>> {
+        items
+            .iter()
+            .map(|item| match item {
+                Expr::Constant(constant) => Some(&constant.value),
+                _ => None,
+            })
+            .collect()
+    }
+    match expr {
+        Expr::List(list) => Some(("list", constants(&list.elts)?)),
+        Expr::Tuple(tuple) => Some(("tuple", constants(&tuple.elts)?)),
+        Expr::Constant(constant) => Some(("constant", vec![&constant.value])),
+        Expr::Call(call) if call.args.is_empty() && call.keywords.is_empty() => {
+            match call.func.as_ref() {
+                Expr::Name(name) => Some((name.id.as_str(), Vec::new())),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -723,6 +785,14 @@ impl Shown {
     }
 }
 
+/// A parameter whose missing value the owner fills in above the arm.
+#[derive(Clone, Copy)]
+pub(super) struct Filled<'a> {
+    pub(super) parameter: &'a str,
+    /// The value put in place of the one the call passes, when it is replaced.
+    pub(super) value: Option<&'a Expr>,
+}
+
 /// The strict length guard the diff inserts on a line: an input that enters it
 /// is all a test needs.
 pub(super) struct EnteringLength<'a> {
@@ -747,14 +817,17 @@ impl<'a> EnteringLength<'a> {
     }
 
     /// Whether a call that enters the arm gets the value the old code
-    /// returned, or its test cannot see the body.
+    /// returned, or its test cannot see the body. `filled` is the parameter
+    /// whose missing value the owner fills in.
     pub(super) fn tells_nothing(
         &self,
         owner: &PythonOwner,
         row: &CallRow,
+        filled: Option<Filled<'_>>,
         related: &[PythonRelatedCandidate<'_>],
     ) -> bool {
-        !self.arm.shows(&self.shown, row, related) || self.arm.tells(owner, row) == Some(false)
+        !self.arm.shows(&self.shown, row, related)
+            || self.arm.tells(owner, row, filled) == Some(false)
     }
 
     /// Whether no length would help: nothing shows the body, or both returns
@@ -894,7 +967,7 @@ fn nearest(
         if held == Some(false) || arm.reached(owner, &tried, calls) == Some(false) {
             continue;
         }
-        if arm.tells(owner, &tried) == Some(false) {
+        if arm.tells(owner, &tried, None) == Some(false) {
             found.all_same = true;
             continue;
         }
@@ -947,6 +1020,7 @@ pub(in crate::analysis::language::python) fn asked_input(
         elements: BTreeMap::new(),
         dict_keys: BTreeMap::new(),
         lengths: BTreeMap::new(),
+        call_start: None,
     };
     if parameters(arm.function).any(|name| name == entering.variable) {
         like.bindings.insert(
@@ -1014,7 +1088,7 @@ pub(super) fn evidence(
         }
         if !arm.shows(&shown, row, calls.related) {
             hidden = true;
-        } else if arm.tells(owner, row) == Some(false) {
+        } else if arm.tells(owner, row, None) == Some(false) {
             same = true;
         } else {
             observed = true;

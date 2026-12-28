@@ -3160,7 +3160,7 @@ fn is_word_byte(byte: u8) -> bool {
 
 /// `text` with each `word` followed by `suffix` (and not part of a longer
 /// path or identifier) replaced by `replacement`.
-fn replace_word(text: &str, word: &str, suffix: &str, replacement: &str) -> String {
+pub(super) fn replace_word(text: &str, word: &str, suffix: &str, replacement: &str) -> String {
     let needle = format!("{word}{suffix}");
     let bytes = text.as_bytes();
     let mut out = String::new();
