@@ -4346,6 +4346,7 @@ impl RustAdapter {
                 );
             let token = cancellation::current_token();
             let overlay = committed_source::current_overlay();
+            let cache_base_answers = crate::analysis::seam_cache::current_cache_base_answer_scope();
             let graph_counter = classify::InheritedGraphCounter::capture();
             let classify_one = |(changed, seeded): &(
                 &ChangedFile,
@@ -4410,7 +4411,10 @@ impl RustAdapter {
             // between splits and parses them again (#19968).
             let worker = |thread: rayon::ThreadBuilder| {
                 let _run_memo = crate::analysis::syntax::run_memo::enter();
-                thread.run();
+                crate::analysis::seam_cache::with_cache_base_answer_scope(
+                    &cache_base_answers,
+                    || thread.run(),
+                );
             };
             let classified = builder.build_scoped(worker, |pool| {
                 pool.install(|| {
