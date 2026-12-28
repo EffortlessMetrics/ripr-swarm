@@ -348,6 +348,9 @@ fn two_returned_functions_are_not_read_as_a_difference() {
     let versions = |value: &str| differ(&source(">", value), &source(">=", value));
     assert_eq!(versions("1"), Some(false));
     assert_eq!(versions("(() => 1)"), None);
+    // Chai's `equal(0)` passes for `-0`.
+    let signed = differ(&source("===", "-0"), &source(">=", "-0"));
+    assert_eq!(signed, Some(false));
     assert_eq!(versions("{ run: () => 1 }"), None);
     assert_eq!(differ(&source("===", "1"), &source(">=", "1")), Some(true));
     // `toEqual` passes for both results.
