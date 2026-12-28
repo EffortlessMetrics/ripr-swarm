@@ -16,6 +16,7 @@ use super::super::module_constants::{
     PythonModuleConstant, visit_statement_exprs, visit_statements, walk_expr,
 };
 use super::super::owner_method_result::with_owner_body;
+use super::super::owner_reentry::code_only;
 use super::super::raising_calls::ExpectedRaises;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::sink_alignment::{argument_names, pattern_binds_name};
@@ -61,7 +62,9 @@ pub(super) fn is_checked(
             })
             .is_some_and(|test| {
                 let reads_message = checks_the_message(test, row.line);
-                let names = |class: &str| mentions_word(&test.body_text, class);
+                // `match="KeyError"` expects no `KeyError`.
+                let code = code_only(&test.body_text);
+                let names = |class: &str| mentions_word(&code, class);
                 let catch_all = names("Exception") || names("BaseException");
                 raised_on_one_side(
                     row,
@@ -177,6 +180,8 @@ fn always_raises(block: &[Stmt]) -> Option<String> {
 #[derive(Default)]
 struct Numbers {
     held: BTreeSet<String>,
+    /// Parameters given a list of numbers that the side only loops over.
+    lists: BTreeSet<String>,
     /// Some text can reach that side: without any, `int(price)` has none to
     /// quote, whatever `price` is.
     meets_text: bool,
@@ -186,8 +191,8 @@ struct Numbers {
 impl Numbers {
     /// A parameter the call gives a number, a module constant that is one, or a
     /// local, each bound outside `raising` only to other numbers. Any binding
-    /// not read here (a loop over items, `as`, an unpacking, a `match` capture)
-    /// takes the name out.
+    /// not read here (a loop over other items, `as`, an unpacking, a `match`
+    /// capture) takes the name out.
     fn read(
         row: &CallRow,
         owner: &PythonOwner,
@@ -197,7 +202,7 @@ impl Numbers {
     ) -> Self {
         let mut held: BTreeSet<String> = constants
             .iter()
-            .filter(|constant| canonical_decimal(&constant.value).is_some())
+            .filter(|constant| spells_a_number(&constant.value))
             .map(|constant| constant.name.clone())
             .collect();
         for parameter in &owner.parameters {
@@ -206,7 +211,7 @@ impl Numbers {
         let given = row.bindings.iter();
         held.extend(
             given
-                .filter(|(_, binding)| canonical_decimal(&binding.value).is_some())
+                .filter(|(_, binding)| spells_a_number(&binding.value))
                 .map(|(name, _)| name.clone()),
         );
         let apart = |stmt: &Stmt| {
@@ -214,6 +219,14 @@ impl Numbers {
             !raising.iter().any(|raised| raised.range().contains(at))
         };
         let locals = Locals::read(body);
+        let lists: BTreeSet<String> = row
+            .elements
+            .iter()
+            .filter(|(name, items)| {
+                items.iter().all(|item| spells_a_number(item)) && only_looped(body, name, &apart)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
         let given_text: BTreeSet<&str> = owner
             .parameters
             .iter()
@@ -221,15 +234,18 @@ impl Numbers {
             .filter(|name| !held.contains(*name))
             .collect();
         visit_statements(body, &mut |stmt| {
-            if let Some((name, _)) = plain_binding(stmt).filter(|_| apart(stmt))
-                && !given_text.contains(name)
-                && locals.bound.contains(&(name.to_string(), None))
-            {
-                held.insert(name.to_string());
+            if !apart(stmt) {
+                return;
             }
+            let mut bound = loop_names(stmt, &|_| true);
+            bound.extend(plain_binding(stmt).map(|(name, _)| name.to_string()));
+            held.extend(bound.into_iter().filter(|name| {
+                !given_text.contains(name.as_str()) && locals.bind_every_read_of(name)
+            }));
         });
         let mut numbers = Self {
             held,
+            lists,
             ..Self::default()
         };
         // Taking one name out can take out another that is computed from it.
@@ -237,12 +253,21 @@ impl Numbers {
             let mut other: BTreeSet<String> = BTreeSet::new();
             visit_statements(body, &mut |stmt| {
                 if apart(stmt) {
-                    numbers.other_bindings(stmt, &mut other);
+                    let mut bound = BTreeSet::new();
+                    numbers.other_bindings(stmt, &mut bound);
+                    other.extend(bound.into_iter().filter(|name| locals.reach(stmt, name)));
+                    other.extend(
+                        definition_arguments(stmt)
+                            .into_iter()
+                            .filter(|name| locals.reads(name, stmt.range())),
+                    );
                 }
             });
-            let before = numbers.held.len();
+            let known = |numbers: &Self| numbers.held.len() + numbers.lists.len();
+            let before = known(&numbers);
             numbers.held.retain(|name| !other.contains(name));
-            if numbers.held.len() == before {
+            numbers.lists.retain(|name| !other.contains(name));
+            if known(&numbers) == before {
                 numbers.meets_text = numbers.text_arrives(row, owner, body, &locals, &apart);
                 return numbers;
             }
@@ -326,23 +351,19 @@ impl Numbers {
         {
             stores.remove(at);
         }
+        let numbers = |items: &Expr| self.is_number_bound(Bound::ItemsOf(items));
+        for name in loop_names(stmt, &numbers) {
+            if let Some(at) = stores.iter().position(|bound| *bound == name) {
+                stores.remove(at);
+            }
+        }
         other.extend(stores);
         let mut named = |name: &str| {
             other.insert(name.to_string());
         };
         match stmt {
-            Stmt::FunctionDef(function) => {
-                named(function.name.as_str());
-                argument_names(&function.args)
-                    .iter()
-                    .for_each(|name| named(name));
-            }
-            Stmt::AsyncFunctionDef(function) => {
-                named(function.name.as_str());
-                argument_names(&function.args)
-                    .iter()
-                    .for_each(|name| named(name));
-            }
+            Stmt::FunctionDef(function) => named(function.name.as_str()),
+            Stmt::AsyncFunctionDef(function) => named(function.name.as_str()),
             Stmt::ClassDef(class) => named(class.name.as_str()),
             Stmt::Global(declared) => declared.names.iter().for_each(|name| named(name.as_str())),
             Stmt::Nonlocal(declared) => declared.names.iter().for_each(|name| named(name.as_str())),
@@ -357,7 +378,7 @@ impl Numbers {
             Stmt::Try(tried) => handler_names(&tried.handlers).for_each(named),
             Stmt::TryStar(tried) => handler_names(&tried.handlers).for_each(named),
             Stmt::Match(matched) => {
-                for name in &self.held {
+                for name in self.held.iter().chain(&self.lists) {
                     let captures = |case: &MatchCase| pattern_binds_name(&case.pattern, name);
                     if matched.cases.iter().any(captures) {
                         named(name);
@@ -374,6 +395,7 @@ impl Numbers {
             Bound::ItemsOf(Expr::Call(call)) => {
                 matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "range")
             }
+            Bound::ItemsOf(Expr::Name(name)) => self.lists.contains(name.id.as_str()),
             Bound::ItemsOf(_) => false,
         }
     }
@@ -419,23 +441,30 @@ impl Numbers {
 /// is another one.
 struct Locals {
     bound: Vec<(String, Option<TextRange>)>,
+    read: Vec<(String, TextRange)>,
+    /// Each nested `def` and `class`.
+    definitions: Vec<TextRange>,
 }
 
 impl Locals {
     fn read(body: &[Stmt]) -> Self {
         let mut scopes: Vec<TextRange> = Vec::new();
         let mut stores: Vec<(String, TextRange)> = Vec::new();
+        let mut read: Vec<(String, TextRange)> = Vec::new();
+        let mut definitions: Vec<TextRange> = Vec::new();
         visit_statements(body, &mut |stmt| {
             if matches!(
                 stmt,
                 Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
             ) {
                 scopes.push(stmt.range());
+                definitions.push(stmt.range());
             }
             visit_own_exprs(stmt, &mut |expr| match expr {
                 Expr::Name(name) if matches!(name.ctx, ExprContext::Store) => {
                     stores.push((name.id.to_string(), name.range()));
                 }
+                Expr::Name(name) => read.push((name.id.to_string(), name.range())),
                 Expr::ListComp(_)
                 | Expr::SetComp(_)
                 | Expr::DictComp(_)
@@ -453,7 +482,33 @@ impl Locals {
                 .into_iter()
                 .map(|(name, at)| (name, innermost(at)))
                 .collect(),
+            read,
+            definitions,
         }
+    }
+
+    fn bind_every_read_of(&self, name: &str) -> bool {
+        let mut read = self.read.iter().filter(|(read, _)| read == name);
+        read.all(|(_, at)| self.bind(name, *at))
+    }
+
+    /// Whether the code in the range reads or deletes the name.
+    fn reads(&self, name: &str, within: TextRange) -> bool {
+        let mut read = self.read.iter();
+        read.any(|(read, at)| read == name && within.contains_range(*at))
+    }
+
+    /// Whether what the statement binds to the name can reach a read of it. A
+    /// nested `def` binds a name of its own, which matters only when it is
+    /// read there.
+    fn reach(&self, stmt: &Stmt, name: &str) -> bool {
+        let around = self.definitions.iter().filter(|definition| {
+            definition.contains_range(stmt.range()) && **definition != stmt.range()
+        });
+        matches!(stmt, Stmt::Global(_) | Stmt::Nonlocal(_))
+            || around
+                .min_by_key(|definition| definition.len())
+                .is_none_or(|definition| self.reads(name, *definition))
     }
 
     fn bind(&self, name: &str, at: TextRange) -> bool {
@@ -486,6 +541,64 @@ fn plain_binding(stmt: &Stmt) -> Option<(&str, Bound<'_>)> {
         return None;
     };
     Some((name.id.as_str(), value))
+}
+
+/// The single names the comprehensions of the statement bind to the items of a
+/// value `over` accepts, once for each `for`.
+fn loop_names(stmt: &Stmt, over: &impl Fn(&Expr) -> bool) -> Vec<String> {
+    let mut names = Vec::new();
+    visit_own_exprs(stmt, &mut |expr| {
+        let loops = match expr {
+            Expr::ListComp(comprehension) => &comprehension.generators,
+            Expr::SetComp(comprehension) => &comprehension.generators,
+            Expr::DictComp(comprehension) => &comprehension.generators,
+            Expr::GeneratorExp(comprehension) => &comprehension.generators,
+            _ => return,
+        };
+        for looped in loops {
+            if let Expr::Name(name) = &looped.target
+                && over(&looped.iter)
+            {
+                names.push(name.id.to_string());
+            }
+        }
+    });
+    names
+}
+
+/// Whether the statements `apart` accepts only loop over the name or measure
+/// it, so that its items stay what the call gave.
+fn only_looped(body: &[Stmt], name: &str, apart: &impl Fn(&Stmt) -> bool) -> bool {
+    let is_it = |expr: &Expr| matches!(expr, Expr::Name(read) if read.id.as_str() == name);
+    let (mut mentions, mut loops) = (0usize, 0usize);
+    visit_statements(body, &mut |stmt| {
+        if !apart(stmt) {
+            return;
+        }
+        if let Stmt::For(looped) = stmt {
+            loops += usize::from(is_it(&looped.iter));
+        }
+        loops += loop_names(stmt, &is_it).len();
+        visit_own_exprs(stmt, &mut |expr| {
+            mentions += usize::from(is_it(expr));
+            if let Expr::Call(call) = expr
+                && let Expr::Name(function) = call.func.as_ref()
+                && ["len", "max", "min", "sum"].contains(&function.id.as_str())
+            {
+                loops += call.args.iter().filter(|given| is_it(given)).count();
+            }
+        });
+    });
+    mentions == loops
+}
+
+/// The names of the arguments a nested `def` takes.
+fn definition_arguments(stmt: &Stmt) -> BTreeSet<String> {
+    match stmt {
+        Stmt::FunctionDef(function) => argument_names(&function.args).into_iter().collect(),
+        Stmt::AsyncFunctionDef(function) => argument_names(&function.args).into_iter().collect(),
+        _ => BTreeSet::new(),
+    }
 }
 
 /// The expressions of the statement itself, `case` guards included.
@@ -541,6 +654,11 @@ fn arguments_of(call: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// Whether the Python text is a number, or `True` or `False`.
+fn spells_a_number(text: &str) -> bool {
+    ["True", "False"].contains(&text) || canonical_decimal(text).is_some()
 }
 
 /// Whether the Python text holds no quote and no name, keywords of a call

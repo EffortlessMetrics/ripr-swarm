@@ -2022,6 +2022,44 @@ fn a_message_the_other_side_can_quote_is_no_witness() -> Result<(), String> {
             "9, [\"too big\"]",
             "weakly_exposed",
         ),
+        // A key of the answer is no item of the list.
+        (
+            "    return {\"total\": sum(float(item) for item in items)}\n",
+            "9, [1, 2]",
+            "exposed",
+        ),
+        (
+            "    return {\"total\": sum(float(item) for item in items)}\n",
+            "9, [\"too big\"]",
+            "weakly_exposed",
+        ),
+        (
+            "    total = 0\n    for item in items:\n        total += float(item)\n    return {\"total\": total}\n",
+            "9, [1, 2]",
+            "exposed",
+        ),
+        (
+            "    items += [\"too big\"]\n    return sum(float(item) for item in items)\n",
+            "9, [1, 2]",
+            "weakly_exposed",
+        ),
+        ("    return {\"size\": int(items)}\n", "9, True", "exposed"),
+        (
+            "    match [\"too big\"]:\n        case items:\n            pass\n    return [float(item) for item in items]\n",
+            "9, [1, 2]",
+            "weakly_exposed",
+        ),
+        // A nested scope binds a name of its own.
+        (
+            "    def inner():\n        items = \"too big\"\n    return int(items)\n",
+            "9, 1",
+            "exposed",
+        ),
+        (
+            "    class Inner:\n        items = \"too big\"\n        size = int(items)\n    return 1\n",
+            "9, 1",
+            "weakly_exposed",
+        ),
         (
             "    size: int\n    size = max(value, 0)\n    return {\"size\": int(size)}\n",
             "9",
@@ -2083,6 +2121,11 @@ fn a_message_the_other_side_can_quote_is_no_witness() -> Result<(), String> {
         let found = finding(&source, "    if value < 5:", "    if value >= 5:", &tests)?;
         assert_eq!(class(&found), expected, "{rest}: {}", missing(&found));
     }
+    // A message that names a class expects no error of that class.
+    let source = "def pick(value, table, key):\n    if value is None:\n        return 0\n    if value >= 5:\n        value = 7\n        raise ValueError(\"KeyError\")\n    return table[key]\n";
+    let tests = "def test_pick():\n    with pytest.raises(ValueError, match=\"KeyError\"):\n        pick(9, {}, \"KeyError\")\n    assert pick(None, {}, \"\") == 0\n\n";
+    let found = finding(source, "    if value < 5:", "    if value >= 5:", tests)?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
     Ok(())
 }
 
