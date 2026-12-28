@@ -128,6 +128,24 @@ found`, the Summary ends with `No test gap` (followed by `: N listed, M
 suppressed by your settings` when those counts print) instead of `N found`, so
 the two lines never disagree (#15313).
 
+When the selected line leaves a round or square bracket open and the next
+changed lines have findings of their own, `Changed behavior` prints the whole
+statement on one line with its range (`Changed behavior (lines 87-91): if (
+isinstance(src, Set) and chain ):`). The text holds only lines ripr analyzed;
+a statement whose next line has no finding ends with `…`. Only Python,
+TypeScript and JavaScript lines are joined, and only when the brackets of every
+line can be counted: a comment, a regular expression, a template or an
+unclosed quote leaves the first line as it is (#21212).
+
+When the action line says ripr cannot tell whether the test at one location
+covers the change, `Related test` shows the row holding that location, so both
+lines name one test (#21212).
+
+When ripr could not confirm that the related test's assertion observes the
+change (`observation_unconfirmed`), the next line gives the one run that can
+settle it: `To settle it: undo only this change and run that test; if its assertion
+fails, the test already covers the change`. No other miss prints it (#21212).
+
 The `Counts:` line gives the size of the diff ripr read: `Counts: 1 changed
 file, 2 changed lines`. It adds `, N candidate lines` when no behavior was
 checked or when there are more candidate lines than behaviors. The behavior
@@ -1189,6 +1207,11 @@ completeness, with the shared repair-packet validator as the only authority:
   offered: see the Safe next action above for why and what to do` instead of
   the same reason again (#20589). A refusal with any reason the action line
   does not give keeps its full text.
+- A preview `Next step` ends with its instruction. The producer's closing "no
+  actionable repair packet is emitted", alone or "until verify, receipt, and
+  edit-boundary fields are available", is not printed here, because the screen
+  already says that no repair starts (#20589). A closing clause that names
+  another cause stays, and `human-full`, JSON and SARIF print the whole text.
 
 ### Exhaustive human output
 

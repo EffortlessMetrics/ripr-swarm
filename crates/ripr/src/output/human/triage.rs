@@ -591,9 +591,9 @@ pub(crate) fn render_human_triage(
         && recommends_gap_repair_start(triage.selected, drill_in);
     // #14173, #20589: the digest is rendered once, before the action line,
     // so a selected gap's `Next step` can take the action line's place.
-    let mut digest = triage
-        .selected
-        .map(|finding| render_finding_digest_with_config(finding, config, &output.root));
+    let mut digest = triage.selected.map(|finding| {
+        render_finding_digest_with_config(finding, config, &output.root, &output.findings)
+    });
     // #20589: true once the `Removed code` block has named every finding.
     let mut removed_lines_listed = false;
     match check_case {
