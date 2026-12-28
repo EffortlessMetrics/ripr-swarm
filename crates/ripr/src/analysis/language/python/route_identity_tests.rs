@@ -1363,7 +1363,9 @@ fn a_module_client_another_file_imports_stays_unidentified() -> Result<(), Strin
         "imp = __import__\nimp(\"tests.test_items\")\n",
         "import pkgutil\n\npkgutil.resolve_name(\"tests.test_items:client\")\n",
         "import pytest\n\npytest.importorskip(\"tests.test_items\")\n",
+        "import importlib as il\n\nil.import_module(\"tests.test_items\")\n",
         "exec(\"from tests.test_items import client; client.__init__(None)\")\n",
+        "exec(\"import tests.test_items; tests.test_items.client.__init__(None)\")\n",
         "import sys\n\nsys.modules[\"tests.test_items\"]\n",
         "from unittest.mock import patch\n\npatch(\"tests.test_items.client\", object()).start()\n",
     ] {

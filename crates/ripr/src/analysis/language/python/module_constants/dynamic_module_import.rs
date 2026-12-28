@@ -11,6 +11,8 @@ use super::string_constant;
 pub(super) struct ImporterAliases {
     import_module: BTreeSet<String>,
     bare_import: BTreeSet<String>,
+    /// Names bound to the `importlib` module (`import importlib as il`).
+    importlib_modules: BTreeSet<String>,
     /// Module paths a name was assigned from literal text at module scope.
     module_literals: BTreeMap<String, String>,
 }
@@ -21,7 +23,11 @@ impl ImporterAliases {
         imports: &[super::super::PythonImport],
     ) -> Self {
         let mut aliases = Self::default();
+        aliases.importlib_modules.insert("importlib".to_string());
         for import in imports {
+            if import.imported == "importlib" && import.source_module.is_empty() {
+                aliases.importlib_modules.insert(import.alias.clone());
+            }
             if import.source_module == "importlib" && import.imported == "import_module" {
                 aliases.import_module.insert(import.alias.clone());
             }
@@ -31,6 +37,15 @@ impl ImporterAliases {
         }
         for statement in statements {
             match statement {
+                Stmt::Import(import) => {
+                    for alias in &import.names {
+                        if alias.name.as_str() == "importlib" {
+                            aliases
+                                .importlib_modules
+                                .insert(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                        }
+                    }
+                }
                 Stmt::ImportFrom(import) if import.module.as_deref() == Some("importlib") => {
                     for alias in &import.names {
                         if alias.name.as_str() == "import_module" {
@@ -78,9 +93,9 @@ impl ImporterAliases {
             || func == "importlib.import_module"
             || self.import_module.contains(func)
             || (func.ends_with(".import_module")
-                && func.strip_suffix(".import_module").is_some_and(|receiver| {
-                    receiver == "importlib" || self.import_module.contains(receiver)
-                }))
+                && func
+                    .strip_suffix(".import_module")
+                    .is_some_and(|receiver| self.importlib_modules.contains(receiver)))
     }
 }
 
@@ -145,25 +160,39 @@ pub(super) fn modules_from_dynamic_import_call(
     Vec::new()
 }
 
-fn modules_mentioned_in_exec(text: &str) -> Vec<String> {
+pub(super) fn modules_mentioned_in_exec(text: &str) -> Vec<String> {
     let mut modules = Vec::new();
     for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("from ") {
-            if let Some((module, _)) = rest.split_once(" import") {
-                let module = module.trim();
-                if !module.is_empty() && module != "." {
-                    modules.push(module.to_string());
+        for statement in line
+            .split(';')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+        {
+            if let Some(rest) = statement.strip_prefix("from ") {
+                if let Some((module, _)) = rest.split_once(" import") {
+                    let module = module.trim();
+                    if !module.is_empty() && module != "." {
+                        modules.push(module.to_string());
+                    }
                 }
-            }
-        } else if let Some(rest) = trimmed.strip_prefix("import ") {
-            let head = rest.split_whitespace().next().unwrap_or_default();
-            if !head.is_empty() {
-                modules.push(head.to_string());
+            } else if let Some(rest) = statement.strip_prefix("import ") {
+                for clause in rest.split(',') {
+                    if let Some(module) = import_clause_module(clause) {
+                        modules.push(module);
+                    }
+                }
             }
         }
     }
+    modules.sort();
+    modules.dedup();
     modules
+}
+
+fn import_clause_module(clause: &str) -> Option<String> {
+    let head = clause.trim().split(" as ").next()?.trim();
+    let module = head.trim_end_matches(';').trim();
+    (!module.is_empty()).then(|| module.to_string())
 }
 
 pub(super) fn sys_modules_literal_keys(expr: &Expr) -> Vec<String> {

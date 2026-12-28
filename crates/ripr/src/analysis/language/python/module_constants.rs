@@ -1403,12 +1403,6 @@ pub(super) fn module_attribute_writes(
             writes.push(PythonModuleAttributeWrite { module, attribute });
         }
     });
-    let last_segments: Vec<String> = modules
-        .iter()
-        .filter(|module| !module.contains('.'))
-        .cloned()
-        .collect();
-    modules.extend(last_segments);
     modules.sort();
     modules.dedup();
     for module in modules {
@@ -1434,16 +1428,26 @@ pub(super) fn module_attribute_writes(
 /// also yields the path below it, matching [`super::related_tests::owner_module_paths`].
 /// The file stem is last so `import test_pricing` in a pytest rootdir still
 /// names `tests/test_pricing.py`.
-/// The package module a relative `from . import *` names in `file`.
 fn star_import_source_module(
     file: &Path,
     level: Option<rustpython_parser::ast::Int>,
 ) -> Option<String> {
-    level.filter(|level| level.to_u32() > 0)?;
+    let level = level.map(|level| level.to_u32())?;
+    if level == 0 {
+        return None;
+    }
     let paths = super::related_tests::owner_module_paths(file);
     let full = paths.first()?;
-    full.rsplit_once('.')
-        .map(|(package, _)| package.to_string())
+    let parts: Vec<&str> = full.split('.').collect();
+    let level = level as usize;
+    if level > parts.len() {
+        return None;
+    }
+    let keep = parts.len() - level;
+    if keep == 0 {
+        return None;
+    }
+    Some(parts[..keep].join("."))
 }
 
 fn test_module_import_paths(file: &Path) -> Vec<String> {
@@ -2840,4 +2844,6 @@ fn identifier_offsets<'a>(text: &'a str, identifier: &'a str) -> impl Iterator<I
 }
 
 #[cfg(test)]
+#[cfg(test)]
+mod dynamic_module_import_tests;
 mod tests;
