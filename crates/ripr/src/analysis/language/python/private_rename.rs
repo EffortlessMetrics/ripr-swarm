@@ -291,7 +291,8 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
     let mut def_header = None;
     let mut lambda_headers = Vec::new();
     // Adjacent strings are one string, so `'_' 'old'` or `'_' f'old'` spells
-    // the name where neither part does.
+    // the name where neither part does. Substrings inside a longer joined word
+    // (`'user_'` `'older'`) do not.
     let mut adjacent = String::new();
     let mut spelled_apart = 0usize;
     for (at, token) in tokens.iter().enumerate() {
@@ -300,9 +301,9 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
                 if !kind.is_any_fstring() && spells(value, name) {
                     return false;
                 }
+                spelled_apart += times_spelled(value, name);
                 adjacent.push_str(value);
-                spelled_apart += value.matches(name).count();
-                if adjacent.matches(name).count() > spelled_apart {
+                if times_spelled(&adjacent, name) > spelled_apart {
                     return false;
                 }
             }

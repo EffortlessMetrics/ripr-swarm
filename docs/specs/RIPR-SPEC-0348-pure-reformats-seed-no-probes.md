@@ -204,7 +204,8 @@ itself counts as a use.
     `__dict__`, `sys.modules`, frame access, `.__name__`, or a `getattr`
     whose name is not a plain string. It has no non-ASCII identifier, which
     Python may normalize to another spelling (one inside an f-string in a
-    lambda default, a `case` or an `except` header is not seen).
+    lambda default, a `case` pattern or an `except` header is not seen;
+    parameter annotations and `type` aliases are read).
 - TypeScript and JavaScript (`language/typescript/private_rename.rs`): an
   unexported top-level `const`, `let` or `function` of a file that imports or
   exports something.

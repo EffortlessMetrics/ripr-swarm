@@ -63,6 +63,48 @@ def use(value):
     return 0
 ";
 
+/// #22323: adjacent literals that join into a longer word must not block rename.
+#[test]
+fn adjacent_strings_that_only_substring_the_name_are_rename_only() {
+    let before = "\
+_old = 10
+T = ('see user_'
+     'older entries')
+def use(v):
+    return v > _old
+";
+    assert_eq!(renamed(before, "_old", "_new", &[]), BTreeSet::from([1, 5]));
+    let before_it = "\
+_it = 3
+Q = 'SELECT max_' 'items FROM t'
+def pick(v):
+    return v + _it
+";
+    assert_eq!(
+        renamed(before_it, "_it", "_new", &[]),
+        BTreeSet::from([1, 4])
+    );
+}
+
+/// A non-ASCII name inside an f-string in a parameter annotation or type alias
+/// still keeps the rename probed (#22323 item 2).
+#[test]
+fn non_ascii_in_read_annotation_surfaces_stays_probed() {
+    let before = "\
+_old = 1
+
+def h(a: f'{_\u{fb01}ld}'):
+    return _old
+";
+    assert!(renamed(before, "_old", "_new", &[]).is_empty());
+    let before_type = "\
+_old = 1
+type Row = f'{_\u{fb01}ld}'
+x = _old
+";
+    assert!(renamed(&before_type, "_old", "_new", &[]).is_empty());
+}
+
 #[test]
 fn a_private_function_and_its_calls_are_rename_only() {
     assert_eq!(

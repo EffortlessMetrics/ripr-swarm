@@ -1590,19 +1590,24 @@ pub(super) fn visit_statement_exprs(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) 
             }
         }
         Stmt::Match(stmt) => walk_expr(&stmt.subject, visit),
+        Stmt::TypeAlias(alias) => walk_expr(&alias.value, visit),
         _ => {}
     }
 }
 
 pub(super) fn walk_arguments(args: &ast::Arguments, visit: &mut impl FnMut(&Expr)) {
-    for default in args
+    for arg in args
         .posonlyargs
         .iter()
         .chain(&args.args)
         .chain(&args.kwonlyargs)
-        .filter_map(|arg| arg.default.as_deref())
     {
-        walk_expr(default, visit);
+        if let Some(annotation) = arg.def.annotation.as_deref() {
+            walk_expr(annotation, visit);
+        }
+        if let Some(default) = arg.default.as_deref() {
+            walk_expr(default, visit);
+        }
     }
     if let Some(vararg) = &args.vararg
         && let Some(annotation) = vararg.annotation.as_deref()
