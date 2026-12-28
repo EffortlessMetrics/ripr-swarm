@@ -16547,6 +16547,12 @@ fn ts_unread_returned_member(
         text: context.line_text,
         old: context.old_line_text,
     };
+    // The witnesses call the owner by name. A static method is also reached as
+    // `this.code()`, through a subclass or a helper, which only the ref reader
+    // looks for.
+    if owner.owner_kind == OwnerKind::ClassMethod {
+        return ts_unread_ref_write(context, place, change);
+    }
     let scopes = effect_scopes(place, change);
     let unread_by = |scope: &EffectScope, candidate: &TypeScriptRelatedCandidate<'_>| {
         let test = candidate.test;
@@ -16554,18 +16560,12 @@ fn ts_unread_returned_member(
             return false;
         };
         let owner_names = ts_owner_names(context, test);
-        if owner_names.is_empty() {
-            return false;
-        }
         let (keys, renders) = match scope {
             EffectScope::Teardown { .. } => {
                 return !may_observe_teardown(&test_source)
                     && test.imports_in_file.iter().all(|import| {
                         super::returned_member_effect::is_test_library(&import.source)
-                            || super::returned_member_effect::is_owner_root(
-                                &owner_names,
-                                &import.local,
-                            )
+                            || owner_names.contains(&import.local)
                     });
             }
             EffectScope::ReturnedClosure { keys, .. } => (keys, false),

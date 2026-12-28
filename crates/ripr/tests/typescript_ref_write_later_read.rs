@@ -553,6 +553,7 @@ fn the_advice_names_a_member_that_holds_the_written_value() -> Result<(), String
 
 /// #22351: a static method is read like a function.
 const STATIC_METHOD: (&str, &str) = ("export class def {\n  static code() {\n", "  }\n}\n");
+const PATCHED_METHOD: &str = "const patch = (holder: any) => { const code = holder.code; holder.code = () => { const s = code(); s.toggle(); return s } }\nexport class def {\n  static kept = patch(this)\n  static code() {\n";
 const METHOD_BODY: &str = "    const drawer = ref(false)\n    const n = ref(0)\n    function toggle() {\n      \
      n.value++\n      drawer.value = false\n    }\n    return { drawer, n, toggle }\n";
 
@@ -606,8 +607,18 @@ fn a_write_in_a_static_method_needs_a_later_read() -> Result<(), String> {
             &both,
             "exposed",
         ),
+        (
+            "a static field may replace the method",
+            "",
+            &both,
+            "exposed",
+        ),
     ] {
-        let found = class_of_method(STATIC_METHOD, more, body)?;
+        let owner = match name {
+            "a static field may replace the method" => (PATCHED_METHOD, STATIC_METHOD.1),
+            _ => STATIC_METHOD,
+        };
+        let found = class_of_method(owner, more, body)?;
         assert_eq!(found, expected, "{name}");
     }
     Ok(())
@@ -631,5 +642,27 @@ fn a_wrapper_with_the_same_method_is_not_the_class() -> Result<(), String> {
     )?;
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0]["classification"], "exposed");
+    Ok(())
+}
+
+/// A returned closure's own value is judged by the tests that call the method
+/// by name, and another test may reach it as `this.code()` or through a helper.
+#[test]
+fn a_static_method_reached_another_way_keeps_the_credit() -> Result<(), String> {
+    let source = "export class def {\n  static again() {\n    return this.code()\n  }\n  static code() {\n    const n = 5\n    let seen = 0\n    const peek = () => {\n      seen = 1\n      return seen\n    }\n    return { n, peek }\n  }\n}\n";
+    let head = "import { expect, test } from 'vitest'\nimport { def } from '../src/m'\n";
+    let direct = "test('n', () => { expect(def.code().n).toBe(5) })\n";
+    let helper = "import { def } from './m'\nexport const made = () => def.code()\n";
+    for reach in [
+        "test('s', () => { expect(def.again().peek()).toBe(1) })\n",
+        "import { made } from '../src/help'\ntest('s', () => { expect(made().peek()).toBe(1) })\n",
+    ] {
+        let test = format!("{head}{direct}{reach}");
+        let more = [("src/help.ts", helper)];
+        let (from, to) = ("      seen = 1\n", "      seen = 2\n");
+        let found = findings(source, from, to, &test, &more)?;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["classification"], "exposed", "{reach}");
+    }
     Ok(())
 }

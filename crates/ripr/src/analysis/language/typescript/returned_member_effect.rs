@@ -344,7 +344,7 @@ pub(crate) fn setup_hook_names(test_file_text: &str, owner_names: &[String]) -> 
                 super::classifier::balanced_close_offset(rest).map_or(rest, |end| &rest[..end]);
             owner_names
                 .iter()
-                .any(|name| super::classifier::ts_references_identifier(body, owner_root(name)))
+                .any(|name| super::classifier::ts_references_identifier(body, name))
         })
 }
 
@@ -448,22 +448,31 @@ fn declared_function<'p, 'a>(
     }
 }
 
-/// The static method around the change. A static block can replace it, and so
-/// can a decorator.
+/// The static method around the change. A static block, a decorator and a
+/// static field that uses `this` can each replace it.
 fn static_method<'p, 'a>(class: &'p Class<'a>, place: Place) -> Option<OwnerFunction<'p, 'a>> {
     let members = &class.body.body;
-    if !class.decorators.is_empty()
-        || members
-            .iter()
-            .any(|member| matches!(member, ClassElement::StaticBlock(_)))
-    {
+    let may_replace = |member: &ClassElement<'_>| {
+        let mut uses = ThisUse(false);
+        match member {
+            ClassElement::StaticBlock(_) => return true,
+            ClassElement::PropertyDefinition(field) if field.r#static => {
+                uses.visit_property_definition(field);
+            }
+            ClassElement::AccessorProperty(field) if field.r#static => {
+                uses.visit_accessor_property(field);
+            }
+            _ => {}
+        }
+        uses.0 || member.has_decorator()
+    };
+    if !class.decorators.is_empty() || members.iter().any(may_replace) {
         return None;
     }
     members.iter().find_map(|member| match member {
         ClassElement::MethodDefinition(method)
             if method.r#static
                 && method.kind == MethodDefinitionKind::Method
-                && method.decorators.is_empty()
                 && place.inside(method.span) =>
         {
             plain_function(&method.value)
