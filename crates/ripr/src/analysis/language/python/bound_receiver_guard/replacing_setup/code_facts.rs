@@ -121,7 +121,7 @@ impl Call {
             "zip",
         ];
         !modules.contains_key(self.root())
-            && !READING_BUILTINS.contains(&self.callee.as_str())
+            && (!READING_BUILTINS.contains(&self.callee.as_str()) || defined.contains(&self.callee))
             && self
                 .callee
                 .rsplit_once('.')
