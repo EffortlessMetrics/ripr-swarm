@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 mod default_spy_modules;
 #[cfg(test)]
 mod named_import_tests;
+mod own_default_namespaces;
 
 // ── Re-export index ───────────────────────────────────────────────────────────
 
@@ -57,6 +58,8 @@ pub(crate) struct CrossModuleEntries {
 pub(crate) struct ReExportIndex {
     /// Direct, source-verified receivers of literal default-export spies (#7814).
     default_spy_modules: HashMap<PathBuf, HashMap<String, default_spy_modules::DefaultSpy>>,
+    /// Resolved imports of the test files that replace a `default` (#21730).
+    own_default_imports: HashMap<PathBuf, own_default_namespaces::OwnDefaultImports>,
     /// key: (intermediate_module_norm, exported_name)
     /// value: (original_name, source_module_norm)
     entries: HashMap<(String, String), (String, String)>,
@@ -458,6 +461,7 @@ impl ReExportIndex {
             entry_names_by_module: std::sync::OnceLock::new(),
             class_barrel_locals: std::sync::OnceLock::new(),
             default_spy_modules: HashMap::new(),
+            own_default_imports: HashMap::new(),
             outbound_calls,
             outbound_by_imported: HashMap::new(),
             rename_aliases: HashMap::new(),
@@ -7139,11 +7143,23 @@ pub(crate) fn test_fabricates_owner_spy(
     owner: &TypeScriptOwner,
     graph: &ReExportIndex,
 ) -> bool {
+    fabricates_owner_spy_beside(test, owner, &|receiver| {
+        graph.is_other_default_spy(test, owner, receiver)
+    })
+}
+
+/// [`test_fabricates_owner_spy`], where `other_default` names the receivers
+/// whose `default` is the export of another module.
+pub(crate) fn fabricates_owner_spy_beside(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    other_default: &dyn Fn(&str) -> bool,
+) -> bool {
     fabricated_spy(test, &owner.name, |args| {
         owner.exported_as_default
-            && !args.split_once(',').is_some_and(|(receiver, _)| {
-                graph.is_other_default_spy(test, owner, receiver.trim())
-            })
+            && !args
+                .split_once(',')
+                .is_some_and(|(receiver, _)| other_default(receiver.trim()))
     })
 }
 

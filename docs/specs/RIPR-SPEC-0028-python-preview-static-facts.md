@@ -2548,8 +2548,8 @@ argument must be a list or tuple display without a starred item, or a plain
 string literal. A parametrize row's list counts only when the test body names
 its argname once. A call in a test that holds a `with` or `try`
 block or a `raises` check is read only when nothing above the condition can
-raise: a docstring, a readable length condition, or a plain, `str`, `list` or
-`tuple` copy. Every mention of the name up to the condition must be `len`,
+raise: a docstring, a readable length condition, a constant or an empty
+display bound to a name, or a plain, `str`, `list` or `tuple` copy. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
 truth test, so nothing the owner does can change the length first. The name in a string or a
 trailing comment there is not told apart from a use and refuses too. An
@@ -2565,8 +2565,26 @@ witness when the two comparisons give its length different results. An added
 condition needs the length at the bound, unless an earlier arm takes it, and one
 that enters the new arm: the bound alone may never run it. A strict one inserted
 with its whole body, whose result shows that body, needs only an entering
-length whose new and old result are not computed to be equal (#21929). The first length still
-missing is named (`len(items) == 5`) unless a strong call passes an input the
+length whose new and old result are not computed to be equal (#21929). Any other added
+condition may stand in front of old code, which a call that enters it runs as
+before, so it also needs a length that reaches the condition and does not enter
+(the bound of `<` and `>` is one). That last length is not asked for when the
+whole arm or function is new, when no length stays out, or when a call already passes one in a test
+that may expect an exception (a `with` or `try` block, or the word `raises`):
+what that test pins is not read. When a step above the condition may raise, such
+a test does not count if the code below the condition and outside its body plainly
+cannot raise (it only returns, assigns or names literals and names, or tests a
+length). A call there whose length is not read counts
+as one, and so does a call asserted empty (`assert f(x) is None`,
+`assert not f(x)`) where no condition, empty loop or uncalled function can keep
+it from running. A skipped test counts for neither. Only that last length is waived: the bound and an entering
+length always need a strong assertion. A condition is
+added when its line is new or replaces `else:` or a line with no comparison,
+colon, conditional expression, `len` or boolean operator (`return total`). Every length still
+missing is named at once, so a strong assertion for each named length closes the
+finding (#21998), except when a named length raises below a step that may raise
+too (#22262): `len(items) == 5`, or, when both are missing,
+`len(items) == 5 and 6, one assertion each`. None is named when a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
 

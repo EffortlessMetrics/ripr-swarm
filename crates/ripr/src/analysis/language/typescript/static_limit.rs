@@ -930,7 +930,13 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
     // fabricated-call string literal or a default-import binding), so the
     // indexed candidates are a sound superset of potential producers.
     for &test in candidates {
-        if test_fabricates_owner_spy(test, owner, reexport_index) {
+        // #21730: `spyOn(raf, 'default')` replaces the default export of the
+        // module `raf` names, not every default-exported function.
+        let other_default = |local: &str| {
+            reexport_index.is_other_default_spy(test, owner, local)
+                || reexport_index.spies_other_own_default(test, owner, local)
+        };
+        if fabricates_owner_spy_beside(test, owner, &other_default) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -952,7 +958,7 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
             continue;
         }
         if let Some(replacement) =
-            super::function_replacement::owner_replacement_in_file(test, owner, reexport_index)
+            super::function_replacement::owner_replacement_beside(test, owner, &other_default)
         {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
