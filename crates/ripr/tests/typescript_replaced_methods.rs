@@ -333,6 +333,105 @@ fn a_method_replaced_in_a_hook_withholds() -> Result<(), String> {
     )
 }
 
+/// `beforeEach` builds the receiver, then runs `setup` (#22386).
+fn built_in_a_hook(setup: &[&str], label: &str, expected: bool) -> Result<(), String> {
+    let mut misses = Vec::new();
+    for (index, setup) in setup.iter().enumerate() {
+        let (outer, setup) = setup.split_once(" ## ").unwrap_or(("", setup));
+        let preamble =
+            format!("{outer}\nlet c: Cart;\nbeforeEach(() => {{ c = new Cart(); {setup} }});\n");
+        if related(&format!("{label}-{index}"), Owner::Apply, &preamble, CALL)? != expected {
+            misses.push(format!("`{setup}` after `{outer}`"));
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected related={expected}: {}",
+            misses.join("; ")
+        ))
+    }
+}
+
+#[test]
+fn a_hook_that_only_reads_its_receiver_keeps_the_relation() -> Result<(), String> {
+    built_in_a_hook(
+        &[
+            "",
+            "start(c);",
+            "registry.set('cart', c);",
+            "const all = { c, list: [c, ...c.items] };",
+            "const box = { c: 1 }; box.c;",
+            "const repo = c['repo'];",
+            "const repo = (c as any).repo; const other = c!.repo;",
+            "vi.spyOn(c['repo'], 'save').mockReturnValue(1);",
+            "vi.spyOn(c, 'save').mockReturnValue(1);",
+            "c.total = 5; c['total'] = 6; (c as any).total = 7; c.config.limit = 8;",
+            "seen[c.id] = true;",
+            "c.items[0] = 1; c.items[i] += 1; c.cache[key] = 1; c.rows[0].name = 'x'; c.rows[i]++;",
+            "delete (c as any).cache; delete c.cache[key];",
+            "vi.spyOn(c as any, 'save' as any).mockReturnValue(1);",
+            "const path = '/c', text = `cart ${c}`, found = /c/;",
+            "let make: (c: Cart) => void;",
+        ],
+        "m-hook-read",
+        true,
+    )
+}
+
+#[test]
+fn a_hook_that_may_change_its_receiver_withholds() -> Result<(), String> {
+    built_in_a_hook(
+        &[
+            "(c as any) = new Other();",
+            "c! = other;",
+            "[c] = [other];",
+            "({ c } = others);",
+            "({ x: c } = others);",
+            "({ x: c = other } = others);",
+            "for (c of others) {}",
+            "function fake() { c = other; } ## fake();",
+            "others.forEach((c) => c.apply(1, 2));",
+            "try { start(); } catch (c) {}",
+            "c.apply = () => 90;",
+            "c['apply'] = () => 90;",
+            "c['repo'] = repo; c.apply = () => 90;",
+            "c['repo'] = repo; vi.spyOn(c, 'apply').mockReturnValue(90);",
+            "(c as any).apply = () => 90;",
+            "c[name] = () => 90;",
+            "for (const name of names) (c as any)[name] = () => 90;",
+            "c.constructor.prototype[name] = () => 90;",
+            "delete (c as any).apply;",
+            "Object.assign(c, fakes);",
+            "Object.assign(c as any, { apply: () => 90 });",
+            "Object.defineProperty(c, 'apply', { value: () => 90 });",
+            "Object.setPrototypeOf(c, Other.prototype);",
+            "Reflect.set(c, 'apply', () => 90);",
+            "sinon.stub(c);",
+            "vi.spyOn((c as any)['__proto__'], 'apply').mockReturnValue(90);",
+            "vi.spyOn(c.constructor.prototype, 'apply').mockReturnValue(90);",
+            "sinon.mock(c).expects('apply').returns(90);",
+            "const s = spy(c); when(s.apply(1, 2)).thenReturn(90);",
+            "spyOnAllFunctions(c);",
+            "_.update(c, 'apply', () => () => 90);",
+            "_.assignIn(c, fakes);",
+            "Object.assign(...[c, fakes]);",
+            "for (c.apply of fakes) {}",
+            "[c.apply] = fakes;",
+            "vi.spyOn(c, name).mockReturnValue(90);",
+            "vi.spyOn(c, 'apply').mockReturnValue(90);",
+            "vi['spyOn'](c, 'apply').mockReturnValue(90);",
+            // `defineProperty` hides the names of the file's replaced members.
+            "Object.defineProperty(window, 'x', {}); ## vi.spyOn(c, 'apply').mockReturnValue(90);",
+            "Object.defineProperty(window, 'x', {}); ## c.apply = () => 90;",
+            "eval('c = other');",
+        ],
+        "m-hook-change",
+        false,
+    )
+}
+
 #[test]
 fn a_receiver_the_body_rebinds_withholds() -> Result<(), String> {
     assert_all(

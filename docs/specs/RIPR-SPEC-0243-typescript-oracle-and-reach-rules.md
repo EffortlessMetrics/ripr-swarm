@@ -1838,6 +1838,20 @@ shared with Mocha setup-body admission. Existing duplicate-hook/race summaries,
 receiver rebinding and scope resolution retain their independent limits; filtering
 an ineligible hook cannot erase those summaries or add oracle credit.
 
+A receiver built in a setup hook keeps its identity while the test file only reads
+it (#22386). Handing it to a call (`start(users)`), a member read in any spelling
+(`users['repo']`, `(users as any).repo`), a word in a string and an object key of
+that name are reads. The receiver is withheld when the syntax tree shows another
+declaration or parameter of the name, a write to it that is not the recorded hook
+write, a write to one of its members by a key that is not written out
+(`users[key] = fake`), a write through its class or prototype, or a listed call that
+may put methods on it: the mutating calls of `Object`, `Reflect`, lodash, Sinon and
+testdouble, ts-mockito's `spy(users)`, `spyOnAllFunctions(users)`, and
+`spyOn(users, name)`. A write to one named member, or a spy on one, withholds only
+the tests of that member, also when the any-name marker hides the file's names.
+Any other function that replaces methods on an object it is handed is not read, the
+same as for a receiver built in the test body.
+
 Candidates come from the first non-empty tier:
 
 1. **Owner-call relations**, over all tests with no package filter:
