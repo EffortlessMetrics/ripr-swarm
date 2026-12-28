@@ -2557,7 +2557,10 @@ with a list or tuple of constants, a string, `list()` or `tuple()`, or, when
 the value is empty, `if not p: p = []` or `p = p or []`. A list the call passes
 keeps its length there, and the statement cannot raise. `None` gets the length
 of the value filled in, unless a statement above names the parameter, where
-`None` may raise. The name in a string or a
+`None` may raise. A `None` that raises is no call that stays out when a step
+above the condition may raise. Where the code from an added arm down names the
+parameter, a value the statement replaced does not count as entering the arm:
+the old code may return the value filled in. The name in a string or a
 trailing comment there is not told apart from a use and refuses too. An
 `async def` owner is not read. Only `if`
 arms may enclose the condition. Each enclosing arm, each earlier arm of its

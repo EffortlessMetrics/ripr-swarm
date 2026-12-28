@@ -344,17 +344,18 @@ fn a_filled_in_missing_value_keeps_the_length_a_call_passes() -> Result<(), Stri
         )
     };
     assert_eq!(class(&filled("None")?), "exposed");
-    let documented = edited(
-        &[
-            "\"\"\"Pick. `xs` may be None.\"\"\"",
-            is_none[0],
-            is_none[1],
-        ],
-        "if len(xs) > 0:",
-        "if len(xs) >= 0:",
-        &(asserts(&[("None", "big")]) + UNREAD),
-    )?;
-    assert_eq!(class(&documented), "exposed", "{}", missing(&documented));
+    for above in [
+        &["\"\"\"Pick. `xs` may be None.\"\"\""][..],
+        &["count = 0", "# Fill in xs."][..],
+    ] {
+        let documented = edited(
+            &[above, is_none].concat(),
+            "if len(xs) > 0:",
+            "if len(xs) >= 0:",
+            &(asserts(&[("None", "big")]) + UNREAD),
+        )?;
+        assert_eq!(class(&documented), "exposed", "{}", missing(&documented));
+    }
     assert_eq!(class(&filled("[1]")?), "weakly_exposed");
     // `None` raises in a statement above that reads it, and gets no further.
     let none_raises =
@@ -389,6 +390,54 @@ fn a_filled_in_missing_value_keeps_the_length_a_call_passes() -> Result<(), Stri
     let raises = "def test_raises():\n    with pytest.raises(ValueError):\n        pick([1, 2, 3, 4, 5])\n\n\ndef test_five():\n    with check():\n        assert pick([1, 2, 3, 4, 5]) == \"big\"\n\n\n";
     let found = edited(is_none, OLD, NEW, &(raises.to_string() + UNREAD))?;
     assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    Ok(())
+}
+
+#[test]
+fn a_filled_in_value_that_may_raise_or_be_returned_is_no_witness() -> Result<(), String> {
+    let fill = "    if xs is None:\n        xs = []\n";
+    // `None` raises in `xs[0]`, above the condition, on both versions.
+    let line = "    if len(xs) >= 2:";
+    let source = format!(
+        "def pick(xs):\n{fill}    first = xs[0]\n{line}\n        return \"big\"\n    raise ValueError(first)\n"
+    );
+    let tests = asserts(&[("[1, 2]", "big")])
+        + "def test_none():\n    with pytest.raises(IndexError):\n        pick(None)\n\n\n";
+    let found = finding(&source, "", line, &tests)?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found).contains("len(xs) == 1"),
+        "{}",
+        missing(&found)
+    );
+    // The added arm returns the value the fill gave the old return.
+    let inserted = |fill: &str, test: &str| {
+        let source =
+            format!("def pick(xs):\n{fill}    if len(xs) < 1:\n        return []\n    return xs\n");
+        let line = source
+            .lines()
+            .position(|text| text.contains("< 1"))
+            .unwrap_or(0)
+            + 1;
+        let diff = format!(
+            "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -{},0 +{line},2 @@\n+    if len(xs) < 1:\n+        return []\n",
+            line - 1
+        );
+        findings_of(&source, &diff, &format!("def test_empty():\n    {test}\n"))?
+            .into_iter()
+            .find(|found| {
+                found["probe"]["expression"] == "if len(xs) < 1:"
+                    || missing(found).contains("len(xs)")
+            })
+            .ok_or_else(|| "the condition must have a finding".to_string())
+    };
+    for (fill, test) in [
+        (fill, "assert pick(None) == []"),
+        ("    xs = xs or []\n", "assert pick([]) == []"),
+    ] {
+        let found = inserted(fill, test)?;
+        assert_eq!(class(&found), "weakly_exposed", "{test}: {found}");
+    }
     Ok(())
 }
 

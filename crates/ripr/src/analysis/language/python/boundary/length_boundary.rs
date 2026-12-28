@@ -222,6 +222,11 @@ struct LengthGuard {
     /// The length `None` gets when the owner fills it in. Unknown when a
     /// statement above names the parameter too: `None` may raise there.
     length_of_none: Option<usize>,
+    /// The fill also replaces an empty sequence the call passes.
+    fills_empty: bool,
+    /// The code from the condition down names the filled-in parameter, so what
+    /// a call returns may be the value filled in, not the one it passes.
+    fill_is_used: bool,
     /// Some code below the condition and outside its body may raise, so a call
     /// that stays out may have no result to assert.
     out_may_raise: bool,
@@ -371,11 +376,13 @@ impl LengthGuard {
         let above_the_fill = below_docstring(&function.body).first().zip(fill.as_ref());
         let length_of_none = above_the_fill.and_then(|(first, fill)| {
             let above = source.get(usize::from(first.range().start())..fill.start)?;
-            let named = above
-                .split(|ch: char| !is_python_identifier_char(ch))
-                .any(|word| word == parameter);
+            let named = mentions(above, &[parameter]) > 0;
             (!named).then_some(fill.length)
         });
+        let fill_is_used = fill.is_some()
+            && source
+                .get(usize::from(condition.range().end())..usize::from(function.range.end()))
+                .is_none_or(|below| mentions(below, &names) > 0);
         let may_raise_first =
             !only_plain_steps_before(&function.body, &names, fill.as_ref(), start)
                 || !builtin_ok("str");
@@ -406,6 +413,8 @@ impl LengthGuard {
             earlier,
             may_raise_first,
             length_of_none,
+            fills_empty: fill.as_ref().is_some_and(|fill| fill.replaces_empty),
+            fill_is_used,
             out_may_raise,
             entering_is_enough: false,
             arm_is_new: false,
@@ -867,6 +876,8 @@ struct Fill {
     start: usize,
     /// The length of the value filled in.
     length: usize,
+    /// An empty sequence is replaced as well as `None`.
+    replaces_empty: bool,
     /// How often the statement names the parameter in a way
     /// `only_measured_before` does not already allow.
     mentions: usize,
@@ -886,7 +897,7 @@ impl Fill {
         body.iter()
             .take_while(|stmt| usize::from(stmt.range().start()) < before)
             .find_map(|stmt| {
-                let (length, mentions) = match stmt {
+                let (length, replaces_empty, mentions) = match stmt {
                     Stmt::If(found) if found.orelse.is_empty() => {
                         let [only] = found.body.as_slice() else {
                             return None;
@@ -898,7 +909,7 @@ impl Fill {
                                     && named(&is.left)
                                     && is.comparators.iter().all(is_none) =>
                             {
-                                (length, 2)
+                                (length, false, 2)
                             }
                             // An empty sequence is replaced too, so only an
                             // empty value keeps its length.
@@ -907,7 +918,7 @@ impl Fill {
                                     && named(&not.operand)
                                     && length == 0 =>
                             {
-                                (length, 1)
+                                (length, true, 1)
                             }
                             _ => return None,
                         }
@@ -925,7 +936,7 @@ impl Fill {
                                     && named(first)
                                     && filled_length(second) == Some(0) =>
                             {
-                                (0, 2)
+                                (0, true, 2)
                             }
                             _ => return None,
                         }
@@ -935,6 +946,7 @@ impl Fill {
                 Some(Self {
                     start: usize::from(stmt.range().start()),
                     length,
+                    replaces_empty,
                     mentions,
                 })
             })
@@ -1036,19 +1048,22 @@ fn only_measured_before(
     else {
         return false;
     };
+    mentions(text, names) == allowed
+}
+
+/// How often `text` holds one of `names` as a word.
+fn mentions(text: &str, names: &[&str]) -> usize {
     // A comment line is not code, unless a string that spans lines may hold it.
     // A comment after code still counts, which only refuses.
     let comments = !text.contains("\"\"\"") && !text.contains("'''") && !text.contains("\\\n");
-    let mentions: usize = text
-        .lines()
+    text.lines()
         .filter(|line| !(comments && line.trim_start().starts_with('#')))
         .map(|line| {
             line.split(|ch: char| !is_python_identifier_char(ch))
                 .filter(|word| names.contains(word))
                 .count()
         })
-        .sum();
-    mentions == allowed
+        .sum()
 }
 
 fn iterated(generators: &[ast::Comprehension], is_named: &impl Fn(&Expr) -> bool) -> usize {
@@ -1106,6 +1121,12 @@ pub(super) fn evidence(
         .rows
         .iter()
         .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
+        // Whether the added arm returns what the old code did is computed from
+        // the value the call passes. That is not the value filled in, so a
+        // `None` tells nothing where the code below uses it.
+        .filter(|row| {
+            !(entering.is_some() && guard.fill_is_used && passes_none(row, &guard.parameter))
+        })
         .map(|row| {
             let length = row_length(row, &guard).filter(|_| {
                 !(guard.may_raise_first && expects_an_exception(row, related_candidates))
@@ -1135,7 +1156,13 @@ pub(super) fn evidence(
             guard.settled_unread |= raises && gaps && unread;
             for row in &rows {
                 match row_length(row, &guard) {
-                    Some(length) if raises || empty.contains(&row.line) => {
+                    // The value filled in may raise above the condition where
+                    // a passed list does not (`xs[0]`).
+                    Some(length)
+                        if (raises
+                            && !(guard.may_raise_first && passes_none(row, &guard.parameter)))
+                            || empty.contains(&row.line) =>
+                    {
                         guard.settled.push(length)
                     }
                     // `len(None)` raises, so `None` of no known length does
@@ -1152,9 +1179,10 @@ pub(super) fn evidence(
     // cannot see the body, tells nothing.
     let same = |row: &CallRow, length: usize| {
         guard.new.holds(length) == Some(true)
-            && entering
-                .as_ref()
-                .is_some_and(|entering| entering.tells_nothing(owner, row, related_candidates))
+            && entering.as_ref().is_some_and(|entering| {
+                (length == 0 && guard.fills_empty && guard.fill_is_used)
+                    || entering.tells_nothing(owner, row, related_candidates)
+            })
     };
     let any_same = rows
         .iter()
