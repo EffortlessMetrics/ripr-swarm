@@ -279,7 +279,7 @@ fn class_method_no_static_path_guidance_names_current_supported_boundary() {
     owner.class_name = Some("Cart".to_string());
 
     let missing = no_static_path_missing(&owner);
-    let recommendation = no_static_path_recommendation(&owner);
+    let recommendation = no_static_path_recommendation(&owner, None);
 
     assert!(
         missing.contains("Direct same-file or imported `Class.method(...)` calls are supported")
@@ -14228,7 +14228,7 @@ fn qualified_owner_lanes_keep_their_own_guidance() -> Result<(), String> {
     // Method owner keeps the receiver-uncertainty qualifier.
     let mut method = test_owner("total", "src/cart.ts");
     method.owner_kind = OwnerKind::Method;
-    let method_step = no_static_path_recommendation(&method);
+    let method_step = no_static_path_recommendation(&method, None);
     assert!(
         method_step.contains("receiver"),
         "method guidance must keep the receiver qualifier; got: {method_step}"
@@ -14241,7 +14241,7 @@ fn qualified_owner_lanes_keep_their_own_guidance() -> Result<(), String> {
     let mut class_method = test_owner("build", "src/owners.ts");
     class_method.owner_kind = OwnerKind::ClassMethod;
     class_method.class_name = Some("Cart".to_string());
-    let class_step = no_static_path_recommendation(&class_method);
+    let class_step = no_static_path_recommendation(&class_method, None);
     assert!(
         class_step.contains("class-method relation"),
         "class-method guidance must keep its qualifier; got: {class_step}"
@@ -14253,7 +14253,7 @@ fn qualified_owner_lanes_keep_their_own_guidance() -> Result<(), String> {
     // Module-initializer owner keeps its own observer qualifier.
     let mut module_fn = test_owner("CART_LIMIT", "src/cart.ts");
     module_fn.owner_kind = OwnerKind::ModuleFunction;
-    let module_step = no_static_path_recommendation(&module_fn);
+    let module_step = no_static_path_recommendation(&module_fn, None);
     assert!(
         module_step.contains("module initializer observer"),
         "module-function guidance must keep its qualifier; got: {module_step}"
@@ -14264,7 +14264,7 @@ fn qualified_owner_lanes_keep_their_own_guidance() -> Result<(), String> {
     );
     // Alias-gap disclosure keeps its own unresolved-import route.
     let ordinary = test_owner("applyDiscount", "src/owner.ts");
-    let ordinary_step = no_static_path_recommendation(&ordinary);
+    let ordinary_step = no_static_path_recommendation(&ordinary, None);
     assert!(
         ordinary_step.contains("no statically linked test calls `applyDiscount(`"),
         "ordinary-owner guidance must name the owner; got: {ordinary_step}"
@@ -14359,7 +14359,7 @@ fn constructor_callback_owner_gets_its_own_no_static_path_wording() {
     callback.owner_kind = OwnerKind::ModuleFunction;
     callback.constructor_callback = true;
     let missing = no_static_path_missing(&callback);
-    let step = no_static_path_recommendation(&callback);
+    let step = no_static_path_recommendation(&callback, None);
     assert!(missing.contains("`ZodTransform`"), "got: {missing}");
     assert!(
         missing.contains("may run only when a value built from"),
@@ -14380,7 +14380,7 @@ fn constructor_callback_owner_gets_its_own_no_static_path_wording() {
     let mut constant = test_owner("CART_LIMIT", "src/cart.ts");
     constant.owner_kind = OwnerKind::ModuleFunction;
     let constant_missing = no_static_path_missing(&constant);
-    let constant_step = no_static_path_recommendation(&constant);
+    let constant_step = no_static_path_recommendation(&constant, None);
     assert!(constant_missing.contains("module-initializer observer"));
     assert!(constant_step.contains("expect(IMPORTED_CONST).toBe"));
 }

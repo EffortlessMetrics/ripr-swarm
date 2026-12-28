@@ -47,3 +47,25 @@ fn the_changed_line_is_named_by_the_functions_that_hold_it() {
         assert_eq!(function_names_at(text), expected, "{text}");
     }
 }
+
+#[test]
+fn a_builtin_collection_method_call_is_not_credited_as_the_enclosing_function() {
+    let body = "const z = new Set();\nit('grows', () => { z.add(1); });";
+    let code = super::super::mask_comments_and_strings_text(body);
+    let at = code.find(".add").map(|dot| dot + 1).expect("add");
+    assert!(
+        !super::is_named_function_call(body, &code, at, "add"),
+        "Set.prototype.add must not stand in for the changed add()"
+    );
+}
+
+#[test]
+fn a_product_method_call_still_counts_as_the_enclosing_function() {
+    let body = "const store = make();\nit('applies', () => { store.add(1); });";
+    let code = super::super::mask_comments_and_strings_text(body);
+    let at = code.find(".add").map(|dot| dot + 1).expect("add");
+    assert!(
+        super::is_named_function_call(body, &code, at, "add"),
+        "a call on the product under test must still count"
+    );
+}

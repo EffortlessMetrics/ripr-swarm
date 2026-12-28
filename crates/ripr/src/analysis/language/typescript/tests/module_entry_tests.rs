@@ -656,13 +656,41 @@ fn generic_call_text_that_is_no_call_does_not_relate() -> Result<(), String> {
 }
 
 #[test]
+fn no_static_path_step_names_default_export_by_file_not_token() -> Result<(), String> {
+    let mut owner = test_owner("_impl", "src/widget.ts");
+    owner.module_entries = vec![TypeScriptModuleEntry {
+        name: "default".to_string(),
+        exported_as_default: true,
+        class_member: None,
+        decorated: None,
+        instance_factory: false,
+        instance_kind: TypeScriptInstanceKind::default(),
+        hops: 1,
+        cross_module: None,
+        closure: false,
+        callback_factory: None,
+        commonjs_whole: false,
+        object_property: None,
+        exported_class: None,
+    }];
+    let root = std::path::Path::new("/repo");
+    let step = no_static_path_recommendation(&owner, Some(root));
+    assert!(
+        step.contains("the module's default export"),
+        "next step: {step}"
+    );
+    assert!(!step.contains("(`default`)"), "next step: {step}");
+    Ok(())
+}
+
+#[test]
 fn no_static_path_step_names_at_most_three_reaching_exports() -> Result<(), String> {
     let source = "function _h(x: number): number {\n  return x + 1;\n}\n\nexport function e(x: number) { return _h(x); }\nexport function d(x: number) { return _h(x); }\nexport function c(x: number) { return _h(x); }\nexport function b(x: number) { return _h(x); }\nexport function a(x: number) { return _h(x); }\n";
     let owner = extract_owners(Path::new("src/h.ts"), source)
         .into_iter()
         .find(|candidate| candidate.name == "_h")
         .ok_or("expected owner `_h`")?;
-    let step = no_static_path_recommendation(&owner);
+    let step = no_static_path_recommendation(&owner, None);
     assert!(
         step.contains("or the exports that reach it (`a`, `b`, `c`, 2 more)"),
         "next step: {step}"

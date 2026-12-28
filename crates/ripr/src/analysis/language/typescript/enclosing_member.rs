@@ -60,11 +60,75 @@ fn test_calls(test: &TypeScriptTest, name: &str) -> bool {
         return false;
     }
     let code = mask_comments_and_strings_text(body);
-    code.match_indices(name).any(|(at, _)| {
-        let rest = &code[at + name.len()..];
-        let rest = rest.strip_prefix("?.").unwrap_or(rest).trim_start();
-        !code[..at].ends_with(is_javascript_identifier_char) && rest.starts_with('(')
-    })
+    code.match_indices(name)
+        .any(|(at, _)| is_named_function_call(body, &code, at, name))
+}
+
+/// A call of the enclosing function `name`: bare `name(`, optional `name?.(`,
+/// or `recv.name(`. Builtin collection receivers (`new Set()`, `new Map()`,
+/// array literals, …) are not credited (#21464).
+pub(super) fn is_named_function_call(body: &str, code: &str, at: usize, name: &str) -> bool {
+    let rest = &code[at + name.len()..];
+    let rest = rest.strip_prefix("?.").unwrap_or(rest).trim_start();
+    if code[..at].ends_with(is_javascript_identifier_char) || !rest.starts_with('(') {
+        return false;
+    }
+    let Some(dot_at) = at
+        .checked_sub(1)
+        .filter(|&index| code.as_bytes().get(index) == Some(&b'.'))
+    else {
+        return true;
+    };
+    let receiver = receiver_identifier_before_dot(code, dot_at);
+    !receiver.is_some_and(|ident| obvious_local_collection_receiver(body, ident))
+}
+
+/// The identifier immediately before `.` in `code[..dot_at]`.
+fn receiver_identifier_before_dot(code: &str, dot_at: usize) -> Option<&str> {
+    let before = code[..dot_at].trim_end();
+    if before.is_empty() {
+        return None;
+    }
+    let start = before.trim_end_matches(is_javascript_identifier_char).len();
+    let ident = &before[start..];
+    (!ident.is_empty() && ident.chars().all(is_javascript_identifier_char)).then_some(ident)
+}
+
+/// `true` when `ident` is bound in `body` to a fresh builtin collection the
+/// test alone owns (`const z = new Set()`), not a product under test.
+fn obvious_local_collection_receiver(body: &str, ident: &str) -> bool {
+    let masked = mask_comments_and_strings_text(body);
+    for keyword in ["const", "let"] {
+        let mut search = 0usize;
+        let marker = format!("{keyword} {ident}");
+        while let Some(at) = masked[search..].find(&marker) {
+            let at = search + at;
+            let tail = masked[at + marker.len()..].trim_start();
+            if !tail.starts_with('=') {
+                search = at + marker.len();
+                continue;
+            }
+            let init = tail.trim_start_matches('=').trim_start();
+            if initializes_obvious_fresh_collection(init) {
+                return true;
+            }
+            search = at + marker.len();
+        }
+    }
+    false
+}
+
+fn initializes_obvious_fresh_collection(init: &str) -> bool {
+    let init = init.trim_start();
+    if init.starts_with('[') {
+        return true;
+    }
+    for constructor in ["new Set(", "new Map(", "new WeakSet(", "new WeakMap("] {
+        if init.starts_with(constructor) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Names of the functions inside `owner` whose text holds `line`, innermost

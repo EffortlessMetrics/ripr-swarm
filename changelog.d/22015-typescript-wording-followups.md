@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+TypeScript preview now aligns build-output next steps, default-import gap detection, no-linked-test export naming, enclosing-method ordering, and Jest verify commands with the repaired behavior from #21013, #21664, and #21464 (#22015).
