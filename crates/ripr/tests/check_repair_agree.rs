@@ -310,7 +310,7 @@ fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), St
 
     // A test file ripr could not parse may hold the missing path, so the words
     // stay undecided.
-    let broken = "use ar::total;\n\n#[test]\nfn fees() {\n    assert_eq!(total(50), 7);\n";
+    let broken = "#[test]\nfn other() {\n    assert_eq!(1, 1);\n";
     let repo = Repo::create_with_base_files(
         &source(">"),
         &source(">="),
@@ -320,6 +320,11 @@ fn a_no_path_lead_keeps_the_repair_start_of_the_gap_behind_it() -> Result<(), St
     )?;
     let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
     assert!(check.contains("analysis incomplete"), "{check}");
+    assert!(check.contains("File: ./src/lib.rs:6"), "{check}");
+    assert!(
+        check.contains("State: ripr cannot tell from reading the code"),
+        "{check}"
+    );
     assert!(!check.contains(possible), "{check}");
     assert!(check.contains(heading), "{check}");
     Ok(())
