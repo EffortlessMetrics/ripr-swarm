@@ -935,7 +935,7 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
     // No test can assert a result on a side that raises, however it raises.
     for out in ["return abort()", "return xs[10]", "assert False"] {
         let source = format!(
-            "def pick(xs):\n    print(\"pick\")\n    if len(xs) <= 5:\n        return \"big\"\n    {out}\n"
+            "def pick(xs):\n    check(\"pick\")\n    if len(xs) <= 5:\n        return \"big\"\n    {out}\n"
         );
         let six = raising("with pytest.raises(Exception):\n    CALL");
         let found = finding(&source, "", line, &(five.clone() + &six))?;
@@ -1113,6 +1113,51 @@ fn a_new_function_has_no_old_code_behind_its_condition() -> Result<(), String> {
         "{}",
         missing(&found)
     );
+    Ok(())
+}
+
+/// The length at the bound raises, so only a test that expects an exception
+/// can pass it. A line above that only reports does not hide it (#22262).
+#[test]
+fn a_reporting_line_above_does_not_hide_an_expected_exception() -> Result<(), String> {
+    let line = "    if len(xs) > 5:";
+    let tests = asserts(&[(SIX, "big")])
+        + "def test_five():\n    with pytest.raises(ValueError, match=\"short\"):\n        pick([1, 2, 3, 4, 5])\n\n\n";
+    let read = |module: &str, step: &str| {
+        finding(
+            &format!(
+                "{module}def pick(xs):\n    {step}\n{line}\n        return \"big\"\n    return abort()\n"
+            ),
+            "",
+            line,
+            &tests,
+        )
+    };
+    for step in [
+        "print(\"pick\")",
+        "print(\"pick\", len(xs))",
+        "print(f\"pick {len(xs)}\")",
+        "logger.debug(\"pick %s\", LEVEL)",
+        "logging.info(\"pick\")",
+        "size = len(xs)",
+    ] {
+        let found = read("", step)?;
+        assert_eq!(class(&found), "exposed", "{step}: {}", missing(&found));
+    }
+    // The exception may come from one of these.
+    for (module, step) in [
+        ("", "print(int(LEVEL))"),
+        ("", "print(\"pick\", file=OUT)"),
+        ("", "print(f\"{LEVEL:d}\")"),
+        ("", "logger.push(\"pick\")"),
+        ("", "size = len(OTHER)"),
+        ("", "level = int(LEVEL)"),
+        ("print = check\n\n\n", "print(\"pick\")"),
+        ("", "logger = check()\n    logger.debug(\"pick\")"),
+    ] {
+        let found = read(module, step)?;
+        assert_eq!(class(&found), "weakly_exposed", "{step}");
+    }
     Ok(())
 }
 
