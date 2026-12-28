@@ -606,10 +606,7 @@ fn constant_says_more(constant: &Finding, method: &Finding) -> bool {
 }
 
 /// Where `name` stands as a whole name in `code`.
-pub(super) fn mentions<'c>(
-    code: &'c str,
-    name: &'c str,
-) -> impl Iterator<Item = (usize, usize)> + 'c {
+fn mentions<'c>(code: &'c str, name: &'c str) -> impl Iterator<Item = (usize, usize)> + 'c {
     code.match_indices(name).filter_map(move |(start, _)| {
         let end = start + name.len();
         let apart = !code[..start].ends_with(in_name) && !code[end..].starts_with(in_name);

@@ -9,15 +9,18 @@
 //! and objects do not follow an inner object that is handed on, so a run that
 //! reads one from the module or the test proves nothing here.
 
-use super::super::classifier::ts_mask_literals_and_comments;
-use super::super::object_methods::mentions;
 use super::*;
 
 /// Assertions read in one file.
 const MAX_SEEN: usize = 1_000;
 
-/// A file that ends with the method as a function, `function code(a) { .. }`
-/// for `code(a) { .. }`, and the place of its changed text.
+/// The name of the method as a function. Under its own name, `isNaN(..)` in the
+/// module would call a method `isNaN` instead of the global.
+const AS_FUNCTION: &str = "method$as$function";
+
+/// A file that ends with the method as a function,
+/// `function method$as$function(a) { .. }` for `code(a) { .. }`, and the place
+/// of its changed text.
 struct Source {
     text: String,
     changed: Range<u32>,
@@ -81,14 +84,12 @@ fn as_function(source: &str, name: &str, method: &str) -> Option<Source> {
     if !rest.trim_start().starts_with(['(', '<']) {
         return None;
     }
-    // `isNaN(..)` in a method `isNaN` calls the global, not the method.
-    let code = ts_mask_literals_and_comments(rest);
-    if mentions(&code, name).any(|(start, _)| !code[..start].trim_end().ends_with('.')) {
+    if source.contains(AS_FUNCTION) {
         return None;
     }
-    let mut text = format!("{source}\nfunction ");
+    let mut text = format!("{source}\nfunction {AS_FUNCTION}");
     let start = u32::try_from(text.len()).ok()?;
-    text.push_str(method);
+    text.push_str(rest);
     let end = u32::try_from(text.len()).ok()?;
     Some(Source {
         text,
@@ -111,8 +112,12 @@ pub(in super::super) fn change_is_seen(
     let source = method.new.text.clone();
     parse_on_worker(&path, &source, move |path, _, allocator| {
         budget::start();
+        // A test calls it by its own name.
+        let name: &str = allocator.alloc_str(&method.name);
         let read = |source: &Source| {
-            Version::read(path, &source.text, &method.name, &source.changed, allocator)
+            let version =
+                Version::read(path, &source.text, AS_FUNCTION, &source.changed, allocator)?;
+            Some(Version { name, ..version })
         };
         let mut old: Vec<Version<'_>> = method.old.iter().map(read).collect::<Option<_>>()?;
         let mut new = read(&method.new)?;

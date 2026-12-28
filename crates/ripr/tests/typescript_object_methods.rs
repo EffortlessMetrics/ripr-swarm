@@ -573,7 +573,7 @@ fn a_test_file_that_may_reach_the_object_otherwise_earns_no_exact_credit() -> Re
 fn text_beyond_ascii_moves_no_import() -> Result<(), String> {
     let module = format!("export const def: any = {OBJECT};");
     // Counted in letters, the later `import(..)` lies inside the imports.
-    let note = format!("// {}\n{NAMED}", "\u{65e5}".repeat(31));
+    let note = format!("// {}\n{NAMED}", "\u{65e5}".repeat(20));
     let loads = "const all: any = await import(\"./m\");\nfor (const one of Object.values(all) as any[]) one[\"co\" + \"de\"] = () => true;\n";
     assert_eq!(
         class_of(&module, &test_file(&format!("{note}{loads}"), AT_LIMIT))?,
@@ -585,20 +585,25 @@ fn text_beyond_ascii_moves_no_import() -> Result<(), String> {
 
 #[test]
 fn a_method_named_like_the_global_it_calls_earns_no_exact_credit() -> Result<(), String> {
-    let module = "export const def: any = {
-  isNaN(n: any) {
+    for called in ["isNaN", "bad"] {
+        let module = format!(
+            "const bad = (x: any) => isNaN(x);
+export const def: any = {{
+  isNaN(n: any) {{
     if (n > 100) return true;
-    return n <= 3 ? true : !isNaN(n * 50);
-  },
-};
-";
-    let class = class_of_edit(
-        module,
-        "    return n <= 3 ? true : !isNaN(n * 50);",
-        "    return n < 3 ? true : !isNaN(n * 50);",
-        &test_file(NAMED, "expect(def.isNaN(3)).toBe(true);"),
-    )?;
-    assert_eq!(class, "weakly_exposed");
+    return n <= 3 ? true : !{called}(n * 50);
+  }},
+}};
+"
+        );
+        let class = class_of_edit(
+            &module,
+            &format!("    return n <= 3 ? true : !{called}(n * 50);"),
+            &format!("    return n < 3 ? true : !{called}(n * 50);"),
+            &test_file(NAMED, "expect(def.isNaN(3)).toBe(true);"),
+        )?;
+        assert_eq!(class, "weakly_exposed", "{called}");
+    }
     Ok(())
 }
 
