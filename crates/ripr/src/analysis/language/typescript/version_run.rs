@@ -140,6 +140,39 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
 /// called with `arguments`, each written without a name (`11`, `{ n: 11 }`).
 /// `None` when either version, or an argument, is not read to the end.
 pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Option<bool> {
+    judged_results(owner, arguments, None, |before, after, _| {
+        (!before.holds_function() && !after.holds_function()).then(|| before.always_differs(after))
+    })
+}
+
+/// Whether the changed owner returns the value `expected` writes and the old one
+/// does not (#22299). `None` when a result or `expected` is not read, and for an
+/// array or object, which some matchers never find equal.
+pub(super) fn only_new_returns(
+    owner: OwnerVersions,
+    arguments: &[String],
+    expected: &str,
+) -> Option<bool> {
+    judged_results(
+        owner,
+        arguments,
+        Some(expected),
+        |before, after, expected| {
+            let expected = expected?;
+            (!expected.has_identity())
+                .then(|| after.same(expected) && before.always_differs(expected))
+        },
+    )
+}
+
+/// Calls both versions with `arguments` and hands the two results, the old one
+/// first, and the value `expected` writes to `judge`.
+fn judged_results(
+    owner: OwnerVersions,
+    arguments: &[String],
+    expected: Option<&str>,
+    judge: fn(&Value<'_>, &Value<'_>, Option<&Value<'_>>) -> Option<bool>,
+) -> Option<bool> {
     if owner.new_source.len() > MAX_SOURCE {
         return None;
     }
@@ -147,12 +180,16 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
     // A comment or a comma cannot join two arguments: each must parse alone.
     let written: Vec<String> = arguments
         .iter()
+        .map(String::as_str)
+        .chain(expected)
         .map(|text| format!("({text}\n);"))
         .collect();
+    let has_expected = expected.is_some();
     let source = owner.new_source.clone();
     parse_on_worker(&path, &source, move |path, _, allocator| {
         budget::start();
         let mut results = Vec::new();
+        let mut wanted = None;
         for (source, line) in [
             (&owner.old_source, &owner.old_line),
             (&owner.new_source, &owner.new_line),
@@ -168,6 +205,9 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
                 };
                 input.push(version.run.value(&only.expression, nameless)?);
             }
+            if has_expected {
+                wanted = Some(input.pop()?);
+            }
             let function = version.owner.clone();
             results.push(version.run.call(&function, input)?);
             if !version.keeps_shared() || version.run.shared_holds_more {
@@ -177,11 +217,8 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
         let [before, after] = results.as_slice() else {
             return None;
         };
-        if before.holds_function() || after.holds_function() {
-            return None;
-        }
-        let differ = before.always_differs(after);
-        budget::is_left().then_some(differ)
+        let answer = judge(before, after, wanted.as_ref());
+        budget::is_left().then_some(answer).flatten()
     })
     .ok()
     .flatten()

@@ -31,11 +31,17 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 /// The class of the one finding for `old` edited to `new`, with a test that
 /// expects `ok(<arguments>)` to be `expected`.
 fn class(old: &str, new: &str, arguments: &str, expected: &str) -> Result<String, String> {
+    let assertion = format!("expect(ok({arguments})).toBe({expected});");
+    class_of_test(old, new, &assertion)
+}
+
+/// As [`class`], for a test with `body`, which stands on one line.
+fn class_of_test(old: &str, new: &str, body: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let label = format!("{new} with ({arguments})");
+    let label = format!("{new} with `{body}`");
     // The test is part of the change: it need not have passed before.
     let test = format!(
-        "import {{ expect, it }} from 'vitest';\nimport {{ ok }} from '../src/m';\nit('reads', () => {{\n  expect(ok({arguments})).toBe({expected});\n}});\n"
+        "import {{ expect, it }} from 'vitest';\nimport {{ ok }} from '../src/m';\nit('reads', () => {{\n  {body}\n}});\n"
     );
     let added: String = test.lines().map(|line| format!("+{line}\n")).collect();
     let root = std::env::temp_dir().join(format!(
@@ -229,6 +235,75 @@ fn a_computed_comparison_in_a_guard_is_judged_by_running_both_versions() -> Resu
                 "{new} at {arguments} after `{before}`"
             );
         }
+    }
+    Ok(())
+}
+
+/// The two versions return different values for `ok(8, 9)`, and still no
+/// assertion here passes on the changed code and fails on the old because of
+/// the comparison.
+#[test]
+fn a_test_that_cannot_tell_the_versions_apart_earns_nothing() -> Result<(), String> {
+    const FLAG: &str = "export function ok(value: number, min: number) { return @; }\n";
+    const GUARD: &str = "export function ok(value: number, min: number) {\n  const near = value + 1;\n  if (@) {\n    return 7;\n  }\n  return value;\n}\n";
+    for (layout, body) in [
+        // No version returns the expected value, or only the old one does.
+        (FLAG, "expect(ok(8, 9)).toBe('no');"),
+        (FLAG, "expect(ok(8, 9)).toBe(true);"),
+        (GUARD, "expect(ok(8, 9)).toBe(999);"),
+        (GUARD, "expect(ok(8, 9)).toBe(7);"),
+        // The assertion may not run.
+        (
+            FLAG,
+            "if (Math.random() < 2) return; expect(ok(8, 9)).toBe(false);",
+        ),
+        (
+            GUARD,
+            "if (Math.random() < 2) return; expect(ok(8, 9)).toBe(8);",
+        ),
+    ] {
+        let (old, new) = match layout == FLAG {
+            true => ("value + 1 <= min", "value + 1 < min"),
+            false => ("near <= min", "near < min"),
+        };
+        let (old, new) = (layout.replace('@', old), layout.replace('@', new));
+        assert_eq!(
+            class_of_test(&old, &new, body)?,
+            "weakly_exposed",
+            "{new} with `{body}`"
+        );
+    }
+    // The control: the same function and input, with the changed result.
+    let (old, new) = (
+        GUARD.replace('@', "near <= min"),
+        GUARD.replace('@', "near < min"),
+    );
+    assert_eq!(class(&old, &new, "8, 9", "8")?, "exposed");
+    Ok(())
+}
+
+/// A test can catch the second edit of the line and miss the comparison.
+#[test]
+fn a_line_with_a_second_edit_earns_nothing_for_its_comparison() -> Result<(), String> {
+    for (old, new, expected) in [
+        (
+            "value + 1 >= min ? 120 : 0",
+            "value + 1 > min ? 130 : 0",
+            "130",
+        ),
+        ("value + 1 >= min ? 1 : 0", "value + 1 > min ? 1 : 5", "5"),
+    ] {
+        let source = |expression: &str| {
+            format!(
+                "export function ok(value: number, min: number) {{\n  return {expression};\n}}\n"
+            )
+        };
+        let arguments = if expected == "130" { "50, 9" } else { "1, 9" };
+        assert_eq!(
+            class(&source(old), &source(new), arguments, expected)?,
+            "weakly_exposed",
+            "{new} at {arguments}"
+        );
     }
     Ok(())
 }

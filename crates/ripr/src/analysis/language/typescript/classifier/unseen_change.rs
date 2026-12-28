@@ -16,7 +16,7 @@ use super::{
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, OwnerVersions, change_is_unseen, results_differ,
+    Observed, ObservingFile, OwnerVersions, change_is_unseen, only_new_returns, results_differ,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -178,20 +178,45 @@ pub(super) fn ts_call_tells_versions_apart(
     arguments: &[String],
     workspace_root: Option<&Path>,
 ) -> Option<bool> {
+    results_differ(called_versions(line, owner, workspace_root)?, arguments)
+}
+
+/// Whether the changed code returns the value `expected` writes for a call with
+/// these written arguments, and the old code another one (#22299). `None` when
+/// that is not read.
+pub(super) fn ts_only_new_version_returns(
+    line: &ReplacedLine<'_>,
+    owner: &TypeScriptOwner,
+    arguments: &[String],
+    expected: &str,
+    workspace_root: Option<&Path>,
+) -> Option<bool> {
+    only_new_returns(
+        called_versions(line, owner, workspace_root)?,
+        arguments,
+        expected,
+    )
+}
+
+/// Both versions of a function a test can call.
+fn called_versions(
+    line: &ReplacedLine<'_>,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+) -> Option<OwnerVersions> {
     if !matches!(
         owner.owner_kind,
         OwnerKind::Function | OwnerKind::ArrowFunction
     ) {
         return None;
     }
-    let versions = owner_versions(
+    owner_versions(
         line.number,
         line.text,
         line.old_text?,
         owner,
         workspace_root?,
-    )?;
-    results_differ(versions, arguments)
+    )
 }
 
 /// The text the analysis read `file` as.

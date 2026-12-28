@@ -99,7 +99,7 @@ fn evaluate_owner(
             reexport_index,
             witness_literals: None,
             operator_differs: None,
-            versions_differ: None,
+            only_new_returns: None,
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };

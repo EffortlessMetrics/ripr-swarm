@@ -111,7 +111,7 @@ fn check_case(
         reexport_index: Some(&index),
         witness_literals: None,
         operator_differs: None,
-        versions_differ: None,
+        only_new_returns: None,
     };
     let mut activations = Vec::new();
     let mut assessments = Vec::new();

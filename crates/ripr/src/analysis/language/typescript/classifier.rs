@@ -3426,6 +3426,43 @@ pub(crate) fn one_line_owner_only_returns(
             .is_some_and(|text| one_line_sole_return(text).is_some())
 }
 
+/// Whether the edit of this line can be judged as one comparison by running
+/// both versions (#22299): it leaves the signature alone, and what changed holds
+/// no arm, statement or brace, which would be a second edit that a test could
+/// see instead.
+fn edits_one_comparison(line: usize, old: &str, new: &str, owner: &TypeScriptOwner) -> bool {
+    let signature_is_kept = if is_one_line_owner(line, owner) {
+        one_line_sole_return(old)
+            .zip(one_line_sole_return(new))
+            .is_some_and(|((old, _), (new, _))| old == new)
+    } else {
+        line != owner.start_line
+    };
+    let (old, new) = (
+        ts_mask_literals_and_comments(old),
+        ts_mask_literals_and_comments(new),
+    );
+    let head = |a: &str, b: &str| {
+        a.chars()
+            .zip(b.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum::<usize>()
+    };
+    let start = head(&old, &new);
+    let (old, new) = (&old[start..], &new[start..]);
+    let backwards = |text: &str| text.chars().rev().collect::<String>();
+    let kept = head(&backwards(old), &backwards(new));
+    signature_is_kept
+        && [old, new].iter().all(|text| {
+            let changed = &text[..text.len() - kept];
+            !changed.contains(['?', '{', '}', ';'])
+                && !changed
+                    .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+                    .any(|word| word == "return")
+        })
+}
+
 /// The old and new expression of a changed one-line `return <expression>;` at
 /// the owner's own function level, when the owner can be evaluated on its
 /// call arguments: it declares parameters, never reassigns one, and opens no
@@ -5663,10 +5700,11 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     /// operator that agrees at the compared value. It replaces every other
     /// reading of the arguments.
     pub(crate) operator_differs: Option<TsCallDiffers<'a>>,
-    /// #22299: the same question for any other one-line edit. It only adds to
-    /// the readings of the arguments: a side of the comparison can be computed
-    /// (`value + 1 <= min`), and then no argument spells the boundary.
-    pub(crate) versions_differ: Option<TsCallDiffers<'a>>,
+    /// #22299: whether the changed code alone returns the expected value for
+    /// these arguments, for any other one-line edit of a comparison. It only
+    /// adds to the readings of the arguments: a side of the comparison can be
+    /// computed (`value + 1 <= min`), and then no argument spells the boundary.
+    pub(crate) only_new_returns: Option<TsOnlyNewReturns<'a>>,
 }
 
 /// #22276: whether every tested call returns another value on the old line than
@@ -5730,6 +5768,14 @@ fn differs_beside_tested_calls(
 
 /// Runs both versions of the owner on the arguments of one written call.
 pub(crate) type TsCallDiffers<'a> = &'a dyn Fn(&[String]) -> Option<bool>;
+
+/// Runs both versions of the owner on the arguments of one written call and
+/// compares each result with the expected value.
+pub(crate) type TsOnlyNewReturns<'a> = &'a dyn Fn(&[String], &str) -> Option<bool>;
+
+/// How many different asserted calls of one finding are run (#22299). Each run
+/// reads the owner's file twice, and a file of generated rows holds thousands.
+const MAX_CALLS_RUN: usize = 200;
 
 /// One related test's activation of the changed predicate boundary (#5527).
 /// `Witnessed` when static evidence shows that a strong, family-matching
@@ -5812,12 +5858,12 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         reexport_index,
         witness_literals,
         operator_differs,
-        versions_differ,
+        only_new_returns,
     } = *context;
     let (left, right, nullish_boundary) = match boundary {
         TsPredicateBoundary::NotPredicate => return TypeScriptPredicateActivation::NotApplicable,
         // #22299: running both versions needs no named boundary.
-        TsPredicateBoundary::Unparsed if versions_differ.is_some() => ("", "", false),
+        TsPredicateBoundary::Unparsed if only_new_returns.is_some() => ("", "", false),
         TsPredicateBoundary::Unparsed => return TypeScriptPredicateActivation::Unresolved,
         TsPredicateBoundary::Parsed {
             left,
@@ -5913,6 +5959,11 @@ pub(crate) fn ts_predicate_boundary_row_activation(
     // The boundary input reached an observed owner call, but an
     // expected-side guard refused the assertion: present, not discriminated.
     let mut reached = false;
+    // #22299: an assertion that another statement can skip shows nothing.
+    let runs_straight = only_new_returns.is_some()
+        && super::returned_value_witness::runs_straight_through(&ts_mask_literals_and_comments(
+            &candidate.test.body_text,
+        ));
     for assertion in &candidate.test.assertions {
         let pins_class =
             pin_facts.is_some_and(|facts| facts.credits(&candidate.test.file, assertion));
@@ -6092,8 +6143,15 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                     )
                 })
             };
+            // #22299: the assertion must hold on the changed code and fail on
+            // the old. For an operator edit the run above has answered.
             let read_by_running = !witnessed
-                && versions_differ.is_some_and(|differs| differs(&arguments) == Some(true));
+                && operator_differs.is_none()
+                && runs_straight
+                && assertion.error_payload.is_none()
+                && only_new_returns
+                    .zip(assertion.expected_value_or_variant.as_deref())
+                    .is_some_and(|(returns, expected)| returns(&arguments, expected) == Some(true));
             if !witnessed && !read_by_running {
                 continue;
             }
@@ -6146,6 +6204,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 continue;
             }
             if let Some(expected) = assertion.expected_value_or_variant.as_deref()
+                && !read_by_running
                 && !left.starts_with("typeof ")
                 && expected_side_is_live_at_source(
                     owner,
@@ -13101,6 +13160,27 @@ fn classify_resolved_owner_once(
             workspace_root,
         )
     };
+    let calls_run = std::cell::RefCell::new(std::collections::BTreeMap::new());
+    let only_new_returns = |arguments: &[String], expected: &str| {
+        let call = (arguments.to_vec(), expected.to_string());
+        if let Some(answer) = calls_run.borrow().get(&call) {
+            return *answer;
+        }
+        if calls_run.borrow().len() >= MAX_CALLS_RUN {
+            return None;
+        }
+        let answer = unseen_change::ts_only_new_version_returns(
+            &replaced_line,
+            owner,
+            arguments,
+            expected,
+            workspace_root,
+        );
+        calls_run.borrow_mut().insert(call, answer);
+        answer
+    };
+    let runs_decide = context.single_line_replacement
+        && old_line_text.is_some_and(|old| edits_one_comparison(line, old, line_text, owner));
     let changed_operator = (changed_constant.is_none()
         && context.single_line_replacement
         && probe_shape.family == ProbeFamily::Predicate)
@@ -13176,7 +13256,7 @@ fn classify_resolved_owner_once(
             reexport_index: Some(reexport_index),
             witness_literals,
             operator_differs,
-            versions_differ: context.single_line_replacement.then_some(&call_differs),
+            only_new_returns: runs_decide.then_some(&only_new_returns),
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };
