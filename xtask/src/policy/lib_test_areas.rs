@@ -21,13 +21,13 @@
 //! not such a test module (it would drop production code from a partial
 //! build), a stale shared entry, and a file that names a gated test module
 //! some partial build leaves out while it keeps the file (#20172). Any other
-//! missing gate is only a note: the file still compiles in every partial
-//! build, so concurrent PRs that add test files are not refused.
+//! missing gate is only a note. Such a file compiles whenever its parent
+//! module does, so adding a test file need not block a concurrent PR.
 //!
 //! The hosted Perl step builds a partial library test on purpose (#20418). It
 //! selects tests by the `perl` name filter, so this check also refuses a gated
-//! file that holds a Perl-named test when the step's areas leave it out: the
-//! test would stop running there without any failure.
+//! module that would hide a Perl-named test in its own file or a descendant.
+//! The source check follows written names, without expanding macros.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -187,10 +187,7 @@ pub(crate) fn area_findings(
     for (relative, text) in sources {
         match parse(text) {
             Ok(file) => {
-                if text.starts_with(GATE_PREFIX)
-                    && text.contains(PERL_FILTER)
-                    && holds_perl_named_item(&file)
-                {
+                if text.contains(PERL_FILTER) && holds_perl_named_item(&file) {
                     perl_files.insert(relative.clone());
                 }
                 uses.insert(relative.clone(), file_uses(relative, &file));
@@ -209,20 +206,32 @@ pub(crate) fn area_findings(
                 .to_string(),
         );
     }
-    // libtest names a module by its declaration, even when #[path] mounts
-    // that file or one of its ancestors under a different name.
+    // libtest uses the declared path, including #[path] mounts. An ungated
+    // file still disappears if any enclosing test module is gated.
     let modules = module_files(&uses);
+    let mut perl_areas = BTreeMap::new();
     for (path, file) in &modules {
-        if let Some(file) = file
-            && path.iter().any(|part| part.contains(PERL_FILTER))
-        {
-            perl_files.insert(file.clone());
+        let Some(file) = file else { continue };
+        if !perl_files.contains(file) && !path.iter().any(|part| part.contains(PERL_FILTER)) {
+            continue;
+        }
+        for depth in 1..=path.len() {
+            if let Some(Some(owner)) = modules.get(&path[..depth])
+                && let Some(area) = sources
+                    .get(owner)
+                    .and_then(|source| source.lines().next())
+                    .and_then(gate_area)
+            {
+                perl_areas
+                    .entry(area.to_string())
+                    .or_insert_with(|| file.clone());
+            }
         }
     }
-    let mut perl_areas = BTreeMap::new();
     for (relative, text) in sources {
         let first = text.lines().next().unwrap_or_default();
         let gated = gate_area(first);
+        // Keep direct matches even when a module is absent from the map.
         if let Some(area) = gated
             && (relative.contains(PERL_FILTER) || perl_files.contains(relative))
         {
@@ -240,8 +249,7 @@ pub(crate) fn area_findings(
                 area_for(relative),
                 gate_line(&area_for(relative))
             )),
-            // An ungated test module still compiles in every partial build
-            // (it is only never left out), so it is a note, not a violation.
+            // Without its own gate a test module follows its parent.
             (true, false, None) => notes.push(format!(
                 "{path} has no lib-test area gate; add `{}` as its first line so RIPR_LIB_TEST_AREAS can leave it out of a low-memory build, or list it in {SHARED_PATH} if other areas use it",
                 gate_line(&area_for(relative))

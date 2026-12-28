@@ -253,8 +253,8 @@ Measured on a 4-core, 15 GB container at `-j1`, warm dependencies:
 | shared helpers only (`none`) | 8.8 GB | about 3.5 min | 1,963 |
 
 Give a new `#[cfg(test)]` module file its area gate as its first line. Without
-it the file still compiles, but in every partial build, so it adds memory to
-all of them. `cargo xtask check-architecture` prints a note with the exact line
+it the file compiles in every partial build that includes its parent module.
+`cargo xtask check-architecture` prints a note with the exact line
 for each ungated file. It refuses a gate with the wrong area, and a gate on a
 file that is not a test module. A helper that other areas use goes in
 `policy/lib-test-area-shared.txt` instead.
