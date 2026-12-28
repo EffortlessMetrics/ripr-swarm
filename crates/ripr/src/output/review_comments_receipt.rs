@@ -258,10 +258,6 @@ pub(crate) fn is_completed_receipt(value: &Value) -> bool {
             .limitations
             .iter()
             .all(|l| !l.category.trim().is_empty() && !l.repair_route.trim().is_empty())
-        && receipt
-            .analyzer_version
-            .as_ref()
-            .is_some_and(|version| !version.trim().is_empty())
 }
 
 pub(crate) fn attach_to_json(

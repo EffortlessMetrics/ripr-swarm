@@ -21,16 +21,48 @@ fn run_receipt_deserializes_without_analyzer_version() -> Result<(), String> {
         "non_claims": ["static review guidance is advisory evidence only"],
         "atomic_write_status": "committed"
     });
-    let receipt: ReviewCommentsRunReceipt<String> = serde_json::from_value(value.clone())
+    let receipt: ReviewCommentsRunReceipt<String> = serde_json::from_value(value)
         .map_err(|err| format!("deserialize legacy receipt: {err}"))?;
     if receipt.analyzer_version.is_some() {
         return Err("legacy receipt must deserialize analyzer_version as absent".to_string());
     }
-    if is_completed_receipt(&value) {
-        return Err(
-            "legacy receipt without analyzer_version must not pass is_completed_receipt"
-                .to_string(),
-        );
+    Ok(())
+}
+
+/// Pre-#21666 completed receipts omit `analyzer_version`; admission stays
+/// independent so consumers such as first-useful-action mixed guidance still
+/// read them. Gate evaluate enforces build identity separately (#21666).
+#[test]
+fn legacy_completed_receipt_without_analyzer_version_passes_is_completed_receipt()
+-> Result<(), String> {
+    let root_identity = "/data/work/ripr-checkout";
+    let base_sha = "cccccccccccccccccccccccccccccccccccccccc";
+    let head_sha = "dddddddddddddddddddddddddddddddddddddddd";
+    let reusable_cache_identity = crate::app::review_comments_receipt::reusable_cache_identity(
+        root_identity,
+        base_sha,
+        head_sha,
+    );
+    let value = json!({
+        "schema_version": "0.1",
+        "status": "complete",
+        "root_identity": root_identity,
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "configured_timeout_ms": 60_000,
+        "last_completed_phase": "artifact_io",
+        "active_phase": null,
+        "completed_artifacts": ["comments.json"],
+        "missing_artifacts": [],
+        "reusable_cache_identity": reusable_cache_identity,
+        "limitations": [],
+        "non_claims": ["static review guidance is advisory evidence only"],
+        "atomic_write_status": "committed"
+    });
+    if !is_completed_receipt(&value) {
+        return Err(format!(
+            "legacy completed receipt without analyzer_version must pass is_completed_receipt: {value}"
+        ));
     }
     Ok(())
 }
