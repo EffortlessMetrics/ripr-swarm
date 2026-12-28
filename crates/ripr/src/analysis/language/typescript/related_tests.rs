@@ -6969,7 +6969,7 @@ pub(crate) fn root_relative_mock_names_module(source: &str, module: &str) -> boo
 
 /// Fabrication method shapes that replace a spy's observed value (#4103
 /// shape 4).
-const SPY_FABRICATION_SHAPES: [&str; 15] = [
+const SPY_FABRICATION_SHAPES: [&str; 21] = [
     ".mockReturnValue(",
     ".mockImplementation(",
     ".mockResolvedValue(",
@@ -6987,6 +6987,13 @@ const SPY_FABRICATION_SHAPES: [&str; 15] = [
     ".and.throwError(",
     ".and.resolveTo(",
     ".and.rejectWith(",
+    // ubq: `spy.impl = () => 2`, `spy.next.push(() => 3)` (#21703).
+    ".impl =",
+    ".impl=",
+    ".next =",
+    ".next=",
+    ".next.push(",
+    ".next.unshift(",
 ];
 
 /// #4103 shape 4: `true` when the test body spies on the owner name
@@ -7190,6 +7197,14 @@ pub(crate) fn owner_spy_call_fabricated(body: &str, call_start: usize, after_ope
     let Some(close_rel) = spy_call_close_offset(after_open) else {
         return false;
     };
+    // ubq's `spyOn(object, 'name', impl)` runs `impl` instead of the method. In
+    // Jest and Vitest the third argument is the accessor kind (`'get'`).
+    if super::function_replacement::top_level_arguments(&after_open[..close_rel])
+        .get(2)
+        .is_some_and(|third| !third.trim_start().starts_with(['\'', '"', '`']))
+    {
+        return true;
+    }
     let tail = after_open[close_rel + 1..].trim_start();
     let tail = tail.strip_prefix('?').unwrap_or(tail).trim_start();
     if SPY_FABRICATION_SHAPES
@@ -7388,6 +7403,22 @@ fn spy_call_targets_name(after_open: &str, owner_name: &str) -> bool {
         .rev()
         .find(|literal| !literal.is_empty())
         .is_some_and(|name| name == owner_name)
+        || spied_name_argument(after_open).is_some_and(|name| name == owner_name)
+}
+
+/// The second argument of a `spyOn(` call when it is a plain string literal.
+/// A third argument may hold string literals of its own.
+fn spied_name_argument(after_open: &str) -> Option<&str> {
+    let close = spy_call_close_offset(after_open)?;
+    let name = super::function_replacement::top_level_arguments(&after_open[..close])
+        .get(1)
+        .copied()?
+        .trim();
+    let quote = name
+        .chars()
+        .next()
+        .filter(|ch| matches!(ch, '\'' | '"' | '`'))?;
+    name.strip_prefix(quote)?.strip_suffix(quote)
 }
 
 /// Initializer text of every body-local destructuring that binds the owner

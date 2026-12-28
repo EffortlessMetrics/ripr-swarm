@@ -979,6 +979,8 @@ impl TypeScriptAdapter {
         let mut vitest_lines = std::collections::HashMap::new();
         // Test files whose source names `node:test` (#20823).
         let mut files_naming_node_test = std::collections::HashSet::new();
+        // Test files that import `ubqtest` (#21703).
+        let mut ubq_test_files = std::collections::HashSet::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
         let mut unparsed_tests: Vec<super::unparsed_test_files::UnparsedTestFile> = Vec::new();
         let mut read_failures: Vec<TypeScriptReadFailure> = Vec::new();
@@ -1498,6 +1500,13 @@ impl TypeScriptAdapter {
                 }
                 if source.contains("node:test") {
                     files_naming_node_test.insert(relative.clone());
+                }
+                if tests.first().is_some_and(|test| {
+                    test.imports_in_file
+                        .iter()
+                        .any(|import| import.source == "ubqtest")
+                }) {
+                    ubq_test_files.insert(relative.clone());
                 }
                 let registrations = node_test_registration_lines(relative, source, &tests);
                 if !registrations.is_empty() {
@@ -2428,12 +2437,19 @@ impl TypeScriptAdapter {
                     let names_node_test = best_test
                         .as_ref()
                         .is_none_or(|(file, _)| files_naming_node_test.contains(file));
-                    let test_package =
-                        test_package.map(|discovery| discovery.for_test_file(names_node_test));
-                    let verify_discovery = match route {
-                        VerifyRoute::ChangedPackage => {
-                            Some(pkg_discovery.clone().for_test_file(names_node_test))
+                    let is_ubq_test = best_test
+                        .as_ref()
+                        .is_some_and(|(file, _)| ubq_test_files.contains(file));
+                    let for_test_file = |discovery: PackageDiscovery| {
+                        if is_ubq_test {
+                            discovery.without_runner()
+                        } else {
+                            discovery.for_test_file(names_node_test)
                         }
+                    };
+                    let test_package = test_package.map(for_test_file);
+                    let verify_discovery = match route {
+                        VerifyRoute::ChangedPackage => Some(for_test_file(pkg_discovery.clone())),
                         VerifyRoute::TestPackage => test_package.clone(),
                         VerifyRoute::NoRoute => None,
                     };
@@ -3140,6 +3156,10 @@ pub(in crate::analysis::language::typescript) fn typescript_adapter_excludes_pat
 /// result, so the recovery names what the reader can inspect or rewrite.
 const TEST_EXTRACTION_PARTIAL_RECOVERY: &str = "Some test files (affected items) register tests in shapes the TypeScript extractor does not index; the JSON limitation detail names samples. Check whether they exercise the changed code before trusting a no-path or weak result, or register them as top-level `test`/`it` calls with plain string titles (array-form `.each` is indexed)";
 
+/// The recovery when every unindexed test comes from a runner ripr does not
+/// read: writing the test in another shape would not help (#21703).
+const UNMODELLED_RUNNER_RECOVERY: &str = "Some test files (affected items) import `test`/`it` from a module ripr does not read as a test runner; the JSON limitation detail names samples. Check whether they exercise the changed code before trusting a no-path or weak result";
+
 /// Samples named in a multi-file extraction-partial summary.
 const TEST_EXTRACTION_PARTIAL_SAMPLES: usize = 3;
 
@@ -3152,7 +3172,14 @@ fn test_extraction_partial_summary(
     let recovery = || {
         AnalysisRecovery::new(
             AnalysisRecoveryKind::InspectUnindexedTests,
-            TEST_EXTRACTION_PARTIAL_RECOVERY,
+            if gaps
+                .iter()
+                .all(|gap| gap.shape == tests_extract::UNMODELLED_RUNNER_IMPORT_SHAPE)
+            {
+                UNMODELLED_RUNNER_RECOVERY
+            } else {
+                TEST_EXTRACTION_PARTIAL_RECOVERY
+            },
         )
     };
     match gaps {

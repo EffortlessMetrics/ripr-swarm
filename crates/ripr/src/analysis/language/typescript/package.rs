@@ -87,6 +87,18 @@ impl PackageDiscovery {
         self
     }
 
+    /// The discovery for a test file of a runner that has no command here (ubq,
+    /// #21703). The manifest's framework and package manager may belong to the
+    /// package's other tests, and neither names this file's assertions.
+    pub(crate) fn without_runner(mut self) -> Self {
+        self.framework_hint = None;
+        self.runner_hint = None;
+        self.node_test_from_typings_only = false;
+        self.limitations = resolution_limitations(0, false);
+        self.confidence = resolution_confidence(0, false);
+        self
+    }
+
     /// Produce evidence lines suitable for appending to a `Finding`'s evidence
     /// vector.  The prefix `typescript_package_discovery:` lets the renderer
     /// and test assertions identify these lines without ambiguity.
@@ -1071,10 +1083,15 @@ fn detect_config_file_framework(root: &Path) -> Option<TsFramework> {
 /// is flagged only when `admission::models_runner_source` also says ripr does
 /// not model it, so the recognised set stays owned by admission rather than
 /// by a second hand-maintained list here. Not candidates, because ripr
-/// already reads them: `uvu`, `tape`, `tap`, `@tapjs/*` and `@playwright/test`
+/// already reads them: `uvu`, `ubqtest`, `tape`, `tap`, `@tapjs/*` and `@playwright/test`
 /// (admission's runner modules), and `cypress` and `jasmine` (global
 /// `describe`/`it` registrations).
-const UNMODELLED_RUNNER_CANDIDATES: &[&str] = &["qunit", "zora", "@playwright/experimental-ct-*"];
+const UNMODELLED_RUNNER_CANDIDATES: &[&str] = &[
+    "qunit",
+    "zora",
+    "@playwright/experimental-ct-*",
+    "@japa/runner",
+];
 
 /// Executables of those candidates as a `scripts.test` command word.
 const UNMODELLED_RUNNER_COMMANDS: &[&str] = &["qunit", "zora"];
@@ -1112,6 +1129,7 @@ const RECOGNIZED_RUNNER_COMMANDS: &[&str] = &[
     "bun",
     "tape",
     "uvu",
+    "ubq",
     "tap",
     "playwright",
     "cypress",
