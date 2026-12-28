@@ -317,6 +317,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod response_body_guard;
 mod returned_clause_guard;
 mod returned_closure_count;
 mod returned_literal_pin_guard;
@@ -1778,6 +1779,7 @@ impl TypeScriptAdapter {
         // not reachable by TypeScript imports, so it keeps the workspace-wide
         // partial-extraction disclosure (#10436).
         let mut cross_language_consumed = false;
+        let changes = std::sync::Arc::new(mock_payload_guard::Changes::of(changed_files));
         // #18053: changed test files, and whether any other accepted file
         // changed (production, declaration, or excluded/generated). Only an
         // all-test change is named as evidence only.
@@ -2287,6 +2289,7 @@ impl TypeScriptAdapter {
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
                             context.versions.clone_from(&versions);
+                            context.changes = changes.clone();
                             context.single_owner_replacement = replacements_only
                                 && owner.start_line <= owner.end_line
                                 && counterparts
