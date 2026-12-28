@@ -350,4 +350,28 @@ fn two_returned_functions_are_not_read_as_a_difference() {
     assert_eq!(versions("(() => 1)"), None);
     assert_eq!(versions("{ run: () => 1 }"), None);
     assert_eq!(differ(&source("===", "1"), &source(">=", "1")), Some(true));
+    // `toEqual` passes for both results.
+    let arms = |first: &str, second: &str| {
+        let source = |operator: &str| {
+            format!(
+                "export function f(x: number) {{ return x {operator} 11 ? {first} : {second}; }}"
+            )
+        };
+        differ(&source(">"), &source(">="))
+    };
+    assert_eq!(arms("{ a: 1, b: 2 }", "{ b: 2, a: 1 }"), Some(false));
+    assert_eq!(arms("{ a: 1, b: undefined }", "{ a: 1 }"), Some(false));
+    assert_eq!(arms("{ a: 1, b: null }", "{ a: 1 }"), Some(true));
+    assert_eq!(arms("[1, { a: 1 }]", "[1, { a: 2 }]"), Some(true));
+    // Another function of the file can hand out the inner object.
+    let limits = |held: &str, read: &str| {
+        let source = |operator: &str| {
+            format!(
+                "const c = {held}; export function f(x: number) {{ return x {operator} c.{read}; }}"
+            )
+        };
+        differ(&source(">"), &source(">="))
+    };
+    assert_eq!(limits("{ lim: 11 }", "lim"), Some(true));
+    assert_eq!(limits("{ inner: { lim: 11 } }", "inner.lim"), None);
 }

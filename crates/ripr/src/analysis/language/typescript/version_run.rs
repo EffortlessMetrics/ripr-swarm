@@ -170,7 +170,7 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
             }
             let function = version.owner.clone();
             results.push(version.run.call(&function, input)?);
-            if !version.keeps_shared() {
+            if !version.keeps_shared() || version.run.shared_holds_more {
                 return None;
             }
         }
@@ -180,7 +180,7 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
         if before.holds_function() || after.holds_function() {
             return None;
         }
-        let differ = !before.same(after);
+        let differ = before.always_differs(after);
         budget::is_left().then_some(differ)
     })
     .ok()
