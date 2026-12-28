@@ -734,6 +734,8 @@ still requires the existing
 module and packet checks and leaves the expected value to the test
 author. For a validated packet, compact agent explain keeps the missing
 check even if the related test uses an exact matcher at another input.
+When the default report leads with an unentered return, its next step
+gives the same example. Only the predicate can have a repair packet.
 `crates/ripr/tests/typescript_related_test_reports/added_guard.rs` checks both paths.
 
 A constant-only edit (#18978) keeps the operator and the non-constant side of

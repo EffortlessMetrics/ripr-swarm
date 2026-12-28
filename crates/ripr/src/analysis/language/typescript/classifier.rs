@@ -15006,6 +15006,21 @@ fn classify_resolved_owner_once(
         step
     } else if guard_observer.is_some() && class == ExposureClass::Exposed {
         "TypeScript preview advisory: verify the assertion checks a result that differs when the new guard runs.".to_string()
+    } else if let Some(guard) = guard
+        && !guard.predicate(line)
+        && guard.example.is_some()
+        && class == ExposureClass::ReachableUnrevealed
+        && infection
+            .as_ref()
+            .is_some_and(|i| i.shape == "branch_not_entered")
+    {
+        // The unentered return can be the only row shown by default.
+        // Share the verified input, never the predicate's repair route.
+        format!(
+            "Test `{}` with `{}` and check the result. This input enters the guard and distinguishes the new return from the previous one. This return has no repair packet.",
+            owner.name,
+            guard.label()
+        )
     } else if literal_already_expected && matches!(class, ExposureClass::WeaklyExposed) {
         returned_literal_expected
             .as_ref()

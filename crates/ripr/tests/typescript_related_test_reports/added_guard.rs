@@ -104,6 +104,25 @@ fn run_check(
                 text.contains("\nopen=preview-language evidence is advisory"),
                 "{text}"
             );
+            if let Some(returned) = findings.get(1)
+                && returned["classification"] == "reachable_unrevealed"
+            {
+                let human = rows::run(
+                    root,
+                    &["check", "--format", "human", "--diff", "change.diff"],
+                )?;
+                assert!(human.contains(missing), "{human}");
+                assert!(
+                    returned["recommended_next_step"]
+                        .as_str()
+                        .is_some_and(|step| step.contains(missing))
+                );
+                assert!(returned["typescript_repair_packet"].is_null());
+                assert_eq!(
+                    returned["preview_actionability"]["repair_packet_ready"],
+                    false
+                );
+            }
         } else {
             assert!(
                 text.contains("\nstop=") && !text.contains("\nopen="),
