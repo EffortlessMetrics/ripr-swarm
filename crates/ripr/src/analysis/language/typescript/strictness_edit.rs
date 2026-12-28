@@ -19,7 +19,7 @@ use super::guard_entry_guard::{
 };
 use super::*;
 use oxc_ast::ast::{
-    AssignmentTarget, Expression, ObjectPropertyKind, SimpleAssignmentTarget, Statement,
+    Expression, ObjectPropertyKind, SimpleAssignmentTarget, Statement, VariableDeclarationKind,
 };
 use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, Span};
@@ -132,17 +132,32 @@ impl StrictnessEdit {
         &self.inputs
     }
 
-    /// `f(x)` of an asserted `f(x).kind`, when `kind` is the property that the
-    /// changed value is returned in or an object around it.
+    /// `f(x)` of an asserted `f(x).kind` or `f(x)["kind"]`, when `kind` is the
+    /// property that the changed value is returned in or an object around it.
     pub(crate) fn read_through<'t>(&self, observed: &'t str) -> Option<&'t str> {
-        (1..=self.field.len()).find_map(|depth| {
+        let without = |read: &'t str, name: &str| {
+            let object = if let Some(object) = read.strip_suffix(name) {
+                object.strip_suffix('.')?
+            } else {
+                let (object, key) = read.strip_suffix(']')?.rsplit_once('[')?;
+                let quoted = |quote: char| {
+                    key.strip_prefix(quote)
+                        .and_then(|key| key.strip_suffix(quote))
+                        .is_some_and(|key| key == name)
+                };
+                let is_index = name.bytes().all(|digit| digit.is_ascii_digit());
+                if !(quoted('"') || quoted('\'') || (is_index && key == name)) {
+                    return None;
+                }
+                object.strip_suffix("?.").unwrap_or(object)
+            };
+            Some(object.strip_suffix(['?', '!']).unwrap_or(object).trim_end())
+        };
+        (1..=self.field.len()).rev().find_map(|depth| {
             self.field[..depth]
                 .iter()
                 .rev()
-                .try_fold(observed.trim(), |rest, name| {
-                    let object = rest.strip_suffix(name.as_str())?.strip_suffix('.')?;
-                    Some(object.strip_suffix(['?', '!']).unwrap_or(object).trim_end())
-                })
+                .try_fold(observed.trim(), |rest, name| without(rest, name))
         })
     }
 
@@ -481,8 +496,11 @@ fn equalities_in_owner(
         /// A local that holds the changed value, and the properties that lead
         /// to it.
         local: Option<(String, Vec<String>)>,
-        /// The properties that lead to the changed value, per `return`.
-        fields: Vec<Vec<String>>,
+        /// The properties that lead to the changed value, per `return` of the
+        /// owner; `None` for a later one that returns something else.
+        fields: Vec<Option<Vec<String>>>,
+        /// How many functions are around the node being read.
+        depth: usize,
     }
     impl Equalities<'_> {
         fn holds_one(&self, span: Span) -> bool {
@@ -493,9 +511,21 @@ fn equalities_in_owner(
         /// when it does not hold it.
         fn field(&self, value: &Expression<'_>) -> Option<Vec<String>> {
             let value = value.get_inner_expression();
-            if let Expression::Identifier(name) = value {
+            if let Some(name) = place_name(value) {
                 let (local, field) = self.local.as_ref()?;
-                return (name.name == local.as_str()).then(|| field.clone());
+                return (name == local.as_str()).then(|| field.clone());
+            }
+            if let Expression::ArrayExpression(array) = value {
+                return array
+                    .elements
+                    .iter()
+                    .take_while(|element| !element.is_spread())
+                    .enumerate()
+                    .find_map(|(index, element)| {
+                        let mut field = self.field(element.as_expression()?)?;
+                        field.insert(0, index.to_string());
+                        Some(field)
+                    });
             }
             if let Expression::ObjectExpression(object) = value {
                 return object.properties.iter().find_map(|property| {
@@ -515,7 +545,19 @@ fn equalities_in_owner(
             while let Expression::ParenthesizedExpression(inner) = value {
                 value = &inner.expression;
             }
-            self.fields.extend(self.field(value));
+            // What an inner function returns is not the owner's result.
+            if self.depth == 1 {
+                let field = self.field(value);
+                let later = self
+                    .targets
+                    .iter()
+                    .all(|at| value.span().start as usize > *at);
+                // `return null` has no property that an assertion can read.
+                let nothing = value.is_literal() || value.is_undefined();
+                if field.is_some() || (later && !nothing) {
+                    self.fields.push(field);
+                }
+            }
             if self.holds_one(value.span()) {
                 let text = value.span().source_text(self.source);
                 self.returned = (!text.contains('\n')).then(|| text.to_string());
@@ -547,21 +589,12 @@ fn equalities_in_owner(
         ) {
             if assignment.operator.is_assign()
                 && self.holds_one(assignment.right.span())
-                && let Some(mut field) = self.field(&assignment.right)
+                && let Some(field) = self.field(&assignment.right)
             {
-                self.local = match &assignment.left {
-                    AssignmentTarget::AssignmentTargetIdentifier(name) => {
-                        Some((name.name.to_string(), field))
-                    }
-                    AssignmentTarget::StaticMemberExpression(member) => match &member.object {
-                        Expression::Identifier(name) => {
-                            field.insert(0, member.property.name.to_string());
-                            Some((name.name.to_string(), field))
-                        }
-                        _ => None,
-                    },
-                    _ => None,
-                };
+                self.local = assignment
+                    .left
+                    .as_simple_assignment_target()
+                    .and_then(|target| assigned_place(target, field));
             }
             oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
         }
@@ -577,12 +610,24 @@ fn equalities_in_owner(
             &mut self,
             arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
         ) {
+            self.depth += 1;
             if arrow.expression
                 && let Some(Statement::ExpressionStatement(body)) = arrow.body.statements.first()
             {
                 self.returned(&body.expression);
             }
             oxc_ast_visit::walk::walk_arrow_function_expression(self, arrow);
+            self.depth -= 1;
+        }
+
+        fn visit_function(
+            &mut self,
+            function: &oxc_ast::ast::Function<'a>,
+            flags: oxc_syntax::scope::ScopeFlags,
+        ) {
+            self.depth += 1;
+            oxc_ast_visit::walk::walk_function(self, function, flags);
+            self.depth -= 1;
         }
 
         fn visit_binary_expression(&mut self, binary: &oxc_ast::ast::BinaryExpression<'a>) {
@@ -638,6 +683,7 @@ fn equalities_in_owner(
                     joined: false,
                     local: None,
                     fields: Vec::new(),
+                    depth: 0,
                 };
                 equalities.visit_program(&parsed.program);
                 let deciding = if equalities.joined {
@@ -645,11 +691,11 @@ fn equalities_in_owner(
                 } else {
                     equalities.found.first().map(|(text, _, _)| text.clone())
                 };
-                // Two returns that carry it at different places name neither.
+                // Two returns that differ in where they carry it name neither.
                 let mut fields = equalities.fields;
                 fields.dedup();
                 let field = match fields.as_slice() {
-                    [field] => field.clone(),
+                    [Some(field)] => field.clone(),
                     _ => Vec::new(),
                 };
                 Some((equalities.found, deciding, field))
@@ -657,6 +703,35 @@ fn equalities_in_owner(
             .ok()
             .flatten()
         })
+}
+
+/// The name of a local, or `this`.
+fn place_name<'e>(value: &'e Expression<'_>) -> Option<&'e str> {
+    match value {
+        Expression::Identifier(name) => Some(name.name.as_str()),
+        Expression::ThisExpression(_) => Some("this"),
+        _ => None,
+    }
+}
+
+/// The local that `target` writes to, and the properties that lead to the value
+/// written there, which holds the changed one at `field`.
+fn assigned_place(
+    target: &SimpleAssignmentTarget<'_>,
+    mut field: Vec<String>,
+) -> Option<(String, Vec<String>)> {
+    if let SimpleAssignmentTarget::AssignmentTargetIdentifier(name) = target {
+        return Some((name.name.to_string(), field));
+    }
+    let mut member = target.as_member_expression()?;
+    loop {
+        field.insert(0, member.static_property_name()?.to_string());
+        let object = member.object().get_inner_expression();
+        if let Some(name) = place_name(object) {
+            return Some((name.to_string(), field));
+        }
+        member = object.as_member_expression()?;
+    }
 }
 
 fn is_empty_object(text: &str) -> bool {
@@ -1001,6 +1076,7 @@ fn path_to_comparison(
             let mut path = PathReader {
                 source: text,
                 at: at as u32,
+                value: place.is_some(),
                 read: None,
             };
             path.visit_program(&parsed.program);
@@ -1198,6 +1274,8 @@ impl<'a> Visit<'a> for SkippedArms<'_> {
 struct PathReader<'s> {
     source: &'s str,
     at: u32,
+    /// Whether the edit is one of a value ([`ValueEdit`]), not of a condition.
+    value: bool,
     /// Set by the first function body that holds the comparison.
     read: Option<Option<Vec<GuardCondition>>>,
 }
@@ -1250,8 +1328,13 @@ impl PathReader<'_> {
             }
             Statement::ReturnStatement(_)
             | Statement::ThrowStatement(_)
-            | Statement::ExpressionStatement(_)
-            | Statement::VariableDeclaration(_) => Some(()),
+            | Statement::ExpressionStatement(_) => Some(()),
+            // A `let` that a condition's reader meets is often written again below.
+            Statement::VariableDeclaration(statement)
+                if self.value || statement.kind == VariableDeclarationKind::Const =>
+            {
+                Some(())
+            }
             // The test runs once before the body can write anything.
             Statement::WhileStatement(statement) if holds(statement.test.span(), self.at) => {
                 Some(())

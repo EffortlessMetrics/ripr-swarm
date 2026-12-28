@@ -1093,6 +1093,26 @@ fn a_test_may_read_the_property_the_value_is_returned_in() -> Result<(), String>
             "  };\n  return { kind: 7, r };\n}\n",
             &["expect(isBlank(undefined).r.kind).toBe(false);"],
         ),
+        (
+            literal,
+            end,
+            &["expect(isBlank(undefined)['kind']).toBe(false);"],
+        ),
+        (
+            "  return [7, {\n",
+            "  }];\n}\n",
+            &["expect(isBlank(undefined)[1].kind).toBe(false);"],
+        ),
+        (
+            "  return { kind: {\n",
+            "  } };\n}\n",
+            &["expect(isBlank(undefined).kind.kind).toBe(false);"],
+        ),
+        (
+            "  const r = {\n",
+            "  };\n  if (e) return null;\n  return r;\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(false);"],
+        ),
     ] {
         let reading = read(before, after, checks)?;
         assert!(reading.exposed, "{before}{checks:?}: {reading:?}");
@@ -1141,10 +1161,29 @@ fn a_test_may_read_the_property_the_value_is_returned_in() -> Result<(), String>
             "  };\n  if (!e) return { kind: 7, r };\n  return r;\n}\n",
             &["expect(isBlank(undefined).kind).toBe(7);"],
         ),
+        (
+            "  const r = {\n",
+            "  };\n  if (!e) return { kind: 7 };\n  return r;\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(7);"],
+        ),
+        (
+            "  const r = {\n",
+            "  };\n  const get = () => r;\n  return { kind: 7, get };\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(7);"],
+        ),
     ] {
         let reading = read(before, after, checks)?;
         assert!(!reading.exposed, "{before}{checks:?}: {reading:?}");
     }
+    // A `let` written again below its comparison.
+    let reading = read_edit(
+        &format!("{head}  let r =\n"),
+        "    d == null ? 1 : 2;\n",
+        "    d === null ? 1 : 2;\n",
+        "  r = 7;\n  return r;\n}\n",
+        &["expect(isBlank(undefined)).toBe(7);"],
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
     let member = |line: &str, check: &str| {
         read_edit(
             &format!("{head}  const r: any = {{ other: 7 }};\n"),

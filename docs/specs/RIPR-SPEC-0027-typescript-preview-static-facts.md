@@ -779,18 +779,21 @@ assigned value or object property (`r = d == null ? 1 : 2`, also when the
 comparison stands on a line of its own). A test may read the property the value is
 returned in (`expect(f(undefined).kind)`, or `r.kind` of `const r = f(undefined)`) in
 place of the whole result; a sibling property (`f(undefined).other`) earns nothing.
-The property is known for object literals and for `r.kind = d == null` with a
-later `return r`. These earn no credit there, also when a test passes the input:
+The property is known for object and array literals and for a write such as
+`r.kind = d == null` with a later `return r`. These earn no credit there, also when
+a test passes the input:
 
-- a read of the property when the object is returned inside an array or a call
-  (`[{ kind: d == null }]`, `Object.freeze({ kind: d == null })`), when two
-  returns carry the value at different places, or as part of a larger asserted
-  expression (`f(undefined).kind + 1`);
+- a read of the property when the object is returned inside a call, a spread or
+  `?:` (`Object.freeze({ kind: d == null })`, `{ ...r, a: 1 }`), when a return below
+  the comparison gives anything else but a plain value such as `null`, or as part
+  of a larger asserted expression (`f(undefined).kind + 1`);
+- a declaration of a local by a comparison (`const r = d == null;`), which reads weak
+  as before, and one with `let` or `var` whose comparison stands on its own line;
 - a value joined with `&&` or `||`, except when the equality is itself a
   clause of the whole returned value or arrow body, on one line
   (`return e || d == null;`); a clause that wraps it (`e || (d == null ? 1 : 2)`),
   a group of clauses, a call or a template around it is not read;
-- a method of an object literal, whose parameters are not read;
+- a method or getter of an object literal;
 - a comparison after a `?.` in the same chain (`y?.f(d == null)`), or in the default of a destructured name;
 - the default of a parameter (for an inner function, its call can replace it);
 - a comparison in an inner function (`rows.filter((r) => r.v == null)`,
