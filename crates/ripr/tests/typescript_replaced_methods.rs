@@ -490,6 +490,8 @@ fn a_spy_that_may_be_given_a_value_withholds() -> Result<(), String> {
         "for (const [name, fake] of Object.entries({ apply: () => 90 })) (c as any)[name] = fake;",
         "let held: any = {}; held = c; for (const name of ['apply']) held[name] = () => 90;",
         "const faker = { held: c as any, fake(name: string) { this.held[name] = () => 90; } }; faker.fake('apply');",
+        "jest.resetAllMocks();",
+        "const tracker = t.mock; tracker.method(c, 'apply', () => 90);",
         "Reflect.set(c, 'apply', () => 90);",
         "['apply'].map((name) => (Cart.prototype as any)[name]).forEach((one) => one.mockReturnValue(90));",
         "const spy = vi.spyOn; for (const name of ['apply'] as const) spy(c, name).mockReturnValue(90);",
