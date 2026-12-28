@@ -5663,6 +5663,10 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     /// operator that agrees at the compared value. It replaces every other
     /// reading of the arguments.
     pub(crate) operator_differs: Option<TsCallDiffers<'a>>,
+    /// #22299: the same question for any other one-line edit. It only adds to
+    /// the readings of the arguments: a side of the comparison can be computed
+    /// (`value + 1 <= min`), and then no argument spells the boundary.
+    pub(crate) versions_differ: Option<TsCallDiffers<'a>>,
 }
 
 /// #22276: whether every tested call returns another value on the old line than
@@ -5781,6 +5785,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         reexport_index,
         witness_literals,
         operator_differs,
+        versions_differ,
     } = *context;
     let (left, right, nullish_boundary) = match boundary {
         TsPredicateBoundary::NotPredicate => return TypeScriptPredicateActivation::NotApplicable,
@@ -6055,12 +6060,15 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                     )
                 })
             };
-            if !witnessed {
+            let read_by_running = !witnessed
+                && versions_differ.is_some_and(|differs| differs(&arguments) == Some(true));
+            if !witnessed && !read_by_running {
                 continue;
             }
             // #19510: another clause may keep the changed one from deciding.
             // Running both versions has already read every clause.
             if operator_differs.is_none()
+                && !read_by_running
                 && !super::clause_witness::other_clauses_permit(
                     source_line,
                     left,
@@ -12241,13 +12249,13 @@ fn classify_resolved_owner_once(
     // `return`). Read such a line by its first statement, as the same code
     // formatted over several lines would be read.
     let one_line_function = one_line_function_body(line_text).len() != line_text.len();
-    // A comparison the line reading cannot name (`return a + 1 <= b;`) is still
-    // the comparison the parse found, not a returned value that any exact
-    // assertion observes (#22299).
+    // A comparison the line reading cannot name (`return a + 1 <= b;`), or that
+    // another statement hides, is still the comparison the parse found, not a
+    // value that any exact assertion observes (#22299).
     let one_line_shape = one_line_function
         .then(|| classify_probe_shape_detail(line_text))
         .filter(|shape| {
-            shape.family != ProbeFamily::ReturnValue
+            shape.family == ProbeFamily::Predicate
                 || ast_shape
                     .as_ref()
                     .is_none_or(|parsed| parsed.family != ProbeFamily::Predicate)
@@ -13129,6 +13137,7 @@ fn classify_resolved_owner_once(
             reexport_index: Some(reexport_index),
             witness_literals,
             operator_differs,
+            versions_differ: context.single_line_replacement.then_some(&call_differs),
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };

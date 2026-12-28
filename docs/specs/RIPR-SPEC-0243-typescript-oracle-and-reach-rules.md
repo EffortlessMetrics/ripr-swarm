@@ -3762,6 +3762,10 @@ The declaration, the return and the closing brace may share the changed line
 (`function ok(a, b) { return a + 1 <= b; }`) when the return is the whole body
 and only its expression changed. Such a line keeps the comparison the parse
 found, so an input off the boundary earns nothing (#22299).
+For a one-line edit of a comparison with a computed side (`value + 1 <= min`)
+no argument spells the boundary. When both versions of the function can be run on the
+arguments of an exact assertion and they return different values, that call is a
+boundary witness.
 A negated, loose (`equal`), relational, partial or asymmetric matcher, a
 non-literal expected value or argument, a wrapped or partial read of the
 result, a promise modifier anywhere in the test (whitespace after the dot
