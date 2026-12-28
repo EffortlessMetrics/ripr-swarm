@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 mod default_spy_modules;
 #[cfg(test)]
 mod named_import_tests;
+mod own_default_namespaces;
 
 // ── Re-export index ───────────────────────────────────────────────────────────
 
@@ -57,6 +58,8 @@ pub(crate) struct CrossModuleEntries {
 pub(crate) struct ReExportIndex {
     /// Direct, source-verified receivers of literal default-export spies (#7814).
     default_spy_modules: HashMap<PathBuf, HashMap<String, default_spy_modules::DefaultSpy>>,
+    /// Resolved imports of the test files that replace a `default` (#21730).
+    own_default_imports: HashMap<PathBuf, own_default_namespaces::OwnDefaultImports>,
     /// key: (intermediate_module_norm, exported_name)
     /// value: (original_name, source_module_norm)
     entries: HashMap<(String, String), (String, String)>,
@@ -458,6 +461,7 @@ impl ReExportIndex {
             entry_names_by_module: std::sync::OnceLock::new(),
             class_barrel_locals: std::sync::OnceLock::new(),
             default_spy_modules: HashMap::new(),
+            own_default_imports: HashMap::new(),
             outbound_calls,
             outbound_by_imported: HashMap::new(),
             rename_aliases: HashMap::new(),
@@ -3757,7 +3761,7 @@ pub(crate) fn sort_related_candidates(
 /// share (`src/startOfWeek/index.ts` and `src/startOfWeek/test.ts` share two;
 /// `src/getDefaultOptions/test.ts` shares one). Separators are normalized so
 /// a Windows-shaped path ranks the same as its POSIX form.
-fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
+pub(super) fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
     let owner = normalized_path(owner_file);
     let test = normalized_path(test_file);
     let owner_dirs = owner.rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -7139,11 +7143,23 @@ pub(crate) fn test_fabricates_owner_spy(
     owner: &TypeScriptOwner,
     graph: &ReExportIndex,
 ) -> bool {
+    fabricates_owner_spy_beside(test, owner, &|receiver| {
+        graph.is_other_default_spy(test, owner, receiver)
+    })
+}
+
+/// [`test_fabricates_owner_spy`], where `other_default` names the receivers
+/// whose `default` is the export of another module.
+pub(crate) fn fabricates_owner_spy_beside(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    other_default: &dyn Fn(&str) -> bool,
+) -> bool {
     fabricated_spy(test, &owner.name, |args| {
         owner.exported_as_default
-            && !args.split_once(',').is_some_and(|(receiver, _)| {
-                graph.is_other_default_spy(test, owner, receiver.trim())
-            })
+            && !args
+                .split_once(',')
+                .is_some_and(|(receiver, _)| other_default(receiver.trim()))
     })
 }
 
@@ -10244,6 +10260,8 @@ struct RunResolverCache {
     /// Per-package alias maps (#12754), keyed by the root map digest and the
     /// owning config directory; `None` is the fail-closed verdict.
     nested_alias_maps: HashMap<((u64, u64), PathBuf), NestedAliasVerdict>,
+    /// What each text says to `owner_mentions/callers.rs`.
+    caller_texts: HashMap<CallerTextKey, std::rc::Rc<super::classifier::CallerText>>,
     /// Per-body shadow indexes (#10925), keyed by the body text itself so a
     /// hit can never answer for different source. Bounded by
     /// `MAX_RUN_SHADOW_INDEXES`; past it bodies fall back to the exact
@@ -10390,6 +10408,16 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
         }
     });
     value
+}
+
+/// The alias map in force, the file, and a hash of its text.
+type CallerTextKey = (Option<(u64, u64)>, PathBuf, u64);
+
+pub(super) fn caller_text_memoized(
+    key: &CallerTextKey,
+    compute: impl FnOnce() -> std::rc::Rc<super::classifier::CallerText>,
+) -> std::rc::Rc<super::classifier::CallerText> {
+    run_memoized(key, |cache| &mut cache.caller_texts, compute)
 }
 
 /// Names with exactly one binding anywhere in a parsed test file. Counting

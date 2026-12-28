@@ -92,6 +92,7 @@ mod call_removal_guard;
 #[cfg(test)]
 mod call_removal_tests;
 mod caller_reach;
+mod callback_argument;
 #[cfg(test)]
 mod capability_disposition_tests;
 mod catch_arm_guard;
@@ -255,6 +256,7 @@ mod nullish_chain_guard;
 mod object_member_replacement;
 mod object_rows;
 mod offpath_mocks;
+mod old_owner;
 mod omitted_default_flow;
 #[cfg(test)]
 #[path = "tests/omitted_default_flow_tests.rs"]
@@ -380,6 +382,7 @@ mod issue7813_alias_member_tests;
 #[cfg(test)]
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
+mod private_rename;
 mod registration_tables;
 mod result_reach;
 mod rethrow_wrapper;
@@ -457,6 +460,7 @@ pub(crate) use mock_payload_guard::*;
 pub(crate) use module_entries::*;
 pub(crate) use nullish_chain_guard::*;
 pub(crate) use object_rows::*;
+pub(crate) use old_owner::OldOwner;
 pub(crate) use oracle::*;
 pub(crate) use owners::*;
 pub(crate) use package::*;
@@ -1581,6 +1585,12 @@ impl TypeScriptAdapter {
             &mut local_mock_counts,
         );
         reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
+        reexport_index.index_own_default_namespaces(
+            &all_tests,
+            &source_cache,
+            alias_map_ref,
+            &options.root,
+        );
 
         // A prototype member a loaded module replaces on a class it imports
         // is replaced for every test of the loading file, exactly like a
@@ -1776,6 +1786,8 @@ impl TypeScriptAdapter {
         // all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut any_non_evidence_file = false;
+        let mut known_elsewhere = None;
+        let math_patched_somewhere = std::cell::OnceCell::new();
         // #21412: a file only a type checker reads asks for no test, and its
         // own `test()` calls earn no credit, so it is not a test file. A
         // workspace that was not read completely may hold an importer.
@@ -2060,6 +2072,14 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            // #20251: an unexported name renamed throughout this file.
+            let renamed_lines = private_rename::private_rename_lines(
+                changed,
+                &counterparts,
+                source_by_normalized
+                    .get(&changed_norm)
+                    .map(|source| source.as_str()),
+            );
             // #18988 evaluates one owner before and after its guard changes.
             // Other owners may change independently, but no insertion,
             // deletion or ambiguous pairing may move the owner's lines.
@@ -2068,6 +2088,7 @@ impl TypeScriptAdapter {
                 && counterparts
                     .iter()
                     .all(|(&line, removed)| line == removed.line);
+            let mut old_file: Option<Option<old_owner::OldFile>> = None;
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             // #11250: one facts lookup and one line-table build per
             // changed file, not per added line. `file_facts_cached`
@@ -2156,7 +2177,8 @@ impl TypeScriptAdapter {
                 if !is_probe_candidate(added.line, &added.text) {
                     continue;
                 }
-                if wrapped_header_lines.contains(&added.line) {
+                if wrapped_header_lines.contains(&added.line) || renamed_lines.contains(&added.line)
+                {
                     continue;
                 }
                 // New-declaration guard: the opening line of a NEW function,
@@ -2276,6 +2298,26 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.old_owner = old_file
+                                .get_or_insert_with(|| {
+                                    let source = source_by_normalized.get(&changed_norm)?;
+                                    let (_, facts) = ast_probe_facts.as_ref()?;
+                                    old_owner::OldFile::read(changed, source, &facts.owners, || {
+                                        *math_patched_somewhere.get_or_init(|| {
+                                            source_cache.values().any(|source| {
+                                                literal_eval::may_replace_math(source)
+                                            })
+                                        })
+                                    })
+                                })
+                                .as_ref()
+                                .map(|file| {
+                                    let elsewhere = known_elsewhere.get_or_insert_with(|| {
+                                        old_owner::known_elsewhere(changed_files, &all_owners)
+                                    });
+                                    file.owner(owner, elsewhere)
+                                })
+                                .unwrap_or_default();
                             context.removed_lines_keep_names =
                                 throw_reach::removed_lines_keep_names(
                                     &owner.name,
