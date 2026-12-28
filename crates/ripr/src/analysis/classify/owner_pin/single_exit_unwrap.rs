@@ -15,8 +15,9 @@
 //! `callee_returns_std_result_or_option` uses: the declared head spells the
 //! bare name, no workspace type takes that name, and the owner's file neither
 //! imports another item under it nor binds the constructor names as values,
-//! and no module-level macro call of that file may declare or import the
-//! name ([`macro_made_name`], #21901).
+//! and the owner's module, and each module around it in the file, holds no
+//! macro call other than a standard one that writes no type
+//! ([`macro_made_name`], #21901).
 //! Anything else (a custom type with its own `unwrap`, a path-qualified or
 //! aliased return) keeps the refusal.
 
@@ -63,7 +64,7 @@ pub(super) fn wrapper(
         || [head, opposite]
             .into_iter()
             .any(|constructor| source_binds_value_name(source, constructor))
-        || macro_made_name::module_macro_may_bind(owner_file, source, std_type, index)
+        || macro_made_name::module_macro_may_bind(owner_file, source, owner_start_line, name, index)
     {
         return None;
     }

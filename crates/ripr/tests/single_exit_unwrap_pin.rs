@@ -185,6 +185,15 @@ const BODY_MACRO: Owner = Owner {
     new_tail: "    Some(n + 2)",
 };
 
+/// A macro call in a nested module and one in an `impl`: neither writes an
+/// item of the owner's module.
+const MACRO_ELSEWHERE: Owner = Owner {
+    top: "macro_rules! konst {\n    () => {\n        pub const K: u8 = 1;\n    };\n}\npub mod inner {\n    konst!();\n}\npub struct Meters;\nimpl Meters {\n    konst!();\n}\n",
+    signature: "pub fn bump(n: i32) -> Option<i32> {",
+    old_tail: "    Some(n + 1)",
+    new_tail: "    Some(n + 2)",
+};
+
 /// The class of the return-value finding on the changed tail line.
 fn return_value_class(name: &str, owner: &Owner, body: &str) -> Result<String, String> {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -423,21 +432,32 @@ fn a_macro_that_may_bind_the_standard_name_keeps_the_refusal() -> Result<(), Str
             "{name}: a macro call may have given `Option` another meaning"
         );
     }
-    // A macro call that never meets the name, one inside a function body,
-    // `thread_local!` naming the type, and a local macro that only calls
-    // another harmless one leave the standard type in place.
+    // What a macro call in the owner's module writes is not read, so these
+    // harmless ones withhold the reading too.
     for (name, owner) in [
         ("unrelated_macro", &UNRELATED_MACRO),
-        ("body_macro", &BODY_MACRO),
-        ("thread_local_option", &THREAD_LOCAL_OPTION),
         ("nested_harmless_macro", &NESTED_HARMLESS_MACRO),
         ("macro_type_argument", &MACRO_TYPE_ARGUMENT),
         ("macro_body_type", &MACRO_BODY_TYPE),
     ] {
+        assert_ne!(
+            return_value_class(name, owner, "        assert_eq!(bump(2).unwrap(), 4);")?,
+            "exposed",
+            "{name}: a macro call in the owner's module is not read"
+        );
+    }
+    // A macro call inside a function body, in a nested module or in an
+    // `impl`, and `thread_local!` naming the type, leave the standard type
+    // in place.
+    for (name, owner) in [
+        ("body_macro", &BODY_MACRO),
+        ("thread_local_option", &THREAD_LOCAL_OPTION),
+        ("macro_elsewhere", &MACRO_ELSEWHERE),
+    ] {
         assert_eq!(
             return_value_class(name, owner, "        assert_eq!(bump(2).unwrap(), 4);")?,
             "exposed",
-            "{name}: no module-level macro call meets `Option`"
+            "{name}: no macro call can write a type in the owner's module"
         );
     }
     Ok(())

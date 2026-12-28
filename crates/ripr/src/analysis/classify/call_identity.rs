@@ -134,25 +134,16 @@ type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 pub(super) type ReboundIntegerUseByOwner =
     BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
 
-/// #21901: what the workspace's macro text shows about where a standard
-/// type name can be spelled, read once per index. See
-/// `owner_pin::single_exit_unwrap::macro_made_name`.
+/// #21901: the macro names the workspace defines or renames, read once per
+/// index. See `owner_pin::single_exit_unwrap::macro_made_name`.
 #[derive(Debug, Default)]
 pub(super) struct MacroDefinitions {
     /// Every name a `macro_rules!` defines.
     pub(super) defined: BTreeSet<String>,
     /// Every name a `use .. as name` binds.
     pub(super) aliases: BTreeSet<String>,
-    /// `include` and every name it is renamed to.
-    pub(super) include_names: BTreeSet<String>,
-    /// Some macro text may define macros `defined` does not list.
+    /// Some macro may define macros `defined` does not list.
     pub(super) defines_macros: bool,
-    /// Some macro text places a metavariable where a declaration takes its
-    /// name (`struct $n`, `$kw $n`), or imports beside one.
-    pub(super) places_names: bool,
-    /// Per standard name (`Option`, `Result`): some macro text spells it
-    /// where an expansion could declare or import it.
-    pub(super) suspect: [bool; 2],
 }
 
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
