@@ -2020,7 +2020,7 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    (`Swapper(prices).start()`); a write of `vars(prices)` at module level or in a hook, or through
    `monkeypatch.setitem`; `functools.partial(swap, prices)()`; `vars(prices)` handed
    to `patch.dict`; a string handed to another function (`install("src.prices")`); a path put
-   together from parts (`patch(f"{MODULE}.price")`); a module one helper keeps on
+   together from parts (`patch(f"{MODULE}.price")`); a teardown hook that a setup hook calls; a module one helper keeps on
    an object or in a `global` name and another writes on;
    `prices.__setattr__("price", fake)` at module level or in a hook;
    a class under a computed name when it comes from a call or `Stats.__mro__`; `f = prices.price; f.__code__ = ...`; a helper that is

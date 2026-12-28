@@ -24,7 +24,7 @@
 
 mod code_facts;
 
-use self::code_facts::{Call, CodeFacts, Modules, ParameterWrite, is_false};
+use self::code_facts::{Call, CodeFacts, Modules, ParameterWrite, is_false, names_in};
 use super::super::fixture_substitution::{
     ANY_FIXTURE, fixture_aliases, fixture_decorator, renamed_to,
 };
@@ -99,9 +99,10 @@ impl SetupReplacements {
                 || holders.clone().any(|name| part.handed.contains(*name))
                 || part.on_imports.iter().any(|write| {
                     (!write.in_fixture_rules
-                        || write.second_name.as_deref().is_some_and(|root| {
-                            identifiers(&test.body_text).all(|word| word != root)
-                        }))
+                        || write
+                            .second_name
+                            .as_deref()
+                            .is_some_and(|root| !spells_on(&test.body_text, root)))
                         && write
                             .name
                             .as_deref()
@@ -164,6 +165,7 @@ pub(in super::super) fn attach_setup_replacements(
         on_request: Vec::new(),
         own: BTreeMap::new(),
         functions: BTreeMap::new(),
+        bases: BTreeMap::new(),
         read_functions: 0,
     };
     super::super::module_constants::visit_statements(module, &mut |stmt| {
@@ -207,8 +209,11 @@ struct Outside<'a> {
     own: BTreeMap<String, (CodeFacts, String)>,
     /// What each function and method of the file writes on the objects it
     /// receives, with the names and attributes it spells: one may hand its
-    /// object on. A class stands for its constructor.
+    /// object on. A class stands for the methods that run when it is called or
+    /// entered.
     functions: BTreeMap<String, (BTreeSet<ParameterWrite>, BTreeSet<String>)>,
+    /// The bases of each class of the file, with its metaclass.
+    bases: BTreeMap<String, BTreeSet<String>>,
     /// How many functions were read.
     read_functions: usize,
 }
@@ -249,6 +254,12 @@ impl Outside<'_> {
             Stmt::ClassDef(class) => {
                 self.defined.insert(class.name.to_string());
                 self.read_class_attributes(&class.body);
+                let bases = class.bases.iter();
+                let named = class.keywords.iter().map(|keyword| &keyword.value);
+                self.bases
+                    .entry(class.name.to_string())
+                    .or_default()
+                    .extend(bases.chain(named).flat_map(names_in));
             }
             // `self.prepare = helper`.
             Stmt::Assign(assign) => {
@@ -334,7 +345,12 @@ impl Outside<'_> {
                     !class.is_empty(),
                 ),
                 Stmt::ClassDef(inner) => {
-                    self.shared.read_header(stmt);
+                    // A decorator patches for the tests of the class alone, and
+                    // the fixture rules read it.
+                    let mut header = CodeFacts::default();
+                    header.read_header(stmt);
+                    header.leave_to_fixture_rules(&self.modules);
+                    self.shared.merge(header);
                     self.read_suite(&inner.body, &qualified(&inner.name));
                 }
                 Stmt::Import(_) | Stmt::ImportFrom(_) => {}
@@ -415,7 +431,7 @@ impl Outside<'_> {
             facts.leave_to_fixture_rules(&self.modules);
         }
         self.read_functions += 1;
-        facts.keep_names_apart(self.read_functions, &self.modules);
+        facts.keep_names_apart(stmt, self.read_functions, &self.modules);
         // The runner calls a hook, and a decorator may call what it wraps. A
         // `teardown_module` runs after the tests.
         let is_helper = !is_member
@@ -528,9 +544,18 @@ impl Outside<'_> {
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         let mut found = BTreeSet::new();
         while let Some(name) = pending.pop() {
-            if let Some((writes, words)) = self.functions.get(name)
-                && seen.insert(name)
-            {
+            if !seen.insert(name) {
+                continue;
+            }
+            // `Kit(module)` can run what a base of `Kit` defines.
+            pending.extend(
+                self.bases
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            );
+            if let Some((writes, words)) = self.functions.get(name) {
                 found.extend(writes.iter().cloned());
                 pending.extend(words.iter().map(String::as_str));
             }
@@ -674,6 +699,17 @@ fn requested_names(name: &str, decorator: &Expr) -> Option<Vec<String>> {
         }
     }
     Some(names)
+}
+
+/// Whether `text` reads something of `object`, a name: `object.price`.
+fn spells_on(text: &str, object: &str) -> bool {
+    text.match_indices(object).any(|(at, _)| {
+        text[at + object.len()..].starts_with('.')
+            && !text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|before| before == '.' || is_python_identifier_char(before))
+    })
 }
 
 fn identifiers(text: &str) -> impl Iterator<Item = &str> {

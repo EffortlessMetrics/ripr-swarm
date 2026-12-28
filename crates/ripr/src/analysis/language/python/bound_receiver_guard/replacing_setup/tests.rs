@@ -289,6 +289,11 @@ fn a_function_replaced_on_its_module_withholds() -> Result<(), String> {
         // By a helper that hands the module to a method or a constructor.
         "class Kit:\n    def setup_method(self):\n        self.install(prices)\n\n    def install(self, module):\n        self.swap(module)\n\n    def swap(self, module):\n        module.price = fake\n",
         "class Kit:\n    def __init__(self, module):\n        module.price = fake\n\n\ndef swap(module):\n    Kit(module)\n\n\nswap(prices)\n",
+        "class Base:\n    def __init__(self, module):\n        module.price = fake\n\n\nclass Kit(Base):\n    def __enter__(self):\n        return self\n\n\nwith Kit(prices):\n    pass\n",
+        // A name of the module, read inside a function that reuses it.
+        "row = prices\n\n\ndef swap(row=row):\n    row.price = fake\n\n\nswap()\n",
+        "row = prices\n\n\ndef swap():\n    row.price = fake\n    return lambda row: row\n\n\nswap()\n",
+        "for each in sorted([prices], key=str):\n    each.price = fake\n",
         // By a function of another test file.
         "install(prices)\n",
         "install(src.prices, price=fake)\n",
@@ -326,6 +331,7 @@ fn a_write_on_another_object_leaves_the_function_alone() -> Result<(), String> {
         // Put back after the test.
         "def restore():\n    prices.price = kept\n\n\nclass Kit:\n    def teardown_method(self):\n        restore()\n",
         "TARGET = \"src.prices.price\"\n\n\nclass TestOther:\n    @pytest.fixture(autouse=True)\n    def swapped(self):\n        pytest.MonkeyPatch().setattr(TARGET, fake)\n\n    def test_other(self):\n        assert prices.price(1) == 5\n",
+        "from unittest import mock\n\n\n@mock.patch(\"src.prices.price\", fake)\nclass TestOther:\n    def test_other(self):\n        assert prices.price(1) == 5\n",
         // A file named like the module.
         "@pytest.fixture(autouse=True)\ndef rows():\n    install(\"prices.json\")\n",
         // Another function of the module, and another module.

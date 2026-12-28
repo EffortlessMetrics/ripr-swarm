@@ -3,7 +3,9 @@
 use super::super::super::module_constants::{
     visit_exprs_in_statements, visit_statement_exprs, visit_statements, walk_expr,
 };
-use super::super::{Replaced, callee_text, dotted_name, is_python_identifier_char};
+use super::super::{
+    Replaced, callee_text, compound_suites, dotted_name, is_python_identifier_char,
+};
 use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -154,7 +156,7 @@ impl CodeFacts {
                 self.bound
                     .entry(name.clone())
                     .or_default()
-                    .extend(dotted_names_in(default));
+                    .extend(dotted_names_in(default).into_iter().chain(path_in(default)));
             }
             self.words.insert(name.clone());
             self.parameters.insert(name);
@@ -188,10 +190,12 @@ impl CodeFacts {
         self.parameters.extend(other.parameters);
     }
 
-    /// Give the names this function binds a spelling of their own (`module@7`
+    /// Give the names `stmt`, a function, binds a spelling of their own (`module@7`
     /// for function 7), so that the `module` of another function is not taken
-    /// for this one. Names it imports or declares `global` keep theirs.
-    pub(super) fn keep_names_apart(&mut self, function: usize, modules: &Modules) {
+    /// for this one. Names it imports or declares `global` keep theirs. A name
+    /// that only a scope inside it binds (a nested function, a lambda, a
+    /// comprehension) may be the module's name too.
+    pub(super) fn keep_names_apart(&mut self, stmt: &Stmt, function: usize, modules: &Modules) {
         let own: BTreeSet<String> = self
             .bound
             .keys()
@@ -211,10 +215,25 @@ impl CodeFacts {
         self.bound = std::mem::take(&mut self.bound)
             .into_iter()
             .map(|(name, values)| {
-                let values = values.iter().map(|value| apart(value)).collect();
+                // `def swap(row=row):` reads the name outside.
+                let outer = values
+                    .iter()
+                    .filter(|value| value.split('.').next() == Some(name.as_str()));
+                let values = values
+                    .iter()
+                    .map(|value| apart(value))
+                    .chain(outer.cloned())
+                    .collect();
                 (apart(&name), values)
             })
             .collect();
+        let direct = names_bound_by(stmt);
+        for name in own.difference(&direct) {
+            self.bound
+                .entry(apart(name))
+                .or_default()
+                .insert(name.clone());
+        }
         for call in &mut self.calls {
             for object in &mut call.objects {
                 *object = apart(object);
@@ -240,18 +259,22 @@ impl CodeFacts {
 
     /// Bind a loop's target to the names its iterable may hold as elements.
     fn bind_elements(&mut self, target: &Expr, iterable: &Expr) {
-        const HOLDING_THE_SAME: [&str; 11] = [
+        const HOLDING_THE_SAME: [&str; 15] = [
             "chain",
             "cycle",
             "enumerate",
             "filter",
+            "frozenset",
+            "islice",
             "iter",
             "list",
             "product",
             "reversed",
             "set",
+            "sorted",
             "tuple",
             "zip",
+            "zip_longest",
         ];
         match iterable {
             // `zip(names, [prices])`, and `MODULES.values()`.
@@ -725,7 +748,7 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 
 /// The names `expr` holds: itself, the last name of a dotted one, or those of
 /// a literal container.
-fn names_in(expr: &Expr) -> Vec<String> {
+pub(super) fn names_in(expr: &Expr) -> Vec<String> {
     objects_in(expr)
         .into_iter()
         .filter_map(|object| match object {
@@ -742,6 +765,67 @@ fn dotted_names_in(expr: &Expr) -> Vec<String> {
         .into_iter()
         .filter_map(dotted_name)
         .collect()
+}
+
+/// The parameters of `stmt`, a function, and the names its own statements
+/// assign: not those of a scope inside it.
+fn names_bound_by(stmt: &Stmt) -> BTreeSet<String> {
+    fn add(target: &Expr, names: &mut BTreeSet<String>) {
+        match target {
+            Expr::Name(name) => {
+                names.insert(name.id.to_string());
+            }
+            Expr::Starred(starred) => add(&starred.value, names),
+            Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
+                elts.iter().for_each(|target| add(target, names));
+            }
+            _ => {}
+        }
+    }
+    let (args, body) = match stmt {
+        Stmt::FunctionDef(function) => (&function.args, &function.body),
+        Stmt::AsyncFunctionDef(function) => (&function.args, &function.body),
+        _ => return BTreeSet::new(),
+    };
+    let mut names: BTreeSet<String> = args
+        .posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .map(|arg| arg.def.arg.to_string())
+        .chain(
+            [&args.vararg, &args.kwarg]
+                .into_iter()
+                .flatten()
+                .map(|arg| arg.arg.to_string()),
+        )
+        .collect();
+    let mut suites: Vec<&[Stmt]> = vec![body];
+    while let Some(suite) = suites.pop() {
+        for stmt in suite {
+            match stmt {
+                Stmt::Assign(assign) => {
+                    for target in &assign.targets {
+                        add(target, &mut names);
+                    }
+                }
+                Stmt::AnnAssign(assign) => add(&assign.target, &mut names),
+                Stmt::For(stmt) => add(&stmt.target, &mut names),
+                Stmt::With(stmt) => {
+                    for target in stmt
+                        .items
+                        .iter()
+                        .filter_map(|item| item.optional_vars.as_ref())
+                    {
+                        add(target, &mut names);
+                    }
+                }
+                _ => {}
+            }
+            suites.extend(compound_suites(stmt).into_iter().flatten());
+        }
+    }
+    names
 }
 
 /// Before an import path that a string spells, where dotted names stand.
