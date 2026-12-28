@@ -161,7 +161,6 @@ fn placement(finding: &Finding, raise: &ChangedRaise<'_>) -> Option<Placement> {
     }
     let source = raise.sources.get(&raise.owner.file)?;
     if !raise_leaves_the_function(raise, source)
-        || !gives_the_message(raise, source, message)
         || !shows_its_message(class, raise.sources)
         || !names_the_same_class(class, raise.owner, source)
         || !fails_before_the_edit(raise, source, class, message)
@@ -238,29 +237,75 @@ fn raise_leaves_the_function(raise: &ChangedRaise<'_>, source: &str) -> bool {
         && raise_is_open(&function.body, &text, raise.line, &mut Vec::new()) == Some(true)
 }
 
-/// Whether the changed `raise` hands `message` to its exception as text. The
+/// The line of the text that gives the changed `raise` its `message`. The
 /// check names the first quoted text on the line, which may also stand in a
-/// comment, in a `%` format or in a lookup of the text.
-fn gives_the_message(raise: &ChangedRaise<'_>, source: &str, message: &str) -> bool {
+/// comment, in a `%` format or in a lookup of the text. The raise holds the
+/// text itself, or names a local that the line before it sets.
+fn message_line(raise: &ChangedRaise<'_>, source: &str, message: &str) -> Option<usize> {
     let Ok(Mod::Module(module)) = parse_module_result(&raise.owner.file, source) else {
-        return false;
+        return None;
     };
     let text = SourceText::new(source);
-    let mut gives = false;
+    let mut line = None;
+    let mut set_before: Option<(String, Expr)> = None;
     visit_statements(&module.body, &mut |stmt| {
         if let Stmt::Raise(node) = stmt
             && line_for_range_start(&text, node.range) == raise.line
             && let Some(Expr::Call(call)) = node.exc.as_deref()
         {
-            gives |= call.args.iter().any(|argument| match argument {
-                Expr::JoinedStr(joined) => {
-                    joined.values.iter().any(|part| is_text_with(part, message))
-                }
-                _ => is_text_with(argument, message),
+            let shown = call.args.iter().find_map(|argument| match argument {
+                Expr::Name(name) => set_before
+                    .as_ref()
+                    .filter(|(local, _)| *local == name.id.as_str())
+                    .map(|(_, value)| value)
+                    .filter(|value| gives_text(value, message)),
+                _ => Some(argument).filter(|argument| gives_text(argument, message)),
             });
+            line = shown.map(|shown| line_for_range_start(&text, shown.range()));
         }
+        set_before = match stmt {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [Expr::Name(name)] if runs_just_before(assign, raise, source, &text) => {
+                    Some((name.id.to_string(), assign.value.as_ref().clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
     });
-    gives
+    line
+}
+
+/// Whether `assign` ends on the line before the raise and starts in its
+/// column, so the two run one after the other. On one line with an `if`, the
+/// assignment may not run.
+fn runs_just_before(
+    assign: &ast::StmtAssign,
+    raise: &ChangedRaise<'_>,
+    source: &str,
+    text: &SourceText<'_>,
+) -> bool {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let first = line_for_range_start(text, assign.range);
+    line_for_range_end(text, assign.range) + 1 == raise.line
+        && raise.text.trim_start().starts_with("raise ")
+        && source
+            .lines()
+            .nth(first.saturating_sub(1))
+            .is_some_and(|line| {
+                let start = line.trim_start();
+                indent(line) == indent(raise.text)
+                    && matches!(&assign.targets[..], [Expr::Name(name)]
+                        if start.strip_prefix(name.id.as_str())
+                            .is_some_and(|rest| rest.trim_start().starts_with('=')))
+            })
+}
+
+fn gives_text(expr: &Expr, message: &str) -> bool {
+    match expr {
+        Expr::JoinedStr(joined) => joined.values.iter().any(|part| is_text_with(part, message)),
+        _ => is_text_with(expr, message),
+    }
 }
 
 fn is_text_with(expr: &Expr, message: &str) -> bool {
@@ -541,7 +586,10 @@ fn fails_before_the_edit(
         .values()
         .map(|source| occurrences(source, message))
         .sum();
-    let here = (raise.owner.file.as_path(), raise.line);
+    let Some(line) = message_line(raise, source, message) else {
+        return false;
+    };
+    let here = (raise.owner.file.as_path(), line);
     if occurrences(&owner_text(raise.owner, source), message) != 1
         || everywhere != 1
         || raise

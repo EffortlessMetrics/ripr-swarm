@@ -729,8 +729,9 @@ finding only when all of these hold:
 
 - the missing check is `raises <type> matching "<text>"`, where the text is
   plain, at least four characters long and part of a text literal that the
-  raise hands its exception, and the class shows it to a caller (a builtin
-  that keeps its message, or a project class whose body is empty);
+  raise hands its exception, directly or through a local that the statement
+  just before it sets, and the class shows it to a caller (a builtin that
+  keeps its message, or a project class whose body is empty);
 - the raise leaves the function: the owner is defined once, as an undecorated
   function of a module that takes an argument, and the statement is not in a
   `with`, a `try` body or a `finally`. A method refuses: a library may call it
