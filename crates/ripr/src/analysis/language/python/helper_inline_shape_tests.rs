@@ -127,8 +127,12 @@ fn a_helper_is_read_through_another_helper_and_a_class() -> Result<(), String> {
 fn a_call_whose_meaning_would_change_stays_as_written() -> Result<(), String> {
     check_rows(&[
         // `total` is no longer the import; that is read where it is written.
-        "total = Mock()\n\n\n{PLAIN} >> verify(0, False) => verify(0, False)",
-        "class total:\n    pass\n\n\n{PLAIN} >> verify(0, False) => verify(0, False)",
+        // Asserts alone, called with literals, are read there as in a test.
+        "total = Mock()\n\n\n{LOCAL} >> verify(0, False) => verify(0, False)",
+        "class total:\n    pass\n\n\n{LOCAL} >> verify(0, False) => verify(0, False)",
+        "total = logged(total)\n\n\n{PLAIN} >> verify(0, False) => assert total(0) == False",
+        "total = logged(total)\n\n\n{PLAIN}\n\ndef outer():\n    verify(0, False)\n >> outer() => outer()",
+        "total = logged(total)\n\n\n{PLAIN} >> verify(0, want=False) => verify(0, want=False)",
         "total = Mock()\n\n\ndef verify(run, size):\n    assert run(size)\n >> verify(total, 0) => verify(total, 0)",
         // The helper may be another function by then.
         "{PLAIN}\n\nverify = print\n >> verify(0, False) => verify(0, False)",

@@ -60,6 +60,9 @@ pub(super) struct Helper {
     runs: bool,
     /// Whether it calls something named like a helper of the file.
     pub(super) calls_helpers: bool,
+    /// Whether it reads a name of [`Helpers::replaced`], so that only its
+    /// simplest call is read.
+    replaced: bool,
 }
 
 /// Where in a test a helper call stands.
@@ -72,6 +75,9 @@ pub(super) struct Place<'a> {
     /// Whether a `with`, `try` or decorator around the call may handle what it
     /// raises.
     pub(super) guarded: bool,
+    /// Whether the call is a line of a function of the module that takes and
+    /// binds nothing.
+    pub(super) simple: bool,
 }
 
 struct Parameter {
@@ -195,13 +201,29 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt]) -> Helpers {
             continue;
         }
         let method = scope.0.is_some();
-        if let Some(helper) = read_helper(source, function, method, &defined, &known)
-            && helper.reads.is_disjoint(&replaced)
+        if let Some(mut helper) = read_helper(source, function, method, &defined, &known)
             && !replaced.contains(&scope.1)
         {
+            helper.replaced = !helper.reads.is_disjoint(&replaced);
+            let asserts = |stmt: &Stmt| matches!(stmt, Stmt::Assert(_)) || is_docstring(stmt);
+            let (start, end) = span(*function);
+            if helper.replaced
+                && (method
+                    || !function.body.iter().all(asserts)
+                    || source[start..end].contains(['{', '[']))
+            {
+                continue;
+            }
             by_scope.insert(scope.clone(), helper);
         }
     }
+    // Nor is a call that another helper makes a line of the test.
+    let simple: BTreeSet<String> = by_scope
+        .iter()
+        .filter(|(_, helper)| helper.replaced)
+        .map(|((_, name), _)| name.clone())
+        .collect();
+    by_scope.retain(|_, helper| helper.reads.is_disjoint(&simple));
     let mut called = BTreeSet::new();
     if !by_scope.is_empty() {
         let mentions = Mentions::read(source, body, &by_scope);
@@ -490,6 +512,7 @@ fn read_helper(
         runs: body.runs,
         introduces: body.introduces,
         calls_helpers: body.calls_helpers,
+        replaced: false,
         parameters,
     })
 }
@@ -957,6 +980,14 @@ impl Helpers {
         // A name the helper reads from the module must mean the same in the
         // test.
         if !helper.reads.is_disjoint(place.bound) {
+            return None;
+        }
+        let simple = || {
+            place.simple
+                && call.args.len() == helper.parameters.len()
+                && call.args.iter().all(is_fixed_literal)
+        };
+        if helper.replaced && !simple() {
             return None;
         }
         let arguments = self.arguments(helper, call, place)?;

@@ -206,6 +206,13 @@ fn inline_test(
     let Some(assigned) = names_bound_by(body) else {
         return;
     };
+    let simple = class.is_none()
+        && matches!(function, Stmt::FunctionDef(_))
+        && decorators.is_empty()
+        && parameter_names(args).next().is_none()
+        && body
+            .iter()
+            .all(|stmt| matches!(stmt, Stmt::Expr(_) | Stmt::Assert(_)));
     // `self` is the object of this class only as a method's first parameter.
     let class = class.filter(|_| {
         args.posonlyargs.is_empty()
@@ -306,6 +313,7 @@ fn inline_test(
                 .iter()
                 .any(|(from, to)| *from <= start && end <= *to)
                 || !decorators.iter().all(helpers::is_plain_mark),
+            simple: simple && statement_owns_its_lines(source, start, end),
         };
         let Some(mut text) = helpers.statements(helper, call, &place) else {
             return;
