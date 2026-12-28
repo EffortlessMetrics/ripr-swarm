@@ -342,6 +342,13 @@ fn an_angular_test_bed_that_gives_the_class_relates_its_tests() -> Result<(), St
                 ),
             ),
             (
+                "token-in-two-tests",
+                format!(
+                    "  it('a', () => {{ const TOKEN = new InjectionToken('a'); TestBed.configureTestingModule({{ providers: [{{ provide: TOKEN, useValue: 1 }}] }}); }});\n  it('b', () => {{ const TOKEN = new InjectionToken('b'); TestBed.configureTestingModule({{ providers: [{{ provide: TOKEN, useValue: 2 }}] }}); }});\n{}",
+                    hook("users = TestBed.inject(Users);")
+                ),
+            ),
+            (
                 "mock-other",
                 hook(
                     "TestBed.configureTestingModule({ providers: [Users, MockProviders(Repo)] }); users = TestBed.inject(Users);",

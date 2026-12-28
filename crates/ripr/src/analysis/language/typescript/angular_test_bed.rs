@@ -92,7 +92,7 @@ impl ModuleSetups {
             listed: Vec::new(),
             tokens: Vec::new(),
             bound: HashMap::new(),
-            valued: HashSet::new(),
+            valued: HashMap::new(),
             setups: Self {
                 nest,
                 angular,
@@ -138,8 +138,8 @@ struct Reader<'i> {
     /// How often the file binds each name other than by an import or a class:
     /// a variable at any depth of a pattern, a parameter, a function.
     bound: HashMap<String, i32>,
-    /// Names a declaration gives one value the reader sees.
-    valued: HashSet<String>,
+    /// How many of those bindings are a declaration with a value the reader sees.
+    valued: HashMap<String, i32>,
     setups: ModuleSetups,
 }
 
@@ -151,11 +151,7 @@ impl Reader<'_> {
     /// `true` when the file shows what a token's name stands for. A loop
     /// variable, a parameter or a name taken out of a pattern may be any class.
     fn is_known(&self, token: &str) -> bool {
-        match self.bound.get(token) {
-            None | Some(0) => true,
-            Some(1) => self.valued.contains(token),
-            Some(_) => false,
-        }
+        self.bound.get(token).copied().unwrap_or(0) <= self.valued.get(token).copied().unwrap_or(0)
     }
 
     /// Notes the class that `value` gives a second name. A list of classes is
@@ -280,7 +276,7 @@ impl<'a> Visit<'a> for Reader<'_> {
                     Expression::ComputedMemberExpression(_)
                 )
             {
-                self.valued.insert(name.name.to_string());
+                *self.valued.entry(name.name.to_string()).or_default() += 1;
             }
         }
         walk::walk_variable_declarator(self, declarator);
