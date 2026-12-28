@@ -4033,6 +4033,12 @@ JSON fields:
   line. With
   it, a bare `toThrow()` packet targets `toThrow('<message>')` (RIPR-SPEC-0087
   G-C). Without it, the generic `Error` gets no packet.
+  Pinned error class (#22006): `typescript_error_class_pin: <Class>` evidence
+  names the new class when a change swaps one built-in error class for a
+  sibling, the related tests check only the message, and their calls certainly
+  run the changed `throw`.
+  With it, the packet targets `toThrow(<Class>)` as a second assertion in a
+  test that checks the message (RIPR-SPEC-0087 G-C).
   Derived boundary input (#4215 follow-up): when the finding carries
   `typescript_boundary_input: parameter=<p>;index=<i>;operand=<o>;value=<v>`
   evidence, the analysis side has pinned the call input that hits the
@@ -4070,6 +4076,11 @@ JSON fields:
   the compared value is a local the owner sets itself. A call argument equal
   to the boundary literal is then not shown to hit it, so the packet fails
   closed with the boundary placeholder.
+  `typescript_boundary_local_checks: <count> at <file>:<line>, ...` (#22023)
+  then counts the test lines that hold a related exact assertion whose call
+  arguments and expected value are written out, and gives up to three,
+  closest test file first and its last lines first. They are places to look,
+  not credit.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command
@@ -5103,7 +5114,7 @@ fixtures/ts_static_limit and fixtures/typescript_mocked_module_limit).
 
 - `rust_field_match_selector_unresolved` -- (RIPR-SPEC-0229, additive, #8479) A plain owner-parameter field selects a changed tail match, but the field value at the invocation and whether an assertion observes that invocation's return remain unresolved. Classification stays `weakly_exposed`; canonical repair-gap projection is withheld. Inspect the existing call/assertion before adding a test; this is a named limitation, not exposure credit or resolved test debt.
 
-- `rust_subprocess_binary_reach_unresolved` -- (additive) An integration test invokes a Cargo-built binary, but ripr does not yet map that binary target back to the changed owner. Classification stays `no_static_path`; this is a named limitation, not a subprocess reach or receipt claim.
+- `rust_subprocess_binary_reach_unresolved` -- (additive) An integration test invokes a Cargo-built binary, but ripr does not yet map that binary target back to the changed owner. The class does not change (`no_static_path`, or a class whose related tests are linked by name or file only); this is a named limitation, not a subprocess reach or receipt claim.
 
 - `wrapper_error_binding_unresolved` -- (additive, #3700) A wrapper error conversion (`callee(..).map_err(..)`) takes its error-variant identity from the converted callee, and ripr cannot establish that the boxed conversion preserves that variant. The wrapper-specific producer attaches this discriminator and structured detail to `weakly_exposed` findings. A `reachable_unrevealed` finding with a `no_assertion` consumer may retain secondary wrapper-binding missing text while omitting both optional fields. The seam stays below `exposed`; this is a named limitation, not a coverage or repair claim.
 

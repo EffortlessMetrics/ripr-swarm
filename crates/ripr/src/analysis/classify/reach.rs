@@ -188,9 +188,10 @@ pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
     trait_method_name_is_unshared(caller, index).then_some(caller.name.as_str())
 }
 
-/// [`chain_language_dispatch_caller`] for an owner whose helper chain stopped
-/// before any hop (#20999): `D::from_str` calls the changed `is_valid` on a
-/// local `D`, or two trait methods call it. The first established caller, in
+/// [`chain_language_dispatch_caller`] for an owner whose helper chain holds no
+/// such caller (#20999): it stopped before any hop, or it climbs an ordinary
+/// caller, while `D::from_str` calls the changed `is_valid` on a local `D`, or
+/// two trait methods call it. The first established caller, in
 /// index order, that the language may dispatch to and whose name no other
 /// production trait impl shares.
 pub(in crate::analysis) fn unchained_language_dispatch_caller<'a>(

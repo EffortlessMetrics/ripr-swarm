@@ -49,6 +49,7 @@ mod macro_argument;
 mod own_crate_test_hop;
 mod qualified_hop;
 mod returned_ledger;
+mod typed_call_hop;
 pub(crate) use returned_ledger::{ReturnedLedger, returned_ledger};
 #[cfg(test)]
 mod asserting_entry_tests;
@@ -393,7 +394,12 @@ fn tests_enter_uniqueness_stop(
 ) -> bool {
     match uniqueness_stop_hop(chain, stop_name) {
         Some(function) => {
-            tests_call_function(index, function) || tests_call_unresolved_name(index, stop_name)
+            // A bare call never runs an associated function (#21301).
+            tests_call_function(index, function)
+                || !matches!(
+                    function.item.container,
+                    crate::analysis::facts::FunctionContainer::Inherent { .. }
+                ) && tests_call_unresolved_name(index, stop_name)
         }
         // With no hop resolved, the stop is the chain's own root. When that
         // root is the changed owner, a call spelled through a sibling's own
@@ -1651,6 +1657,32 @@ pub(crate) fn resolve_chain(
     resolve_chain_typed(callee_name, None, index, workspace_complete, visited)
 }
 
+/// #21287: whether an index narrowed to packages answers for a callee the way
+/// a whole one does: it holds the package of every function of the name, and
+/// no file it left out declares the name or the type.
+fn package_scope_settles(callee_name: &str, callee_type: Option<&str>, index: &RustIndex) -> bool {
+    let Some(scope) = index
+        .package_scope
+        .as_deref()
+        .filter(|_| LinkReading::follows_added_links())
+    else {
+        return false;
+    };
+    let mut named = index
+        .functions()
+        .iter()
+        .filter(|function| unraw_identifier(&function.name) == unraw_identifier(callee_name))
+        .peekable();
+    let settles = named.peek().is_some()
+        && named.all(|function| scope.holds_package_of(&function.file))
+        && !scope.may_declare(callee_name)
+        && !callee_type.is_some_and(|ty| scope.may_declare(ty));
+    if settles {
+        LinkReading::note_added_link();
+    }
+    settles
+}
+
 /// [`resolve_chain`] for a callee that may be one of several same-named
 /// functions (#19010). `callee_type` is the impl type of the inherent method
 /// the chain resolved to; with it, a name shared by other types' methods is
@@ -1667,7 +1699,7 @@ fn resolve_chain_typed(
         hops: Vec::new(),
         stop_above: Some(edge),
     };
-    if !workspace_complete {
+    if !workspace_complete && !package_scope_settles(callee_name, callee_type, index) {
         return stopped(
             "helper chain requires a workspace-complete index (the analysis mode indexed a subset)"
                 .to_string(),
@@ -1966,6 +1998,26 @@ fn direct_call_count(text: &str, callee_name: &str) -> usize {
 /// callee with more direct callers declines as before.
 const MAX_MULTI_CALLER_BINDINGS: usize = 8;
 
+/// The chain with hops whose lowest caller comes first in the source, made
+/// reach-only at that caller.
+fn first_bound_chain(chains: &[&HelperChain]) -> Option<HelperChain> {
+    let mut chain = chains
+        .iter()
+        .filter(|chain| !chain.hops.is_empty())
+        .min_by_key(|chain| {
+            chain
+                .hops
+                .first()
+                .map(|hop| (hop.caller.file.clone(), hop.caller.start_line))
+        })
+        .map(|chain| (*chain).clone())?;
+    let lowest = chain.hops.first_mut()?;
+    lowest.multi_site = true;
+    lowest.arguments = Vec::new();
+    lowest.receiver = None;
+    Some(chain)
+}
+
 /// A callee with more than one direct caller (#9329). The chain binds per
 /// resolvable caller: each caller is resolved on its own, and the chain is
 /// the one caller a test actually reaches. A caller no test reaches
@@ -1975,8 +2027,9 @@ const MAX_MULTI_CALLER_BINDINGS: usize = 8;
 /// Fail closed: the chain declines, with the multi-caller edge named, when
 /// no caller is reached, or when the callee has more than
 /// [`MAX_MULTI_CALLER_BINDINGS`] callers. Two callers that are both reached
-/// carry reach only (#21668): which one a test enters through decides a value. A reached caller whose hop does
-/// not bind carries its own stop edge instead of a chain.
+/// carry reach only (#21668): which one a test enters through decides a value.
+/// One reached caller whose hop does not bind carries its own stop edge instead
+/// of a chain.
 fn resolve_multi_caller(
     callee_name: &str,
     callee_type: Option<&str>,
@@ -1996,6 +2049,7 @@ fn resolve_multi_caller(
         return declined("");
     }
     let mut reached: Vec<(HelperChain, bool)> = Vec::new();
+    let mut production_only = true;
     for caller in callers {
         let chain = chain_through_caller(
             caller,
@@ -2027,6 +2081,8 @@ fn resolve_multi_caller(
         // own, so it counts as reached (a test is never a hop).
         let is_test = caller.source_role.registers_executable_test();
         if is_test || tests_call_any(index, &entries) {
+            production_only &=
+                caller.source_role == crate::analysis::facts::FunctionSourceRole::Production;
             reached.push((chain, is_test));
         }
     }
@@ -2077,27 +2133,21 @@ fn resolve_multi_caller(
     // ones. A test that runs either caller runs the callee, whatever each call
     // passes, so the first production caller stands with its hop reach only.
     // Higher up such a hop would unbind the single calls below it (#14918),
-    // and a test that calls the callee itself has a relation of its own.
+    // a test that calls the callee itself has a relation of its own, and a
+    // reached test helper declines as before.
+    //
+    // #21212 (url): one of the reached callers may have no hop of its own, for
+    // example because it writes `Host::<Cow<str>>::parse_cow(..)`. The owner
+    // runs through the others either way, so the first of them stands.
     if visited.is_empty()
         && reached.len() > 1
-        && reached.iter().all(|(chain, is_test)| {
-            let caller = chain.hops.first().map(|hop| &hop.caller.source_role);
-            !is_test && caller == Some(&crate::analysis::facts::FunctionSourceRole::Production)
-        })
+        && production_only
+        && (reached.iter().all(|(chain, _)| !chain.hops.is_empty())
+            || LinkReading::follows_added_links())
     {
-        let place = |chain: &HelperChain| {
-            let hop = chain.hops.first();
-            hop.map(|hop| (hop.caller.file.clone(), hop.caller.start_line))
-        };
-        let mut chains: Vec<&HelperChain> = reached.iter().map(|(chain, _)| chain).collect();
-        chains.sort_by_key(|chain| place(chain));
-        if let Some(first) = chains.first() {
-            let mut chain = (*first).clone();
-            if let Some(hop) = chain.hops.first_mut() {
-                hop.multi_site = true;
-                hop.arguments = Vec::new();
-                hop.receiver = None;
-            }
+        LinkReading::note_added_link();
+        let chains: Vec<&HelperChain> = reached.iter().map(|(chain, _)| chain).collect();
+        if let Some(chain) = first_bound_chain(&chains) {
             return chain;
         }
     }
@@ -2106,6 +2156,68 @@ fn resolve_multi_caller(
         0 => declined("; no related test reaches any of them"),
         1 => reached.remove(0),
         _ => declined("; related tests reach more than one of them"),
+    }
+}
+
+/// Which links from a test through callers to the owner a classification reads.
+///
+/// #21212 follows calls that were not followed: a caller that spells or builds
+/// the owner's type, an entry read by its type's name,
+/// a test written by a macro, a test file with an unrelated crate import, and
+/// an index narrowed to the changed packages. Those links show that a test may
+/// run the owner; the settled ones are the links without them. A type read from
+/// the parent file (#21297) is not among them: it settles which function a
+/// direct call runs, in every reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::analysis) enum LinkReading {
+    All,
+    Settled,
+    /// All links, for a finding whose credit would rest on a name.
+    AllWithoutCredit,
+}
+
+thread_local! {
+    static LINK_READING: std::cell::Cell<LinkReading> =
+        const { std::cell::Cell::new(LinkReading::All) };
+    static ADDED_LINK_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl LinkReading {
+    pub(in crate::analysis) fn current() -> Self {
+        LINK_READING.with(std::cell::Cell::get)
+    }
+
+    /// Whether the links that #21212 added are read.
+    pub(in crate::analysis) fn follows_added_links() -> bool {
+        Self::current() != Self::Settled
+    }
+
+    /// Records that the running classification took a link that #21212 added.
+    pub(in crate::analysis) fn note_added_link() {
+        ADDED_LINK_READ.with(|read| read.set(true));
+    }
+
+    /// Whether the running classification took such a link.
+    pub(in crate::analysis) fn added_link_was_read() -> bool {
+        ADDED_LINK_READ.with(std::cell::Cell::get)
+    }
+
+    /// Runs `read` on these links, and gives the thread back as it was. A
+    /// classification always sets its own: a thread that waits inside one may
+    /// take up another.
+    pub(in crate::analysis) fn within<T>(self, read: impl FnOnce() -> T) -> T {
+        struct Restore(LinkReading, bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                LINK_READING.with(|links| links.set(self.0));
+                ADDED_LINK_READ.with(|read| read.set(self.1));
+            }
+        }
+        let _restore = Restore(
+            LINK_READING.with(|links| links.replace(self)),
+            ADDED_LINK_READ.with(|read| read.replace(false)),
+        );
+        read()
     }
 }
 
@@ -2249,6 +2361,7 @@ fn chain_through_caller(
         if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
             .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
             .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
+            .or_else(|| typed_call_hop::typed_call_hop(caller, callee_name, callee_type, index))
         {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
@@ -2264,6 +2377,7 @@ fn chain_through_caller(
         if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
             .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
             .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
+            .or_else(|| typed_call_hop::typed_call_hop(caller, callee_name, callee_type, index))
         {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
@@ -2571,7 +2685,10 @@ pub(crate) fn test_calls_method_entry(
     use crate::analysis::facts::FunctionContainer;
     chain.hops.iter().enumerate().any(|(at, hop)| {
         let entry = &hop.caller;
-        matches!(entry.item.container, FunctionContainer::Inherent { .. })
+        // Cheapest first: most tests of a workspace never call the name, and
+        // the checks between here and the call itself read signatures.
+        test.calls.iter().any(|call| call.name == entry.name)
+            && matches!(entry.item.container, FunctionContainer::Inherent { .. })
             && !entry.source_role.is_evidence_role()
             && chain.hops[..=at]
                 .iter()
@@ -3479,7 +3596,12 @@ fn test_call_is_shadowed_with(
     call_line: usize,
     own_package_crates: &BTreeSet<String>,
 ) -> bool {
-    if !callee_is_unique_cached(callee, index) {
+    if !callee_is_unique_cached(callee, index)
+        || index
+            .package_scope
+            .as_deref()
+            .is_some_and(|scope| scope.may_declare(callee))
+    {
         return true;
     }
     test_call_is_shadowed_ignoring_uniqueness(index, test, callee, call_line, own_package_crates)

@@ -25,7 +25,7 @@
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{BoundaryActivation, owner_call_names, python_boundary_evidence};
 use super::no_behavior::call_arglists_with_offsets;
-use super::related_tests::PythonRelatedCandidate;
+use super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
 use super::source_utils::SourceText;
 use super::{PythonOracleShape, PythonOwner, PythonTest};
 use crate::domain::{OracleKind, OracleStrength, OwnerKind};
@@ -38,20 +38,23 @@ use std::collections::BTreeMap;
 /// `(test name, assertion text)`, or None when no such assertion exists or
 /// the boundary rule cannot place it.
 pub(super) fn uncredited_bool_assertion_at_boundary(
-    header: (&str, Option<usize>),
+    line_text: &str,
     old_line_text: Option<&str>,
     owner: &PythonOwner,
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    inserted_guard: Option<usize>,
+    added: super::boundary::AddedCode,
 ) -> Option<(String, String)> {
     if owner.owner_kind != Some(OwnerKind::Function) {
         return None;
     }
+    // When a wrapped guard needs two inputs, remember the position of
+    // each promoted test and where its exact companions begin.
+    let mut wrapped = Vec::new();
     // Each related test reduced to its uncredited truthiness assertions on the
     // owner, each re-read as the exact pin it would be for a `bool` owner.
-    let mut promoted: Vec<(PythonTest, usize, usize)> = related_candidates
+    let promoted: Vec<(PythonTest, PythonRelationKind, Option<&str>)> = related_candidates
         .iter()
         .enumerate()
         .filter(|(_, candidate)| candidate.relation.uses_oracle())
@@ -109,11 +112,8 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
                 assertion.oracle_shape = PythonOracleShape::ExactAssertion;
                 true
             });
-            // A wrapped guard can have its other exact check in this same
-            // body. Keep one assertion set per test for the call reader.
-            // Only the promoted prefix may supply the witness below.
-            let count = test.assertions.len();
-            if header.1.is_some() {
+            if added.wrapped.is_some() {
+                wrapped.push((index, test.assertions.len()));
                 test.assertions.extend(
                     candidate
                         .test
@@ -123,35 +123,39 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
                         .cloned(),
                 );
             }
-            Some((test, index, count))
+            Some((test, candidate.relation, candidate.forwarder))
         })
         .collect();
     if promoted.is_empty() {
         return None;
     }
-    // The other input of a wrapped guard can also come from a separate
-    // test. Read the promoted tests in the same order as the candidates,
-    // substituting each by position so a second route cannot borrow it.
-    let mut substitutions = promoted.iter().peekable();
-    let candidates: Vec<_> = related_candidates
-        .iter()
-        .enumerate()
-        .filter_map(|(index, candidate)| {
-            if let Some((test, _, _)) = substitutions.next_if(|(_, at, _)| *at == index) {
-                Some(PythonRelatedCandidate { test, ..*candidate })
-            } else {
-                header.1.is_some().then_some(*candidate)
-            }
-        })
-        .collect();
+    let promoted_candidates =
+        promoted
+            .iter()
+            .map(|(test, relation, forwarder)| PythonRelatedCandidate {
+                test,
+                relation: *relation,
+                forwarder: *forwarder,
+            });
+    let candidates: Vec<_> = if wrapped.is_empty() {
+        promoted_candidates.collect()
+    } else {
+        // Another test can supply the exact check. Preserve every route
+        // and replace only its own test, even when two tests share a line.
+        let mut candidates = related_candidates.to_vec();
+        for ((index, _), candidate) in wrapped.iter().zip(promoted_candidates) {
+            *candidates.get_mut(*index)? = candidate;
+        }
+        candidates
+    };
     let evidence = python_boundary_evidence(
-        header,
+        line_text,
         old_line_text,
         owner,
         owner_source,
         &candidates,
         focus,
-        inserted_guard,
+        added,
     )?;
     // A call that sees the edit away from the boundary leaves the boundary
     // input a valid one to ask for.
@@ -162,8 +166,9 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     }
     // Exact companions help establish the pair, but the advice must name
     // one of the promoted assertions. Keep only that original prefix.
-    for (test, _, count) in &mut promoted {
-        test.assertions.truncate(*count);
+    let mut promoted = promoted;
+    for ((test, _, _), (_, count)) in promoted.iter_mut().zip(wrapped) {
+        test.assertions.truncate(count);
     }
     // The witness must be the asserted call itself, not another owner call in
     // the same test body that the row reader also saw.
