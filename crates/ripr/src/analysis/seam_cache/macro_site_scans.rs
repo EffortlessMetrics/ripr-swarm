@@ -3,11 +3,11 @@
 //! The classifier's workspace macro-site scan parses every candidate file and
 //! walks it for trusted-macro binding sites on every run, a third of a warm
 //! `ripr check` on a large workspace. One file's scan is a pure function of
-//! its text, the scan's name inputs and the answers its two context
-//! callbacks gave (which `mod` declarations resolved, which drop-in crates
-//! verified). An entry stores every distinct callback question with the
-//! answer it got, and the scan's two site lists. A later run reuses
-//! the lists only when the inputs are equal and every recorded question gets
+//! its text, the scan's name inputs and the answers its three context
+//! questions got (which roots name a workspace package, which `mod`
+//! declarations resolved, which drop-in crates verified). An entry stores
+//! every distinct question with the answer it got, and the scan's two site
+//! lists. A later scan reuses the lists only when the inputs are equal and every recorded question gets
 //! the same answer again, so the scan would have taken the same path to the
 //! same result; any difference recomputes from source.
 //!
@@ -32,7 +32,9 @@ use std::sync::OnceLock;
 /// [`PersistedMacroSiteScan`] or the serialized [`MacroBindingSite`] changes
 /// shape. Scan semantics are gated by the analyzer identity, which changes
 /// with every build of different source.
-pub(crate) const MACRO_SITE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.1";
+/// `0.2`: an entry records its package questions, and its name no longer
+/// binds the whole package list (#13738).
+pub(crate) const MACRO_SITE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.2";
 
 const MACRO_SITE_SCAN_DIGEST_DOMAIN: &str = "ripr-cache:MacroSiteScanEnvelope:v1";
 
@@ -45,9 +47,13 @@ const MAX_ENTRY_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PersistedMacroSiteScan {
     /// Byte length of the scanned text. The text itself and the name inputs
-    /// (macro scope crates, union names, per-name queries) are bound by the
-    /// SHA-256 entry name, which only an equal input reproduces.
+    /// (union names, per-name queries) are bound by the SHA-256 entry name,
+    /// which only an equal input reproduces.
     pub(crate) source_len: usize,
+    /// Every distinct "does this root name a workspace package" question and
+    /// its answer. The package list itself is not bound: a list that answers
+    /// these the same way gives the same scan.
+    pub(crate) package_questions: Vec<(String, bool)>,
     /// Every distinct `module_resolved(line, declaration)` question and its
     /// answer.
     pub(crate) module_questions: Vec<(usize, String, bool)>,
@@ -81,14 +87,12 @@ impl MacroSiteScanEnvelope {
 /// build's file in place, which it can neither read nor (write-once) replace.
 pub(crate) fn macro_site_scan_key(
     source: &str,
-    packages: &[&str],
     trusted: &[&str],
     singleton_names: &[&str],
 ) -> String {
     macro_site_scan_key_for(
         crate::build_identity::cache_identity(),
         source,
-        packages,
         trusted,
         singleton_names,
     )
@@ -97,7 +101,6 @@ pub(crate) fn macro_site_scan_key(
 fn macro_site_scan_key_for(
     analyzer_identity: &str,
     source: &str,
-    packages: &[&str],
     trusted: &[&str],
     singleton_names: &[&str],
 ) -> String {
@@ -109,7 +112,7 @@ fn macro_site_scan_key_for(
     frame(MACRO_SITE_SCAN_DIGEST_DOMAIN.as_bytes());
     frame(analyzer_identity.as_bytes());
     frame(source.as_bytes());
-    for list in [packages, trusted, singleton_names] {
+    for list in [trusted, singleton_names] {
         frame(&(list.len() as u64).to_le_bytes());
         for item in list {
             frame(item.as_bytes());

@@ -28,6 +28,13 @@ on:
 permissions:
   contents: read
 
+env:
+  # Git waits forever on a connection that goes silent. One such fetch ended a
+  # merge group's admission and stopped every group behind it (#17438). Give up
+  # after 30 silent seconds; actions/checkout and our own fetches then retry.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
+
 jobs:
   rust-test-shard:
     name: Rust tests shard ${{ matrix.shard }} of 2
@@ -109,7 +116,7 @@ jobs:
           toolchain: ${{ steps.rust_toolchain.outputs.name }}
 
       - name: Install CI tools
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: nextest@0.9.149
           # The pinned prebuilt archive only; never fall back to cargo-binstall.
@@ -297,6 +304,19 @@ jobs:
           fi
           cat "$state/log" 2>/dev/null || true
           df -h /
+
+      # #21160: test programs once came within about 9 GB of filling this disk.
+      # Print what they take and what is left, so growth shows in the log
+      # before a linker crash does. `check-workspace-shape` limits their number.
+      - name: Report the disk the test programs leave
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          # Cargo 1.100 keeps each program in target/debug/build/<package>/<hash>/out.
+          { find target/debug/build target/debug/deps -type f -perm -0100 -size +10M ! -name '*.so' -printf '%s\n' 2>/dev/null | awk '{ n++; s += $1 } END { printf "programs over 10 MB: %d, %.1f GiB\n", n, s / 1073741824 }'; } || true
+          free_gib="$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" || true
+          echo "free disk after the test build: ${free_gib:-unknown} GiB"
+          if [ "${free_gib:-99}" -lt 15 ]; then echo "::warning::only ${free_gib} GiB of disk is left after the test build (#21160)"; fi
 
       # Optional same-job help artifact; package/portable proof keeps normal Cargo.
       - name: Prepare the existing CLI for guide help

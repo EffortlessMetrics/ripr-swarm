@@ -13,6 +13,26 @@ use crate::domain::{
     RepairCardTestKind, RepairCardV1, StaticMovementGoal,
 };
 
+/// A witness limitation in the words of the brief's reader (#20589). JSON and
+/// `--verbose` keep the producer's sentence, and any other limitation is
+/// printed as given.
+fn plain_limit(limit: &str) -> &str {
+    use crate::domain::{
+        WITNESS_LIMIT_NO_ASSERTION, WITNESS_LIMIT_NO_DISCRIMINATOR, WITNESS_LIMIT_NO_FIX_SITE,
+        WITNESS_LIMIT_NO_ORACLE_LINE, WITNESS_LIMIT_NO_ORACLE_TEXT,
+    };
+    match limit {
+        WITNESS_LIMIT_NO_DISCRIMINATOR => "ripr could not name the exact missing check",
+        WITNESS_LIMIT_NO_FIX_SITE => "ripr found no related test for this change",
+        WITNESS_LIMIT_NO_ORACLE_TEXT => "ripr could not read the related test's assertion",
+        WITNESS_LIMIT_NO_ORACLE_LINE => {
+            "ripr does not know which line the related test's assertion is on"
+        }
+        WITNESS_LIMIT_NO_ASSERTION => "ripr has no finished assertion for you to paste",
+        other => other,
+    }
+}
+
 /// The default human card: a short brief a first-time reader can act on.
 /// Every line is projected from a typed card field; nothing is re-derived and
 /// the JSON card is untouched. The ledger rows (producer, subject, non-claim,
@@ -267,7 +287,7 @@ pub(crate) fn agent_card_plain_lines(
         let shown = limits
             .iter()
             .take(2)
-            .map(|limit| limit.trim_end().trim_end_matches('.'))
+            .map(|limit| plain_limit(limit).trim_end().trim_end_matches('.'))
             .collect::<Vec<_>>()
             .join("; ");
         let more = limits.len().saturating_sub(2);

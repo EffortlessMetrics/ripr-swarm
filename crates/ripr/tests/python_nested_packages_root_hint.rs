@@ -1,5 +1,5 @@
-//! #17537: at a repository root with several Python packages below it and
-//! Python not enabled, the not-enabled note suggests `--root <package>`. A run
+//! #17537: at a repository root with several Python packages below it whose
+//! `ripr.toml` leaves Python out (without one it is on, #20828), the not-enabled note suggests `--root <package>`. A run
 //! at that root reads only that package's tests, so the hint must say so; and
 //! when the changed files span two packages it must name both and point back
 //! at enabling Python here instead of picking the first package.
@@ -30,6 +30,7 @@ impl Fixture {
         ));
         let fixture = Self { top };
         for (path, text) in [
+            ("ripr.toml", "[languages]\nenabled = [\"rust\"]\n"),
             (
                 "libs/a/pyproject.toml",
                 "[project]\nname = \"liba\"\nversion = \"0.0.0\"\n",

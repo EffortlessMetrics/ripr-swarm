@@ -1,0 +1,2 @@
+crates/ripr/tests/summary_comment_ledger_row.rs|Command::new|2|summary-comment-ledger-row|#20338: runs git and the built ripr binary's `reports ci-packet` and `pr-comments summary` over a temp Python or TypeScript repository to read the summary comment rows; never runs Python or Node; no network or credential operation.
+crates/ripr/tests/summary_comment_ledger_row.rs|use std::process::Command|1|summary-comment-ledger-row|#20338: imports Command only for the bounded invocations described above.

@@ -1,0 +1,13 @@
+# Registers the match-arm drop-in refusal for renamed assertion crates (#5429) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/match_arm_renamed_assertion_crate.rs::a_renamed_assertion_crate_does_not_expose_the_changed_arm",
+  "crates/ripr/tests/match_arm_renamed_assertion_crate.rs::the_standard_macro_and_the_verified_drop_in_keep_exposing_the_arm",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]
+fixtures = [
+  "fixtures/rust_match_arm_renamed_assertion_crate",
+]
