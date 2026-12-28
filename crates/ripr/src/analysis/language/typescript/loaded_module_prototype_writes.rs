@@ -161,6 +161,8 @@ pub(crate) fn static_member_replaced(test: &TypeScriptTest, owner: &TypeScriptOw
     let class = owner.class_name.as_deref();
     let in_test_file = |holder: &str| {
         Some(holder) == class
+            // `Reflect.set(lib.default, 'total', ..)`
+            || (holder == "default" && owner.class_default_export)
             || test.imports_in_file.iter().any(|import| {
                 import.local == holder
                     && match exported_name(import) {
@@ -493,9 +495,10 @@ fn module_facts(file: &str, source: &str) -> ModuleFacts {
 
 /// The exported name `import` binds, when the statement shows one. A
 /// namespace (`import * as lib`) is not the default export: it holds a class
-/// only when it carries the class's name.
+/// only when it carries the class's name. A whole-module `require` is recorded
+/// as a namespace that imports `default`, and can be the class.
 fn exported_name(import: &TypeScriptImport) -> Option<String> {
-    if import.namespace {
+    if import.namespace && import.imported.is_none() {
         return Some(import.local.clone());
     }
     import.imported.clone().filter(|name| name != "default")

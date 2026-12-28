@@ -336,9 +336,16 @@ fn a_class_forwarded_through_a_dynamic_load_is_replaced() -> Result<(), String> 
 fn a_default_import_replaces_the_class_its_module_leads_to() -> Result<(), String> {
     let own = "import D from '../src/def';\nD.code = () => false;\n";
     let barrel = "import D from '../src/barrel';\nD.code = () => false;\n";
+    let required = "const D = require('../src/def');\nReflect.set(D, 'code', () => false);\n";
+    let import_required = "import D = require('../src/def');\nD.code = () => false;\n";
     let forward = "export { default } from './def';\n";
     for (label, extra) in [
         ("own module", vec![("tests/writer.ts", own)]),
+        ("a renamed require", vec![("tests/writer.ts", required)]),
+        (
+            "a renamed import require",
+            vec![("tests/writer.ts", import_required)],
+        ),
         (
             "through a barrel",
             vec![("src/barrel.ts", forward), ("tests/writer.ts", barrel)],
@@ -347,6 +354,22 @@ fn a_default_import_replaces_the_class_its_module_leads_to() -> Result<(), Strin
         let (class, related) = default_export_verdict(label, &extra)?;
         assert_ne!(class, "exposed", "{label}");
         assert_eq!(related, 0, "{label}");
+    }
+    for replace in [
+        "const D = require('../src/def');\nReflect.set(D, 'code', () => false);",
+        "import * as lib from '../src/def';\nReflect.set(lib.default, 'code', () => false);",
+    ] {
+        let test = test_file(replace, "").replace("{ Def }", "Def");
+        let owner = OWNER.replace("export class", "export default class");
+        let diff = DIFF.replace("export class", "export default class");
+        assert_withheld(
+            replace,
+            &test,
+            &[
+                ("src/def.ts", owner.as_str()),
+                ("change.diff", diff.as_str()),
+            ],
+        )?;
     }
     let store = "const store = { code: 0 };\nexport default store;\n";
     for (label, writer) in [
