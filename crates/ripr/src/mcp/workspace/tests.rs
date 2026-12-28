@@ -4915,20 +4915,43 @@ fn since_previous_never_hides_a_regression_when_a_shared_group_shrinks() {
 
 #[test]
 fn seam_inventory_gather_failure_source_moved_only_for_mid_analysis_drift() -> Result<(), String> {
-    assert!(seam_inventory_gather_failure_source_moved(
-        &AttemptFailure::new(
+    assert!(
+        super::super::repair_card::inventory_gather_failure_source_moved(&AttemptFailure::new(
             CODE_ANALYSIS_FAILED,
             "the seam inventory authority failed during refresh: workspace Rust sources under /tmp changed during analysis; retry the run",
             "retry",
-        )
-    ));
-    assert!(!seam_inventory_gather_failure_source_moved(
-        &AttemptFailure::new(
+        ))
+    );
+    assert!(
+        !super::super::repair_card::inventory_gather_failure_source_moved(&AttemptFailure::new(
             CODE_ANALYSIS_FAILED,
             "the analyzed repository head could not be resolved: missing ref",
             "retry",
-        )
-    ));
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn inventory_authority_failure_keeps_source_moved_when_detail_is_truncated() -> Result<(), String> {
+    let root = std::iter::repeat_n("abcdefgh/".to_string(), 60).collect::<String>();
+    let error = format!(
+        "workspace Rust sources under {root}{} changed during analysis; retry the run",
+        "x".repeat(100)
+    );
+    let failure = super::super::repair_card::inventory_authority_attempt_failure(&error);
+    if failure
+        .detail
+        .contains(super::super::repair_card::SEAM_INVENTORY_CHANGED_DURING_ANALYSIS)
+    {
+        return Err("test root must be long enough to truncate the marker from detail".to_string());
+    }
+    if !super::super::repair_card::inventory_gather_failure_source_moved(&failure) {
+        return Err(format!(
+            "source movement must survive detail truncation: {}",
+            failure.detail
+        ));
+    }
     Ok(())
 }
 

@@ -3303,7 +3303,7 @@ fn run_worktree_check(
                 "the seam inventory could not be gathered ({}): {}",
                 failure.code, failure.detail
             ),
-            source_moved: seam_inventory_gather_failure_source_moved(&failure),
+            source_moved: super::repair_card::inventory_gather_failure_source_moved(&failure),
         }),
         Ok(inventory) => worktree_custody(&output, &findings_sources, &inventory)
             .map(|commitment| (commitment, inventory)),
@@ -3355,20 +3355,6 @@ fn run_worktree_check(
     snapshot.language_view = language_view;
     snapshot.preview_sources = preview_sources;
     Ok(snapshot)
-}
-
-/// Seam inventory refusal when a corpus file changed between hashing and the
-/// inventory read (#21862). The same mid-refresh save family as an established
-/// agreement `Moved` refusal (#17764).
-const SEAM_INVENTORY_CHANGED_DURING_ANALYSIS: &str = "changed during analysis";
-
-/// Whether a seam inventory gather failure means the saved source moved while
-/// `ripr_refresh` ran. Other inventory failures stay withheld custody only.
-fn seam_inventory_gather_failure_source_moved(failure: &AttemptFailure) -> bool {
-    failure.code == CODE_ANALYSIS_FAILED
-        && failure
-            .detail
-            .contains(SEAM_INVENTORY_CHANGED_DURING_ANALYSIS)
 }
 
 /// Why a worktree refresh did not establish custody, and whether the cause is
