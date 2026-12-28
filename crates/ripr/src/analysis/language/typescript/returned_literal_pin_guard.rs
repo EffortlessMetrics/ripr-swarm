@@ -713,10 +713,9 @@ fn owner_named_only_in_checks(
             |check| match (check.observed_start, &check.observed_expression) {
                 (Some(start), Some(observed)) => {
                     let start = start as usize;
-                    (
-                        text.line_for_offset(start),
-                        text.line_for_offset(start + observed.len()),
-                    )
+                    let end =
+                        start + check.observed_file_len.unwrap_or(observed.len() as u32) as usize;
+                    (text.line_for_offset(start), text.line_for_offset(end))
                 }
                 // A substituted table row keeps its line, not its offset.
                 _ => (check.line, check.line),

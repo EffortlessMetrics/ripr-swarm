@@ -84,12 +84,20 @@ fn table_rows_that_read_the_body_stay_exposed() -> Result<(), String> {
             "it.each([2, 3])(\"row %i\", async (n) => {\n  expect((await load(n)).status).toBe(200);\n  expect(await (await load(n)).text()).toContain(\"total\");\n});\n",
         ),
         (
-            "tagged-cell-reads-text",
-            "it.each`\n  n | body\n  ${2} | ${\"total 6\"}\n`(\"row $n\", async ({ n, body }) => {\n  expect(await (await load(n)).text()).toBe(body);\n});\n",
+            "tagged-template-cell-reads-text",
+            "it.each`\n  n | preview\n  ${2} | ${(await load(2)).text()}\n`(\"row $n\", async ({ n, preview }) => {\n  expect((await load(n)).status).toBe(200);\n  expect(preview).toContain(\"6\");\n});\n",
         ),
         (
-            "tagged-title-hooks-sibling",
-            "describe(\"suite\", () => {\n  beforeEach(async () => {\n    await (await load(2)).text();\n  });\n  it.each`\n    n | s\n    ${2} | ${200}\n  `(\"reads $body\", async ({ n, s }) => {\n    expect((await load(n)).status).toBe(s);\n  });\n});\n",
+            "tagged-template-title-reads-text",
+            "it.each`\n  n | s\n  ${2} | ${200}\n`(`row ${(await load(2)).text()} $n`, async ({ n, s }) => {\n  expect((await load(n)).status).toBe(s);\n});\n",
+        ),
+        (
+            "hook-reads-text",
+            "describe(\"suite\", () => {\n  beforeEach(async () => {\n    await (await load(2)).text();\n  });\n  it(\"status\", async () => {\n    expect((await load(2)).status).toBe(200);\n  });\n});\n",
+        ),
+        (
+            "sibling-test-reads-text",
+            "it.each`\n  n | s\n  ${2} | ${200}\n`(\"row $n\", async ({ n, s }) => {\n  expect((await load(n)).status).toBe(s);\n});\nit(\"body sibling\", async () => {\n  expect(await (await load(2)).text()).toContain(\"6\");\n});\n",
         ),
     ] {
         let finding = vitest_workspace(label, test)?;

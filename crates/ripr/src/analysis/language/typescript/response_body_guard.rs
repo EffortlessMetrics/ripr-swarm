@@ -428,16 +428,25 @@ pub(super) fn only_body_free_members_read(
         // Inside `.then((r) => { .. })` the reader writes the owner call for
         // `r`, and other uses of `r` in the callback stay unseen.
         let source = text_of(&candidate.test.file)?;
-        let written = match assertion.observed_start {
-            Some(start) => source.get(start as usize..)?.starts_with(observed),
-            // A table row is read from a copy with its values filled in, so
-            // only the line it stands on is known in the file.
-            None => row_writes_the_call(source, assertion.line, observed, &callees),
+        let member_of = match assertion.observed_start {
+            Some(start) => {
+                let start = start as usize;
+                let tail = source.get(start..)?;
+                if tail.starts_with(observed) {
+                    observed
+                } else {
+                    let len = assertion.observed_file_len? as usize;
+                    source.get(start..start.checked_add(len)?)?
+                }
+            }
+            None => {
+                if !row_writes_the_call(source, assertion.line, observed, &callees) {
+                    return None;
+                }
+                observed
+            }
         };
-        if !written {
-            return None;
-        }
-        body_free_member(&candidate.test.file, observed, &callees)
+        body_free_member(&candidate.test.file, member_of, &callees)
     };
     let confined = super::returned_literal_pin_guard::owner_result_reaches_only(
         owner,

@@ -1380,17 +1380,15 @@ pub(crate) fn reparse_row_assertions(
         bindings,
         returns_to_runner,
     )?;
-    for assertion in &mut assertions {
-        let Some(source) = original_assertions
-            .iter()
-            .find(|other| other.line == assertion.line)
-        else {
-            continue;
-        };
+    if assertions.len() != original_assertions.len() {
+        return None;
+    }
+    for (assertion, source) in assertions.iter_mut().zip(original_assertions.iter()) {
         assertion.observed_start = source.observed_start;
-        assertion
+        assertion.observed_file_len = source
             .observed_expression
-            .clone_from(&source.observed_expression);
+            .as_ref()
+            .map(|expression| expression.len() as u32);
     }
     Some(assertions)
 }
