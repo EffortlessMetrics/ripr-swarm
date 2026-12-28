@@ -217,6 +217,8 @@ fn an_argument_that_may_raise_keeps_its_place() -> Result<(), String> {
             "def test_total():\n    verify(0, missing)\n",
             "verify(0, missing)",
         ),
+    ])?;
+    check_rows(&[
         // `reset()` binds the module's `state` again.
         "state = 0\n\n\ndef reset():\n    global state\n    state = 1\n\n\ndef verify(size):\n    reset()\n    assert total(size)\n >> verify(state) => verify(state)",
     ])
@@ -459,6 +461,8 @@ fn what_surrounds_a_call_is_read_before_it_is_replaced() -> Result<(), String> {
             "@pytest.mark.xfail(raises=ValueError)\ndef test_total():\n    verify(0, Item(-1))\n",
             "verify(0, Item(-1))",
         ),
+    ])?;
+    check_rows(&[
         "def verify(step, size):\n    step()\n    assert total(size)\n >> size = 0\ndef step():\n    nonlocal size\n    size = 1\nverify(step, size) => size = 0|def step():|nonlocal size|size = 1|verify(step, size)",
     ])?;
     check_calls(

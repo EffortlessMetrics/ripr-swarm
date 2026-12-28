@@ -141,6 +141,7 @@ fn a_stand_in_other_code_can_rewire_is_refused() -> Result<(), String> {
         "@pytest.fixture(autouse=True)\ndef spy():\n    fee.configure_mock(side_effect=demo.fee)\n\n\n",
         "def wire(target):\n    target.side_effect = demo.fee\n\n\ndef test_first():\n    wire(fee)\n\n\n",
         "def wire():\n    fee.side_effect = demo.fee\n    return 1\n\n\ndef test_first():\n    assert wire()\n\n\n",
+        "class TestB:\n    def setup_method(self):\n        self.wire()\n\n    def wire(self):\n        fee.side_effect = demo.fee\n\n\n",
         // One call of a mock hands back the object the next call does.
         "def test_first():\n    fee(1).amount = demo.fee(10)\n\n\n",
     ];

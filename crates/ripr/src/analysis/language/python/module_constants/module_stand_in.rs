@@ -127,6 +127,7 @@ pub(super) fn stand_ins_called(
     let Some(tokens) = name_tokens(source) else {
         return none();
     };
+    let uncalled = uncalled_functions(&module, &tokens);
     // A name some other code may rewire is not a stand-in, and a test that
     // spells it is then not closed either. Each round drops a name or ends.
     const ROUNDS: usize = 8;
@@ -141,7 +142,7 @@ pub(super) fn stand_ins_called(
             .filter(|(_, calls)| calls.is_some())
             .map(|(function, _)| function.range.clone())
             .collect();
-        let rewired = rewired(&module, &tokens, &replaced, &closed);
+        let rewired = rewired(&module, &tokens, &replaced, &closed, &uncalled);
         if rewired.is_empty() {
             let by_line: HashMap<usize, (&TestFunction<'_>, &BTreeSet<&str>)> = functions
                 .iter()
@@ -794,8 +795,8 @@ fn name_tokens(source: &str) -> Option<Vec<NameToken>> {
 
 /// The functions nothing in the file runs: only their own `def`, or another
 /// such function, names them. A helper written into its tests is one: its
-/// statements are judged there (#21506). A hook or a runner's method that is
-/// called by name reaches no production code (`hooks_are_inert`).
+/// statements are judged there (#21506). A hook or a base class may still run
+/// one, so only a plain call of a stand-in in it is set aside, not wiring.
 fn uncalled_functions(module: &ModuleReading<'_>, tokens: &[NameToken]) -> Vec<Range<usize>> {
     let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
     for token in tokens {
@@ -840,6 +841,7 @@ fn rewired(
     tokens: &[NameToken],
     replaced: &BTreeMap<&str, Replacement>,
     closed: &[Range<usize>],
+    uncalled: &[Range<usize>],
 ) -> BTreeSet<String> {
     let binding_ranges = module
         .statements
@@ -850,16 +852,16 @@ fn rewired(
                 || replaced.values().any(|found| found.statement == *index)
         })
         .map(|(_, stmt)| usize::from(stmt.range().start())..usize::from(stmt.range().end()));
-    let mut known = uncalled_functions(module, tokens);
-    known.extend(closed.iter().cloned().chain(binding_ranges));
+    let mut known: Vec<Range<usize>> = closed.iter().cloned().chain(binding_ranges).collect();
     known.sort_by_key(|range| range.start);
+    let never_runs = |at: usize| uncalled.iter().any(|range| range.contains(&at));
     tokens
         .iter()
         .filter(|token| {
             !token.other
                 && replaced
                     .get(token.name.as_str())
-                    .is_some_and(|found| !(token.call && found.stateless))
+                    .is_some_and(|found| !(token.call && (found.stateless || never_runs(token.at))))
         })
         .filter(|token| {
             let after = known.partition_point(|range| range.start <= token.at);
