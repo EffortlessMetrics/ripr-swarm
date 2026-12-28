@@ -223,6 +223,7 @@ fn a_reject_reference_handed_on_stays_a_site_that_may_carry_any_message() {
         "run().then(resolve).catch(reject)",
         "run().then(resolve, reject)",
         "stream.on('error', reject)",
+        "o. function(reject)",
         "listen((ok, fail = reject) => fail(ok))",
     ] {
         let owner = format!(

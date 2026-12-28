@@ -569,10 +569,20 @@ fn a_message_that_keeps_its_null_guard_earns_no_exact_credit() -> Result<(), Str
         r#"new HttpError("no " + user?.name)"#,
         r#"new HttpError("none " + user?.name)"#,
     );
+    let fallback = guarded(
+        r#"new HttpError(user ? user.name : "none")"#,
+        r#"new HttpError(user ? user.name : "nobody")"#,
+    );
+    let beside = guarded(
+        r#"new HttpError(`no ${user && user.name + "!"}`)"#,
+        r#"new HttpError(`no ${user && user.name + "?"}`)"#,
+    );
     assert_class(
         &[
             ("conditional", &choice, file(REJECTS_NULL)),
             ("optional chain", &chain, file(REJECTS_NULL)),
+            ("the other arm", &fallback, file(REJECTS_NULL)),
+            ("text beside the read", &beside, file(REJECTS_NULL)),
         ],
         "weakly_exposed",
     )
@@ -611,5 +621,34 @@ export async function load(n: number): Promise<number> {
             ("first argument", &message, test),
         ],
         "exposed",
+    )
+}
+
+/// Controls: the name means the built-in class where the error is thrown.
+#[test]
+fn a_built_in_error_named_elsewhere_earns_no_exact_credit() -> Result<(), String> {
+    let elsewhere = wrapped(
+        r#"import type { Error } from "./errors";
+export function text<Error>(value: Error): Error {
+  return value;
+}
+export function echo(Error: string): string {
+  try {
+    return Error;
+  } catch (Error) {
+    return "";
+  }
+}
+export async function load(n: number): Promise<number> {
+  if (n < 0) {
+    throw @@;
+  }
+  return n;
+}
+"#,
+    );
+    assert_class(
+        &[("other scopes", &elsewhere, file(REJECTS_CODE))],
+        "weakly_exposed",
     )
 }

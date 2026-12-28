@@ -791,7 +791,7 @@ fn follows_function_keyword(before: &str) -> bool {
     let keyword = |text: &str| {
         let text = text.strip_suffix('*').map_or(text, str::trim_end);
         text.strip_suffix("function")
-            .is_some_and(|head| !head.ends_with(|c: char| is_word(c) || c == '.'))
+            .is_some_and(|head| !head.ends_with(is_word) && !head.trim_end().ends_with(['.', '#']))
     };
     keyword(before) || {
         let head = before.trim_end_matches(is_word);
