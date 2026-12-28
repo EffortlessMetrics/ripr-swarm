@@ -7368,11 +7368,14 @@ fn spy_variable_fabricates(body: &str, variable: &str) -> bool {
 /// Whether the argument list after `spyOn(` names `owner_name` as the spied
 /// method. Only the spyOn call's own argument list is scanned (up to its
 /// matching close paren), so a `.mockReturnValue("...")` chained after the
-/// call can never be mistaken for the spied name. The method name is the LAST
-/// string literal of the argument list — `spyOn(module, 'name')` and
-/// `spyOn(require('path'), 'name')` both put it there. Bounded so an
+/// call can never be mistaken for the spied name. The method name is the
+/// second argument when that is a string literal, whatever strings a third
+/// argument holds; otherwise the last string literal of the list. Bounded so an
 /// unterminated call cannot run away.
 fn spy_call_targets_name(after_open: &str, owner_name: &str) -> bool {
+    if let Some(name) = spied_name_argument(after_open) {
+        return name == owner_name;
+    }
     let bounded: String = after_open.chars().take(500).collect();
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
@@ -7416,7 +7419,6 @@ fn spy_call_targets_name(after_open: &str, owner_name: &str) -> bool {
         .rev()
         .find(|literal| !literal.is_empty())
         .is_some_and(|name| name == owner_name)
-        || spied_name_argument(after_open).is_some_and(|name| name == owner_name)
 }
 
 /// The second argument of a `spyOn(` call when it is a plain string literal.

@@ -979,7 +979,7 @@ impl TypeScriptAdapter {
         let mut vitest_lines = std::collections::HashMap::new();
         // Test files whose source names `node:test` (#20823).
         let mut files_naming_node_test = std::collections::HashSet::new();
-        // Test files that import `ubqtest` (#21703).
+        // Test files that import `test` from `ubqtest` (#21703).
         let mut ubq_test_files = std::collections::HashSet::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
         let mut unparsed_tests: Vec<super::unparsed_test_files::UnparsedTestFile> = Vec::new();
@@ -1502,9 +1502,9 @@ impl TypeScriptAdapter {
                     files_naming_node_test.insert(relative.clone());
                 }
                 if tests.first().is_some_and(|test| {
-                    test.imports_in_file
-                        .iter()
-                        .any(|import| import.source == "ubqtest")
+                    test.imports_in_file.iter().any(|import| {
+                        import.source == "ubqtest" && import.imported.as_deref() == Some("test")
+                    })
                 }) {
                     ubq_test_files.insert(relative.clone());
                 }

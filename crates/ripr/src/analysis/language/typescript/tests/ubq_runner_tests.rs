@@ -287,10 +287,39 @@ fn a_getter_ubq_replaces_by_a_computed_key_is_not_credited() -> Result<(), Strin
     Ok(())
 }
 
+/// Findings of a review bot on PR #22409.
+#[test]
+fn ubq_replacement_and_identity_details() -> Result<(), String> {
+    let api = "export const api = {\n  big(n: number) {\n    return n >= 10;\n  },\n  other() { return 1; },\n};\n";
+    let related = |setup: &str| {
+        let test = format!(
+            "import {{ assert, beforeEach, spyOn, stub, test }} from 'ubqtest'\nimport {{ api }} from '../src/t.ts'\n{setup}\ntest('b', () => {{\n  assert.equal(api.big(10), true)\n}})\n"
+        );
+        analyze(PACKAGE, api, &test).map(|(finding, _)| finding.related_tests.len())
+    };
+    assert_eq!(related("")?, 1);
+    assert_eq!(
+        related("beforeEach(() => { stub(api, 'other', () => 2) })")?,
+        1
+    );
+    assert_eq!(
+        related("beforeEach(() => { spyOn(api, 'big', () => true) })")?,
+        0
+    );
+    assert_eq!(related("spyOn(api, 'big', () => true)")?, 0);
+    assert_eq!(related("const k = 'big'\nstub(api, k, () => true)")?, 0);
+
+    // The replacement's own strings do not name the replaced member.
+    let test = "import { assert, spyOn, test } from 'ubqtest'\nimport { big } from '../src/t.ts'\nconst log = { line: () => '' }\ntest('b', () => {\n  spyOn(log, 'line', () => 'big')\n  assert.equal(big(10), true)\n})\n";
+    let (finding, _) = analyze(PACKAGE, BIG, test)?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
 /// A Vitest file that only mentions ubq keeps its own runner.
 #[test]
 fn a_comment_that_names_ubq_changes_no_runner() -> Result<(), String> {
-    let test = "// ubqtest later\nimport { assert, test } from 'vitest'\nimport { big } from '../src/t.ts'\ntest('b', () => {\n  assert.strictEqual(big(50), true)\n})\n";
+    let test = "// ubqtest later\nimport { any } from 'ubqtest'\nimport { assert, test } from 'vitest'\nimport { big } from '../src/t.ts'\ntest('b', () => {\n  assert.strictEqual(big(50), true)\n})\n";
     let (finding, _) = analyze(r#"{"devDependencies":{"vitest":"4"}}"#, BIG, test)?;
     assert!(
         finding
