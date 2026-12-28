@@ -2,8 +2,8 @@
 //! comment and the annotation (#20330, #20331).
 //!
 //! An `exposed` change is not counted for manual review, and a counted row
-//! names its class, changed line and possible miss. Every step runs the real
-//! binary through `reports ci-packet`.
+//! names its class, changed line, possible miss and any safe next step.
+//! Tests run the real binary through `reports ci-packet`.
 
 #![cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 
@@ -12,6 +12,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const LABEL: &str = "Changed-line findings requiring manual review";
+const TS_PACKAGE: &str =
+    "{\"name\":\"p\",\"version\":\"0.0.0\",\"devDependencies\":{\"vitest\":\"1.0.0\"}}\n";
 const PYTHON_BEFORE: &str = "def is_big(n):\n    return n > 10\n";
 const PYTHON_AFTER: &str = "def is_big(n):\n    return n >= 10\n";
 const PYTHON_BOUNDARY_TEST: &str = "from pkg.m import is_big\n\n\ndef test_big():\n    assert is_big(11) == True\n    assert is_big(10) == True\n    assert is_big(9) == False\n";
@@ -104,6 +106,20 @@ fn surfaces(base: &[(&str, &str)], change: &[(&str, &str)]) -> Result<Surfaces, 
     let head = git(root, &["rev-parse", "HEAD"])?.trim().to_string();
 
     let annotations = ripr(root, &["reports", "ci-packet", "--root", "."])?;
+    let report = std::fs::read_to_string(root.join("target/ripr/review/comments.json"))
+        .map_err(|error| error.to_string())?;
+    let report: serde_json::Value =
+        serde_json::from_str(&report).map_err(|error| error.to_string())?;
+    assert_eq!(report["analysis_scope"]["scope"], "gap_ledger_artifact");
+    assert_eq!(report["run_receipt"]["head_sha"], head);
+    assert_eq!(report["comments"], serde_json::json!([]));
+    assert_eq!(report["summary_only"], serde_json::json!([]));
+    assert!(report["suppressed"].as_array().is_some_and(|rows| {
+        !rows.is_empty()
+            && rows
+                .iter()
+                .all(|row| row["finding"]["classification"].is_string())
+    }));
     write(root, &[("target/comments-api.json", "[[]]")])?;
     ripr(
         root,
@@ -144,6 +160,150 @@ fn guidance_notices(annotations: &str) -> Vec<&str> {
         .lines()
         .filter(|line| line.contains("title=RIPR targeted test guidance::"))
         .collect()
+}
+
+/// RIPR-SPEC-0046, #20331. Check the actual notice and both manual-review
+/// rows. A generic instruction elsewhere in the report is not the next step
+/// for this finding.
+fn assert_manual_guidance(seen: &Surfaces, file: &str, expected: &[&str]) -> Result<(), String> {
+    let notices = guidance_notices(&seen.annotations);
+    assert_eq!(notices.len(), 1, "{}", seen.annotations);
+    assert!(
+        notices[0].starts_with(&format!("::notice file={file},line=2,")),
+        "{notices:?}"
+    );
+    let headline = seen
+        .summary
+        .split_once(&format!("**{LABEL}: 1.**\n"))
+        .and_then(|(_, rows)| rows.lines().next())
+        .ok_or_else(|| format!("missing summary row: {}", seen.summary))?;
+    assert!(
+        headline.starts_with(&format!("- `{file}:2`: ")),
+        "{headline}"
+    );
+    let body = seen.comment.as_deref().ok_or("no summary comment")?;
+    let comment = body
+        .lines()
+        .find(|line| line.starts_with(&format!("{LABEL}: 1. First: `{file}:2`")))
+        .ok_or_else(|| format!("missing comment row: {body}"))?;
+    assert!(!body.contains("No repair card"), "{body}");
+    assert!(!seen.summary.contains("No repair card"), "{}", seen.summary);
+    assert!(!body.contains("Start the top repair"), "{body}");
+    for row in [notices[0], headline, comment] {
+        for text in expected {
+            assert!(row.contains(text), "missing {text:?} in {row}");
+        }
+        assert!(!row.contains("No repair card"), "{row}");
+        assert!(!row.contains("missing check:"), "{row}");
+        assert!(!row.contains("Add a call whose input"), "{row}");
+        assert!(!row.contains("ripr agent repair"), "{row}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_python_project_without_tests_gets_the_first_test_step() -> Result<(), String> {
+    let seen = surfaces(
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"pkg\"\nversion = \"0\"\n",
+            ),
+            ("pkg/__init__.py", ""),
+            ("pkg/m.py", PYTHON_BEFORE),
+        ],
+        &[("pkg/m.py", PYTHON_AFTER)],
+    )?;
+    assert_manual_guidance(
+        &seen,
+        "pkg/m.py",
+        &[
+            "no_static_path in is_big: ",
+            "return n >= 10",
+            "ripr found no Python tests",
+            "add a test that calls the changed owner",
+        ],
+    )
+}
+
+#[test]
+fn a_python_boundary_without_an_input_keeps_the_inspection_step() -> Result<(), String> {
+    let seen = surfaces(
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"pkg\"\nversion = \"0\"\n",
+            ),
+            ("pkg/__init__.py", ""),
+            ("pkg/a.py", "def foo(a, b):\n    return a > b.size\n"),
+            (
+                "tests/test_a.py",
+                r#"from types import SimpleNamespace
+from pkg.a import foo
+
+def get_item():
+    return SimpleNamespace(size=3)
+
+def test_foo():
+    assert foo(5, get_item()) == True
+"#,
+            ),
+        ],
+        &[("pkg/a.py", "def foo(a, b):\n    return a >= b.size\n")],
+    )?;
+    assert_manual_guidance(
+        &seen,
+        "pkg/a.py",
+        &[
+            "weakly_exposed in foo: ",
+            "return a >= b.size",
+            "static evidence cannot bind",
+            "Inspect the related test inputs",
+            "check whether it distinguishes this boundary change",
+        ],
+    )
+}
+
+/// Reduced from the withTrailingSlash edit in #20331. The existing exact
+/// assertion may already catch the change. Do not ask for a second one.
+#[test]
+fn a_strong_typescript_check_is_inspected_before_adding_an_input() -> Result<(), String> {
+    let before = r#"export function withTrailingSlash(input = ""): string {
+  return input.endsWith("/") ? input : input + "/";
+}
+"#;
+    let after = r#"export function withTrailingSlash(input = ""): string {
+  return input.endsWith("/") || input === "" ? input : input + "/";
+}
+"#;
+    let seen = surfaces(
+        &[
+            ("package.json", TS_PACKAGE),
+            ("src/utils.ts", before),
+            (
+                "test/trailing.test.ts",
+                r#"import { expect, test } from "vitest";
+import { withTrailingSlash } from "../src/utils";
+
+test("falsy value", () => {
+  expect(withTrailingSlash()).toBe("/");
+});
+"#,
+            ),
+        ],
+        &[("src/utils.ts", after)],
+    )?;
+    assert_manual_guidance(
+        &seen,
+        "src/utils.ts",
+        &[
+            "weakly_exposed in withTrailingSlash: ",
+            r#"return input.endsWith("/") || input === "" ? input : input + "/";"#,
+            "is missing or falsy",
+            "check by hand whether that test already notices this change",
+            "only if it does not, exercise the changed branch with an input that flips it",
+        ],
+    )
 }
 
 #[test]
@@ -192,36 +352,23 @@ fn an_unreached_python_change_is_counted_and_named() -> Result<(), String> {
             ("tests/test_m.py", PYTHON_BOUNDARY_TEST),
         ],
     )?;
-    let row = "no_static_path in scale: ";
-    let comment = seen.comment.ok_or("no summary comment")?;
-    assert!(
-        comment.contains(&format!("{LABEL}: 1. First: `pkg/a.py:2`")),
-        "{comment}"
-    );
-    for surface in [&comment, &seen.summary] {
-        assert!(surface.contains(row), "{surface}");
-        assert!(surface.contains("return n >= 3"), "{surface}");
-        assert!(
-            surface.contains("no Python test that references"),
-            "{surface}"
-        );
-        assert!(!surface.contains("No repair card"), "{surface}");
-    }
-    let notices = guidance_notices(&seen.annotations);
-    assert_eq!(notices.len(), 1, "{}", seen.annotations);
-    assert!(notices[0].contains("file=pkg/a.py,line=2,"), "{notices:?}");
-    assert!(notices[0].contains(row), "{notices:?}");
-    Ok(())
+    assert_manual_guidance(
+        &seen,
+        "pkg/a.py",
+        &[
+            "no_static_path in scale: ",
+            "return n >= 3",
+            "no Python test that references",
+            "Check the existing tests before adding",
+        ],
+    )
 }
 
 #[test]
 fn an_unreached_typescript_change_names_the_class_and_changed_line() -> Result<(), String> {
     let seen = surfaces(
         &[
-            (
-                "package.json",
-                "{\"name\":\"p\",\"version\":\"0.0.0\",\"devDependencies\":{\"vitest\":\"1.0.0\"}}\n",
-            ),
+            ("package.json", TS_PACKAGE),
             (
                 "src/calc.ts",
                 "export function isBig(n: number): boolean {\n  return n > 10;\n}\n",
@@ -232,10 +379,14 @@ fn an_unreached_typescript_change_names_the_class_and_changed_line() -> Result<(
             "export function isBig(n: number): boolean {\n  return n >= 10 || n < -10;\n}\n",
         )],
     )?;
-    let comment = seen.comment.ok_or("no summary comment")?;
-    assert!(comment.contains(&format!("{LABEL}: 1.")), "{comment}");
-    assert!(comment.contains("no_static_path in isBig: "), "{comment}");
-    assert!(comment.contains("return n >= 10 || n < -10"), "{comment}");
-    assert!(!comment.contains("No repair card"), "{comment}");
-    Ok(())
+    assert_manual_guidance(
+        &seen,
+        "src/calc.ts",
+        &[
+            "no_static_path in isBig: ",
+            "return n >= 10 || n < -10",
+            "ripr found no TypeScript or JavaScript tests",
+            "add a test that calls the changed owner",
+        ],
+    )
 }
