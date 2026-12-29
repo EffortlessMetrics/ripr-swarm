@@ -207,12 +207,6 @@ fn removed_runs<'a>(
     runs
 }
 
-/// New-side added lines that hold no code: blank, a lone bracket, or comment
-/// text, read with the block comment state the candidate file has where each
-/// added run starts, so the body rows of a block comment count whatever they
-/// start with. A statement after a closed comment (`/* note */ return
-/// value;`) is code, and so is every line of an unreadable candidate file
-/// (#15913).
 /// Removed lines that held no code, read from the old side of the diff the
 /// same way [`added_lines_without_code`] reads added lines on the new side.
 pub(super) fn removed_lines_without_code(
@@ -244,6 +238,12 @@ pub(super) fn removed_lines_without_code(
     without_code
 }
 
+/// New-side added lines that hold no code: blank, a lone bracket, or comment
+/// text, read with the block comment state the candidate file has where each
+/// added run starts, so the body rows of a block comment count whatever they
+/// start with. A statement after a closed comment (`/* note */ return
+/// value;`) is code, and so is every line of an unreadable candidate file
+/// (#15913).
 pub(super) fn added_lines_without_code(
     changed: &ChangedFile,
     new_source: Option<&str>,

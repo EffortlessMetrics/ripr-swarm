@@ -305,9 +305,6 @@ fn declares_its_own(declaration: &Declaration<'_>) -> bool {
     }
 }
 
-/// The arguments of the one `owner(...)` call that `observed` makes, alone or
-/// as the body of a parameterless function. `None` when an argument runs code
-/// of its own, which could throw first.
 /// Whether `local` names the owner in a call, including `import { area as compute }`.
 fn callee_names_owner(
     local: &str,
@@ -326,6 +323,9 @@ fn callee_names_owner(
     !super::related_tests::enclosing_scope_shadows(test, &import.local)
 }
 
+/// The arguments of the one `owner(...)` call that `observed` makes, alone or
+/// as the body of a parameterless function. `None` when an argument runs code
+/// of its own, which could throw first.
 fn call_arguments(
     owner: &str,
     observed: &str,
