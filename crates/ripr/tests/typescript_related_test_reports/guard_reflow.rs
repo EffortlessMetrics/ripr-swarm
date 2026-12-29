@@ -219,3 +219,20 @@ fn comments_and_large_literals_do_not_make_an_unchanged_exit_an_edit() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn a_leading_comment_keeps_the_current_guard_visible() -> Result<(), String> {
+    for (old, new) in [
+        (INLINE, "  /* limit */ if (v > 11) {\n    return 1;\n  }"),
+        (
+            "  /* limit */ if (v > 10) {\n    /* same */ return 1;\n  }",
+            "  /* limit */ if (v > 11) return 1;",
+        ),
+    ] {
+        no_credit(&predicate(old, new, "0", "expect(f(12)).toBe(1);")?);
+        let changed = predicate(old, new, "0", "expect(f(11)).toBe(0);")?;
+        assert_eq!(changed["classification"], "exposed", "{changed}");
+        no_packet(&changed);
+    }
+    Ok(())
+}

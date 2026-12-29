@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(in super::super) struct Guard {
     sites: BTreeMap<usize, Site>,
-    pub(super) reflowed: bool,
+    pub(in super::super) reflowed: bool,
     pub(super) return_only: bool,
     pub(super) example: Option<(String, i64)>,
     observations: BTreeMap<assertions::TestKey, usize>,
@@ -59,6 +59,20 @@ pub(in super::super) fn trivia(text: &str) -> bool {
 }
 
 impl<'a> Changes<'a> {
+    /// The usual line filter skips a leading block comment. A parsed guard
+    /// after it still needs an owner check before its return can be folded.
+    pub(in super::super) fn commented_header<'s>(
+        &self,
+        line: usize,
+        text: &'s str,
+    ) -> Option<&'s str> {
+        if self.reflow?.start != line || !matches!(self.sites.get(&line), Some(Site::Predicate)) {
+            return None;
+        }
+        let (_, code) = text.trim_start().strip_prefix("/*")?.split_once("*/")?;
+        code.trim_start().starts_with("if").then_some(code)
+    }
+
     pub(in super::super) fn new(
         changed: &ChangedFile,
         source: &str,
