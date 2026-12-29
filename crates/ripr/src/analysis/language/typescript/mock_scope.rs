@@ -112,7 +112,7 @@ fn with_candidates<'a>(
         changes: context.changes.clone(),
         removed_lines_keep_names: context.removed_lines_keep_names,
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
-        tested_callers: context.tested_callers.clone(),
+        tested_callers: std::sync::Arc::clone(&context.tested_callers),
         collection_member_scan: context.collection_member_scan.for_same_run(),
         computed_module_load: context.computed_module_load.clone(),
         caller_reach: context.caller_reach.clone(),

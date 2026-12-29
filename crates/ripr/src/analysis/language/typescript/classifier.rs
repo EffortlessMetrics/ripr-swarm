@@ -12135,12 +12135,13 @@ pub(crate) fn classify_change_with_alias_state(
             owner.file.as_path() == file || normalized_path(&owner.file) == changed_file
         })
         .find(|owner| line >= owner.start_line && line <= owner.end_line)?;
+    let relation_index = RelationIndex::empty();
     let context = owner_line_context(
         owner,
         all_tests,
         workspace_root,
         reexport_index,
-        &RelationIndex::empty(),
+        &relation_index,
         alias_map,
     );
     classify_resolved_owner(
@@ -12210,8 +12211,8 @@ pub(crate) struct OwnerLineContext<'a> {
     /// `no_static_path` finding says so.
     pub(crate) cross_module_fan_in_limited: bool,
     /// Exports that call the owner and that a test asserts on, when other
-    /// tests call the owner itself (`tested_callers`).
-    pub(crate) tested_callers: Vec<String>,
+    /// tests call the owner itself.
+    pub(crate) tested_callers: std::sync::Arc<TestedCallers<'a>>,
     /// #18940: the owner read once as a lookup collection, for the rows that
     /// name a member no source spells.
     pub(crate) collection_member_scan: CollectionMemberScan,
@@ -12271,7 +12272,7 @@ pub(crate) fn owner_line_context<'a>(
     all_tests: &'a [TypeScriptTest],
     workspace_root: Option<&Path>,
     reexport_index: &ReExportIndex,
-    relation_index: &RelationIndex,
+    relation_index: &'a RelationIndex,
     alias_map: Option<&TsAliasMap>,
 ) -> OwnerLineContext<'a> {
     let related_candidates = related_test_candidates(
@@ -12283,15 +12284,7 @@ pub(crate) fn owner_line_context<'a>(
         relation_index,
     );
     let mock_paths = mock_paths_from_candidates(&related_candidates);
-    let tested_callers = tested_callers(
-        owner,
-        &related_candidates,
-        all_tests,
-        workspace_root,
-        reexport_index,
-        alias_map,
-        relation_index,
-    );
+    let tested_callers = TestedCallers::beside(&related_candidates, all_tests, relation_index);
     // One relation-index enumeration feeds both named-limitation scans
     // (#10925); each used to enumerate the same candidates itself.
     let index_candidates = relation_index.candidates(owner, all_tests);
@@ -12330,7 +12323,7 @@ pub(crate) fn owner_line_context<'a>(
         changes: std::sync::Arc::default(),
         removed_lines_keep_names: false,
         cross_module_fan_in_limited: false,
-        tested_callers,
+        tested_callers: std::sync::Arc::new(tested_callers),
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
         caller_reach: None,
@@ -14873,18 +14866,25 @@ fn classify_resolved_owner_once(
     // keeps the remedy that names it.
     let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
         && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
+    // The callers are looked up only here, after everything cheaper: reading
+    // each test of each caller is the costly part (#22007).
+    let tested_callers = || {
+        context
+            .tested_callers
+            .of(owner, workspace_root, reexport_index, alias_map)
+    };
     let tested_caller_unknown = static_limit.is_none()
         && matches!(verdict.class, ExposureClass::WeaklyExposed)
         && (ladder_exposed || returned_expression_unexercised || literal_already_expected)
         && !is_constant
-        && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
+        && (context.cross_module_fan_in_limited || !tested_callers().is_empty());
     if tested_caller_unknown {
         verdict.class = ExposureClass::StaticUnknown;
         verdict.observe_state = StageState::Unknown;
         verdict.discriminate_state = StageState::Unknown;
         verdict.missing = vec![ts_tested_caller_summary(
             &owner.name,
-            &context.tested_callers,
+            tested_callers(),
             verdict.missing.first().map_or("", String::as_str),
         )];
     }
@@ -16753,10 +16753,15 @@ fn ts_tested_caller_summary(owner: &str, callers: &[String], gap: &str) -> Strin
         .take(NAMED)
         .map(|caller| format!("`{caller}`"))
         .collect();
-    let through = match (named.is_empty(), callers.len().saturating_sub(NAMED)) {
-        (true, _) => "many functions of other modules".to_string(),
-        (false, 0) => named.join(", "),
-        (false, more) => format!("{} and {more} more", named.join(", ")),
+    // The callers of other modules were too many to follow (#13592).
+    if named.is_empty() {
+        return format!(
+            "More than {MAX_CROSS_MODULE_ENTRIES} functions of other modules call `{owner}`, and ripr did not check whether tests of them notice the change, so it is not established either way. For the tests that call `{owner}` itself: {gap}"
+        );
+    }
+    let through = match callers.len().saturating_sub(NAMED) {
+        0 => named.join(", "),
+        more => format!("{} and {more} more", named.join(", ")),
     };
     format!(
         "Other tests reach `{owner}` through its callers ({through}), and static evidence cannot confirm whether they notice the change, so it is not established either way. For the tests that call `{owner}` itself: {gap}"

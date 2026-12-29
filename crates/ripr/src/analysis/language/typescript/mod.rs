@@ -580,7 +580,7 @@ fn changed_owner_line_context<'a>(
     all_tests: &'a [TypeScriptTest],
     workspace_root: &Path,
     reexport_index: &related_tests::ReExportIndex,
-    relation_index: &relation_index::RelationIndex,
+    relation_index: &'a relation_index::RelationIndex,
     reach_limits: OwnerReachLimits<'_>,
     module_graph: &offpath_mocks::ModuleGraphInputs<'_>,
 ) -> OwnerLineContext<'a> {

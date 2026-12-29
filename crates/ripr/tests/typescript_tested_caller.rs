@@ -40,7 +40,7 @@ struct Edit {
 type Files = &'static [(&'static str, &'static str)];
 
 /// The one finding on the edited line when `src/m.test.ts` is `test`.
-fn finding_of(edit: &Edit, test: &str, files: Files) -> Result<Value, String> {
+fn finding_of(edit: &Edit, test: &str, files: &[(&str, &str)]) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-tested-caller-{}-{}",
@@ -526,4 +526,20 @@ it("reads", () => {
         "weakly_exposed",
         "pin the previous value",
     )
+}
+
+/// More callers in other modules than ripr follows, and no test of any: the
+/// finding says that ripr did not look, not that such tests exist (#22007).
+#[test]
+fn callers_past_the_limit_are_not_called_tested() -> Result<(), String> {
+    let callers: String = (0..33)
+        .map(|at| format!("export function g{at}(n: number) {{\n  return f(n) + {at};\n}}\n"))
+        .collect();
+    let callers = format!("import {{ f }} from \"./m\";\n{callers}");
+    let finding = finding_of(&DOUBLE, BLIND, &[("src/g.ts", &callers)])?;
+    let missing = finding["missing"].to_string();
+    assert_eq!(finding["classification"], "static_unknown", "{missing}");
+    assert!(missing.contains("did not check"), "{missing}");
+    assert!(!missing.contains("Other tests reach"), "{missing}");
+    Ok(())
 }
