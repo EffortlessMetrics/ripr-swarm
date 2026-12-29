@@ -26,10 +26,13 @@ use crate::analysis::language::python::discriminators::{
 use crate::analysis::language::python::related_tests::{
     PythonRelatedCandidate, python_text_hides_code,
 };
+use crate::analysis::language::python::module_constants::visit_statements;
 use crate::analysis::language::python::source_facts::parse_module_result;
-use crate::analysis::language::python::source_utils::{SourceText, line_for_range_start};
+use crate::analysis::language::python::source_utils::{
+    SourceText, line_for_range_start, test_body,
+};
 use crate::analysis::language::python::static_limits::python_callee_start_has_boundary;
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 
 /// Inputs for [`python_guard_raise_match_gap`].
 pub(in crate::analysis::language::python) struct GuardRaiseMatchGate<'a> {
@@ -93,6 +96,9 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
         }
         for assertion in &candidate.test.assertions {
             if !is_strong_error_variant(assertion) || !gate.focus.admits(assertion) {
+                continue;
+            }
+            if !assertion_places_boundary_call(gate.owner, boundary, assertion) {
                 continue;
             }
             let pattern = literal_message_pattern(&assertion.text)?;
@@ -178,6 +184,24 @@ fn test_places_boundary_call(
     test_body_contains_owner_call_with_literal(&test.body_text, &owner.name, literal)
 }
 
+fn assertion_places_boundary_call(
+    owner: &PythonOwner,
+    boundary: &PythonBoundaryEvidence,
+    assertion: &PythonAssertion,
+) -> bool {
+    let Some(discriminator) = boundary.discriminator.as_ref() else {
+        return true;
+    };
+    let Some(literal) = discriminator.split("==").nth(1).map(str::trim) else {
+        return false;
+    };
+    let gate_body = assertion
+        .exception_body_end
+        .map(|end| assertion.gate_text.get(..end).unwrap_or(assertion.gate_text.as_str()))
+        .unwrap_or(assertion.gate_text.as_str());
+    test_body_contains_owner_call_with_literal(gate_body, &owner.name, literal)
+}
+
 fn test_body_contains_owner_call_with_literal(body: &str, owner: &str, literal: &str) -> bool {
     for (idx, _) in body.match_indices(owner) {
         if python_text_hides_code(body, idx)
@@ -239,7 +263,7 @@ fn post_block_assertion_distinguishes_arms(
     else {
         return false;
     };
-    let Some(bound) = raises_bound_name(header) else {
+    let Some(bound) = raises_bound_name(test, header) else {
         return false;
     };
     let with_last_line = with_statement_last_source_line(test, header.line);
@@ -325,15 +349,40 @@ fn suite_header_colon_index(line: &str) -> Option<usize> {
     None
 }
 
-fn raises_bound_name(header: &PythonAssertion) -> Option<String> {
-    let text = header.text.as_str();
-    let bound_start = text.rfind(" as ")? + 4;
-    let tail = text[bound_start..].trim();
-    let end = tail
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-        .unwrap_or(tail.len());
-    let name = tail.get(..end)?.trim();
-    (!name.is_empty()).then(|| name.to_string())
+fn raises_bound_name(test: &PythonTest, header: &PythonAssertion) -> Option<String> {
+    let source = SourceText::new(&test.body_text);
+    let body = test_body(test)?;
+    with_optional_var_at_file_line(&body, test.line, header.line, &source)
+}
+
+fn with_optional_var_at_file_line(
+    statements: &[Stmt],
+    test_line: usize,
+    file_line: usize,
+    source: &SourceText<'_>,
+) -> Option<String> {
+    let mut found = None;
+    visit_statements(statements, &mut |stmt| {
+        if found.is_some() {
+            return;
+        }
+        let Stmt::With(with) = stmt else {
+            return;
+        };
+        let stmt_line = test_line.saturating_add(line_for_range_start(source, with.range()));
+        if stmt_line != file_line {
+            return;
+        }
+        let Some(Expr::Name(name)) = with
+            .items
+            .first()
+            .and_then(|item| item.optional_vars.as_deref())
+        else {
+            return;
+        };
+        found = Some(name.id.to_string());
+    });
+    found
 }
 
 fn post_block_assertion_reads_bound_exception(
@@ -351,7 +400,7 @@ fn post_block_assertion_reads_bound_exception(
 }
 
 fn local_pin_reads_bound(comparison: &str, bound: &str) -> bool {
-    comparison.contains(bound)
+    assertion_text_reads_bound_exception(comparison, bound)
 }
 
 fn assertion_text_reads_bound_exception(text: &str, bound: &str) -> bool {
@@ -425,26 +474,26 @@ fn raises_assertion_pins_distinguish_arms(assertion: &PythonAssertion, arms: &Gu
     };
     if assertion.exception_local_pins.iter().any(|pin| {
         comparison_literal_text(&pin.comparison).is_some_and(|literal| {
-            literal_strings_differ_on_arms(&literal, true_message, false_message)
+            equality_literal_distinguishes_arms(&literal, true_message, false_message)
         })
     }) {
         return true;
     }
     if let Some(members) = &assertion.exception_message_membership {
-        let covers = |message: &str| {
-            members
-                .iter()
-                .any(|member| pattern_matches(member, message) || member.as_str() == message)
-        };
-        if covers(true_message) ^ covers(false_message) {
+        let holds = |message: &str| members.iter().any(|member| member == message);
+        if holds(true_message) ^ holds(false_message) {
             return true;
         }
     }
     if let Some(end) = assertion.exception_body_end
-        && let Some(tail) = assertion.gate_text.get(end..).filter(|tail| !tail.is_empty())
-        && let Some(literal) = comparison_literal_text(tail)
+        && let Some(tail) = assertion
+            .gate_text
+            .get(end..)
+            .map(str::trim)
+            .filter(|tail| !tail.is_empty())
+        && let Some(literal) = post_block_equality_literal(tail)
     {
-        return literal_strings_differ_on_arms(&literal, true_message, false_message);
+        return equality_literal_distinguishes_arms(&literal, true_message, false_message);
     }
     false
 }
@@ -459,15 +508,60 @@ fn literal_strings_differ_on_arms(literal: &str, true_message: &str, false_messa
     matches_true ^ matches_false
 }
 
+/// Rule-14 equalities and membership pins use exact message text, not `match=`
+/// wildcard semantics.
+fn equality_literal_distinguishes_arms(
+    literal: &str,
+    true_message: &str,
+    false_message: &str,
+) -> bool {
+    let matches_true = literal == true_message;
+    let matches_false = literal == false_message;
+    matches_true ^ matches_false
+}
+
 fn assertion_literal_distinguishes_arm_messages(
     assertion: &PythonAssertion,
     true_message: &str,
     false_message: &str,
 ) -> bool {
-    let Some(literal) = comparison_literal_text(&assertion.text) else {
+    let Some(literal) = post_block_equality_literal(&assertion.text) else {
         return false;
     };
-    literal_strings_differ_on_arms(&literal, true_message, false_message)
+    equality_literal_distinguishes_arms(&literal, true_message, false_message)
+}
+
+fn post_block_equality_literal(text: &str) -> Option<String> {
+    let Ok(Mod::Module(module)) = parse_module_result(
+        std::path::Path::new("<post-block-equality>"),
+        &format!("if 1:\n {text}\n"),
+    ) else {
+        return None;
+    };
+    let Stmt::If(header) = module.body.first()? else {
+        return None;
+    };
+    let Stmt::Assert(assert_stmt) = header.body.first()? else {
+        return None;
+    };
+    let Expr::Compare(compare) = assert_stmt.test.as_ref() else {
+        return None;
+    };
+    if compare.ops.len() != 1 || !matches!(compare.ops[0], ast::CmpOp::Eq) {
+        return None;
+    };
+    let literal = compare
+        .comparators
+        .iter()
+        .chain(std::iter::once(compare.left.as_ref()))
+        .find_map(|expr| match expr {
+            Expr::Constant(ast::ExprConstant {
+                value: Constant::Str(literal),
+                ..
+            }) => Some(literal.clone()),
+            _ => None,
+        })?;
+    Some(literal)
 }
 
 enum PatternVerdict {

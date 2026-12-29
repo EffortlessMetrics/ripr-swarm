@@ -472,6 +472,71 @@ fn with_header_trailing_comment_keeps_in_block_assert_unreachable() -> Result<()
 }
 
 #[test]
+fn match_text_with_as_decoy_does_not_fake_exception_binding() -> Result<(), String> {
+    let without_decoy = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b'):\n        fee(10)\n";
+    let with_decoy = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b'):  # as exc_info\n        fee(10)\n";
+    let finding_plain = classify_fee("    if n < 10:", "    if n <= 10:", without_decoy)?;
+    let finding_decoy = classify_fee("    if n < 10:", "    if n <= 10:", with_decoy)?;
+    assert_eq!(
+        finding_plain.class, finding_decoy.class,
+        "decoy `as` text in match must not change verdict: {:?} vs {:?}",
+        finding_plain.class, finding_decoy.class
+    );
+    assert_eq!(finding_plain.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn broad_match_with_exact_bad_equality_stays_exposed() -> Result<(), String> {
+    let source =
+        "def fee(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    raise ValueError('bad')\n";
+    let file = Path::new("fee.py");
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b') as exc_info:\n        fee(10)\n    assert str(exc_info.value) == 'bad'\n";
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
+    let finding = classify_change_with_source(
+        file,
+        2,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "exact bad equality must classify".to_string())?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "exact post-block equality must distinguish arms despite broad match=: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn off_boundary_distinguishing_raises_does_not_block_shared_boundary_match() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(9)\n    with pytest.raises(ValueError, match='b'):\n        fee(10)\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "only the boundary call's shared match may downgrade: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn membership_covering_both_arm_messages_does_not_distinguish() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b') as exc_info:\n        fee(10)\n    assert str(exc_info.value) in ('bad big', 'bad small')\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "membership of both messages must not upgrade: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn comment_only_boundary_token_does_not_place_the_call() -> Result<(), String> {
     let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    # fee(10)\n    with pytest.raises(ValueError, match='bad'):\n        fee(9)\n";
     let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
