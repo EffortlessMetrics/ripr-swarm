@@ -865,7 +865,7 @@ const OWNER_VALUE_MASKED_WEAK_ORACLE_STEP: &str = "A related test already reache
 /// followed by the existing related test, when the seam is in that case
 /// (#10683). Shared by the repair refusal and `agent stub`.
 pub(crate) fn weak_oracle_guidance(entry: &crate::analysis::ClassifiedSeam) -> Option<String> {
-    let test = crate::analysis::repair_route::boundary_observed_weak_oracle_test(entry)?;
+    let test = crate::analysis::repair_route::boundary_weak_oracle_related_test_for_routing(entry)?;
     // #15071: when the discriminate stage is weak because the owner's value
     // is replaced, aliased or reduced before the comparison, the generic
     // "write an exact-value assertion" advice repeats an assertion the test

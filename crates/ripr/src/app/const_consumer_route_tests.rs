@@ -124,6 +124,49 @@ fn comparison_operand_detection_ignores_arithmetic() {
         "v + MAX >= 10",
         "MAX"
     ));
+    assert!(!constant_is_direct_comparison_operand("v >> MAX", "MAX"));
+    assert!(!constant_is_direct_comparison_operand(
+        "if v >= MAX - 1 {",
+        "MAX"
+    ));
+}
+
+fn holds_ge(v: i64, limit: i64) -> bool {
+    v >= limit
+}
+
+#[test]
+fn literal_input_separates_both_const_revisions_but_max_minus_one_does_not() {
+    let old_at_max_minus_one = holds_ge(9, 10);
+    let new_at_max_minus_one = holds_ge(10, 11);
+    assert_eq!(old_at_max_minus_one, new_at_max_minus_one);
+    assert_ne!(holds_ge(10, 10), holds_ge(10, 11));
+}
+
+#[test]
+fn weak_existing_test_route_stays_weak_oracle_not_stub_command() -> Result<(), String> {
+    let source = "const LIMIT: u32 = 11;\npub fn discount(price: u32, qty: u32) -> u32 {\n    if qty > LIMIT { price * 10 / 100 } else { 0 }\n}\n";
+    let root = scratch_stub_crate("weakconst", source)?;
+    std::fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("tests/weak.rs"),
+        "#[test]\nfn weak_at_boundary() {\n    assert!(weakconst::discount(10, 10) > 0);\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let decision = selected_route(
+        &root,
+        &const_diff("const LIMIT: u32 = 10;", "const LIMIT: u32 = 11;"),
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    match decision {
+        StubRouteDecision::WeakOracle { guidance } => {
+            assert!(guidance.contains("exact-value assertion"));
+            assert!(guidance.contains("weak_at_boundary"));
+            assert!(guidance.contains("tests/weak.rs"));
+            Ok(())
+        }
+        other => Err(format!("expected weak-oracle route, got {other:?}")),
+    }
 }
 
 #[test]

@@ -1285,6 +1285,11 @@ fn const_consumer_route(
             else {
                 continue;
             };
+            let mut resolution =
+                reuse_classified_at_entry(root, config, file, Some(kind), resolution, old);
+            if let Some(guidance) = resolution.weak_oracle_guidance.take() {
+                return Some(StubRouteDecision::WeakOracle { guidance });
+            }
             match resolution.outcome {
                 Ok(ref stub) => {
                     let was = stub.replaced_condition.clone();
@@ -1357,6 +1362,9 @@ fn constant_is_direct_comparison_operand(text: &str, name: &str) -> bool {
 /// `->`, `=>`, and other non-comparison uses of these characters.
 fn comparison_operator_at(text: &str, at: usize) -> Option<usize> {
     let rest = text.get(at..)?;
+    if rest.starts_with(">>") || rest.starts_with("<<") {
+        return None;
+    }
     if rest.starts_with(">=")
         || rest.starts_with("<=")
         || rest.starts_with("==")
@@ -1365,17 +1373,21 @@ fn comparison_operator_at(text: &str, at: usize) -> Option<usize> {
         return Some(2);
     }
     if rest.starts_with('>') {
-        if at > 0
-            && text
-                .as_bytes()
-                .get(at - 1)
-                .is_some_and(|byte| *byte == b'-' || *byte == b'=')
-        {
+        if at > 0 {
+            let prev = text.as_bytes()[at - 1];
+            if prev == b'-' || prev == b'=' || prev == b'>' {
+                return None;
+            }
+        }
+        return Some(1);
+    }
+    if rest.starts_with('<') {
+        if at > 0 && text.as_bytes()[at - 1] == b'<' {
             return None;
         }
         return Some(1);
     }
-    rest.starts_with('<').then_some(1)
+    None
 }
 
 fn comparison_side_names_constant(side: &str, left_operand: bool, name: &str) -> bool {
@@ -1383,7 +1395,7 @@ fn comparison_side_names_constant(side: &str, left_operand: bool, name: &str) ->
         return false;
     };
     if segment_contains_binary_arithmetic(segment) {
-        return direct_comparison_operand_name(segment.trim(), name);
+        return false;
     }
     let token = if left_operand {
         last_identifier(segment)

@@ -553,14 +553,23 @@ pub(crate) fn is_boundary_value_discriminator_evidence(item: &str) -> bool {
 /// Guidance only; repair eligibility is decided by `repair_packet_eligibility`
 /// and stays fail-closed (this seam has no discriminator fact, so it is never
 /// repair-ready).
-pub(crate) fn boundary_observed_weak_oracle_test(
+/// Predicate boundary whose only missing discriminator names the equality case
+/// of a named constant limit (`MAX (equality boundary)`). The stub route
+/// still resolves, but a related weak check is the honest next step (#22282).
+pub(crate) fn boundary_weak_oracle_related_test(
     entry: &ClassifiedSeam,
+    named_constant_equality_boundary_only: bool,
 ) -> Option<&RelatedTestGrip> {
     let evidence = &entry.evidence;
+    let missing_ok = if named_constant_equality_boundary_only {
+        only_named_constant_equality_boundary_gaps(&evidence.missing_discriminators)
+    } else {
+        evidence.missing_discriminators.is_empty()
+    };
     if entry.seam.kind() != SeamKind::PredicateBoundary
         || entry.class != SeamGripClass::WeaklyGripped
         || evidence.activate.state != StageState::Yes
-        || !evidence.missing_discriminators.is_empty()
+        || !missing_ok
         // Parity with the finding-side gate: the discriminate stage must
         // itself grade the oracle weak.
         || evidence.discriminate.state != StageState::Weak
@@ -590,6 +599,26 @@ pub(crate) fn boundary_observed_weak_oracle_test(
                 && test.oracle_strength == OracleStrength::Weak
         })
         .map(Arc::as_ref)
+}
+
+/// Shared weak-oracle pointer for stub routing and `agent stub` refusal (#10683,
+/// #22282): strict boundary-observed first, then a const-named limit that still
+/// lists only the equality-boundary gap.
+pub(crate) fn boundary_weak_oracle_related_test_for_routing(
+    entry: &ClassifiedSeam,
+) -> Option<&RelatedTestGrip> {
+    boundary_weak_oracle_related_test(entry, false)
+        .or_else(|| boundary_weak_oracle_related_test(entry, true))
+}
+
+fn only_named_constant_equality_boundary_gaps(
+    missing: &[crate::domain::MissingDiscriminatorFact],
+) -> bool {
+    !missing.is_empty()
+        && missing.iter().all(|fact| {
+            fact.value.contains("(equality boundary)")
+                || fact.reason.contains("equality-boundary case")
+        })
 }
 
 /// Whether the weak discriminate stage is the owner-value-masked reading
