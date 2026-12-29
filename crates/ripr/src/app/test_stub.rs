@@ -1337,6 +1337,14 @@ fn consumer_kinds_for_const_use(code_line: &str, name: &str) -> &'static [&'stat
     }
 }
 
+/// Whether `>` before `(` closes a turbofish (`path::<Type>(`) rather than
+/// starting a parenthesized comparison operand (`MAX>(v)`).
+fn comparison_close_angle_is_turbofish(before: &str) -> bool {
+    before
+        .rfind("::<")
+        .is_some_and(|start| !before[start + 3..].contains(';'))
+}
+
 /// Whether `name` is a direct operand of a comparison on `text`, not merely
 /// mentioned (for example in `v + MAX`).
 fn constant_is_direct_comparison_operand(text: &str, name: &str) -> bool {
@@ -1373,7 +1381,8 @@ fn comparison_operator_at(text: &str, at: usize) -> Option<usize> {
         return Some(2);
     }
     if rest.starts_with('>') {
-        if rest.as_bytes().get(1) == Some(&b'(') {
+        if rest.as_bytes().get(1) == Some(&b'(') && comparison_close_angle_is_turbofish(&text[..at])
+        {
             return None;
         }
         if at > 0 {

@@ -563,6 +563,7 @@ pub(crate) fn boundary_weak_oracle_related_test(
     let evidence = &entry.evidence;
     let missing_ok = if named_constant_equality_boundary_only {
         only_named_constant_equality_boundary_gaps(&evidence.missing_discriminators)
+            && named_constant_limit_boundary_input_observed(entry)
     } else {
         evidence.missing_discriminators.is_empty()
     };
@@ -602,8 +603,8 @@ pub(crate) fn boundary_weak_oracle_related_test(
 }
 
 /// Shared weak-oracle pointer for stub routing and `agent stub` refusal (#10683,
-/// #22282): strict boundary-observed first, then a const-named limit that still
-/// lists only the equality-boundary gap.
+/// #22282): strict boundary-observed first, then a const-named limit only when
+/// a related test already supplies an input at that limit's boundary.
 pub(crate) fn boundary_weak_oracle_related_test_for_routing(
     entry: &ClassifiedSeam,
 ) -> Option<&RelatedTestGrip> {
@@ -619,6 +620,33 @@ fn only_named_constant_equality_boundary_gaps(
             fact.value.contains("(equality boundary)")
                 || fact.reason.contains("equality-boundary case")
         })
+}
+
+/// Whether a related test already calls the owner with an input on the named
+/// limit's equality boundary (the new limit or one below it), not merely with
+/// some unrelated literal such as `f(100)` on `v >= MAX`.
+fn named_constant_limit_boundary_input_observed(entry: &ClassifiedSeam) -> bool {
+    let evidence = &entry.evidence;
+    let Some(new_limit) = evidence
+        .missing_discriminators
+        .iter()
+        .find_map(|fact| new_limit_from_missing_reason(&fact.reason))
+    else {
+        return false;
+    };
+    evidence
+        .observed_values
+        .iter()
+        .filter_map(|fact| fact.value.parse::<i128>().ok())
+        .any(|observed| observed == new_limit || observed == new_limit.saturating_sub(1))
+}
+
+fn new_limit_from_missing_reason(reason: &str) -> Option<i128> {
+    let close = reason.rfind(')')?;
+    let open = reason[..close].rfind('(')?;
+    let inner = &reason[open + 1..close];
+    let (_, value) = inner.rsplit_once(" = ")?;
+    value.trim().parse().ok()
 }
 
 /// Whether the weak discriminate stage is the owner-value-masked reading

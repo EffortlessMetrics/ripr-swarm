@@ -141,6 +141,11 @@ fn comparison_operand_detection_ignores_arithmetic() {
         "if v >= (MAX << 1) {",
         "MAX"
     ));
+    assert!(constant_is_direct_comparison_operand("if MAX>(v) {", "MAX"));
+    assert!(constant_is_direct_comparison_operand(
+        "return MAX>(v);",
+        "MAX"
+    ));
 }
 
 fn holds_ge(v: i64, limit: i64) -> bool {
@@ -281,6 +286,38 @@ fn common_comparison_shapes_route_to_predicate_with_was() -> Result<(), String> 
         expect_predicate_with_was(&decision, was).map_err(|error| format!("{label}: {error}"))?;
     }
     Ok(())
+}
+
+#[test]
+fn weak_off_boundary_input_still_routes_to_predicate_stub() -> Result<(), String> {
+    let source =
+        "const MAX: i64 = 12;\npub fn f(v: i64) -> i64 {\n    if v >= MAX { 1 } else { 2 }\n}\n";
+    let root = scratch_stub_crate("weak-far", source)?;
+    std::fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("tests/weak.rs"),
+        "#[test]\nfn weak_far() {\n    assert!(weak_far::f(100) >= 0);\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let decision = selected_route(
+        &root,
+        &const_diff("const MAX: i64 = 10;", "const MAX: i64 = 12;"),
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    expect_predicate_with_was(&decision, "v >= 10")
+}
+
+#[test]
+fn max_gt_paren_operand_routes_to_predicate_with_was() -> Result<(), String> {
+    let source =
+        "const MAX: i64 = 11;\npub fn f(v: i64) -> i64 {\n    if MAX>(v) { 1 } else { 2 }\n}\n";
+    let root = scratch_stub_crate("max-paren", source)?;
+    let decision = selected_route(
+        &root,
+        &const_diff("const MAX: i64 = 10;", "const MAX: i64 = 11;"),
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    expect_predicate_with_was(&decision, "10>(v)")
 }
 
 #[test]
