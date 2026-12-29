@@ -388,12 +388,25 @@ fn a_callable_then_can_give_a_promise_assertion_its_expected_value() -> Result<(
             "export function f(x: number) {{\n  // The bound.\n  if (x === {value}) {{ return {{ then: (done: any) => done('y') }}; }}\n  return {{ then: (done: any) => done('n') }};\n}}\n"
         )
     };
-    let finding = check_test(
-        &source(10),
-        &source(11),
-        "await expect(f(11)).resolves.toBe('y');",
-    )?;
-    assert_eq!(finding["classification"], "exposed", "{finding}");
+    // Awaiting a thenable observes what it supplies. Without settlement
+    // the assertion compares an object to a string and always fails.
+    for (body, class) in [
+        ("await expect(f(11)).resolves.toBe('y');", "exposed"),
+        ("expect(await f(11)).toBe('y');", "exposed"),
+        ("const v = await f(11); expect(v).toBe('y');", "exposed"),
+        ("expect(f(11)).toBe('y');", "weakly_exposed"),
+        ("const v = f(11); expect(v).toBe('y');", "weakly_exposed"),
+    ] {
+        let finding = check_test(&source(10), &source(11), body)?;
+        assert_eq!(finding["classification"], class, "{body}: {finding}");
+    }
+    let raw = "expect(f(11)).toBe('y');";
+    let settled = "expect(await f(11)).toBe('y');";
+    for (bodies, name) in [([raw, settled], "answers 1"), ([settled, raw], "answers 0")] {
+        let finding = check_tests(&source(10), &source(11), &bodies)?;
+        assert_eq!(finding["classification"], "exposed");
+        assert_eq!(finding["related_tests"][0]["name"], name);
+    }
     Ok(())
 }
 

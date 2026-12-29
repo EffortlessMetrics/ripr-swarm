@@ -65,19 +65,27 @@ pub(super) fn observed_without_comments(observed: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Even an awaited wrapper may transform its input if the test supplies
-/// its own binding named `Promise`.
-#[derive(Clone, Copy)]
-pub(super) enum PromiseWrapper {
-    Awaited,
+/// `await f()` can read a thenable's settled value. A wrapper also needs
+/// its binding checked, even under `await` (#22431).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CallResult {
     Direct,
+    Awaited,
+    Wrapped,
+    AwaitedWrapper,
+}
+
+impl CallResult {
+    pub(super) fn unwrapped(awaited: bool) -> Self {
+        if awaited { Self::Awaited } else { Self::Direct }
+    }
 }
 
 /// The whole call and any promise wrapper around it.
 #[derive(Clone, Copy)]
 pub(super) struct WholeCall<'a> {
     pub(super) text: &'a str,
-    pub(super) wrapper: Option<PromiseWrapper>,
+    pub(super) result: CallResult,
 }
 
 /// The one whole owner call the asserted value is, for any of
@@ -124,7 +132,7 @@ pub(super) fn whole_owner_call<'a>(
             let start = value.as_ptr() as usize - scan.as_ptr() as usize;
             return Some(WholeCall {
                 text: observed.get(start..start + value.len())?,
-                wrapper,
+                result: wrapper.unwrap_or_else(|| CallResult::unwrapped(awaited)),
             });
         }
         if let Some(rest) = value.strip_prefix("await")
@@ -137,9 +145,9 @@ pub(super) fn whole_owner_call<'a>(
             .find_map(|name| single_argument_of(value, name))
         {
             wrapper.get_or_insert(if awaited {
-                PromiseWrapper::Awaited
+                CallResult::AwaitedWrapper
             } else {
-                PromiseWrapper::Direct
+                CallResult::Wrapped
             });
             value = inner.trim();
         } else {

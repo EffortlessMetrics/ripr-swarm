@@ -28,6 +28,7 @@ pub(super) struct AssertedCall {
     /// Keep a direct equality and a promise check distinct even when
     /// both spell the same arguments and expected value.
     pub(super) settles_subject: bool,
+    pub(super) result: whole_owner_value::CallResult,
 }
 
 /// Whether `name` of this module can return the expected text for each call.

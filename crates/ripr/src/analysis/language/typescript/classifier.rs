@@ -13,7 +13,7 @@ use super::local_constant::{
     BodyConstant, test_body_integer_constant, test_body_string_constant, test_file_integer_constant,
 };
 use super::version_run::ReturnsExpected;
-use super::whole_owner_value::{PromiseWrapper, observed_without_comments, whole_owner_call};
+use super::whole_owner_value::{CallResult, observed_without_comments, whole_owner_call};
 use super::*;
 use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
@@ -3909,7 +3909,7 @@ pub(crate) fn ts_returned_expression_unexercised(
             }
             let mut argument_lists = owner_call_arguments(observed, &owner.name, &receivers);
             if argument_lists.is_empty()
-                && let Some(arguments) = ts_observed_local_owner_call_arguments(
+                && let Some((arguments, _)) = ts_observed_local_owner_call_arguments(
                     candidate.test,
                     assertion,
                     &owner.name,
@@ -5855,16 +5855,23 @@ impl TsReturnsExpected<'_> {
         arguments: &[String],
         expected: &str,
         settles_subject: bool,
-        wrapped: bool,
+        result: CallResult,
     ) -> bool {
+        let wrapped = result == CallResult::Wrapped;
         let reason = match (self.run)(arguments, expected) {
+            Some(ReturnsExpected::NeitherBeforeSettlement)
+                if settles_subject
+                    || matches!(result, CallResult::Awaited | CallResult::AwaitedWrapper) =>
+            {
+                return false;
+            }
             Some(_) if settles_subject && !wrapped => {
                 "An assertion expects a promise, but the tested call returns a plain value on both versions."
             }
             Some(_) if wrapped && !settles_subject => {
                 "An assertion compares a promise directly with a literal. It needs to check the settled value."
             }
-            Some(ReturnsExpected::Neither) => {
+            Some(ReturnsExpected::Neither | ReturnsExpected::NeitherBeforeSettlement) => {
                 "An assertion expects a value that neither version returns for the tested input."
             }
             Some(ReturnsExpected::Both) if self.require_different_returns => {
@@ -6110,6 +6117,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         // outer-call selections below read that call, so a parenthesized
         // `(owner(90, owner(100)))` keeps only the outer arguments.
         let whole_call = whole_owner_call(observed, &call_spellings, &identity_helpers);
+        let mut result = whole_call.map_or(CallResult::Direct, |call| call.result);
         let observed = whole_call.map_or(observed, |call| call.text);
         let mut argument_lists = owner_call_arguments(observed, &owner.name, &owner_receivers);
         // #16458: when the asserted value is one whole owner call, only its
@@ -6164,7 +6172,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         // reference, its single immutable initializer IS the observed
         // call, and its arguments flow through the same witness path.
         if argument_lists.is_empty()
-            && let Some(initializer_arguments) =
+            && let Some((initializer_arguments, local_result)) =
                 call_spellings.iter().find_map(|(name, receivers)| {
                     ts_observed_local_owner_call_arguments(
                         candidate.test,
@@ -6175,6 +6183,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 })
         {
             argument_lists.push(initializer_arguments);
+            result = local_result;
         }
         let strict_numeric_kind = comparison_requires_strict_numeric_kind(line_text);
         for arguments in argument_lists {
@@ -6335,7 +6344,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             // #22299, #22431: spelling a boundary argument does not make
             // an exact check distinguish the two versions. Preserve the
             // existing advice for numeric expectations ruled out above.
-            let wrapper = whole_call.and_then(|call| call.wrapper);
+            let via_promise = matches!(result, CallResult::Wrapped | CallResult::AwaitedWrapper);
             if (operator_differs.is_some()
                 || read_by_running
                 || (assertion.oracle_kind == OracleKind::ExactValue
@@ -6343,13 +6352,8 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 && assertion.error_payload.is_none()
                 && let Some(expected) = assertion.expected_value_or_variant.as_deref()
                 && let Some(checks) = returns_expected
-                && (wrapper.is_none() || !super::related_tests::test_binds_promise(candidate.test))
-                && checks.rejects(
-                    &arguments,
-                    expected,
-                    assertion.settles_subject,
-                    matches!(wrapper, Some(PromiseWrapper::Direct)),
-                )
+                && (!via_promise || !super::related_tests::test_binds_promise(candidate.test))
+                && checks.rejects(&arguments, expected, assertion.settles_subject, result)
             {
                 reached = true;
                 continue;
@@ -8460,8 +8464,9 @@ pub(super) fn observed_local_initializer(
 /// #4104-E1: the argument lists of the owner call that a bare-local observed
 /// expression aliases through its single initializer — `const result =
 /// applyDiscount(100); expect(result).toBe(90)`. One hop only, and the
-/// initializer must BE the owner call: `await` is stripped, a receiver-
-/// qualified call must resolve through `owner_receivers`, the call must start
+/// initializer must BE the owner call. Strip `await` to find the arguments,
+/// retaining whether the test awaited the result. A receiver-qualified
+/// call must resolve through `owner_receivers`, the call must start
 /// at the initializer and span it whole (a wrapper around the owner call, or
 /// a derivation like `applyDiscount(50) * 2`, fails closed), and exactly one
 /// declaration of the local may exist — a `let` that is later reassigned also
@@ -8483,14 +8488,11 @@ fn ts_observed_local_owner_call_arguments(
     assertion: &TypeScriptAssertion,
     owner_name: &str,
     owner_receivers: &[String],
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, CallResult)> {
     let value = observed_local_initializer(test, assertion)?;
     let initializer = observed_without_comments(&value.text);
-    let stripped = initializer
-        .trim()
-        .strip_prefix("await ")
-        .map(str::trim)
-        .unwrap_or(initializer.trim());
+    let awaited = initializer.trim().strip_prefix("await ");
+    let stripped = awaited.unwrap_or(&initializer).trim();
     // The initializer must be one owner call spanning the whole text. A call
     // nested in its arguments (`price(price(6000, 0), 7)`, #7470) is allowed:
     // the matches come back in text order and the span check below pins the
@@ -8523,7 +8525,10 @@ fn ts_observed_local_owner_call_arguments(
     if !after_open[close + 1..].trim().is_empty() {
         return None;
     }
-    argument_lists.into_iter().next()
+    Some((
+        argument_lists.into_iter().next()?,
+        CallResult::unwrapped(awaited.is_some()),
+    ))
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -20983,12 +20988,26 @@ pub(crate) fn ts_observed_owner_call_arguments(
     owner: &TypeScriptOwner,
     receivers: &[String],
 ) -> Option<Vec<String>> {
-    let observed = assertion.observed_expression.as_deref()?;
-    ts_whole_owner_call_arguments(observed, names, owner, receivers).or_else(|| {
-        names.iter().find_map(|name| {
-            ts_observed_local_owner_call_arguments(test, assertion, name, receivers)
+    ts_observed_owner_call(test, assertion, names, owner, receivers).map(|(args, _)| args)
+}
+
+/// Keep the distinction between the call and its awaited value when a
+/// primitive expectation can hold only after settlement.
+pub(super) fn ts_observed_owner_call(
+    test: &TypeScriptTest,
+    assertion: &TypeScriptAssertion,
+    names: &[&str],
+    owner: &TypeScriptOwner,
+    receivers: &[String],
+) -> Option<(Vec<String>, CallResult)> {
+    let observed = assertion.observed_expression.as_deref()?.trim();
+    ts_whole_owner_call_arguments(observed, names, owner, receivers)
+        .map(|args| (args, CallResult::unwrapped(observed.starts_with("await "))))
+        .or_else(|| {
+            names.iter().find_map(|name| {
+                ts_observed_local_owner_call_arguments(test, assertion, name, receivers)
+            })
         })
-    })
 }
 
 /// The arguments of the owner call `observed` is, whole: `name(...)` for the

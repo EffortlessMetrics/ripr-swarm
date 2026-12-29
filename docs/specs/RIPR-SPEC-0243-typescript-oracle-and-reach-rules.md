@@ -3962,7 +3962,9 @@ unwraps it again.
 An exact primitive comparison with the wrapped promise itself fails on
 both versions. A local binding of `Promise` can give the wrapper a
 different meaning, and a callable `then` can supply a settled value that
-the static reader does not know.
+the static reader does not know. When both raw returns differ from the
+expected primitive, a direct check still fails twice. An awaited check
+can instead see what the callable `then` supplies.
 A one-line function that cannot be run (an `async` or generator function,
 destructured parameters, a library call) reads `weakly_exposed`, as the same
 function over several lines does.

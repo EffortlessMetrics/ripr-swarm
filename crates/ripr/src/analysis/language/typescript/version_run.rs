@@ -152,6 +152,9 @@ pub(crate) enum ReturnsExpected {
     OnlyNew,
     /// Every equality matcher finds both results different from it.
     Neither,
+    /// Neither returns the primitive directly. A callable `then` could
+    /// supply it if the assertion waits for the result (#22431).
+    NeitherBeforeSettlement,
     /// Both versions return the same expected primitive.
     Both,
     /// Any other answer: the old code returns it, or the matcher decides.
@@ -160,7 +163,7 @@ pub(crate) enum ReturnsExpected {
 
 /// Which version of the owner returns the value `expected` writes (#22299).
 /// `None` when a result or `expected` is not read, for an expected array or
-/// object, or when a promise check may see a thenable's eventual value.
+/// object, or when a thenable could change which result matches.
 pub(super) fn versions_that_return(
     owner: OwnerVersions,
     arguments: &[String],
@@ -184,7 +187,8 @@ pub(super) fn versions_that_return(
                         .iter()
                         .any(|(name, member)| name == "then" && matches!(member, Value::Func(_)))
                     {
-                        return None;
+                        return (before.always_differs(expected) && after.always_differs(expected))
+                            .then_some(ReturnsExpected::NeitherBeforeSettlement);
                     }
                 }
             }

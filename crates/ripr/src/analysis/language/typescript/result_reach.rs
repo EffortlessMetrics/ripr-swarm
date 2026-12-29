@@ -148,9 +148,7 @@ pub(super) fn observer(
                 // #22431: the text can occur in just one version and still
                 // belong to an arm this particular call never takes.
                 && !checks.is_some_and(|checks| {
-                    // The text reader accepts only the owner call or a
-                    // direct local binding, never a promise wrapper.
-                    checks.rejects(&call.arguments, &call.expected, call.settles_subject, false)
+                    checks.rejects(&call.arguments, &call.expected, call.settles_subject, call.result)
                 })
         })
         .and_then(|(index, _)| reading.candidates.get(index).copied())
@@ -193,8 +191,8 @@ fn asserted_calls(
             if !expected.trim_start().starts_with(['"', '\'']) {
                 return None;
             }
-            let arguments =
-                ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)?;
+            let (arguments, result) =
+                ts_observed_owner_call(test, assertion, &names, owner, &receivers)?;
             let observed = assertion.observed_expression.as_deref()?.trim();
             plain
                 .get_or_insert_with(|| assertions_that_run(test))
@@ -204,6 +202,7 @@ fn asserted_calls(
                     arguments,
                     expected,
                     settles_subject: assertion.settles_subject,
+                    result,
                 })
         })
         .collect()
