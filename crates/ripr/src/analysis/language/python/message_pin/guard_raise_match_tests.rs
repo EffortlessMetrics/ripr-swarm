@@ -355,6 +355,7 @@ fn shared_match_with_a_literal_return_arm_stays_exposed() -> Result<(), String> 
     Ok(())
 }
 
+#[test]
 fn pass_through_caller_keeps_the_reading() -> Result<(), String> {
     let new_source = "def fee(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    raise ValueError('bad big')\n\n\ndef run(n):\n    return fee(n)\n";
     let owners = extract_owners(Path::new("subject.py"), new_source);
