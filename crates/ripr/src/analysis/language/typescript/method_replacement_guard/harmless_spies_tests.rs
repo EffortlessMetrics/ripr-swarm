@@ -55,3 +55,27 @@ fn a_vitest_vi_import_alias_is_a_spy_on_runner() {
     let source = "import { vi as v } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  v.spyOn(c, name).mockReturnValue(90);\n}\n";
     assert!(may_replace(source), "{source}");
 }
+
+#[test]
+fn a_comment_between_dot_and_spy_on_still_enables_analysis() {
+    let source = "import { vi } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  vi./* gap */ spyOn(c, name).mockReturnValue(90);\n}\n";
+    assert!(may_replace(source), "{source}");
+}
+
+#[test]
+fn a_vitest_namespace_with_vi_member_spy_on_keeps_console_harmless() {
+    let source = "import * as vt from 'vitest';\nfor (const name of ['log'] as const) {\n  vt.vi.spyOn(console, name).mockImplementation(() => {});\n}\n";
+    assert!(!may_replace(source), "{source}");
+}
+
+#[test]
+fn a_vitest_namespace_import_alias_keeps_console_harmless() {
+    let source = "import * as v from 'vitest';\nfor (const name of ['log'] as const) {\n  v.spyOn(console, name).mockImplementation(() => {});\n}\n";
+    assert!(!may_replace(source), "{source}");
+}
+
+#[test]
+fn a_late_vi_import_alias_is_seen_before_calls() {
+    let source = "class Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  v.spyOn(c, name).mockReturnValue(90);\n}\nimport { vi as v } from 'vitest';\n";
+    assert!(may_replace(source), "{source}");
+}

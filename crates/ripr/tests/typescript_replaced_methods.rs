@@ -551,6 +551,13 @@ fn a_variable_member_spy_alone_withholds_when_it_may_replace_the_method() -> Res
                     "    const c = new Cart();\n    // Object.getOwnPropertyDescriptor noise\n    for (const name of ['apply'] as const) vi.spyOn(c, name).mockReturnValue(90);\n{CALL}"
                 ),
             ),
+            (
+                "m-unnamed-only-comment-dot-gap",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    for (const name of ['apply'] as const) vi./* gap */ spyOn(c, name).mockReturnValue(90);\n{CALL}"
+                ),
+            ),
         ],
         false,
     )?;
@@ -573,6 +580,20 @@ fn a_variable_member_spy_alone_withholds_when_it_may_replace_the_method() -> Res
                 ),
             ),
             (
+                "m-unnamed-only-console-vitest-namespace",
+                "import * as v from 'vitest';\n",
+                &format!(
+                    "    const c = new Cart();\n    for (const m of ['log', 'warn'] as const) v.spyOn(console, m).mockImplementation(() => {{}});\n{CALL}"
+                ),
+            ),
+            (
+                "m-unnamed-only-console-vt-vi-chain",
+                "import * as vt from 'vitest';\n",
+                &format!(
+                    "    const c = new Cart();\n    for (const m of ['log', 'warn'] as const) vt.vi.spyOn(console, m).mockImplementation(() => {{}});\n{CALL}"
+                ),
+            ),
+            (
                 "m-unnamed-only-call-through",
                 "",
                 &format!(
@@ -582,4 +603,30 @@ fn a_variable_member_spy_alone_withholds_when_it_may_replace_the_method() -> Res
         ],
         true,
     )
+}
+
+/// A `vi` import alias that appears after the suite still binds before calls.
+#[test]
+fn a_late_vi_import_alias_still_credits_console_spy() -> Result<(), String> {
+    let test = format!(
+        "{HEADER}describe('cart', () => {{\n  it('keeps amount at threshold', () => {{\n    const c = new Cart();\n    for (const m of ['log', 'warn'] as const) v.spyOn(console, m).mockImplementation(() => {{}});\n{CALL}\n  }});\n}});\nimport {{ vi as v }} from 'vitest';\n"
+    );
+    let finding = owner_finding(
+        "m-late-vi-import",
+        &[
+            ("src/cart.ts", CART),
+            ("src/other.ts", OTHER),
+            ("tests/cart.test.ts", &test),
+        ],
+        "src/cart.ts",
+        (4, "    if (amount > threshold) {"),
+        "apply",
+    )?;
+    if finding.related == 0 || finding.class == "no_static_path" {
+        return Err(format!(
+            "m-late-vi-import: expected credited relation, got class={} related={}",
+            finding.class, finding.related
+        ));
+    }
+    Ok(())
 }

@@ -97,12 +97,21 @@ fn source_has_get_own_property_descriptor(source: &str) -> bool {
     ts_mask_literals_and_comments(source).contains("getOwnPropertyDescriptor")
 }
 
+fn source_mentions_spies(source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(source);
+    masked.contains("mock.method") || masked.contains("spyOn(")
+}
+
 fn spies_from_program(program: &Program<'_>, source: &str) -> Option<Spies> {
-    let mentions_spies = source.contains(".spyOn") || source.contains("mock.method");
-    if !mentions_spies || source_has_get_own_property_descriptor(source) {
+    if !source_mentions_spies(source) || source_has_get_own_property_descriptor(source) {
         return None;
     }
     let mut spies = Spies::default();
+    for statement in &program.body {
+        if let Statement::ImportDeclaration(import) = statement {
+            spies.note_import_declaration(import);
+        }
+    }
     spies.visit_program(program);
     Some(spies)
 }
@@ -223,6 +232,83 @@ impl Spies {
             || (source == "@jest/globals" && imported == "jest")
         {
             self.spy_on_runners.insert(local.to_string());
+        }
+    }
+
+    fn note_import_declaration(&mut self, import: &ImportDeclaration<'_>) {
+        let source = import.source.value.as_str();
+        if import.import_kind.is_type() {
+            return;
+        }
+        for specifier in import.specifiers.iter().flatten() {
+            match specifier {
+                ImportDeclarationSpecifier::ImportSpecifier(named)
+                    if !named.import_kind.is_type() =>
+                {
+                    let imported = named.imported.name();
+                    self.note_spy_on_runner_import(source, imported.as_str(), &named.local.name);
+                }
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace)
+                    if matches!(source, "vitest" | "@jest/globals") =>
+                {
+                    self.spy_on_runners.insert(namespace.local.name.to_string());
+                }
+                _ => {}
+            }
+        }
+        if source.starts_with("node:") || NODE_MODULES.contains(&source) {
+            self.other_objects.extend(
+                import
+                    .specifiers
+                    .iter()
+                    .flatten()
+                    .map(|specifier| specifier.local().name.to_string()),
+            );
+        }
+    }
+
+    fn callee_object_is_spy_on_runner(&self, object: &Expression<'_>) -> bool {
+        match object.get_inner_expression() {
+            Expression::Identifier(runner) => self.is_spy_on_runner(runner.name.as_str()),
+            Expression::StaticMemberExpression(member) if member.property.name.as_str() == "vi" => {
+                matches!(
+                    member.object.get_inner_expression(),
+                    Expression::Identifier(namespace) if self.is_spy_on_runner(namespace.name.as_str())
+                )
+            }
+            _ => false,
+        }
+    }
+
+    fn note_spy_on_runner_aliases(&mut self, declarator: &VariableDeclarator<'_>) {
+        let Some(init) = &declarator.init else {
+            return;
+        };
+        match &declarator.id {
+            BindingPattern::BindingIdentifier(local)
+                if self.callee_object_is_spy_on_runner(init) =>
+            {
+                self.spy_on_runners.insert(local.name.to_string());
+            }
+            BindingPattern::ObjectPattern(pattern)
+                if matches!(
+                    init.get_inner_expression(),
+                    Expression::Identifier(namespace) if self.is_spy_on_runner(namespace.name.as_str())
+                ) =>
+            {
+                for property in &pattern.properties {
+                    let value = match &property.value {
+                        BindingPattern::AssignmentPattern(assignment) => &assignment.left,
+                        value => value,
+                    };
+                    if property.key.static_name().as_deref() == Some("vi")
+                        && let BindingPattern::BindingIdentifier(local) = value
+                    {
+                        self.spy_on_runners.insert(local.name.to_string());
+                    }
+                }
+            }
+            _ => {}
         }
     }
     /// Whether the file may replace a member it does not write out, such as
@@ -352,20 +438,15 @@ impl Spies {
         let Expression::StaticMemberExpression(callee) = &call.callee else {
             return None;
         };
-        let runs_real = match (&callee.object, callee.property.name.as_str()) {
-            (Expression::Identifier(runner), "spyOn")
-                if self.is_spy_on_runner(runner.name.as_str()) =>
-            {
-                true
-            }
-            (Expression::Identifier(mock), "method") if mock.name == "mock" => {
-                call.arguments.len() == 2
-            }
-            (Expression::StaticMemberExpression(mock), "method")
-                if mock.property.name == "mock" =>
-            {
-                call.arguments.len() == 2
-            }
+        let runs_real = match callee.property.name.as_str() {
+            "spyOn" if self.callee_object_is_spy_on_runner(&callee.object) => true,
+            "method" => match callee.object.get_inner_expression() {
+                Expression::Identifier(mock) if mock.name == "mock" => call.arguments.len() == 2,
+                Expression::StaticMemberExpression(mock) if mock.property.name == "mock" => {
+                    call.arguments.len() == 2
+                }
+                _ => return None,
+            },
             _ => return None,
         };
         let [target, member, ..] = call.arguments.as_slice() else {
@@ -567,6 +648,7 @@ impl<'a> Visit<'a> for Spies {
                 self.other_objects.insert(name.name.to_string());
             }
         }
+        self.note_spy_on_runner_aliases(declarator);
         walk::walk_variable_declarator(self, declarator);
     }
 
@@ -609,38 +691,7 @@ impl<'a> Visit<'a> for Spies {
     }
 
     fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
-        let source = import.source.value.as_str();
-        if !import.import_kind.is_type() {
-            for specifier in import.specifiers.iter().flatten() {
-                match specifier {
-                    ImportDeclarationSpecifier::ImportSpecifier(named)
-                        if !named.import_kind.is_type() =>
-                    {
-                        let imported = named.imported.name();
-                        self.note_spy_on_runner_import(
-                            source,
-                            imported.as_str(),
-                            &named.local.name,
-                        );
-                    }
-                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace)
-                        if source == "vitest" =>
-                    {
-                        self.spy_on_runners.insert(namespace.local.name.to_string());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if source.starts_with("node:") || NODE_MODULES.contains(&source) {
-            self.other_objects.extend(
-                import
-                    .specifiers
-                    .iter()
-                    .flatten()
-                    .map(|specifier| specifier.local().name.to_string()),
-            );
-        }
+        self.note_import_declaration(import);
         walk::walk_import_declaration(self, import);
     }
 
