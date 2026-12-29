@@ -42,18 +42,20 @@ pub(super) fn from_preview_finding(finding: &Value) -> Option<GapFindingSummary>
             ..GapFindingSummary::default()
         });
     }
-    let owner = string_at(finding, &["typescript_preview_card", "owner"])
-        .or_else(|| string_at(finding, &["canonical_gap", "owner"]))
-        .or_else(|| string_at(finding, &["probe", "owner"]))
-        .map(|owner| owner.rsplit("::").next().unwrap_or(owner))
-        .and_then(|owner| bounded(owner, MAX_OWNER_CHARS));
     Some(GapFindingSummary {
         classification: classification.to_string(),
-        owner,
+        owner: preview_owner(finding).and_then(|owner| bounded(owner, MAX_OWNER_CHARS)),
         changed: string_at(finding, &["probe", "expression"])
             .and_then(|expression| bounded(expression, MAX_CHANGED_CHARS)),
         may_miss: may_miss(finding),
     })
+}
+
+fn preview_owner(finding: &Value) -> Option<&str> {
+    string_at(finding, &["typescript_preview_card", "owner"])
+        .or_else(|| string_at(finding, &["canonical_gap", "owner"]))
+        .or_else(|| string_at(finding, &["probe", "owner"]))
+        .map(|owner| owner.rsplit("::").next().unwrap_or(owner))
 }
 
 /// The missing check when the producer has one, otherwise the first sentence
@@ -98,17 +100,14 @@ fn reason_with_step(finding: &Value, reason: &str) -> Option<String> {
         if matches!(no_tests, NO_PYTHON_TESTS | NO_TYPESCRIPT_TESTS)
             && let Some(step) = step.map(first_sentence).filter(|s| s.contains(no_tests))
         {
-            return bounded(step, MAX_MAY_MISS_CHARS);
+            return bounded_guidance(finding, step);
         }
         if language == "python"
             && let Some(check) = reason
                 .strip_prefix(first)
                 .filter(|s| s.starts_with(" Check "))
         {
-            return bounded(
-                &format!("{first}{}", first_sentence(check)),
-                MAX_MAY_MISS_CHARS,
-            );
+            return bounded_guidance(finding, &format!("{first}{}", first_sentence(check)));
         }
     }
     if finding["classification"] == "weakly_exposed" {
@@ -128,13 +127,24 @@ fn reason_with_step(finding: &Value, reason: &str) -> Option<String> {
                 .map(first_sentence)
                 .filter(|s| s.starts_with("Inspect the related test inputs "))
         {
-            return bounded(
-                &format!("{}. {step}", first.trim_end_matches('.')),
-                MAX_MAY_MISS_CHARS,
-            );
+            return bounded_guidance(finding, &format!("{}. {step}", first.trim_end_matches('.')));
         }
     }
     bounded(first, MAX_MAY_MISS_CHARS)
+}
+
+/// The producer may repeat the owner as `name` or `name(` before the
+/// instruction. Use the same short name as the label so the instruction fits.
+fn bounded_guidance(finding: &Value, text: &str) -> Option<String> {
+    if let Some(owner) = preview_owner(finding)
+        && owner.chars().nth(MAX_OWNER_CHARS).is_some()
+        && let Some((before, after)) = text.split_once(&format!("`{owner}"))
+        && (after.starts_with('`') || after.starts_with("(`"))
+        && let Some(short) = bounded(owner, MAX_OWNER_CHARS)
+    {
+        return bounded(&format!("{before}`{short}{after}"), MAX_MAY_MISS_CHARS);
+    }
+    bounded(text, MAX_MAY_MISS_CHARS)
 }
 
 fn first_sentence(text: &str) -> &str {

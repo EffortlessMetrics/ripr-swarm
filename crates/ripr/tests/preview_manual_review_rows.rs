@@ -203,27 +203,35 @@ fn assert_manual_guidance(seen: &Surfaces, file: &str, expected: &[&str]) -> Res
 
 #[test]
 fn a_python_project_without_tests_gets_the_first_test_step() -> Result<(), String> {
-    let seen = surfaces(
-        &[
-            (
-                "pyproject.toml",
-                "[project]\nname = \"pkg\"\nversion = \"0\"\n",
-            ),
-            ("pkg/__init__.py", ""),
-            ("pkg/m.py", PYTHON_BEFORE),
-        ],
-        &[("pkg/m.py", PYTHON_AFTER)],
-    )?;
-    assert_manual_guidance(
-        &seen,
-        "pkg/m.py",
-        &[
-            "no_static_path in is_big: ",
-            "return n >= 10",
-            "ripr found no Python tests",
-            "add a test that calls the changed owner",
-        ],
-    )
+    // A repeated long name must not push the action past the row limit.
+    let long = format!("is_big_{}", "part_".repeat(60));
+    for (owner, label) in [
+        ("is_big", "no_static_path in is_big: "),
+        (long.as_str(), "no_static_path in is_big_part_part_"),
+    ] {
+        let seen = surfaces(
+            &[
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"pkg\"\nversion = \"0\"\n",
+                ),
+                ("pkg/__init__.py", ""),
+                ("pkg/m.py", &PYTHON_BEFORE.replace("is_big", owner)),
+            ],
+            &[("pkg/m.py", &PYTHON_AFTER.replace("is_big", owner))],
+        )?;
+        assert_manual_guidance(
+            &seen,
+            "pkg/m.py",
+            &[
+                label,
+                "return n >= 10",
+                "ripr found no Python tests",
+                "add a test that calls the changed owner",
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 #[test]
