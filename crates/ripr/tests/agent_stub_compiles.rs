@@ -12,6 +12,11 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
+
 const FIXTURE: &str = r#"pub const LIMIT: u32 = 10;
 
 pub fn price(amount: u32, threshold: u32) -> u32 {
@@ -4457,7 +4462,7 @@ impl Scratch {
     fn new() -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self::create(
-            std::env::temp_dir(),
+            fixture_temp_dir(),
             &format!(
                 "ripr-agent-stub-compiles-{}-{}",
                 std::process::id(),
@@ -4505,7 +4510,7 @@ impl Drop for Scratch {
 
 fn unused_scratch_probe(label: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    std::env::temp_dir().join(format!(
+    fixture_temp_dir().join(format!(
         "ripr-agent-stub-temp-root-{label}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
