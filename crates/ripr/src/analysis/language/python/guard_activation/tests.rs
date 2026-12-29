@@ -926,8 +926,8 @@ fn match_arm_excludes_row_when_guard_is_proven_false() -> Result<(), String> {
         .ok_or_else(|| "expected a match exit".to_string())?;
     let row = test_row(&[("a", "'x'")]);
     assert!(
-        exit.match_arm_covers_changed_line(4),
-        "changed line must sit in the leaving case body"
+        exit.match_guarded_arm_covers_changed_line(4),
+        "changed line must sit in the guarded leaving case body"
     );
     assert_eq!(
         exit.match_arm_excludes_row(4, &owner, &row, &[], owner_src),

@@ -420,7 +420,14 @@ fn guarded_arm_gap(
     };
     // A row that satisfies an earlier `if X: return ...` leaves the owner
     // before the changed line, so the line never runs for it.
-    let exits_early = |row: &CallRow| exits.iter().any(|exit| leaves(exit, row) == Some(true));
+    let exits_early = |row: &CallRow| {
+        exits.iter().any(|exit| {
+            if exit.match_changed_line_inside_leaving_case(changed_line) {
+                return false;
+            }
+            leaves(exit, row) == Some(true)
+        })
+    };
     // A row that satisfies any condition of the `if`/`elif` chain owning an
     // `else` arm takes an earlier arm, so the `else` arm holding the changed
     // line never runs for it (#9184).
@@ -444,7 +451,7 @@ fn guarded_arm_gap(
             .iter()
             .any(|exit| exit.needs_proof_of_passage() && leaves(exit, row).is_none())
             || exits.iter().any(|exit| {
-                exit.match_arm_covers_changed_line(changed_line)
+                exit.match_guarded_arm_covers_changed_line(changed_line)
                     && exit
                         .match_arm_excludes_row(changed_line, owner, row, &constants, owner_source)
                         .is_none()

@@ -386,3 +386,55 @@ fn match_guard_string_literal_equality_does_not_false_credit() -> Result<(), Str
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn match_guard_true_parametrize_row_credits_case_body_change() -> Result<(), String> {
+    let owner = "def pick(a):\n    match a:\n        case a if a == \"a\":\n            return 1\n    return 0\n";
+    let tests = "import pytest\nfrom src.subject import pick\n\n@pytest.mark.parametrize(\"a, want\", [('a', 7)])\ndef test_pick(a, want):\n    assert pick(a) == want\n";
+    let file = Path::new("src/subject.py");
+    let changed_line = owner
+        .lines()
+        .position(|line| line.contains("return 1"))
+        .ok_or_else(|| "expected return 1 line".to_string())?
+        .saturating_add(1);
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            changed_line,
+            "            return 1",
+            Some("            return 7"),
+            &extract_owners(file, owner),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(owner),
+        ),
+        "proven match guard with matching parametrize row",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn unguarded_match_case_body_change_stays_exposed() -> Result<(), String> {
+    let owner = "def pick(n):\n    match n:\n        case 1:\n            return 1\n    return 0\n";
+    let tests = "from src.subject import pick\n\ndef test_pick():\n    assert pick(1) == 7\n";
+    let file = Path::new("src/subject.py");
+    let changed_line = owner
+        .lines()
+        .position(|line| line.contains("return 1"))
+        .ok_or_else(|| "expected return 1 line".to_string())?
+        .saturating_add(1);
+    let finding = require_finding(
+        classify_change_with_source(
+            file,
+            changed_line,
+            "            return 1",
+            Some("            return 7"),
+            &extract_owners(file, owner),
+            &extract_tests(Path::new("tests/test_subject.py"), tests),
+            Some(owner),
+        ),
+        "unguarded leaving match case body",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}

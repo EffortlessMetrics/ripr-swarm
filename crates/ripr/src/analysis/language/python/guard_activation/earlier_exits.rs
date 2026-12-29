@@ -788,7 +788,11 @@ impl EarlierExit {
             return None;
         };
         for (pattern, _, guard, leaves, body_first, body_last) in cases {
-            if !*leaves || changed_line < *body_first || changed_line > *body_last {
+            if guard.is_none()
+                || !*leaves
+                || changed_line < *body_first
+                || changed_line > *body_last
+            {
                 continue;
             }
             if !owner.parameters.iter().any(|p| p.name == *subject) {
@@ -802,9 +806,7 @@ impl EarlierExit {
                 None => return None,
                 Some(true) => {}
             }
-            let Some(guard_text) = guard else {
-                return Some(false);
-            };
+            let guard_text = guard.as_ref()?;
             let spelled = substitute_match_guard(pattern, subject, guard_text, &value)?;
             match super::condition_holds(
                 &spelled,
@@ -822,13 +824,30 @@ impl EarlierExit {
         None
     }
 
-    pub(super) fn match_arm_covers_changed_line(&self, changed_line: usize) -> bool {
+    /// Whether the changed line sits in a leaving case body (guarded or not).
+    pub(super) fn match_changed_line_inside_leaving_case(&self, changed_line: usize) -> bool {
         match &self.kind {
             ExitKind::Match { cases, .. } => {
                 cases
                     .iter()
                     .any(|(_, _, _, leaves, body_first, body_last)| {
                         *leaves && changed_line >= *body_first && changed_line <= *body_last
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn match_guarded_arm_covers_changed_line(&self, changed_line: usize) -> bool {
+        match &self.kind {
+            ExitKind::Match { cases, .. } => {
+                cases
+                    .iter()
+                    .any(|(_, _, guard, leaves, body_first, body_last)| {
+                        guard.is_some()
+                            && *leaves
+                            && changed_line >= *body_first
+                            && changed_line <= *body_last
                     })
             }
             _ => false,
