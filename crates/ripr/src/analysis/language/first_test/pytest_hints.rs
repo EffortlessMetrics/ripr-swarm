@@ -36,6 +36,53 @@ fn read_bounded(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
+fn ini_style_config(file_name: &str) -> bool {
+    matches!(
+        file_name,
+        "pytest.ini" | ".pytest.ini" | "tox.ini" | "setup.cfg"
+    )
+}
+
+fn collect_ini_continuations<'a, I>(lines: &mut std::iter::Peekable<I>) -> String
+where
+    I: Iterator<Item = &'a str>,
+{
+    let mut value = String::new();
+    while let Some(raw) = lines.peek().copied() {
+        if raw.trim().is_empty() {
+            break;
+        }
+        if raw.starts_with('[') && !raw.contains('=') {
+            break;
+        }
+        let Some(first) = raw.chars().next() else {
+            break;
+        };
+        if first != ' ' && first != '\t' {
+            break;
+        }
+        let raw = match lines.next() {
+            Some(line) => line,
+            None => break,
+        };
+        if !value.is_empty() {
+            value.push(' ');
+        }
+        value.push_str(raw.trim());
+    }
+    value
+}
+
+fn key_value_suggests_unindexed(key: &str, value: &str) -> bool {
+    match key {
+        "python_files" | "python_classes" | "python_functions" => {
+            !value.is_empty() && value != "[]"
+        }
+        "addopts" => value.contains("--doctest-modules"),
+        _ => false,
+    }
+}
+
 fn section_suggests_unindexed(text: &str, file_name: &str) -> bool {
     let headers: &[&str] = match file_name {
         "pyproject.toml" => &["[tool.pytest.ini_options]", "[tool.pytest]"],
@@ -43,35 +90,35 @@ fn section_suggests_unindexed(text: &str, file_name: &str) -> bool {
         "setup.cfg" => &["[tool:pytest]"],
         _ => &["[pytest]"],
     };
-    let mut lines = text.lines().map(str::trim).peekable();
-    while let Some(line) = lines.next() {
+    let ini_style = ini_style_config(file_name);
+    let mut lines = text.lines().peekable();
+    while let Some(raw_line) = lines.next() {
+        let line = raw_line.trim();
         if !headers.contains(&line) {
             continue;
         }
-        while let Some(line) = lines.peek().copied() {
-            if line.starts_with('[') && !line.contains('=') {
+        while let Some(raw_peek) = lines.peek().copied() {
+            let peek = raw_peek.trim();
+            if peek.starts_with('[') && !peek.contains('=') {
                 break;
             }
-            let Some(line) = lines.next() else {
+            let Some(raw_line) = lines.next() else {
                 break;
             };
+            let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
                 continue;
             }
-            let Some((key, value)) = line.split_once('=') else {
+            let Some((key, value_part)) = line.split_once('=') else {
                 continue;
             };
             let key = key.trim();
-            let value = value.trim();
-            match key {
-                "python_files" | "python_classes" | "python_functions" => {
-                    if value.is_empty() || value == "[]" {
-                        continue;
-                    }
-                    return true;
-                }
-                "addopts" if value.contains("--doctest-modules") => return true,
-                _ => {}
+            let mut value = value_part.trim().to_string();
+            if ini_style && value.is_empty() {
+                value = collect_ini_continuations(&mut lines);
+            }
+            if key_value_suggests_unindexed(key, &value) {
+                return true;
             }
         }
     }
