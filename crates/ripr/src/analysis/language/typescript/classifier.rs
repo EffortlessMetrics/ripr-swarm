@@ -5838,6 +5838,18 @@ pub(crate) type TsCallDiffers<'a> = &'a dyn Fn(&[String]) -> Option<bool>;
 /// compares each result with the expected value.
 pub(crate) type TsExpectedRun<'a> = &'a dyn Fn(&[String], &str) -> Option<ReturnsExpected>;
 
+impl ReturnsExpected {
+    fn observed(self, result: CallResult, settles_subject: bool) -> PrimitiveMatch {
+        match result {
+            CallResult::Direct if settles_subject => {
+                self.resolved.unwrap_or(PrimitiveMatch::Neither)
+            }
+            CallResult::Direct => self.raw,
+            _ => self.awaited,
+        }
+    }
+}
+
 /// The predicate and text-return readers share the same bounded runs.
 /// Keep the first refusal for advice only if no assertion witnesses the edit.
 #[derive(Clone, Copy)]
@@ -5848,6 +5860,12 @@ pub(crate) struct TsReturnsExpected<'a> {
 }
 
 impl TsReturnsExpected<'_> {
+    fn record_refusal(self, reason: &'static str) {
+        if self.refusal.get().is_none() {
+            self.refusal.set(Some(reason));
+        }
+    }
+
     pub(super) fn rejects(
         self,
         arguments: &[String],
@@ -5860,6 +5878,7 @@ impl TsReturnsExpected<'_> {
         };
         // Check the final subject first. An inner await consumes a thenable
         // before a promise matcher runs, while an outer wrapper restores one.
+        let observed = answer.observed(result, settles_subject);
         let reason = match result {
             CallResult::Awaited | CallResult::AwaitedWrapper(_) if settles_subject => {
                 "An assertion expects a promise after the test has already awaited its result."
@@ -5867,23 +5886,27 @@ impl TsReturnsExpected<'_> {
             CallResult::Wrapped(_) if !settles_subject => {
                 "An assertion compares a promise directly with a literal. It needs to check the settled value."
             }
-            _ if answer.has_thenable && (settles_subject || result != CallResult::Direct) => {
-                return false;
+            CallResult::Wrapped("reject") | CallResult::AwaitedWrapper("reject") => {
+                "The test waits for a fulfilled value from a promise it explicitly rejects."
             }
-            CallResult::Direct if settles_subject => {
+            CallResult::Direct if settles_subject && answer.resolved.is_none() => {
                 "An assertion expects a promise, but the tested call returns a plain value on both versions."
             }
-            _ if answer.raw == PrimitiveMatch::Neither => {
+            _ if observed == PrimitiveMatch::Neither
+                && answer.resolved.is_some()
+                && (settles_subject || result != CallResult::Direct) =>
+            {
+                "Neither version gives the assertion its expected value after settlement."
+            }
+            _ if observed == PrimitiveMatch::Neither => {
                 "An assertion expects a value that neither version returns for the tested input."
             }
-            _ if self.require_different_returns && answer.raw == PrimitiveMatch::Both => {
+            _ if self.require_different_returns && observed == PrimitiveMatch::Both => {
                 "The tested call returns the expected value both before and after the change."
             }
             _ => return false,
         };
-        if self.refusal.get().is_none() {
-            self.refusal.set(Some(reason));
-        }
+        self.record_refusal(reason);
         true
     }
 }
@@ -6275,9 +6298,23 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                     .zip(assertion.expected_value_or_variant.as_deref())
                     .and_then(|(returns, expected)| returns(&arguments, expected))
                     .is_some_and(|answer| {
-                        answer.raw == PrimitiveMatch::OnlyNew
-                            && (!answer.has_thenable
-                                || (result == CallResult::Direct && !assertion.settles_subject))
+                        if answer.raw != PrimitiveMatch::OnlyNew {
+                            return false;
+                        }
+                        if answer.resolved.is_none()
+                            || answer.observed(result, assertion.settles_subject)
+                                == PrimitiveMatch::OnlyNew
+                        {
+                            return true;
+                        }
+                        // The raw difference cannot witness the awaited check.
+                        // Keep any separate direct witness as the cited test.
+                        if let Some(checks) = returns_expected {
+                            checks.record_refusal(
+                                "The awaited result does not show that only the changed version matches.",
+                            );
+                        }
+                        false
                     });
             if !witnessed && !read_by_running {
                 continue;
@@ -6364,6 +6401,10 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 && let Some(checks) = returns_expected
                 && !wrapper.is_some_and(|method| {
                     super::related_tests::test_binds_promise(candidate.test, method)
+                        // A rejection matcher can observe the reason. Its
+                        // binding may be implicit and leave the kind exact.
+                        || (method == "reject" && assertion.settles_subject
+                            && ts_mask_literals_and_comments(&candidate.test.body_text).contains("rejects"))
                 })
                 && checks.rejects(&arguments, expected, assertion.settles_subject, result)
             {

@@ -3958,13 +3958,19 @@ changed constant must also distinguish the returns. A rewrite that merely
 reverses the operands and operator can keep a passing boundary test.
 A promise check on a plain return fails on both versions. A surrounding
 `Promise.resolve` can wrap that return for `.resolves`. An outer `await`
-unwraps it again.
+unwraps it again. A built-in `Promise.reject` cannot supply a fulfilled value.
 An exact primitive comparison with the wrapped promise itself fails on
 both versions. A test can bind `Promise` or replace the wrapper method.
 In either case the reader cannot infer a promise from the wrapper name.
 A direct check can distinguish an object with a callable `then` from a
 primitive, even when awaiting the object gives that same primitive.
 The reader cannot use the raw comparison to prove what `await` observes.
+For `then: done => done('text')`, the single parameter receives the
+fulfillment function and the only expression calls it with a string
+literal. The reader can compare that string. A block, an additional
+parameter or a computed argument leaves the settled value unknown.
+When a plain value replaces such an object, `await` can still give the
+same string while `.resolves` fails on the plain value.
 After an inner `await` consumes a thenable, a second promise check fails
 unless the test wraps the value again.
 A one-line function that cannot be run (an `async` or generator function,

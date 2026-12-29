@@ -382,6 +382,30 @@ fn a_wrapped_return_must_be_unwrapped_for_an_exact_literal() -> Result<(), Strin
 }
 
 #[test]
+fn a_rejected_wrapper_cannot_supply_a_fulfilled_value() -> Result<(), String> {
+    let old = guarded("x === 10", "y", "n");
+    let new = guarded("x === 11", "y", "n");
+    for (body, class) in [
+        (
+            "await expect(Promise.reject(f(11))).resolves.toBe('y');",
+            "weakly_exposed",
+        ),
+        (
+            "expect(await Promise.reject(f(11))).toBe('y');",
+            "weakly_exposed",
+        ),
+        (
+            "const Promise = { reject: async (v) => v }; await expect(Promise.reject(f(11))).resolves.toBe('y');",
+            "exposed",
+        ),
+    ] {
+        let finding = check_test(&old, &new, body)?;
+        assert_eq!(finding["classification"], class, "{body}: {finding}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_replaced_promise_method_can_return_a_plain_value() -> Result<(), String> {
     let old = guarded("x === 10", "y", "n");
     let new = guarded("x === 11", "y", "n");
@@ -472,8 +496,60 @@ fn a_direct_check_can_distinguish_a_thenable_from_its_settled_value() -> Result<
         let finding = check_test(&source(20), &source(22), body)?;
         assert_eq!(finding["classification"], class, "{body}: {finding}");
     }
-    let finding = check_tests(&source(20), &source(22), &[settled, direct])?;
-    assert_eq!(finding["related_tests"][0]["name"], "answers 1");
+    for (bodies, name) in [
+        ([settled, direct], "answers 1"),
+        ([direct, settled], "answers 0"),
+    ] {
+        let finding = check_tests(&source(20), &source(22), &bodies)?;
+        assert_eq!(finding["related_tests"][0]["name"], name);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_immediately_supplied_literal_can_decide_an_awaited_check() -> Result<(), String> {
+    let source = |value, other: &str| {
+        format!(
+            "export function f(x: number) {{\n  // The bound.\n  if (x * 2 === {value}) {{ return 'y'; }}\n  return {{ then: (done: any) => done('{other}') }};\n}}\n"
+        )
+    };
+    let awaited = "expect(await f(11)).toBe('y');";
+    for (text, class) in [("n", "exposed"), ("y", "weakly_exposed")] {
+        let finding = check_test(&source(20, text), &source(22, text), awaited)?;
+        assert_eq!(finding["classification"], class, "{text}: {finding}");
+    }
+    let called = |value, yes: &str, no: &str| {
+        format!(
+            "export function f(x: number) {{\n  // The bound.\n  if (x === {value}) {{ return {yes}; }}\n  return {no};\n}}\n"
+        )
+    };
+    let supplied = "{ then: (done: any) => done('y') }";
+    let other = "{ then: (done: any) => done('n') }";
+    let resolves = "await expect(f(11)).resolves.toBe('y');";
+    let wrong = "await expect(f(11)).resolves.toBe('zz');";
+    for (yes, no, body, class) in [
+        (supplied, other, wrong, "weakly_exposed"),
+        (
+            supplied,
+            other,
+            "expect(await f(11)).toBe('zz');",
+            "weakly_exposed",
+        ),
+        (supplied, supplied, resolves, "weakly_exposed"),
+        ("'y'", other, resolves, "weakly_exposed"),
+        (supplied, "'y'", resolves, "exposed"),
+        (supplied, "'y'", awaited, "weakly_exposed"),
+        // A computed argument to done is outside this literal reading.
+        (
+            "{ then: (done: any) => done(String.fromCharCode(121)) }",
+            other,
+            resolves,
+            "exposed",
+        ),
+    ] {
+        let finding = check_test(&called(10, yes, no), &called(11, yes, no), body)?;
+        assert_eq!(finding["classification"], class, "{body}: {finding}");
+    }
     Ok(())
 }
 

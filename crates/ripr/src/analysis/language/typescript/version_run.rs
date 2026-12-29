@@ -145,25 +145,103 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
     })
 }
 
-/// The same call can be compared directly and after settlement (#22431).
-/// Cache the raw comparison separately from whether settlement can change it.
+/// #22431: a test may compare the same call directly, after `await`, or
+/// through `.resolves`. Only the last requires the call to return a promise
+/// or thenable. Keep all three readings in the one bounded call cache.
 #[derive(Clone, Copy)]
 pub(crate) struct ReturnsExpected {
     pub(super) raw: PrimitiveMatch,
-    pub(super) has_thenable: bool,
+    pub(super) awaited: PrimitiveMatch,
+    /// Absent when both results are plain.
+    pub(super) resolved: Option<PrimitiveMatch>,
 }
 
-/// Which versions directly return a primitive that a test expects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PrimitiveMatch {
-    /// The changed code does and the old code does not.
     OnlyNew,
-    /// Every equality matcher finds both results different from it.
     Neither,
-    /// Both versions return the same expected primitive.
     Both,
-    /// Any other answer: the old code returns it, or the matcher decides.
+    /// The old version alone matches, or the reader cannot decide.
     Other,
+}
+
+impl PrimitiveMatch {
+    fn between(before: Option<bool>, after: Option<bool>) -> Self {
+        match (before, after) {
+            (Some(false), Some(true)) => Self::OnlyNew,
+            (Some(false), Some(false)) => Self::Neither,
+            (Some(true), Some(true)) => Self::Both,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// The one thenable the reader can settle: `then: done => done("text")`.
+/// No block, second parameter, computed argument or other call is read.
+fn supplies_expected(function: &values::Func<'_>, expected: &Value<'_>) -> Option<bool> {
+    let [parameter] = function.params.items.as_slice() else {
+        return None;
+    };
+    if !function.expression || function.params.rest.is_some() || parameter.initializer.is_some() {
+        return None;
+    }
+    let name = parameter.pattern.get_identifier_name()?;
+    let [Statement::ExpressionStatement(body)] = function.body.statements.as_slice() else {
+        return None;
+    };
+    let Expression::CallExpression(call) = body.expression.get_inner_expression() else {
+        return None;
+    };
+    let [Argument::StringLiteral(literal)] = call.arguments.as_slice() else {
+        return None;
+    };
+    if call.optional || !call.callee.is_specific_id(name.as_str()) {
+        return None;
+    }
+    Some(text(literal.value.as_str())?.same(expected))
+}
+
+/// The answer on one version. A plain value can satisfy `await`, but fails
+/// a promise matcher. A thenable is itself different from every primitive.
+#[derive(Clone, Copy)]
+struct VersionMatch {
+    raw: Option<bool>,
+    awaited: Option<bool>,
+    thenable: bool,
+}
+
+impl VersionMatch {
+    fn read(value: &Value<'_>, expected: &Value<'_>) -> Option<Self> {
+        if let Value::Obj(members) = value {
+            budget::spend_names(members.len())?;
+            if let Some((_, Value::Func(function))) = members.iter().find(|(key, _)| key == "then")
+            {
+                return Some(Self {
+                    raw: Some(false),
+                    awaited: supplies_expected(function, expected),
+                    thenable: true,
+                });
+            }
+        }
+        let raw = if value.same(expected) {
+            Some(true)
+        } else {
+            value.always_differs(expected).then_some(false)
+        };
+        Some(Self {
+            raw,
+            awaited: raw,
+            thenable: false,
+        })
+    }
+
+    fn resolved(self) -> Option<bool> {
+        if self.thenable {
+            self.awaited
+        } else {
+            Some(false)
+        }
+    }
 }
 
 /// Which version of the owner returns the value `expected` writes (#22299).
@@ -183,33 +261,14 @@ pub(super) fn versions_that_return(
             if expected.has_identity() {
                 return None;
             }
-            // A callable `then` lets `.resolves` see something other than
-            // the object itself. Neither its value nor its timing is known.
-            let mut has_thenable = false;
-            for value in [before, after] {
-                if let Value::Obj(members) = value {
-                    budget::spend_names(members.len())?;
-                    if members
-                        .iter()
-                        .any(|(name, member)| name == "then" && matches!(member, Value::Func(_)))
-                    {
-                        has_thenable = true;
-                        break;
-                    }
-                }
-            }
-            let raw = if before.same(expected) && after.same(expected) {
-                PrimitiveMatch::Both
-            } else if !before.always_differs(expected) {
-                PrimitiveMatch::Other
-            } else if after.same(expected) {
-                PrimitiveMatch::OnlyNew
-            } else if after.always_differs(expected) {
-                PrimitiveMatch::Neither
-            } else {
-                PrimitiveMatch::Other
-            };
-            Some(ReturnsExpected { raw, has_thenable })
+            let old = VersionMatch::read(before, expected)?;
+            let new = VersionMatch::read(after, expected)?;
+            Some(ReturnsExpected {
+                raw: PrimitiveMatch::between(old.raw, new.raw),
+                awaited: PrimitiveMatch::between(old.awaited, new.awaited),
+                resolved: (old.thenable || new.thenable)
+                    .then(|| PrimitiveMatch::between(old.resolved(), new.resolved())),
+            })
         },
     )
 }
