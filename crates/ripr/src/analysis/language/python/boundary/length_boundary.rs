@@ -1242,15 +1242,13 @@ pub(super) fn evidence(
     if !line_text.contains("len") {
         return None;
     }
-    let previous = old_line_text
-        .zip(added.previous_length)
-        .filter(|_| !added.all_new && added.wrapped.is_none());
+    let previous = added.previous_length;
     let guard = LengthGuard::read(line_text, old_line_text, owner, source, previous.is_some());
-    if let Some((old, previous)) = previous
+    if let Some(previous) = previous
         && let Some(read) = changed_input::evidence(
-            (old, line_text),
+            (old_line_text, line_text),
             previous,
-            owner,
+            (owner, source),
             guard.as_ref(),
             related_candidates,
             focus,
@@ -1258,7 +1256,9 @@ pub(super) fn evidence(
     {
         return Some(read);
     }
-    let mut guard = guard?;
+    // A suffix may only be consumed by the comparison above. An
+    // unrelated edit elsewhere cannot enable it on an unchanged setup.
+    let mut guard = guard.filter(|g| g.suffix_start.is_none())?;
     let module = super::super::module_parse::parse_module_shared(&owner.file, source).ok();
     let entering = added
         .arm

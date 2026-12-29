@@ -394,6 +394,8 @@ impl PythonBoundaryEvidence {
 /// or ownership prevents an old input from being established (#22360).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PreviousLength<'a> {
+    /// The workspace module owner holds writes made by other files.
+    pub(super) owners: &'a [PythonOwner],
     pub(super) owner: Option<&'a PythonOwner>,
     pub(super) source: Option<&'a str>,
 }

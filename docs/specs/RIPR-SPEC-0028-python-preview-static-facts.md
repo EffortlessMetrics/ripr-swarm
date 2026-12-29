@@ -2714,6 +2714,23 @@ too (#22262): `len(items) == 5`, or, when both are missing,
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
 
+When the same diff also changes how the owner obtains that length (#22360),
+the reader places each call at both conditions. For example, after replacing
+`ys = xs[1:]` with `ys = list(xs)`, a two-item list gives length one to
+`len(ys) > 1` and length two to `len(ys) > 2`. Both are false. The call
+cannot witness this edit. A change to a `None` fill affects calls that use
+the fill, while a passed list keeps its own length.
+
+The two versions must bind the same parameter in the same owner. Alongside
+the copies and fills above, a single leading assignment of `p[n:]` to the
+measured name immediately before the condition can be read here. The start
+must be a nonnegative integer literal. The call must reach both comparisons,
+switch branches and have a direct equality assertion that distinguishes the
+selected literal returns. Other assertions in the test must pass on the
+same version. An unknown transformation on either side supplies no witness.
+A changed input has no single suggested boundary length. An unchanged length
+mapping and path keep the ordinary comparison reading.
+
 When a single edit adds a boolean parameter beside an unchanged length
 comparison, the added flag can decide the result (#22359). For example,
 `if len(xs) > 2 or strict:` changes the branch for `f([], True)`. A plain

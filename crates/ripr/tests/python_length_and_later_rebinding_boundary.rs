@@ -716,6 +716,128 @@ fn a_changed_setup_that_keeps_the_length_preserves_the_boundary() -> Result<(), 
     Ok(())
 }
 
+#[test]
+fn changed_length_inputs_match_the_non_promotion_corpus() -> Result<(), String> {
+    // Constrain just the changed predicates. Assignments can have their own
+    // findings. This is an expected projection of the public producer.
+    let project = |case: &str, found: Value| {
+        serde_json::json!({
+            "id": case,
+            "classification": found["classification"],
+            "probe": { "family": found["probe"]["family"], "line": found["probe"]["line"] },
+            "missing_discriminators": found["activation"]["missing_discriminators"],
+        })
+    };
+    let slice = changed_length_input(
+        &["ys = xs[1:]", "if len(ys) > 1:"],
+        &["ys = list(xs)", "if len(ys) > 2:"],
+        &asserts(&[("[1, 1]", "small")]),
+    )?;
+    let fill = changed_length_input(
+        &["if xs is None:", "    xs = [1]", "if len(xs) > 0:"],
+        &["if xs is None:", "    xs = []", "if len(xs) >= 0:"],
+        &asserts(&[("None", "big")]),
+    )?;
+    let findings = [
+        project("slice_to_list", slice),
+        project("changed_none_fill", fill),
+    ];
+    let observed = serde_json::json!({
+        "kind": "python_changed_length_input_expected_test_projection",
+        "summary": { "findings": findings.len() },
+        "findings": findings,
+    });
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/evidence-promotion-honesty-corpus/reports/python-changed-length-input.json"
+    )).map_err(|error| error.to_string())?;
+    assert_eq!(observed, expected);
+    Ok(())
+}
+
+#[test]
+fn the_changed_fill_must_belong_to_the_function_the_test_calls() -> Result<(), String> {
+    // A call written without xs can still receive a list. A helper or the
+    // module itself can replace the declared default before the test runs.
+    let source = "def pick(xs=None):\n    if xs is None: xs = []\n    if len(xs) > 1:\n        return 'big'\n    return 'small'\n";
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,2 +2,2 @@\n-    if xs is None: xs = [1]\n-    if len(xs) > 0:\n+    if xs is None: xs = []\n+    if len(xs) > 1:\n";
+    let tests = asserts(&[("", "small")]);
+    for (postlude, helper, expected) in [
+        ("", "", "exposed"),
+        ("pick.__defaults__ = ([],)\n", "", "weakly_exposed"),
+        (
+            "",
+            "from size import pick\npick.__defaults__ = ([],)\n",
+            "weakly_exposed",
+        ),
+        (
+            "def pick(xs=None):\n    return 'small'\n",
+            "",
+            "weakly_exposed",
+        ),
+    ] {
+        let scratch = Scratch::create()?;
+        let prefix = if helper.is_empty() {
+            ""
+        } else {
+            scratch.write("helper.py", helper)?;
+            "import helper\n"
+        };
+        let rows = findings_in(
+            &scratch,
+            &format!("{source}\n{postlude}"),
+            diff,
+            &format!("{prefix}{tests}"),
+        )?;
+        let found = rows
+            .iter()
+            .find(|f| f["probe"]["line"] == 3 && f["probe"]["family"] == "predicate")
+            .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+        assert_eq!(
+            class(found),
+            expected,
+            "{postlude} {helper}: {}",
+            missing(found)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unrelated_edit_does_not_make_a_preexisting_slice_readable() -> Result<(), String> {
+    let source = "# after\ndef pick(xs):\n    ys = xs[1:]\n    if len(ys) > 2:\n        return 'big'\n    return 'small'\n";
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -1,1 +1,1 @@\n-# before\n+# after\n@@ -4,1 +4,1 @@\n-    if len(ys) > 0:\n+    if len(ys) > 2:\n";
+    let rows = findings_of(source, diff, &asserts(&[("[1, 1]", "small")]))?;
+    let found = rows
+        .iter()
+        .find(|f| f["probe"]["line"] == 4)
+        .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+    assert_eq!(class(found), "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn an_unpaired_comparison_in_a_wider_rewrite_is_not_an_inserted_guard() -> Result<(), String> {
+    // The old headers tie in the diff matcher. The short input never
+    // reaches len(ys) on the old version. The longer one enters the arm on both versions.
+    let prior = [
+        "if len(xs) == 2:",
+        "    return 'small'",
+        "ys = xs[1:]",
+        "if len(ys) > 1:",
+    ];
+    let current = ["ys = list(xs)", "if len(ys) > 2:"];
+    let tests = asserts(&[("[1, 1]", "small"), ("[1, 1, 1]", "big")]);
+    for (old, new) in [(&prior[..], &current[..]), (&current[..], &prior[..])] {
+        let found = changed_length_input(old, new, &tests)?;
+        assert_eq!(class(&found), "weakly_exposed");
+        assert_eq!(
+            found["activation"]["missing_discriminators"],
+            serde_json::json!([])
+        );
+    }
+    Ok(())
+}
+
 /// Direct assertions for a flag added to an otherwise unchanged length test
 /// (RIPR-SPEC-0028, #22359). The only change is the condition itself.
 fn added_flag(before: &str, after: &str, tests: &str) -> Result<Value, String> {

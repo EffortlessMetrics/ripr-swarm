@@ -6,13 +6,88 @@ use super::{
     BoundaryActivation, CallRow, LengthGuard, LengthTest, ObservedCalls, PythonAssertionFocus,
     PythonBoundaryEvidence, PythonOwner, PythonRelatedCandidate, ValueContext, ValueFact,
     below_docstring, discarded_call, expects_an_exception, header_condition, integer, passes_none,
-    row_length, strong_owner_call_rows_detail, unrebound_constants,
+    row_length, unrebound_constants,
 };
+use crate::analysis::diff::{ChangedFile, ChangedLine};
 use crate::analysis::language::python as py;
-use py::boundary::PreviousLength;
 use py::boundary::predicate_edit::equality_order::{Pin, equal, pinned_value};
+use py::boundary::{PreviousLength, strong_owner_call_rows_as_written};
 use py::doctest_eval::{Value, literal};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn length_header(line: &str) -> Option<String> {
+    if !line.contains("len") || !line.contains(['<', '>']) {
+        return None;
+    }
+    LengthTest::read(&header_condition(line)?)
+        .filter(LengthTest::is_relational)
+        .map(|test| test.name)
+}
+
+impl<'a> PreviousLength<'a> {
+    /// Only an aligned old header supplies evidence. In an uneven rewrite
+    /// two old conditions can tie for the best match. A removed comparison
+    /// of the same name in the same run and owner then prevents reading the
+    /// new one as an insertion, without guessing which line it replaced.
+    pub(in crate::analysis::language::python) fn by_line(
+        changed: &ChangedFile,
+        pairs: &BTreeMap<usize, &ChangedLine>,
+        (owners, prior): (&'a [PythonOwner], &'a [PythonOwner]),
+        source: Option<&'a str>,
+    ) -> BTreeMap<usize, Self> {
+        if changed.removed_lines.is_empty()
+            || (changed.added_lines.len() == 1 && changed.removed_lines.len() == 1)
+        {
+            return BTreeMap::new();
+        }
+        let old_owner = |line| py::owner_for_changed_line(&changed.path, line, prior);
+        let removed = std::cell::LazyCell::new(|| {
+            let headers = changed
+                .removed_lines
+                .iter()
+                .filter_map(|old| {
+                    let name = length_header(&old.text)?;
+                    Some((
+                        old.new_side_line,
+                        old_owner(old.line)?.qualified_name.as_str(),
+                        name,
+                    ))
+                })
+                .collect::<BTreeSet<_>>();
+            (changed.added_run_starts(), headers)
+        });
+        changed
+            .added_lines
+            .iter()
+            .filter_map(|added| {
+                let name = length_header(&added.text)?;
+                let owner = if let Some(old) = pairs
+                    .get(&added.line)
+                    .filter(|old| length_header(&old.text).as_ref() == Some(&name))
+                {
+                    old_owner(old.line)
+                } else {
+                    let (starts, headers) = &*removed;
+                    let start = *starts.get(&added.line)?;
+                    let current = py::owner_for_changed_line(&changed.path, added.line, owners)?;
+                    if !headers.contains(&(start, current.qualified_name.as_str(), name)) {
+                        return None;
+                    }
+                    None
+                };
+                Some((
+                    added.line,
+                    Self {
+                        owner,
+                        owners,
+                        source,
+                    },
+                ))
+            })
+            .collect()
+    }
+}
 
 /// Only a single leading suffix assignment immediately followed by this
 /// condition. The base must be a parameter. No filter, stride or upper bound.
@@ -84,48 +159,42 @@ impl LengthGuard {
 }
 
 pub(super) fn evidence(
-    (old_line, line): (&str, &str),
+    (old_line, line): (Option<&str>, &str),
     previous: PreviousLength<'_>,
-    owner: &PythonOwner,
+    (owner, source): (&PythonOwner, &str),
     current: Option<&LengthGuard>,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     // If either producer cannot be read, still recognize the paired headers.
     // Falling through would let an ordinary oracle borrow the other length.
-    let old = LengthTest::read(&header_condition(old_line)?).filter(LengthTest::is_relational)?;
-    let new = LengthTest::read(&header_condition(line)?).filter(LengthTest::is_relational)?;
-    if old.name != new.name {
-        return None;
-    }
+    let name = length_header(line)?;
     let mut result = PythonBoundaryEvidence {
         activation: BoundaryActivation::UnplacedOperand,
         observed_calls: ObservedCalls::default(),
         discriminator: None,
         observed_values: Vec::new(),
         reason: format!(
-            "Static evidence cannot establish the length of `{}` at both conditions for the same test call",
-            new.name
+            "Static evidence cannot establish the length of `{name}` at both conditions for the same test call"
         ),
     };
-    let before = previous
-        .owner
-        .zip(previous.source)
-        .filter(|(prior, _)| {
-            prior.qualified_name == owner.qualified_name
-                && prior.owner_kind == owner.owner_kind
-                && prior.parameters == owner.parameters
-                && prior.decorators == owner.decorators
-        })
-        .and_then(|(prior, source)| LengthGuard::read(old_line, None, prior, source, true));
+    let Some((prior, old_source)) = previous.owner.zip(previous.source).filter(|(prior, _)| {
+        prior.qualified_name == owner.qualified_name
+            && prior.class_path == owner.class_path
+            && prior.owner_kind == owner.owner_kind
+            && prior.parameters == owner.parameters
+            && prior.decorators == owner.decorators
+    }) else {
+        return Some(result);
+    };
+    let before = old_line.and_then(|old| LengthGuard::read(old, None, prior, old_source, true));
     let (Some(before), Some(after)) = (before, current) else {
         return Some(result);
     };
     if before.parameter != after.parameter {
         return Some(result);
     }
-    if before.suffix_start.is_none()
-        && after.suffix_start.is_none()
+    if before.suffix_start == after.suffix_start
         && before.length_of_none == after.length_of_none
         && before.earlier == after.earlier
         && before.may_raise_first == after.may_raise_first
@@ -136,9 +205,22 @@ pub(super) fn evidence(
         return None;
     }
 
+    // A helper can replace a default, the callable or a builtin. Use
+    // the same binding checks as an added flag on both versions.
+    let intact = |function, text| {
+        !py::module_value::mentions_reflection(text)
+            && super::added_flag::intact_bindings(
+                (function, previous.owners),
+                text,
+                &["len", "list", "tuple", "sorted"],
+            )
+            .is_some()
+    };
+    if !intact(prior, old_source) || !intact(owner, source) {
+        return Some(result);
+    }
     let constants = unrebound_constants(owner, candidates);
-    let detail = strong_owner_call_rows_detail(owner, &constants, candidates, focus, false);
-    let rows = &detail.rows;
+    let (rows, _) = strong_owner_call_rows_as_written(owner, &constants, candidates, focus);
     let lengths = |row: &CallRow| {
         if (before.may_raise_first || after.may_raise_first)
             && expects_an_exception(row, candidates)
@@ -157,49 +239,61 @@ pub(super) fn evidence(
         ))
     };
     let mut switched = false;
-    for row in rows {
+    for row in &rows {
         let Some((a, b)) = lengths(row) else { continue };
+        let Some((test, old_passes, new_passes)) = pin(row, (a, b)) else {
+            continue;
+        };
+        let single = |line| {
+            let mut same = rows.iter().filter(|r| r.file == row.file && r.line == line);
+            let first = same.next()?;
+            same.next().is_none().then_some(first)
+        };
+        // The full test must pass on one version. Earlier assertions have
+        // to pass on both for this same call to reach both conditions.
+        let passes_test = |before_edit| {
+            py::range_activation::closed_test_body(
+                owner,
+                test,
+                row,
+                &rows,
+                (test.framework == py::PythonFramework::Unittest).then_some("assertEqual"),
+                |_| false,
+                |line| {
+                    let Some(sibling) = single(line) else {
+                        return false;
+                    };
+                    lengths(sibling)
+                        .and_then(|pair| pin(sibling, pair))
+                        .is_some_and(|(_, old, new)| {
+                            if line < row.line {
+                                old && new
+                            } else if before_edit {
+                                old
+                            } else {
+                                new
+                            }
+                        })
+                },
+            )
+        };
+        if single(row.line).is_none()
+            || !(old_passes && passes_test(true) || new_passes && passes_test(false))
+        {
+            continue;
+        }
         result.observed_values.push(ValueFact {
             file: Some(row.file.clone()),
             line: row.line,
             text: row.text.clone(),
-            value: format!("len({}) = {a} before, {b} after", new.name),
+            value: format!("len({name}) = {a} before, {b} after"),
             context: ValueContext::FunctionArgument,
         });
         if before.new.holds(a) == after.new.holds(b) {
             continue;
         }
         switched = true;
-        let Some((test, old_passes, new_passes)) = pin(row, (a, b)) else {
-            continue;
-        };
-        if old_passes == new_passes {
-            continue;
-        }
-        let single = |line| {
-            let mut same = rows.iter().filter(|r| r.file == row.file && r.line == line);
-            let first = same.next()?;
-            same.next().is_none().then_some(first)
-        };
-        let sibling_passes = |line| {
-            let Some(sibling) = single(line) else {
-                return false;
-            };
-            lengths(sibling)
-                .and_then(|pair| pin(sibling, pair))
-                .is_some_and(|(_, a, b)| if old_passes { a } else { b })
-        };
-        if single(row.line).is_some()
-            && py::range_activation::closed_test_body(
-                owner,
-                test,
-                row,
-                rows,
-                (test.framework == py::PythonFramework::Unittest).then_some("assertEqual"),
-                |_| false,
-                sibling_passes,
-            )
-        {
+        if old_passes != new_passes {
             result
                 .observed_calls
                 .record(&row.file, row.line, Some(&row.text));
