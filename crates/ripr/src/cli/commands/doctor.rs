@@ -72,6 +72,28 @@ pub(super) fn language_detection_partial_advisory(
     ))
 }
 
+/// Root markers determine checks and runtime probes. The broader inventory
+/// adds nested package markers for the visible list, tip and budget advisory.
+struct DoctorLanguageScan {
+    detection: LanguageDetectionOutcome,
+    inventory: LanguageDetectionOutcome,
+    elapsed: std::time::Duration,
+}
+
+impl DoctorLanguageScan {
+    fn new(root: &Path) -> Self {
+        let started = std::time::Instant::now();
+        let detection = detect_languages_with_outcome(root);
+        let inventory =
+            crate::config::language_detection::doctor_language_inventory(root, &detection);
+        Self {
+            detection,
+            inventory,
+            elapsed: started.elapsed(),
+        }
+    }
+}
+
 fn doctor_progress_sink(quiet: bool, json_output: bool) -> Option<CliProgressSink> {
     use std::io::IsTerminal;
     if crate::cli::progress::progress_silenced(quiet, json_output) {
@@ -212,26 +234,16 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     progress.emit(AnalysisProgressStage::LoadingInput);
     check_doctor_cancelled()?;
 
-    // One marker scan per run, shared by both surfaces. `--json` used to branch
+    // Share root detection between JSON and human output. `--json` used to branch
     // away before any of the environment facts were gathered, so the machine
     // surface reported none of them (#5214).
-    let detection_started = std::time::Instant::now();
-    let language_detection = detect_languages_with_outcome(&root);
-    let language_detection_elapsed = detection_started.elapsed();
+    let scan = DoctorLanguageScan::new(&root);
     check_doctor_cancelled()?;
-    let detected = &language_detection.languages;
+    let detected = &scan.detection.languages;
     progress.emit(AnalysisProgressStage::Analyzing);
 
     if json_output {
-        let result = doctor_json(
-            &root,
-            profile,
-            &language_detection,
-            run_started,
-            language_detection_elapsed,
-            timings,
-            &mut progress,
-        );
+        let result = doctor_json(&root, profile, &scan, run_started, timings, &mut progress);
         if let Some(sink) = &progress_sink {
             match &result {
                 Ok(()) => sink.commit_success(),
@@ -252,22 +264,21 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     let core_evaluation = output::doctor::evaluate_doctor_core_for_detection(
         &root,
         detected,
-        language_detection.partial,
+        scan.detection.partial,
         profile,
     );
     check_doctor_cancelled()?;
     let mut report = core_evaluation.report;
-    if let Some(advisory) = language_detection_partial_advisory(&language_detection) {
+    if let Some(advisory) = language_detection_partial_advisory(&scan.inventory) {
         report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
     }
     let mut ok = matches!(report.status, output::doctor::DoctorStatus::Pass);
     let enabled_languages = enabled_languages(&core_evaluation.config);
     let environment = DoctorEnvironment::probe(
         &root,
-        detected,
+        &scan,
         &core_evaluation.config,
         core_evaluation.nested_cargo_manifest,
-        language_detection_elapsed,
     );
     check_doctor_cancelled()?;
     for (name, advisory) in bounded_scan_advisories(&environment) {
@@ -368,22 +379,21 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
 fn doctor_json(
     root: &Path,
     profile: output::doctor::DoctorProfile,
-    language_detection: &LanguageDetectionOutcome,
+    scan: &DoctorLanguageScan,
     run_started: std::time::Instant,
-    language_detection_elapsed: std::time::Duration,
     timings: bool,
     progress: &mut ProgressRun<'_>,
 ) -> Result<(), CommandError> {
-    let detected = &language_detection.languages;
+    let detected = &scan.detection.languages;
     let evaluation = output::doctor::evaluate_doctor_core_for_detection(
         root,
         detected,
-        language_detection.partial,
+        scan.detection.partial,
         profile,
     );
     check_doctor_cancelled()?;
     let mut report = evaluation.report;
-    if let Some(advisory) = language_detection_partial_advisory(language_detection) {
+    if let Some(advisory) = language_detection_partial_advisory(&scan.inventory) {
         report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
     }
     let binary = output::doctor_binary::probe_binary_identity(root);
@@ -404,10 +414,9 @@ fn doctor_json(
     }
     let environment = DoctorEnvironment::probe(
         root,
-        detected,
+        scan,
         &evaluation.config,
         evaluation.nested_cargo_manifest,
-        language_detection_elapsed,
     );
     check_doctor_cancelled()?;
     for (name, advisory) in bounded_scan_advisories(&environment) {
@@ -445,10 +454,8 @@ fn doctor_json(
 /// The typed facts live in one owner
 /// ([`output::doctor::DoctorEnvironmentFacts`]) that both surfaces read, so a
 /// fact cannot be printed for a user and missing from the machine document.
-/// Each one reuses a probe the human screen already performs; nothing here adds
-/// a new observation, and none of it can change a check's status or the exit
-/// code. The tip's own inputs stay here because the tip is prose, not an
-/// observation.
+/// Check status and exit code come from the checks themselves. The human tip
+/// uses these environment facts to suggest configuration changes.
 struct DoctorEnvironment {
     facts: output::doctor::DoctorEnvironmentFacts,
     preview_enablement: Option<PreviewEnablement>,
@@ -462,19 +469,19 @@ struct DoctorEnvironment {
 impl DoctorEnvironment {
     fn probe(
         root: &Path,
-        detected: &[LanguageId],
+        scan: &DoctorLanguageScan,
         config: &Result<RiprConfig, String>,
         nested_cargo_manifest: bool,
-        language_detection_elapsed: std::time::Duration,
     ) -> Self {
         let loaded = config.as_ref().ok();
-        let preview_enablement = preview_languages_to_enable(root, detected, config);
+        let listed = &scan.inventory.languages;
+        let preview_enablement = preview_languages_to_enable(root, listed, config);
         // #8540 follow-up: each expensive computation is timed where it runs
         // and named after itself, so the segment list can explain the run
         // total alongside the timed checks and probes.
         let mut segments = vec![output::doctor::DoctorSegmentTiming {
             name: "language_detection".to_string(),
-            elapsed_ms: language_detection_elapsed.as_millis() as u64,
+            elapsed_ms: scan.elapsed.as_millis() as u64,
         }];
         let segment_started = std::time::Instant::now();
         let (unanalyzed_source_languages, unanalyzed_partial) = unanalyzed_language_entries(root);
@@ -490,7 +497,7 @@ impl DoctorEnvironment {
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
         });
         let segment_started = std::time::Instant::now();
-        let (test_surfaces, perl_counts) = detect_test_surfaces(root, detected);
+        let (test_surfaces, perl_counts) = detect_test_surfaces(root, &scan.detection.languages);
         segments.push(output::doctor::DoctorSegmentTiming {
             name: "test_surfaces".to_string(),
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
@@ -506,7 +513,7 @@ impl DoctorEnvironment {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
                     &listed_languages(
-                        detected,
+                        listed,
                         nested_cargo_manifest,
                         loaded.is_some_and(|config| config.source_text().is_none()),
                     ),
@@ -529,14 +536,14 @@ impl DoctorEnvironment {
 }
 
 /// The languages the detected-languages line and JSON list: the shallow
-/// marker scan, plus Rust when the `cargo_toml` check credited a crate below
+/// package inventory, plus Rust when the `cargo_toml` check credited a crate below
 /// the root and the scan named another language (#17341). `ripr check`
 /// analyzes that nested Rust under the default enablement, so a line naming
 /// only Python beside a passing `Cargo.toml found at safetensors/Cargo.toml`
 /// contradicts itself. The same holds for an empty scan without a `ripr.toml`
 /// (#21034); with one, the line names the configured languages instead (#15195).
 /// Only the listing changes: scope, probes
-/// and tips keep reading the shallow scan.
+/// and tips keep their separate inputs.
 fn listed_languages(
     detected: &[LanguageId],
     nested_cargo_manifest: bool,
@@ -719,6 +726,17 @@ fn ignored_config_source(root: &Path) -> Option<&'static str> {
         .ok()
         .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
     has_key.then_some("package.json \"ripr\" key")
+}
+
+fn push_ignored_config_hint(lines: &mut Vec<String>, root: &Path) {
+    if let Some(source) = ignored_config_source(root) {
+        lines.push(format!(
+            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
+        ));
+        lines.push(format!(
+            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
+        ));
+    }
 }
 
 fn check_named<'a>(
@@ -932,7 +950,26 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
         _ => false,
     };
-    if let Err(err) = config {
+    if let Some(language) = report.uncompiled_detected_language
+        && let Err(err) = config
+    {
+        // #20845: no `ripr.toml` exists, so no file is named as invalid.
+        let feature = language.required_feature();
+        lines.push(format!(
+            "! Config: this ripr binary was built without Cargo feature `{feature}`"
+        ));
+        lines.push(format!(
+            "  Fix: {}, then rerun `ripr doctor`",
+            language.unavailable_adapter_recovery()
+        ));
+        lines.push(format!(
+            "- No {CONFIG_FILE_NAME} was found; this is not an error in a config file."
+        ));
+        for error in crate::config::config_error_display_lines(err, verbose) {
+            lines.push(format!("  error: {}", display_text(&error)));
+        }
+        push_ignored_config_hint(&mut lines, root);
+    } else if let Err(err) = config {
         let path = display_path(&root.join(CONFIG_FILE_NAME));
         lines.push(format!("! Config: invalid {CONFIG_FILE_NAME}"));
         lines.push(format!(
@@ -1068,14 +1105,7 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
                 }
                 None => {
                     workspace.push("Config: not found; using built-in defaults".to_string());
-                    if let Some(source) = ignored_config_source(root) {
-                        lines.push(format!(
-                            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
-                        ));
-                        lines.push(format!(
-                            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
-                        ));
-                    }
+                    push_ignored_config_hint(&mut lines, root);
                 }
             }
         } else {
@@ -1622,6 +1652,7 @@ fn doctor_start_here_lines(
         | output::doctor::DoctorFirstCommand::OutsideGit
         | output::doctor::DoctorFirstCommand::BareRepository
         | output::doctor::DoctorFirstCommand::InvalidConfig
+        | output::doctor::DoctorFirstCommand::LanguageNotInBuild(_)
         | output::doctor::DoctorFirstCommand::DamagedRefs
         | output::doctor::DoctorFirstCommand::FailedPrerequisites
         | output::doctor::DoctorFirstCommand::NoAnalyzableSource => {}
@@ -4550,7 +4581,7 @@ fn linker_temp_redirect_advisory_with_env(
 
 /// Recursively sum file sizes under `dir`. Returns 0 when the directory
 /// does not exist or cannot be read — cache absence is not a problem.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn dir_size_bytes(dir: &Path) -> u64 {
     dir_size_bytes_bounded(dir, usize::MAX).0
 }

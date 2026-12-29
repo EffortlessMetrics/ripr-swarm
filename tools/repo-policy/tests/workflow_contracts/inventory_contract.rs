@@ -53,6 +53,7 @@ const CURRENT_CACHE: &[&str] = &[
     "current_source_restores_opportunistically_and_recomputes_required_proof",
     "ordinary_warmer_cannot_return",
     "neither_gate_nor_shard_can_broaden_write_authority",
+    "evidence_reader_cannot_save_or_leave_the_gates_domain",
     "missing_changed_or_duplicate_cache_domains_refuse",
     "hit_or_miss_never_substitutes_for_compilation_or_tests",
     "supervised_test_selection_remains_mandatory",

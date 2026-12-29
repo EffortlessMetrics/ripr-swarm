@@ -61,7 +61,7 @@
         {"kind":"return_value","text":"return [1, n]","line":2}
       ],
       "evidence": ["owner: f", "owner_kind: function", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_seqs.py", "suggested_test_name: test_p", "suggested_test_node_id: tests/test_seqs.py::test_p", "suggested_verify_command: python -m pytest tests/test_seqs.py::test_p", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_p)", "test_verify_command: python -m pytest tests/test_seqs.py::test_p (test_p)", "related_test_relation: syntactic_call (test_p)", "test_oracle: exact_value strong (test_p)"],
-      "missing": ["A strong Python oracle reaches `f`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `f`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_p` (tests/test_seqs.py:4); if it still passes, check that a test runs `f`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {
