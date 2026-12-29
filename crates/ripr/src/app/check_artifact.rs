@@ -411,6 +411,16 @@ fn verify_identity(
         return Ok(());
     }
     let mut fields = mismatched.join(", ");
+    // Keep the path and recorded version out of the flags-only remedy:
+    // either can contain text that looks like an instruction.
+    if let DiffSourceIdentity::Worktree { base } = &recorded.diff_source
+        && mismatched.contains(&"diff_bytes_hash")
+    {
+        return Err(format!(
+            "Worktree check artifact cannot be reused: identity mismatch on {fields}. {}",
+            worktree_drift_recovery(base.as_deref())
+        ));
+    }
     if mismatched.contains(&"analyzer_version") {
         fields.push_str(&format!(
             " (analyzer_version recorded `{}` vs current `{}`)",
@@ -424,6 +434,32 @@ fn verify_identity(
         path.display(),
         fields
     ))
+}
+
+// The original path would replace evidence. Give flags, never a runnable
+// command, until the caller chooses a fresh destination. Only echo simple
+// refs that cannot be read as commands, flags or MCP tools by RefusalRemedy.
+fn worktree_drift_recovery(base: Option<&str>) -> String {
+    let scope = match base {
+        None => "Keep the default base selection.".to_owned(),
+        Some(value)
+            if !value.is_empty()
+                && !value.starts_with('-')
+                && !value.contains("--")
+                && !value.contains("ripr_")
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)) =>
+        {
+            format!("Repeat the original `--base` value ({value}).")
+        }
+        Some(_) => "Repeat the original `--base` value from `identity.diff_source.worktree.base`."
+            .to_owned(),
+    };
+    format!(
+        "Rerun ripr check with the same root and analysis options. Use `--worktree`. {scope} \
+         Pass `--write-artifact` followed by a new, unused file path."
+    )
 }
 
 /// The `--from` + `--diff -` argv conflict, shared verbatim between the
