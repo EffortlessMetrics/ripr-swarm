@@ -418,10 +418,12 @@ fn changing_a_formatted_row_must_change_its_printed_text() -> TestResult {
 
 // Moving spaces does not change the field values. Comparing both spellings
 // used to charge the entire unchanged tail twice per row until the limit.
+fn field_rows(field: &str) -> String {
+    (0..8).map(|i| format!("#row{i}{{{field}}}\n")).collect()
+}
+
 fn padded_template(padding: usize, field: &str, tail: &str) -> String {
-    let rows = (0..8)
-        .map(|i| format!("#row{i}{{{field}}}\n"))
-        .collect::<String>();
+    let rows = field_rows(field);
     format!(
         "def load():\n    return f\"\"\"{{0}}\n{rows}{tail}\n{}\"\"\"\n",
         "x".repeat(padding)
@@ -438,6 +440,39 @@ fn equivalent_fields_cannot_hide_a_later_printed_row() -> TestResult {
         );
         check_rows(&old, &spaced, &expected, &[])?;
         check_rows(&old, &spaced.replace("#color", "#shade"), &expected, &[11])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cheaper_comparison_cannot_displace_a_later_change() -> TestResult {
+    // With full token charges, only one side of the last field fits.
+    // A shorter tail or a free check for #first can make the other side
+    // fit too, using up the space needed by a different token.
+    for (prefix, prefix_value, padding, keep) in [
+        (String::new(), "", 10_000, &[14][..]),
+        (
+            format!("f\"\"\"{{0}}\n{}\n#first\n\"\"\" + ", "a".repeat(30_000)),
+            r"'0\n' + 'a' * 30000 + '\n#first\n' + ",
+            0,
+            &[4, 17][..],
+        ),
+    ] {
+        let rows = field_rows("1+2");
+        let old = format!(
+            "def load():\n    return ({prefix}f\"\"\"{{0}}\n{}\n{rows}{}\"\"\" + f\"\"\"{{0}}\n{}\n#color\n{{3}}\"\"\")\n",
+            "x".repeat(65_400),
+            "z".repeat(padding),
+            "y".repeat(2_000),
+        );
+        let new = old
+            .replace("1+2", "1 + 2")
+            .replace("#first", "#other")
+            .replace("#color", "#shade");
+        let expected = format!(
+            r"{prefix_value}'0\n' + 'x' * 65400 + '\n' + ''.join('#row' + str(i) + '3\n' for i in range(8)) + 'z' * {padding} + '0\n' + 'y' * 2000 + '\n#color\n3'"
+        );
+        check_rows(&old, &new, &expected, keep)?;
     }
     Ok(())
 }

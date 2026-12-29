@@ -1,3 +1,4 @@
 <!-- section: Fixed -->
-- `ripr check` keeps changes to printed lines starting with `#` in a long
-  Python f-string when earlier fields change only in spacing (#21928).
+- `ripr check` reports edits to plain text such as `#color` after the last
+  field of a long Python f-string even when earlier spacing edits use up
+  the comparison allowance (#21928).

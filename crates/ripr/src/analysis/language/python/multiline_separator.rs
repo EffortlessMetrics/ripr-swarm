@@ -65,16 +65,16 @@ pub(super) fn refine(
         let (Some(removed), Some(column)) = (removed, column) else {
             let current = new.and_then(|ctx| hash_row(ctx, line, &mut new_tails));
             if current.is_some() || prior.is_some() {
-                spelling.push((line, current, prior));
+                spelling.push((line, current, prior, None));
             }
             continue;
         };
         if let Some(prior) = prior
             && let Some(current) = new.and_then(|ctx| hash_row(ctx, line, &mut new_tails))
             && column <= prior.text.len().min(current.text.len())
-            && (!current.outside_fields || !prior.outside_fields)
+            && (!current.before_fields || !prior.before_fields)
         {
-            role_checks.push((current, prior));
+            role_checks.push((current, prior, None, None));
         }
         let after = new.and_then(|c| site(c, line, column));
         let before = old.and_then(|c| site(c, removed, column));
@@ -128,96 +128,161 @@ pub(super) fn refine(
             }
         }
     }
-    for (line, current, prior) in spelling {
-        let old_data = prior.as_ref().filter(|row| {
-            !brackets.old_standalone_string(row.site.at)
-                && row.compare(current.as_ref(), &mut remaining) == Some(Comparison::Changed)
-        });
-        // If the old spelling already proves a change, we need only the
-        // current row's role. Do not spend the allowance twice on it.
-        let comparison = current.as_ref().and_then(|row| {
-            let other = if old_data.is_some() {
-                None
-            } else {
-                prior.as_ref()
-            };
-            row.compare(other, &mut remaining)
-        });
-        if comparison == Some(Comparison::Changed)
-            && current
-                .as_ref()
-                .is_some_and(|row| !brackets.new_standalone_string(row.site.at))
-        {
-            data.added.insert(line.line, LiteralEdit::HashText);
-        }
-        if let Some(row) = old_data {
-            let comment = if current.is_some() {
-                match comparison {
-                    Some(Comparison::Unchanged) => true,
-                    Some(Comparison::Changed) => false,
-                    // Old data alone cannot identify an unverified current hash.
-                    Some(Comparison::Limited) | None => continue,
+    // A newly affordable comparison must never displace a later finding.
+    // Reserve the original requests through the last role check. Only then
+    // spend unused bytes on inconclusive rows, keeping each proven side.
+    let mut budget = RowBudget {
+        remaining,
+        reserved: Some(remaining),
+    };
+    loop {
+        let mut deferred = Vec::new();
+        for (line, current, prior, known_old) in spelling {
+            // Cache a completed check, including unavailable syntax. Only
+            // a skipped comparison can benefit from the remaining bytes.
+            let prior_changed = known_old.or_else(|| {
+                let result = prior
+                    .as_ref()
+                    .filter(|row| !brackets.old_standalone_string(row.site.at))
+                    .and_then(|row| row.compare(current.as_ref(), &mut budget));
+                match result {
+                    Some(Comparison::Limited) => None,
+                    _ => Some(result == Some(Comparison::Changed)),
                 }
-            } else if line.text.trim_start().starts_with('#') {
-                let Some(site) = new.and_then(|ctx| site(ctx, line, 0)) else {
-                    continue;
+            });
+            let old_data = prior.as_ref().filter(|_| prior_changed == Some(true));
+            // If the old spelling already proves a change, we need only the
+            // current row's role. Do not spend the allowance twice on it.
+            let comparison = current.as_ref().and_then(|row| {
+                let other = if old_data.is_some() {
+                    None
+                } else {
+                    prior.as_ref()
                 };
-                site.kind == Kind::Code
-            } else {
-                false
-            };
-            data.removed.insert(row.site.line, LiteralEdit::HashText);
-            if comment {
-                counterparts.remove(&line.line);
-            }
-        } else if matches!(comparison, Some(Comparison::Unchanged) | None)
-            && let (Some(current), Some(prior)) = (current, prior)
-            && (!current.outside_fields || !prior.outside_fields)
-        {
-            // Equivalent spellings can switch roles. A hypothetical swap
-            // may also fail to parse (e.g. an escape in a field comment).
-            // Require evidence from both original tokens in either case.
-            role_checks.push((current, prior));
-        }
-    }
-
-    for (line, row) in old_rows {
-        if !brackets.old_standalone_string(row.site.at)
-            && row.compare(None, &mut remaining) == Some(Comparison::Changed)
-        {
-            data.removed.insert(line, LiteralEdit::HashText);
-        }
-    }
-    // Check these last to preserve the allowance for commas and changed
-    // spellings. Override a pairing only when both roles are known and
-    // different. A separator after a quote never reaches here.
-    for (current, prior) in role_checks {
-        let (added, removed) = (current.site.line, prior.site.line);
-        if separators.contains(&(added, removed)) {
-            continue;
-        }
-        match (
-            current.compare(None, &mut remaining),
-            prior.compare(None, &mut remaining),
-        ) {
-            (Some(Comparison::Unchanged), Some(Comparison::Changed)) => {
-                data.added.remove(&added);
-                if !brackets.old_standalone_string(prior.site.at) {
-                    data.removed.entry(removed).or_insert(LiteralEdit::HashText);
-                    counterparts.remove(&added);
+                row.compare(other, &mut budget)
+            });
+            if comparison == Some(Comparison::Limited)
+                || (current.is_none() && prior_changed.is_none())
+            {
+                if budget.reserved.is_some() {
+                    deferred.push((line, current, prior, prior_changed));
                 }
+                continue;
             }
-            (Some(Comparison::Changed), Some(Comparison::Unchanged)) => {
-                data.removed.remove(&removed);
-                if !brackets.new_standalone_string(current.site.at) {
-                    data.added.entry(added).or_insert(LiteralEdit::HashText);
+            if comparison == Some(Comparison::Changed)
+                && current
+                    .as_ref()
+                    .is_some_and(|row| !brackets.new_standalone_string(row.site.at))
+            {
+                data.added.insert(line.line, LiteralEdit::HashText);
+            }
+            if let Some(row) = old_data {
+                let comment = if current.is_some() {
+                    match comparison {
+                        Some(Comparison::Unchanged) => true,
+                        Some(Comparison::Changed) => false,
+                        // Old data alone cannot identify an unverified current hash.
+                        Some(Comparison::Limited) | None => continue,
+                    }
+                } else if line.text.trim_start().starts_with('#') {
+                    let Some(site) = new.and_then(|ctx| site(ctx, line, 0)) else {
+                        continue;
+                    };
+                    site.kind == Kind::Code
+                } else {
+                    false
+                };
+                data.removed.insert(row.site.line, LiteralEdit::HashText);
+                if comment {
+                    counterparts.remove(&line.line);
                 }
+            } else if matches!(comparison, Some(Comparison::Unchanged) | None)
+                && let (Some(current), Some(prior)) = (current, prior)
+                && (!current.before_fields || !prior.before_fields)
+            {
+                // Equivalent spellings can switch roles. A hypothetical swap
+                // may also fail to parse (e.g. an escape in a field comment).
+                // Require evidence from both original tokens in either case.
+                role_checks.push((current, prior, None, None));
             }
-            _ => {}
         }
-    }
 
+        old_rows.retain(|&line, row| {
+            if brackets.old_standalone_string(row.site.at) {
+                return false;
+            }
+            match row.compare(None, &mut budget) {
+                Some(Comparison::Limited) => return true,
+                Some(Comparison::Changed) => {
+                    data.removed.insert(line, LiteralEdit::HashText);
+                }
+                _ => {}
+            }
+            false
+        });
+        // Check roles last. Override a pairing only when both roles are
+        // known and different. A separator after a quote never reaches here.
+        role_checks.retain_mut(|(current, prior, after, before)| {
+            let (added, removed) = (current.site.line, prior.site.line);
+            if separators.contains(&(added, removed)) {
+                return false;
+            }
+            let a = after.or_else(|| current.compare(None, &mut budget));
+            let b = before.or_else(|| prior.compare(None, &mut budget));
+            match (a, b) {
+                (Some(Comparison::Unchanged), Some(Comparison::Changed)) => {
+                    data.added.remove(&added);
+                    if !brackets.old_standalone_string(prior.site.at) {
+                        data.removed.entry(removed).or_insert(LiteralEdit::HashText);
+                        counterparts.remove(&added);
+                    }
+                }
+                (Some(Comparison::Changed), Some(Comparison::Unchanged)) => {
+                    data.removed.remove(&removed);
+                    if !brackets.new_standalone_string(current.site.at) {
+                        data.added.entry(added).or_insert(LiteralEdit::HashText);
+                    }
+                }
+                (Some(Comparison::Limited), Some(_)) | (Some(_), Some(Comparison::Limited)) => {
+                    *after = a.filter(|x| *x != Comparison::Limited);
+                    *before = b.filter(|x| *x != Comparison::Limited);
+                    return true;
+                }
+                _ => {}
+            }
+            false
+        });
+        if budget.reserved.take().is_none()
+            || (deferred.is_empty() && old_rows.is_empty() && role_checks.is_empty())
+        {
+            break;
+        }
+        spelling = deferred;
+    }
     data
+}
+
+struct RowBudget {
+    // Bytes left for actual comparisons across both passes.
+    remaining: usize,
+    // Full-token allowance during the first pass only.
+    reserved: Option<usize>,
+}
+
+impl RowBudget {
+    fn charge(&mut self, full: usize, actual: usize) -> bool {
+        if actual > self.remaining {
+            return false;
+        }
+        if let Some(reserved) = &mut self.reserved {
+            if full > *reserved {
+                return false;
+            }
+            *reserved -= full;
+        }
+        self.remaining -= actual;
+        true
+    }
 }
 
 /// Only the part of a hash-leading row inside its original string. Code,
@@ -226,7 +291,8 @@ struct HashRow<'a> {
     site: Site<'a>,
     token: std::ops::Range<usize>,
     short_token: Option<(usize, &'a str)>,
-    outside_fields: bool,
+    before_fields: bool,
+    after_fields: bool,
     text: &'a str,
 }
 
@@ -244,14 +310,15 @@ fn hash_row<'a>(
     let text = ctx
         .source
         .get(site.at..end.min(site.at + line.text.len()))?;
-    let mut outside_fields = flags
+    let before_fields = flags
         .formatted_prefix_end
         .is_none_or(|limit| site.at + text.len() <= limit);
     let mut short_token = None;
-    if flags.triple_quoted && !outside_fields {
+    let mut after_fields = false;
+    if flags.triple_quoted && !before_fields {
         let body = ctx.source.get(open..end)?;
         let tail = tails.entry(open).or_insert_with(|| text_tail(body, end));
-        outside_fields = site.at >= tail.start;
+        after_fields = site.at >= tail.start;
         if site.at < tail.cut && tail.cut < end {
             short_token = Some((tail.cut, ctx.source.get(end..stop)?));
         }
@@ -261,7 +328,8 @@ fn hash_row<'a>(
         token: open..stop,
         short_token,
         text,
-        outside_fields,
+        before_fields,
+        after_fields,
     })
 }
 
@@ -294,12 +362,13 @@ impl HashRow<'_> {
     /// Swap just this row to compare spelling. With no comparison row,
     /// add a hash at the beginning instead. It leaves a field comment
     /// unchanged and changes printed text without unbalancing braces.
-    fn compare(&self, prior: Option<&HashRow<'_>>, remaining: &mut usize) -> Option<Comparison> {
+    fn compare(&self, prior: Option<&HashRow<'_>>, budget: &mut RowBudget) -> Option<Comparison> {
+        let outside_fields = self.before_fields || (budget.reserved.is_none() && self.after_fields);
         let (cut, replacement) = if let Some(row) = prior {
             if self.text == row.text {
                 return Some(Comparison::Unchanged);
             }
-            if self.outside_fields
+            if outside_fields
                 && !self.text.contains('\\')
                 && !row.text.contains('\\')
                 && (self.site.kind == Kind::Text || !row.text.contains(['{', '}']))
@@ -307,7 +376,7 @@ impl HashRow<'_> {
                 return Some(Comparison::Changed);
             }
             (self.text.len(), row.text)
-        } else if self.outside_fields {
+        } else if outside_fields {
             return Some(Comparison::Changed);
         } else {
             (0, "#")
@@ -320,11 +389,10 @@ impl HashRow<'_> {
             .filter(|_| !replacement.contains(['\\', '\'', '"']))
             .unwrap_or((self.token.end, ""));
         let text = source.get(self.token.start..end)?;
-        let cost = text.len() + close.len() + replacement.len().saturating_sub(cut);
-        if cost > *remaining {
+        let growth = replacement.len().saturating_sub(cut);
+        if !budget.charge(self.token.len() + growth, text.len() + close.len() + growth) {
             return Some(Comparison::Limited);
         }
-        *remaining -= cost;
         let start = self.site.at;
         let prefix = source.get(self.token.start..start)?;
         let suffix = source.get(start + cut..end)?;
@@ -407,7 +475,7 @@ fn site<'a>(
 
 /// None still denotes unavailable syntax, e.g. an unsupported field
 /// comment. Running out of comparison budget says nothing about syntax.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Comparison {
     Unchanged,
     Changed,
