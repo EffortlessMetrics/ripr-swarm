@@ -455,44 +455,38 @@ fn static_methods_and_a_local_name_for_this_keep_the_field_unknown() -> Result<(
 
 #[test]
 fn a_runner_override_or_filtered_test_cannot_verify_the_field() -> Result<(), String> {
-    for extra in [
-        vec![
-            (
-                "vitest.config.ts",
-                "export default { test: { setupFiles: ['./setup.ts'] } };",
-            ),
-            (
-                "setup.ts",
-                "import { App } from './src/history.ts'; App.prototype.handle = () => 413;",
-            ),
-        ],
-        vec![
-            (
-                "ripr.toml",
-                "[languages]\nenabled = ['typescript']\n[languages.typescript]\nexcluded_file_patterns = ['*.config.ts']\n",
-            ),
-            (
-                "vitest.config.ts",
-                "export default { test: { setupFiles: ['./setup.ts'] } };",
-            ),
-            (
-                "setup.ts",
-                "import { App } from './src/history.ts'; App.prototype.handle = () => 413;",
-            ),
-        ],
-        vec![
-            (
-                "package.json",
-                r#"{"type":"module","scripts":{"test":"vitest run test/other.test.ts"},"devDependencies":{"vitest":"*"}}"#,
-            ),
-            (
-                "test/other.test.ts",
-                "import { expect, it } from 'vitest'; it('other', () => { expect(1).toBe(1); });",
-            ),
-        ],
+    let config = (
+        "vitest.config.ts",
+        "export default { test: { setupFiles: ['./setup.ts'] } };",
+    );
+    let setup = (
+        "setup.ts",
+        "import { App } from './src/history.ts'; App.prototype.handle = () => 413;",
+    );
+    let exclude_config = (
+        "ripr.toml",
+        "[languages]\nenabled = ['typescript']\n[languages.typescript]\nexcluded_file_patterns = ['*.config.ts']\n",
+    );
+    let filtered = (
+        "package.json",
+        r#"{"type":"module","scripts":{"test":"vitest run test/other.test.ts"},"devDependencies":{"vitest":"*"}}"#,
+    );
+    let other = (
+        "test/other.test.ts",
+        "import { expect, it } from 'vitest'; it('other', () => { expect(1).toBe(1); });",
+    );
+    // A visible setup write replaces the method before the test runs.
+    // Without that evidence the call stays related, but cannot prove the field.
+    for (extra, expected) in [
+        (vec![config, setup], "no_static_path"),
+        (vec![exclude_config, config, setup], "weakly_exposed"),
+        (vec![filtered, other], "weakly_exposed"),
     ] {
         let finding = comparison(APP, &format!("{IMPORTS}{AT}"), "n > ", "n >= ", &extra)?;
-        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+        assert_eq!(finding["classification"], expected, "{finding}");
+        if expected == "no_static_path" {
+            assert_eq!(finding["related_tests"], serde_json::json!([]));
+        }
         assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
         assert_eq!(finding["preview_actionability"]["gap_state"], "unknown");
     }
