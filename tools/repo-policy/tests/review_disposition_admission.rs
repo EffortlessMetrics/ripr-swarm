@@ -3044,6 +3044,50 @@ fn issue_14568_does_not_log_an_unusable_review_id() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn issue_14568_refusal_details_do_not_expose_an_invalid_id() -> Result<(), String> {
+    let head = "d".repeat(40);
+    let mut message = review(
+        "member",
+        "COMMENTED",
+        &head,
+        "2026-11-13T10:34:10Z",
+        "This is wrong.",
+    );
+    message["id"] = serde_json::json!("bad-id\n::notice::wrong review");
+    let mut deleted = message.clone();
+    deleted["user"] = serde_json::Value::Null;
+    deleted["state"] = serde_json::json!("CHANGES_REQUESTED");
+    let mut marker = message.clone();
+    marker["body"] = serde_json::json!("REVIEW_READY");
+    marker["id"] = serde_json::json!(42);
+    for (rows, reason) in [
+        (serde_json::json!([message]), "member's review at"),
+        (
+            serde_json::json!([deleted]),
+            "is a native CHANGES_REQUESTED",
+        ),
+        // The native veto decides before the diagnostic orders the comments.
+        (
+            serde_json::json!([deleted, marker, message]),
+            "cannot order reviews",
+        ),
+    ] {
+        let out = check_reviews(&rows, &head)?;
+        expect_outcome(&out, false, reason)?;
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            log.contains(reason) && log.contains("review ID unavailable"),
+            "{log}"
+        );
+        assert!(
+            !log.contains("bad-id") && !log.contains("wrong review"),
+            "{log}"
+        );
+    }
+    Ok(())
+}
+
 /// #14929: a refusal names the evidence that refused it. A carrier refused by its
 /// own later narration line, or a later body that superseded an attesting review
 /// at an unchanged head, must not read like "no review at this head". The detail

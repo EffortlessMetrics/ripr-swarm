@@ -1016,7 +1016,7 @@ def _order(review: dict[str, Any]) -> tuple[str, int]:
     try:
         return (str(review.get("submitted_at") or ""), int(review.get("id") or 0))
     except (TypeError, ValueError, OverflowError) as exc:
-        raise _InvalidReviewId from exc
+        raise _InvalidReviewId("cannot order reviews (review ID unavailable)") from exc
 
 
 def _trusted(review: dict[str, Any]) -> bool:
@@ -1778,7 +1778,8 @@ def _superseded_note(
     login = _review_login(statement)
     earlier = [
         r for r in _effective_statements(reviews, head)
-        if _review_login(r) == login
+        if r is not statement
+        and _review_login(r) == login
         and _order(r) < _order(statement)
         and _comment_attests(r, head)
     ]
@@ -1793,8 +1794,11 @@ def _superseded_note(
 
 
 def _describe(review: dict[str, Any]) -> str:
+    # A deleted user's internal identity contains the raw ID. Display it only
+    # through _review_id, without changing how the reader groups reviews.
+    login = (review.get("user") or {}).get("login") or "<anonymous>"
     return (
-        f"{_review_login(review)}'s review at {review.get('submitted_at')} "
+        f"{login}'s review at {review.get('submitted_at')} "
         f"(review ID {_review_id(review)})"
     )
 
@@ -3503,6 +3507,8 @@ def main() -> int:
         # refusal into a traceback, and review data is untrusted log text.
         try:
             details = refusal_details(reviews, head=args.head, pull=pull)
+        except _InvalidReviewId as exc:
+            details = [str(exc)]
         except Exception as exc:  # diagnostics never change the exit code
             details = [f"the refusal could not be explained ({type(exc).__name__})"]
         for detail in details + [f"main-merge carry: {note}" for note in carry_notes]:
@@ -3522,10 +3528,9 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except _InvalidReviewId:
+    except _InvalidReviewId as exc:
         print(
-            "::error::source review attestation refused: cannot order reviews "
-            "(review ID unavailable)",
+            f"::error::source review attestation refused: {exc}",
             file=sys.stderr,
         )
         raise SystemExit(1)
