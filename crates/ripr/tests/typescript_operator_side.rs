@@ -382,6 +382,33 @@ fn a_wrapped_return_must_be_unwrapped_for_an_exact_literal() -> Result<(), Strin
 }
 
 #[test]
+fn a_replaced_promise_method_can_return_a_plain_value() -> Result<(), String> {
+    let old = guarded("x === 10", "y", "n");
+    let new = guarded("x === 11", "y", "n");
+    for method in ["resolve", "reject"] {
+        let body = format!(
+            "const saved = Promise.{method}; try {{ Promise.{method} = (v) => v; expect(Promise.{method}(f(11))).toBe('y'); }} finally {{ Promise.{method} = saved; }}"
+        );
+        let finding = check_test(&old, &new, &body)?;
+        assert_eq!(finding["classification"], "exposed", "{body}: {finding}");
+    }
+    for other in [
+        "/* Promise.resolve = (v) => v */",
+        "const s = 'Promise.resolve = (v) => v';",
+        "const other = {}; other.resolve = (v) => v;",
+        "const saved = Promise.reject; Promise.reject = (v) => v; Promise.reject = saved;",
+    ] {
+        let body = format!("{other} expect(Promise.resolve(f(11))).toBe('y');");
+        let finding = check_test(&old, &new, &body)?;
+        assert_eq!(
+            finding["classification"], "weakly_exposed",
+            "{body}: {finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_callable_then_can_give_a_promise_assertion_its_expected_value() -> Result<(), String> {
     let source = |value| {
         format!(
@@ -394,6 +421,22 @@ fn a_callable_then_can_give_a_promise_assertion_its_expected_value() -> Result<(
         ("await expect(f(11)).resolves.toBe('y');", "exposed"),
         ("expect(await f(11)).toBe('y');", "exposed"),
         ("const v = await f(11); expect(v).toBe('y');", "exposed"),
+        (
+            "await expect(await f(11)).resolves.toBe('y');",
+            "weakly_exposed",
+        ),
+        (
+            "const v = await f(11); await expect(v).resolves.toBe('y');",
+            "weakly_exposed",
+        ),
+        (
+            "await expect(await Promise.resolve(f(11))).resolves.toBe('y');",
+            "weakly_exposed",
+        ),
+        (
+            "await expect(Promise.resolve(await f(11))).resolves.toBe('y');",
+            "exposed",
+        ),
         ("expect(f(11)).toBe('y');", "weakly_exposed"),
         ("const v = f(11); expect(v).toBe('y');", "weakly_exposed"),
     ] {
@@ -407,6 +450,30 @@ fn a_callable_then_can_give_a_promise_assertion_its_expected_value() -> Result<(
         assert_eq!(finding["classification"], "exposed");
         assert_eq!(finding["related_tests"][0]["name"], name);
     }
+    Ok(())
+}
+
+#[test]
+fn a_direct_check_can_distinguish_a_thenable_from_its_settled_value() -> Result<(), String> {
+    let source = |value| {
+        format!(
+            "export function f(x: number) {{\n  // The bound.\n  if (x * 2 === {value}) {{ return 'y'; }}\n  return {{ then: (done: any) => done('y') }};\n}}\n"
+        )
+    };
+    // At 11, only the new return is the string. Awaiting the old object
+    // also gives 'y', so the raw result cannot prove an awaited check.
+    let direct = "expect(f(11)).toBe('y');";
+    let settled = "expect(await f(11)).toBe('y');";
+    for (body, class) in [
+        (direct, "exposed"),
+        ("const v = f(11); expect(v).toBe('y');", "exposed"),
+        (settled, "weakly_exposed"),
+    ] {
+        let finding = check_test(&source(20), &source(22), body)?;
+        assert_eq!(finding["classification"], class, "{body}: {finding}");
+    }
+    let finding = check_tests(&source(20), &source(22), &[settled, direct])?;
+    assert_eq!(finding["related_tests"][0]["name"], "answers 1");
     Ok(())
 }
 

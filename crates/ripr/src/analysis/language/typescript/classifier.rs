@@ -12,7 +12,7 @@ use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receive
 use super::local_constant::{
     BodyConstant, test_body_integer_constant, test_body_string_constant, test_file_integer_constant,
 };
-use super::version_run::ReturnsExpected;
+use super::version_run::{PrimitiveMatch, ReturnsExpected};
 use super::whole_owner_value::{CallResult, observed_without_comments, whole_owner_call};
 use super::*;
 use changed_constant::{
@@ -5762,7 +5762,7 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     /// these arguments, for any other one-line edit of a comparison. It only
     /// adds to the readings of the arguments: a side of the comparison can be
     /// computed (`value + 1 <= min`), and then no argument spells the boundary.
-    pub(crate) only_new_returns: Option<TsOnlyNewReturns<'a>>,
+    pub(crate) only_new_returns: Option<TsExpectedRun<'a>>,
     /// #22431: a single replaced line allows both versions to be read.
     /// Withdraw credit when the assertion cannot distinguish them.
     pub(crate) returns_expected: Option<TsReturnsExpected<'a>>,
@@ -5836,9 +5836,7 @@ pub(crate) type TsCallDiffers<'a> = &'a dyn Fn(&[String]) -> Option<bool>;
 
 /// Runs both versions of the owner on the arguments of one written call and
 /// compares each result with the expected value.
-pub(crate) type TsOnlyNewReturns<'a> = &'a dyn Fn(&[String], &str) -> Option<bool>;
-
-type TsExpectedRun<'a> = &'a dyn Fn(&[String], &str) -> Option<ReturnsExpected>;
+pub(crate) type TsExpectedRun<'a> = &'a dyn Fn(&[String], &str) -> Option<ReturnsExpected>;
 
 /// The predicate and text-return readers share the same bounded runs.
 /// Keep the first refusal for advice only if no assertion witnesses the edit.
@@ -5857,24 +5855,28 @@ impl TsReturnsExpected<'_> {
         settles_subject: bool,
         result: CallResult,
     ) -> bool {
-        let wrapped = result == CallResult::Wrapped;
-        let reason = match (self.run)(arguments, expected) {
-            Some(ReturnsExpected::NeitherBeforeSettlement)
-                if settles_subject
-                    || matches!(result, CallResult::Awaited | CallResult::AwaitedWrapper) =>
-            {
-                return false;
+        let Some(answer) = (self.run)(arguments, expected) else {
+            return false;
+        };
+        // Check the final subject first. An inner await consumes a thenable
+        // before a promise matcher runs, while an outer wrapper restores one.
+        let reason = match result {
+            CallResult::Awaited | CallResult::AwaitedWrapper(_) if settles_subject => {
+                "An assertion expects a promise after the test has already awaited its result."
             }
-            Some(_) if settles_subject && !wrapped => {
-                "An assertion expects a promise, but the tested call returns a plain value on both versions."
-            }
-            Some(_) if wrapped && !settles_subject => {
+            CallResult::Wrapped(_) if !settles_subject => {
                 "An assertion compares a promise directly with a literal. It needs to check the settled value."
             }
-            Some(ReturnsExpected::Neither | ReturnsExpected::NeitherBeforeSettlement) => {
+            _ if answer.has_thenable && (settles_subject || result != CallResult::Direct) => {
+                return false;
+            }
+            CallResult::Direct if settles_subject => {
+                "An assertion expects a promise, but the tested call returns a plain value on both versions."
+            }
+            _ if answer.raw == PrimitiveMatch::Neither => {
                 "An assertion expects a value that neither version returns for the tested input."
             }
-            Some(ReturnsExpected::Both) if self.require_different_returns => {
+            _ if self.require_different_returns && answer.raw == PrimitiveMatch::Both => {
                 "The tested call returns the expected value both before and after the change."
             }
             _ => return false,
@@ -6271,7 +6273,12 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 && assertion.error_payload.is_none()
                 && only_new_returns
                     .zip(assertion.expected_value_or_variant.as_deref())
-                    .is_some_and(|(returns, expected)| returns(&arguments, expected) == Some(true));
+                    .and_then(|(returns, expected)| returns(&arguments, expected))
+                    .is_some_and(|answer| {
+                        answer.raw == PrimitiveMatch::OnlyNew
+                            && (!answer.has_thenable
+                                || (result == CallResult::Direct && !assertion.settles_subject))
+                    });
             if !witnessed && !read_by_running {
                 continue;
             }
@@ -6344,7 +6351,10 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             // #22299, #22431: spelling a boundary argument does not make
             // an exact check distinguish the two versions. Preserve the
             // existing advice for numeric expectations ruled out above.
-            let via_promise = matches!(result, CallResult::Wrapped | CallResult::AwaitedWrapper);
+            let wrapper = match result {
+                CallResult::Wrapped(method) | CallResult::AwaitedWrapper(method) => Some(method),
+                _ => None,
+            };
             if (operator_differs.is_some()
                 || read_by_running
                 || (assertion.oracle_kind == OracleKind::ExactValue
@@ -6352,7 +6362,9 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 && assertion.error_payload.is_none()
                 && let Some(expected) = assertion.expected_value_or_variant.as_deref()
                 && let Some(checks) = returns_expected
-                && (!via_promise || !super::related_tests::test_binds_promise(candidate.test))
+                && !wrapper.is_some_and(|method| {
+                    super::related_tests::test_binds_promise(candidate.test, method)
+                })
                 && checks.rejects(&arguments, expected, assertion.settles_subject, result)
             {
                 reached = true;
@@ -13699,9 +13711,6 @@ fn classify_resolved_owner_once(
             workspace_root,
         )
     };
-    let only_new_returns = |arguments: &[String], expected: &str| {
-        returns_expected(arguments, expected).map(|answer| answer == ReturnsExpected::OnlyNew)
-    };
     let runs_decide = context.single_line_replacement
         && old_line_text.is_some_and(|old| edits_one_comparison(line, old, line_text, owner));
     let changed_operator = (changed_constant.is_none()
@@ -13793,7 +13802,7 @@ fn classify_resolved_owner_once(
             reexport_index: Some(reexport_index),
             witness_literals,
             operator_differs,
-            only_new_returns: runs_decide.then_some(&only_new_returns),
+            only_new_returns: runs_decide.then_some(&returns_expected),
             returns_expected: boundary_checks,
             strictness: strictness.as_ref(),
         };

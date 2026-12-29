@@ -779,8 +779,8 @@ on both versions also earns no credit. A rewrite such as `x >= 11` to
 distinguish inclusion from exclusion of that point.
 
 Comparing a wrapped promise directly to a primitive fails on both versions.
-A local binding named `Promise` can change what the wrapper returns
-even under `await`. A separate test can still distinguish
+A test can change what the wrapper returns by binding `Promise` or
+assigning the method it calls. A separate test can still distinguish
 the edit. When this check rules out the last witness, report the assertion
 gap and withhold a guided repair. Keep the existing boundary advice when
 the numeric rule has already ruled out the expectation.

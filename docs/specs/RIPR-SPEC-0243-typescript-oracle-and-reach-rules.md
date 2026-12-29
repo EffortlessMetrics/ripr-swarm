@@ -3960,11 +3960,13 @@ A promise check on a plain return fails on both versions. A surrounding
 `Promise.resolve` can wrap that return for `.resolves`. An outer `await`
 unwraps it again.
 An exact primitive comparison with the wrapped promise itself fails on
-both versions. A local binding of `Promise` can give the wrapper a
-different meaning, and a callable `then` can supply a settled value that
-the static reader does not know. When both raw returns differ from the
-expected primitive, a direct check still fails twice. An awaited check
-can instead see what the callable `then` supplies.
+both versions. A test can bind `Promise` or replace the wrapper method.
+In either case the reader cannot infer a promise from the wrapper name.
+A direct check can distinguish an object with a callable `then` from a
+primitive, even when awaiting the object gives that same primitive.
+The reader cannot use the raw comparison to prove what `await` observes.
+After an inner `await` consumes a thenable, a second promise check fails
+unless the test wraps the value again.
 A one-line function that cannot be run (an `async` or generator function,
 destructured parameters, a library call) reads `weakly_exposed`, as the same
 function over several lines does.

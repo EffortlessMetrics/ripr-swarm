@@ -71,8 +71,8 @@ pub(super) fn observed_without_comments(observed: &str) -> Cow<'_, str> {
 pub(super) enum CallResult {
     Direct,
     Awaited,
-    Wrapped,
-    AwaitedWrapper,
+    Wrapped(&'static str),
+    AwaitedWrapper(&'static str),
 }
 
 impl CallResult {
@@ -140,14 +140,15 @@ pub(super) fn whole_owner_call<'a>(
         {
             awaited = true;
             value = rest.trim();
-        } else if let Some(inner) = ["Promise.resolve", "Promise.reject"]
-            .into_iter()
-            .find_map(|name| single_argument_of(value, name))
+        } else if let Some(call) = value.strip_prefix("Promise.")
+            && let Some((method, inner)) = ["resolve", "reject"]
+                .into_iter()
+                .find_map(|name| single_argument_of(call, name).map(|inner| (name, inner)))
         {
             wrapper.get_or_insert(if awaited {
-                CallResult::AwaitedWrapper
+                CallResult::AwaitedWrapper(method)
             } else {
-                CallResult::Wrapped
+                CallResult::Wrapped(method)
             });
             value = inner.trim();
         } else {

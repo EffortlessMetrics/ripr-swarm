@@ -4996,9 +4996,9 @@ fn class_name_shadowed_in_test(test: &TypeScriptTest, class_name: &str) -> bool 
             .any(|binding| binding.name == class_name)
 }
 
-/// A test may supply its own `Promise.resolve` that returns a plain value
-/// (#22431). Only the built-in wrapper tells us the type of its result.
-pub(super) fn test_binds_promise(test: &TypeScriptTest) -> bool {
+/// A test may bind `Promise` or replace the method it calls (#22431).
+/// Only the built-in wrapper tells us the type of its result.
+pub(super) fn test_binds_promise(test: &TypeScriptTest, method: &str) -> bool {
     class_name_shadowed_in_test(test, "Promise")
         || local_destructured_in_test_body(&test.body_text, "Promise")
         || test
@@ -5009,6 +5009,22 @@ pub(super) fn test_binds_promise(test: &TypeScriptTest) -> bool {
             .written_locals_in_file
             .iter()
             .any(|name| name == "Promise")
+        || {
+            // Member writes leave the binding untouched. A computed key
+            // can name either method. Ignore comments, strings and calls.
+            let code = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+            super::tests_extract::identifier_occurrences(&code, "Promise").any(|at| {
+                let path = code[at + "Promise".len()..].trim_start();
+                let matches = path.starts_with('[')
+                    || path.strip_prefix('.').is_some_and(|member| {
+                        member
+                            .trim_start()
+                            .strip_prefix(method)
+                            .is_some_and(|tail| !tail.starts_with(is_javascript_identifier_char))
+                    });
+                matches && super::commonjs_default_class::member_chain_is_assigned(path)
+            })
+        }
 }
 
 pub(crate) fn receiver_owner_call_relation(

@@ -145,16 +145,21 @@ pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Opti
     })
 }
 
-/// Which versions return a value that a test expects.
+/// The same call can be compared directly and after settlement (#22431).
+/// Cache the raw comparison separately from whether settlement can change it.
+#[derive(Clone, Copy)]
+pub(crate) struct ReturnsExpected {
+    pub(super) raw: PrimitiveMatch,
+    pub(super) has_thenable: bool,
+}
+
+/// Which versions directly return a primitive that a test expects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReturnsExpected {
+pub(super) enum PrimitiveMatch {
     /// The changed code does and the old code does not.
     OnlyNew,
     /// Every equality matcher finds both results different from it.
     Neither,
-    /// Neither returns the primitive directly. A callable `then` could
-    /// supply it if the assertion waits for the result (#22431).
-    NeitherBeforeSettlement,
     /// Both versions return the same expected primitive.
     Both,
     /// Any other answer: the old code returns it, or the matcher decides.
@@ -162,8 +167,8 @@ pub(crate) enum ReturnsExpected {
 }
 
 /// Which version of the owner returns the value `expected` writes (#22299).
-/// `None` when a result or `expected` is not read, for an expected array or
-/// object, or when a thenable could change which result matches.
+/// `None` when a result or `expected` is not read, or for an expected array
+/// or object.
 pub(super) fn versions_that_return(
     owner: OwnerVersions,
     arguments: &[String],
@@ -180,6 +185,7 @@ pub(super) fn versions_that_return(
             }
             // A callable `then` lets `.resolves` see something other than
             // the object itself. Neither its value nor its timing is known.
+            let mut has_thenable = false;
             for value in [before, after] {
                 if let Value::Obj(members) = value {
                     budget::spend_names(members.len())?;
@@ -187,22 +193,23 @@ pub(super) fn versions_that_return(
                         .iter()
                         .any(|(name, member)| name == "then" && matches!(member, Value::Func(_)))
                     {
-                        return (before.always_differs(expected) && after.always_differs(expected))
-                            .then_some(ReturnsExpected::NeitherBeforeSettlement);
+                        has_thenable = true;
+                        break;
                     }
                 }
             }
-            Some(if before.same(expected) && after.same(expected) {
-                ReturnsExpected::Both
+            let raw = if before.same(expected) && after.same(expected) {
+                PrimitiveMatch::Both
             } else if !before.always_differs(expected) {
-                ReturnsExpected::Other
+                PrimitiveMatch::Other
             } else if after.same(expected) {
-                ReturnsExpected::OnlyNew
+                PrimitiveMatch::OnlyNew
             } else if after.always_differs(expected) {
-                ReturnsExpected::Neither
+                PrimitiveMatch::Neither
             } else {
-                ReturnsExpected::Other
-            })
+                PrimitiveMatch::Other
+            };
+            Some(ReturnsExpected { raw, has_thenable })
         },
     )
 }
