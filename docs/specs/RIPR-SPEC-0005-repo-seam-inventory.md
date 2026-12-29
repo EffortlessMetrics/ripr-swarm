@@ -202,8 +202,11 @@ not restore the disproven relation.
 Full evidence carries the indexed test target. Compact evidence intentionally
 omits target details and preserves the five stage states and contradiction count.
 Classified full cache generations change with these semantics.
-Persisted entries also bind the producing analyzer's source identity and compiled
-language feature set. Equal numeric generations do not authorize reuse between
+Persisted entries also bind the producing analyzer's source identity, its
+compiled language features and the availability reported by its linked
+`ripr-contract`. Entries written without the linked component must recompute
+because a dependency can enable a language independently of the analyzer.
+Equal numeric generations do not authorize reuse between
 different repair builds or language configurations. Admission checks that identity
 inside file-fact envelopes, classified envelopes, shard manifests and individual
 shards, even if old bytes are copied into a current key's location. A matching
