@@ -1141,7 +1141,7 @@ fn binding_roots(target: &Expr, out: &mut Vec<String>) {
 /// A plain dotted name. Unlike `expr_full_name`, a call inside the chain
 /// (`type(self)._check`) yields `None`: the call's result, not the callee's
 /// name, decides what runs.
-fn dotted_name(expr: &Expr) -> Option<String> {
+pub(super) fn dotted_name(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Name(name) => Some(name.id.to_string()),
         Expr::Attribute(attribute) => dotted_name(attribute.value.as_ref())
@@ -2256,6 +2256,20 @@ fn function_spans(source: &str, statements: &[Stmt]) -> Vec<FunctionSpan> {
 /// and `sitecustomize` stay invisible.
 fn module_helper_heuristics(statements: &[Stmt]) -> bool {
     defines_assertion_like_helper(statements) || has_non_test_class_method(statements)
+}
+
+/// The same, without the functions and methods named in `read`: helpers whose
+/// calls the tests now hold as statements.
+pub(super) fn module_helpers_but(statements: &[Stmt], read: &BTreeSet<String>) -> bool {
+    let stays = |statement: &Stmt| !matches!(statement, Stmt::FunctionDef(function) if read.contains(function.name.as_str()));
+    let mut left = statements.to_vec();
+    left.retain(stays);
+    for statement in &mut left {
+        if let Stmt::ClassDef(class) = statement {
+            class.body.retain(stays);
+        }
+    }
+    module_helper_heuristics(&left)
 }
 
 /// The narrower half of the broad `implicit_reach` fact (#19567): code in this

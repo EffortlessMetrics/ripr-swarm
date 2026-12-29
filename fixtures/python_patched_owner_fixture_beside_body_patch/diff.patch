@@ -1,0 +1,8 @@
+diff --git a/src/calc.py b/src/calc.py
+index b25162b..114f37f 100644
+--- a/src/calc.py
++++ b/src/calc.py
+@@ -1,2 +1,2 @@
+ def price(x):
+-    return x * 2
++    return x * 3
