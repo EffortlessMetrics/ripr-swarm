@@ -477,6 +477,25 @@ fn check_field_comment_records(findings: &[Finding], old: &str) -> TestResult {
     Ok(())
 }
 
+fn check_hash_to_field(old: &str, comment: &str, value: &str) -> TestResult {
+    let before =
+        format!("def load():\n    return f\"\"\"\n    old\n    {old}\n    kept\n    \"\"\"\n");
+    let after =
+        format!("def load():\n    return f\"\"\"\n    {{[\n    {comment}\n    1]}}\n    \"\"\"\n");
+    let hunks = format!(
+        "@@ -3,3 +3,3 @@\n-    old\n-    {old}\n-    kept\n+    {{[\n+    {comment}\n+    1]}}\n"
+    );
+    let expected = format!(r"'\n    old\n    {value}\n    kept\n    '");
+    check_field_comment_records(&check(&after, &hunks, &expected)?, old)?;
+    check_change(
+        &after,
+        &before,
+        r"'\n    [1]\n    '",
+        &[3, 4, 5],
+        SourceCurrentness::CandidateCurrent,
+    )
+}
+
 #[test]
 fn a_field_comment_cannot_carry_deleted_text_in_a_kept_string() -> TestResult {
     for (old, comment) in [
@@ -486,25 +505,48 @@ fn a_field_comment_cannot_carry_deleted_text_in_a_kept_string() -> TestResult {
         ("#color,", "#color,,"),
         ("#color ", "#color ,"),
     ] {
-        let before =
-            format!("def load():\n    return f\"\"\"\n    old\n    {old}\n    kept\n    \"\"\"\n");
-        let after = format!(
-            "def load():\n    return f\"\"\"\n    {{[\n    {comment}\n    1]}}\n    \"\"\"\n"
-        );
-        let hunks = format!(
-            "@@ -3,3 +3,3 @@\n-    old\n-    {old}\n-    kept\n+    {{[\n+    {comment}\n+    1]}}\n"
-        );
-        let expected = format!(r"'\n    old\n    {old}\n    kept\n    '");
-        check_field_comment_records(&check(&after, &hunks, &expected)?, old)?;
-        check_change(
-            &after,
-            &before,
-            r"'\n    [1]\n    '",
-            &[3, 4, 5],
-            SourceCurrentness::CandidateCurrent,
-        )?;
+        check_hash_to_field(old, comment, old)?;
     }
     Ok(())
+}
+
+#[test]
+fn equivalent_spellings_can_switch_between_data_and_a_field_comment() -> TestResult {
+    for (old, comment, value) in [
+        ("#value{1+2}", "#value{1 + 2}", "#value3"),
+        (r"#\x63olor", "#color", "#color"),
+        (r"#\u0063olor", "#color", "#color"),
+    ] {
+        let data = format!("def load():\n    return f\"\"\"\n    {old}\n    \"\"\"\n");
+        let field = format!("def load():\n    return f\"\"\"{{[\n    {old}\n    1]}}\"\"\"\n");
+        check_rows(
+            &data,
+            &data.replace(old, comment),
+            &format!(r"'\n    {value}\n    '"),
+            &[],
+        )?;
+        // The parser cannot handle a backslash in a field comment.
+        if !old.contains('\\') {
+            check_rows(&field, &field.replace(old, comment), "'[1]'", &[])?;
+        }
+        check_hash_to_field(old, comment, value)?;
+    }
+
+    // Here even the spelling before the closing delimiter is identical.
+    let before = "def load():\n    return (f\"\"\"\n    old\n    #color\"\"\"\n    )\n";
+    let after = "def load():\n    return (f\"\"\"\n    {[\n    #color\n    1]}\"\"\")\n";
+    let hunk = "@@ -3,3 +3,3 @@\n-    old\n-    #color\"\"\"\n-    )\n+    {[\n+    #color\n+    1]}\"\"\")\n";
+    check_field_comment_records(
+        &check(after, hunk, r"'\n    old\n    #color'")?,
+        "#color\"\"\"",
+    )?;
+    check_change(
+        after,
+        before,
+        r"'\n    [1]'",
+        &[3, 4],
+        SourceCurrentness::CandidateCurrent,
+    )
 }
 
 #[test]

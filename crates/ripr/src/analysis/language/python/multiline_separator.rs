@@ -42,7 +42,7 @@ pub(super) fn refine(
     // Decide the existing separator cases first. A spelling edit in a
     // long f-string cannot take the allowance for a later separator.
     let mut spelling = Vec::new();
-    let mut comma_rows = Vec::new();
+    let mut role_checks = Vec::new();
     let mut old_rows: BTreeMap<_, _> = changed
         .removed_lines
         .iter()
@@ -71,7 +71,7 @@ pub(super) fn refine(
             && column <= prior.text.len().min(current.text.len())
             && (!current.before_fields || !prior.before_fields)
         {
-            comma_rows.push((current, prior));
+            role_checks.push((current, prior));
         }
         let after = new.and_then(|c| site(c, line, column));
         let before = old.and_then(|c| site(c, removed, column));
@@ -167,6 +167,13 @@ pub(super) fn refine(
             if comment {
                 counterparts.remove(&line.line);
             }
+        } else if comparison == Some(Comparison::Unchanged)
+            && let (Some(current), Some(prior)) = (current, prior)
+            && (!current.before_fields || !prior.before_fields)
+        {
+            // Equivalent spellings can still switch between printed text
+            // and a field comment. Check the role on both original tokens.
+            role_checks.push((current, prior));
         }
     }
 
@@ -177,10 +184,10 @@ pub(super) fn refine(
             data.removed.insert(line, LiteralEdit::HashText);
         }
     }
-    // A one-comma pair can also move a hash from returned text to a
-    // field comment. Keep the comma decision unless both roles are
-    // known and different. A separator after a quote never reaches here.
-    for (current, prior) in comma_rows {
+    // Check these last to preserve the allowance for commas and changed
+    // spellings. Override a pairing only when both roles are known and
+    // different. A separator after a quote never reaches here.
+    for (current, prior) in role_checks {
         let (added, removed) = (current.site.line, prior.site.line);
         if separators.contains(&(added, removed)) {
             continue;

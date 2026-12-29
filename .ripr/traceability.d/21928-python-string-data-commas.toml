@@ -17,6 +17,7 @@ tests = [
   "crates/ripr/tests/python_multiline_separator.rs::changing_a_formatted_row_must_change_its_printed_text",
   "crates/ripr/tests/python_multiline_separator.rs::a_comment_shaped_data_line_can_be_added_or_removed",
   "crates/ripr/tests/python_multiline_separator.rs::a_field_comment_cannot_carry_deleted_text_in_a_kept_string",
+  "crates/ripr/tests/python_multiline_separator.rs::equivalent_spellings_can_switch_between_data_and_a_field_comment",
   "crates/ripr/tests/python_multiline_separator.rs::the_last_comparison_must_distinguish_a_field_comment_from_deleted_data",
   "crates/ripr/tests/python_multiline_separator.rs::a_closing_bracket_in_json_keeps_its_row_next_to_a_changed_value",
   "crates/ripr/tests/python_multiline_separator.rs::a_separator_after_closing_quotes_must_not_change_the_expression",
