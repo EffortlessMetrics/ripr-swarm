@@ -2094,6 +2094,36 @@ fn pull_description_carrier_binds_the_exact_head_and_adds_no_authority() -> Resu
         (format!(">\n{line}"), true),
         (format!("{line}\n> Source review: REVIEW_INCOMPLETE"), false),
         (format!("{line}\n_REPAIR_REQUIRED_"), false),
+        (format!("> Example\n>     # Not a heading\n{line}"), false),
+        (format!("10. Example\n    > Context\n{line}"), false),
+        (
+            format!("{line}\n> ```toml\n> state = \"REPAIR_REQUIRED\"\n> ```"),
+            false,
+        ),
+        (
+            format!("{line}\n1. Parent\n   - ```\n     state = \"REPAIR_REQUIRED\"\n     ```"),
+            false,
+        ),
+        (
+            format!("{line}\n```html\n<!-- REPAIR_REQUIRED -->\n```"),
+            false,
+        ),
+        (format!("{line}\n<!-- REPAIR_REQUIRED -->"), true),
+        (
+            format!("{line}\n> We tested REPAIR_REQUIRED in a fixture."),
+            true,
+        ),
+        (
+            format!("{line}\n| Verdict | Notes |\n```\nnon-table\n```\n| --- | --- |"),
+            false,
+        ),
+        (format!("{line}\n_REPAIR_REQUIRED_ until CI passes."), false),
+        (format!("{line}\nNot _REVIEW_READY_ until fixed."), false),
+        (format!("{line}\n*Not* REVIEW_READY"), false),
+        (format!("{line}\n_No longer_ REVIEW_READY"), false),
+        (format!("{line}\n_REVIEW_READY_INPUT_ is a fixture."), true),
+        (format!("> ```\n> Ordinary example\n> ```\n{line}"), true),
+        (format!("- > Quoted\n    # Heading\n\n{line}"), true),
         (format!("> Not yet `REVIEW_READY`\n\n{line}"), false),
         (
             format!("{line}\nThe fixture says `not REVIEW_READY`."),

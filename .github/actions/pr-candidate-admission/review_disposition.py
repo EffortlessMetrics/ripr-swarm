@@ -380,14 +380,18 @@ TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 # value must be exactly the positive form; an empty value is the unfilled template.
 BODY_FIELD = re.compile(r"^source review:[ \t]*(?P<value>.*?)[ \t]*$", re.IGNORECASE)
 BODY_FIELD_VALUE = re.compile(r"^(?:SOURCE_REVIEW_READY|REVIEW_READY) (?P<sha>[0-9a-f]{40})$")
-# A blockquote paragraph can continue at column zero, even in a list (#8157).
-BODY_QUOTE = re.compile(r"^ {0,3}(?:(?:[-+*]|\d{1,9}[.)]) +)*> *(.*)")
+# A blockquote paragraph can continue at column zero, even in an indented
+# list. Only one space belongs to the final quote prefix. Keep the rest so
+# indented text cannot masquerade as a heading that ends the quote (#8157).
+BODY_CONTAINER = r"^ *(?:(?:[-+*]|\d{1,9}[.)]) +|> *)*"
+BODY_QUOTE = re.compile(BODY_CONTAINER + r"> ?(.*)")
+BODY_FENCE = re.compile(BODY_CONTAINER + r"(`{3,}|~{3,})(.*)")
 BODY_QUOTE_BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|-{3,} *$)")
 BODY_FENCED_STATE = re.compile(rf"\b(?:{STATE_TOKEN.pattern})\b", re.IGNORECASE)
+BODY_WORD_GAP = r"[*_`~]*[ \t]+[*_`~]*"
 BODY_RETRACTION = (
-    r"(?:not(?:[ \t]+yet)?|no[ \t]+longer)[ \t]+[*_`~]*(?:"
-    + "|".join(READINESS_MARKERS)
-    + r")"
+    rf"(?:not(?:{BODY_WORD_GAP}yet)?|no{BODY_WORD_GAP}longer)"
+    rf"{BODY_WORD_GAP}(?:{'|'.join(READINESS_MARKERS)})"
 )
 # A second, competing state field in the description. A ``disposition:`` or
 # ``VERDICT:`` line, or a first-cell ``Verdict`` table row, is ambiguous whatever
@@ -402,7 +406,9 @@ BODY_COMPETING_FIELD = re.compile(
     + r"(?:(?:disposition|verdict)[ \t*_`]*:"
     + r'|(?:\{.*?)?"disposition"[ \t]*:'
     + r"|source review[ \t*_`]*:[ \t]*\S"
-    + rf"|(?:{STATE_TOKEN.pattern}|{BODY_RETRACTION})(?:\b|[ \t*_`.:!]*$))"
+    # An underscore can close emphasis. Check the word boundary after
+    # it, so "_REPAIR_REQUIRED_ now" competes and "REVIEW_READY_INPUT" does not.
+    + rf"|(?:{STATE_TOKEN.pattern}|{BODY_RETRACTION})_*\b)"
     + r"|^.*?\bdisposition[ \t*_`]*[:|]"
     + r"|"
     + VERDICT_TABLE_LABEL
@@ -977,6 +983,47 @@ def comment_body_chatter(body: str) -> bool:
     )
 
 
+def description_context_is_clear(body: str) -> bool:
+    """Check the boundaries lost when split_body drops fences and comments.
+
+    A quoted paragraph may include an unprefixed field. A fence can itself
+    sit inside a list or quote, and HTML comments inside it are literal code.
+    This check can only disqualify a description, never supply a marker.
+    """
+    lines = iter(normalize_body(body).split("\n"))
+    fence = None
+    quoted = False
+    for line in lines:
+        if fence is not None:
+            closer = BODY_FENCE.match(line)
+            if closer and closer.group(1).startswith(fence) and not closer.group(2).strip():
+                fence = None
+            elif BODY_FENCED_STATE.search(line):
+                return False
+            continue
+        while "<!--" in line:
+            before, _, tail = line.partition("<!--")
+            while "-->" not in tail:
+                tail = next(lines, None)
+                if tail is None:
+                    return False
+            line = before + tail.partition("-->")[2]
+        opener = BODY_FENCE.match(line)
+        if opener:
+            fence = opener.group(1)
+            quoted = False
+            continue
+        quote = BODY_QUOTE.match(line)
+        text = quote.group(1) if quote else line
+        if not text.strip() or BODY_QUOTE_BREAK.match(text):
+            quoted = False
+        elif quote:
+            quoted = True
+        elif quoted and (field := BODY_FIELD.match(line)) and field.group("value"):
+            return False
+    return fence is None
+
+
 def body_attests_head(body: str, head: str) -> bool:
     """Whether a pull request description carries the exact-head attestation line.
 
@@ -1000,26 +1047,19 @@ def body_attests_head(body: str, head: str) -> bool:
     ):
         return False
     values = []
-    quoted = False
     for line in visible:
-        quote = BODY_QUOTE.match(line)
-        text = quote.group(1) if quote else line
-        if not text.strip() or BODY_QUOTE_BREAK.match(text):
-            quoted = False
-        elif quote:
-            quoted = True
         match = BODY_FIELD.match(line)
         if match is None:
             if BODY_COMPETING_FIELD.match(line):
                 return False
         elif match.group("value"):
-            if quoted:
-                return False
             values.append(match.group("value"))
     if len(values) != 1:
         return False
     match = BODY_FIELD_VALUE.match(values[0])
-    return match is not None and match.group("sha") == head
+    if match is None or match.group("sha") != head:
+        return False
+    return description_context_is_clear(body)
 
 
 def pull_allows_source_attestation(pull: dict[str, Any] | None, *, head: str) -> bool:
@@ -2931,6 +2971,21 @@ def self_test() -> None:
         (f"{line}\n> Source review: REVIEW_INCOMPLETE", False),
         (f"{line}\n- Source review: REVIEW_READY {other}", False),
         (f"{line}\n_REPAIR_REQUIRED_", False),
+        (f"> Example\n>     # Not a heading\n{line}", False),
+        (f"10. Example\n    > Context\n{line}", False),
+        (f"{line}\n> ```toml\n> state = \"REPAIR_REQUIRED\"\n> ```", False),
+        (f"{line}\n1. Parent\n   - ```\n     state = \"REPAIR_REQUIRED\"\n     ```", False),
+        (f"{line}\n```html\n<!-- REPAIR_REQUIRED -->\n```", False),
+        (f"{line}\n<!-- REPAIR_REQUIRED -->", True),
+        (f"{line}\n> We tested REPAIR_REQUIRED in a fixture.", True),
+        (f"{line}\n| Verdict | Notes |\n```\nnon-table\n```\n| --- | --- |", False),
+        (f"{line}\n_REPAIR_REQUIRED_ until CI passes.", False),
+        (f"{line}\nNot _REVIEW_READY_ until fixed.", False),
+        (f"{line}\n*Not* REVIEW_READY", False),
+        (f"{line}\n_No longer_ REVIEW_READY", False),
+        (f"{line}\n_REVIEW_READY_INPUT_ is a fixture.", True),
+        (f"> ```\n> Ordinary example\n> ```\n{line}", True),
+        (f"- > Quoted\n    # Heading\n\n{line}", True),
         (f"> Not yet `REVIEW_READY`\n\n{line}", False),
         (f"{line}\nThe fixture says `not REVIEW_READY`.", True),
         (f"{line}\nREPAIR_REQUIRED", False),
