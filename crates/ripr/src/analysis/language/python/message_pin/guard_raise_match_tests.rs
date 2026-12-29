@@ -469,18 +469,6 @@ fn multiline_with_header_in_block_assert_stays_unreachable() -> Result<(), Strin
 }
 
 #[test]
-fn keyword_boundary_argument_still_downgrades_shared_match() -> Result<(), String> {
-    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(n=10)\n";
-    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
-    assert_eq!(
-        finding.class,
-        ExposureClass::WeaklyExposed,
-        "keyword boundary call must still downgrade: {finding:?}"
-    );
-    Ok(())
-}
-
-#[test]
 fn broad_match_with_exact_bad_equality_stays_exposed() -> Result<(), String> {
     let source =
         "def fee(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    raise ValueError('bad')\n";

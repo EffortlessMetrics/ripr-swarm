@@ -267,7 +267,7 @@ pub(in crate::analysis::language::python) fn python_chained_guard_boundary_discr
 }
 
 impl PythonBoundaryEvidence {
-    pub(in crate::analysis::language::python) fn assertion_is_witnessed(
+    fn assertion_is_witnessed(
         &self,
         owner: &PythonOwner,
         test: &PythonTest,

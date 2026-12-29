@@ -205,34 +205,11 @@ fn test_body_contains_owner_call_with_literal(body: &str, owner: &str, literal: 
         let Some(args) = after_name.strip_prefix('(') else {
             continue;
         };
-        if call_args_place_boundary_literal(args, literal, &body[..idx]) {
+        if let Some(first) = first_positional_argument(args)
+            && call_argument_matches_boundary_literal(first, literal)
+        {
             return true;
         }
-    }
-    false
-}
-
-fn call_args_place_boundary_literal(args: &str, literal: &str, prefix: &str) -> bool {
-    if let Some(first) = first_positional_argument(args)
-        && argument_places_boundary_literal(first, literal, prefix)
-    {
-        return true;
-    }
-    args.split(',')
-        .any(|piece| argument_places_boundary_literal(piece.trim(), literal, prefix))
-}
-
-fn argument_places_boundary_literal(arg: &str, literal: &str, prefix: &str) -> bool {
-    if call_argument_matches_boundary_literal(arg, literal) {
-        return true;
-    }
-    if let Some((_, value)) = arg.split_once('=') {
-        return call_argument_matches_boundary_literal(value, literal);
-    }
-    let name = arg.trim();
-    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return prefix.contains(&format!("{name} = {literal}"))
-            || prefix.contains(&format!("{name}={literal}"));
     }
     false
 }
