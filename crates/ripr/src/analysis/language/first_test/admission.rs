@@ -1,6 +1,7 @@
 //! When the preview adapters may rewrite a plain `no_static_path` finding to
 //! ask for a first test (#20297, #21966).
 
+#[cfg(feature = "lang-python")]
 use super::workspace::PythonWorkspaceWalkStats;
 #[cfg(feature = "lang-typescript")]
 use super::workspace::typescript_pruned_dirs_may_hold_tests;

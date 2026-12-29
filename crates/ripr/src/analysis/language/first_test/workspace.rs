@@ -11,6 +11,7 @@ use super::super::adapter::LanguageAdapter;
 #[cfg(feature = "lang-python")]
 use super::super::python::{PythonAdapter, is_python_test_file};
 /// Counters updated by the Python workspace walk.
+#[cfg(feature = "lang-python")]
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::analysis::language) struct PythonWorkspaceWalkStats {
     pub skipped_links: usize,
@@ -18,6 +19,7 @@ pub(in crate::analysis::language) struct PythonWorkspaceWalkStats {
     pub pruned_may_hold_tests: bool,
 }
 
+#[cfg(feature = "lang-python")]
 impl PythonWorkspaceWalkStats {
     pub(super) fn admits_no_tests_claim(&self) -> bool {
         self.skipped_links == 0 && self.unlisted_entries == 0 && !self.pruned_may_hold_tests

@@ -39,3 +39,16 @@ fn doctest_modules_addopts_keep_ordinary_wording_signal() -> Result<(), String> 
     assert!(pytest_config_suggests_unindexed_tests(dir.path()));
     Ok(())
 }
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn later_pytest_section_still_counts() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
+    std::fs::write(
+        dir.path().join("pyproject.toml"),
+        "[tool.pytest]\naddopts = \"-q\"\n[tool.pytest.ini_options]\npython_functions = check_*\n",
+    )
+    .map_err(|err| err.to_string())?;
+    assert!(pytest_config_suggests_unindexed_tests(dir.path()));
+    Ok(())
+}

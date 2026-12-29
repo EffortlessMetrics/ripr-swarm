@@ -43,15 +43,18 @@ fn section_suggests_unindexed(text: &str, file_name: &str) -> bool {
         "setup.cfg" => &["[tool:pytest]"],
         _ => &["[pytest]"],
     };
-    let mut lines = text.lines().map(str::trim);
+    let mut lines = text.lines().map(str::trim).peekable();
     while let Some(line) = lines.next() {
         if !headers.contains(&line) {
             continue;
         }
-        for line in lines.by_ref() {
+        while let Some(line) = lines.peek().copied() {
             if line.starts_with('[') && !line.contains('=') {
                 break;
             }
+            let Some(line) = lines.next() else {
+                break;
+            };
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
                 continue;
             }

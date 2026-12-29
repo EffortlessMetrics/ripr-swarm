@@ -9,6 +9,7 @@ tests = [
   "crates/ripr/tests/no_tests_message_gating_21966.rs::tests_under_a_skipped_directory_keep_ordinary_wording",
   "crates/ripr/tests/no_tests_message_gating_21966.rs::custom_pytest_collection_names_keep_ordinary_wording",
   "crates/ripr/tests/no_tests_message_gating_21966.rs::doctest_markers_in_production_source_keep_ordinary_wording",
+  "crates/ripr/tests/no_tests_message_gating_21966.rs::unsigned_right_shift_does_not_suppress_no_tests_message",
 ]
 code = [
   "crates/ripr/src/analysis/language/first_test/mod.rs",
