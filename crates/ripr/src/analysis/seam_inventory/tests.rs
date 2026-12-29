@@ -6661,6 +6661,48 @@ fn bound_seams_inventory_reuse_keeps_the_repo_seam_limit_fact() -> Result<(), St
     Ok(())
 }
 
+/// RIPR-SPEC-0215, #21684: counting the whole repository for an MCP refresh
+/// needs arm identities, but only inventories that return seams need spans.
+#[test]
+fn repo_seam_limit_counts_match_arms_without_parsing_their_spans() -> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    let path = PathBuf::from("src/choices.rs");
+    let source =
+        "pub fn choose(n: u8) -> u8 {\n    match n {\n        0 => 1,\n        _ => 2,\n    }\n}\n";
+    let index = index_from_files(&[(path.clone(), source)])?;
+    // The second visit must not count a seam twice.
+    let paths = [path.clone(), path];
+    let full = inventory_seams_from_index(&paths, &index);
+    let arms_with_spans = full
+        .iter()
+        .filter(|seam| seam.kind() == SeamKind::MatchArm && seam.span().is_some())
+        .count();
+    assert_eq!(arms_with_spans, 2, "the fixture must include both arms");
+
+    let before = crate::analysis::syntax::nesting_parse_calls();
+    let (fact, _) = repo_seam_limit_from_index(&paths, &index)?;
+    assert!(
+        fact?.is_none(),
+        "the small inventory must fit the default cap"
+    );
+    assert_eq!(
+        crate::analysis::syntax::nesting_parse_calls() - before,
+        0,
+        "the limit walk must not reparse the file for match-arm geometry"
+    );
+
+    let count = inventory_seams_from_index_bounded(&paths, &index, Some(0))?;
+    assert_eq!(count.total_unique, full.len());
+    assert_eq!(count.peak_retained, 0);
+    assert!(count.seams.is_empty());
+    let retained = inventory_seams_from_index_bounded(&paths, &index, Some(full.len()))?;
+    assert_eq!(
+        retained.seams, full,
+        "returning arms still needs full spans"
+    );
+    Ok(())
+}
+
 /// A bound-seams run's repo seam-limit fact, as `inventory_diff_scoped_bound_seams_at_with_config` reports it.
 type BoundSeamsLimitFact = Option<Result<Option<SeamLimitInfo>, String>>;
 
@@ -6750,6 +6792,7 @@ fn bound_seams_limit_fact_keeps_the_cut_past_the_ceiling_or_with_declined_files(
             return Err(format!("{name}: the cut must still be reported: {fact:?}"));
         };
         assert!(info.is_truncated(), "{name}: {info:?}");
+        assert_eq!(info.analyzed, DEFAULT_REPO_EXPOSURE_SEAM_LIMIT, "{name}");
         assert_eq!(info.source, SeamLimitSource::Default, "{name}");
         // Pin the band, so the declined control cannot pass merely because
         // its total is already past the ceiling (and the positive case, which
