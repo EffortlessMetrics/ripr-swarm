@@ -23,7 +23,9 @@ use crate::analysis::language::python::discriminators::python_boundary_discrimin
 use crate::analysis::language::python::discriminators::{
     first_python_string_literal, python_string_literal_value,
 };
-use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
+use crate::analysis::language::python::related_tests::{
+    PythonRelatedCandidate, python_text_hides_code,
+};
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{SourceText, line_for_range_start};
 use crate::analysis::language::python::static_limits::python_callee_start_has_boundary;
@@ -96,7 +98,7 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
             let pattern = literal_message_pattern(&assertion.text)?;
             saw_match = true;
             let verdict = if raises_assertion_pins_distinguish_arms(assertion, &arms)
-                || witnessed_raises_body_distinguishes(
+                || post_block_assertion_distinguishes_arms(
                     boundary,
                     gate.owner,
                     candidate.test,
@@ -180,7 +182,9 @@ fn test_places_boundary_call(
 
 fn test_body_contains_owner_call_with_literal(body: &str, owner: &str, literal: &str) -> bool {
     for (idx, _) in body.match_indices(owner) {
-        if !python_callee_start_has_boundary(body, idx) {
+        if python_text_hides_code(body, idx)
+            || !python_callee_start_has_boundary(body, idx)
+        {
             continue;
         }
         let after_name = body[idx + owner.len()..].trim_start();
@@ -227,7 +231,7 @@ fn call_argument_matches_boundary_literal(arg: &str, literal: &str) -> bool {
     python_string_literal_value(arg).is_some_and(|value| value == literal)
 }
 
-fn witnessed_raises_body_distinguishes(
+fn post_block_assertion_distinguishes_arms(
     boundary: &PythonBoundaryEvidence,
     owner: &PythonOwner,
     test: &PythonTest,
@@ -239,22 +243,25 @@ fn witnessed_raises_body_distinguishes(
     else {
         return false;
     };
-    let Some(end) = header.exception_body_end else {
-        return false;
-    };
-    let Some(body) = header.gate_text.get(..end) else {
-        return false;
-    };
+    let with_last_line = raises_gate_last_line(header);
     test.assertions.iter().any(|inner| {
         if inner.line == header.line && inner.text == header.text {
             return false;
         }
-        if inner.line <= header.line || !body.contains(&inner.text) {
+        if inner.line <= with_last_line {
             return false;
         }
         boundary.assertion_is_witnessed(owner, test, inner, false)
             && assertion_literal_distinguishes_arm_messages(inner, true_message, false_message)
     })
+}
+
+fn raises_gate_last_line(header: &PythonAssertion) -> usize {
+    let suite_lines = header
+        .exception_body_end
+        .and_then(|end| header.gate_text.get(..end))
+        .map_or(1, |text| text.lines().count().max(1));
+    header.line.saturating_add(suite_lines.saturating_sub(1))
 }
 
 fn raises_assertion_pins_distinguish_arms(assertion: &PythonAssertion, arms: &GuardArms) -> bool {
@@ -281,7 +288,7 @@ fn raises_assertion_pins_distinguish_arms(assertion: &PythonAssertion, arms: &Gu
         }
     }
     if let Some(end) = assertion.exception_body_end
-        && let Some(tail) = assertion.gate_text.get(end..)
+        && let Some(tail) = assertion.gate_text.get(end..).filter(|tail| !tail.is_empty())
         && let Some(literal) = comparison_literal_text(tail)
     {
         return literal_strings_differ_on_arms(&literal, true_message, false_message);

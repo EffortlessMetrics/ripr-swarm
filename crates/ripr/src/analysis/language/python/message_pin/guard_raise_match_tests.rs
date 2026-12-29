@@ -376,3 +376,60 @@ fn pass_through_caller_keeps_the_reading() -> Result<(), String> {
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn trailing_comment_boundary_token_does_not_place_the_call() -> Result<(), String> {
+    let ten = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(9)  # fee(10)\n";
+    let eleven = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(9)  # fee(11)\n";
+    let finding_ten = classify_fee("    if n < 10:", "    if n <= 10:", ten)?;
+    let finding_eleven = classify_fee("    if n < 10:", "    if n <= 10:", eleven)?;
+    assert_eq!(
+        finding_ten.class, finding_eleven.class,
+        "trailing comment moved verdict: {:?} vs {:?}",
+        finding_ten.class, finding_eleven.class
+    );
+    Ok(())
+}
+
+#[test]
+fn boundary_comment_token_does_not_place_the_call() -> Result<(), String> {
+    let with_eleven = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    # fee(11)\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n";
+    let with_ten_comment = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    # fee(10)\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n";
+    let finding_eleven = classify_fee("    if n < 10:", "    if n <= 10:", with_eleven)?;
+    let finding_ten_comment =
+        classify_fee("    if n < 10:", "    if n <= 10:", with_ten_comment)?;
+    assert_eq!(
+        finding_eleven.class, finding_ten_comment.class,
+        "comment must not move verdict: {:?} vs {:?}",
+        finding_eleven, finding_ten_comment
+    );
+    Ok(())
+}
+
+#[test]
+fn unreachable_comparison_inside_raises_block_does_not_distinguish() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad') as exc_info:\n        fee(10)\n        assert str(exc_info.value) == 'bad big'\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "unreachable in-block pin must not upgrade: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn broad_match_with_after_block_equality_stays_exposed() -> Result<(), String> {
+    for tests in [
+        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b') as exc_info:\n        fee(10)\n    assert str(exc_info.value) == 'bad big'\n",
+        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b'):\n        fee(10)\n    with pytest.raises(ValueError, match='b') as caught:\n        fee(10)\n    assert str(caught.value) == 'bad big'\n",
+    ] {
+        let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "after-block pin must stay exposed: {finding:?}"
+        );
+    }
+    Ok(())
+}
