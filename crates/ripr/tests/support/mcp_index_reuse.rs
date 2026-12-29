@@ -1,0 +1,206 @@
+//! A worktree refresh admits the changed package for its check, then indexes
+//! every package for the seam inventory. Only the parse inputs can be shared.
+
+use super::*;
+use std::fmt::Write as _;
+use std::fs;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+const TIMEOUT: Duration = Duration::from_mins(3);
+const BASE: &str = "pub fn is_adult(age: i32) -> bool {
+    age > 18
+}
+#[cfg(test)]
+mod tests {
+    use super::is_adult;
+    #[test]
+    fn adult() { assert!(is_adult(30)); }
+}
+";
+
+fn start(root: &Path, cache: &Path) -> TestResult<SequentialStdio> {
+    fs::create_dir(cache)?;
+    let mut session = SequentialStdio::spawn_with_env(
+        root,
+        &[
+            (
+                "RIPR_CACHE_DIR",
+                cache.to_str().ok_or("non-UTF-8 cache path")?,
+            ),
+            ("RIPR_REPO_EXPOSURE_LATENCY_TRACE", "1"),
+            ("RIPR_REPO_EXPOSURE_LATENCY_RECEIPT_TOKEN", ""),
+            ("RAYON_NUM_THREADS", "1"),
+        ],
+    )?;
+    session.call("discover", "server/discover", json!({}), TIMEOUT)?;
+    Ok(session)
+}
+
+fn refresh(session: &mut SequentialStdio, id: &str) -> TestResult<(Value, Value)> {
+    let data = read_refresh(session, id)?;
+    assert_eq!(data.0["scope"]["consumed_source_commitment"], "established");
+    Ok(data)
+}
+
+fn read_refresh(session: &mut SequentialStdio, id: &str) -> TestResult<(Value, Value)> {
+    let reply = session.call_tool(
+        id,
+        "ripr_refresh",
+        json!({"source":"worktree","base":"HEAD~1"}),
+        TIMEOUT,
+    )?;
+    let mut result = structured_tool_success(&reply, id)?;
+    assert_eq!(result["attempt"]["state"], "completed");
+    assert_eq!(result["fresh_for_working_tree"], true);
+    // A cold session has no previous snapshot to report changes from.
+    result
+        .as_object_mut()
+        .ok_or("refresh object")?
+        .remove("since_previous");
+    let reply = session.call_tool(&format!("{id}-gaps"), "ripr_list_gaps", json!({}), TIMEOUT)?;
+    let gaps = structured_tool_success(&reply, "list gaps")?;
+    assert_eq!(gaps["snapshot_id"], result["snapshot"]["snapshot_id"]);
+    Ok((result, gaps))
+}
+
+fn trace(mut session: SequentialStdio) -> TestResult<String> {
+    session.stdin = None;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while session.child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            return Err("MCP server did not exit on EOF".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(session.child.wait()?.success());
+    let bytes = session
+        .stderr
+        .take()
+        .ok_or("missing trace reader")?
+        .join()
+        .map_err(|_| "trace reader panicked")?;
+    Ok(String::from_utf8(bytes)?)
+}
+
+#[test]
+fn edited_refresh_reuses_unchanged_inventory_inputs_and_matches_cold() -> TestResult {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path().join("repo");
+    fs::create_dir_all(root.join("src"))?;
+    fs::create_dir_all(root.join("peer/src"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='example'\nversion='0.1.0'\nedition='2024'\n[workspace]\nmembers=['peer']\n",
+    )?;
+    fs::write(
+        root.join("peer/Cargo.toml"),
+        "[package]\nname='peer'\nversion='0.1.0'\nedition='2024'\n",
+    )?;
+    // Eight distinct texts exceed the four short parses held per worker.
+    // The same text at different paths may share syntax, never file facts.
+    // Padding takes each text over the shared store's 1 KiB threshold.
+    let padding = "// filler line\n".repeat(80);
+    let mut modules = String::new();
+    for file in 0..96 {
+        writeln!(modules, "mod peer{file};")?;
+        let i = file % 8;
+        let text = format!(
+            "pub fn check_{i}(v: i32) -> bool {{ v >= {i} }}\n\
+             #[cfg(test)] mod tests {{ use super::check_{i} as check; \
+             #[test] fn boundary() {{ assert!(check({i})); }} }}\n{padding}"
+        );
+        fs::write(root.join(format!("peer/src/peer{file}.rs")), text)?;
+    }
+    modules.push_str("pub fn peer(v: i32) -> bool { v >= 42 }\n");
+    fs::write(root.join("peer/src/lib.rs"), modules)?;
+    fs::write(root.join("src/lib.rs"), "pub mod pricing;\n")?;
+    let source = root.join("src/pricing.rs");
+    fs::write(&source, BASE)?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    commit_fixture(&root, "base")?;
+    fs::write(&source, BASE.replace("> 18", ">= 18"))?;
+    commit_fixture(&root, "widen boundary")?;
+
+    let cache = scratch.path().join("cache");
+    let mut session = start(&root, &cache)?;
+    let first = refresh(&mut session, "first")?;
+    assert_eq!(first, refresh(&mut session, "repeat")?);
+    // Moving the disk cache rules out a warm disk hit for the peer. The
+    // changed package is still read by the diff before the full inventory.
+    fs::rename(&cache, scratch.path().join("old-cache"))?;
+    fs::create_dir(&cache)?;
+    let changed = BASE.replace("> 18", ">= 16");
+    fs::write(&source, &changed)?;
+    let edited = refresh(&mut session, "edited")?;
+    assert_ne!(first.1["snapshot_id"], edited.1["snapshot_id"]);
+    assert_ne!(first.1["items"], edited.1["items"]);
+    assert!(
+        edited.1["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| {
+                item["canonical_id"]
+                    .as_str()
+                    .is_some_and(|id| id.ends_with(":age==16"))
+            }))
+    );
+    let phases = trace(session)?;
+    // Count actual parses, including derived index passes on disk hits.
+    let mut receipts = phases
+        .lines()
+        .filter_map(|line| line.strip_prefix("ripr_work_counts "));
+    let counts: Value = serde_json::from_str(receipts.next().ok_or("no work counts")?)?;
+    assert!(receipts.next().is_none());
+    let parses = counts["rust_file_parses"]
+        .as_u64()
+        .ok_or("no file parse count")?;
+    eprintln!("MCP Rust file parses across cold, repeat and edit: {parses}");
+
+    let mut cold = start(&root, &scratch.path().join("cold-cache"))?;
+    assert_eq!(edited, refresh(&mut cold, "cold")?);
+    // Dropping one of two leading BOMs leaves bytes equal to the previous
+    // reading. A fresh read drops the remaining BOM. Same findings as LF,
+    // but the commitment still identifies the raw bytes.
+    fs::write(&source, format!("\u{feff}\u{feff}{changed}"))?;
+    let double = refresh(&mut cold, "two-marks")?;
+    fs::write(&source, format!("\u{feff}{changed}"))?;
+    let single = refresh(&mut cold, "one-mark")?;
+    assert_ne!(double.1["items"], single.1["items"]);
+    assert_eq!(edited.1["items"], single.1["items"]);
+    assert_ne!(edited.1["snapshot_id"], single.1["snapshot_id"]);
+
+    // Change only the declaring module. The child still has identical
+    // bytes and parse facts, but its production gaps must disappear.
+    let owner = root.join("src/lib.rs");
+    fs::write(&owner, "#[cfg(test)]\npub mod pricing;\n")?;
+    let gated = read_refresh(&mut cold, "test-only")?;
+    assert_eq!(
+        gated.0["snapshot"]["outcome_kind"],
+        "no_behavioral_candidates"
+    );
+    assert_eq!(gated.0["scope"]["repair_cards"], "withheld");
+    assert_eq!(gated.1["items"], json!([]));
+    fs::write(&owner, "pub mod pricing;\n")?;
+    assert_eq!(single, refresh(&mut cold, "restored")?);
+
+    let statuses: Vec<_> = phases
+        .lines()
+        .filter_map(|line| line.split_once("phase=file_fact_cache status="))
+        .filter_map(|(_, rest)| rest.split_whitespace().next())
+        .collect();
+    assert!(phases.contains("phase=diff_scoped_inventory status=staged_result_reused"));
+    assert_eq!(
+        statuses,
+        [
+            "start_review_scope_files_99_production_99",
+            "hits_2_misses_97_corrupt_0_store_errors_0",
+            "start_review_scope_files_99_production_99",
+            "hits_99_misses_0_corrupt_0_store_errors_0",
+        ]
+    );
+    // At least the eight distinct peer texts need a cold parse. These
+    // calls used 514 parses on main and 423 with only file facts shared.
+    // A budget of 280 leaves room above the measured 175.
+    assert!((8..=280).contains(&parses), "{counts}");
+    Ok(())
+}
