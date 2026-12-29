@@ -4,6 +4,7 @@ use super::build_output::{BuildOutput, BuildOutputLayouts};
 use super::call_lexer::has_unclosed_quote_or_template;
 use super::tsconfig::{TsAliasMap, config_file_owns_paths};
 use super::*;
+pub(super) use default_spy_modules::default_runner_for_root;
 use std::collections::{BTreeSet, HashMap, HashSet};
 mod default_spy_modules;
 #[cfg(test)]
