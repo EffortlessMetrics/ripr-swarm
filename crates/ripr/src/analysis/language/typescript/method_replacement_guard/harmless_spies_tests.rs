@@ -43,3 +43,15 @@ fn a_literal_name_spy_alone_does_not_replace_unnamed_members() {
     let source = "import { vi } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\nvi.spyOn(c, 'apply');\n";
     assert!(!may_replace(source), "{source}");
 }
+
+#[test]
+fn a_get_own_property_descriptor_mention_in_a_comment_does_not_disable_spy_analysis() {
+    let source = "import { vi } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\n// getOwnPropertyDescriptor\nfor (const name of ['apply'] as const) {\n  vi.spyOn(c, name).mockReturnValue(90);\n}\n";
+    assert!(may_replace(source), "{source}");
+}
+
+#[test]
+fn a_vitest_vi_import_alias_is_a_spy_on_runner() {
+    let source = "import { vi as v } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  v.spyOn(c, name).mockReturnValue(90);\n}\n";
+    assert!(may_replace(source), "{source}");
+}

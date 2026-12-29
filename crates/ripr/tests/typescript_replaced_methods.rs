@@ -541,7 +541,14 @@ fn a_variable_member_spy_alone_withholds_when_it_may_replace_the_method() -> Res
                 "m-unnamed-only-foreach",
                 "",
                 &format!(
-                    "    const c = new Cart();\n    ['apply'].forEach((name) => {{ vi.spyOn(c, name).mockResolvedValue(90); }});\n{CALL}"
+                    "    const c = new Cart();\n    ['apply'].forEach((name) => {{ vi.spyOn(c, name).mockReturnValue(90); }});\n{CALL}"
+                ),
+            ),
+            (
+                "m-unnamed-only-comment-getopd",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    // Object.getOwnPropertyDescriptor noise\n    for (const name of ['apply'] as const) vi.spyOn(c, name).mockReturnValue(90);\n{CALL}"
                 ),
             ),
         ],
@@ -556,6 +563,13 @@ fn a_variable_member_spy_alone_withholds_when_it_may_replace_the_method() -> Res
                 "",
                 &format!(
                     "    const c = new Cart();\n    for (const m of ['log', 'warn'] as const) vi.spyOn(console, m).mockImplementation(() => {{}});\n{CALL}"
+                ),
+            ),
+            (
+                "m-unnamed-only-console-vi-alias",
+                "import { vi as v } from 'vitest';\n",
+                &format!(
+                    "    const c = new Cart();\n    for (const m of ['log', 'warn'] as const) v.spyOn(console, m).mockImplementation(() => {{}});\n{CALL}"
                 ),
             ),
             (

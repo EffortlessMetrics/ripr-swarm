@@ -17,13 +17,14 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingIdentifier,
     BindingPattern, BindingProperty, CallExpression, ComputedMemberExpression, Expression,
-    ExpressionStatement, FormalParameter, IdentifierReference, ImportDeclaration, Program,
-    SimpleAssignmentTarget, Statement, StaticMemberExpression, VariableDeclarationKind,
-    VariableDeclarator,
+    ExpressionStatement, FormalParameter, IdentifierReference, ImportDeclaration,
+    ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement, StaticMemberExpression,
+    VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 
+use super::super::classifier::ts_mask_literals_and_comments;
 use super::super::tests_extract::member_replacement_names;
 
 /// Globals whose members no class method can be.
@@ -90,9 +91,15 @@ const REGISTRARS: [&str; 8] = [
     "test",
 ];
 
+/// Ignore comment or string mentions; a live `getOwnPropertyDescriptor` call
+/// can reach spies the analysis does not model.
+fn source_has_get_own_property_descriptor(source: &str) -> bool {
+    ts_mask_literals_and_comments(source).contains("getOwnPropertyDescriptor")
+}
+
 fn spies_from_program(program: &Program<'_>, source: &str) -> Option<Spies> {
     let mentions_spies = source.contains(".spyOn") || source.contains("mock.method");
-    if !mentions_spies || source.contains("getOwnPropertyDescriptor") {
+    if !mentions_spies || source_has_get_own_property_descriptor(source) {
         return None;
     }
     let mut spies = Spies::default();
@@ -202,9 +209,22 @@ struct Spies {
     /// Arrow bodies whose value a caller gets.
     returned: HashSet<Span>,
     ignored_callbacks: HashSet<Span>,
+    /// Locals that name Vitest's `vi`, Jest's `jest`, or a Vitest namespace.
+    spy_on_runners: BTreeSet<String>,
 }
 
 impl Spies {
+    fn is_spy_on_runner(&self, name: &str) -> bool {
+        matches!(name, "vi" | "vitest" | "jest") || self.spy_on_runners.contains(name)
+    }
+
+    fn note_spy_on_runner_import(&mut self, source: &str, imported: &str, local: &str) {
+        if (source == "vitest" && imported == "vi")
+            || (source == "@jest/globals" && imported == "jest")
+        {
+            self.spy_on_runners.insert(local.to_string());
+        }
+    }
     /// Whether the file may replace a member it does not write out, such as
     /// `for (const name of names) vi.spyOn(cart, name).mockReturnValue(1)`.
     fn may_replace_any_member(&self) -> bool {
@@ -293,7 +313,7 @@ impl Spies {
     fn settle(&mut self, expression: &Expression<'_>, name: Option<&str>) {
         let mut value = expression.get_inner_expression();
         while let Expression::CallExpression(call) = value {
-            if let Some(spied) = spied_member(call) {
+            if let Some(spied) = self.spied_member(call) {
                 if spied.runs_real {
                     self.settled
                         .insert(call.span.start, name.map(str::to_string));
@@ -327,6 +347,39 @@ impl Spies {
             self.calls_or_checks.insert(argument.span());
         }
     }
+
+    fn spied_member<'c, 'a>(&self, call: &'c CallExpression<'a>) -> Option<Spied<'c, 'a>> {
+        let Expression::StaticMemberExpression(callee) = &call.callee else {
+            return None;
+        };
+        let runs_real = match (&callee.object, callee.property.name.as_str()) {
+            (Expression::Identifier(runner), "spyOn")
+                if self.is_spy_on_runner(runner.name.as_str()) =>
+            {
+                true
+            }
+            (Expression::Identifier(mock), "method") if mock.name == "mock" => {
+                call.arguments.len() == 2
+            }
+            (Expression::StaticMemberExpression(mock), "method")
+                if mock.property.name == "mock" =>
+            {
+                call.arguments.len() == 2
+            }
+            _ => return None,
+        };
+        let [target, member, ..] = call.arguments.as_slice() else {
+            return None;
+        };
+        Some(Spied {
+            member: match member {
+                Argument::StringLiteral(member) => Some(member.value.as_str()),
+                _ => None,
+            },
+            target: target.as_expression()?.get_inner_expression(),
+            runs_real,
+        })
+    }
 }
 
 struct Spied<'c, 'a> {
@@ -335,39 +388,6 @@ struct Spied<'c, 'a> {
     target: &'c Expression<'a>,
     /// The call gives the spy no value of its own.
     runs_real: bool,
-}
-
-/// What `vi.spyOn(target, 'member')`, `jest.spyOn(..)` or node:test's
-/// `mock.method(..)` spies on.
-fn spied_member<'c, 'a>(call: &'c CallExpression<'a>) -> Option<Spied<'c, 'a>> {
-    let Expression::StaticMemberExpression(callee) = &call.callee else {
-        return None;
-    };
-    let runs_real = match (&callee.object, callee.property.name.as_str()) {
-        (Expression::Identifier(runner), "spyOn")
-            if matches!(runner.name.as_str(), "vi" | "vitest" | "jest") =>
-        {
-            true
-        }
-        (Expression::Identifier(mock), "method") if mock.name == "mock" => {
-            call.arguments.len() == 2
-        }
-        (Expression::StaticMemberExpression(mock), "method") if mock.property.name == "mock" => {
-            call.arguments.len() == 2
-        }
-        _ => return None,
-    };
-    let [target, member, ..] = call.arguments.as_slice() else {
-        return None;
-    };
-    Some(Spied {
-        member: match member {
-            Argument::StringLiteral(member) => Some(member.value.as_str()),
-            _ => None,
-        },
-        target: target.as_expression()?.get_inner_expression(),
-        runs_real,
-    })
 }
 
 /// `cart` for `cart` and `cart.prototype`.
@@ -432,7 +452,7 @@ fn is_expect(callee: &Expression<'_>) -> bool {
 
 impl<'a> Visit<'a> for Spies {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Some(spied) = spied_member(call) {
+        if let Some(spied) = self.spied_member(call) {
             let target = match spied.target {
                 Expression::Identifier(name) => Some(name.name.to_string()),
                 _ => None,
@@ -590,6 +610,28 @@ impl<'a> Visit<'a> for Spies {
 
     fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
         let source = import.source.value.as_str();
+        if !import.import_kind.is_type() {
+            for specifier in import.specifiers.iter().flatten() {
+                match specifier {
+                    ImportDeclarationSpecifier::ImportSpecifier(named)
+                        if !named.import_kind.is_type() =>
+                    {
+                        let imported = named.imported.name();
+                        self.note_spy_on_runner_import(
+                            source,
+                            imported.as_str(),
+                            &named.local.name,
+                        );
+                    }
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace)
+                        if source == "vitest" =>
+                    {
+                        self.spy_on_runners.insert(namespace.local.name.to_string());
+                    }
+                    _ => {}
+                }
+            }
+        }
         if source.starts_with("node:") || NODE_MODULES.contains(&source) {
             self.other_objects.extend(
                 import
