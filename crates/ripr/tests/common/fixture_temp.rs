@@ -2,19 +2,20 @@
 //!
 //! `std::env::temp_dir()` returns `TMPDIR`/`TEMP`/`TMP` as the environment
 //! spells them. A hosted Windows runner spells them with the 8.3 short name
-//! of the runner account (`C:\Users\RUNNER~1\AppData\Local\Temp`), and a
-//! developer machine whose account name is longer than eight characters
-//! often does the same. A fixture root under that spelling differs from its
-//! canonical (long-name) spelling, and its `~` is outside the bare-token set
-//! of `shell_arg`, so `ripr` prints the root in the host's quoted form
-//! (`"C:/Users/RUNNER~1/..."`, #6947). Tests that compare a printed root
-//! with `canonicalize`, that expect a whitespace-free root to print bare, or
-//! that replay a printed command split on whitespace then fail for a reason
-//! that is not the product's. On main `41ce12bd` the [12-28 Windows Advisory](
+//! of the runner account (a `RUNNER~1` directory component where the long
+//! name is `runneradmin`), and a developer machine whose account name is
+//! longer than eight characters often does the same. A fixture root under
+//! that spelling differs from its canonical (long-name) spelling, and its
+//! `~` is outside the bare-token set of `shell_arg`, so `ripr` prints the
+//! root in the host's quoted form (#6947). Tests that compare a printed
+//! root with `canonicalize`, that expect a whitespace-free root to print
+//! bare, or that replay a printed command split on whitespace then fail
+//! for a reason that is not the product's. On main `41ce12bd` the
+//! [12-28 Windows Advisory](
 //! https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/52230758050)
 //! failed 35 integration tests in its a-c and rest parts on this spelling
-//! alone; each reproduces under an 8.3 short-name temp directory on a native
-//! Windows host and passes under the long-name spelling of the same
+//! alone; each reproduces under an 8.3 short-name temp directory on a
+//! native Windows host and passes under the long-name spelling of the same
 //! directory.
 //!
 //! The affected fixture roots are therefore built under the canonical
@@ -37,10 +38,11 @@ pub(crate) fn fixture_temp_dir() -> PathBuf {
     }
 }
 
-/// Drop a Windows verbatim prefix without changing any other character:
-/// `\\?\C:\x` is `C:\x` and `\\?\UNC\server\share\x` is `\\server\share\x`.
-/// Any other path is returned as given, and a non-UTF-8 path is never
-/// rewritten through a lossy conversion.
+/// Drop a Windows verbatim prefix without changing any other character: the
+/// prefix before a drive letter goes away, and the `UNC` form becomes the
+/// plain two-separator server spelling. Any other path is returned as
+/// given, and a non-UTF-8 path is never rewritten through a lossy
+/// conversion.
 fn fold_verbatim(path: &Path) -> PathBuf {
     let Some(text) = path.to_str() else {
         return path.to_path_buf();
