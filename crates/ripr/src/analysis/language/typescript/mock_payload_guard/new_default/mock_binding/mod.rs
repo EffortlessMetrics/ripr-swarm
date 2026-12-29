@@ -96,10 +96,18 @@ fn const_declarator_end(masked: &str, start: usize) -> Option<usize> {
             '}' if depth_brace > 0 => depth_brace -= 1,
             '[' => depth_bracket += 1,
             ']' if depth_bracket > 0 => depth_bracket -= 1,
-            ';' | '\n'
-                if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 && abs > start =>
-            {
+            ';' if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 && abs > start => {
                 return Some(abs);
+            }
+            '\n' if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 && abs > start => {
+                let before = masked[start..abs].trim_end();
+                let after = masked[abs + 1..].trim_start();
+                let continues = before.ends_with('=')
+                    || before.ends_with(',')
+                    || matches!(after.chars().next(), Some('.' | '?' | '('));
+                if !continues {
+                    return Some(abs);
+                }
             }
             _ => {}
         }
@@ -165,10 +173,10 @@ fn hoisted_object_mock_is_exclusive(hoisted_body: &str, property: &str) -> bool 
     let Some(inner) = hoisted_object_literal_inner(hoisted_body) else {
         return false;
     };
-    let entries = top_level_commas(inner);
-    if entries.is_empty() {
-        return false;
-    }
+    let entries: Vec<_> = top_level_commas(inner)
+        .into_iter()
+        .filter(|entry| !entry.trim().is_empty())
+        .collect();
     if entries.len() != 1 {
         return false;
     }

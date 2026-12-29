@@ -54,6 +54,27 @@ fn direct_file_mock_still_counts() {
 }
 
 #[test]
+fn hoisted_object_trailing_comma_counts() {
+    let source =
+        "const { setPositionMock } = vi.hoisted(() => ({\n  setPositionMock: vi.fn(),\n}));";
+    assert!(is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "setPositionMock"
+    ));
+}
+
+#[test]
+fn multiline_const_initializer_counts() {
+    let source = "const setPositionMock =\n  vi.fn();";
+    assert!(is_file_mock_binding(
+        Path::new("mock.test.ts"),
+        source,
+        "setPositionMock"
+    ));
+}
+
+#[test]
 fn hoisted_destructured_mock_counts() {
     let source = "const { setPositionMock } = vi.hoisted(() => ({ setPositionMock: vi.fn() }));";
     assert!(is_file_mock_binding(
