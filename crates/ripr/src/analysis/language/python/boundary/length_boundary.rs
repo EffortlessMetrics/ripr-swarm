@@ -172,6 +172,9 @@ fn integer(expr: &Expr) -> Option<usize> {
     }
 }
 
+mod added_flag;
+pub(super) use added_flag::AddedFlag;
+
 /// An earlier condition over the same length that decides whether the changed
 /// one is reached.
 #[derive(Clone, Debug)]
@@ -1194,14 +1197,14 @@ fn passes_none(row: &CallRow, parameter: &str) -> bool {
 /// The length each call gives the parameter: a list or tuple display's item
 /// count, a plain string literal's character count, or for `None`, passed or
 /// the default, the length the owner fills in.
-fn row_length(row: &CallRow, guard: &LengthGuard) -> Option<usize> {
-    if let Some(length) = row.lengths.get(&guard.parameter) {
+fn row_length(row: &CallRow, parameter: &str, length_of_none: Option<usize>) -> Option<usize> {
+    if let Some(length) = row.lengths.get(parameter) {
         return Some(*length);
     }
-    if passes_none(row, &guard.parameter) {
-        return guard.length_of_none;
+    if passes_none(row, parameter) {
+        return length_of_none;
     }
-    let text = python_string_literal_value(&row.bindings.get(&guard.parameter)?.value)?;
+    let text = python_string_literal_value(&row.bindings.get(parameter)?.value)?;
     (!text.contains(['\\', '\r'])).then(|| text.chars().count())
 }
 
@@ -1234,7 +1237,7 @@ pub(super) fn evidence(
         .iter()
         .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
         .map(|row| {
-            let length = row_length(row, &guard).filter(|_| {
+            let length = row_length(row, &guard.parameter, guard.length_of_none).filter(|_| {
                 !(guard.may_raise_first && expects_an_exception(row, related_candidates))
             });
             (row, length)
@@ -1262,7 +1265,7 @@ pub(super) fn evidence(
                 candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
             guard.settled_unread |= raises && gaps && unread;
             for row in &rows {
-                match row_length(row, &guard) {
+                match row_length(row, &guard.parameter, guard.length_of_none) {
                     Some(length) if empty.contains(&row.line) => guard.settled.push(length),
                     // The value filled in may raise above the condition.
                     Some(length)

@@ -2714,6 +2714,18 @@ too (#22262): `len(items) == 5`, or, when both are missing,
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
 
+When a single edit adds a boolean parameter beside an unchanged length
+comparison, the added flag can decide the result (#22359). For example,
+`if len(xs) > 2 or strict:` changes the branch for `f([], True)`. A plain
+function with two direct returns can earn credit from an exact equality
+on a literal call when that assertion accepts exactly one return and its
+companion assertions can pass on the same version. The reader checks the
+length and the flag on that one call and reports both values, including
+a defaulted flag. Either operand order works for
+`and` and `or`, including matching parentheses, `bool(...)` and `not (...)`.
+An unread input, a masked flag or a check that accepts both returns
+supplies no witness. See `fixtures/python_length_operand_observed`.
+
 A readable list display is not a placed input for a condition the reader cannot
 split into two simple operands (#20275): one side is computed (`len(items) >= 5`
 after `items.pop()`, `sum(items) >= 5`, `items[0] >= 5`), or it holds several
