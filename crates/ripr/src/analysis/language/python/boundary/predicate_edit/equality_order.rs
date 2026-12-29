@@ -198,8 +198,8 @@ pub(super) fn evidence(
     }
     let (old, new, direction) = match edit {
         Edit::Added(flag) => {
-            // Only a proven witness displaces the computed-operand limitation.
-            // The unchanged length has no new boundary to ask for.
+            // Keep the existing result unless an assertion notices the flag.
+            // The unchanged comparison has no new boundary to ask for.
             crate::analysis::classify::sort_value_facts(&mut flag_inputs);
             return witnessed.has_locations().then(|| PythonBoundaryEvidence {
                 activation: BoundaryActivation::Observed,
