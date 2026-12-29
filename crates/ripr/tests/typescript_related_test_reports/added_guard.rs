@@ -41,31 +41,22 @@ fn inspect_after(
     for (i, body) in assertions.split("\n\n").enumerate() {
         test.push_str(&format!("test('check{i}', () => {{\n{body}\n}});\n"));
     }
-    run_check(
-        format!("{head}\n{new}\n{body}"),
-        test,
-        diff,
-        head.lines().count() + 1,
-    )
+    let source = format!("{head}\n{new}\n{body}");
+    run_check(&source, &test, &diff, head.lines().count() + 1)
 }
 
 fn run_check(
-    source: String,
-    test: String,
-    diff: String,
+    source: &str,
+    test: &str,
+    diff: &str,
     first_line: usize,
 ) -> Result<Vec<Value>, String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let root = dir.path();
+    let package = r#"{"type":"module","devDependencies":{"vitest":"*"}}"#;
     for (file, contents) in [
-        (
-            "ripr.toml",
-            "[languages]\nenabled = ['typescript']\n".to_owned(),
-        ),
-        (
-            "package.json",
-            r#"{"type":"module","devDependencies":{"vitest":"*"}}"#.to_owned(),
-        ),
+        ("ripr.toml", "[languages]\nenabled = ['typescript']\n"),
+        ("package.json", package),
         ("f.ts", source),
         ("f.test.ts", test),
         ("change.diff", diff),
@@ -78,11 +69,8 @@ fn run_check(
     )?;
     let report: Value = serde_json::from_str(&output).map_err(|e| e.to_string())?;
     let findings = report["findings"].as_array().ok_or("missing findings")?;
-    assert_eq!(
-        findings.first().ok_or("missing guard")?["probe"]["line"],
-        first_line
-    );
-    let finding = &findings[0];
+    let finding = findings.first().ok_or("missing guard")?;
+    assert_eq!(finding["probe"]["line"], first_line);
     let ready = finding["preview_actionability"]["repair_packet_ready"] == true;
     let withheld_exact = finding["classification"] == "weakly_exposed"
         && finding["missing_discriminators"][0]["value"].is_string()
@@ -452,7 +440,7 @@ fn independent_edits_preserve_the_inserted_guard_evidence() -> Result<(), String
         let diff = format!(
             "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,4 +1,5 @@\n {head}\n+{guard}\n   return {tail};\n }}\n-export const x = 1;\n+export const x = 2;\n"
         );
-        let findings = run_check(source, test, diff, 2)?;
+        let findings = run_check(&source, &test, &diff, 2)?;
         if tail == "0" {
             assert_ne!(findings[0]["classification"], "exposed");
             no_example(&findings[0], tail);
@@ -479,7 +467,7 @@ fn a_direct_default_import_can_observe_the_changed_result() -> Result<(), String
         let diff = format!(
             "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,3 +1,4 @@\n {head}\n+{guard}\n   return v * 2;\n }}\n"
         );
-        let findings = run_check(source, test, diff, 2)?;
+        let findings = run_check(&source, &test, &diff, 2)?;
         assert_eq!(
             findings[0]["classification"] == "exposed",
             valid,
@@ -527,7 +515,7 @@ fn a_redirected_export_is_not_evidence_of_the_old_result() -> Result<(), String>
         let diff = format!(
             "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,5 +1,6 @@\n {head}\n+{guard}\n   return v * 2;\n }}\n {sibling}\n-{old}\n+{new}\n"
         );
-        let findings = run_check(source, test, diff, 2)?;
+        let findings = run_check(&source, &test, &diff, 2)?;
         assert_ne!(findings[0]["classification"], "exposed");
         no_example(&findings[0], "redirected export");
     }
@@ -549,7 +537,7 @@ fn unsupported_methods_do_not_fall_back_to_guard_boundary_credit() -> Result<(),
         let diff = format!(
             "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,5 +1,8 @@\n {head}\n   f(v: number) {{\n+    if (v < 0) {{\n+      return 0;\n+    }}\n     return v * 2;\n   }}\n }}\n"
         );
-        let findings = run_check(source, test, diff, 3)?;
+        let findings = run_check(&source, &test, &diff, 3)?;
         assert_eq!(findings.len(), 2);
         for finding in findings {
             assert_ne!(finding["classification"], "exposed");
@@ -575,7 +563,7 @@ fn an_unconfirmed_existing_check_is_not_a_missing_example() -> Result<(), String
         let diff = format!(
             "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,3 +1,4 @@\n {head}\n+{guard}\n   return v * 2;\n }}\n"
         );
-        let findings = run_check(source, test, diff, 2)?;
+        let findings = run_check(&source, &test, &diff, 2)?;
         assert_eq!(findings[0]["classification"], "infection_unknown", "{body}");
         no_example(&findings[0], "unconfirmed check");
     }
@@ -608,7 +596,7 @@ fn a_check_of_another_import_does_not_supply_this_example() -> Result<(), String
     let diff = format!(
         "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,4 +1,5 @@\n {head}\n+{guard}\n   return v * 2;\n }}\n {sibling}\n"
     );
-    let findings = run_check(source, test.to_owned(), diff, 2)?;
+    let findings = run_check(&source, test, &diff, 2)?;
     advises(&findings[0], -1);
     Ok(())
 }
@@ -677,7 +665,7 @@ fn inserted_test(head: &str, guard: &str, tail: &str, test: &str) -> Result<Vec<
     let diff = format!(
         "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,3 +1,6 @@\n {head}\n+  if ({guard}) {{\n+    return 0;\n+  }}\n   return {tail};\n }}\n"
     );
-    run_check(source, test, diff, 2)
+    run_check(&source, &test, &diff, 2)
 }
 
 #[test]
@@ -865,15 +853,11 @@ fn preserving_an_existing_return_observation_still_requires_a_split() -> Result<
             let value = call.replace('X', input);
             format!("test('{name}', {callback} => {{ expect({value}).toBe(0); }});\n")
         };
+        let first_line = head.lines().count() + 1;
         let hit = row("hit", "-1");
         let miss = row("miss", "0");
         for (body, line) in [(format!("{hit}{miss}"), 3), (format!("{miss}{hit}"), 4)] {
-            let findings = run_check(
-                source.clone(),
-                format!("{imports}{body}"),
-                diff.clone(),
-                head.lines().count() + 1,
-            )?;
+            let findings = run_check(&source, &format!("{imports}{body}"), &diff, first_line)?;
             assert_ne!(findings[0]["classification"], "exposed");
             assert_eq!(findings[1]["classification"], "exposed", "{head} {body}");
             let evidence = findings[1]["evidence"].as_array().ok_or("no evidence")?;
@@ -897,12 +881,8 @@ fn preserving_an_existing_return_observation_still_requires_a_split() -> Result<
                 "Object.assign(obj, {f: () => 0});",
                 "Reflect.set(obj, 'f', () => 0);",
             ] {
-                let findings = run_check(
-                    source.clone(),
-                    format!("{imports}{edit}\n{hit}"),
-                    diff.clone(),
-                    head.lines().count() + 1,
-                )?;
+                let test = format!("{imports}{edit}\n{hit}");
+                let findings = run_check(&source, &test, &diff, first_line)?;
                 assert_ne!(findings[1]["classification"], "exposed", "{edit}");
             }
         }
@@ -916,7 +896,7 @@ fn preserving_an_existing_return_observation_still_requires_a_split() -> Result<
             let test = format!(
                 "import {{ expect, test }} from 'vitest';\nimport {{ {import} }} from './f';\ntest('check', {callback} => {{ expect({actual}).toBe({expected}); }});\n"
             );
-            let findings = run_check(source.clone(), test, diff.clone(), head.lines().count() + 1)?;
+            let findings = run_check(&source, &test, &diff, first_line)?;
             assert_eq!(findings.len(), 2, "{actual}");
             assert_eq!(
                 findings[1]["classification"] == "exposed",
@@ -1048,7 +1028,7 @@ fn a_literal_observation_needs_a_reachable_guard_and_an_unshadowed_expected_valu
         let test = format!(
             "import {{ test, expect, describe }} from 'vitest';\nimport {{ f }} from './f';\ndescribe('suite', () => {{ {setup} test('hit', () => {{ expect(f(-1)).toBe(undefined); }}); }});\n"
         );
-        for finding in run_check(source.to_owned(), test, diff.to_owned(), 2)? {
+        for finding in run_check(source, &test, diff, 2)? {
             assert_eq!(finding["classification"] == "exposed", exposed, "{setup}");
             assert!(finding["typescript_repair_packet"].is_null());
         }
