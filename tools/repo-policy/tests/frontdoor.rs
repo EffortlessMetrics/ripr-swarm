@@ -13,6 +13,9 @@ mod git_environment;
 #[path = "frontdoor/qualification_plan.rs"]
 mod qualification_plan;
 
+#[path = "frontdoor/workflow_inventory.rs"]
+mod workflow_inventory;
+
 fn copy(from: &Path, to: &Path) -> Result<(), String> {
     if from.is_dir() {
         std::fs::create_dir_all(to).map_err(|e| e.to_string())?;

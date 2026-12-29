@@ -76,7 +76,9 @@ pub fn verify_executable_identity() -> Result<(), String> {
 fn input_identity() -> Result<String, String> {
     // Include ignored/untracked policy inputs too: Cargo/git freshness alone
     // cannot notice an ignored workflow created after a successful preflight.
-    let mut paths = Vec::new();
+    // Use the same definition discovery as the report, without generic prune rules.
+    let mut paths = crate::workflow_definition_paths()?;
+    paths.extend(crate::action_definition_paths()?);
     for root in [
         ".github",
         ".agents",
@@ -124,9 +126,11 @@ fn input_identity() -> Result<String, String> {
     paths.dedup();
     let mut hash = Sha256::new();
     for path in paths {
-        let name = crate::normalize_path(&path);
+        // The receipt belongs to this toolchain and host. Bind the native spelling
+        // so distinct filesystem names cannot share the same input identity.
+        let name = path.as_os_str().as_encoded_bytes();
         hash.update((name.len() as u64).to_le_bytes());
-        hash.update(name.as_bytes());
+        hash.update(name);
         // Deletions are inputs too; the policy checks decide whether they are allowed.
         match std::fs::read(&path) {
             Ok(bytes) => {
@@ -137,7 +141,7 @@ fn input_identity() -> Result<String, String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 hash.update([0]);
             }
-            Err(e) => return Err(format!("policy input identity: {name}: {e}")),
+            Err(e) => return Err(format!("policy input identity: {}: {e}", path.display())),
         }
     }
     // Bind the pointer bytes and presence of competing paths, including an empty skills tree.
