@@ -22,9 +22,24 @@
       "class": "weakly_exposed"
     },
     {
-      "type": "expected_oracle",
+      "type": "expected_related_test",
+      "name": "expects a string neither version returns",
+      "file": "test/m.test.ts",
+      "line": 4,
       "kind": "exact_value",
-      "strength": "strong"
+      "strength": "strong",
+      "relation_reason": "direct_owner_call",
+      "miss": "observation_unconfirmed"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "expects a promise from a synchronous call",
+      "file": "test/m.test.ts",
+      "line": 8,
+      "kind": "exact_value",
+      "strength": "strong",
+      "relation_reason": "direct_owner_call",
+      "miss": "observation_unconfirmed"
     }
   ]
 }

@@ -21,7 +21,8 @@ ripr check \
 ## Then
 
 The predicate reads `weakly_exposed`. Both tests reach the boundary with
-strong assertions. Neither assertion distinguishes the edit.
+strong exact-value assertions. Neither assertion distinguishes the edit.
+The finding has no confirmed headline oracle. The repair remains advisory.
 
 ## Must Not
 

@@ -6303,22 +6303,6 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 reached = true;
                 continue;
             }
-            // #22299, #22431: spelling a boundary argument does not make
-            // an exact check distinguish the two versions.
-            let wrapped = whole_call.is_some_and(|call| call.promised);
-            if (operator_differs.is_some()
-                || read_by_running
-                || (assertion.oracle_kind == OracleKind::ExactValue
-                    && super::returned_value_witness::strict_primitive_equality(assertion)))
-                && assertion.error_payload.is_none()
-                && let Some(expected) = assertion.expected_value_or_variant.as_deref()
-                && let Some(checks) = returns_expected
-                && (!wrapped || !super::related_tests::test_binds_promise(candidate.test))
-                && checks.rejects(&arguments, expected, assertion.settles_subject, wrapped)
-            {
-                reached = true;
-                continue;
-            }
             // Expected-side guards (#4102): a self-comparing expectation
             // (`toBe(applyDiscount(100))`) never discriminates, and a dead
             // expected literal (`toBe(999)` when the changed behavior
@@ -6343,6 +6327,23 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                     &arguments,
                     expected,
                 ) == Some(false)
+            {
+                reached = true;
+                continue;
+            }
+            // #22299, #22431: spelling a boundary argument does not make
+            // an exact check distinguish the two versions. Preserve the
+            // existing advice for numeric expectations ruled out above.
+            let wrapped = whole_call.is_some_and(|call| call.promised);
+            if (operator_differs.is_some()
+                || read_by_running
+                || (assertion.oracle_kind == OracleKind::ExactValue
+                    && super::returned_value_witness::strict_primitive_equality(assertion)))
+                && assertion.error_payload.is_none()
+                && let Some(expected) = assertion.expected_value_or_variant.as_deref()
+                && let Some(checks) = returns_expected
+                && (!wrapped || !super::related_tests::test_binds_promise(candidate.test))
+                && checks.rejects(&arguments, expected, assertion.settles_subject, wrapped)
             {
                 reached = true;
                 continue;
