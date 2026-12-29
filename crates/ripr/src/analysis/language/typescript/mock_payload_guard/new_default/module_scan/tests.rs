@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
-use super::ModuleScan;
+use super::{ModuleScan, Use};
 use std::path::Path;
 
 fn file_mocks(source: &str) -> Vec<String> {
@@ -54,4 +54,25 @@ fn let_mock_not_registered() {
 fn hoisted_destructure_default_pattern_ignored() {
     let source = "const { m: alias = fallback, m } = vi.hoisted(() => ({ m: vi.fn() }));";
     assert!(file_mocks(source).is_empty());
+}
+
+#[test]
+fn saved_mock_clear_return_marks_mock_used_as_other() {
+    let source = "const record = setPositionMock.mockClear();\nrecord(x);";
+    let scan = ModuleScan::read(Path::new("mock.test.ts"), source, "setPosition").expect("parse");
+    assert!(
+        scan.uses_of("setPositionMock")
+            .any(|how| *how == Use::Other)
+    );
+}
+
+#[test]
+fn standalone_mock_clear_stays_checkable() {
+    let source = "setPositionMock.mockClear();";
+    let scan = ModuleScan::read(Path::new("mock.test.ts"), source, "setPosition").expect("parse");
+    assert!(
+        !scan
+            .uses_of("setPositionMock")
+            .any(|how| *how == Use::Other)
+    );
 }

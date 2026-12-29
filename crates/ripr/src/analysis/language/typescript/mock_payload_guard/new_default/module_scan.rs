@@ -144,6 +144,9 @@ pub(super) struct ModuleScan {
     pub(super) opaque_load: bool,
     /// `const mock = vi.fn()` and mocks from an immediate `vi.hoisted`.
     pub(super) file_mocks: Vec<String>,
+    /// Locals bound from `mock.mockClear()` and other chain methods that
+    /// return the mock for further calls.
+    pub(super) mock_return_aliases: Vec<(String, String)>,
 }
 
 impl ModuleScan {
@@ -564,6 +567,19 @@ fn hoisted_mock_name(id: &BindingPattern<'_>, body: &Expression<'_>) -> Option<S
 }
 
 /// `object.member` with a plain name in front.
+/// Vitest/Jest helpers that return the same mock for fluent chaining.
+fn mock_method_returning_self<'e>(value: &'e Expression<'_>) -> Option<&'e str> {
+    let Expression::CallExpression(call) = value.get_inner_expression() else {
+        return None;
+    };
+    let (mock, member) = named_member(&call.callee)?;
+    matches!(
+        member,
+        "mockClear" | "mockReset" | "mockRestore" | "mockReturnValue" | "mockName"
+    )
+    .then_some(mock)
+}
+
 fn named_member<'e>(value: &'e Expression<'_>) -> Option<(&'e str, &'e str)> {
     let Expression::StaticMemberExpression(member) = value.get_inner_expression() else {
         return None;
@@ -936,6 +952,13 @@ impl<'a> Visit<'a> for Scanner<'_> {
                 _ => {}
             }
         }
+        if let BindingPattern::BindingIdentifier(binding) = &declarator.id {
+            if let Some(mock) = mock_method_returning_self(value) {
+                self.found
+                    .mock_return_aliases
+                    .push((binding.name.to_string(), mock.to_string()));
+            }
+        }
         let instance = match &declarator.id {
             BindingPattern::BindingIdentifier(id) => constructed(value)
                 .or_else(|| self.kept_instance(value, "useMemo"))
@@ -1120,6 +1143,16 @@ impl<'a> Visit<'a> for Scanner<'_> {
         // `mock.mockClear()('x')` calls the mock, `mock.mock.calls.push(..)`
         // adds a call it did not get.
         let callee = call.callee.get_inner_expression();
+        if let Expression::Identifier(id) = callee {
+            if let Some(mock) = self
+                .found
+                .mock_return_aliases
+                .iter()
+                .find_map(|(alias, mock)| (alias == id.name.as_str()).then_some(mock.clone()))
+            {
+                self.used(&mock, Use::Other);
+            }
+        }
         let adds_a_call = match callee {
             Expression::CallExpression(_) => true,
             Expression::StaticMemberExpression(member) => {
@@ -1129,7 +1162,20 @@ impl<'a> Visit<'a> for Scanner<'_> {
             _ => false,
         };
         if adds_a_call && let Some(root) = root_name(callee) {
-            self.used(root, Use::Other);
+            let mock = self
+                .found
+                .mock_return_aliases
+                .iter()
+                .find_map(|(alias, mock)| (alias == root).then_some(mock.clone()))
+                .unwrap_or_else(|| root.to_string());
+            self.used(&mock, Use::Other);
+        }
+        for argument in &call.arguments {
+            if let Some(argument) = argument.as_expression()
+                && let Some(mock) = mock_method_returning_self(argument)
+            {
+                self.used(mock, Use::Other);
+            }
         }
         // `require.context(..)`.
         if named_member(&call.callee).is_some_and(|(object, _)| object == "require") {
