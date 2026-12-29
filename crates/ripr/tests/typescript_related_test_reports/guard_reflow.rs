@@ -243,15 +243,22 @@ fn consecutive_block_comments_do_not_restore_credit_for_the_same_exit() -> Resul
         ("", "/* a */ /* b */ "),
         ("/* a *//* b */", ""),
         ("/* a */ /* b */ ", "/**/ /* b *//* c */"),
+        ("\u{feff}/* a */\u{feff}/* b */", "/**/ /* b */\u{feff}"),
     ] {
         let old_inline = format!("  {previous}if (v > 10) return 1;");
         let new_block = format!("  {current}if (v > 11) {{\n    return 1;\n  }}");
         let above = predicate(&old_inline, &new_block, "0", "expect(f(12)).toBe(1);")?;
         no_credit(&above);
-        assert_eq!(
-            above["typescript_repair_packet"]["assertion_shape"],
-            "expect(f(11)).toBe(expected)"
-        );
+        assert_eq!(above["missing_discriminators"][0]["value"], "v == 11");
+        if current.is_empty() {
+            assert_eq!(
+                above["typescript_repair_packet"]["assertion_shape"],
+                "expect(f(11)).toBe(expected)"
+            );
+        } else {
+            assert!(above["typescript_repair_packet"].is_null(), "{above}");
+            assert_eq!(above["preview_actionability"]["repair_packet_ready"], false);
+        }
         let old_block = format!("  {previous}if (v > 10) {{\n    return 1;\n  }}");
         let new_inline = format!("  {current}if (v > 11) return 1;");
         let below = predicate(&old_block, &new_inline, "0", "expect(f(10)).toBe(0);")?;

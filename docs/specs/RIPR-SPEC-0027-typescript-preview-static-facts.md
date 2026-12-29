@@ -752,8 +752,10 @@ same numeric literal, and the fall-through is unchanged. This rule requires
 a directly exported synchronous function or block arrow with one plain
 parameter. Each guard must compare that parameter with another operand
 using an ordering operator. Keep the parsed guard visible after one or
-more leading block comments, including adjacent comments on the same
-line. An edited return or a second edit keeps its own analysis.
+more leading block comments on the same line. Comments can be adjacent
+or separated by JavaScript whitespace, including U+FEFF. A commented
+header may carry a missing input without a repair packet. An edited
+return or a second edit keeps its own analysis.
 
 Use the actual conditions of both revisions and the assertion checks above.
 For a real assertion each bound can also be a pure numeric constant

@@ -68,7 +68,7 @@ impl<'a> Changes<'a> {
     ) -> Option<&'s str> {
         if self.reflow?.start != line
             || !matches!(self.sites.get(&line), Some(Site::Predicate))
-            || !text.trim_start().starts_with("/*")
+            || !reflow::trim_js_space(text).starts_with("/*")
         {
             return None;
         }

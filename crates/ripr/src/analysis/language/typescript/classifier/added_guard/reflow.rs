@@ -5,13 +5,21 @@
 use super::*;
 use oxc_ast::ast::{IfStatement, ReturnStatement};
 
+/// U+FEFF is whitespace in JavaScript even between two comments.
+pub(super) fn trim_js_space(text: &str) -> &str {
+    text.trim_start_matches(|ch| {
+        oxc_syntax::identifier::is_white_space(ch)
+            || oxc_syntax::line_terminator::is_line_terminator(ch)
+    })
+}
+
 /// The probe filter and both parsed guard prefixes must agree on where
 /// leading block comments end. Stop at the first token outside a comment.
 pub(super) fn after_block_comments(text: &str) -> Option<&str> {
-    let mut code = text.trim_start();
+    let mut code = trim_js_space(text);
     while let Some(comment) = code.strip_prefix("/*") {
         let (_, rest) = comment.split_once("*/")?;
-        code = rest.trim_start();
+        code = trim_js_space(rest);
     }
     Some(code)
 }
