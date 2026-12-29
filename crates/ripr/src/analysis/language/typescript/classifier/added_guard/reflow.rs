@@ -1,0 +1,102 @@
+//! #22501. An inline if and its three-line form describe one exit.
+//! Token alignment can pair the inline statement with either the condition
+//! or the return. Read both complete branches before folding either line.
+
+use super::*;
+use oxc_ast::ast::{IfStatement, ReturnStatement};
+
+#[derive(Clone, Copy)]
+pub(super) struct Edit {
+    pub start: usize,
+    old_end: usize,
+}
+
+impl Edit {
+    /// Only one uninterrupted replacement in the file. This cheap filter
+    /// admits a pair for inspection, never for credit.
+    pub(super) fn candidate(changed: &ChangedFile) -> Option<Self> {
+        let old = changed.removed_lines.as_slice();
+        let new = changed.added_lines.as_slice();
+        let (inline, header, arm, close) = match (old, new) {
+            ([one], [head, ret, end]) | ([head, ret, end], [one]) => (one, head, ret, end),
+            _ => return None,
+        };
+        let start = inline.line;
+        (start == header.line
+            && start.checked_add(1) == Some(arm.line)
+            && start.checked_add(2) == Some(close.line)
+            && old.iter().all(|row| row.new_side_line == start)
+            && new.iter().all(|row| row.new_side_line == row.line)
+            && inline.text.trim_start().starts_with("if")
+            && inline.text.contains("return")
+            && header.text.trim_start().starts_with("if")
+            && header.text.trim_end().ends_with('{')
+            && arm.text.trim_start().starts_with("return")
+            && close.text.trim() == "}")
+            .then_some(Self {
+                start,
+                old_end: old.last()?.line,
+            })
+    }
+
+    pub(super) fn old_lines(self) -> std::ops::RangeInclusive<usize> {
+        self.start..=self.old_end
+    }
+
+    pub(super) fn same_exit(
+        self,
+        old: &IfStatement<'_>,
+        previous: &str,
+        new: &IfStatement<'_>,
+        source: &str,
+        base: usize,
+    ) -> bool {
+        let arm = |branch: &IfStatement<'_>, text: &str, end: usize| {
+            let lines = SourceText::new(text);
+            let line = |offset: u32| base + lines.line_for_offset(offset as usize) - 1;
+            let ret = sole_return(branch)?;
+            if branch.alternate.is_some()
+                || line(branch.span.start) != self.start
+                || line(branch.test.span().end) != self.start
+                || line(branch.span.end) != end
+                || line(ret.span.start) != self.start + usize::from(end != self.start)
+            {
+                return None;
+            }
+            let value = ret.argument.as_ref()?.span();
+            number(value.source_text(text))?;
+            Some(value)
+        };
+        let end = if self.old_end == self.start {
+            self.start + 2
+        } else {
+            self.start
+        };
+        arm(old, previous, self.old_end)
+            .zip(arm(new, source, end))
+            .is_some_and(|(a, b)| a.source_text(previous) == b.source_text(source))
+    }
+}
+
+pub(super) fn sole_return<'a, 'b>(branch: &'b IfStatement<'a>) -> Option<&'b ReturnStatement<'a>> {
+    match &branch.consequent {
+        Statement::ReturnStatement(ret) => Some(ret),
+        Statement::BlockStatement(block) => match block.body.as_slice() {
+            [Statement::ReturnStatement(ret)] => Some(ret),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Keep the existing repair scope for a moved literal on a braced header.
+/// An operator edit or a joined line can still have an actual observer.
+pub(super) fn can_suggest(old: &Expression<'_>, new: &IfStatement<'_>) -> bool {
+    matches!(
+        (old.get_inner_expression(), new.test.get_inner_expression(), &new.consequent),
+        (Expression::BinaryExpression(a), Expression::BinaryExpression(b), Statement::BlockStatement(_))
+        if a.operator == b.operator
+            && matches!(a.left.get_inner_expression(), Expression::Identifier(_))
+                == matches!(b.left.get_inner_expression(), Expression::Identifier(_))
+    )
+}

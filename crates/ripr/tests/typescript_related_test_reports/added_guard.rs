@@ -5,7 +5,12 @@ use super::rows;
 use serde_json::Value;
 use std::fs;
 
-fn inspect(old: &str, new: &str, tail: &str, assertions: &str) -> Result<Vec<Value>, String> {
+pub(super) fn inspect(
+    old: &str,
+    new: &str,
+    tail: &str,
+    assertions: &str,
+) -> Result<Vec<Value>, String> {
     inspect_after("", old, new, tail, assertions)
 }
 

@@ -5,6 +5,8 @@
 mod added_guard;
 #[path = "common/mod.rs"]
 mod common;
+#[path = "typescript_related_test_reports/guard_reflow.rs"]
+mod guard_reflow;
 #[path = "support/typescript_related_rows.rs"]
 mod rows;
 
