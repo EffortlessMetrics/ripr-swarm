@@ -575,6 +575,147 @@ fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), Str
     Ok(())
 }
 
+/// Replace the setup and the comparison together. The assignment can have a
+/// separate finding, so select the predicate at its new coordinate (#22360).
+fn changed_length_input(before: &[&str], after: &[&str], tests: &str) -> Result<Value, String> {
+    let (header, setup) = after.split_last().ok_or("missing header")?;
+    let mut diff = format!(
+        "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,{} +2,{} @@\n",
+        before.len(),
+        after.len()
+    );
+    for (sign, block) in [('-', before), ('+', after)] {
+        for line in block {
+            diff.push_str(&format!("{sign}    {line}\n"));
+        }
+    }
+    let findings = findings_of(&owner(setup, header), &diff, tests)?;
+    let mut matched = findings.into_iter().filter(|entry| {
+        entry["probe"]["line"] == after.len() + 1 && entry["probe"]["family"] == "predicate"
+    });
+    let (Some(found), None) = (matched.next(), matched.next()) else {
+        return Err(format!("expected one predicate on {header}"));
+    };
+    Ok(found)
+}
+
+#[test]
+fn a_changed_copy_compares_the_length_at_each_condition() -> Result<(), String> {
+    let tests = "def test_a():\n    assert pick([1, 1]) == 'small'\n\ndef test_b():\n    assert pick([1, 1, 1, 1]) == 'big'\n";
+    let before = ["ys = xs[1:]", "if len(ys) > 1:"];
+    let after = ["ys = list(xs)", "if len(ys) > 2:"];
+    let found = changed_length_input(&before, &after, tests)?;
+    assert_eq!(class(&found), "weakly_exposed");
+    let activation = &found["activation"];
+    assert_eq!(activation["missing_discriminators"], serde_json::json!([]));
+    let observed = &activation["observed_values"];
+    assert_eq!(observed[0]["value"], "len(ys) = 1 before, 2 after");
+    assert_eq!(observed[1]["value"], "len(ys) = 3 before, 4 after");
+
+    // At [1, 1], both comparisons hold for two. Only the old slice gives
+    // one, which changes the result. The same applies in reverse.
+    let moved = ["ys = list(xs)", "if 0 < len(ys):"];
+    for (old, new, expected) in [(&before, &moved, "big"), (&moved, &before, "small")] {
+        let found = changed_length_input(old, new, &asserts(&[("[1, 1]", expected)]))?;
+        assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_fill_places_none_separately_from_an_empty_list() -> Result<(), String> {
+    let before = ["if xs is None: xs = [1]", "if len(xs) > 0:"];
+    let after = ["if xs is None:", "    xs = []", "if len(xs) >= 0:"];
+    let none = asserts(&[("None", "big")]);
+    let found = changed_length_input(&before, &after, &none)?;
+    assert_eq!(class(&found), "weakly_exposed");
+    let evidence = &found["activation"];
+    assert_eq!(
+        evidence["observed_values"][0]["value"],
+        "len(xs) = 1 before, 0 after"
+    );
+    assert_eq!(evidence["missing_discriminators"], serde_json::json!([]));
+
+    // [] still has length zero on both versions. Its assertion witnesses
+    // the edit even beside the passing call on None.
+    let both = asserts(&[("None", "big"), ("[]", "big")]);
+    assert_eq!(
+        class(&changed_length_input(&before, &after, &both)?),
+        "exposed"
+    );
+
+    // Changing the fill in the other direction really switches the branch.
+    let empty = ["if xs is None: xs = []", "if len(xs) > 0:"];
+    let one = ["if xs is None: xs = [1]", "if len(xs) >= 0:"];
+    let found = changed_length_input(&empty, &one, &none)?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    Ok(())
+}
+
+#[test]
+fn a_changed_length_needs_a_check_that_can_see_the_result() -> Result<(), String> {
+    let old = ["if xs is None: xs = [1]", "if len(xs) > 0:"];
+    let new = ["if xs is None: xs = []", "if len(xs) > 1:"];
+    for check in [
+        "assert bool(pick(None)) is True",
+        "assert pick(None) in ('big', 'small')",
+        "pick(None)\n    assert pick([1, 2]) == 'big'",
+        "assert pick(None) == 'small'\n    assert pick(None) == 'big'",
+    ] {
+        let tests = format!("def test_pick():\n    {check}\n");
+        let found = changed_length_input(&old, &new, &tests)?;
+        assert_ne!(class(&found), "exposed", "{check}");
+    }
+    for tests in [
+        asserts(&[("None", "small")]),
+        asserts(&[("[1, 2]", "big"), ("None", "small")]),
+        "import unittest\nclass TestPick(unittest.TestCase):\n    def test_pick(self):\n        self.assertEqual(pick(None), 'small')\n".into(),
+    ] {
+        let found = changed_length_input(&old, &new, &tests)?;
+        assert_eq!(class(&found), "exposed", "{tests}: {}", missing(&found));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unknown_old_or_new_length_cannot_use_the_other_versions_input() -> Result<(), String> {
+    for changed in [
+        &["ys = [v for v in xs if v]", "if len(ys) > 1:"][..],
+        &["ys = xs[::2]", "if len(ys) > 1:"],
+        &["xs.pop()", "ys = list(xs)", "if len(ys) > 1:"],
+        &["ys = list(xs)", "ys.pop()", "if len(ys) > 1:"],
+        &[
+            "if len(xs) == 2:",
+            "    return 'small'",
+            "ys = list(xs)",
+            "if len(ys) > 1:",
+        ],
+    ] {
+        let plain = &["ys = list(xs)", "if len(ys) > 2:"][..];
+        for (old, new) in [(changed, plain), (plain, changed)] {
+            let found = changed_length_input(old, new, &asserts(&[("[1, 0]", "small")]))?;
+            assert_eq!(class(&found), "weakly_exposed", "{old:?} -> {new:?}");
+            assert_eq!(
+                found["activation"]["missing_discriminators"],
+                serde_json::json!([])
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_setup_that_keeps_the_length_preserves_the_boundary() -> Result<(), String> {
+    let old = ["ys = tuple(xs)", "if len(ys) > 1:"];
+    let new = ["ys = list(xs)", "if len(ys) > 2:"];
+    let found = changed_length_input(&old, &new, &asserts(&[("[1, 2]", "small")]))?;
+    assert_eq!(class(&found), "exposed");
+    let gap = changed_length_input(&old, &new, &asserts(&[("[1, 2, 3]", "big")]))?;
+    assert_eq!(class(&gap), "weakly_exposed");
+    assert!(missing(&gap).contains("len(xs) == 2"));
+    Ok(())
+}
+
 /// Direct assertions for a flag added to an otherwise unchanged length test
 /// (RIPR-SPEC-0028, #22359). The only change is the condition itself.
 fn added_flag(before: &str, after: &str, tests: &str) -> Result<Value, String> {

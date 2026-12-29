@@ -130,7 +130,13 @@ pub(super) fn evidence(
     if rows.is_empty() {
         return None;
     }
-    let pin = |row: &CallRow| pinned_value(owner, candidates, focus, row, &edit);
+    let pin = |row: &CallRow| {
+        let kind = match edit {
+            Edit::Added(_) => Pin::AddedFlag,
+            Edit::Widened { .. } => Pin::Widened,
+        };
+        pinned_value(owner, candidates, focus, row, kind)
+    };
     let defaults = matches!(edit, Edit::Added(_)).then_some(function.args.as_ref());
     let returned = |expr, row| return_value(expr, row, defaults);
     let mut witnessed = ObservedCalls::default();
@@ -269,12 +275,21 @@ pub(super) fn evidence(
     })
 }
 
-fn pinned_value<'a>(
+/// Only a changed sequence input admits a literal `None` argument. Its
+/// length is supplied by the corresponding version of the owner.
+#[derive(Clone, Copy)]
+pub(in super::super) enum Pin {
+    Widened,
+    AddedFlag,
+    ChangedLength,
+}
+
+pub(in super::super) fn pinned_value<'a>(
     owner: &PythonOwner,
     candidates: &[PythonRelatedCandidate<'a>],
     focus: &PythonAssertionFocus,
     row: &CallRow,
-    edit: &Edit<'_>,
+    kind: Pin,
 ) -> Option<(&'a py::PythonTest, Value)> {
     candidates.iter().find_map(|candidate| {
         let test = candidate.test;
@@ -294,7 +309,7 @@ fn pinned_value<'a>(
         let calls_owner = |call: &ast::ExprCall| {
             py::oracles::plain_dotted_name(&call.func).is_some_and(|name| names.contains(&name))
         };
-        if matches!(edit, Edit::Added(_)) {
+        if !matches!(kind, Pin::Widened) {
             // Python normalizes identifiers. A differently spelled binding in
             // the test module can replace even a plainly imported function.
             let bound = &test.constant_rebinding;
@@ -316,6 +331,11 @@ fn pinned_value<'a>(
                 let argument = |expr: &Expr| match expr {
                     Expr::List(list) => list.elts.iter().all(|x| literal(x).is_some()),
                     Expr::Tuple(tuple) => tuple.elts.iter().all(|x| literal(x).is_some()),
+                    Expr::Constant(value)
+                        if matches!(kind, Pin::ChangedLength) && value.value.is_none() =>
+                    {
+                        true
+                    }
                     _ => literal(expr).is_some(),
                 };
                 if !calls_owner(call)
@@ -387,7 +407,7 @@ fn same_return(left: &Expr, right: &Expr) -> bool {
     }
 }
 
-fn equal(left: &Value, right: &Value) -> Option<bool> {
+pub(in super::super) fn equal(left: &Value, right: &Value) -> Option<bool> {
     // Python compares bools numerically against ints; strings compare by their decoded value.
     match (left, right) {
         (Value::Str(a), Value::Str(b)) => Some(a == b),

@@ -17,7 +17,7 @@ use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 
 mod condition_truth;
-mod equality_order;
+pub(super) mod equality_order;
 pub(in crate::analysis::language::python) mod same_order;
 
 #[derive(Clone, Copy)]

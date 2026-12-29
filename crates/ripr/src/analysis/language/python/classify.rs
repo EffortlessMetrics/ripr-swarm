@@ -223,6 +223,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     pub(super) sole_line_replacement: bool,
     /// The file before the edit, when it could be rebuilt (#21999).
     pub(super) old_source: Option<&'a str>,
+    /// Original owner for a length comparison edited alongside other lines.
+    pub(super) previous_length: Option<super::boundary::PreviousLength<'a>>,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
     /// The changed line is the header of an `if` / `elif` arm the diff
@@ -261,8 +263,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
 }
 
 impl PythonNoBehaviorContext<'_> {
-    fn added_code(&self, line: usize) -> super::boundary::AddedCode {
+    fn added_code(&self, line: usize) -> super::boundary::AddedCode<'_> {
         super::boundary::AddedCode {
+            previous_length: self.previous_length,
             arm: self.inserted_guard.then_some(line),
             wrapped: self.wrapped_guard.then_some(line),
             all_new: self.inserted_guard || self.in_added_function,

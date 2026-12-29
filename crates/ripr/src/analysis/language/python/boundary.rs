@@ -390,9 +390,18 @@ impl PythonBoundaryEvidence {
     }
 }
 
-/// What the diff added around a changed condition.
+/// A paired length header with other edits in the file. Missing source
+/// or ownership prevents an old input from being established (#22360).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PreviousLength<'a> {
+    pub(super) owner: Option<&'a PythonOwner>,
+    pub(super) source: Option<&'a str>,
+}
+
+/// What the diff changed around a condition.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct AddedCode {
+pub(super) struct AddedCode<'a> {
+    pub(super) previous_length: Option<PreviousLength<'a>>,
     /// The 1-based line of the changed header when the diff inserts its whole
     /// arm (`inserted_guard.rs`).
     pub(super) arm: Option<usize>,
@@ -417,7 +426,7 @@ pub(super) fn python_boundary_evidence(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    added: AddedCode,
+    added: AddedCode<'_>,
 ) -> Option<PythonBoundaryEvidence> {
     let inserted_guard = added.arm;
     // The header of an inserted arm can stand where a comment was removed.
@@ -507,7 +516,7 @@ fn boundary_evidence_from_test_calls(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    added: AddedCode,
+    added: AddedCode<'_>,
     moved_end: Option<&chained_comparison::MovedEnd>,
 ) -> Option<PythonBoundaryEvidence> {
     let inserted_guard = added.arm;

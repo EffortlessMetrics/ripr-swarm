@@ -24,7 +24,9 @@
 //!   builtins the shape names are not rebound.
 //!
 //! On a changed line a call is a witness when the old and the new comparison
-//! give its length different results. An added condition has no old result:
+//! give its length different results. When the setup changes too, place
+//! the same call in each version before comparing the results (#22360).
+//! An added condition has no old result:
 //! the tests must then pass both the length at the bound and one for which
 //! the condition holds, because the bound alone may leave the new arm unrun.
 //! Unless the diff inserts the whole arm or function, the body may be old code,
@@ -173,11 +175,12 @@ fn integer(expr: &Expr) -> Option<usize> {
 }
 
 mod added_flag;
+mod changed_input;
 pub(super) use added_flag::AddedFlag;
 
 /// An earlier condition over the same length that decides whether the changed
 /// one is reached.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Earlier {
     Compared(LengthTest),
     NonEmpty,
@@ -216,6 +219,10 @@ struct LengthGuard {
     new: LengthTest,
     old: Option<LengthTest>,
     parameter: String,
+    /// For a paired comparison only, a leading `ys = xs[n:]` drops up to n items.
+    suffix_start: Option<usize>,
+    /// The return selected by a false or true comparison in this version.
+    returns: Option<[super::super::doctest_eval::Value; 2]>,
     /// Each condition on the way to the changed one, and the result it must
     /// have for a call to get there.
     earlier: Vec<(Earlier, bool)>,
@@ -281,6 +288,7 @@ impl LengthGuard {
         old_line_text: Option<&str>,
         owner: &PythonOwner,
         source: &str,
+        paired: bool,
     ) -> Option<Self> {
         let new =
             LengthTest::read(&header_condition(line_text)?).filter(LengthTest::is_relational)?;
@@ -330,7 +338,12 @@ impl LengthGuard {
             .chain(&function.args.kwonlyargs)
             .map(|parameter| parameter.def.arg.as_str())
             .collect();
-        let parameter = if parameters.contains(&new.name.as_str()) {
+        let suffix = paired
+            .then(|| changed_input::suffix(function, condition, &new.name))
+            .flatten();
+        let parameter = if let Some((input, _)) = suffix {
+            parameters.contains(&input).then_some(input)?
+        } else if parameters.contains(&new.name.as_str()) {
             new.name.as_str()
         } else {
             let build = built_from(&function.body, &new.name)?;
@@ -363,13 +376,16 @@ impl LengthGuard {
         }
         let start = usize::from(condition.range().start());
         let fill = Fill::read(&function.body, parameter, start);
-        if !only_measured_before(
-            function,
-            source,
-            &names,
-            fill.as_ref(),
-            usize::from(condition.range().end()),
-        ) {
+        // A recognized suffix is itself the entire preceding body.
+        if suffix.is_none()
+            && !only_measured_before(
+                function,
+                source,
+                &names,
+                fill.as_ref(),
+                usize::from(condition.range().end()),
+            )
+        {
             return None;
         }
         let earlier = path
@@ -445,6 +461,10 @@ impl LengthGuard {
         });
         Some(Self {
             parameter: parameter.to_string(),
+            suffix_start: suffix.map(|(_, start)| start),
+            returns: paired
+                .then(|| changed_input::returns(function, condition))
+                .flatten(),
             new,
             old,
             earlier,
@@ -1217,12 +1237,28 @@ pub(super) fn evidence(
     source: &str,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    added: AddedCode,
+    added: AddedCode<'_>,
 ) -> Option<PythonBoundaryEvidence> {
     if !line_text.contains("len") {
         return None;
     }
-    let mut guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
+    let previous = old_line_text
+        .zip(added.previous_length)
+        .filter(|_| !added.all_new && added.wrapped.is_none());
+    let guard = LengthGuard::read(line_text, old_line_text, owner, source, previous.is_some());
+    if let Some((old, previous)) = previous
+        && let Some(read) = changed_input::evidence(
+            (old, line_text),
+            previous,
+            owner,
+            guard.as_ref(),
+            related_candidates,
+            focus,
+        )
+    {
+        return Some(read);
+    }
+    let mut guard = guard?;
     let module = super::super::module_parse::parse_module_shared(&owner.file, source).ok();
     let entering = added
         .arm

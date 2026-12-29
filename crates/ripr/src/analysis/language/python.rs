@@ -3118,6 +3118,18 @@ impl PythonAdapter {
                     });
                 let no_behavior = PythonNoBehaviorContext {
                     old_source: old_source.as_deref(),
+                    // Resolve the paired line in the original coordinates. A
+                    // changed assignment above it may have shifted the owner.
+                    previous_length: old_line
+                        .filter(|old| {
+                            (changed.added_lines.len() > 1 || changed.removed_lines.len() > 1)
+                                && old.text.contains("len")
+                                && added.text.contains("len")
+                        })
+                        .map(|old| boundary::PreviousLength {
+                            owner: owner_for_changed_line(&changed.path, old.line, &old_owners),
+                            source: old_source.as_deref(),
+                        }),
                     new_data_comma,
                     old_data_comma,
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
