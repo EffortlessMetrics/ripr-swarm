@@ -379,7 +379,7 @@ fn canonical_repair_command_at_line(
 }
 
 /// #22168: `ripr check` packet JSON withholds `repair_command` when the start
-/// refuses a changed, called, untested function; keeps it for uncalled seams
+/// refuses a changed, called, unexercised function; keeps it for uncalled seams
 /// and when a seam cap splits comparisons on one line.
 #[test]
 fn check_packet_formats_withhold_refused_repair_starts() -> Result<(), String> {
