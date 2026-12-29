@@ -397,6 +397,8 @@ pub(super) struct PreviousLength<'a> {
     /// The workspace module owner holds writes made by other files.
     pub(super) owners: &'a [PythonOwner],
     pub(super) prior: &'a [PythonOwner],
+    /// Writes by other changed files before the edit, if any.
+    pub(super) earlier_writes: Option<&'a super::module_value::ForeignWrites>,
     /// Aligned counterpart in the original file, when unambiguous.
     pub(super) line: Option<usize>,
     pub(super) source: Option<&'a str>,

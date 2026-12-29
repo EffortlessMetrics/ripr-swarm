@@ -2719,7 +2719,9 @@ the reader places each call at both conditions. For example, after replacing
 `ys = xs[1:]` with `ys = list(xs)`, a two-item list gives length one to
 `len(ys) > 1` and length two to `len(ys) > 2`. Both are false. The call
 cannot witness this edit. A change to a `None` fill affects calls that use
-the fill, while a passed list keeps its own length.
+the fill, while a passed list keeps its own length. If the diff removes
+a helper's write to the default, the function or a builtin, the new
+bindings cannot establish what the earlier call measured.
 
 The two versions must bind the same parameter in the same owner. Alongside
 the copies and fills above, a single leading assignment of `p[n:]` to the

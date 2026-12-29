@@ -825,6 +825,37 @@ fn the_changed_fill_must_belong_to_the_function_the_test_calls() -> Result<(), S
 }
 
 #[test]
+fn a_removed_override_cannot_invent_an_old_length() -> Result<(), String> {
+    // This edit alone changes pick() from small to big. A previous write
+    // to its default can already have made it big before the edit.
+    let source = "def pick(xs=None):\n    if xs is None: xs = [1]\n    if len(xs) >= 0:\n        return 'big'\n    return 'small'\n";
+    let owner = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,2 +2,2 @@\n-    if xs is None: xs = []\n-    if len(xs) > 0:\n+    if xs is None: xs = [1]\n+    if len(xs) >= 0:\n";
+    let tests = format!("import helper\n{}", asserts(&[("", "big")]));
+    for (before, expected) in [
+        ("size.pick.__defaults__ = ([7],)", "weakly_exposed"),
+        ("size.len = lambda value: 1", "weakly_exposed"),
+        ("VALUE = 0", "exposed"),
+    ] {
+        let scratch = Scratch::create()?;
+        scratch.write("helper.py", "import size\nVALUE = 1\n")?;
+        let diff = format!(
+            "{owner}diff --git a/helper.py b/helper.py\n--- a/helper.py\n+++ b/helper.py\n@@ -2,1 +2,1 @@\n-{before}\n+VALUE = 1\n"
+        );
+        let rows = findings_in(&scratch, source, &diff, &tests)?;
+        let found = rows
+            .iter()
+            .find(|f| {
+                f["probe"]["file"] == "size.py"
+                    && f["probe"]["line"] == 3
+                    && f["probe"]["family"] == "predicate"
+            })
+            .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+        assert_eq!(class(found), expected, "{before}: {}", missing(found));
+    }
+    Ok(())
+}
+
+#[test]
 fn an_unrelated_edit_does_not_make_a_preexisting_slice_readable() -> Result<(), String> {
     let source = "# after\ndef pick(xs):\n    ys = xs[1:]\n    if len(ys) > 2:\n        return 'big'\n    return 'small'\n";
     let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -1,1 +1,1 @@\n-# before\n+# after\n@@ -4,1 +4,1 @@\n-    if len(ys) > 0:\n+    if len(ys) > 2:\n";

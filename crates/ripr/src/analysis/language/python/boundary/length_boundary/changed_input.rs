@@ -8,11 +8,15 @@ use super::{
     below_docstring, discarded_call, expects_an_exception, header_condition, integer, passes_none,
     row_length, unrebound_constants,
 };
+use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::language::python as py;
 use py::boundary::predicate_edit::equality_order::{Pin, equal, pinned_value};
 use py::boundary::{PreviousLength, strong_owner_call_rows_as_written};
 use py::doctest_eval::{Value, literal};
+use py::module_value::{ForeignIndex, ForeignWrites};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
 fn length_header(line: &str) -> Option<String> {
     if !line.contains("len") || !line.contains(['<', '>']) {
@@ -21,6 +25,55 @@ fn length_header(line: &str) -> Option<String> {
     LengthTest::read(&header_condition(line)?)
         .filter(LengthTest::is_relational)
         .map(|test| test.name)
+}
+
+impl PreviousLength<'_> {
+    pub(in crate::analysis::language::python) fn may_pair(file: &ChangedFile, text: &str) -> bool {
+        text.contains("len")
+            && text.contains(['<', '>'])
+            && !file.removed_lines.is_empty()
+            && (file.removed_lines.len() > 1 || file.added_lines.len() > 1)
+    }
+
+    /// The current workspace cannot see a helper's removed write to the
+    /// function, its defaults or a builtin. Index just the changed modules
+    /// as they were before the edit, once per diff. Use the already capped
+    /// sources and the same binding rules as for the current workspace.
+    pub(in crate::analysis::language::python) fn earlier_writes(
+        files: &[&ChangedFile],
+        sources: &HashMap<PathBuf, String>,
+    ) -> BTreeMap<PathBuf, ForeignWrites> {
+        if files.len() < 2 {
+            return BTreeMap::new();
+        }
+        let mut guards = files
+            .iter()
+            .filter(|file| {
+                file.added_lines.iter().any(|line| {
+                    Self::may_pair(file, &line.text) && length_header(&line.text).is_some()
+                })
+            })
+            .peekable();
+        if guards.peek().is_none() {
+            return BTreeMap::new();
+        }
+        let earlier: Vec<_> = files
+            .iter()
+            .filter_map(|file| {
+                let source = sources.get(&file.path)?;
+                Some((file.path.as_path(), reconstruct_old_source(source, file)?))
+            })
+            .collect();
+        let prior = BTreeMap::new();
+        let index = ForeignIndex::build_with_prior(
+            earlier.iter().map(|(file, text)| (*file, text.as_str())),
+            earlier.len() != files.len(),
+            &prior,
+        );
+        guards
+            .map(|file| (file.path.clone(), index.excluding(&file.path)))
+            .collect()
+    }
 }
 
 /// Only a single leading suffix assignment immediately followed by this
@@ -214,16 +267,17 @@ pub(super) fn evidence(
 
     // A helper can replace a default, the callable or a builtin. Use
     // the same binding checks as an added flag on both versions.
-    let intact = |function, text| {
+    let intact = |function, text, earlier| {
         !py::module_value::mentions_reflection(text)
             && super::added_flag::intact_bindings(
                 (function, previous.owners),
                 text,
                 &["len", "list", "tuple", "sorted"],
+                earlier,
             )
             .is_some()
     };
-    if !intact(prior, old_source) || !intact(owner, source) {
+    if !intact(prior, old_source, previous.earlier_writes) || !intact(owner, source, None) {
         return Some(result);
     }
     let constants = unrebound_constants(owner, candidates);
