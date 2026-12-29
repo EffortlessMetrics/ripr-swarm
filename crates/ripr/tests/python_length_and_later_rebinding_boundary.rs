@@ -835,6 +835,57 @@ fn a_changed_length_after_sorting_needs_comparable_items() -> Result<(), String>
 }
 
 #[test]
+fn a_class_decorator_can_replace_the_method_with_the_length_check() -> Result<(), String> {
+    let old = ["ys = sorted(xs)", "if 2 < len(ys):"];
+    let new = ["ys = xs[2:]", "if 1 < len(ys):"];
+    let method =
+        "class TestPick:\n    def test_live(self):\n        assert pick([1, 2, 3]) == 'small'\n";
+    for (prefix, expected) in [
+        ("", "exposed"),
+        ("@pytest.mark.skipif(False, reason='active')", "exposed"),
+        (
+            "from pytest import mark\n@mark.skipif(False, reason='active')",
+            "exposed",
+        ),
+        ("@(lambda cls: cls)\nclass Unrelated: pass", "exposed"),
+        (
+            "def wrap(cls):\n    cls.test_live = lambda self: None\n    return cls\n\n@wrap",
+            "weakly_exposed",
+        ),
+        (
+            "class StandIn:\n    def test_live(self): pass\n\n@(lambda cls: StandIn)",
+            "weakly_exposed",
+        ),
+        (
+            "wrappers = [lambda cls: type('Other', (), {'test_live': lambda self: None})]\n@wrappers[0]",
+            "weakly_exposed",
+        ),
+    ] {
+        let found = changed_length_input(&old, &new, &format!("{prefix}\n{method}"))?;
+        assert_eq!(class(&found), expected, "{prefix}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_later_method_write_can_replace_a_length_assertion() -> Result<(), String> {
+    let old = ["ys = list(xs)", "if len(ys) > 1:"];
+    let method =
+        "class TestPick:\n    def test_live(self):\n        assert pick([1, 2]) == 'small'\n";
+    for setup in ["ys = xs[1:]", "ys = tuple(xs)"] {
+        let new = [setup, "if len(ys) > 2:"];
+        for (write, expected) in [
+            ("TestPick.display_label = 'live'", "exposed"),
+            ("TestPick.test_live = lambda self: None", "weakly_exposed"),
+        ] {
+            let found = changed_length_input(&old, &new, &format!("{method}\n{write}\n"))?;
+            assert_eq!(class(&found), expected, "{setup}, {write}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn an_unknown_earlier_comparison_does_not_mean_fallthrough() -> Result<(), String> {
     let after = ["ys = xs[1:]", "if len(ys) > 2:"];
     for (earlier, expected) in [

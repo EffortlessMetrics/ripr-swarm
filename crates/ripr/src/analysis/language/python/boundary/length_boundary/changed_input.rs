@@ -209,6 +209,16 @@ impl LengthGuard {
     }
 }
 
+// A runner may collect a replacement that never calls the owner. Only
+// the changed-length reader needs this extra method-identity check.
+fn may_replace_test_body(test: &py::PythonTest) -> bool {
+    let bindings = &test.constant_rebinding;
+    py::test_activation::has_wrapping_decorator(test)
+        || bindings.class_may_replace_methods
+        || test.collected_from.is_some()
+        || (test.qualified_name.contains('.') && bindings.assigns_attribute(&test.name))
+}
+
 pub(super) fn evidence(
     (old_line, line): (Option<&str>, &str),
     previous: PreviousLength<'_>,
@@ -308,9 +318,7 @@ pub(super) fn evidence(
         && !masked
         && !before.sorts
         && !after.sorts
-        && !candidates
-            .iter()
-            .any(|c| py::test_activation::has_wrapping_decorator(c.test))
+        && !candidates.iter().any(|c| may_replace_test_body(c.test))
         && before.suffix_start == after.suffix_start
         && before.length_of_none == after.length_of_none
         && before.earlier == after.earlier
@@ -329,7 +337,7 @@ pub(super) fn evidence(
     };
     let pin = |row: &CallRow, (a, b)| {
         let (test, expected) = pinned_value(owner, candidates, focus, row, Pin::ChangedLength)?;
-        if py::test_activation::has_wrapping_decorator(test) {
+        if may_replace_test_body(test) {
             return None;
         }
         Some((

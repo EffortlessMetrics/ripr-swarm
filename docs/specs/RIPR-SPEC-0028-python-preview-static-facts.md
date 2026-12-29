@@ -2731,7 +2731,10 @@ switch branches and have a direct equality assertion that distinguishes the
 selected literal returns. Other assertions in the test must pass on the
 same version. An unknown transformation on either side supplies no witness.
 A decorator that may replace the test body or a decorated owner leaves the
-call unplaced, even if the decorator has no readable name. The same holds for
+call unplaced, even if the decorator has no readable name. A class decorator,
+metaclass or later write to the method can replace the assertion that the
+runner collects. A mark known to be inactive or a write to an unrelated class
+attribute still leaves that assertion available. The same check excludes
 a read before assignment, an unknown earlier comparison or a setup that can
 raise. A print of a local count needs its earlier assignment. A logging call
 can still prevent the comparison from running. Even a copy that appears to
