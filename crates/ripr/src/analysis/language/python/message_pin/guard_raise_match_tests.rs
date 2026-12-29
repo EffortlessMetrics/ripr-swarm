@@ -1,10 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
-use super::super::assertion_selection::PythonAssertionFocus;
 use super::super::classify::classify_change_with_source;
 use super::super::owners_tests::{extract_owners, extract_tests};
-use super::super::probe_shape::classify_probe_shape;
-use super::super::related_tests::related_test_candidates;
-use super::guard_raise_match::python_guard_raise_match_gap;
 use crate::domain::{ExposureClass, Finding};
 use std::path::Path;
 
@@ -12,7 +8,7 @@ const FEE_SOURCE: &str = "def fee(n):\n    if n <= 10:\n        raise ValueError
 
 fn classify_fee(old: &str, new: &str, tests: &str) -> Result<Finding, String> {
     let file = Path::new("fee.py");
-    let source = FEE_SOURCE.replace(new, old);
+    let source = FEE_SOURCE.to_string();
     let owners = extract_owners(file, &source);
     let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
     classify_change_with_source(file, 2, new, Some(old), &owners, &tests, Some(&source))
@@ -105,6 +101,40 @@ fn match_that_pins_the_old_outcome_stays_exposed_when_the_other_arm_is_a_call() 
 }
 
 #[test]
+fn a_caught_exception_read_in_the_raises_block_keeps_exposed() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad') as exc_info:\n        fee(10)\n    assert exc_info.value.args[0] == 'bad big'\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn shared_boundary_match_stays_weakly_when_off_boundary_test_pins_nine() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n\ndef test_nine():\n    with pytest.raises(ValueError, match='bad small'):\n        fee(9)\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn off_boundary_distinguishing_tests_do_not_block_boundary_weakly_exposed() -> Result<(), String> {
+    let boundary_only = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", boundary_only)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+
+    let with_off_boundary_pin = format!(
+        "{boundary_only}\n\ndef test_nine():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(9)\n"
+    );
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", &with_off_boundary_pin)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "off-boundary pin must not upgrade the boundary: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn distinguishing_assertion_wins_over_fail_closed_patterns_in_any_order() -> Result<(), String> {
     let regex_first = "import pytest\nfrom fee import fee\n\ndef test_anchor():\n    with pytest.raises(ValueError, match='^bad'):\n        fee(10)\n\ndef test_pin():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(10)\n";
     let pin_first = "import pytest\nfrom fee import fee\n\ndef test_pin():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(10)\n\ndef test_anchor():\n    with pytest.raises(ValueError, match='^bad'):\n        fee(10)\n";
@@ -168,31 +198,20 @@ fn chained_range_boundary_honest_twins() -> Result<(), String> {
 #[test]
 fn unknown_false_arm_with_a_shared_match_fails_closed() -> Result<(), String> {
     let source = "def check(n):\n    raise ValueError('value too big')\n\n\ndef fee(n):\n    if n <= 10:\n        raise ValueError('value too small')\n    return check(n)\n";
-    let owner = extract_owners(Path::new("fee.py"), source)
-        .into_iter()
-        .find(|owner| owner.name == "fee")
-        .ok_or_else(|| "fee owner".to_string())?;
-    let tests = extract_tests(
-        Path::new("tests/test_fee.py"),
-        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='value too'):\n        fee(10)\n",
-    );
-    let candidates = related_test_candidates(&owner, &tests);
-    let new = "    if n <= 10:";
-    let old = "    if n < 10:";
-    let focus = PythonAssertionFocus::for_change(classify_probe_shape(new).0, new, Some(old));
-    if python_guard_raise_match_gap(
-        &owner,
-        Some(source),
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='value too'):\n        fee(10)\n";
+    let owners = extract_owners(Path::new("fee.py"), source);
+    let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
+    let finding = classify_change_with_source(
+        Path::new("fee.py"),
         6,
-        new,
-        Some("n == 10"),
-        &candidates,
-        &focus,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
+        &tests,
+        Some(source),
     )
-    .is_none()
-    {
-        return Err("dynamic false arm with a shared match must gap".to_string());
-    }
+    .ok_or_else(|| "callee false arm on the boundary must classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
 

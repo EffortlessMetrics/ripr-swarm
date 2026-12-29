@@ -10,8 +10,16 @@ use super::{
     MessagePinGap, is_strong_error_variant, literal_message_pattern, pattern_is_literal,
     pattern_matches,
 };
+use crate::analysis::language::python::PythonAssertion;
 use crate::analysis::language::python::PythonOwner;
+use crate::analysis::language::python::PythonTest;
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
+use crate::analysis::language::python::boundary::{
+    BoundaryActivation, ObservedCalls, PythonBoundaryEvidence,
+    python_chained_guard_boundary_discriminator,
+};
+use crate::analysis::language::python::discriminators::python_boundary_discriminator;
+use crate::analysis::language::python::first_python_string_literal;
 use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{SourceText, line_for_range_start};
@@ -24,13 +32,39 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
     owner_source: Option<&str>,
     line: usize,
     line_text: &str,
-    boundary_discriminator: Option<&str>,
+    old_line_text: Option<&str>,
+    boundary: Option<&PythonBoundaryEvidence>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<MessagePinGap> {
     if line_text.trim_start().starts_with("raise ") {
         return None;
     }
+    let synthetic_boundary = boundary
+        .cloned()
+        .or_else(|| {
+            python_boundary_discriminator(line_text).map(|discriminator| PythonBoundaryEvidence {
+                activation: BoundaryActivation::Missing,
+                observed_calls: ObservedCalls::default(),
+                discriminator: Some(discriminator),
+                observed_values: Vec::new(),
+                reason: String::new(),
+            })
+        })
+        .or_else(|| {
+            let discriminator =
+                python_chained_guard_boundary_discriminator(old_line_text?, line_text)?;
+            Some(PythonBoundaryEvidence {
+                activation: BoundaryActivation::Missing,
+                observed_calls: ObservedCalls::default(),
+                discriminator: Some(discriminator),
+                observed_values: Vec::new(),
+                reason: String::new(),
+            })
+        });
+    let boundary = synthetic_boundary.as_ref();
+    let boundary = boundary?;
+    let boundary_discriminator = boundary.discriminator.as_deref();
     let source = owner_source?;
     let arms = read_guard_arm_messages(owner, source, line)?;
     let mut verdicts: Vec<(String, PatternVerdict)> = Vec::new();
@@ -39,13 +73,26 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
     {
+        if !test_places_boundary_call(owner, boundary, candidate.test) {
+            continue;
+        }
         for assertion in &candidate.test.assertions {
             if !is_strong_error_variant(assertion) || !focus.admits(assertion) {
                 continue;
             }
             let pattern = literal_message_pattern(&assertion.text)?;
             saw_match = true;
-            let verdict = classify_pattern(&arms, &pattern);
+            let verdict = if witnessed_raises_body_distinguishes(
+                boundary,
+                owner,
+                candidate.test,
+                assertion,
+                &arms,
+            ) {
+                PatternVerdict::Distinguishing
+            } else {
+                classify_pattern(&arms, &pattern)
+            };
             verdicts.push((pattern, verdict));
         }
     }
@@ -93,6 +140,70 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
         action: "Add a `match=` pattern that one raised message satisfies and the other does not.",
         matches_neither_only: false,
     })
+}
+
+fn test_places_boundary_call(
+    owner: &PythonOwner,
+    boundary: &PythonBoundaryEvidence,
+    test: &PythonTest,
+) -> bool {
+    let Some(discriminator) = boundary.discriminator.as_ref() else {
+        return matches!(
+            boundary.activation,
+            super::super::boundary::BoundaryActivation::Observed
+        );
+    };
+    let Some(literal) = discriminator.split("==").nth(1).map(str::trim) else {
+        return false;
+    };
+    let open = format!("{}({literal}", owner.name);
+    test.body_text.contains(&open)
+        || test.body_text.contains(&format!("{open},"))
+        || test
+            .body_text
+            .contains(&format!("{}({literal})", owner.name))
+}
+
+fn witnessed_raises_body_distinguishes(
+    boundary: &PythonBoundaryEvidence,
+    owner: &PythonOwner,
+    test: &PythonTest,
+    header: &PythonAssertion,
+    arms: &GuardArms,
+) -> bool {
+    let (Some(true_message), Some(false_message)) =
+        (arms.true_message.as_ref(), arms.false_message.as_ref())
+    else {
+        return false;
+    };
+    let Some(end) = header.exception_body_end else {
+        return false;
+    };
+    let Some(body) = header.gate_text.get(..end) else {
+        return false;
+    };
+    test.assertions.iter().any(|inner| {
+        if inner.line == header.line && inner.text == header.text {
+            return false;
+        }
+        inner.line <= header.line
+            || !body.contains(&inner.text)
+            || !boundary.assertion_is_witnessed(owner, test, inner, false)
+            || !assertion_literal_distinguishes_arm_messages(inner, true_message, false_message)
+    })
+}
+
+fn assertion_literal_distinguishes_arm_messages(
+    assertion: &PythonAssertion,
+    true_message: &str,
+    false_message: &str,
+) -> bool {
+    let Some(literal) = first_python_string_literal(&assertion.text) else {
+        return false;
+    };
+    let matches_true = pattern_matches(&literal, true_message) || literal == true_message;
+    let matches_false = pattern_matches(&literal, false_message) || literal == false_message;
+    matches_true ^ matches_false
 }
 
 enum PatternVerdict {
