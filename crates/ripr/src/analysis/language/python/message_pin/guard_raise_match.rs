@@ -239,32 +239,33 @@ fn post_block_assertion_distinguishes_arms(
     else {
         return false;
     };
-    let with_last_line = with_statement_last_source_line(&test.body_text, header.line);
+    let Some(bound) = raises_bound_name(header) else {
+        return false;
+    };
+    let with_last_line = with_statement_last_source_line(test, header.line);
     test.assertions.iter().any(|inner| {
         if inner.line == header.line && inner.text == header.text {
             return false;
         }
         inner.line > with_last_line
+            && post_block_assertion_reads_bound_exception(inner, bound.as_str())
             && assertion_literal_distinguishes_arm_messages(inner, true_message, false_message)
     })
 }
 
-/// The last source line of the `with` suite that holds `header`, in test-body
-/// line numbers. A one-line `with ...: fee(10)` stays on `with_line`; do not
-/// count the synthetic newline `gate_text` inserts before a separate body slice.
-fn with_statement_last_source_line(body_text: &str, with_line: usize) -> usize {
-    let lines: Vec<&str> = body_text.lines().collect();
-    let Some(with_idx) = with_line.checked_sub(1).filter(|idx| *idx < lines.len()) else {
+/// The last source line of the `with` suite, in file line numbers. Converts
+/// `with_line` through `test.line` before indexing `test.body_text`.
+fn with_statement_last_source_line(test: &PythonTest, with_line: usize) -> usize {
+    let lines: Vec<&str> = test.body_text.lines().collect();
+    let Some(with_idx) = with_line.checked_sub(test.line).filter(|idx| *idx < lines.len()) else {
         return with_line;
     };
     let header = lines[with_idx];
     let header_indent = source_line_indent(header);
-    if let Some((_prefix, after_colon)) = header.split_once(':')
-        && !after_colon.trim().is_empty()
-    {
+    if inline_suite_follows_with_colon(header) {
         return with_line;
     }
-    let mut last_idx = with_idx;
+    let mut last_body_idx = with_idx;
     for (idx, line) in lines.iter().enumerate().skip(with_idx + 1) {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -273,9 +274,143 @@ fn with_statement_last_source_line(body_text: &str, with_line: usize) -> usize {
         if source_line_indent(line) <= header_indent {
             break;
         }
-        last_idx = idx;
+        last_body_idx = idx;
     }
-    last_idx + 1
+    test.line + last_body_idx
+}
+
+fn inline_suite_follows_with_colon(line: &str) -> bool {
+    let Some(colon_idx) = suite_header_colon_index(line) else {
+        return false;
+    };
+    let after = line[colon_idx + 1..].trim();
+    !(after.is_empty() || after.starts_with('#'))
+}
+
+/// The colon that ends a compound-statement header on one physical line.
+fn suite_header_colon_index(line: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut comment = false;
+    for (index, ch) in line.char_indices() {
+        if comment {
+            continue;
+        }
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '#' => comment = true,
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ':' if depth == 0
+                && line
+                    .get(index + 1..)
+                    .is_none_or(|rest| !rest.starts_with('=')) =>
+            {
+                return Some(index);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn raises_bound_name(header: &PythonAssertion) -> Option<String> {
+    let text = header.text.as_str();
+    let bound_start = text.rfind(" as ")? + 4;
+    let tail = text[bound_start..].trim();
+    let end = tail
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .unwrap_or(tail.len());
+    let name = tail.get(..end)?.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn post_block_assertion_reads_bound_exception(
+    assertion: &PythonAssertion,
+    bound: &str,
+) -> bool {
+    if assertion
+        .exception_local_pins
+        .iter()
+        .any(|pin| local_pin_reads_bound(&pin.comparison, bound))
+    {
+        return true;
+    }
+    assertion_text_reads_bound_exception(&assertion.text, bound)
+}
+
+fn local_pin_reads_bound(comparison: &str, bound: &str) -> bool {
+    comparison.contains(bound)
+}
+
+fn assertion_text_reads_bound_exception(text: &str, bound: &str) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(
+        std::path::Path::new("<post-block-assertion>"),
+        &format!("if 1:\n {text}\n"),
+    ) else {
+        return false;
+    };
+    let Some(Stmt::If(header)) = module.body.first() else {
+        return false;
+    };
+    header
+        .body
+        .iter()
+        .any(|stmt| statement_reads_bound_exception(stmt, bound))
+}
+
+fn statement_reads_bound_exception(stmt: &Stmt, bound: &str) -> bool {
+    match stmt {
+        Stmt::Assert(assert_stmt) => expr_reads_bound_exception(&assert_stmt.test, bound),
+        _ => false,
+    }
+}
+
+fn expr_reads_bound_exception(expr: &Expr, bound: &str) -> bool {
+    match expr {
+        Expr::Compare(compare) => std::iter::once(compare.left.as_ref())
+            .chain(compare.comparators.iter())
+            .any(|side| raises_error_read(side, bound)),
+        _ => raises_error_read(expr, bound),
+    }
+}
+
+fn raises_error_read(expr: &Expr, bound: &str) -> bool {
+    if matches!(expr, Expr::Attribute(attribute)
+        if matches!(attribute.attr.as_str(), "value" | "exception")
+            && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == bound))
+    {
+        return true;
+    }
+    if let Expr::Call(call) = expr
+        && matches!(call.func.as_ref(), Expr::Name(name) if matches!(name.id.as_str(), "str" | "repr"))
+        && call.args.len() == 1
+    {
+        return raises_error_read(&call.args[0], bound)
+            || error_args_read(&call.args[0], bound);
+    }
+    error_args_read(expr, bound)
+}
+
+fn error_args_read(expr: &Expr, bound: &str) -> bool {
+    match expr {
+        Expr::Attribute(attribute) if attribute.attr.as_str() == "args" => {
+            raises_error_read(attribute.value.as_ref(), bound)
+        }
+        Expr::Subscript(subscript) => error_args_read(subscript.value.as_ref(), bound),
+        _ => false,
+    }
 }
 
 fn source_line_indent(line: &str) -> usize {
