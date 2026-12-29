@@ -209,6 +209,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// parameter list and its paired old line differs only in a type
     /// annotation (#20545).
     pub(super) annotation_only_def_header_line: bool,
+    /// An inclusive comparison placed over the old body (#22074).
+    pub(super) wrapped_guard: bool,
     /// The file's whole diff is this one added line replacing one removed
     /// line, so the old module is the new source with that line put back
     /// (`module_value.rs`, #9423). A diff with any other changed line cannot
@@ -257,6 +259,7 @@ impl PythonNoBehaviorContext<'_> {
     fn added_code(&self, line: usize) -> super::boundary::AddedCode {
         super::boundary::AddedCode {
             arm: self.inserted_guard.then_some(line),
+            wrapped: self.wrapped_guard.then_some(line),
             all_new: self.inserted_guard || self.in_added_function,
         }
     }
@@ -3405,6 +3408,13 @@ fn classify_change_for_owner_inner<'a>(
                 // The first diagnostic belongs to the boundary producer. The
                 // typed cap lets renderers repeat it without parsing it.
                 gap.reason.clone()
+            } else if no_behavior.wrapped_guard {
+                let request = gap
+                    .discriminator
+                    .as_deref()
+                    .map(|value| format!(" Check `{value}`."))
+                    .unwrap_or_default();
+                format!("{}.{request}", gap.reason)
             } else {
                 format!(
                     "A strong Python oracle reaches `{}`, but static evidence does not place a related test input at the changed predicate boundary{}. {}.",
@@ -3916,6 +3926,9 @@ fn classify_change_for_owner_inner<'a>(
             branch.reason.clone()
         } else if matches!(class, ExposureClass::InfectionUnknown) {
             "Static evidence cannot determine whether the loop comparison reached its changed equality boundary.".to_string()
+        } else if boundary_downgraded && no_behavior.wrapped_guard {
+            "The tests do not establish both a call at the bound and one that skips the old body."
+                .to_string()
         } else if boundary_downgraded {
             if boundary_gap
                 .as_ref()
@@ -4021,14 +4034,38 @@ fn classify_change_for_owner_inner<'a>(
         && matches!(class, ExposureClass::WeaklyExposed)
         && matches!(family, ProbeFamily::Predicate))
     .then(|| {
-        super::uncredited_bool_boundary::uncredited_bool_assertion_at_boundary(
-            line_text,
-            old_line_text,
+        let read = |candidates: &[PythonRelatedCandidate<'_>]| {
+            super::uncredited_bool_boundary::uncredited_bool_assertion_at_boundary(
+                line_text,
+                old_line_text,
+                owner,
+                owner_source,
+                candidates,
+                &focus,
+                no_behavior.added_code(line),
+            )
+        };
+        let direct = read(&related_candidates);
+        if direct.is_some() || !no_behavior.wrapped_guard {
+            return direct;
+        }
+        // A strong assertion through a pure forwarder can supply the
+        // other input. Apply the boundary reader's route checks to the
+        // advice too, leaving the weak verdict and its tests alone.
+        let forwarded = super::caller_rows::forwarded_caller_candidates(
             owner,
-            owner_source,
-            &related_candidates,
+            owners,
+            all_tests,
+            owner_source?,
             &focus,
-            no_behavior.added_code(line),
+        );
+        super::forwarder_rows::read_with_forwarded(
+            direct,
+            &related_candidates,
+            forwarded,
+            read,
+            Option::is_none,
+            forwarded_tell_nothing,
         )
     })
     .flatten();
@@ -4054,12 +4091,17 @@ fn classify_change_for_owner_inner<'a>(
             owner.name
         ));
     }
+    let checked_input = if no_behavior.wrapped_guard {
+        "at one of the two inputs this condition needs"
+    } else {
+        "on the changed boundary"
+    };
     if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
         // Replace the generic "add or strengthen an assertion" advice: the
         // suite may already hold that assertion.
         missing.clear();
         missing.push(format!(
-            "`{test_name}` already calls `{}` on the changed boundary in `{assertion}`, but static evidence does not read that assertion as an exact check. Run that test against the change before adding another one.",
+            "`{test_name}` already calls `{}` {checked_input} in `{assertion}`, but static evidence does not read that assertion as an exact check. Run that test against the change before adding another one.",
             owner.name
         ));
     }
@@ -4375,26 +4417,33 @@ fn classify_change_for_owner_inner<'a>(
             // or a boundary; `missing` already asks for the exception (#20284).
             Vec::new()
         } else if let Some(asked) = owner_source
-            .filter(|_| no_behavior.inserted_guard && matches!(family, ProbeFamily::Predicate))
+            .filter(|_| {
+                (no_behavior.inserted_guard || no_behavior.wrapped_guard)
+                    && matches!(family, ProbeFamily::Predicate)
+            })
             .and_then(|source| {
                 super::boundary::inserted_guard::asked_input(
                     line,
+                    no_behavior.wrapped_guard,
                     source,
                     owner,
                     &related_candidates,
                 )
             })
         {
-            // The boundary of an inserted strict guard does not enter it
-            // (#21929). Nothing is asked for when no result shows its body.
+            // A strict new arm needs an entering call. A wrapped inclusive
+            // guard needs both the bound and a call that skips the body.
             let ask = |asked: String| {
-                MissingDiscriminatorFact::equality_spelled(
-                    asked,
+                let reason = if no_behavior.wrapped_guard {
+                    format!(
+                        "The new condition at line {line} runs the old body at equality. Check the bound and an input that skips the body"
+                    )
+                } else {
                     format!(
                         "changed predicate at line {line} is a guard this change adds; a test needs an input that enters it"
-                    ),
-                    flow_sink.clone(),
-                )
+                    )
+                };
+                MissingDiscriminatorFact::equality_spelled(asked, reason, flow_sink.clone())
             };
             Some(asked)
                 .filter(|asked| !asked.is_empty())
@@ -4453,7 +4502,7 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if let Some((_, assertion)) = &uncredited_boundary_assertion {
         format!(
-            "`{assertion}` calls the owner on the changed boundary, but static evidence cannot read it as an exact check; no repair is suggested."
+            "`{assertion}` calls the owner {checked_input}, but static evidence cannot read it as an exact check; no repair is suggested."
         )
     } else if let Some((_, assertion)) = &uncredited_membership_assertion {
         format!(

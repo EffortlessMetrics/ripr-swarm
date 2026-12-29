@@ -2889,7 +2889,10 @@ impl PythonAdapter {
                     .map(String::as_str),
                 changed,
                 &counterparts,
+                old_source.as_deref(),
             );
+            let wrapped_guards = inserted_guards.wrapped;
+            let inserted_guards = inserted_guards.whole;
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
                 workspace_read
@@ -3140,6 +3143,7 @@ impl PythonAdapter {
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
                     inserted_guard: inserted_guards.contains(&added.line),
+                    wrapped_guard: wrapped_guards.contains(&added.line),
                     in_added_function: owner_for_changed_line(
                         &changed.path,
                         added.line,

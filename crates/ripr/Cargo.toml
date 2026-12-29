@@ -464,6 +464,7 @@ test = [
   { name = "python_stale_raised_type_closure", path = "tests/python_stale_raised_type_closure.rs", test = false },
   { name = "python_unread_boundary_input", path = "tests/python_unread_boundary_input.rs", test = false },
   { name = "python_unread_owner_result_field_repair_start", path = "tests/python_unread_owner_result_field_repair_start.rs", test = false },
+  { name = "python_wrapped_guard", path = "tests/python_wrapped_guard.rs", test = false },
   { name = "qualified_foreign_receiver_annotation", path = "tests/qualified_foreign_receiver_annotation.rs", test = false },
   { name = "question_mark_side_flip", path = "tests/question_mark_side_flip.rs", test = false },
   { name = "quickcheck_returned_property", path = "tests/quickcheck_returned_property.rs", test = false },

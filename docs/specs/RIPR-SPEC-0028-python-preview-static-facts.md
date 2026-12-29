@@ -2518,11 +2518,45 @@ computed to return the old value (`v == -1`), or the condition itself when
 neither operand is a number (`a < b`), when a part of it is not read, or when a
 call whose result is asserted already passes that value. An arm whose body the result does not show (a
 log line, a nested `if` that may do nothing), or a call that is not read, names
-no input. These keep the equality rule: an inclusive comparison (`v <= 0`), a
-comparison under `not`, a condition over several lines, a guard wrapped around
-old code, a guard in a loop, `except`, `finally` or `match` body, an
-`async def` owner, and an operand the owner rebinds above the guard or a call
-that passes no argument for it.
+no input. The equality rule still applies to an inclusive comparison in a
+wholly new arm, a strict guard around old code, a comparison under `not`, a
+condition over several lines, a guard in a loop, `except`, `finally` or `match`
+body, and an `async def` owner. The strict rule also leaves out an operand
+the owner rebinds above the guard and a call that passes no argument for it.
+
+For an inclusive comparison around old code, equality enters the arm and
+runs that code as before (#22074). A single-line `if` or `elif` comparing
+a parameter with a numeric bound using `<=` or `>=`, in either order, needs
+an observed call at the bound and a second one that skips the body. The
+change must move whole statements removed at this edit into the arm, or
+replace `else:` with `elif` over the entire retained suite. Adjacent
+edits can share the same diff block. A later edit to the old `else` body
+means the suite changed. Both calls must reach the header.
+An earlier branch can take the nearest input outside the bound. The same
+search as for a new strict arm then looks farther. A wrapped guard needs
+positive evidence that the requested input reaches it. A later call can
+supply the other arguments when an earlier call misses the header. A
+simple return in an `elif`, in an `else` or after the chain can give
+the old result. So can a local assigned immediately before the guard or
+on the other path and returned after the chain. Skip those inputs too.
+A discarded result supplies neither input. A call in an assertion
+message, such as `pick(6)` in `assert pick(5) == "a", pick(6)`,
+is evaluated only if the assertion fails and supplies no input either.
+A unittest comparison reads its operands, even when its message includes
+another call. Selecting one element of a literal tuple or list at a fixed
+index does not observe the other elements.
+
+For `if n <= 5:`, a test only at 5 leaves the header `weakly_exposed` and
+the request names `n == 6`. A test only at 6 leaves `n == 5`. When both are
+missing, one request names `n == 5 and 6, one assertion each`. Any observed
+call past 5 that reaches the condition and can distinguish the change
+supplies the second input. An unread call can withhold the request.
+If a truthiness check already covers the missing input and an exact
+assertion covers the other, the header stays weak. The advice points to
+the existing check, including when the two checks live in separate tests.
+The exact check can call a function that simply forwards its arguments
+and returns the result. A discarded call or a function that substitutes
+a constant does not supply the other input.
 
 A rebinding that no read call can run does not count (#18203): when every
 store of the operand in the parsed owner sits in the body of a top-level `if`
