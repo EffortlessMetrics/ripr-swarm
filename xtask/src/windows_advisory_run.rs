@@ -322,18 +322,31 @@ impl Output {
 /// same line: three result rows per nightly sample were glued onto `</Objs>`
 /// and the summarizer refused both runs as incomplete evidence.
 const CLIXML_DOCUMENT_TERMINATOR: &[u8] = b"</Objs>";
+/// The CLIXML document opener. A terminator only bounds a document when this
+/// opener appears earlier in the same chunk: the reader splits at newlines and
+/// neither string contains one, so a real document's opener and terminator
+/// always share a chunk, while ordinary prose that merely quotes `</Objs>`
+/// stays byte-for-byte.
+const CLIXML_DOCUMENT_OPENER: &[u8] = b"<Objs";
 
 /// Terminate one relayed chunk so the shared log never carries a glued or
 /// unterminated line. The relay breaks the line after every CLIXML document
-/// terminator and gives an unterminated final chunk (the pipe's EOF partial)
-/// its newline; anything that already ends with a newline passes through
-/// byte-for-byte. Only bytes after an ASCII terminator boundary move, so a
-/// multi-byte character is never split.
+/// terminator that opened a document in this chunk and gives an unterminated
+/// final chunk (the pipe's EOF partial) its newline; anything that already
+/// ends with a newline passes through byte-for-byte. Only bytes after an
+/// ASCII terminator boundary move, so a multi-byte character is never split.
 fn terminate_relayed_line(line: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(line.len() + 16);
     let mut rest = line;
-    while let Some(position) = find_bytes(rest, CLIXML_DOCUMENT_TERMINATOR) {
-        let end = position + CLIXML_DOCUMENT_TERMINATOR.len();
+    while let Some(terminator) = find_bytes(rest, CLIXML_DOCUMENT_TERMINATOR) {
+        let end = terminator + CLIXML_DOCUMENT_TERMINATOR.len();
+        if find_bytes(&rest[..terminator], CLIXML_DOCUMENT_OPENER).is_none() {
+            // A terminator without an opener in this chunk is ordinary text:
+            // relay it byte-for-byte and keep scanning after it.
+            out.extend_from_slice(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
         out.extend_from_slice(&rest[..end]);
         if rest
             .get(end)
@@ -1038,6 +1051,16 @@ mod windows_advisory_run_tests {
                 clixml_blob()
             )
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_prose_quoting_the_terminator_passes_through_byte_for_byte() -> Result<(), String> {
+        // A child may print the literal terminator without any CLIXML document
+        // on the line; without an opener in the chunk it is ordinary text and
+        // must be relayed unchanged.
+        let log = relay_lines("prose-quoting", &["diagnostic: </Objs>suffix\n"])?;
+        assert_eq!(log, "diagnostic: </Objs>suffix\n");
         Ok(())
     }
 
