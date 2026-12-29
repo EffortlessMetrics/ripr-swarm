@@ -672,27 +672,29 @@ fn target_cfg_predicate_holds(predicate: &str, defaults: &BTreeSet<String>) -> O
             if operands.is_empty() {
                 return Some(true);
             }
+            let mut unknown = false;
             for operand in &operands {
                 match target_cfg_predicate_holds(operand, defaults) {
                     Some(false) => return Some(false),
-                    None => return None,
+                    None => unknown = true,
                     Some(true) => {}
                 }
             }
-            Some(true)
+            if unknown { None } else { Some(true) }
         }
         "any" => {
             if operands.is_empty() {
                 return Some(false);
             }
+            let mut unknown = false;
             for operand in &operands {
                 match target_cfg_predicate_holds(operand, defaults) {
                     Some(true) => return Some(true),
                     Some(false) => {}
-                    None => return None,
+                    None => unknown = true,
                 }
             }
-            Some(false)
+            if unknown { None } else { Some(false) }
         }
         _ => None,
     }

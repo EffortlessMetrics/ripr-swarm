@@ -443,6 +443,19 @@ fn bare_linux_target_cfg_follows_cargo_not_host_os_alias() -> Result<(), String>
         ExposureClass::Exposed,
         "target_os = \"linux\" is the real Cargo predicate"
     );
+    for key in [
+        "cfg(any(linux, target_os = \"linux\"))",
+        "cfg(any(target_os = \"linux\", linux))",
+    ] {
+        let deps = format!(
+            "wscore = {{ path = \"wscore\", default-features = false }}\n[target.'{key}'.dependencies]\nwscore = {{ path = \"wscore\", features = [\"on\"] }}\n",
+        );
+        assert_eq!(
+            cross_crate_class_with_provider(&deps, PROVIDER_GATE_ONLY, "assert_eq!(f(5), 10);")?,
+            ExposureClass::Exposed,
+            "`any` must not depend on operand order: {key}"
+        );
+    }
     Ok(())
 }
 

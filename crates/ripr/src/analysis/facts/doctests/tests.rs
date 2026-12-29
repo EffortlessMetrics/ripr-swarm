@@ -850,6 +850,24 @@ fn cargo_target_cfg_does_not_treat_bare_linux_as_target_os() {
             &defaults,
             true,
         ));
+        for predicate in [
+            "any(linux, target_os = \"linux\")",
+            "any(target_os = \"linux\", linux)",
+        ] {
+            assert!(
+                cargo_target_cfg_predicate_is_active(predicate, &defaults, true),
+                "operand order must not hide a decisive `any` arm: {predicate}"
+            );
+        }
+        for predicate in [
+            "all(target_os = \"windows\", linux)",
+            "all(linux, target_os = \"windows\")",
+        ] {
+            assert!(
+                !cargo_target_cfg_predicate_is_active(predicate, &defaults, true),
+                "operand order must not hide a decisive `all` arm: {predicate}"
+            );
+        }
     }
 }
 
