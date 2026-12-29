@@ -1,1 +1,2 @@
 crates/ripr/tests/relative_root_custom_lib_path.rs|Command::new|1|relative-root-spelling-child|#19665/#18935: test-only child re-enters one exact test in the current integration test executable; that child moves the process-wide current directory for the relative-spelling case and prints one result line the parent reads. No network or product process site is added.
+crates/ripr/tests/relative_root_custom_lib_path.rs|use std::process::Command|1|relative-root-spelling-child|#19665/#18935: the import for that single test-only child spawn.
