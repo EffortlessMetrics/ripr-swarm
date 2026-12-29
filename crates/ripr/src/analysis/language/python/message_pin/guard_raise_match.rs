@@ -189,16 +189,19 @@ fn assertion_places_boundary_call(
     };
     let gate_body = assertion
         .exception_body_end
-        .map(|end| assertion.gate_text.get(..end).unwrap_or(assertion.gate_text.as_str()))
+        .map(|end| {
+            assertion
+                .gate_text
+                .get(..end)
+                .unwrap_or(assertion.gate_text.as_str())
+        })
         .unwrap_or(assertion.gate_text.as_str());
     test_body_contains_owner_call_with_literal(gate_body, &owner.name, literal)
 }
 
 fn test_body_contains_owner_call_with_literal(body: &str, owner: &str, literal: &str) -> bool {
     for (idx, _) in body.match_indices(owner) {
-        if python_text_hides_code(body, idx)
-            || !python_callee_start_has_boundary(body, idx)
-        {
+        if python_text_hides_code(body, idx) || !python_callee_start_has_boundary(body, idx) {
             continue;
         }
         let after_name = body[idx + owner.len()..].trim_start();

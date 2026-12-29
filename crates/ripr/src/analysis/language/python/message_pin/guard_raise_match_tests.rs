@@ -470,8 +470,7 @@ fn multiline_with_header_in_block_assert_stays_unreachable() -> Result<(), Strin
 
 #[test]
 fn broad_match_with_exact_bad_equality_stays_exposed() -> Result<(), String> {
-    let source =
-        "def fee(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    raise ValueError('bad')\n";
+    let source = "def fee(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    raise ValueError('bad')\n";
     let file = Path::new("fee.py");
     let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b') as exc_info:\n        fee(10)\n    assert str(exc_info.value) == 'bad'\n";
     let owners = extract_owners(file, source);
