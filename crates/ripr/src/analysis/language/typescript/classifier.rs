@@ -5849,10 +5849,19 @@ pub(crate) struct TsReturnsExpected<'a> {
 }
 
 impl TsReturnsExpected<'_> {
-    pub(super) fn rejects(self, arguments: &[String], expected: &str, needs_promise: bool) -> bool {
+    pub(super) fn rejects(
+        self,
+        arguments: &[String],
+        expected: &str,
+        settles_subject: bool,
+        wrapped: bool,
+    ) -> bool {
         let reason = match (self.run)(arguments, expected) {
-            Some(_) if needs_promise => {
+            Some(_) if settles_subject && !wrapped => {
                 "An assertion expects a promise, but the tested call returns a plain value on both versions."
+            }
+            Some(_) if wrapped && !settles_subject => {
+                "An assertion compares a promise directly with a literal. It needs to check the settled value."
             }
             Some(ReturnsExpected::Neither) => {
                 "An assertion expects a value that neither version returns for the tested input."
@@ -6296,17 +6305,16 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             }
             // #22299, #22431: spelling a boundary argument does not make
             // an exact check distinguish the two versions.
+            let wrapped = whole_call.is_some_and(|call| call.promised);
             if (operator_differs.is_some()
                 || read_by_running
-                || assertion.oracle_kind == OracleKind::ExactValue)
+                || (assertion.oracle_kind == OracleKind::ExactValue
+                    && super::returned_value_witness::strict_primitive_equality(assertion)))
                 && assertion.error_payload.is_none()
                 && let Some(expected) = assertion.expected_value_or_variant.as_deref()
                 && let Some(checks) = returns_expected
-                && checks.rejects(
-                    &arguments,
-                    expected,
-                    assertion.settles_subject && !whole_call.is_some_and(|call| call.promised),
-                )
+                && (!wrapped || !super::related_tests::test_binds_promise(candidate.test))
+                && checks.rejects(&arguments, expected, assertion.settles_subject, wrapped)
             {
                 reached = true;
                 continue;

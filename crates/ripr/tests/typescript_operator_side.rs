@@ -343,6 +343,37 @@ fn a_plain_return_cannot_satisfy_a_promise_check_at_a_changed_constant() -> Resu
 }
 
 #[test]
+fn a_wrapped_return_must_be_unwrapped_for_an_exact_literal() -> Result<(), String> {
+    let old = guarded("x === 10", "y", "n");
+    let new = guarded("x === 11", "y", "n");
+    let raw = "expect(Promise.resolve(f(11))).toBe('y');";
+    let valid = "expect(await Promise.resolve(f(11))).toBe('y');";
+    for (body, class) in [
+        (raw, "weakly_exposed"),
+        (
+            "expect(Promise.resolve(await f(11))).toEqual('n');",
+            "weakly_exposed",
+        ),
+        (valid, "exposed"),
+        (
+            "const Promise = { resolve: (v: string) => v }; expect(Promise.resolve(f(11))).toBe('y');",
+            "exposed",
+        ),
+        (
+            "const { Promise } = { Promise: { resolve: (v: string) => v } }; expect(Promise.resolve(f(11))).toBe('n');",
+            "exposed",
+        ),
+    ] {
+        let finding = check_test(&old, &new, body)?;
+        assert_eq!(finding["classification"], class, "{body}: {finding}");
+    }
+    let finding = check_tests(&old, &new, &[raw, valid])?;
+    assert_eq!(finding["classification"], "exposed");
+    assert_eq!(finding["related_tests"][0]["name"], "answers 1");
+    Ok(())
+}
+
+#[test]
 fn a_callable_then_can_give_a_promise_assertion_its_expected_value() -> Result<(), String> {
     let source = |value| {
         format!(

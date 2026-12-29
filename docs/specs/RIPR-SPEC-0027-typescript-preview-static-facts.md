@@ -771,9 +771,10 @@ and `x == false` decide alike).
 
 For one replaced predicate line (#22431), reaching the boundary is only
 part of the check. When both versions can be evaluated on the asserted
-call, an exact assertion earns no credit if both return the expected
-primitive, neither returns it, or the assertion expects a promise from a
-plain result. A separate test can still distinguish the edit. When no
+call, an exact primitive assertion earns no credit if both return the
+expected value, neither returns it, or the assertion expects a promise
+from a plain result. Comparing a wrapped promise directly to a primitive
+also fails twice. A separate test can still distinguish the edit. When no
 assertion does, report the assertion gap and withhold a guided repair.
 For example, changing `x === 10` to `x === 11` can change `f(11)` from
 `'n'` to `'y'`. An expectation of either result distinguishes the edit.

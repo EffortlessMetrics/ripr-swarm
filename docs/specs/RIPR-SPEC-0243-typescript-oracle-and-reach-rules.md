@@ -3952,10 +3952,14 @@ or a second statement of the line, which the test could see instead (a changed
 text counts, also one of the same length). At most 200 different calls of a finding
 are run. The same runs can withdraw credit on a single replaced predicate
 line, including a change to a constant or to both a comparison and its
-returned text (#22431). An exact check cannot witness the edit when both
+returned text (#22431). An exact primitive check cannot witness it when both
 versions return the expected primitive or neither does. A promise check
 on a plain return fails on both versions. A surrounding `Promise.resolve`
 can wrap that return for `.resolves`. An outer `await` unwraps it again.
+An exact primitive comparison with the wrapped promise itself fails on
+both versions. A local binding of `Promise` can give the wrapper a
+different meaning, and a callable `then` can supply a settled value that
+the static reader does not know.
 A one-line function that cannot be run (an `async` or generator function,
 destructured parameters, a library call) reads `weakly_exposed`, as the same
 function over several lines does.

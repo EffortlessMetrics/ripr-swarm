@@ -148,7 +148,9 @@ pub(super) fn observer(
                 // #22431: the text can occur in just one version and still
                 // belong to an arm this particular call never takes.
                 && !checks.is_some_and(|checks| {
-                    checks.rejects(&call.arguments, &call.expected, call.settles_subject)
+                    // The text reader accepts only the owner call or a
+                    // direct local binding, never a promise wrapper.
+                    checks.rejects(&call.arguments, &call.expected, call.settles_subject, false)
                 })
         })
         .and_then(|(index, _)| reading.candidates.get(index).copied())
