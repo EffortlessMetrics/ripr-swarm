@@ -558,18 +558,29 @@ fn a_tail_if_else_chain_reads_as_guards_and_a_tail() {
 fn built_receiver_changed_line_index_finds_the_guard() {
     use super::exact_err_pin_skips_changed_return;
     let owner = "    pub fn check(&self, x: i32) -> Result<i32, E> {\n        if x == 98 {\n            return Err(E::Bad);\n        }\n        if x == 2 {\n            return Err(E::Bad);\n        }\n        Ok(x)\n    }";
-    assert!((0..12).any(|line| {
-        exact_err_pin_skips_changed_return(
-            owner,
-            line,
-            "return Err(E::Bad);",
-            "check",
-            "P::default().check(98)",
-            "Err(E::Bad)",
-            None,
-            None,
-        )
-    }));
+    // Second same-variant exit: changed line is the guard opening (see
+    // `an_err_pin_at_another_exit_is_not_credited` for the same shape).
+    const CHANGED_LINE: usize = 4;
+    assert!(exact_err_pin_skips_changed_return(
+        owner,
+        CHANGED_LINE,
+        "return Err(E::Bad);",
+        "check",
+        "P::default().check(98)",
+        "Err(E::Bad)",
+        Some("x"),
+        None,
+    ));
+    assert!(!exact_err_pin_skips_changed_return(
+        owner,
+        2,
+        "return Err(E::Bad);",
+        "check",
+        "P::default().check(98)",
+        "Err(E::Bad)",
+        Some("x"),
+        None,
+    ));
 }
 
 #[test]
@@ -605,7 +616,7 @@ fn an_err_pin_at_another_exit_is_not_credited() {
         "check",
         "P::default().check(98)",
         "Err(E::Bad)",
-        None,
+        Some("x"),
         None,
     ));
     assert!(!exact_err_pin_skips_changed_return(
@@ -615,7 +626,7 @@ fn an_err_pin_at_another_exit_is_not_credited() {
         "check",
         "check(2)",
         "Err(E::Bad)",
-        None,
+        Some("x"),
         None,
     ));
 }
