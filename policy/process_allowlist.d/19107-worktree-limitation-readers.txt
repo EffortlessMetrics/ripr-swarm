@@ -1,0 +1,1 @@
+crates/ripr/tests/worktree_limitation_readers.rs|Command::new|1|cli-tests|#19107: one spawn site of CARGO_BIN_EXE_ripr against an isolated temp git repo runs check, review-comments, gate evaluate, pr-ledger record and pr-comments summary on a dirty and a clean tree; fixture git uses the shared bounded helper; no shell, network, or user-repository mutation.

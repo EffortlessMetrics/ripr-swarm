@@ -64,7 +64,7 @@ Python repair card (preview/advisory)
   current test evidence: tests/test_core.py:4 test_parse currently has oracle_strength=weak, oracle_kind=broad_error: pytest.raises(TooLongError)
   missing discriminator: raises TooLongError
   recommended test shape: Strengthen the existing pytest exception assertion for `raises TooLongError`.
-  suggested assertion: with pytest.raises(<expected exception>): ...
+  suggested assertion: with pytest.raises(TooLongError): ...
   suggested file: tests/test_core.py
   suggested test: test_parse
   pytest node: tests/test_core.py::test_parse

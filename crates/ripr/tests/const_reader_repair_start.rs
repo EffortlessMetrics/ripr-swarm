@@ -58,7 +58,7 @@ impl Repo {
         repo.git(&["branch", "-M", "main"])?;
         repo.git(&["checkout", "-qb", "feature"])?;
         repo.write("src/lib.rs", new_src)?;
-        repo.git(&["commit", "-qam", "change"])?;
+        repo.git(&["commit", "--allow-empty", "-qam", "change"])?;
         Ok(repo)
     }
 
@@ -188,15 +188,34 @@ fn exactly_checked_reader_is_already_checked_and_does_not_start() -> Result<(), 
     Ok(())
 }
 
+const OTHER_TEST: &str =
+    "use fx::other;\n\n#[test]\nfn other_is_positive() {\n    assert!(other() > 0);\n}\n";
+
 #[test]
-fn reader_no_test_calls_does_not_start() -> Result<(), String> {
-    let repo = Repo::create(
-        &format!("{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n"),
-        &format!("{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n")
-            .replace("\"hello\"", "\"hi\""),
-        "use fx::other;\n\n#[test]\nfn other_is_positive() {\n    assert!(other() > 0);\n}\n",
-    )?;
+fn reader_only_other_code_calls_does_not_start() -> Result<(), String> {
+    // `welcome` calls `greet`, and no test reaches either.
+    let old = format!(
+        "{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n\npub fn welcome() -> String {{\n    greet(\"bob\")\n}}\n"
+    );
+    let repo = Repo::create(&old, &old.replace("\"hello\"", "\"hi\""), OTHER_TEST)?;
     assert_no_start("no test calls greet", &repo).map(|_| ())
+}
+
+#[test]
+fn reader_nothing_calls_starts_on_the_value_it_returns() -> Result<(), String> {
+    // A test of what `greet` returns notices the changed constant (#20755).
+    let old = format!("{GREET_OLD}\npub fn other() -> u32 {{\n    1\n}}\n");
+    let repo = Repo::create(&old, &old.replace("\"hello\"", "\"hi\""), OTHER_TEST)?;
+    let (check, started, repair) = repo.answers()?;
+    let Some(id) = check_start_id(&check) else {
+        return Err(format!("check must offer a repair start:\n{check}"));
+    };
+    if !started || !repair.contains(&format!("seam `{id}`")) {
+        return Err(format!(
+            "bare repair must start on the id check prints ({id}):\n{repair}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -957,4 +976,1203 @@ fn test_that_keeps_the_readers_own_output_as_expected_keeps_the_declaration() ->
         "use fx::banner_line;\n\n#[test]\nfn banner_line_is_stable() {\n    let expected = banner_line();\n    assert_eq!(banner_line(), expected);\n}\n",
     )?;
     assert_declaration_kept("reader output as expected", &repo)
+}
+
+const SCALE_OLD: &str =
+    "pub const FACTOR: u32 = 3;\n\npub fn scale(n: u32) -> u32 {\n    n * FACTOR\n}\n";
+const SCALE_NEW: &str =
+    "pub const FACTOR: u32 = 5;\n\npub fn scale(n: u32) -> u32 {\n    n * FACTOR\n}\n";
+
+/// Whether the check read the changed constant at all; a refusal says nothing
+/// about a line that is not in the report.
+fn reports(check: &str, constant: &str) -> bool {
+    !check.contains("Summary: 0 changed") && check.contains(&format!("const {constant}: "))
+}
+
+/// The full report, whose summary line keeps every count, also a count of 0.
+fn full_check(repo: &Repo) -> Result<String, String> {
+    let args = ["check", "--base", "main", "--format", "human-full"];
+    Ok(text(&repo.ripr(&args)?))
+}
+
+/// The report has `constant`, and nothing in it is cleared.
+fn assert_not_cleared(repo: &Repo, constant: &str) -> Result<(), String> {
+    let check = full_check(repo)?;
+    let refused = reports(&check, constant) && check.contains("0 exposed");
+    refused.then_some(()).ok_or(check)
+}
+
+/// The `ripr check` summary counts for `FACTOR` 3 to 5 under a test `body`.
+fn scale_check(body: &str) -> Result<String, String> {
+    let test = format!("use fx::{{FACTOR, scale}};\n\n#[test]\nfn scales() {{\n    {body}\n}}\n");
+    let repo = Repo::create(SCALE_OLD, SCALE_NEW, &test)?;
+    full_check(&repo)
+}
+
+/// #21255: the test written for the new value is the correct one, and it
+/// clears the constant.
+#[test]
+fn a_test_of_the_new_value_clears_the_constant() -> Result<(), String> {
+    let imported = scale_check("use fx::{FACTOR, scale};\n    assert_eq!(scale(2), 10);")?;
+    assert!(imported.contains("1 exposed"), "{imported}");
+    let check = scale_check("assert_eq!(scale(2), 10);")?;
+    assert!(check.contains("1 exposed"), "{check}");
+    assert!(
+        check.contains("`assert_eq!(scale(2), 10);` holds with FACTOR = 5 and fails with 3"),
+        "{check}"
+    );
+    Ok(())
+}
+
+/// The same assertion where the test's result does not depend on it.
+#[test]
+fn a_test_with_one_result_for_both_values_does_not_clear_the_constant() -> Result<(), String> {
+    for body in [
+        "if scale(0) == 1 { assert_eq!(scale(2), 10); }",
+        "let _later = || { assert_eq!(scale(2), 10); };",
+        "let scale = |n: u32| n * 5;\n    assert_eq!(scale(2), 10);",
+        "assert!(false);\n    assert_eq!(scale(2), 10);",
+        // The test's own check of the constant still expects the old value.
+        "if fx::FACTOR != 3 { panic!(); }\n    assert_eq!(scale(2), 10);",
+        "assert_eq!(format!(\"{FACTOR}\"), \"3\");\n    assert_eq!(scale(2), 10);",
+        "assert_eq!(fx :: scale(2), 10);",
+        "use fx::FACTOR as MAX;\n    assert_eq!(MAX, 3);\n    assert_eq!(scale(2), 10);",
+        "let same = scale;\n    assert_eq!(same(2), 6);\n    assert_eq!(scale(2), 10);",
+        // u32 underflow with either value.
+        "assert!(scale(2) - 10 != 0);\n    assert_eq!(scale(2), 10);",
+        "assert_eq!(scale(0), 0);",
+    ] {
+        let check = scale_check(body)?;
+        assert!(check.contains("0 exposed"), "{body}\n{check}");
+        assert!(check.contains("1 changed behavior(s)"), "{body}\n{check}");
+    }
+    Ok(())
+}
+
+/// When the diff also edits the reader, the old value was read by another
+/// text, so a test of the new value may have passed before too. An edit to
+/// another function of the file takes nothing away.
+#[test]
+fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), String> {
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let source = |factor: u32, body: &str, rest: &str| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n{body}}}\n{rest}"
+        )
+    };
+    let read = "    n * FACTOR\n";
+    let old_reader = "\npub fn older(n: u32) -> u32 {\n    n + 1\n}\n";
+    for (old, new, cleared) in [
+        // `n * 5` becomes `n * FACTOR`: both versions return 10.
+        (source(3, "    n * 5\n", ""), source(5, read, ""), false),
+        (
+            source(3, "    let n = n + 1;\n    n * FACTOR + 1\n", ""),
+            source(5, "    n * FACTOR\n", ""),
+            false,
+        ),
+        // An attribute that leaves the body as written is no edit.
+        (
+            source(3, read, "").replace("pub fn", "#[allow(clippy::all)]\npub fn"),
+            source(5, read, "").replace("pub fn", "#[must_use]\npub fn"),
+            true,
+        ),
+        // A removed twin of the reader.
+        (
+            format!(
+                "{}\n#[cfg(not(windows))]\npub fn scale(n: u32) -> u32 {{\n    n * 5\n}}\n",
+                source(3, read, "").replace("pub fn", "#[cfg(windows)]\npub fn")
+            ),
+            source(5, read, ""),
+            false,
+        ),
+        (
+            source(3, read, old_reader),
+            source(5, read, &old_reader.replace("n + 1", "n + 2")),
+            true,
+        ),
+        // A comment is no edit of the reader.
+        (
+            source(3, read, "").replace("pub fn", "/// Times 3.\npub fn"),
+            source(5, read, "").replace("pub fn", "/// Times 5.\npub fn"),
+            true,
+        ),
+        (
+            source(3, "    n * FACTOR // three\n", ""),
+            source(5, "    n * FACTOR // five\n", ""),
+            true,
+        ),
+        // The name may have been the imported constant before.
+        (
+            format!(
+                "mod two {{\n    pub const FIVE: u32 = 5;\n}}\n#[cfg(not(windows))]\nuse two::FIVE as FACTOR;\n#[cfg(windows)]\n{}",
+                source(3, read, "")
+            ),
+            format!(
+                "mod two {{\n    pub const FIVE: u32 = 5;\n}}\n{}",
+                source(5, read, "")
+            ),
+            false,
+        ),
+        (
+            format!(
+                "mod two {{\n    pub const FACTOR: u32 = 3;\n}}\nmod five;\nuse five::FACTOR;\n{}",
+                source(3, read, "").replace("pub const FACTOR: u32 = 3;\n", "")
+            ),
+            format!("mod two {{}}\nmod five;\n{}", source(5, read, "")),
+            false,
+        ),
+        // The whole file may have been left out for a twin of it.
+        (
+            format!("#![cfg(windows)]\n{}", source(3, read, "")),
+            source(5, read, ""),
+            false,
+        ),
+        (
+            format!("#![cfg_attr(unix, cfg(windows))]\n{}", source(3, read, "")),
+            source(5, read, ""),
+            false,
+        ),
+        (
+            format!("#![cfg_attr(windows, no_std)]\n{}", source(3, read, "")),
+            format!("#![cfg_attr(windows, no_std)]\n{}", source(5, read, "")),
+            true,
+        ),
+        // The same name removed elsewhere is no edit of the reader.
+        (
+            source(3, read, "\npub const TWICE: u32 = FACTOR * 2;\n"),
+            source(5, read, "\npub const TWICE: u32 = 2 * FACTOR;\n"),
+            true,
+        ),
+    ] {
+        let repo = Repo::create(&old, &new, test)?;
+        let check = full_check(&repo)?;
+        assert!(reports(&check, "FACTOR"), "{check}");
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{new}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: the module of the constant and its reader may have been left out
+/// for a twin that already gave the new result.
+#[test]
+fn a_module_that_loses_its_cfg_does_not_clear_the_constant() -> Result<(), String> {
+    let module = |factor: u32| {
+        format!(
+            "pub mod m {{\n    pub const FACTOR: u32 = {factor};\n    pub fn scale(n: u32) -> u32 {{\n        n * FACTOR\n    }}\n}}\n"
+        )
+    };
+    let twin = "#[cfg(not(windows))]\npub mod m {\n    pub fn scale(n: u32) -> u32 {\n        n * 5\n    }\n}\n";
+    let twin_by_import = "mod alt {\n    pub fn times(n: u32) -> u32 {\n        n * 5\n    }\n}\n#[cfg(not(windows))]\npub mod m {\n    pub use crate::alt::times as scale;\n}\n";
+    let test = "use fx::m::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    for (old, cleared) in [
+        (module(3), true),
+        (format!("#[doc(hidden)]\n{}", module(3)), true),
+        (format!("{twin}#[cfg(windows)]\n{}", module(3)), false),
+        (
+            format!("{twin_by_import}#[cfg(windows)]\n{}", module(3)),
+            false,
+        ),
+        (
+            format!(
+                "{twin_by_import}{}",
+                module(3).replace("mod m {\n", "mod m {\n    #![cfg(windows)]\n")
+            ),
+            false,
+        ),
+    ] {
+        let repo = Repo::create(&old, &module(5), test)?;
+        let check = full_check(&repo)?;
+        assert!(reports(&check, "FACTOR"), "{check}");
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{old}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: the test's name may have led to another function before the diff,
+/// one that already gave the new result, while the reader stands unedited.
+#[test]
+fn a_name_the_diff_points_at_the_reader_does_not_clear_the_constant() -> Result<(), String> {
+    let rates = |factor: u32| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let mods = "pub mod rates;\npub mod tw;\n";
+    let direct = "pub use self::rates::scale;\n";
+    let renamed = "pub use self::r::scale;\n";
+    for (old, new, import, cleared) in [
+        (direct.to_string(), direct.to_string(), "fx::scale", true),
+        ("pub use self::tw::scale;\n".to_string(), direct.to_string(), "fx::scale", false),
+        (
+            "macro_rules! bring {\n    ($m:ident) => {\n        pub use self::$m::scale;\n    };\n}\nbring!(tw);\n".to_string(),
+            direct.to_string(),
+            "fx::scale",
+            false,
+        ),
+        ("pub use self::tw::*;\n".to_string(), direct.to_string(), "fx::scale", false),
+        (
+            format!("#[cfg(windows)]\n{direct}#[cfg(not(windows))]\npub use self::tw::scale;\n"),
+            direct.to_string(),
+            "fx::scale",
+            false,
+        ),
+        // Other names may come, go and move.
+        (
+            format!("{direct}use std::fmt::*;\nuse self::tw::*;\nmod a {{}}\n"),
+            "pub use self::rates::{FACTOR, scale};\nuse std::fmt::Debug;\n#[cfg(unix)]\nmod a {}\nmod b {}\n".to_string(),
+            "fx::scale",
+            true,
+        ),
+        // A name that is new was in no test that compiled.
+        (
+            String::new(),
+            format!("{direct}pub mod prelude {{\n    pub use crate::rates::scale;\n}}\n"),
+            "fx::rates::scale",
+            true,
+        ),
+        // An inline module that moves to a file gives the same names there.
+        (
+            format!("{direct}pub mod m {{\n    pub use crate::rates::FACTOR;\n}}\n"),
+            format!("{direct}pub mod m;\n"),
+            "fx::scale",
+            true,
+        ),
+        // The file behind a `mod`, which the test or a `use` goes through.
+        (String::new(), String::new(), "fx::rates::scale", true),
+        (
+            "#[path = \"tw.rs\"]\npub mod rates;\n".to_string(),
+            mods.to_string(),
+            "fx::rates::scale",
+            false,
+        ),
+        (
+            format!("#[path = \"tw.rs\"]\npub mod r;\n{renamed}"),
+            format!("#[path = \"rates.rs\"]\npub mod r;\n{renamed}"),
+            "fx::scale",
+            false,
+        ),
+    ] {
+        // A row that mounts a module itself brings all of them.
+        let source = |routes: &str| match routes.contains("pub mod r") {
+            true => routes.to_string(),
+            false => format!("{mods}{routes}"),
+        };
+        let test = format!(
+            "use {import};\n\n#[test]\nfn scales() {{\n    assert_eq!(scale(2), 10);\n}}\n"
+        );
+        let files = [
+            ("src/rates.rs", rates(3)),
+            ("src/tw.rs", twin.to_string()),
+            ("src/m.rs", "pub use crate::rates::FACTOR;\n".to_string()),
+        ];
+        let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+        let repo = Repo::create_with_files(&source(&old), &source(&new), &test, &files)?;
+        repo.write("src/rates.rs", &rates(5))?;
+        repo.git(&["commit", "-qam", "rate"])?;
+        let check = full_check(&repo)?;
+assert!(reports(&check, "FACTOR"), "{check}");
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{old} to {new}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: a check of some files knows what the diff did to the others. The
+/// operator picks the findings; an import that turned in a file left out still
+/// led the test to another function before.
+#[test]
+fn a_check_of_some_files_knows_the_edits_of_the_others() -> Result<(), String> {
+    let rates = |factor: u32| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let mods = "pub mod rates;\npub mod tw;\n";
+    let before = format!("{mods}pub use self::tw::scale;\n");
+    let after = format!("{mods}pub use self::rates::scale;\n");
+    let beside = format!("{after}pub fn other() -> u32 {{\n    7\n}}\n");
+    let whole: &[&str] = &[];
+    let scopes = [
+        (whole, ""),
+        (&["src/rates.rs"], ""),
+        (&["--path", "src/rates.rs"], ""),
+        (&["--exclude", "src/lib.rs"], ""),
+        (whole, "src/lib.rs linguist-generated\n"),
+        (whole, "src/lib.rs linguist-vendored\n"),
+    ];
+    for (scope, attributes) in scopes {
+        for (old, cleared) in [(&before, false), (&after, true), (&beside, true)] {
+            for committed in [true, false] {
+                let files = [
+                    ("src/rates.rs", rates(3)),
+                    ("src/tw.rs", twin.to_string()),
+                    (".gitattributes", attributes.to_string()),
+                ];
+                let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+                let repo = Repo::create_with_files(old, old, test, &files)?;
+                repo.write("src/lib.rs", &after)?;
+                repo.write("src/rates.rs", &rates(5))?;
+                if committed {
+                    repo.git(&["commit", "-qam", "rate"])?;
+                }
+                let args = [
+                    &["check", "--base", "main", "--format", "human-full"],
+                    scope,
+                ]
+                .concat();
+                let check = text(&repo.ripr(&args)?);
+                assert!(reports(&check, "FACTOR"), "{check}");
+                assert!(check.contains("FACTOR"), "{scope:?} {attributes}\n{check}");
+                assert_eq!(
+                    check.contains("holds with FACTOR = 5 and fails with 3"),
+                    cleared,
+                    "{scope:?} {attributes} committed {committed}\n{old}\n{check}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// #21255: the tests of today are asked in the project of before, wherever they
+/// stand, and a file is one of tests by how it is mounted, not by its name.
+#[test]
+fn the_old_project_has_the_tests_of_today() -> Result<(), String> {
+    let doc = |import: &str, value: u32| {
+        format!("/// ```\n/// use {import};\n/// assert_eq!(scale(2), {value});\n/// ```\n")
+    };
+    let rates = |doc: &str, factor: u32, tests: &str| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\n{doc}pub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n{tests}"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let unit =
+        |value: u32| format!("#[test]\nfn scales() {{\n    assert_eq!(scale(2), {value});\n}}\n");
+    let outside = |import: &str| format!("use {import};\n\n{}", unit(10));
+    // A tidied import elsewhere is what has the old project asked.
+    let tidy = [
+        "use crate::tw;\npub fn b() -> u32 {\n    (tw::scale)(1)\n}\n",
+        "pub fn b() -> u32 {\n    (crate::tw::scale)(1)\n}\n",
+    ];
+    let mods = "pub mod b;\npub mod rates;\npub mod tw;\n";
+    let named = "#[cfg(test)]\nmod test_rates;\n";
+    let held = |value: u32| format!("use crate::rates::scale;\n{}", unit(value));
+    let through = |module: &str| {
+        format!(
+            "pub use crate::{module}::scale;\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn q() {{}}\n}}\n"
+        )
+    };
+    let local = |module: &str| format!("{mods}pub mod core;\npub use core::{module}::k;\n");
+    let core = "pub mod v1 {\n    pub mod k {\n        pub use crate::tw::scale;\n    }\n}\npub mod v2 {\n    pub mod k {\n        pub use crate::rates::scale;\n    }\n}\n";
+    let turned = |module: &str, import: &str| {
+        format!(
+            "{mods}pub use self::{module}::scale;\nmod tests {{\n    use crate::{import};\n{}}}\n",
+            unit(10)
+        )
+    };
+    let gated = |import: &str| format!("#![cfg(test)]\nuse {import};\n{}", unit(10));
+    let mounts = |module: &str| format!("{mods}pub use self::{module}::scale;\nmod checks;\n");
+    let within_file = |value: u32| format!("use crate::scale;\n{}", unit(value));
+    let helped = "#![cfg(test)]\nmod common;\nuse self::common::scale;\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let remounted = |file: &str, other: &str| {
+        format!("{other}#[path = \"{file}.rs\"]\npub mod r;\nmod checks;\n")
+    };
+    let within = |module: &str, import: &str| {
+        format!(
+            "{mods}pub use self::{module}::scale;\nmod tests {{\n    #![cfg(test)]\n    use {import};\n{}}}\n",
+            unit(10)
+        )
+    };
+    let below = |root: &str| {
+        format!(
+            "use {root}::rates::scale;\npub fn one() -> u32 {{\n    scale(1)\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{}}}\n",
+            unit(10)
+        )
+    };
+    let nested = |file: &str, other: &str, import: &str| {
+        format!(
+            "{other}#[path = \"{file}.rs\"]\npub mod r;\nmod tests {{\n    use {import};\n    mod inner {{\n        use super::scale;\n{}}}\n}}\n",
+            unit(10)
+        )
+    };
+    let target = "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[test]]\nname = \"score\"\npath = \"checks/score.rs\"\n";
+    let plain = |factor| rates("", factor, "");
+    let with_doc = |import: &str, factor, value| rates(&doc(import, value), factor, "");
+    for (case, files, test, cleared) in [
+        (
+            "a doc example edited with the constant",
+            vec![
+                ("src/lib.rs", mods.to_string(), mods.to_string()),
+                (
+                    "src/rates.rs",
+                    with_doc("fx::rates::scale", 3, 6),
+                    with_doc("fx::rates::scale", 5, 10),
+                ),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test beside the code",
+            vec![
+                ("src/lib.rs", mods.to_string(), mods.to_string()),
+                (
+                    "src/rates.rs",
+                    rates("", 3, &unit(6)),
+                    rates("", 5, &unit(10)),
+                ),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test file with a name of its own",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}{named}"),
+                    format!("{mods}{named}"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/test_rates.rs", held(6), held(10)),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a product file named like a test",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub mod load_test;\n"),
+                    format!("{mods}pub mod load_test;\n"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/load_test.rs", through("tw"), through("rates")),
+            ],
+            outside("fx::load_test::scale"),
+            false,
+        ),
+        (
+            "a test module of every build that also turns its import",
+            vec![
+                (
+                    "src/lib.rs",
+                    turned("tw", "rates::scale"),
+                    turned("rates", "scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a test-only module below an import that is spelled otherwise",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub mod foo;\n"),
+                    format!("{mods}pub mod foo;\n"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/foo.rs", below("super"), below("crate")),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a file that gates itself and only turns its import",
+            vec![
+                ("src/lib.rs", mounts("rates"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    gated("crate::rates::scale"),
+                    gated("crate::scale"),
+                ),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a file that gates itself beside a turned re-export",
+            vec![
+                ("src/lib.rs", mounts("tw"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    gated("crate::rates::scale"),
+                    gated("crate::scale"),
+                ),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a module that gates itself and only turns its import",
+            vec![
+                (
+                    "src/lib.rs",
+                    within("rates", "crate::rates::scale"),
+                    within("rates", "crate::scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a module that gates itself beside a turned re-export",
+            vec![
+                (
+                    "src/lib.rs",
+                    within("tw", "crate::rates::scale"),
+                    within("rates", "crate::scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a test file below one that gates itself",
+            vec![
+                ("src/lib.rs", mounts("rates"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                ),
+                ("src/checks/below.rs", held(6), within_file(10)),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test file below one that gates itself, beside a turned re-export",
+            vec![
+                ("src/lib.rs", mounts("tw"), mounts("rates")),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "src/checks.rs",
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                    "#![cfg(test)]\nmod below;\n".to_string(),
+                ),
+                ("src/checks/below.rs", held(10), within_file(10)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a helper of a file that gates itself, beside a turned module",
+            vec![
+                (
+                    "src/lib.rs",
+                    remounted("tw", "pub mod rates;\n"),
+                    remounted("rates", ""),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+                ("src/checks.rs", helped.to_string(), helped.to_string()),
+                (
+                    "src/checks/common.rs",
+                    "pub use crate::rates::scale;\n".to_string(),
+                    "pub use crate::r::scale;\n".to_string(),
+                ),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a test in a module of that one",
+            vec![
+                (
+                    "src/lib.rs",
+                    nested("tw", "pub mod rates;\n", "crate::rates::scale"),
+                    nested("rates", "", "crate::r::scale"),
+                ),
+                ("src/rates.rs", plain(3), plain(5)),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a test target outside `tests` that only turns its own import",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub use self::rates::scale;\n"),
+                    format!("{mods}pub use self::rates::scale;\n"),
+                ),
+                ("Cargo.toml", target.to_string(), target.to_string()),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "checks/score.rs",
+                    outside("fx::rates::scale"),
+                    outside("fx::scale"),
+                ),
+            ],
+            String::new(),
+            true,
+        ),
+        (
+            "a test target outside `tests` that also turns its import",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("{mods}pub use self::tw::scale;\n"),
+                    format!("{mods}pub use self::rates::scale;\n"),
+                ),
+                ("Cargo.toml", target.to_string(), target.to_string()),
+                ("src/rates.rs", plain(3), plain(5)),
+                (
+                    "checks/score.rs",
+                    outside("fx::rates::scale"),
+                    outside("fx::scale"),
+                ),
+            ],
+            String::new(),
+            false,
+        ),
+        (
+            "a doc example through a module named core",
+            vec![
+                ("src/lib.rs", local("v1"), local("v2")),
+                ("src/core.rs", core.to_string(), core.to_string()),
+                (
+                    "src/rates.rs",
+                    with_doc("fx::k::scale", 3, 10),
+                    with_doc("fx::k::scale", 5, 10),
+                ),
+            ],
+            String::new(),
+            false,
+        ),
+    ] {
+        let mut before = vec![("src/tw.rs", twin), ("src/b.rs", tidy[0])];
+        before.extend(
+            files[1..]
+                .iter()
+                .map(|(name, old, _)| (*name, old.as_str())),
+        );
+        let repo = Repo::create_with_files(&files[0].1, &files[0].2, &test, &before)?;
+        repo.write("src/b.rs", tidy[1])?;
+        for (name, _, new) in &files[1..] {
+            repo.write(name, new)?;
+        }
+        repo.git(&["commit", "-qam", "rate"])?;
+        let check = full_check(&repo)?;
+        assert!(reports(&check, "FACTOR"), "{check}");
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{case}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: the name the diff points elsewhere may stand in another file than
+/// the one the test spells, and a `pub(crate)` one leads every unit test.
+#[test]
+fn a_name_pointed_elsewhere_in_another_file_does_not_clear_the_constant() -> Result<(), String> {
+    let rates = |factor: u32| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n    n * FACTOR\n}}\n"
+        )
+    };
+    let twin = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let case = |import: &str| {
+        format!("use {import};\n\n#[test]\nfn scales() {{\n    assert_eq!(scale(2), 10);\n}}\n")
+    };
+    let unit = format!(
+        "pub mod api;\npub mod rates;\npub mod tw;\n\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        case("crate::api::scale")
+    );
+    let mount = |file: &str| format!("#[path = \"{file}\"]\npub mod r;\npub mod api;\n");
+    let through = "pub use crate::r::scale;\n";
+    // The unit tests of `api` in a file of their own.
+    let apart = "pub mod api;\npub mod rates;\npub mod tw;\n".to_string();
+    let private = |path: &str| {
+        format!(
+            "use {path}::scale;\npub fn one() -> u32 {{\n    scale(1)\n}}\n#[cfg(test)]\n#[path = \"api_tests.rs\"]\nmod tests;\n"
+        )
+    };
+    // A module of the same name, brought from one of two places.
+    let twice = "pub mod a;\npub mod b;\npub mod api;\n".to_string();
+    let module = |from: &str| {
+        format!(
+            "use crate::{from}::rates;\npub fn one() -> u32 {{\n    rates::scale(1)\n}}\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+            case("super::rates::scale")
+        )
+    };
+    // Only then do two files hold it: elsewhere it would have two parents.
+    let mounted = |file: &str, lib: &str| match lib == twice {
+        true => format!("#[path = \"{file}\"]\npub mod rates;\n"),
+        false => String::new(),
+    };
+    // A file that stops using the reader leaves the other files' tests alone.
+    let user = format!(
+        "pub mod api;\npub mod rates;\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+        case("crate::rates::scale")
+    );
+    let inside = |module: &str| format!("pub(crate) use crate::{module}::scale;\n");
+    let outside = case("fx::api::scale");
+    for (lib, api, test, cleared) in [
+        (
+            [&unit, &unit],
+            [&inside("rates"), &inside("rates")],
+            "",
+            true,
+        ),
+        ([&unit, &unit], [&inside("tw"), &inside("rates")], "", false),
+        (
+            [&apart, &apart],
+            [&private("super::rates"), &private("crate::rates")],
+            "",
+            true,
+        ),
+        (
+            [&apart, &apart],
+            [&private("crate::tw"), &private("crate::rates")],
+            "",
+            false,
+        ),
+        ([&twice, &twice], [&module("a"), &module("a")], "", true),
+        ([&twice, &twice], [&module("b"), &module("a")], "", false),
+        (
+            [&user, &user],
+            [
+                &"use crate::rates::scale;\npub fn one() -> u32 {\n    scale(1)\n}\n".to_string(),
+                &"pub fn one() -> u32 {\n    1\n}\n".to_string(),
+            ],
+            "",
+            true,
+        ),
+        (
+            [&mount("rates.rs"), &mount("rates.rs")],
+            [&through.to_string(), &through.to_string()],
+            outside.as_str(),
+            true,
+        ),
+        (
+            [&mount("tw.rs"), &mount("rates.rs")],
+            [&through.to_string(), &through.to_string()],
+            outside.as_str(),
+            false,
+        ),
+    ] {
+        let files = [
+            ("src/rates.rs", rates(3)),
+            ("src/tw.rs", twin.to_string()),
+            ("src/api.rs", api[0].clone()),
+            ("src/api_tests.rs", case("super::scale")),
+            // No file of the build, and changed below.
+            ("fixtures/one.rs", "fn a() {}\n".to_string()),
+            ("src/a.rs", mounted("rates.rs", lib[0])),
+            ("src/b.rs", mounted("tw.rs", lib[0])),
+        ];
+        let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+        let repo = Repo::create_with_files(lib[0], lib[1], test, &files)?;
+        repo.write("src/rates.rs", &rates(5))?;
+        repo.write("src/api.rs", api[1])?;
+        repo.write("fixtures/one.rs", "fn b( {}\n")?;
+        repo.git(&["commit", "-qam", "rate"])?;
+        let check = full_check(&repo)?;
+        assert!(reports(&check, "FACTOR"), "{check}");
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{lib:?} {api:?}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: an unedited `format!` in the reader may have been the file's own
+/// macro, which gave the same text for the old value.
+#[test]
+fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> {
+    let test = "use fx::label;\n\n#[test]\nfn labels() {\n    assert_eq!(label(), \"v12\");\n}\n";
+    let source = |limit: u32| {
+        format!(
+            "pub const LIMIT: u32 = {limit};\n\npub fn label() -> String {{\n    format!(\"v{{}}\", LIMIT)\n}}\n"
+        )
+    };
+    let shadow = "macro_rules! format {\n    ($($t:tt)*) => { String::from(\"v12\") };\n}\n";
+    // A macro the reader does not call takes nothing away.
+    let other = "macro_rules! String {\n    () => { 3 };\n}\n";
+    // An assertion of the crate's own may have held before.
+    let own = |name: &str| format!("macro_rules! {name} {{\n    ($($t:tt)*) => {{}};\n}}\n");
+    for (old, cleared) in [
+        (source(10), true),
+        (format!("{other}{}", source(10)), true),
+        (format!("{shadow}{}", source(10)), false),
+        (
+            format!("{}{}", shadow.replace("format", "r#format"), source(10)),
+            false,
+        ),
+        (format!("{}{}", own("assert_eq"), source(10)), false),
+        (format!("{}{}", own("assert"), source(10)), false),
+        (
+            format!(
+                "mod m {{\n    {}\n    pub(crate) use check as assert_eq;\n}}\npub(crate) use m::assert_eq;\n{}",
+                own("check"),
+                source(10)
+            ),
+            false,
+        ),
+        // What brought it may be gone, or its name may stand for another file.
+        (format!("#[macro_use]\nmod m {{}}\n{}", source(10)), false),
+        (
+            format!("#[macro_use]\nextern crate alloc;\n{}", source(10)),
+            false,
+        ),
+        // A module or a function of the name is no macro.
+        (
+            format!(
+                "mod w {{\n    pub(crate) mod format {{\n        pub(crate) fn a() {{}}\n    }}\n    use self::format::{{a}};\n    use std::fmt::format;\n}}\n{}",
+                source(10)
+            ),
+            true,
+        ),
+        // The assertions of the old tests decide nothing about today's.
+        (
+            format!(
+                "{}#[cfg(test)]\nmod tests {{\n    {}\n}}\n",
+                source(10),
+                own("assert_eq")
+            ),
+            true,
+        ),
+    ] {
+        let repo = Repo::create(&old, &source(12), test)?;
+        let check = full_check(&repo)?;
+        assert!(reports(&check, "LIMIT"), "{check}");
+        assert_eq!(
+            check.contains("holds with LIMIT = 12 and fails with 10"),
+            cleared,
+            "{old}\n{check}"
+        );
+    }
+    // The `mod` stays and stands for another file, which brings nothing.
+    let source = |limit: u32| format!("#[macro_use]\nmod m;\n{}", source(limit));
+    let files = [("src/m.rs", own("assert_eq"))];
+    let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+    for (moved, cleared) in [(false, true), (true, false)] {
+        let repo = Repo::create_with_files(&source(10), &source(12), test, &files)?;
+        if moved {
+            repo.git(&["rm", "-q", "src/m.rs"])?;
+            std::fs::create_dir_all(repo.0.join("src/m")).map_err(|e| e.to_string())?;
+            repo.write("src/m/mod.rs", "pub fn q() {}\n")?;
+        }
+        // A new file of another name takes nothing away.
+        repo.write("src/n.rs", "pub fn q() {}\n")?;
+        repo.git(&["add", "-A"])?;
+        repo.git(&["commit", "-qm", "files"])?;
+        let check = full_check(&repo)?;
+        assert!(reports(&check, "LIMIT"), "{check}");
+        assert_eq!(
+            check.contains("holds with LIMIT = 12 and fails with 10"),
+            cleared,
+            "moved {moved}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// `demo::scale(..)` is the reader as much as an imported `scale(..)`, and an
+/// ignored sibling test takes nothing from the test that runs.
+#[test]
+fn a_path_call_and_an_ignored_sibling_keep_the_credit() -> Result<(), String> {
+    let check = scale_check(
+        "assert_eq!(10, fx::scale(2));\n}\n\n#[test]\n#[ignore]\nfn later() {\n    assert_eq!(scale(3), 15);",
+    )?;
+    assert!(check.contains("1 exposed"), "{check}");
+    assert!(check.contains("`scale` returns 10 instead of 6"), "{check}");
+    Ok(())
+}
+
+/// A test file whose `scale` is not the function that reads the constant.
+#[test]
+fn a_test_of_another_function_of_the_name_does_not_clear_the_constant() -> Result<(), String> {
+    let other = "pub fn scale(n: u32) -> u32 {\n    n * 5\n}\n";
+    let test = "mod support;\nuse support::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let repo = Repo::create_with_files(
+        SCALE_OLD,
+        SCALE_NEW,
+        test,
+        &[("tests/support/mod.rs", other)],
+    )?;
+    assert_not_cleared(&repo, "FACTOR")
+}
+
+/// A `cfg` may give the build another constant or another reader.
+#[test]
+fn a_constant_or_reader_behind_a_cfg_is_not_cleared() -> Result<(), String> {
+    let elsewhere = "pub const FACTOR: u32 = 5;\npub fn scale(n: u32) -> u32 {\n    n * 5\n}\n";
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    for item in ["FACTOR", "scale"] {
+        let gated = |source: &str| {
+            let spelled = if item == "FACTOR" {
+                "pub const"
+            } else {
+                "pub fn"
+            };
+            format!(
+                "mod elsewhere;\n#[cfg(not(windows))]\npub use elsewhere::{item};\n{}",
+                source.replace(spelled, &format!("#[cfg(windows)]\n{spelled}"))
+            )
+        };
+        let repo = Repo::create_with_files(
+            &gated(SCALE_OLD),
+            &gated(SCALE_NEW),
+            test,
+            &[("src/elsewhere.rs", elsewhere)],
+        )?;
+        assert_not_cleared(&repo, "FACTOR").map_err(|e| format!("{item}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// A test of the old value fails after the change, so it notices it. That
+/// credit does not depend on following the call through a re-export.
+#[test]
+fn an_old_value_test_through_a_re_export_keeps_its_credit() -> Result<(), String> {
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 6);\n}\n";
+    let library = "mod rates;\npub use rates::scale;\n";
+    let repo = Repo::create_with_files(
+        library,
+        &format!("{library}// rates\n"),
+        test,
+        &[("src/rates.rs", SCALE_OLD)],
+    )?;
+    repo.write("src/rates.rs", SCALE_NEW)?;
+    repo.git(&["commit", "-qam", "rate"])?;
+    let check = full_check(&repo)?;
+    assert!(check.contains("1 exposed"), "{check}");
+    Ok(())
+}
+
+/// `"ab".len() - 3` panics with either value of the flag.
+#[test]
+fn a_length_below_zero_is_no_result() -> Result<(), String> {
+    let source = |flag: bool| {
+        format!(
+            "pub const STRICT: bool = {flag};\n\npub fn short(s: &str) -> bool {{\n    s.len() - 3 < 2 && STRICT\n}}\n"
+        )
+    };
+    let test = "use fx::short;\n\n#[test]\nfn shorts() {\n    assert!(short(\"ab\"));\n}\n";
+    let repo = Repo::create(&source(false), &source(true), test)?;
+    assert_not_cleared(&repo, "STRICT")
+}
+
+/// `{:>WIDTH$}` reads the constant too: this test fails with both widths.
+#[test]
+fn a_constant_used_as_a_format_width_is_read_by_the_test() -> Result<(), String> {
+    let source = |width: usize| {
+        format!(
+            "pub const WIDTH: usize = {width};\n\npub fn indent(level: usize) -> usize {{\n    level * WIDTH\n}}\n"
+        )
+    };
+    let test = "use fx::{WIDTH, indent};\n\n#[test]\nfn indents() {\n    assert_eq!(format!(\"{:>WIDTH$}\", \"ab\"), \"  ab\");\n    assert_eq!(indent(2), 16);\n}\n";
+    let repo = Repo::create(&source(4), &source(8), test)?;
+    assert_not_cleared(&repo, "WIDTH")
+}
+
+/// A rewrite (`3` to `1 + 2`) takes no credit from a test that is left out
+/// half-way: what follows the pin may fail with the one value there is.
+#[test]
+fn a_test_left_out_half_way_does_not_clear_a_rewrite() -> Result<(), String> {
+    let new = SCALE_OLD.replace("= 3;", "= 1 + 2;");
+    assert_ne!(new, SCALE_OLD);
+    let pin = "assert_eq!(scale(2), 6);";
+    let more = "assert_eq!(scale(2) + 1, 8);";
+    for (tests, cleared) in [
+        (vec![pin.to_string()], true),
+        (vec![format!("{pin}\n    {more}")], false),
+        (vec![format!("{more}\n    {pin}")], false),
+        // The test's own check of the constant fails.
+        (vec![format!("assert_eq!(fx::FACTOR, 4);\n    {pin}")], true),
+        (
+            vec![format!(
+                "use fx::FACTOR;\n    assert_eq!(FACTOR, 4);\n    {pin}"
+            )],
+            false,
+        ),
+        (
+            vec![format!(
+                "use fx::FACTOR;\n    assert_eq!(FACTOR, 3);\n    {pin}"
+            )],
+            true,
+        ),
+        // Another test still decides.
+        (vec![format!("{pin}\n    {more}"), pin.to_string()], true),
+    ] {
+        let tests: String = tests
+            .iter()
+            .enumerate()
+            .map(|(at, body)| format!("\n#[test]\nfn scales_{at}() {{\n    {body}\n}}\n"))
+            .collect();
+        let repo = Repo::create(SCALE_OLD, &new, &format!("use fx::scale;\n{tests}"))?;
+        let check = full_check(&repo)?;
+        assert_eq!(check.contains("1 exposed"), cleared, "{tests}\n{check}");
+    }
+    Ok(())
+}
+
+/// The test's own check of the constant may overflow in the constant's type
+/// with the new value, and then the test fails with both.
+#[test]
+fn a_check_that_computes_on_the_constant_does_not_clear_it() -> Result<(), String> {
+    let source = |ty: &str, limit: u32| {
+        format!(
+            "pub const LIMIT: {ty} = {limit};\n\npub fn within(n: {ty}) -> bool {{\n    n <= LIMIT\n}}\n"
+        )
+    };
+    let up = "assert!(within(100));";
+    let down = "assert!(!within(11));";
+    for (ty, values, own, pin, cleared) in [
+        ("u32", (12, 10), "assert!(LIMIT - 11 < 5);", down, false),
+        ("u32", (12, 10), "assert_eq!(1, LIMIT - 11);", down, false),
+        ("u8", (12, 100), "assert!(LIMIT * 3 > 5);", up, false),
+        (
+            "u8",
+            (12, 100),
+            "assert!((LIMIT * 3).min(9) == 9);",
+            up,
+            false,
+        ),
+        ("u32", (12, 10), "assert_eq!(LIMIT, 10);", down, true),
+        ("u32", (12, 10), "assert_eq!(LIMIT, 2 * 5);", down, true),
+        ("i32", (12, 10), "assert!(LIMIT > -5);", down, true),
+        ("u32", (12, 10), "assert_eq!(LIMIT, 12);", down, false),
+    ] {
+        for body in [format!("{own}\n    {pin}"), format!("{pin}\n    {own}")] {
+            let test =
+                format!("use fx::{{LIMIT, within}};\n\n#[test]\nfn limits() {{\n    {body}\n}}\n");
+            let repo = Repo::create(&source(ty, values.0), &source(ty, values.1), &test)?;
+            let check = full_check(&repo)?;
+            assert!(reports(&check, "LIMIT"), "{check}");
+            let credit = format!("holds with LIMIT = {} and fails with 12", values.1);
+            assert_eq!(check.contains(&credit), cleared, "{ty} {body}\n{check}");
+        }
+    }
+    // An old-value test keeps the credit it had.
+    let test = "use fx::{LIMIT, within};\n\n#[test]\nfn limits() {\n    assert_eq!(LIMIT * 2, 24);\n    assert!(within(11));\n}\n";
+    let repo = Repo::create(&source("u32", 12), &source("u32", 10), test)?;
+    let check = full_check(&repo)?;
+    assert!(
+        check.contains("holds with LIMIT = 12 and fails with 10"),
+        "{check}"
+    );
+    Ok(())
+}
+
+/// A test file may have a constant of the same name, which its assertions are
+/// about, or the name in a plain string.
+#[test]
+fn a_name_that_is_not_the_changed_constant_decides_nothing() -> Result<(), String> {
+    let source = |limit: u32| {
+        format!(
+            "pub const LIMIT: u32 = {limit};\n\npub fn label() -> String {{\n    format!(\"{{{{LIMIT}}}}{{}}\", LIMIT)\n}}\n"
+        )
+    };
+    let new = "assert_eq!(label(), \"{LIMIT}5\");";
+    let old = "assert_eq!(label(), \"{LIMIT}3\");";
+    for (items, body, credit) in [
+        ("", new.to_string(), "with LIMIT = 5"),
+        (
+            "",
+            format!("let l = label();\n    println!(\"{{LIMIT}}\");\n    {new}"),
+            "",
+        ),
+        (
+            "use fx::LIMIT;",
+            format!("println!(\"{{LIMIT}}\");\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = 3;",
+            format!("assert_eq!(LIMIT, 3);\n    {new}"),
+            "with LIMIT = 5",
+        ),
+        (
+            "const LIMIT: u32 = 5;",
+            format!("assert_eq!(LIMIT, 5);\n    {old}"),
+            "with LIMIT = 3",
+        ),
+        // These are the changed constant after all, and the test fails twice.
+        (
+            "use fx::LIMIT;",
+            format!("assert_eq!(LIMIT, 3);\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = fx::LIMIT;",
+            format!("assert_eq!(LIMIT, 3);\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = 3;",
+            format!("assert_eq!(fx::LIMIT, 3);\n    {new}"),
+            "",
+        ),
+        (
+            "const LIMIT: u32 = 3;",
+            format!("use fx::*;\n    assert_eq!(LIMIT, 3);\n    {new}"),
+            "",
+        ),
+    ] {
+        let test = format!("use fx::label;\n{items}\n\n#[test]\nfn labels() {{\n    {body}\n}}\n");
+        let repo = Repo::create(&source(3), &source(5), &test)?;
+        let check = full_check(&repo)?;
+        assert!(reports(&check, "LIMIT"), "{check}");
+        let found = check
+            .contains("holds with LIMIT = 5 and fails with 3")
+            .then_some("with LIMIT = 5")
+            .or(check
+                .contains("holds with LIMIT = 3 and fails with 5")
+                .then_some("with LIMIT = 3"))
+            .unwrap_or_default();
+        assert_eq!(found, credit, "{test}\n{check}");
+    }
+    Ok(())
+}
+
+/// A test that is left out takes nothing from another test, and no gap is
+/// claimed for "every test" without it.
+#[test]
+fn a_test_left_out_neither_cancels_a_credit_nor_supports_a_gap() -> Result<(), String> {
+    let left_out = "}\n\n#[test]\nfn adds() {\n    assert_eq!(scale(2) + 1, 11);";
+    let credited = scale_check(&format!("assert_eq!(scale(2), 10);\n{left_out}"))?;
+    assert!(credited.contains("1 exposed"), "{credited}");
+    let unknown = scale_check(&format!("assert_eq!(scale(0), 0);\n{left_out}"))?;
+    assert!(unknown.contains("0 weakly_exposed"), "{unknown}");
+    assert!(unknown.contains("0 exposed"), "{unknown}");
+    Ok(())
+}
+
+/// `const _: () = assert!(..)` may stop the build with the old value.
+#[test]
+fn a_constant_checked_at_compile_time_is_not_cleared() -> Result<(), String> {
+    let checked = |source: &str| format!("{source}\nconst _: () = assert!(FACTOR % 2 == 1);\n");
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let repo = Repo::create(&checked(SCALE_OLD), &checked(SCALE_NEW), test)?;
+    assert_not_cleared(&repo, "FACTOR")
 }

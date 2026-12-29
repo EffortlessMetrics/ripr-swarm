@@ -1503,8 +1503,9 @@ fn normal_path_oracle_does_not_credit_the_changed_error_path_summary() -> Result
         "        raise KeyError(\"empty\")",
     )?;
     // The exact value assertion observes another behavior family, so it is
-    // neither the row's oracle nor credited as a strong-but-orthogonal
-    // observer: the finding names the missing exception discriminator (#5572).
+    // not credited as a strong-but-orthogonal observer: the finding names the
+    // missing exception discriminator (#5572) and the row shows the assertion
+    // ungraded (#20254).
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(finding.ripr.reveal.discriminate.state, StageState::Weak);
     assert_eq!(
@@ -1512,7 +1513,14 @@ fn normal_path_oracle_does_not_credit_the_changed_error_path_summary() -> Result
         "Python preview adapter found no strong discriminator; missing proof: `raises KeyError matching \"empty\"`."
     );
     assert_eq!(finding.related_tests.len(), 1);
-    assert_eq!(finding.related_tests[0].oracle, None);
+    assert_eq!(
+        finding.related_tests[0].oracle.as_deref(),
+        Some("assert parse(\"42\") == 42")
+    );
+    assert_eq!(
+        finding.related_tests[0].miss,
+        Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
     assert_eq!(
         finding.related_tests[0].oracle_strength,
         OracleStrength::Unknown
@@ -2961,6 +2969,42 @@ fn module_qualified_and_result_local_owner_output_is_observed() -> Result<(), St
             "{tests}: {finding:?}"
         );
     }
+    Ok(())
+}
+
+/// #22151: when a listed strong assertion is marked "could not confirm", the
+/// reason says so and names the test. It must not say the assertion misses the
+/// owner's output. An assertion on something else keeps the plain request.
+#[test]
+fn an_unconfirmed_strong_assertion_is_not_called_blind() -> Result<(), String> {
+    let source = "def pair(n):\n    return [1, n]\n";
+    let classify =
+        |tests: &str| classify_case(source, tests, 2, "    return [n, 1]", "    return [1, n]");
+    let unconfirmed = classify(
+        "from src.subject import pair\n\ndef test_pair():\n    assert sorted(pair(2)) == [1, 2]\n",
+    )?;
+    assert_eq!(unconfirmed.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        unconfirmed.related_tests[0].miss,
+        Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
+    assert_eq!(
+        unconfirmed.missing,
+        vec![
+            "A strong Python oracle reaches `pair`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_pair` (tests/test_subject.py:3); if it still passes, check that a test runs `pair`, and add an assertion that fails when the line is wrong.".to_string()
+        ]
+    );
+
+    let elsewhere = classify(
+        "from src.subject import pair\n\ndef test_pair():\n    pair(2)\n    total = 1 + 1\n    assert total == 2\n",
+    )?;
+    assert_eq!(elsewhere.class, ExposureClass::WeaklyExposed);
+    assert_eq!(elsewhere.related_tests[0].miss, None);
+    assert!(
+        elsewhere.missing[0].contains("does not observe the changed owner's output"),
+        "{:?}",
+        elsewhere.missing
+    );
     Ok(())
 }
 
@@ -5236,6 +5280,71 @@ fn message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise() -> 
     Ok(())
 }
 
+// #17016: when the unchanged sibling raise carries the same OLD message, a
+// stale pattern can pass on that sibling without executing the edited raise.
+const SAME_MESSAGE_SIBLING_SOURCE: &str = "def check(x):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    if x > 9:\n        raise ValueError(\"negative value: must be at least zero\")\n    return x\n";
+
+#[test]
+fn same_message_sibling_pattern_without_raise_reach_is_weakly_exposed() -> Result<(), String> {
+    for tests in [
+        // The input intentionally cannot be read: static evidence knows the
+        // assertion may hit either raise, so the stale pattern must not credit
+        // the edited one.
+        "import unittest\nfrom src.subject import check\n\nclass T(unittest.TestCase):\n    def test_large(self):\n        self.assertRaisesRegex(ValueError, \"at least zero\", lambda: check(int(\"10\")))\n",
+        "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        check(int(\"10\"))\n",
+        // A local alias row is not resolved by the call-row reader. Withhold
+        // credit rather than letting a later direct call that the first raise
+        // may prevent from running prove reach.
+        "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        runner = check\n        runner(int(\"10\"))\n        check(-1)\n",
+    ] {
+        let finding = classify_message_change(SAME_MESSAGE_SIBLING_SOURCE, tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{tests}: {finding:?}"
+        );
+        let reason = missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+            .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+        assert!(reason.contains("unchanged sibling raise"), "{reason}");
+        assert!(reason.contains("`at least zero`"), "{reason}");
+    }
+    Ok(())
+}
+
+#[test]
+fn chained_same_message_sibling_without_raise_reach_is_weakly_exposed() -> Result<(), String> {
+    // #17016 review: `from None` only changes the traceback; the unchanged
+    // sibling still raises `ValueError` with the old message.
+    let source = SAME_MESSAGE_SIBLING_SOURCE.replace(
+        "raise ValueError(\"negative value: must be at least zero\")",
+        "raise ValueError(\"negative value: must be at least zero\") from None",
+    );
+    if !source.contains("from None") {
+        return Err("fixture rewrite did not apply".to_string());
+    }
+    let finding = classify_message_change(
+        &source,
+        "import pytest\nfrom src.subject import check\n\ndef test_large():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        check(int(\"10\"))\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let reason = missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+        .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+    assert!(reason.contains("unchanged sibling raise"), "{reason}");
+    Ok(())
+}
+
+#[test]
+fn same_message_sibling_pattern_reaching_the_changed_raise_stays_exposed() -> Result<(), String> {
+    // `check(-1)` provably enters the edited `x < 0` arm, so the stale pattern
+    // really does discriminate the message edit even though the sibling exists.
+    let finding = classify_message_change(
+        SAME_MESSAGE_SIBLING_SOURCE,
+        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=\"at least zero\"):\n        check(-1)\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 #[test]
 fn sibling_raise_pattern_fails_open_when_str_may_not_be_the_message() -> Result<(), String> {
     // A custom class that defines `__str__` (an empty one keeps the message,
@@ -5696,23 +5805,33 @@ fn local_message_change_under_a_pattern_that_fits_both_messages_is_weakly_expose
 }
 
 #[test]
-fn local_message_change_keeps_its_analysis_shape_and_card_wording() -> Result<(), String> {
-    // #13587: a finding that carries a missing discriminator feeds the repair
-    // card, whose wording keys on the family, so it keeps the analysis family
-    // and gap id; a message pin must never read as an "exact return-value
-    // assertion". The #9185 verdict and credit do not move either.
+fn local_message_change_is_an_error_path_gap_open_and_closed() -> Result<(), String> {
+    // #20586: the repair card's wording and the gap id key on the family. A
+    // message only a raise reads is an exception, so the card asks for one and
+    // the gap keeps its id once a test closes it. The #9185 verdict and credit
+    // do not move.
     let finding = classify_local_message_change(LOCAL_SOURCE, MATCH_NEGATIVE_TEST)?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     assert!(
         missing_boundary(&finding, "message \"negative value: must be at most zero\"").is_some(),
         "{finding:?}"
     );
-    assert_eq!(finding.probe.family, crate::domain::ProbeFamily::Predicate);
+    assert_eq!(finding.probe.family, crate::domain::ProbeFamily::ErrorPath);
     let gap = finding
         .canonical_gap
         .as_ref()
         .ok_or_else(|| "canonical gap".to_string())?;
-    assert_eq!(gap.behavior_kind, "predicate_boundary");
+    assert_eq!(gap.behavior_kind, "exception_path");
+    let closed = classify_local_message_change(
+        LOCAL_SOURCE,
+        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=\"at most zero\"):\n        check(-1)\n",
+    )?;
+    assert_eq!(closed.class, ExposureClass::Exposed, "{closed:?}");
+    assert_eq!(
+        closed.canonical_gap.as_ref().map(|closed| &closed.id),
+        Some(&gap.id),
+        "one name, open or closed"
+    );
     Ok(())
 }
 
@@ -9381,4 +9500,261 @@ fn two_step_message_reads_the_wrapping_block_around_its_raise() -> Result<(), St
         assert_eq!(finding.class, class, "{shape}: {finding:?}");
     }
     Ok(())
+}
+
+// #18100 J2, adapted from CTFd's country-code validator. The two accepted
+// country codes fall through to None on both versions; the empty code raises
+// on the new side and the newly accepted code raises on the old side.
+#[test]
+fn direct_none_identity_uses_the_actual_return_or_raise() -> Result<(), String> {
+    let source = "def validate(code):\n    if code == 'x':\n        return\n    if code not in ('US', 'DE'):\n        raise ValueError('invalid')\n";
+    for (pin, strength, expected) in [
+        (
+            "assert validate('') is None",
+            OracleStrength::Strong,
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert None is validate('x'), 'expected a normal return'",
+            OracleStrength::Strong,
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert validate('US') is None",
+            OracleStrength::Strong,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert validate('US') is not None",
+            OracleStrength::Weak,
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = none_identity_case(source, 2, "    if code == '':", pin)?;
+        assert_eq!(finding.class, expected, "{pin}: {finding:?}");
+        assert_eq!(finding.related_tests[0].oracle_strength, strength, "{pin}");
+    }
+    for pin in [
+        r#"assert validate("\x78") is None"#,
+        "assert validate('' 'x') is None",
+        "assert validate('') is None  # normal return",
+        "note = 'préface'; assert validate('') is None",
+        "assert (\n        validate('')\n        is None\n    )",
+        "assert validate(\n        ''\n    ) is None",
+    ] {
+        let defaulted = source.replace("def validate(code):", "def validate(code='US'):");
+        let finding = none_identity_case(&defaulted, 2, "    if code == '':", pin)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{pin}: {finding:?}");
+    }
+    for pin in [
+        "try:\n        assert validate('') is None\n    except ValueError:\n        pass",
+        "with silence(ValueError):\n        assert validate('') is None",
+        "if True:\n        return\n    assert validate('') is None",
+        "for _ in (1,):\n        return\n    assert validate('') is None",
+    ] {
+        let finding = none_identity_case(source, 2, "    if code == '':", pin)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{pin}: {finding:?}");
+    }
+    let same = none_identity_case(
+        source,
+        2,
+        "    if code == '':",
+        "assert validate('US') is None",
+    )?;
+    assert!(
+        same.missing.iter().any(|reason| {
+            reason.contains("same assertion result")
+                && reason.contains("assert validate('') is None")
+                && reason.contains("passes before the edit")
+        }),
+        "{}",
+        same.missing.join("\n")
+    );
+    let wider = "def validate(code):\n    if code in ('US', 'DE'):\n        return None\n    raise ValueError('invalid')\n";
+    let now_accepted = none_identity_case(
+        wider,
+        2,
+        "    if code in ('US',):",
+        "assert validate('US') is None",
+    )?;
+    assert!(
+        now_accepted.missing.iter().any(|reason| {
+            reason.contains("assert validate('DE') is None")
+                && reason.contains("passes after the edit")
+        }),
+        "{}",
+        now_accepted.missing.join("\n")
+    );
+    let equivalent =
+        "def validate(code):\n    if code == 'x':\n        return None\n    return None\n";
+    let unchanged = none_identity_case(
+        equivalent,
+        2,
+        "    if code == '':",
+        "assert validate('US') is None",
+    )?;
+    assert!(
+        unchanged
+            .missing
+            .iter()
+            .any(|reason| reason.ends_with("same assertion result on both versions.")),
+        "{}",
+        unchanged.missing.join("\n")
+    );
+    // CTFd's full validator uses an imported lookup after the first guard.
+    // The direct return pin already exists even when that path is unreadable.
+    let opaque = "from countries import lookup\n\ndef validate(code):\n    if code.strip() == 'x':\n        return\n    if lookup(code) is None:\n        raise ValueError('invalid')\n";
+    let finding = none_identity_case(
+        opaque,
+        4,
+        "    if code.strip() == '':",
+        "assert validate('') is None",
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::UnsupportedSyntax)
+    );
+    assert!(finding.activation.missing_discriminators.is_empty());
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("suggested_test_file: ")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+#[test]
+fn direct_none_identity_never_confuses_a_side_effect_with_the_return() -> Result<(), String> {
+    for (source, line, old, pin, expected) in [
+        (
+            "def validate(code):\n    return 1\n",
+            2,
+            "    return None",
+            "assert validate('') is None",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def validate(code):\n    return 2\n",
+            2,
+            "    return 1",
+            "assert validate('') is None",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "def validate(code):\n    print('b')\n",
+            2,
+            "    print('a')",
+            "assert validate('') is None",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "def validate(code):\n    if code == 'x':\n        return None\n    return None\n",
+            2,
+            "    if code == '':",
+            "assert validate('') is None",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "def validate(code):\n    return 1\n",
+            2,
+            "    return None",
+            "assert other(validate('')) is None",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = none_identity_case(source, line, old, pin)?;
+        assert_eq!(finding.class, expected, "{source}\n{pin}: {finding:?}");
+    }
+    Ok(())
+}
+
+// #18100 J2 review: a guard edit that makes the call raise a runner skip
+// turns the exact None pin into a skipped test, not a failing one, so the
+// raise is not an observed difference. Only an ordinary builtin failure,
+// raised with literal arguments and no cause, from a module that does not
+// rebind the name, counts as the call not returning None.
+#[test]
+fn direct_none_identity_does_not_read_a_skip_raise_as_a_failure() -> Result<(), String> {
+    let shaped = |raise: &str| {
+        format!(
+            "import unittest\nimport pytest\n\nclass Unavailable(unittest.SkipTest):\n    pass\n\ndef validate(region):\n    if region == 'US':\n        {raise}\n    return None\n"
+        )
+    };
+    let positive = shaped("raise ValueError('region unavailable')");
+    let finding = none_identity_case(
+        &positive,
+        8,
+        "    if region == 'CA':",
+        "assert validate('US') is None",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "control: {finding:?}"
+    );
+    for raise in [
+        "raise unittest.SkipTest('region unavailable')",
+        "raise Unavailable('region unavailable')",
+        "raise pytest.skip.Exception('region unavailable')",
+        "raise",
+        "raise ValueError(str(region))",
+        "raise ValueError('x') from Unavailable()",
+        "raise SystemExit(0)",
+    ] {
+        let finding = none_identity_case(
+            &shaped(raise),
+            8,
+            "    if region == 'CA':",
+            "assert validate('US') is None",
+        )?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{raise}: {finding:?}"
+        );
+    }
+    let rebound = positive.replacen(
+        "import pytest\n",
+        "import pytest\nValueError = unittest.SkipTest\n",
+        1,
+    );
+    let finding = none_identity_case(
+        &rebound,
+        9,
+        "    if region == 'CA':",
+        "assert validate('US') is None",
+    )?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::Exposed,
+        "rebound ValueError: {finding:?}"
+    );
+    Ok(())
+}
+
+fn none_identity_case(source: &str, line: usize, old: &str, pin: &str) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let tests = format!(
+        "from src.subject import validate\n\ndef other(*args):\n    return None\n\ndef test_validate():\n    {pin}\n"
+    );
+    let tests = extract_tests(Path::new("tests/test_subject.py"), &tests);
+    assert_eq!(tests.len(), 1);
+    super::classify_change_with_context(
+        file,
+        line,
+        source.lines().nth(line - 1).ok_or("missing changed line")?,
+        Some(old),
+        &extract_owners(file, source),
+        &tests,
+        super::PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..Default::default()
+        },
+        Some(source),
+    )
+    .ok_or_else(|| "expected a finding for the validator".to_owned())
 }

@@ -397,6 +397,14 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     super::super::fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
         crate::analysis::disk_spelling::exists_exactly(&root.join(path))
     });
+    // #20397 review: a module-level route client is kept only after the
+    // fixture pass rules out a fixture that patches it. This pipeline attaches
+    // no fixture definitions, so it reads no module-level client.
+    for test in &mut all_tests {
+        if !test.constant_rebinding.module_route_clients.is_empty() {
+            test.constant_rebinding.module_route_clients = Default::default();
+        }
+    }
     super::super::module_constants::apply_foreign_module_attribute_writes(
         &mut all_tests,
         &module_attribute_writes,
@@ -786,11 +794,35 @@ fn rival_definition_index(
                 .insert(import.imported.as_str());
         }
     }
+    // Every directory above a test, dotted: a test also imports a module by
+    // the name it has below one of these (`charges` for
+    // `projects/orders/charges.py`, #20822).
+    let mut test_dirs: BTreeSet<String> = BTreeSet::new();
+    for test in tests {
+        let mut dir = test.file.parent();
+        while let Some(current) = dir.filter(|dir| !dir.as_os_str().is_empty()) {
+            if !test_dirs.insert(normalized_path(current).replace('/', ".")) {
+                break;
+            }
+            dir = current.parent();
+        }
+    }
     let mut index = RivalDefinitionIndex::default();
     for relative in production_files {
-        let names: BTreeSet<&str> = owner_module_paths(relative)
+        let paths = owner_module_paths(relative);
+        let below_a_test_dir = paths.first().into_iter().flat_map(|full| {
+            full.match_indices('.').filter_map(|(dot, _)| {
+                let (dir, module) = (full.get(..dot)?, full.get(dot + 1..)?);
+                test_dirs
+                    .contains(dir.strip_suffix(".src").unwrap_or(dir))
+                    .then_some(module)
+            })
+        });
+        let names: BTreeSet<&str> = paths
             .iter()
-            .filter_map(|path| names_by_module.get(path.as_str()))
+            .map(String::as_str)
+            .chain(below_a_test_dir)
+            .filter_map(|path| names_by_module.get(path))
             .flatten()
             .copied()
             .collect();
@@ -1036,10 +1068,14 @@ fn build_behavior_item(
         super::super::sink_alignment::AlignmentSite {
             literal_pair: None,
             result_selectors: result_selectors.as_deref(),
+            // Repo mode has no old line, so no `is None` pin can be shown to
+            // discriminate an edit; fail closed (#18100 J2).
+            none_pins: None,
             module_globals: module_globals.as_slice(),
             feeds_return,
             unreturned_field_store: false,
             self_returned_fields: &[],
+            fields_apart: None,
             unread_store: false,
         },
     );

@@ -17,8 +17,9 @@ Most surprises are explained by three parts of the `ripr check` screen.
    or an unexpected `head: HEAD` (committed history only) explains most empty
    results.
 2. **`Analysis outcome:`** says whether the analysis was complete and why the
-   result is what it is. Its `Counts:` line lists changed files, changed
-   lines, candidate lines (changed lines ripr considers) and findings.
+   result is what it is. Its `Counts:` line gives the size of the diff ripr
+   read. It adds candidate lines (changed lines ripr considers) when the
+   `Summary:` line above does not already account for them.
 3. **The exit code.** `0` means the command completed, with or without
    findings. `2` means it could not complete. `3` means ripr declined or a
    gate blocked. See [Exit codes](EXIT_CODES.md).
@@ -42,7 +43,7 @@ Safe next action: you are on `main`, which is the comparison base; edit a tracke
 with a clean tree there is nothing to compare. A plain `ripr check` in the
 default human format analyzes the last commit instead (`--base HEAD~1`) and
 says so on stderr; this message appears for a first commit with no parent.
-With an explicit `--base` on a commit that has a parent, the line instead
+With `--base <base branch>` on a commit that has a parent, the line instead
 suggests `ripr check --base HEAD~1`.
 
 - Edit a tracked file, or switch to your feature branch.
@@ -97,8 +98,9 @@ To enable, append "python" to the existing `languages.enabled` array in the conf
 
 Python and TypeScript are previews. Without a `[languages] enabled` list in
 `ripr.toml` (or with no `ripr.toml` at all), ripr enables them from project
-markers or source under `src/` or `tests/` (Python also reads `test/`); once that list is set, it decides. The
-note prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
+markers or source under `src/` or `tests/` (Python also reads `test/`); once that list is set, it decides. When
+no list is set, the note names the project files and directories ripr looked for at the
+root and did not find. The note also prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
 `[languages]` block to add when it does not. Apply it and run `ripr check`
 again. Results from a preview language are advisory. See
 [language configuration](CONFIGURATION.md#languages).
@@ -145,6 +147,19 @@ still lists the finding so you can see which test it matched. It is static
 evidence, not a test run.
 
 ## ripr stops with an error
+
+### There is no default base
+
+```text
+could not resolve a default base (no origin/main, origin/master, or local main/master found)
+```
+
+Exit code `2`. Without `--base`, `ripr check` looks for `origin`'s default
+branch, then `origin/main`, `origin/master` and a local `main` or `master`;
+this repository has none of them, for example because its trunk has another
+name. Pass `--base <ref>`, or set `base_ref` under `[analysis]` in `ripr.toml`.
+`ripr doctor` still exits `0` here and, once the repository has a commit,
+prints a recommended first command you can run as is.
 
 ### The base does not resolve
 
@@ -230,13 +245,14 @@ Fix: create the directory or pass an existing path with `--root`
 ### The root is a subdirectory of the crate
 
 ```text
-Run ripr from a Cargo workspace root (or restore the missing Cargo.toml), then re-run the analysis.
+has no Cargo.toml of its own, so the path-dependency graph is unavailable: code and tests outside this directory were not analyzed
 ```
 
 The command still exits `0`; the screen reads
 `limitations below (analysis incomplete)`.
 
 `--root` must point at the directory that holds `Cargo.toml`, not at `src`.
+The same message ends with the `ripr check --root` command to run instead.
 When you run `ripr` without `--root` from inside a crate, it finds the
 nearest `Cargo.toml` on its own.
 
