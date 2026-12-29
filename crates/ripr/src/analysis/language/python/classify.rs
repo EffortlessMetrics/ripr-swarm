@@ -2650,14 +2650,16 @@ fn classify_change_for_owner_inner<'a>(
             .or_else(|| {
                 matches!(family, ProbeFamily::Predicate).then(|| {
                     message_pin::guard_raise_match::python_guard_raise_match_gap(
-                        owner,
-                        owner_source,
-                        line,
-                        line_text,
-                        old_line_text,
-                        guard_boundary_evidence.as_ref(),
-                        &related_candidates,
-                        &focus,
+                        &message_pin::guard_raise_match::GuardRaiseMatchGate {
+                            owner,
+                            owner_source,
+                            line,
+                            line_text,
+                            old_line_text,
+                            boundary: guard_boundary_evidence.as_ref(),
+                            related_candidates: &related_candidates,
+                            focus: &focus,
+                        },
                     )
                 })?
             })

@@ -27,39 +27,44 @@ use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{SourceText, line_for_range_start};
 use rustpython_parser::ast::{self, Mod, Stmt};
 
+/// Inputs for [`python_guard_raise_match_gap`].
+pub(in crate::analysis::language::python) struct GuardRaiseMatchGate<'a> {
+    pub(in crate::analysis::language::python) owner: &'a PythonOwner,
+    pub(in crate::analysis::language::python) owner_source: Option<&'a str>,
+    pub(in crate::analysis::language::python) line: usize,
+    pub(in crate::analysis::language::python) line_text: &'a str,
+    pub(in crate::analysis::language::python) old_line_text: Option<&'a str>,
+    pub(in crate::analysis::language::python) boundary: Option<&'a PythonBoundaryEvidence>,
+    pub(in crate::analysis::language::python) related_candidates:
+        &'a [PythonRelatedCandidate<'a>],
+    pub(in crate::analysis::language::python) focus: &'a PythonAssertionFocus,
+}
+
 /// Evidence that every strong error-variant assertion uses a literal `match=`
 /// pattern that accepts both arm messages alike.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "policy:22412: guard-raise match gate matches the other message-pin entry arity"
-)]
 pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
-    owner: &PythonOwner,
-    owner_source: Option<&str>,
-    line: usize,
-    line_text: &str,
-    old_line_text: Option<&str>,
-    boundary: Option<&PythonBoundaryEvidence>,
-    related_candidates: &[PythonRelatedCandidate<'_>],
-    focus: &PythonAssertionFocus,
+    gate: &GuardRaiseMatchGate<'_>,
 ) -> Option<MessagePinGap> {
-    if line_text.trim_start().starts_with("raise ") {
+    if gate.line_text.trim_start().starts_with("raise ") {
         return None;
     }
-    let synthetic_boundary = boundary
+    let synthetic_boundary = gate
+        .boundary
         .cloned()
         .or_else(|| {
-            python_boundary_discriminator(line_text).map(|discriminator| PythonBoundaryEvidence {
-                activation: BoundaryActivation::Missing,
-                observed_calls: ObservedCalls::default(),
-                discriminator: Some(discriminator),
-                observed_values: Vec::new(),
-                reason: String::new(),
+            python_boundary_discriminator(gate.line_text).map(|discriminator| {
+                PythonBoundaryEvidence {
+                    activation: BoundaryActivation::Missing,
+                    observed_calls: ObservedCalls::default(),
+                    discriminator: Some(discriminator),
+                    observed_values: Vec::new(),
+                    reason: String::new(),
+                }
             })
         })
         .or_else(|| {
             let discriminator =
-                python_chained_guard_boundary_discriminator(old_line_text?, line_text)?;
+                python_chained_guard_boundary_discriminator(gate.old_line_text?, gate.line_text)?;
             Some(PythonBoundaryEvidence {
                 activation: BoundaryActivation::Missing,
                 observed_calls: ObservedCalls::default(),
@@ -68,22 +73,22 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
                 reason: String::new(),
             })
         });
-    let boundary = synthetic_boundary.as_ref();
-    let boundary = boundary?;
+    let boundary = synthetic_boundary.as_ref()?;
     let boundary_discriminator = boundary.discriminator.as_deref();
-    let source = owner_source?;
-    let arms = read_guard_arm_messages(owner, source, line)?;
+    let source = gate.owner_source?;
+    let arms = read_guard_arm_messages(gate.owner, source, gate.line)?;
     let mut verdicts: Vec<(String, PatternVerdict)> = Vec::new();
     let mut saw_match = false;
-    for candidate in related_candidates
+    for candidate in gate
+        .related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
     {
-        if !test_places_boundary_call(owner, boundary, candidate.test) {
+        if !test_places_boundary_call(gate.owner, boundary, candidate.test) {
             continue;
         }
         for assertion in &candidate.test.assertions {
-            if !is_strong_error_variant(assertion) || !focus.admits(assertion) {
+            if !is_strong_error_variant(assertion) || !gate.focus.admits(assertion) {
                 continue;
             }
             let pattern = literal_message_pattern(&assertion.text)?;
@@ -91,7 +96,7 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
             let verdict = if raises_assertion_pins_distinguish_arms(assertion, &arms)
                 || witnessed_raises_body_distinguishes(
                     boundary,
-                    owner,
+                    gate.owner,
                     candidate.test,
                     assertion,
                     &arms,
