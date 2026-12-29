@@ -4,7 +4,8 @@
 //! passed as `f(*args)` (#20516), and a changed condition below guards that
 //! let only some calls through (#20517).
 //!
-//! Every refusal case also carries a test that passes its input through a
+//! Added flags beside unchanged comparisons (#22359) use literal calls.
+//! Earlier refusal cases also carry a test that passes its input through a
 //! `*list(args)` row, which the reader cannot see, so a refused shape reads
 //! `weakly_exposed` and only a placed boundary reads `exposed`.
 //!
@@ -553,6 +554,141 @@ fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), Str
         let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");
     }
+    Ok(())
+}
+
+/// Direct assertions for a flag added to an otherwise unchanged length test
+/// (RIPR-SPEC-0028, #22359). The only change is the condition itself.
+fn added_flag(before: &str, after: &str, tests: &str) -> Result<Value, String> {
+    let after = format!("    if {after}:");
+    let owner =
+        format!("def pick(xs, strict=False):\n{after}\n        return 'no'\n    return 'ok'\n");
+    finding(&owner, &format!("    if {before}:"), &after, tests)
+}
+
+#[test]
+fn an_assertion_can_notice_a_flag_beside_an_unchanged_length() -> Result<(), String> {
+    let original = "len(xs) > 2";
+    let changed = "len(xs) > 2 or strict";
+    let tests = "def test_no():\n    assert pick([], True) == 'no'\n\ndef test_ok():\n    assert pick([1]) == 'ok'\n";
+    let found = added_flag(original, changed, tests)?;
+    assert_eq!(
+        found["probe"]["expression"],
+        "    if len(xs) > 2 or strict:"
+    );
+    assert_eq!(found["related_tests_total"], 2);
+    assert_eq!(class(&found), "exposed", "{found}");
+    assert_eq!(
+        found["activation"]["missing_discriminators"],
+        serde_json::json!([])
+    );
+    let unittest = "import unittest\n\nclass Case(unittest.TestCase):\n    def test_no(self):\n        self.assertEqual(pick([], True), 'no')\n";
+    let found = added_flag(original, changed, unittest)?;
+    assert_eq!(class(&found), "exposed", "{found}");
+    for (before, after, argument, expected) in [
+        (
+            "bool(len(xs) > 2)",
+            "bool(len(xs) > 2 or strict)",
+            "[], True",
+            "no",
+        ),
+        (
+            "not (len(xs) > 2)",
+            "not (len(xs) > 2 or strict)",
+            "[], True",
+            "ok",
+        ),
+        (
+            "2 < len(xs)",
+            "strict or 2 < len(xs)",
+            "(1,), strict=True",
+            "no",
+        ),
+        (original, "len(xs) > 2 and strict", "[1, 2, 3]", "ok"),
+        (
+            "len(xs) <= 2",
+            "strict and len(xs) <= 2",
+            "'hi', False",
+            "ok",
+        ),
+    ] {
+        let found = added_flag(before, after, &asserts(&[(argument, expected)]))?;
+        assert_eq!(class(&found), "exposed", "{after}: {found}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_flag_and_length_must_switch_the_same_asserted_call() -> Result<(), String> {
+    let before = "len(xs) > 2";
+    let after = "len(xs) > 2 or strict";
+    for tests in [
+        asserts(&[("[1, 2, 3], True", "no"), ("[], False", "ok")]),
+        asserts(&[("[], True", "neither")]),
+        "def test_msg():\n    assert pick([1]) == 'ok', pick([], True)\n".into(),
+        "import unittest\n\nclass Case(unittest.TestCase):\n    def test_msg(self):\n        self.assertEqual(pick([1]), 'ok', msg=pick([], True))\n".into(),
+        "def test_unused():\n    pick([], True)\n    assert pick([1]) == 'ok'\n".into(),
+        "def test_type():\n    assert isinstance(pick([], True), str) is True\n".into(),
+        "def test_same():\n    assert (pick([1]), pick([], True))[0] == 'ok'\n".into(),
+        asserts(&[("[], True", "no"), ("[1]", "neither")]),
+    ] {
+        let found = added_flag(before, after, &tests)?;
+        assert_eq!(class(&found), "weakly_exposed", "{tests}: {found}");
+    }
+    let found = added_flag(
+        before,
+        after,
+        &asserts(&[("[1]", "ok"), ("[], True", "no")]),
+    )?;
+    assert_eq!(class(&found), "exposed", "{found}");
+    for (before, after, argument, result) in [
+        (
+            "bool(len(xs) > 2)",
+            "bool(len(xs) > 2 or strict)",
+            "[1,2,3], True",
+            "no",
+        ),
+        (
+            "not (len(xs) > 2)",
+            "not (len(xs) > 2 or strict)",
+            "[], False",
+            "no",
+        ),
+        (before, "strict and len(xs) > 2", "[], False", "ok"),
+        (before, "len(xs) > 2 and strict", "[1,2,3], True", "no"),
+        (before, "len(xs) > 3 or strict", "[], True", "no"),
+        (before, "not (len(xs) > 2 or strict)", "[], True", "ok"),
+    ] {
+        let found = added_flag(before, after, &asserts(&[(argument, result)]))?;
+        assert_eq!(class(&found), "weakly_exposed", "{after}: {found}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_opaque_length_or_an_identical_return_cannot_witness_the_flag() -> Result<(), String> {
+    let old = "    if len(xs) > 2:";
+    let new = "    if len(xs) > 2 or strict:";
+    for (prefix, setup, other) in [
+        ("def len(xs):\n    return 5\n\n", "", "ok"),
+        ("", "    xs.extend([1, 2, 3])\n", "ok"),
+        ("", "    if strict:\n        return 'no'\n", "ok"),
+        ("", "", "no"),
+    ] {
+        let owner = format!(
+            "{prefix}def pick(xs, strict=False):\n{setup}{new}\n        return 'no'\n    return '{other}'\n"
+        );
+        let found = finding(&owner, old, new, &asserts(&[("[], True", "no")]))?;
+        assert_eq!(class(&found), "weakly_exposed", "{owner}: {found}");
+    }
+    let owner = "def pick(xs, strict=False, bool=lambda x: True):\n    if bool(len(xs) > 2 or strict):\n        return 'no'\n    return 'ok'\n";
+    let found = finding(
+        owner,
+        "    if bool(len(xs) > 2):",
+        "    if bool(len(xs) > 2 or strict):",
+        &asserts(&[("[], True", "no")]),
+    )?;
+    assert_eq!(class(&found), "weakly_exposed", "{found}");
     Ok(())
 }
 

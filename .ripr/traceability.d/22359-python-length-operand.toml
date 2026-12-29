@@ -1,0 +1,18 @@
+# A flag beside an unchanged length can decide the branch on one asserted call.
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/length_boundary.rs",
+  "crates/ripr/src/analysis/language/python/boundary/length_boundary/added_flag.rs",
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit/equality_order.rs",
+]
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_assertion_can_notice_a_flag_beside_an_unchanged_length",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_flag_and_length_must_switch_the_same_asserted_call",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_opaque_length_or_an_identical_return_cannot_witness_the_flag",
+]
+fixtures = ["fixtures/python_length_operand_observed"]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_length_operand_observed"]
