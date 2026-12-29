@@ -171,15 +171,19 @@ one `parse-work-budget` line per language.
 One changed line should start as many Git processes in a large repository as in
 a small one, and open each file as often. This guard compares cold
 `check --base HEAD~1` runs of the same generated project at two sizes instead
-of pinning a count, so an added fixed cost passes and a cost per file fails:
+of pinning a count, so an added fixed cost passes and a cost per file fails.
+The uncommitted case below uses `check --base HEAD --worktree`:
 
 - 24 source files against 4, one changed: the number of Git processes must be
   equal, and the most opened file may be opened at most four times more often
   (worker threads race to fill shared memos, which moves the count by one or
   two);
 - 8 changed files against 1, in 24: the number of Git processes must be equal.
+- 8 uncommitted Rust files against 2, beside a finding whose repair start has a
+  commit step: the number of Git processes must be equal (#22092).
 
-Every run must report one finding per changed file. Negative experiment, red:
+Every committed run must report one finding per changed file, and the
+uncommitted runs must reach the commit-step check. Negative experiment, red:
 with Git asked about the cache folder once per changed Rust file, as before
 #21212, the Rust subject started more Git processes for 8 changed files than
 for 1.

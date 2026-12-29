@@ -1,0 +1,9 @@
+# An operand of a chain inside `bool(...)`, `not (...)` or parentheses (#21863).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_operand_activation.rs::an_operand_inside_a_wrapped_chain_is_read_like_a_plain_one",
+  "crates/ripr/tests/python_operand_activation.rs::a_wrapped_operand_asks_for_a_different_truth",
+  "crates/ripr/tests/python_operand_activation.rs::a_bool_annotation_leaves_the_wrapped_operand_readable",
+  "crates/ripr/tests/python_operand_activation.rs::a_wrapped_operand_reached_through_another_module_keeps_credit",
+]

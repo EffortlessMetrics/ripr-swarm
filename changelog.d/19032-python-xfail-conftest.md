@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Python now leaves a parameter table unread if it omitted an expected failure and a parent `conftest.py` mentions `runxfail`. A pytest hook can turn that row into an ordinary test that fails the run (#19032).
+- Python keeps reading the rows of a parameter table that run when `--runxfail` may also run its expected failures. A boundary finding then says that the table may have more rows and names no missing input. A comment that mentions the option changes nothing (#19032, #21977).

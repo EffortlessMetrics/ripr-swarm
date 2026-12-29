@@ -1,6 +1,8 @@
 //! Keep each TypeScript test's explanation through the real command line (#5506).
 #![cfg(feature = "lang-typescript")]
 
+#[path = "typescript_related_test_reports/added_guard.rs"]
+mod added_guard;
 #[path = "common/mod.rs"]
 mod common;
 #[path = "support/typescript_related_rows.rs"]

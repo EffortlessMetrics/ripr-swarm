@@ -782,11 +782,16 @@ const UNREAD_BOUNDARY_LITERAL: &str = "A related test passes the changed boundar
 
 /// Whether `infect` is an [`opaque_boundary_input`] reading (#15343,
 /// #15344): its summary already names why the input is unknown, so a
-/// generic "no detected boundary input" line would contradict it.
+/// generic "no detected boundary input" line would contradict it. The same
+/// holds when a related test passes the boundary character inside a text
+/// (#5305).
 pub(super) fn is_opaque_boundary_input(infect: &StageEvidence) -> bool {
     infect.state == StageState::Unknown
         && (infect.summary.starts_with(RSTEST_FIXTURE_INPUT)
-            || infect.summary.starts_with(UNREAD_BOUNDARY_LITERAL))
+            || infect.summary.starts_with(UNREAD_BOUNDARY_LITERAL)
+            || infect
+                .summary
+                .contains(super::text_boundary::TEXT_HOLDS_BOUNDARY))
 }
 
 /// Why a related test's input to `owner` is unreadable when no boundary
@@ -1463,8 +1468,12 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             } else if let Some(reason) = owner
                 .zip(probe.before.as_deref())
                 .filter(|_| {
-                    matches!(probe.family, ProbeFamily::ReturnValue)
-                        && !integer_names_rebound
+                    // #20262: a changed struct-literal field is the same
+                    // change to the returned value.
+                    matches!(
+                        probe.family,
+                        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+                    ) && !integer_names_rebound
                         && !owner_has_other_callers
                         && !assertion_rebinding.after_module_resolution
                 })
@@ -2886,7 +2895,7 @@ fn boolean_conditions(expression: &str) -> Vec<&str> {
 
 /// [`boolean_conditions`] with whether the peeled `!`s around each condition,
 /// on top of `negated`, leave it negated.
-fn signed_conditions(expression: &str, mut negated: bool) -> Vec<(bool, &str)> {
+pub(super) fn signed_conditions(expression: &str, mut negated: bool) -> Vec<(bool, &str)> {
     let mut condition = expression.trim();
     loop {
         let bare = condition.trim_start_matches('!');
