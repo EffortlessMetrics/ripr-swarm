@@ -3310,16 +3310,20 @@ fn literal_guard_input_for_line(
         let Some(input) = eq_literal_guard_on_line(line, parameter) else {
             continue;
         };
+        // A `} else if x == N {` line nets zero when the range includes the
+        // guard line itself; count only the lines after the opening `{`.
         let encloses = index == changed_line
-            || lines[index..changed_line]
-                .iter()
-                .map(|line| {
-                    let opens = line.matches('{').count() as i64;
-                    let closes = line.matches('}').count() as i64;
-                    opens - closes
-                })
-                .sum::<i64>()
-                > 0;
+            || (line.contains('{')
+                && index < changed_line
+                && lines[index + 1..changed_line]
+                    .iter()
+                    .map(|line| {
+                        let opens = line.matches('{').count() as i64;
+                        let closes = line.matches('}').count() as i64;
+                        opens - closes
+                    })
+                    .sum::<i64>()
+                    >= 0);
         if encloses {
             return Some(input);
         }
