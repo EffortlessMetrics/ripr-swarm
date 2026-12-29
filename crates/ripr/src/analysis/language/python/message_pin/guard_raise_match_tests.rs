@@ -170,7 +170,7 @@ fn off_boundary_distinguishing_tests_do_not_block_boundary_weakly_exposed() -> R
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
 
     let with_off_boundary_pin = format!(
-        "{boundary_only}\n\ndef test_nine():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(9)\n"
+        "{boundary_only}\n\ndef test_eleven():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(11)\n"
     );
     let finding = classify_fee("    if n < 10:", "    if n <= 10:", &with_off_boundary_pin)?;
     assert_eq!(
@@ -495,7 +495,7 @@ fn broad_match_with_exact_bad_equality_stays_exposed() -> Result<(), String> {
 
 #[test]
 fn off_boundary_distinguishing_raises_does_not_block_shared_boundary_match() -> Result<(), String> {
-    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(9)\n    with pytest.raises(ValueError, match='b'):\n        fee(10)\n";
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad big'):\n        fee(11)\n    with pytest.raises(ValueError, match='b'):\n        fee(10)\n";
     let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
     assert_eq!(
         finding.class,
