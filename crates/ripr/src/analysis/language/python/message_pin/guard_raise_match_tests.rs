@@ -109,6 +109,43 @@ fn a_caught_exception_read_in_the_raises_block_keeps_exposed() -> Result<(), Str
 }
 
 #[test]
+fn a_caught_exception_read_after_the_raises_block_keeps_exposed() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad') as exc_info:\n        fee(10)\n    assert str(exc_info.value) == 'bad big'\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn dropping_redundant_shared_match_keeps_after_block_credit() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError) as exc_info:\n        fee(10)\n    assert str(exc_info.value) == 'bad big'\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_known_return_on_the_other_arm_is_not_downgraded_by_shared_match() -> Result<(), String> {
+    let source =
+        "def fee(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    return 7\n";
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    assert fee(10) == 7\n";
+    let owners = extract_owners(Path::new("fee.py"), source);
+    let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
+    let finding = classify_change_with_source(
+        Path::new("fee.py"),
+        2,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "return arm must classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
 fn shared_boundary_match_stays_weakly_when_off_boundary_test_pins_nine() -> Result<(), String> {
     let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n\ndef test_nine():\n    with pytest.raises(ValueError, match='bad small'):\n        fee(9)\n";
     let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;

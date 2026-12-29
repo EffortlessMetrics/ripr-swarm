@@ -19,7 +19,9 @@ use crate::analysis::language::python::boundary::{
     python_chained_guard_boundary_discriminator,
 };
 use crate::analysis::language::python::discriminators::python_boundary_discriminator;
-use crate::analysis::language::python::first_python_string_literal;
+use crate::analysis::language::python::discriminators::{
+    first_python_string_literal, python_string_literal_value,
+};
 use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{SourceText, line_for_range_start};
@@ -27,6 +29,10 @@ use rustpython_parser::ast::{self, Mod, Stmt};
 
 /// Evidence that every strong error-variant assertion uses a literal `match=`
 /// pattern that accepts both arm messages alike.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "policy:22412: guard-raise match gate matches the other message-pin entry arity"
+)]
 pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
     owner: &PythonOwner,
     owner_source: Option<&str>,
@@ -82,13 +88,14 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
             }
             let pattern = literal_message_pattern(&assertion.text)?;
             saw_match = true;
-            let verdict = if witnessed_raises_body_distinguishes(
-                boundary,
-                owner,
-                candidate.test,
-                assertion,
-                &arms,
-            ) {
+            let verdict = if raises_assertion_pins_distinguish_arms(assertion, &arms)
+                || witnessed_raises_body_distinguishes(
+                    boundary,
+                    owner,
+                    candidate.test,
+                    assertion,
+                    &arms,
+                ) {
                 PatternVerdict::Distinguishing
             } else {
                 classify_pattern(&arms, &pattern)
@@ -113,9 +120,8 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
     }
     let mut patterns: Vec<String> = verdicts
         .iter()
-        .filter_map(|(pattern, verdict)| {
-            matches!(verdict, PatternVerdict::SharedBoth).then(|| pattern.clone())
-        })
+        .filter(|(_, verdict)| matches!(verdict, PatternVerdict::SharedBoth))
+        .map(|(pattern, _)| pattern.clone())
         .collect();
     patterns.sort();
     patterns.dedup();
@@ -186,11 +192,54 @@ fn witnessed_raises_body_distinguishes(
         if inner.line == header.line && inner.text == header.text {
             return false;
         }
-        inner.line <= header.line
-            || !body.contains(&inner.text)
-            || !boundary.assertion_is_witnessed(owner, test, inner, false)
-            || !assertion_literal_distinguishes_arm_messages(inner, true_message, false_message)
+        if inner.line <= header.line || !body.contains(&inner.text) {
+            return false;
+        }
+        boundary.assertion_is_witnessed(owner, test, inner, false)
+            && assertion_literal_distinguishes_arm_messages(inner, true_message, false_message)
     })
+}
+
+fn raises_assertion_pins_distinguish_arms(assertion: &PythonAssertion, arms: &GuardArms) -> bool {
+    let (Some(true_message), Some(false_message)) =
+        (arms.true_message.as_ref(), arms.false_message.as_ref())
+    else {
+        return false;
+    };
+    if assertion.exception_local_pins.iter().any(|pin| {
+        comparison_literal_text(&pin.comparison).is_some_and(|literal| {
+            literal_strings_differ_on_arms(&literal, true_message, false_message)
+        })
+    }) {
+        return true;
+    }
+    if let Some(members) = &assertion.exception_message_membership {
+        let covers = |message: &str| {
+            members
+                .iter()
+                .any(|member| pattern_matches(member, message) || member.as_str() == message)
+        };
+        if covers(true_message) ^ covers(false_message) {
+            return true;
+        }
+    }
+    if let Some(end) = assertion.exception_body_end
+        && let Some(tail) = assertion.gate_text.get(end..)
+        && let Some(literal) = comparison_literal_text(tail)
+    {
+        return literal_strings_differ_on_arms(&literal, true_message, false_message);
+    }
+    false
+}
+
+fn comparison_literal_text(text: &str) -> Option<String> {
+    first_python_string_literal(text).and_then(|spelled| python_string_literal_value(&spelled))
+}
+
+fn literal_strings_differ_on_arms(literal: &str, true_message: &str, false_message: &str) -> bool {
+    let matches_true = pattern_matches(literal, true_message) || literal == true_message;
+    let matches_false = pattern_matches(literal, false_message) || literal == false_message;
+    matches_true ^ matches_false
 }
 
 fn assertion_literal_distinguishes_arm_messages(
@@ -198,12 +247,10 @@ fn assertion_literal_distinguishes_arm_messages(
     true_message: &str,
     false_message: &str,
 ) -> bool {
-    let Some(literal) = first_python_string_literal(&assertion.text) else {
+    let Some(literal) = comparison_literal_text(&assertion.text) else {
         return false;
     };
-    let matches_true = pattern_matches(&literal, true_message) || literal == true_message;
-    let matches_false = pattern_matches(&literal, false_message) || literal == false_message;
-    matches_true ^ matches_false
+    literal_strings_differ_on_arms(&literal, true_message, false_message)
 }
 
 enum PatternVerdict {
