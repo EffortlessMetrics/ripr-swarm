@@ -877,7 +877,8 @@ pub(crate) fn weak_oracle_guidance(entry: &crate::analysis::ClassifiedSeam) -> O
     // may already have. Name the actual gap through the same owner.
     let step = if crate::analysis::repair_route::owner_value_masked_weak_oracle(entry) {
         OWNER_VALUE_MASKED_WEAK_ORACLE_STEP
-    } else if crate::analysis::repair_route::boundary_weak_oracle_related_test(entry, true).is_some()
+    } else if crate::analysis::repair_route::boundary_weak_oracle_related_test(entry, true)
+        .is_some()
     {
         NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP
     } else {

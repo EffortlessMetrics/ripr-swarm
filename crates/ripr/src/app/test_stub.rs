@@ -1517,7 +1517,8 @@ fn direct_comparison_operand_name(operand: &str, name: &str) -> bool {
 }
 
 fn segment_contains_binary_arithmetic(segment: &str) -> bool {
-    segment.contains("<<") || segment.contains(">>")
+    segment.contains("<<")
+        || segment.contains(">>")
         || segment.contains(['+', '*', '/', '%'])
         || segment.char_indices().any(|(index, ch)| {
             ch == '-'
