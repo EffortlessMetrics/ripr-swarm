@@ -188,7 +188,13 @@ fn json_run(text: &str) -> Result<(serde_json::Value, &str), String> {
         .transpose()
         .map_err(|error| format!("`--json` printed no JSON document ({error}):\n{text}"))?
         .ok_or_else(|| format!("`--json` printed no JSON document:\n{text}"))?;
-    Ok((document, &text[documents.byte_offset()..]))
+    let rest = text.get(documents.byte_offset()..).ok_or_else(|| {
+        format!(
+            "`--json` ended its document off a character boundary (byte {}):\n{text}",
+            documents.byte_offset()
+        )
+    })?;
+    Ok((document, rest))
 }
 
 /// No printed command selects `subdirectory`, every one selects `expected`,
