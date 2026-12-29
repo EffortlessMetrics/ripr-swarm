@@ -4003,6 +4003,14 @@ Where the whole-condition reading above (#18203) finds the same edit unnoticed,
 this rule words the finding, because it names the operand and the input that
 reaches it; the class is the same under both.
 
+When an earlier guard sends every strong related call away before the
+chain, the reason names that guard (#22311). With mixed or uncertain passage,
+the reason describes what the inputs do if the call reaches the chain.
+The operand finding keeps its `weakly_exposed` class and stage states,
+including inside `bool(...)`. It keeps the input that separates the chains
+unless the guard reader can name no input that runs the changed line
+(RIPR-SPEC-0260). In that case it offers no missing input or repair card.
+
 Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`,
 `crates/ripr/tests/python_operand_activation.rs::an_operand_inside_a_wrapped_chain_is_read_like_a_plain_one`,
 `crates/ripr/tests/python_operand_activation.rs::a_wrapped_operand_asks_for_a_different_truth`,

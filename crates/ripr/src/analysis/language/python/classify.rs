@@ -2333,7 +2333,7 @@ fn classify_change_for_owner_inner<'a>(
     });
     let mut boundary_downgraded = false;
     let mut connective_downgraded = false;
-    let mut operand_downgraded = false;
+    let mut inactive_operand = None;
     let mut call_variant_downgraded = false;
     // A removed or added additive call term changes the result only where the
     // term is nonzero (#6733). When every strong related call gives it the
@@ -2986,6 +2986,14 @@ fn classify_change_for_owner_inner<'a>(
         })
         && !super::oracles::unittest_list::literal_change_discriminated(old_line_text, line_text);
 
+    // When the guard reader can name no input that reaches the line
+    // (#20142), keep that refusal even for an inactive operand (#22311).
+    // The assertion still gives only weak evidence for the operand.
+    let operand_without_input = operand_gap.is_some()
+        && guarded_arm_gap
+            .as_ref()
+            .is_some_and(|gap| gap.discriminator.is_empty());
+
     let (class, reach_state, observe_state, discriminate_state, mut missing) = if static_limit
         .is_some()
     {
@@ -3375,6 +3383,7 @@ fn classify_change_for_owner_inner<'a>(
         && boundary_gap
             .as_ref()
             .is_none_or(|gap| gap.discriminator.is_some())
+        && !operand_without_input
         && let Some(gap) = &operand_gap
     {
         // No strong related call activates the edited `and`/`or` operand
@@ -3384,19 +3393,35 @@ fn classify_change_for_owner_inner<'a>(
         // repair target for an operand no test input binds. So does a
         // boundary the rule below names no input for, such as a condition of
         // several comparisons (#13790): the repair start refuses on its reason.
-        operand_downgraded = true;
+        // An earlier exit can prevent the chain from running at all (#22311).
+        // Keep the operand's verdict and whole discriminator. A mixed or
+        // unreadable path only qualifies what would happen at the chain.
+        let may_exit = owner_source.is_some_and(|source| {
+            guard_activation::earlier_exit_may_intercept(
+                owner,
+                source,
+                line,
+                &related_candidates,
+                &focus,
+            )
+        });
+        let observed = guarded_arm_gap
+            .as_ref()
+            .filter(|guard| may_exit && !guard.chained_receiver)
+            .map_or_else(|| gap.observed(may_exit), |guard| guard.reason.clone());
+        let message = format!(
+            "A strong Python oracle reaches `{}`, but the edit only touches the operand `{}`, and {observed}; static evidence cannot confirm the edit is discriminated. Add a test: {}.",
+            owner.name,
+            gap.operand,
+            gap.discriminator(&owner.name),
+        );
+        inactive_operand = Some((gap, observed, may_exit));
         (
             ExposureClass::WeaklyExposed,
             StageState::Yes,
             StageState::Weak,
             StageState::Weak,
-            vec![format!(
-                "A strong Python oracle reaches `{}`, but the edit only touches the operand `{}`, and {}; static evidence cannot confirm the edit is discriminated. Add a test: {}.",
-                owner.name,
-                gap.operand,
-                gap.observed(),
-                gap.discriminator(&owner.name),
-            )],
+            vec![message],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && (alignment.observes() || validator_gap.is_some())
@@ -3516,7 +3541,11 @@ fn classify_change_for_owner_inner<'a>(
         (
             ExposureClass::WeaklyExposed,
             StageState::Yes,
-            StageState::Yes,
+            if operand_without_input {
+                StageState::Weak
+            } else {
+                StageState::Yes
+            },
             StageState::Weak,
             vec![message],
         )
@@ -3931,7 +3960,7 @@ fn classify_change_for_owner_inner<'a>(
         } else if missing_branch.is_some()
             || boundary_downgraded
             || connective_downgraded
-            || operand_downgraded
+            || inactive_operand.is_some()
             || call_variant_downgraded
             || term_downgraded
             || guarded_arm_downgraded
@@ -3968,8 +3997,11 @@ fn classify_change_for_owner_inner<'a>(
             }
         } else if connective_downgraded {
             "Related tests reach the changed condition, but every strong related test call gives both operands the same truth value, where `and` and `or` agree.".to_string()
-        } else if operand_downgraded {
-            "Related tests reach the changed condition, but no strong related test call activates the edited `and`/`or` operand.".to_string()
+        } else if let Some((_, _, may_exit)) = &inactive_operand {
+            let reached = if *may_exit { "owner" } else { "condition" };
+            format!(
+                "Related tests reach the changed {reached}, but no strong related test call activates the edited `and`/`or` operand."
+            )
         } else if let Some(variant) = call_variant_gap
             .as_ref()
             .filter(|_| call_variant_downgraded)
@@ -4350,16 +4382,14 @@ fn classify_change_for_owner_inner<'a>(
                 shape: DiscriminatorShape::Other,
                 drafted_boundary: None,
             }]
-        } else if let Some(gap) = operand_gap
-            .as_ref()
-            .filter(|_| operand_downgraded && changed_default_override.is_none())
+        } else if let Some((gap, observed, _)) = inactive_operand
+            && changed_default_override.is_none()
         {
             vec![MissingDiscriminatorFact {
                 value: gap.discriminator(&owner.name),
                 reason: format!(
-                    "the change at line {line} only touches the operand `{}`, and {}",
-                    gap.operand,
-                    gap.observed()
+                    "the change at line {line} only touches the operand `{}`, and {observed}",
+                    gap.operand
                 ),
                 flow_sink: flow_sink.clone(),
                 shape: DiscriminatorShape::Other,
