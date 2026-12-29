@@ -8,13 +8,11 @@ use super::{
     below_docstring, discarded_call, expects_an_exception, header_condition, integer, passes_none,
     row_length, unrebound_constants,
 };
-use crate::analysis::diff::{ChangedFile, ChangedLine};
 use crate::analysis::language::python as py;
 use py::boundary::predicate_edit::equality_order::{Pin, equal, pinned_value};
 use py::boundary::{PreviousLength, strong_owner_call_rows_as_written};
 use py::doctest_eval::{Value, literal};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
-use std::collections::{BTreeMap, BTreeSet};
 
 fn length_header(line: &str) -> Option<String> {
     if !line.contains("len") || !line.contains(['<', '>']) {
@@ -23,70 +21,6 @@ fn length_header(line: &str) -> Option<String> {
     LengthTest::read(&header_condition(line)?)
         .filter(LengthTest::is_relational)
         .map(|test| test.name)
-}
-
-impl<'a> PreviousLength<'a> {
-    /// Only an aligned old header supplies evidence. In an uneven rewrite
-    /// two old conditions can tie for the best match. A removed comparison
-    /// of the same name in the same run and owner then prevents reading the
-    /// new one as an insertion, without guessing which line it replaced.
-    pub(in crate::analysis::language::python) fn by_line(
-        changed: &ChangedFile,
-        pairs: &BTreeMap<usize, &ChangedLine>,
-        (owners, prior): (&'a [PythonOwner], &'a [PythonOwner]),
-        source: Option<&'a str>,
-    ) -> BTreeMap<usize, Self> {
-        if changed.removed_lines.is_empty()
-            || (changed.added_lines.len() == 1 && changed.removed_lines.len() == 1)
-        {
-            return BTreeMap::new();
-        }
-        let old_owner = |line| py::owner_for_changed_line(&changed.path, line, prior);
-        let removed = std::cell::LazyCell::new(|| {
-            let headers = changed
-                .removed_lines
-                .iter()
-                .filter_map(|old| {
-                    let name = length_header(&old.text)?;
-                    Some((
-                        old.new_side_line,
-                        old_owner(old.line)?.qualified_name.as_str(),
-                        name,
-                    ))
-                })
-                .collect::<BTreeSet<_>>();
-            (changed.added_run_starts(), headers)
-        });
-        changed
-            .added_lines
-            .iter()
-            .filter_map(|added| {
-                let name = length_header(&added.text)?;
-                let owner = if let Some(old) = pairs
-                    .get(&added.line)
-                    .filter(|old| length_header(&old.text).as_ref() == Some(&name))
-                {
-                    old_owner(old.line)
-                } else {
-                    let (starts, headers) = &*removed;
-                    let start = *starts.get(&added.line)?;
-                    let current = py::owner_for_changed_line(&changed.path, added.line, owners)?;
-                    if !headers.contains(&(start, current.qualified_name.as_str(), name)) {
-                        return None;
-                    }
-                    None
-                };
-                Some((
-                    added.line,
-                    Self {
-                        owner,
-                        owners,
-                        source,
-                    },
-                ))
-            })
-            .collect()
-    }
 }
 
 /// Only a single leading suffix assignment immediately followed by this
@@ -117,19 +51,55 @@ pub(super) fn suffix<'a>(
     Some((base.id.as_str(), integer(slice.lower.as_deref()?)?))
 }
 
-/// A changed input can create a newly observed branch switch. Credit it only
-/// when an exact assertion distinguishes the two selected literal returns.
-pub(super) fn returns(function: &ast::StmtFunctionDef, condition: &Expr) -> Option<[Value; 2]> {
-    let (guard, otherwise) = match function.body.as_slice() {
-        [.., Stmt::If(guard), other] if guard.orelse.is_empty() => (guard, other),
+fn terminal(function: &ast::StmtFunctionDef) -> Option<(&ast::StmtIf, &Stmt)> {
+    match function.body.as_slice() {
+        [.., Stmt::If(guard), other @ Stmt::Return(_)] if guard.orelse.is_empty() => {
+            Some((guard, other))
+        }
         [.., Stmt::If(guard)] => {
             let [other] = guard.orelse.as_slice() else {
                 return None;
             };
-            (guard, other)
+            Some((guard, other))
         }
-        _ => return None,
+        _ => None,
+    }
+}
+
+/// In an uneven rewrite two old lines may tie in the diff matcher. Git
+/// can also keep the old header as context in a different function. Only
+/// look at the terminal condition in the same unique owner. Never
+/// use another function's copy of the header or an arbitrary earlier test.
+fn prior_terminal<'a>(
+    owners: &'a [PythonOwner],
+    source: &'a str,
+    owner: &PythonOwner,
+) -> Option<(&'a PythonOwner, &'a str)> {
+    let mut matches = owners
+        .iter()
+        .filter(|old| old.qualified_name == owner.qualified_name);
+    let (Some(prior), None) = (matches.next(), matches.next()) else {
+        return None;
     };
+    let module = py::module_parse::parse_module_shared(&prior.file, source).ok()?;
+    let ast::Mod::Module(module) = module.as_ref() else {
+        return None;
+    };
+    let function = super::owner_function(&module.body, source, prior)?;
+    let (guard, _) = terminal(function)?;
+    Some((
+        prior,
+        source
+            .get(usize::from(guard.range.start())..)?
+            .lines()
+            .next()?,
+    ))
+}
+
+/// A changed input can create a newly observed branch switch. Credit it only
+/// when an exact assertion distinguishes the two selected literal returns.
+pub(super) fn returns(function: &ast::StmtFunctionDef, condition: &Expr) -> Option<[Value; 2]> {
+    let (guard, otherwise) = terminal(function)?;
     let ([Stmt::Return(yes)], Stmt::Return(no)) = (guard.body.as_slice(), otherwise) else {
         return None;
     };
@@ -178,30 +148,67 @@ pub(super) fn evidence(
             "Static evidence cannot establish the length of `{name}` at both conditions for the same test call"
         ),
     };
-    let Some((prior, old_source)) = previous.owner.zip(previous.source).filter(|(prior, _)| {
-        prior.qualified_name == owner.qualified_name
-            && prior.class_path == owner.class_path
-            && prior.owner_kind == owner.owner_kind
-            && prior.parameters == owner.parameters
-            && prior.decorators == owner.decorators
-    }) else {
-        return Some(result);
+    let paired = previous.line.is_some();
+    let direct = old_line.and_then(length_header).as_ref() == Some(&name);
+    if paired && !direct {
+        return None;
+    }
+    let Some(old_source) = previous.source else {
+        return direct.then_some(result);
     };
-    let before = old_line.and_then(|old| LengthGuard::read(old, None, prior, old_source, true));
+    let (prior, header) = if let Some(position) = previous.line {
+        let Some(prior) = py::owner_for_changed_line(&owner.file, position, previous.prior) else {
+            return Some(result);
+        };
+        (prior, old_line?)
+    } else {
+        // A genuine insertion keeps its usual rule. Only pair the same
+        // terminal comparison when the former one has left this owner.
+        let (prior, header) = prior_terminal(previous.prior, old_source, owner)?;
+        if length_header(header)? != name
+            || source
+                .lines()
+                .skip(owner.start_line)
+                .take(owner.end_line.saturating_sub(owner.start_line))
+                .any(|text| text.trim() == header.trim())
+        {
+            return None;
+        }
+        (prior, header)
+    };
+    if prior.qualified_name != owner.qualified_name
+        || prior.class_path != owner.class_path
+        || prior.owner_kind != owner.owner_kind
+        || prior.parameters != owner.parameters
+        || prior.decorators != owner.decorators
+    {
+        return Some(result);
+    }
+    let before = LengthGuard::read(header, None, prior, old_source, true);
     let (Some(before), Some(after)) = (before, current) else {
         return Some(result);
     };
     if before.parameter != after.parameter {
         return Some(result);
     }
-    if before.suffix_start == after.suffix_start
+    // A changed copy may keep the same length. The ordinary reader can
+    // then retain its exact gap, unless opposite branches can give the
+    // same literal result or the diff had no aligned old comparison.
+    let masked = before
+        .returns
+        .as_ref()
+        .zip(after.returns.as_ref())
+        .is_some_and(|(old, new)| {
+            equal(&old[0], &new[1]) == Some(true) || equal(&old[1], &new[0]) == Some(true)
+        });
+    if paired
+        && !masked
+        && before.suffix_start == after.suffix_start
         && before.length_of_none == after.length_of_none
         && before.earlier == after.earlier
         && before.may_raise_first == after.may_raise_first
         && before.may_raise_on_fill == after.may_raise_on_fill
     {
-        // Same length and path on both versions. Preserve the ordinary
-        // reader's named missing lengths and its existing call shapes.
         return None;
     }
 

@@ -390,13 +390,15 @@ impl PythonBoundaryEvidence {
     }
 }
 
-/// A paired length header with other edits in the file. Missing source
+/// A length header with other edits in the file. Missing source
 /// or ownership prevents an old input from being established (#22360).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PreviousLength<'a> {
     /// The workspace module owner holds writes made by other files.
     pub(super) owners: &'a [PythonOwner],
-    pub(super) owner: Option<&'a PythonOwner>,
+    pub(super) prior: &'a [PythonOwner],
+    /// Aligned counterpart in the original file, when unambiguous.
+    pub(super) line: Option<usize>,
     pub(super) source: Option<&'a str>,
 }
 

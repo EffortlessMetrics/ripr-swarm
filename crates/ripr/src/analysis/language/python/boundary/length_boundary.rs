@@ -1242,7 +1242,9 @@ pub(super) fn evidence(
     if !line_text.contains("len") {
         return None;
     }
-    let previous = added.previous_length;
+    let previous = added
+        .previous_length
+        .filter(|_| !added.all_new && added.wrapped.is_none());
     let guard = LengthGuard::read(line_text, old_line_text, owner, source, previous.is_some());
     if let Some(previous) = previous
         && let Some(read) = changed_input::evidence(

@@ -2885,12 +2885,6 @@ impl PythonAdapter {
                     || line_is_in_ranges(removed.line, &old_docstring_ranges)
             });
             let counterparts = counterparts;
-            let previous_lengths = boundary::PreviousLength::by_line(
-                changed,
-                &counterparts,
-                (&all_owners, &old_owners),
-                old_source.as_deref(),
-            );
             // #20251: a private name renamed throughout this file.
             let renamed_lines = private_rename::private_rename_lines(
                 &options.root,
@@ -3124,7 +3118,15 @@ impl PythonAdapter {
                     });
                 let no_behavior = PythonNoBehaviorContext {
                     old_source: old_source.as_deref(),
-                    previous_length: previous_lengths.get(&added.line).copied(),
+                    previous_length: (added.text.contains("len")
+                        && !changed.removed_lines.is_empty()
+                        && (changed.added_lines.len() > 1 || changed.removed_lines.len() > 1))
+                        .then_some(boundary::PreviousLength {
+                            owners: &all_owners,
+                            prior: &old_owners,
+                            line: old_line.map(|old| old.line),
+                            source: old_source.as_deref(),
+                        }),
                     new_data_comma,
                     old_data_comma,
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),

@@ -649,6 +649,17 @@ fn a_changed_fill_places_none_separately_from_an_empty_list() -> Result<(), Stri
     let one = ["if xs is None: xs = [1]", "if len(xs) >= 0:"];
     let found = changed_length_input(&empty, &one, &none)?;
     assert_eq!(class(&found), "exposed", "{}", missing(&found));
+
+    // An explicit else places the terminal if directly after the fill.
+    // The earlier if is not the condition selecting these returns.
+    let source = "def pick(xs):\n    if xs is None: xs = [1]\n    if len(xs) >= 0:\n        return 'big'\n    else:\n        return 'small'\n";
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,2 +2,2 @@\n-    if xs is None: xs = []\n-    if len(xs) > 0:\n+    if xs is None: xs = [1]\n+    if len(xs) >= 0:\n";
+    let rows = findings_of(source, diff, &none)?;
+    let predicate = rows
+        .iter()
+        .find(|f| f["probe"]["line"] == 3 && f["probe"]["family"] == "predicate")
+        .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+    assert_eq!(class(predicate), "exposed");
     Ok(())
 }
 
@@ -713,6 +724,17 @@ fn a_changed_setup_that_keeps_the_length_preserves_the_boundary() -> Result<(), 
     let gap = changed_length_input(&old, &new, &asserts(&[("[1, 2, 3]", "big")]))?;
     assert_eq!(class(&gap), "weakly_exposed");
     assert!(missing(&gap).contains("len(xs) == 2"));
+
+    // A real branch change still means nothing to an equality if both
+    // branches return the same literal.
+    let source = owner(&["ys = list(xs)"], "if len(ys) > 2:").replace("small", "big");
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,2 +2,2 @@\n-    ys = tuple(xs)\n-    if len(ys) > 1:\n+    ys = list(xs)\n+    if len(ys) > 2:\n";
+    let rows = findings_of(&source, diff, &asserts(&[("[1, 1]", "big")]))?;
+    let masked = rows
+        .iter()
+        .find(|f| f["probe"]["line"] == 3 && f["probe"]["family"] == "predicate")
+        .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+    assert_eq!(class(masked), "weakly_exposed");
     Ok(())
 }
 
@@ -833,6 +855,29 @@ fn an_unpaired_comparison_in_a_wider_rewrite_is_not_an_inserted_guard() -> Resul
         assert_eq!(
             found["activation"]["missing_discriminators"],
             serde_json::json!([])
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_header_left_as_context_in_another_function_is_not_the_old_site() -> Result<(), String> {
+    // Git leaves pick's old condition as unchanged context inside other.
+    // Pick still has its own terminal length check on each version.
+    let source = "def other(xs):\n    ys = list(xs)\n    if len(ys) > 1:\n        return 'old'\n\ndef pick(xs):\n    ys = list(xs)\n    if len(ys) > 2:\n        return 'big'\n    return 'small'\n";
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -1,5 +1,10 @@\n-def pick(xs):\n-    ys = xs[1:]\n+def other(xs):\n+    ys = list(xs)\n     if len(ys) > 1:\n+        return 'old'\n+\n+def pick(xs):\n+    ys = list(xs)\n+    if len(ys) > 2:\n         return 'big'\n     return 'small'\n";
+    let tests = asserts(&[("[1, 1]", "small"), ("[1, 1, 1]", "big")]);
+    for (threshold, expected) in [("1", "weakly_exposed"), ("0", "exposed")] {
+        let replace = |text: &str| text.replace("> 1:", &format!("> {threshold}:"));
+        let rows = findings_of(&replace(source), &replace(diff), &tests)?;
+        let found = rows
+            .iter()
+            .find(|f| f["probe"]["line"] == 8 && f["probe"]["family"] == "predicate")
+            .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+        assert_eq!(class(found), expected);
+        assert_eq!(
+            found["activation"]["observed_values"][0]["value"],
+            "len(ys) = 1 before, 2 after"
         );
     }
     Ok(())

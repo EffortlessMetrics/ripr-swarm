@@ -2729,7 +2729,10 @@ switch branches and have a direct equality assertion that distinguishes the
 selected literal returns. Other assertions in the test must pass on the
 same version. An unknown transformation on either side supplies no witness.
 A changed input has no single suggested boundary length. An unchanged length
-mapping and path keep the ordinary comparison reading.
+mapping and path keep the ordinary comparison reading unless the two branches
+can return the same literal. When Git leaves the old header under a different
+function or the changed lines are unpaired, only the same owner's final
+two-return condition over the same measured name can recover a comparison.
 
 When a single edit adds a boolean parameter beside an unchanged length
 comparison, the added flag can decide the result (#22359). For example,
