@@ -383,9 +383,10 @@ BODY_FIELD_VALUE = re.compile(r"^(?:SOURCE_REVIEW_READY|REVIEW_READY) (?P<sha>[0
 # A blockquote paragraph can continue at column zero, even in an indented
 # list. Only one space belongs to the final quote prefix. Keep the rest so
 # indented text cannot masquerade as a heading that ends the quote (#8157).
-BODY_CONTAINER = r"^ *(?:(?:[-+*]|\d{1,9}[.)]) +|> *)*"
-BODY_QUOTE = re.compile(BODY_CONTAINER + r"> ?(.*)")
-BODY_FENCE = re.compile(BODY_CONTAINER + r"(`{3,}|~{3,})(.*)")
+BODY_LIST_ITEM = r"(?:[-+*]|\d{1,9}[.)]) +"
+BODY_QUOTE = re.compile(rf"^ *(?:{BODY_LIST_ITEM})*> ?(.*)")
+BODY_FENCE = re.compile(rf"^ *(?:{BODY_LIST_ITEM}|> *)*" + r"(`{3,}|~{3,})(.*)")
+BODY_EXAMPLE_TAG = re.compile(r"<(/?)(blockquote|pre|code)(?:[ \t][^>]*)?>", re.IGNORECASE)
 BODY_QUOTE_BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|-{3,} *$)")
 BODY_FENCED_STATE = re.compile(rf"\b(?:{STATE_TOKEN.pattern})\b", re.IGNORECASE)
 BODY_WORD_GAP = r"[*_`~]*[ \t]+[*_`~]*"
@@ -990,15 +991,20 @@ def description_context_is_clear(body: str) -> bool:
     sit inside a list or quote, and HTML comments inside it are literal code.
     This check can only disqualify a description, never supply a marker.
     """
-    lines = iter(normalize_body(body).split("\n"))
+    # Block structure uses the original punctuation and four-column tabs.
+    # Normalizing emphasis or entities first can turn quoted text into a
+    # heading or rule. Only normalize the fields and tokens we read.
+    raw = body.replace("\r\n", "\n").replace("\r", "\n").expandtabs(4)
+    lines = iter(raw.split("\n"))
     fence = None
     quoted = False
+    example_tags: list[str] = []
     for line in lines:
         if fence is not None:
             closer = BODY_FENCE.match(line)
             if closer and closer.group(1).startswith(fence) and not closer.group(2).strip():
                 fence = None
-            elif BODY_FENCED_STATE.search(line):
+            elif BODY_FENCED_STATE.search(normalize_body(line)):
                 return False
             continue
         while "<!--" in line:
@@ -1008,19 +1014,38 @@ def description_context_is_clear(body: str) -> bool:
                 if tail is None:
                     return False
             line = before + tail.partition("-->")[2]
+        quote = BODY_QUOTE.match(line)
+        text = quote.group(1) if quote else line
         opener = BODY_FENCE.match(line)
         if opener:
             fence = opener.group(1)
-            quoted = False
+            # Recognize nested code examples conservatively, but only an
+            # actual block opener may end a quoted paragraph. Four spaces
+            # after a quote prefix can still be a paragraph continuation.
+            if FENCE_OPEN.match(text):
+                quoted = False
+            elif quote:
+                quoted = True
             continue
-        quote = BODY_QUOTE.match(line)
-        text = quote.group(1) if quote else line
-        if not text.strip() or BODY_QUOTE_BREAK.match(text):
+        if not text.strip(" ") or BODY_QUOTE_BREAK.match(text):
             quoted = False
         elif quote:
             quoted = True
-        elif quoted and (field := BODY_FIELD.match(line)) and field.group("value"):
-            return False
+        # A literal quote or code block can span blank lines. Only an
+        # opening tag at the start of a line starts an example, so discussing
+        # the tag in a sentence does not hide the next field.
+        if example_tags or BODY_EXAMPLE_TAG.match(line.lstrip(" ")):
+            for tag in BODY_EXAMPLE_TAG.finditer(line):
+                name = tag.group(2).lower()
+                if not tag.group(1):
+                    example_tags.append(name)
+                elif example_tags and example_tags[-1] == name:
+                    example_tags.pop()
+        if quoted or example_tags:
+            for normalized in normalize_body(line).split("\n"):
+                field = BODY_FIELD.match(normalized)
+                if field and field.group("value"):
+                    return False
     return fence is None
 
 
@@ -2962,6 +2987,14 @@ def self_test() -> None:
         # in either order. An inline reference to the same state is narration.
         (f"> Example\n{line}", False),  # lazy continuation of a quoted paragraph
         (f"> Example\nMore text.\n{line}", False),
+        (f"> Example\n> # Title\n{line}", True),
+        (f"> Example\n> ---\n{line}", True),
+        (f"> Example\n**Source review:** REVIEW_READY {head}", False),
+        (f"> Example\n\n**Source review:** REVIEW_READY {head}", True),
+        (f"<blockquote>\n\n{line}\n\n</blockquote>", False),
+        (f"<pre><code>\n{line}\n</code></pre>", False),
+        (f"<blockquote>\nA quote\n</blockquote>\n{line}", True),
+        (f"The notes mention `<blockquote>`.\n{line}", True),
         (f"1. > Example\n{line}", False),
         (f"> Example\n\n{line}", True),
         (f"> Example\n## Decision\n{line}", True),
@@ -3037,6 +3070,20 @@ def self_test() -> None:
         (f"{line}\nAccepted winner and losing candidate disposition (when decided): none", True),
         ("", False),
     ]
+    # Markdown decides block structure before interpreting emphasis and
+    # entities. Each lookalike stays in the paragraph until a blank line.
+    for continuation in (
+        "> **# Title**",
+        "> __# Title__",
+        "> **---**",
+        "> &#35; Title",
+        ">\t\t# Title",
+        ">     ```\n>     code\n>     ```",
+        ">     ~~~\n>     code\n>     ~~~",
+        "    ```\n    code\n    ```",
+    ):
+        prefix = f"> Example\n{continuation}\n"
+        body_cases.extend([(prefix + line, False), (prefix + "\n" + line, True)])
     for body, expected in body_cases:
         actual = body_attests_head(body, head)
         assert actual == expected, f"pr body={body!r} expected={expected} actual={actual}"

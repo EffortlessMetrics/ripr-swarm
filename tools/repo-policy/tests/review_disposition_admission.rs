@@ -2086,6 +2086,31 @@ fn pull_description_carrier_binds_the_exact_head_and_adds_no_authority() -> Resu
         // #8157: with no reviews, only the description can admit this head.
         (format!("> Example\n{line}"), false),
         (format!("> Example\nMore text.\n{line}"), false),
+        (format!("> Example\n> **# Title**\n{line}"), false),
+        (format!("> Example\n> &#35; Title\n{line}"), false),
+        (format!("> Example\n>\t\t# Title\n{line}"), false),
+        (
+            format!("> Example\n>     ```\n>     code\n>     ```\n{line}"),
+            false,
+        ),
+        (format!("> Example\n> **# Title**\n\n{line}"), true),
+        (format!("> Example\n> # Title\n{line}"), true),
+        (format!("> Example\n> ---\n{line}"), true),
+        (
+            format!("> Example\n**Source review:** REVIEW_READY {head}"),
+            false,
+        ),
+        (
+            format!("> Example\n\n**Source review:** REVIEW_READY {head}"),
+            true,
+        ),
+        (format!("<blockquote>\n\n{line}\n\n</blockquote>"), false),
+        (format!("<pre><code>\n{line}\n</code></pre>"), false),
+        (
+            format!("<blockquote>\nA quote\n</blockquote>\n{line}"),
+            true,
+        ),
+        (format!("The notes mention `<blockquote>`.\n{line}"), true),
         (format!("1. > Example\n{line}"), false),
         (format!("> Example\n\n{line}"), true),
         (format!("> Example\n## Decision\n{line}"), true),
