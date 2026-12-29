@@ -248,7 +248,10 @@ fn capped_test_import_scan_respects_byte_cap_at_utf8_boundary() -> Result<(), St
     if source.len() as u64 <= CAP {
         return Err("fixture must exceed the import-scan byte cap".to_string());
     }
-    let capped = super::capped_test_import_scan_prefix(&source, CAP);
+    let slices = super::import_scan_slices(&source, CAP);
+    let capped = slices
+        .first()
+        .ok_or_else(|| "import-scan slices must not be empty".to_string())?;
     if capped.len() as u64 > CAP {
         return Err(format!(
             "capped prefix must not exceed {CAP} bytes, got {}",
@@ -378,14 +381,14 @@ fn yarn_release_commonjs_stub_keeps_no_static_path_without_test() -> Result<(), 
     let price_change = changed_with_lines(PRICE, &[(2, "  if (q > 10) {")]);
     let (result, _) = run_diff_in_root(&root, std::slice::from_ref(&price_change))?;
     let _ = std::fs::remove_dir_all(&root);
-    if last_yarn_bundle_content_skipped_for_test() != 1 {
+    if last_yarn_bundle_content_skipped_for_test() != 0 {
         return Err(format!(
-            "expected the release stub to be content-skipped, got {}",
+            "handwritten release stubs must not be content-skipped, got {}",
             last_yarn_bundle_content_skipped_for_test()
         ));
     }
-    if !limitation_discloses_skip(&result.limitations) {
-        return Err("expected yarn bundle skip disclosure".to_string());
+    if limitation_discloses_skip(&result.limitations) {
+        return Err("small handwritten bundles must not disclose a content skip".to_string());
     }
     let no_path = result
         .findings
@@ -601,8 +604,12 @@ fn tight_workspace_read_budget_honors_discovery_order_with_imported_release() ->
     if !workspace_read.sources.contains_key(Path::new(RELEASE_STUB)) {
         return Err("release bundle must be read first in discovery order".to_string());
     }
-    if workspace_read.sources.contains_key(Path::new("src/price.ts"))
-        || workspace_read.sources.contains_key(Path::new("tests/price.test.ts"))
+    if workspace_read
+        .sources
+        .contains_key(Path::new("src/price.ts"))
+        || workspace_read
+            .sources
+            .contains_key(Path::new("tests/price.test.ts"))
     {
         return Err(format!(
             "tight budget must leave price and test unread after bundle and filler, got keys {:?}",
@@ -641,6 +648,129 @@ fn runner_included_test_importing_yarn_plugin_still_scanned() -> Result<(), Stri
     }
     if !limitation_discloses_skip(&result.limitations) {
         return Err("expected disclosure for the skipped release bundle".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn transitive_bridge_import_of_yarn_release_still_scanned() -> Result<(), String> {
+    let root = ts_unique_tempdir("yarn-bridge-import")?;
+    write_fixture(&root, DEFAULT_PRODUCTION, DEFAULT_TEST)?;
+    ts_write_file(
+        &root.join("src/bridge.ts"),
+        &format!("import \"../{RELEASE_BUNDLE}\";\n"),
+    )?;
+    let test_source = format!(
+        "import \"../src/bridge\";\nimport {{ value }} from \"../src/value\";\n\ntest(\"bridge\", () => {{ expect(value(1)).toBe(2); }});\n"
+    );
+    ts_write_file(&root.join(PRODUCTION_TEST), &test_source)?;
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    run_diff_in_root(&root, std::slice::from_ref(&production_change))?;
+    let _ = std::fs::remove_dir_all(&root);
+    if last_yarn_bundle_content_skipped_for_test() != 1 {
+        return Err(format!(
+            "bridge import must scan the release bundle and skip only the nested plugin; got {} skips",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn four_digit_unicode_escape_in_bundle_import_still_scanned() -> Result<(), String> {
+    const RELEASE_STUB: &str = ".yarn/releases/yarn-4.18.1.cjs";
+    let import_test = format!(
+        "import \"../.yarn/releases/yar\\u006e-4.18.1.cjs\";\nimport {{ value }} from \"../src/value\";\n\ntest(\"unicode\", () => {{ expect(value(0)).toBe(1); }});\n"
+    );
+    let root = ts_unique_tempdir("yarn-unicode-import")?;
+    ts_write_file(&root.join(RELEASE_STUB), &large_bundle_source("release"))?;
+    ts_write_file(&root.join(PRODUCTION), DEFAULT_PRODUCTION)?;
+    ts_write_file(&root.join(PRODUCTION_TEST), &import_test)?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-unicode-fixture\",\"private\":true}\n",
+    )?;
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    run_diff_in_root(&root, std::slice::from_ref(&production_change))?;
+    let _ = std::fs::remove_dir_all(&root);
+    if last_yarn_bundle_content_skipped_for_test() != 0 {
+        return Err(format!(
+            "unicode-escaped release import must scan the bundle, got {} skips",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn tail_import_scan_slice_includes_bundle_specifier() -> Result<(), String> {
+    let cap = usize::try_from(super::TEST_IMPORT_SCAN_MAX_BYTES).map_err(|err| err.to_string())?;
+    let padding = "x".repeat(cap + 1024);
+    let body = format!(r#"{padding}import "../{NESTED_PLUGIN}";"#);
+    let slices = super::import_scan_slices(&body, super::TEST_IMPORT_SCAN_MAX_BYTES);
+    if slices.len() < 2 {
+        return Err(format!(
+            "expected head and tail import-scan slices, got {}",
+            slices.len()
+        ));
+    }
+    if !slices
+        .iter()
+        .flat_map(|slice| super::yarn_bundle_test_import_specifiers(slice))
+        .any(|specifier| specifier.contains("plugin.cjs"))
+    {
+        return Err("tail import-scan window must still find the nested plugin path".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn import_after_prefix_cap_still_scanned() -> Result<(), String> {
+    let cap = usize::try_from(super::TEST_IMPORT_SCAN_MAX_BYTES).map_err(|err| err.to_string())?;
+    let padding = "x".repeat(cap + 1024);
+    let import_test = format!(
+        "{padding}import \"../{NESTED_PLUGIN}\";\nimport {{ value }} from \"../src/value\";\n\ntest(\"tail\", () => {{ expect(value(0)).toBe(1); }});\n"
+    );
+    let root = ts_unique_tempdir("yarn-tail-import")?;
+    write_fixture(&root, DEFAULT_PRODUCTION, &import_test)?;
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    run_diff_in_root(&root, std::slice::from_ref(&production_change))?;
+    let _ = std::fs::remove_dir_all(&root);
+    if last_yarn_bundle_content_skipped_for_test() != 1 {
+        return Err(format!(
+            "tail import must scan the plugin bundle, got {} skips",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn warm_content_skip_does_not_add_parse_jobs_over_no_bundle_control() -> Result<(), String> {
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    let root_without = ts_unique_tempdir("yarn-warm-no-bundle")?;
+    ts_write_file(&root_without.join(PRODUCTION), DEFAULT_PRODUCTION)?;
+    ts_write_file(&root_without.join(PRODUCTION_TEST), DEFAULT_TEST)?;
+    ts_write_file(
+        &root_without.join("package.json"),
+        "{\"name\":\"yarn-warm-control\",\"private\":true}\n",
+    )?;
+    reset_caches_for_test();
+    let (_, _) = run_diff_in_root(&root_without, std::slice::from_ref(&production_change))?;
+    let (_, jobs_warm_without) =
+        run_diff_in_root(&root_without, std::slice::from_ref(&production_change))?;
+    let root_with = ts_unique_tempdir("yarn-warm-with-bundle")?;
+    write_fixture(&root_with, DEFAULT_PRODUCTION, DEFAULT_TEST)?;
+    reset_caches_for_test();
+    let (_, _) = run_diff_in_root(&root_with, std::slice::from_ref(&production_change))?;
+    let (_, jobs_warm_with) =
+        run_diff_in_root(&root_with, std::slice::from_ref(&production_change))?;
+    let _ = std::fs::remove_dir_all(&root_without);
+    let _ = std::fs::remove_dir_all(&root_with);
+    if jobs_warm_with > jobs_warm_without {
+        return Err(format!(
+            "warm skipped bundles must not add parse jobs over the no-bundle control (with={jobs_warm_with}, without={jobs_warm_without})"
+        ));
     }
     Ok(())
 }

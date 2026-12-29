@@ -27,7 +27,11 @@ pub(crate) const YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX: &str =
     "typescript_yarn_bundle_content_skipped:";
 
 /// Most bytes read from one file when scanning test imports for bundle paths.
-const TEST_IMPORT_SCAN_MAX_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const TEST_IMPORT_SCAN_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Checked-in Yarn Berry bundles are large; smaller `.cjs` files under the
+/// same directories stay ordinary sources (#21585 review).
+const YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES: usize = 8_192;
 
 const IMPORT_KEYWORDS: &[&str] = &["from", "import", "require", "require.resolve"];
 
@@ -60,14 +64,24 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
     file_read_limit: u64,
     workspace_read_budget: u64,
 ) -> (CappedWorkspaceSources, YarnBundleScanPlan) {
-    let yarn_paths = yarn_bundle_paths(workspace_files);
-    let changed_yarn = changed_yarn_paths(changed_paths, &yarn_paths);
+    let yarn_path_candidates = yarn_bundle_path_candidates(workspace_files);
     let workspace_read = super::bounded_read::read_workspace_sources_capped(
         root,
         workspace_files,
         file_read_limit,
         workspace_read_budget,
     );
+    let eligible_yarn = yarn_bundle_content_skip_eligible(workspace_files, &workspace_read.sources);
+    if eligible_yarn.is_empty() {
+        return (
+            workspace_read,
+            YarnBundleScanPlan {
+                skipped_count: 0,
+                skipped_paths: BTreeSet::new(),
+            },
+        );
+    }
+    let changed_yarn = changed_yarn_paths(changed_paths, &eligible_yarn);
     let runner_tests = super::runner_test_include::runner_included_test_files(
         workspace_files,
         &workspace_read.sources,
@@ -78,11 +92,11 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
             || runner_tests.contains(normalized_path(path).as_str())
     };
     let alias_map = load_alias_map_with_read_error(root).0;
-    let imported_yarn = yarn_paths_imported_by_tests(
+    let imported_yarn = yarn_paths_referenced_by_sources(
         root,
         workspace_files,
         &workspace_read.sources,
-        &yarn_paths,
+        &yarn_path_candidates,
         is_test_for_import_scan,
         alias_map.as_ref(),
     );
@@ -91,15 +105,15 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
         .chain(imported_yarn.iter())
         .cloned()
         .collect();
-    let tests_unread = workspace_files.iter().any(|file| {
-        is_test_for_import_scan(file) && !workspace_read.sources.contains_key(file)
-    });
+    let tests_unread = workspace_files
+        .iter()
+        .any(|file| is_test_for_import_scan(file) && !workspace_read.sources.contains_key(file));
     let skipped_paths: BTreeSet<String> = if tests_unread {
         // A test we could not read may still import a bundle; skipping content
         // would be fail-closed on the import graph (#21585 review).
         BTreeSet::new()
     } else {
-        yarn_paths
+        eligible_yarn
             .iter()
             .filter(|path| !required_yarn.contains(path.as_str()))
             .cloned()
@@ -117,7 +131,7 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
     )
 }
 
-fn yarn_bundle_paths(workspace_files: &[PathBuf]) -> BTreeSet<String> {
+fn yarn_bundle_path_candidates(workspace_files: &[PathBuf]) -> BTreeSet<String> {
     let untracked: BTreeSet<String> = crate::analysis::committed_source::current_overlay()
         .map(|overlay| {
             overlay
@@ -134,6 +148,24 @@ fn yarn_bundle_paths(workspace_files: &[PathBuf]) -> BTreeSet<String> {
         .collect()
 }
 
+fn yarn_bundle_content_skip_eligible(
+    workspace_files: &[PathBuf],
+    sources: &HashMap<PathBuf, String>,
+) -> BTreeSet<String> {
+    yarn_bundle_path_candidates(workspace_files)
+        .into_iter()
+        .filter(|path| {
+            sources
+                .get(Path::new(path.as_str()))
+                .is_some_and(|source| source_eligible_for_yarn_bundle_content_skip(source))
+        })
+        .collect()
+}
+
+fn source_eligible_for_yarn_bundle_content_skip(source: &str) -> bool {
+    source.len() >= YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES
+}
+
 fn changed_yarn_paths(changed_paths: &[String], yarn_paths: &BTreeSet<String>) -> BTreeSet<String> {
     changed_paths
         .iter()
@@ -142,7 +174,7 @@ fn changed_yarn_paths(changed_paths: &[String], yarn_paths: &BTreeSet<String>) -
         .collect()
 }
 
-fn yarn_paths_imported_by_tests(
+fn yarn_paths_referenced_by_sources(
     root: &Path,
     workspace_files: &[PathBuf],
     sources: &HashMap<PathBuf, String>,
@@ -152,29 +184,58 @@ fn yarn_paths_imported_by_tests(
 ) -> BTreeSet<String> {
     let mut imported = BTreeSet::new();
     for file in workspace_files {
-        if !is_test_for_import_scan(file) {
-            continue;
-        }
         let Some(source) = sources.get(file) else {
             continue;
         };
-        let scan = capped_test_import_scan_prefix(source, TEST_IMPORT_SCAN_MAX_BYTES);
-        for specifier in yarn_bundle_test_import_specifiers(scan) {
-            if let Some(path) =
-                yarn_path_named_by_import(root, file, &specifier, yarn_paths, alias_map)
-            {
-                imported.insert(path);
+        let is_test = is_test_for_import_scan(file);
+        let slices = if is_test {
+            import_scan_slices(source, TEST_IMPORT_SCAN_MAX_BYTES)
+        } else {
+            vec![source.as_str()]
+        };
+        for slice in slices {
+            for specifier in yarn_bundle_test_import_specifiers(slice) {
+                if let Some(path) =
+                    yarn_path_named_by_import(root, file, &specifier, yarn_paths, alias_map)
+                {
+                    imported.insert(path);
+                }
             }
         }
     }
     imported
 }
 
+pub(crate) fn import_scan_slices(source: &str, max_bytes: u64) -> Vec<&str> {
+    if source.len() as u64 <= max_bytes {
+        return vec![source];
+    }
+    let head_limit = match usize::try_from(max_bytes) {
+        Ok(limit) => limit.min(source.len()),
+        Err(_) => source.len(),
+    };
+    let head_end = if head_limit >= source.len() {
+        source.len()
+    } else {
+        source.floor_char_boundary(head_limit)
+    };
+    let tail_limit = head_limit;
+    let tail_start = source.len().saturating_sub(tail_limit);
+    let tail_start = source.floor_char_boundary(tail_start);
+    if tail_start >= head_end {
+        return vec![&source[..head_end], &source[tail_start..]];
+    }
+    vec![&source[..head_end], &source[head_end..]]
+}
+
 /// Module specifiers a test file may use to name a Yarn bundle, including
 /// `import /* … */ "bundle"` forms and helper-call literals `import_specifiers`
 /// does not keyword-match.
-fn yarn_bundle_test_import_specifiers(source: &str) -> Vec<String> {
+pub(crate) fn yarn_bundle_test_import_specifiers(source: &str) -> Vec<String> {
     let mut out = import_specifiers(source);
+    if !source.contains(".yarn/") {
+        return out;
+    }
     for (start, quote) in source
         .char_indices()
         .filter(|(_, ch)| matches!(ch, '"' | '\'' | '`'))
@@ -270,22 +331,30 @@ fn unescape_import_literal(literal: &str) -> Option<String> {
             '"' => out.push('"'),
             '\'' => out.push('\''),
             '/' => out.push('/'),
-            'u' => {
-                if chars.next()? != '{' {
-                    return None;
-                }
-                let mut hex = String::new();
-                while let Some(&next) = chars.peek() {
-                    if next == '}' {
-                        chars.next();
-                        break;
-                    }
-                    hex.push(next);
+            'u' => match chars.peek().copied() {
+                Some('{') => {
                     chars.next();
+                    let mut hex = String::new();
+                    while let Some(&next) = chars.peek() {
+                        if next == '}' {
+                            chars.next();
+                            break;
+                        }
+                        hex.push(next);
+                        chars.next();
+                    }
+                    let code = u32::from_str_radix(&hex, 16).ok()?;
+                    out.push(char::from_u32(code)?);
                 }
-                let code = u32::from_str_radix(&hex, 16).ok()?;
-                out.push(char::from_u32(code)?);
-            }
+                _ => {
+                    let mut hex = String::new();
+                    for _ in 0..4 {
+                        hex.push(chars.next()?);
+                    }
+                    let code = u32::from_str_radix(&hex, 16).ok()?;
+                    out.push(char::from_u32(code)?);
+                }
+            },
             other => {
                 out.push('\\');
                 out.push(other);
@@ -355,21 +424,6 @@ fn percent_decode_import_specifier(specifier: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn capped_test_import_scan_prefix(source: &str, max_bytes: u64) -> &str {
-    if source.len() as u64 <= max_bytes {
-        return source;
-    }
-    let limit = match usize::try_from(max_bytes) {
-        Ok(limit) => limit.min(source.len()),
-        Err(_) => source.len(),
-    };
-    if limit >= source.len() {
-        source
-    } else {
-        &source[..source.floor_char_boundary(limit)]
-    }
-}
-
 fn lexical_resolve_specifier(importer: &Path, specifier: &str) -> Option<String> {
     if !(specifier.starts_with("./") || specifier.starts_with("../")) {
         return None;
@@ -423,20 +477,83 @@ pub(crate) fn yarn_bundle_content_skipped_limitation(
     ))
 }
 
-/// Export facts for one unchanged Yarn bundle read only for importer-graph
-/// membership (#21585).
+/// Export facts for one unchanged Yarn bundle: use the process-lifetime cache
+/// when present; otherwise derive importer edges from source text without a
+/// parse worker (#21585).
 pub(crate) fn importer_graph_facts_for_yarn_bundle(
     relative: &Path,
     source: &str,
     workspace_root: &Path,
     alias_map: Option<&super::tsconfig::TsAliasMap>,
 ) -> Result<super::related_tests::ModuleExportFacts, String> {
-    super::extraction_cache::compute_importer_graph_file_facts(
+    use super::extraction_cache::{self, FileFacts};
+    use super::related_tests::ModuleExportFacts;
+    use std::rc::Rc;
+
+    if extraction_cache::file_facts_in_memory(relative, source, workspace_root, alias_map) {
+        return extraction_cache::export_facts_cached(relative, source, workspace_root, alias_map)
+            .ok_or_else(|| "cached importer-graph facts were unavailable".to_string());
+    }
+    let export_facts = text_importer_export_facts(relative, source, workspace_root, alias_map)?;
+    extraction_cache::seed_file_facts(
         relative,
         source,
         workspace_root,
         alias_map,
-    )
+        Rc::new(FileFacts {
+            parse_error: None,
+            owners: Vec::new(),
+            export_facts: export_facts.clone(),
+            phase_two: super::owners::PhaseTwoFacts::default(),
+        }),
+    );
+    Ok(export_facts)
+}
+
+fn text_importer_export_facts(
+    relative: &Path,
+    source: &str,
+    workspace_root: &Path,
+    alias_map: Option<&TsAliasMap>,
+) -> Result<super::related_tests::ModuleExportFacts, String> {
+    use super::related_tests::{ModuleExportFacts, normalized_module_path};
+    let module = normalized_module_path(relative);
+    let mut facts = ModuleExportFacts::default();
+    for specifier in import_specifiers(source) {
+        let Some(resolved) = normalized_relative_import_module(
+            relative,
+            &specifier,
+            alias_map,
+            Some(workspace_root),
+        ) else {
+            continue;
+        };
+        facts.commonjs_forwards.push((module.clone(), resolved));
+    }
+    facts.plain_require_local = first_plain_require_binding(source);
+    Ok(facts)
+}
+
+fn first_plain_require_binding(source: &str) -> Option<String> {
+    let trimmed = source.trim_start();
+    let rest = trimmed
+        .strip_prefix("const")
+        .or_else(|| trimmed.strip_prefix("let"))
+        .or_else(|| trimmed.strip_prefix("var"))?;
+    let rest = rest.trim_start();
+    let (name, rest) = rest.split_once('=')?;
+    if !rest.trim_start().starts_with("require") {
+        return None;
+    }
+    let name = name.trim();
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+    {
+        return None;
+    }
+    Some(name.to_string())
 }
 
 #[cfg(test)]
