@@ -165,10 +165,44 @@ fn printed_commands(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Every rooted `ripr` command among a JSON document's string values.
+fn json_string_commands(value: &serde_json::Value) -> Vec<String> {
+    match value {
+        serde_json::Value::String(text) => printed_commands(text),
+        serde_json::Value::Array(items) => items.iter().flat_map(json_string_commands).collect(),
+        serde_json::Value::Object(fields) => {
+            fields.values().flat_map(json_string_commands).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The JSON document of a `--json` run and the text after it (stderr). In
+/// the raw text a Windows console double quote around the root arrives
+/// JSON-escaped (`\"`), and a shell reading of that splits the root in two
+/// (#19665).
+fn json_run(text: &str) -> Result<(serde_json::Value, &str), String> {
+    let mut documents = serde_json::Deserializer::from_str(text).into_iter::<serde_json::Value>();
+    let document = documents
+        .next()
+        .transpose()
+        .map_err(|error| format!("`--json` printed no JSON document ({error}):\n{text}"))?
+        .ok_or_else(|| format!("`--json` printed no JSON document:\n{text}"))?;
+    Ok((document, &text[documents.byte_offset()..]))
+}
+
 /// No printed command selects `subdirectory`, every one selects `expected`,
 /// and each check among them analyzes the change.
 fn assert_commands(text: &str, subdirectory: &Path, expected: &Path) -> Result<(), String> {
-    let commands = printed_commands(text);
+    assert_rooted(printed_commands(text), text, subdirectory, expected)
+}
+
+fn assert_rooted(
+    commands: Vec<String>,
+    text: &str,
+    subdirectory: &Path,
+    expected: &Path,
+) -> Result<(), String> {
     if !commands.iter().any(|c| c.starts_with("ripr check ")) {
         return Err(format!("no rooted check command in:\n{text}"));
     }
@@ -231,7 +265,18 @@ fn walk(name: &str, package: &str) -> Result<(), String> {
         assert_commands(&check, &source, &root)?;
         let json = run(RIPR, &source, &["check", "--root", selected, "--json"])?;
         assert_contains(&json, "Run `ripr check --root ")?;
-        assert_commands(&json, &source, &root)?;
+        // The report itself names the rerun.
+        let (report, rest) = json_run(&json)?;
+        let from_report = json_string_commands(&report);
+        assert!(
+            !from_report.is_empty(),
+            "the JSON report names no rooted rerun:\n{json}"
+        );
+        let commands = from_report
+            .into_iter()
+            .chain(printed_commands(rest))
+            .collect();
+        assert_rooted(commands, &json, &source, &root)?;
     }
 
     let doctor = run(RIPR, &source, &["doctor", "--root", &selected_source])?;
