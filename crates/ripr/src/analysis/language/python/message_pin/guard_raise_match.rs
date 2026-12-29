@@ -26,14 +26,10 @@ use crate::analysis::language::python::discriminators::{
 use crate::analysis::language::python::related_tests::{
     PythonRelatedCandidate, python_text_hides_code,
 };
-use crate::analysis::language::python::module_constants::visit_statements;
 use crate::analysis::language::python::source_facts::parse_module_result;
-use crate::analysis::language::python::source_utils::{
-    SourceText, line_for_range_start, test_body, text_for_range,
-};
+use crate::analysis::language::python::source_utils::{SourceText, line_for_range_start};
 use crate::analysis::language::python::static_limits::python_callee_start_has_boundary;
-use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
-use rustpython_parser::text_size::TextRange;
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
 
 /// Inputs for [`python_guard_raise_match_gap`].
 pub(in crate::analysis::language::python) struct GuardRaiseMatchGate<'a> {
@@ -104,12 +100,7 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
             }
             let pattern = literal_message_pattern(&assertion.text)?;
             saw_match = true;
-            let verdict = if raises_assertion_pins_distinguish_arms(assertion, &arms)
-                || post_block_assertion_distinguishes_arms(
-                    candidate.test,
-                    assertion,
-                    &arms,
-                ) {
+            let verdict = if raises_assertion_pins_distinguish_arms(assertion, &arms) {
                 PatternVerdict::Distinguishing
             } else {
                 classify_pattern(&arms, &pattern)
@@ -277,212 +268,6 @@ fn call_argument_matches_boundary_literal(arg: &str, literal: &str) -> bool {
     python_string_literal_value(arg).is_some_and(|value| value == literal)
 }
 
-fn post_block_assertion_distinguishes_arms(
-    test: &PythonTest,
-    header: &PythonAssertion,
-    arms: &GuardArms,
-) -> bool {
-    let (Some(true_message), Some(false_message)) =
-        (arms.true_message.as_ref(), arms.false_message.as_ref())
-    else {
-        return false;
-    };
-    let Some(ctx) = raises_with_context(test, header.line, &header.text) else {
-        return false;
-    };
-    let bound = ctx.bound.as_str();
-    let upper = ctx.next_raises_line.unwrap_or(usize::MAX);
-    test.assertions.iter().any(|inner| {
-        if inner.line == header.line && inner.text == header.text {
-            return false;
-        }
-        inner.line > ctx.suite_last_line
-            && inner.line < upper
-            && assertion_text_reads_bound_exception(&inner.text, bound)
-            && assertion_literal_distinguishes_arm_messages(inner, true_message, false_message)
-    })
-}
-
-struct RaisesWithContext {
-    bound: String,
-    suite_last_line: usize,
-    next_raises_line: Option<usize>,
-}
-
-fn file_line_for_offset(test_line: usize, source: &SourceText<'_>, offset: usize) -> usize {
-    test_line
-        .saturating_add(source.line_for_offset(offset))
-        .saturating_sub(1)
-}
-
-fn file_line_for_range_start(test_line: usize, source: &SourceText<'_>, range: TextRange) -> usize {
-    file_line_for_offset(test_line, source, usize::from(range.start()))
-}
-
-fn file_line_for_range_end(test_line: usize, source: &SourceText<'_>, range: TextRange) -> usize {
-    file_line_for_offset(test_line, source, usize::from(range.end()))
-}
-
-fn context_expr_contains_raises(text: &str) -> bool {
-    text.contains("pytest.raises") || text.contains("assertRaises")
-}
-
-fn raises_with_context(
-    test: &PythonTest,
-    assertion_file_line: usize,
-    assertion_text: &str,
-) -> Option<RaisesWithContext> {
-    let source = SourceText::new(&test.body_text);
-    let body = test_body(test)?;
-    let mut match_ctx = None;
-    visit_statements(&body, &mut |stmt| {
-        if match_ctx.is_some() {
-            return;
-        }
-        let Stmt::With(with) = stmt else {
-            return;
-        };
-        let with_start = file_line_for_range_start(test.line, &source, with.range());
-        let with_end = file_line_for_range_end(test.line, &source, with.range());
-        if assertion_file_line < with_start || assertion_file_line > with_end {
-            return;
-        }
-        for item in &with.items {
-            let context = text_for_range(&source, item.context_expr.range());
-            if !context_expr_contains_raises(&context) {
-                continue;
-            }
-            let start = file_line_for_range_start(test.line, &source, item.context_expr.range());
-            let end = file_line_for_range_end(test.line, &source, item.context_expr.range());
-            let assertion_is_item = assertion_text.trim() == context.trim()
-                || context.contains(assertion_text.trim())
-                || (assertion_file_line >= start && assertion_file_line <= end);
-            if !assertion_is_item {
-                continue;
-            }
-            let Some(bound) = item
-                .optional_vars
-                .as_deref()
-                .and_then(|expr| match expr {
-                    Expr::Name(name) => Some(name.id.to_string()),
-                    _ => None,
-                })
-            else {
-                continue;
-            };
-            let suite_last_line = with_suite_last_file_line(test.line, &source, with);
-            let next_raises_line = next_pytest_raises_file_line(test, suite_last_line);
-            match_ctx = Some(RaisesWithContext {
-                bound,
-                suite_last_line,
-                next_raises_line,
-            });
-            return;
-        }
-    });
-    match_ctx
-}
-
-fn with_suite_last_file_line(
-    test_line: usize,
-    source: &SourceText<'_>,
-    with: &ast::StmtWith,
-) -> usize {
-    if let Some(last) = with.body.last() {
-        return file_line_for_range_end(test_line, source, last.range());
-    }
-    file_line_for_range_end(test_line, source, with.range())
-}
-
-fn next_pytest_raises_file_line(test: &PythonTest, after_line: usize) -> Option<usize> {
-    let source = SourceText::new(&test.body_text);
-    let body = test_body(test)?;
-    let mut next: Option<usize> = None;
-    visit_statements(&body, &mut |stmt| {
-        let Stmt::With(with) = stmt else {
-            return;
-        };
-        for item in &with.items {
-            let context = text_for_range(&source, item.context_expr.range());
-            if !context_expr_contains_raises(&context) {
-                continue;
-            }
-            let start = file_line_for_range_start(test.line, &source, item.context_expr.range());
-            if start <= after_line {
-                continue;
-            }
-            next = Some(next.map_or(start, |current: usize| current.min(start)));
-        }
-    });
-    next
-}
-
-fn post_block_assertion_reads_bound_exception(
-    assertion: &PythonAssertion,
-    bound: &str,
-) -> bool {
-    assertion_text_reads_bound_exception(&assertion.text, bound)
-}
-
-fn assertion_text_reads_bound_exception(text: &str, bound: &str) -> bool {
-    let Ok(Mod::Module(module)) = parse_module_result(
-        std::path::Path::new("<post-block-assertion>"),
-        &format!("if 1:\n {text}\n"),
-    ) else {
-        return false;
-    };
-    let Some(Stmt::If(header)) = module.body.first() else {
-        return false;
-    };
-    header
-        .body
-        .iter()
-        .any(|stmt| statement_reads_bound_exception(stmt, bound))
-}
-
-fn statement_reads_bound_exception(stmt: &Stmt, bound: &str) -> bool {
-    match stmt {
-        Stmt::Assert(assert_stmt) => expr_reads_bound_exception(&assert_stmt.test, bound),
-        _ => false,
-    }
-}
-
-fn expr_reads_bound_exception(expr: &Expr, bound: &str) -> bool {
-    match expr {
-        Expr::Compare(compare) => std::iter::once(compare.left.as_ref())
-            .chain(compare.comparators.iter())
-            .any(|side| raises_error_read(side, bound)),
-        _ => raises_error_read(expr, bound),
-    }
-}
-
-fn raises_error_read(expr: &Expr, bound: &str) -> bool {
-    if matches!(expr, Expr::Attribute(attribute)
-        if matches!(attribute.attr.as_str(), "value" | "exception")
-            && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == bound))
-    {
-        return true;
-    }
-    if let Expr::Call(call) = expr
-        && matches!(call.func.as_ref(), Expr::Name(name) if matches!(name.id.as_str(), "str" | "repr"))
-        && call.args.len() == 1
-    {
-        return raises_error_read(&call.args[0], bound)
-            || error_args_read(&call.args[0], bound);
-    }
-    error_args_read(expr, bound)
-}
-
-fn error_args_read(expr: &Expr, bound: &str) -> bool {
-    match expr {
-        Expr::Attribute(attribute) if attribute.attr.as_str() == "args" => {
-            raises_error_read(attribute.value.as_ref(), bound)
-        }
-        Expr::Subscript(subscript) => error_args_read(subscript.value.as_ref(), bound),
-        _ => false,
-    }
-}
-
 fn raises_assertion_pins_distinguish_arms(assertion: &PythonAssertion, arms: &GuardArms) -> bool {
     let (Some(true_message), Some(false_message)) =
         (arms.true_message.as_ref(), arms.false_message.as_ref())
@@ -508,7 +293,7 @@ fn raises_assertion_pins_distinguish_arms(assertion: &PythonAssertion, arms: &Gu
             .get(end..)
             .map(str::trim)
             .filter(|tail| !tail.is_empty())
-        && let Some(literal) = post_block_equality_literal(tail)
+        && let Some(literal) = rule14_equality_literal(tail)
     {
         return equality_literal_distinguishes_arms(&literal, true_message, false_message);
     }
@@ -531,20 +316,9 @@ fn equality_literal_distinguishes_arms(
     matches_true ^ matches_false
 }
 
-fn assertion_literal_distinguishes_arm_messages(
-    assertion: &PythonAssertion,
-    true_message: &str,
-    false_message: &str,
-) -> bool {
-    let Some(literal) = post_block_equality_literal(&assertion.text) else {
-        return false;
-    };
-    equality_literal_distinguishes_arms(&literal, true_message, false_message)
-}
-
-fn post_block_equality_literal(text: &str) -> Option<String> {
+fn rule14_equality_literal(text: &str) -> Option<String> {
     let Ok(Mod::Module(module)) = parse_module_result(
-        std::path::Path::new("<post-block-equality>"),
+        std::path::Path::new("<rule14-equality>"),
         &format!("if 1:\n {text}\n"),
     ) else {
         return None;
