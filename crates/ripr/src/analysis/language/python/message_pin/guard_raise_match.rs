@@ -29,10 +29,11 @@ use crate::analysis::language::python::related_tests::{
 use crate::analysis::language::python::module_constants::visit_statements;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{
-    SourceText, line_for_range_start, test_body,
+    SourceText, line_for_range_start, test_body, text_for_range,
 };
 use crate::analysis::language::python::static_limits::python_callee_start_has_boundary;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::text_size::TextRange;
 
 /// Inputs for [`python_guard_raise_match_gap`].
 pub(in crate::analysis::language::python) struct GuardRaiseMatchGate<'a> {
@@ -213,11 +214,34 @@ fn test_body_contains_owner_call_with_literal(body: &str, owner: &str, literal: 
         let Some(args) = after_name.strip_prefix('(') else {
             continue;
         };
-        if let Some(first) = first_positional_argument(args)
-            && call_argument_matches_boundary_literal(first, literal)
-        {
+        if call_args_place_boundary_literal(args, literal, &body[..idx]) {
             return true;
         }
+    }
+    false
+}
+
+fn call_args_place_boundary_literal(args: &str, literal: &str, prefix: &str) -> bool {
+    if let Some(first) = first_positional_argument(args)
+        && argument_places_boundary_literal(first, literal, prefix)
+    {
+        return true;
+    }
+    args.split(',')
+        .any(|piece| argument_places_boundary_literal(piece.trim(), literal, prefix))
+}
+
+fn argument_places_boundary_literal(arg: &str, literal: &str, prefix: &str) -> bool {
+    if call_argument_matches_boundary_literal(arg, literal) {
+        return true;
+    }
+    if let Some((_, value)) = arg.split_once('=') {
+        return call_argument_matches_boundary_literal(value, literal);
+    }
+    let name = arg.trim();
+    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return prefix.contains(&format!("{name} = {literal}"))
+            || prefix.contains(&format!("{name}={literal}"));
     }
     false
 }
@@ -263,144 +287,141 @@ fn post_block_assertion_distinguishes_arms(
     else {
         return false;
     };
-    let Some(bound) = raises_bound_name(test, header) else {
+    let Some(ctx) = raises_with_context(test, header.line, &header.text) else {
         return false;
     };
-    let with_last_line = with_statement_last_source_line(test, header.line);
+    let bound = ctx.bound.as_str();
+    let upper = ctx.next_raises_line.unwrap_or(usize::MAX);
     test.assertions.iter().any(|inner| {
         if inner.line == header.line && inner.text == header.text {
             return false;
         }
-        inner.line > with_last_line
-            && post_block_assertion_reads_bound_exception(inner, bound.as_str())
+        inner.line > ctx.suite_last_line
+            && inner.line < upper
+            && assertion_text_reads_bound_exception(&inner.text, bound)
             && assertion_literal_distinguishes_arm_messages(inner, true_message, false_message)
     })
 }
 
-/// The last source line of the `with` suite, in file line numbers. Converts
-/// `with_line` through `test.line` before indexing `test.body_text`.
-fn with_statement_last_source_line(test: &PythonTest, with_line: usize) -> usize {
-    let lines: Vec<&str> = test.body_text.lines().collect();
-    let Some(with_idx) = with_line.checked_sub(test.line).filter(|idx| *idx < lines.len()) else {
-        return with_line;
-    };
-    let header = lines[with_idx];
-    let header_indent = source_line_indent(header);
-    if inline_suite_follows_with_colon(header) {
-        return with_line;
-    }
-    let mut last_body_idx = with_idx;
-    for (idx, line) in lines.iter().enumerate().skip(with_idx + 1) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if source_line_indent(line) <= header_indent {
-            break;
-        }
-        last_body_idx = idx;
-    }
-    test.line + last_body_idx
+struct RaisesWithContext {
+    bound: String,
+    suite_last_line: usize,
+    next_raises_line: Option<usize>,
 }
 
-fn inline_suite_follows_with_colon(line: &str) -> bool {
-    let Some(colon_idx) = suite_header_colon_index(line) else {
-        return false;
-    };
-    let after = line[colon_idx + 1..].trim();
-    !(after.is_empty() || after.starts_with('#'))
+fn file_line_for_offset(test_line: usize, source: &SourceText<'_>, offset: usize) -> usize {
+    test_line
+        .saturating_add(source.line_for_offset(offset))
+        .saturating_sub(1)
 }
 
-/// The colon that ends a compound-statement header on one physical line.
-fn suite_header_colon_index(line: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    let mut comment = false;
-    for (index, ch) in line.char_indices() {
-        if comment {
-            continue;
-        }
-        if let Some(open) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == open {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '#' => comment = true,
-            '\'' | '"' => quote = Some(ch),
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ':' if depth == 0
-                && line
-                    .get(index + 1..)
-                    .is_none_or(|rest| !rest.starts_with('=')) =>
-            {
-                return Some(index);
-            }
-            _ => {}
-        }
-    }
-    None
+fn file_line_for_range_start(test_line: usize, source: &SourceText<'_>, range: TextRange) -> usize {
+    file_line_for_offset(test_line, source, usize::from(range.start()))
 }
 
-fn raises_bound_name(test: &PythonTest, header: &PythonAssertion) -> Option<String> {
+fn file_line_for_range_end(test_line: usize, source: &SourceText<'_>, range: TextRange) -> usize {
+    file_line_for_offset(test_line, source, usize::from(range.end()))
+}
+
+fn context_expr_contains_raises(text: &str) -> bool {
+    text.contains("pytest.raises") || text.contains("assertRaises")
+}
+
+fn raises_with_context(
+    test: &PythonTest,
+    assertion_file_line: usize,
+    assertion_text: &str,
+) -> Option<RaisesWithContext> {
     let source = SourceText::new(&test.body_text);
     let body = test_body(test)?;
-    with_optional_var_at_file_line(&body, test.line, header.line, &source)
-}
-
-fn with_optional_var_at_file_line(
-    statements: &[Stmt],
-    test_line: usize,
-    file_line: usize,
-    source: &SourceText<'_>,
-) -> Option<String> {
-    let mut found = None;
-    visit_statements(statements, &mut |stmt| {
-        if found.is_some() {
+    let mut match_ctx = None;
+    visit_statements(&body, &mut |stmt| {
+        if match_ctx.is_some() {
             return;
         }
         let Stmt::With(with) = stmt else {
             return;
         };
-        let stmt_line = test_line.saturating_add(line_for_range_start(source, with.range()));
-        if stmt_line != file_line {
+        let with_start = file_line_for_range_start(test.line, &source, with.range());
+        let with_end = file_line_for_range_end(test.line, &source, with.range());
+        if assertion_file_line < with_start || assertion_file_line > with_end {
             return;
         }
-        let Some(Expr::Name(name)) = with
-            .items
-            .first()
-            .and_then(|item| item.optional_vars.as_deref())
-        else {
+        for item in &with.items {
+            let context = text_for_range(&source, item.context_expr.range());
+            if !context_expr_contains_raises(&context) {
+                continue;
+            }
+            let start = file_line_for_range_start(test.line, &source, item.context_expr.range());
+            let end = file_line_for_range_end(test.line, &source, item.context_expr.range());
+            let assertion_is_item = assertion_text.trim() == context.trim()
+                || context.contains(assertion_text.trim())
+                || (assertion_file_line >= start && assertion_file_line <= end);
+            if !assertion_is_item {
+                continue;
+            }
+            let Some(bound) = item
+                .optional_vars
+                .as_deref()
+                .and_then(|expr| match expr {
+                    Expr::Name(name) => Some(name.id.to_string()),
+                    _ => None,
+                })
+            else {
+                continue;
+            };
+            let suite_last_line = with_suite_last_file_line(test.line, &source, with);
+            let next_raises_line = next_pytest_raises_file_line(test, suite_last_line);
+            match_ctx = Some(RaisesWithContext {
+                bound,
+                suite_last_line,
+                next_raises_line,
+            });
+            return;
+        }
+    });
+    match_ctx
+}
+
+fn with_suite_last_file_line(
+    test_line: usize,
+    source: &SourceText<'_>,
+    with: &ast::StmtWith,
+) -> usize {
+    if let Some(last) = with.body.last() {
+        return file_line_for_range_end(test_line, source, last.range());
+    }
+    file_line_for_range_end(test_line, source, with.range())
+}
+
+fn next_pytest_raises_file_line(test: &PythonTest, after_line: usize) -> Option<usize> {
+    let source = SourceText::new(&test.body_text);
+    let body = test_body(test)?;
+    let mut next: Option<usize> = None;
+    visit_statements(&body, &mut |stmt| {
+        let Stmt::With(with) = stmt else {
             return;
         };
-        found = Some(name.id.to_string());
+        for item in &with.items {
+            let context = text_for_range(&source, item.context_expr.range());
+            if !context_expr_contains_raises(&context) {
+                continue;
+            }
+            let start = file_line_for_range_start(test.line, &source, item.context_expr.range());
+            if start <= after_line {
+                continue;
+            }
+            next = Some(next.map_or(start, |current: usize| current.min(start)));
+        }
     });
-    found
+    next
 }
 
 fn post_block_assertion_reads_bound_exception(
     assertion: &PythonAssertion,
     bound: &str,
 ) -> bool {
-    if assertion
-        .exception_local_pins
-        .iter()
-        .any(|pin| local_pin_reads_bound(&pin.comparison, bound))
-    {
-        return true;
-    }
     assertion_text_reads_bound_exception(&assertion.text, bound)
-}
-
-fn local_pin_reads_bound(comparison: &str, bound: &str) -> bool {
-    assertion_text_reads_bound_exception(comparison, bound)
 }
 
 fn assertion_text_reads_bound_exception(text: &str, bound: &str) -> bool {
@@ -462,10 +483,6 @@ fn error_args_read(expr: &Expr, bound: &str) -> bool {
     }
 }
 
-fn source_line_indent(line: &str) -> usize {
-    line.len() - line.trim_start().len()
-}
-
 fn raises_assertion_pins_distinguish_arms(assertion: &PythonAssertion, arms: &GuardArms) -> bool {
     let (Some(true_message), Some(false_message)) =
         (arms.true_message.as_ref(), arms.false_message.as_ref())
@@ -500,12 +517,6 @@ fn raises_assertion_pins_distinguish_arms(assertion: &PythonAssertion, arms: &Gu
 
 fn comparison_literal_text(text: &str) -> Option<String> {
     first_python_string_literal(text).and_then(|spelled| python_string_literal_value(&spelled))
-}
-
-fn literal_strings_differ_on_arms(literal: &str, true_message: &str, false_message: &str) -> bool {
-    let matches_true = pattern_matches(literal, true_message) || literal == true_message;
-    let matches_false = pattern_matches(literal, false_message) || literal == false_message;
-    matches_true ^ matches_false
 }
 
 /// Rule-14 equalities and membership pins use exact message text, not `match=`

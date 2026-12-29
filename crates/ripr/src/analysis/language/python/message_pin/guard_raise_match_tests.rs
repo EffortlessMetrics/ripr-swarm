@@ -473,16 +473,70 @@ fn with_header_trailing_comment_keeps_in_block_assert_unreachable() -> Result<()
 
 #[test]
 fn match_text_with_as_decoy_does_not_fake_exception_binding() -> Result<(), String> {
-    let without_decoy = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b'):\n        fee(10)\n";
-    let with_decoy = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b'):  # as exc_info\n        fee(10)\n";
-    let finding_plain = classify_fee("    if n < 10:", "    if n <= 10:", without_decoy)?;
-    let finding_decoy = classify_fee("    if n < 10:", "    if n <= 10:", with_decoy)?;
-    assert_eq!(
-        finding_plain.class, finding_decoy.class,
-        "decoy `as` text in match must not change verdict: {:?} vs {:?}",
-        finding_plain.class, finding_decoy.class
+    let suffix = " as exc_info:\n        fee(10)\n    assert str(exc_info.value) == 'bad big'\n";
+    let without_decoy = format!(
+        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b'){suffix}"
     );
-    assert_eq!(finding_plain.class, ExposureClass::WeaklyExposed);
+    let with_comment = format!(
+        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b') as exc_info:  # as decoy\n        fee(10)\n    assert str(exc_info.value) == 'bad big'\n"
+    );
+    let with_multiline_comment = format!(
+        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(\n        ValueError,\n        match='b',\n    ) as exc_info:  # as exc_info\n        fee(10)\n    assert str(exc_info.value) == 'bad big'\n"
+    );
+    let with_multiline_plain = format!(
+        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(\n        ValueError,\n        match='b',\n    ){suffix}"
+    );
+    let finding_plain = classify_fee("    if n < 10:", "    if n <= 10:", &without_decoy)?;
+    for decoy_tests in [&with_comment, &with_multiline_comment] {
+        let finding_decoy = classify_fee("    if n < 10:", "    if n <= 10:", decoy_tests)?;
+        assert_eq!(
+            finding_plain.class, finding_decoy.class,
+            "decoy binding text must not change verdict: {:?} vs {:?}",
+            finding_plain.class, finding_decoy.class
+        );
+    }
+    let finding_multiline = classify_fee("    if n < 10:", "    if n <= 10:", &with_multiline_plain)?;
+    assert_eq!(
+        finding_plain.class, finding_multiline.class,
+        "multiline header shape alone must not change verdict"
+    );
+    assert_eq!(finding_plain.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn multiline_with_header_in_block_assert_stays_unreachable() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(\n        ValueError,\n        match='bad',\n    ) as exc_info:\n        fee(10)\n        assert str(exc_info.value) == 'bad big'\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "in-block assert after multiline with header must not credit: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn second_raises_block_assert_does_not_credit_first_raises() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b') as exc_info:\n        fee(10)\n    with pytest.raises(ValueError, match='bad small') as exc_info:\n        fee(9)\n    assert str(exc_info.value) == 'bad small'\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "second raises assert must not upgrade boundary shared match: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn keyword_boundary_argument_still_downgrades_shared_match() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(n=10)\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "keyword boundary call must still downgrade: {finding:?}"
+    );
     Ok(())
 }
 
