@@ -87,6 +87,24 @@ fn whitespace_before_spy_on_parentheses_call_through_does_not_replace_every_memb
 }
 
 #[test]
+fn a_jest_globals_namespace_jest_member_spy_on_keeps_console_harmless() {
+    let source = "import * as jg from '@jest/globals';\nfor (const name of ['log'] as const) {\n  jg.jest.spyOn(console, name).mockImplementation(() => {});\n}\n";
+    assert!(!may_replace(source), "{source}");
+}
+
+#[test]
+fn a_top_level_const_vi_alias_declared_after_tests_is_seen_before_callbacks() {
+    let source = "import { vi, it } from 'vitest';\nit('x', () => {\n  for (const name of ['log'] as const) {\n    v.spyOn(console, name).mockImplementation(() => {});\n  }\n});\nconst v = vi;\n";
+    assert!(!may_replace(source), "{source}");
+}
+
+#[test]
+fn reset_all_mocks_with_only_console_spies_does_not_replace_unnamed_class_members() {
+    let source = "import { vi } from 'vitest';\nfor (const name of ['log'] as const) {\n  vi.spyOn(console, name).mockImplementation(() => {});\n}\nvi.resetAllMocks();\n";
+    assert!(!may_replace(source), "{source}");
+}
+
+#[test]
 fn a_late_vi_import_alias_is_seen_before_calls() {
     let source = "class Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  v.spyOn(c, name).mockReturnValue(90);\n}\nimport { vi as v } from 'vitest';\n";
     assert!(may_replace(source), "{source}");

@@ -125,8 +125,14 @@ fn spies_from_program(program: &Program<'_>, source: &str) -> Option<Spies> {
     }
     let mut spies = Spies::default();
     for statement in &program.body {
-        if let Statement::ImportDeclaration(import) = statement {
-            spies.note_import_declaration(import);
+        match statement {
+            Statement::ImportDeclaration(import) => spies.note_import_declaration(import),
+            Statement::VariableDeclaration(decl) => {
+                for declarator in &decl.declarations {
+                    spies.note_spy_on_runner_aliases(declarator);
+                }
+            }
+            _ => {}
         }
     }
     spies.visit_program(program);
@@ -138,7 +144,8 @@ fn spies_from_program(program: &Program<'_>, source: &str) -> Option<Spies> {
 /// in a loop. Harmless spies on unrelated objects (`console`, Node modules) do
 /// not set this.
 pub(crate) fn spy_may_replace_unnamed_member(program: &Program<'_>, source: &str) -> bool {
-    spies_from_program(program, source).is_some_and(|spies| spies.may_replace_any_member())
+    spies_from_program(program, source)
+        .is_some_and(|spies| spies.may_replace_unnamed_member_for_method_guard())
 }
 
 pub(crate) fn harmless_spy_members(program: &Program<'_>, source: &str) -> Vec<String> {
@@ -288,7 +295,7 @@ impl Spies {
         match object.get_inner_expression() {
             Expression::Identifier(runner) => self.is_spy_on_runner(runner.name.as_str()),
             Expression::StaticMemberExpression(member)
-                if matches!(member.property.name.as_str(), "vi" | "vitest") =>
+                if matches!(member.property.name.as_str(), "vi" | "vitest" | "jest") =>
             {
                 matches!(
                     member.object.get_inner_expression(),
@@ -320,8 +327,10 @@ impl Spies {
                         BindingPattern::AssignmentPattern(assignment) => &assignment.left,
                         value => value,
                     };
-                    if matches!(property.key.static_name().as_deref(), Some("vi" | "vitest"))
-                        && let BindingPattern::BindingIdentifier(local) = value
+                    if matches!(
+                        property.key.static_name().as_deref(),
+                        Some("vi" | "vitest" | "jest")
+                    ) && let BindingPattern::BindingIdentifier(local) = value
                     {
                         self.spy_on_runners.insert(local.name.to_string());
                     }
@@ -333,9 +342,14 @@ impl Spies {
     /// Whether the file may replace a member it does not write out, such as
     /// `for (const name of names) vi.spyOn(cart, name).mockReturnValue(1)`.
     fn may_replace_any_member(&self) -> bool {
+        self.may_replace_unnamed_member_for_method_guard() || self.resets_all_mocks
+    }
+
+    /// Unnamed class-member replacement signal for [`spy_may_replace_unnamed_member`].
+    /// Unlike [`Self::may_replace_any_member`], `resetAllMocks()` alone does not set this.
+    fn may_replace_unnamed_member_for_method_guard(&self) -> bool {
         self.replaces_unnamed
             || self.used_as_value.contains("spyOn")
-            || self.resets_all_mocks
             || self
                 .written_by_key
                 .iter()
