@@ -2766,6 +2766,10 @@ impl PythonAdapter {
                 .iter()
                 .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
                 .count();
+        let prior_length_writes = boundary::PreviousLength::earlier_writes(
+            &python_changed_files,
+            &workspace_read.sources,
+        );
         let unnamed_uses = new_error_test::UnnamedUses::default();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
@@ -3153,6 +3157,14 @@ impl PythonAdapter {
                     });
                 let no_behavior = PythonNoBehaviorContext {
                     old_source: old_source.as_deref(),
+                    previous_length: boundary::PreviousLength::may_pair(changed, &added.text)
+                        .then_some(boundary::PreviousLength {
+                            owners: &all_owners,
+                            prior: &old_owners,
+                            earlier_writes: prior_length_writes.get(&changed.path),
+                            line: old_line.map(|old| old.line),
+                            source: old_source.as_deref(),
+                        }),
                     new_hash_data: new_edit == Some(LiteralEdit::HashText),
                     old_hash_data: old_edit == Some(LiteralEdit::HashText),
                     new_data_comma: new_edit == Some(LiteralEdit::Comma),
