@@ -23376,6 +23376,22 @@ fn is_conditional_variant_attr(attr: ast::Attr) -> bool {
         })
 }
 
+/// A destructuring field rename (`let Pat { field: name }`) binds `name` and
+/// shadows an imported unit struct for later bare uses in the same block.
+fn destructure_field_renames_name(masked: &str, name: &str) -> bool {
+    whole_word_offsets(masked, name).into_iter().any(|offset| {
+        let before = masked[..offset].trim_end();
+        if !before.ends_with(':') || before.ends_with("::") {
+            return false;
+        }
+        let after = masked[offset + name.len()..].trim_start();
+        after.starts_with('}')
+            || after.starts_with(',')
+            || after.starts_with('|')
+            || after.starts_with("=>")
+    })
+}
+
 fn enum_variant_name_is_rebound(masked: &str, name: &str) -> bool {
     // A same-named item (other than the enum's own variant list) would shadow
     // the glob; refuse any item keyword directly before the spelling.

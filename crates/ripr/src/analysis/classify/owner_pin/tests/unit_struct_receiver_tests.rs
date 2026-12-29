@@ -152,6 +152,14 @@ fn out_of_line_test_module_super_import_resolves_parent_unit_struct() {
 }
 
 #[test]
+fn destructure_field_rename_in_body_refuses() {
+    let lib = "pub struct Unit;\nimpl Unit { pub fn tick(&self) -> u32 { 1 } }\npub struct Kind { pub a: Unit }\n";
+    let tests = "use demo::{Kind, Unit};\n#[test]\nfn calls() {\n    let kind = Kind { a: Unit };\n    let Kind { a: Unit } = kind;\n    assert_eq!(Unit.tick(), 1);\n}\n";
+    let index = summarize_index(&[(LIB, lib), (TESTS, tests)], "demo");
+    assert_ne!(admits(&index, "Unit", TESTS), Some(true));
+}
+
+#[test]
 fn body_use_of_the_name_refuses_module_level_binding() {
     let lib = "pub struct Request;\nimpl Request { pub fn tick(&self) -> u32 { 1 } }\npub mod fixtures {\n    pub struct Request;\n    impl Request { pub fn tick(&self) -> u32 { 7 } }\n}\n";
     let tests = "use demo::Request;\n#[test]\nfn calls() { use demo::fixtures::Request; assert_eq!(Request.tick(), 7); }\n";

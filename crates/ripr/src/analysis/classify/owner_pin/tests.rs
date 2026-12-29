@@ -746,6 +746,11 @@ fn unit_struct_value_admits_only_spellings_nothing_else_can_bind() {
         "use super::Unit as Renamed;\n",
         "use super::*;\n    struct Unit;\n",
         "use super::*;\n    macro_rules! emit { () => {}; }\n    emit!();\n",
+        "use super::*;\n    enum Text { Unit }\n    use self::Text::Unit;\n",
+        "use super::*;\n    type Unit = u32;\n",
+        "use super::*;\n    fn Unit() {}\n",
+        "use super::*;\n    static Unit: u32 = 1;\n",
+        "use super::*;\n    union Unit { f1: u32, f2: u32 }\n",
     ] {
         decide_test_module_rival(rival);
     }

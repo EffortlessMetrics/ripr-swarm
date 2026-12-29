@@ -40,8 +40,10 @@ pub(super) fn names_only_the_unit_struct(
     {
         return false;
     }
+    let masked_body = mask_comments_and_strings(&test.body);
     if body_defines_value_twin(&test.body, name)
-        || enum_variant_name_is_rebound(&mask_comments_and_strings(&test.body), name)
+        || enum_variant_name_is_rebound(&masked_body, name)
+        || destructure_field_renames_name(&masked_body, name)
     {
         return false;
     }
