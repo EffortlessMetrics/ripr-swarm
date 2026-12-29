@@ -831,5 +831,5 @@ fn type_end(masked: &[char], from: usize) -> Option<usize> {
 }
 
 #[cfg(test)]
-#[path = "tests.rs"]
+#[path = "dropped_operand_guard/tests.rs"]
 mod tests;
