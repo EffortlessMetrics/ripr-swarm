@@ -130,7 +130,7 @@ pub(super) fn refine(
     }
     // A newly affordable comparison must never displace a later finding.
     // Reserve the original requests through the last role check. Only then
-    // spend unused bytes on inconclusive rows, keeping each proven side.
+    // spend unused bytes on skipped rows. Keep completed comparisons.
     let mut budget = RowBudget {
         remaining,
         reserved: Some(remaining),
