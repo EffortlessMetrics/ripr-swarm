@@ -133,6 +133,14 @@ fn comparison_operand_detection_ignores_arithmetic() {
         "if v >= MAX-1 {",
         "MAX"
     ));
+    assert!(!constant_is_direct_comparison_operand(
+        "return g::<MAX>(v);",
+        "MAX"
+    ));
+    assert!(!constant_is_direct_comparison_operand(
+        "if v >= (MAX << 1) {",
+        "MAX"
+    ));
 }
 
 fn holds_ge(v: i64, limit: i64) -> bool {
@@ -194,7 +202,7 @@ fn weak_existing_test_route_stays_weak_oracle_not_stub_command() -> Result<(), S
     let _ = std::fs::remove_dir_all(&root);
     match decision {
         StubRouteDecision::WeakOracle { guidance } => {
-            assert!(guidance.contains("exact-value assertion"));
+            assert!(guidance.contains("equality boundary"));
             assert!(guidance.contains("weak_at_boundary"));
             assert!(guidance.contains("tests/weak.rs"));
             Ok(())

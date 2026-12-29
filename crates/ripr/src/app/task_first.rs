@@ -861,6 +861,11 @@ pub(super) fn is_boundary_value_discriminator(item: &str) -> bool {
 /// would not change what ripr can see.
 const OWNER_VALUE_MASKED_WEAK_ORACLE_STEP: &str = "A related test already reaches the boundary input, but its assertion does not compare the owner call's own value (the value is replaced, aliased or reduced before the comparison), so ripr grades it as a weak check; assert the call result before anything replaces it, or assert a fresh call to the owner directly, so the old and changed behavior differ.";
 
+/// Wording when the only missing discriminator is a named const's equality
+/// boundary: repeating the same boundary input cannot separate revisions
+/// (#22282).
+const NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP: &str = "A related test already reaches the boundary input, but ripr grades its assertion as a weak check for this const limit equality boundary; add or adjust a call with an input on the changed side of the limit (for example the new threshold value), then assert the owner result, so the old and changed behavior differ.";
+
 /// `check`'s boundary-observed weak-oracle wording (the one domain constant)
 /// followed by the existing related test, when the seam is in that case
 /// (#10683). Shared by the repair refusal and `agent stub`.
@@ -872,6 +877,9 @@ pub(crate) fn weak_oracle_guidance(entry: &crate::analysis::ClassifiedSeam) -> O
     // may already have. Name the actual gap through the same owner.
     let step = if crate::analysis::repair_route::owner_value_masked_weak_oracle(entry) {
         OWNER_VALUE_MASKED_WEAK_ORACLE_STEP
+    } else if crate::analysis::repair_route::boundary_weak_oracle_related_test(entry, true).is_some()
+    {
+        NAMED_CONST_EQUALITY_BOUNDARY_WEAK_ORACLE_STEP
     } else {
         crate::domain::BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP
     };

@@ -1373,17 +1373,23 @@ fn comparison_operator_at(text: &str, at: usize) -> Option<usize> {
         return Some(2);
     }
     if rest.starts_with('>') {
+        if rest.as_bytes().get(1) == Some(&b'(') {
+            return None;
+        }
         if at > 0 {
             let prev = text.as_bytes()[at - 1];
-            if prev == b'-' || prev == b'=' || prev == b'>' {
+            if prev == b'-' || prev == b'=' || prev == b'>' || prev == b'<' {
                 return None;
             }
         }
         return Some(1);
     }
     if rest.starts_with('<') {
-        if at > 0 && text.as_bytes()[at - 1] == b'<' {
-            return None;
+        if at > 0 {
+            let prev = text.as_bytes()[at - 1];
+            if prev == b'<' || prev == b':' {
+                return None;
+            }
         }
         return Some(1);
     }
@@ -1511,7 +1517,8 @@ fn direct_comparison_operand_name(operand: &str, name: &str) -> bool {
 }
 
 fn segment_contains_binary_arithmetic(segment: &str) -> bool {
-    segment.contains(['+', '*', '/', '%'])
+    segment.contains("<<") || segment.contains(">>")
+        || segment.contains(['+', '*', '/', '%'])
         || segment.char_indices().any(|(index, ch)| {
             ch == '-'
                 && !segment[index + 1..].starts_with('>')
