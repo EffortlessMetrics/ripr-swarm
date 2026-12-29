@@ -93,10 +93,11 @@ text in the token. When the old spelling already shows a change, check
 whether an extra `#` affects the new token. A real field comment leaves
 the tree unchanged. If the spellings are equivalent or only a comma
 changed, the hash can still switch between printed text and a field
-comment. Check both roles. A field comment cannot carry deleted data.
-The deleted-statement rule in RIPR-SPEC-0156 applies. If parsing fails
-or the per-file allowance runs out, the spelling check leaves the
-previous classification in place.
+comment. Check both original roles, even when the hypothetical swap
+cannot be parsed. A field comment cannot carry deleted data. The
+deleted-statement rule in RIPR-SPEC-0156 applies. If either role cannot
+be verified or the per-file allowance runs out, this role check leaves
+the previous classification in place.
 
 When a line gains or loses only a trailing comma, the reader
 checks the comma and its insertion point against each file's string tokens.

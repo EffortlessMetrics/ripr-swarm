@@ -167,12 +167,13 @@ pub(super) fn refine(
             if comment {
                 counterparts.remove(&line.line);
             }
-        } else if comparison == Some(Comparison::Unchanged)
+        } else if matches!(comparison, Some(Comparison::Unchanged) | None)
             && let (Some(current), Some(prior)) = (current, prior)
             && (!current.before_fields || !prior.before_fields)
         {
-            // Equivalent spellings can still switch between printed text
-            // and a field comment. Check the role on both original tokens.
+            // Equivalent spellings can switch roles. A hypothetical swap
+            // may also fail to parse (e.g. an escape in a field comment).
+            // Require evidence from both original tokens in either case.
             role_checks.push((current, prior));
         }
     }
