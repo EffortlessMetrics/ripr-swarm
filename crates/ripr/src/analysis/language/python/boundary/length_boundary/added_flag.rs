@@ -2,7 +2,9 @@
 //! can mask the flag. Evaluate both parts on the same call, then let the
 //! two-return reader check the actual assertion and the other calls in its test.
 
-use super::{CallRow, LengthTest, PythonOwner, parse_module_result, row_length};
+use super::{
+    CallRow, LengthTest, PythonOwner, ValueContext, ValueFact, parse_module_result, row_length,
+};
 use crate::analysis::language::python::arm_activation::builtin_names_intact;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 
@@ -54,7 +56,9 @@ impl AddedFlag {
                 _ => break,
             }
         }
-        let length = LengthTest::read(before).filter(LengthTest::is_relational)?;
+        // The comparison is unchanged. Equality and inequality can also
+        // mask a flag, so use every comparison LengthTest::holds can read.
+        let length = LengthTest::read(before)?;
         let Expr::BoolOp(chain) = after else {
             return None;
         };
@@ -94,6 +98,26 @@ impl AddedFlag {
             ast::BoolOp::Or => before || flag,
         };
         Some((before ^ self.negated, after ^ self.negated))
+    }
+
+    /// Show the two values together, even when the function supplies the
+    /// flag's default. A list display has a length but no scalar binding.
+    pub(in super::super) fn inputs(&self, row: &CallRow) -> Option<[ValueFact; 2]> {
+        let length = row_length(row, &self.length.name, None)?;
+        let flag = &row.bindings.get(&self.flag)?.value;
+        Some(
+            [
+                format!("len({}) = {length}", self.length.name),
+                format!("{} = {flag}", self.flag),
+            ]
+            .map(|value| ValueFact {
+                file: Some(row.file.clone()),
+                line: row.line,
+                text: row.text.clone(),
+                value,
+                context: ValueContext::FunctionArgument,
+            }),
+        )
     }
 }
 

@@ -2720,7 +2720,8 @@ comparison, the added flag can decide the result (#22359). For example,
 function with two direct returns can earn credit from an exact equality
 on a literal call when that assertion accepts exactly one return and its
 companion assertions can pass on the same version. The reader checks the
-length and the flag on that one call. Either operand order works for
+length and the flag on that one call and reports both values, including
+a defaulted flag. Either operand order works for
 `and` and `or`, including matching parentheses, `bool(...)` and `not (...)`.
 An unread input, a masked flag or a check that accepts both returns
 supplies no witness. See `fixtures/python_length_operand_observed`.

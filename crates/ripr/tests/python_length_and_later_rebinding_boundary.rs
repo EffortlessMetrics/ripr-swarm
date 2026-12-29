@@ -578,6 +578,17 @@ fn an_assertion_can_notice_a_flag_beside_an_unchanged_length() -> Result<(), Str
     );
     assert_eq!(found["related_tests_total"], 2);
     assert_eq!(class(&found), "exposed", "{found}");
+    let values = found["activation"]["observed_values"]
+        .as_array()
+        .ok_or("missing observed inputs")?;
+    assert_eq!(values.len(), 2, "{found}");
+    // Line 6 asserts the empty list. The later unrelated call supplies neither fact.
+    for value in ["len(xs) = 0", "strict = True"] {
+        assert!(
+            values.iter().any(|v| v["value"] == value && v["line"] == 6),
+            "{found}"
+        );
+    }
     assert_eq!(
         found["activation"]["missing_discriminators"],
         serde_json::json!([])
@@ -585,6 +596,19 @@ fn an_assertion_can_notice_a_flag_beside_an_unchanged_length() -> Result<(), Str
     let unittest = "import unittest\n\nclass Case(unittest.TestCase):\n    def test_no(self):\n        self.assertEqual(pick([], True), 'no')\n";
     let found = added_flag(original, changed, unittest)?;
     assert_eq!(class(&found), "exposed", "{found}");
+    let found = added_flag(
+        original,
+        "len(xs) > 2 and strict",
+        &asserts(&[("[1, 2, 3]", "ok")]),
+    )?;
+    assert_eq!(class(&found), "exposed", "{found}");
+    let defaults = found["activation"]["observed_values"]
+        .as_array()
+        .ok_or("missing defaulted flag")?;
+    assert!(
+        defaults.iter().any(|v| v["value"] == "strict = False"),
+        "{found}"
+    );
     for (before, after, argument, expected) in [
         (
             "bool(len(xs) > 2)",
@@ -604,7 +628,8 @@ fn an_assertion_can_notice_a_flag_beside_an_unchanged_length() -> Result<(), Str
             "(1,), strict=True",
             "no",
         ),
-        (original, "len(xs) > 2 and strict", "[1, 2, 3]", "ok"),
+        ("len(xs) == 2", "len(xs) == 2 or strict", "[], True", "no"),
+        ("len(xs) != 2", "len(xs) != 2 and strict", "[], False", "ok"),
         (
             "len(xs) <= 2",
             "strict and len(xs) <= 2",
@@ -656,6 +681,18 @@ fn the_flag_and_length_must_switch_the_same_asserted_call() -> Result<(), String
         ),
         (before, "strict and len(xs) > 2", "[], False", "ok"),
         (before, "len(xs) > 2 and strict", "[1,2,3], True", "no"),
+        (
+            "len(xs) == 2",
+            "len(xs) == 2 or strict",
+            "[1,2], True",
+            "no",
+        ),
+        (
+            "len(xs) != 2",
+            "len(xs) != 2 and strict",
+            "[1,2], False",
+            "ok",
+        ),
         (before, "len(xs) > 3 or strict", "[], True", "no"),
         (before, "not (len(xs) > 2 or strict)", "[], True", "ok"),
     ] {

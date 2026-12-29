@@ -122,6 +122,7 @@ pub(super) fn evidence(
     }
     let pin = |row: &CallRow| pinned_value(owner, candidates, focus, row, &edit);
     let mut witnessed = ObservedCalls::default();
+    let mut flag_inputs = Vec::new();
     let mut unknown = gaps;
     let mut switched = false;
     for row in &rows {
@@ -186,6 +187,9 @@ pub(super) fn evidence(
                     == 1;
                 if sole_call || matches!(edit, Edit::Widened { .. }) {
                     witnessed.record(&row.file, row.line, sole_call.then_some(row.text.as_str()));
+                    if let Edit::Added(flag) = &edit {
+                        flag_inputs.extend(flag.inputs(row)?);
+                    }
                 }
             }
             Some(false) => {}
@@ -196,6 +200,7 @@ pub(super) fn evidence(
         Edit::Added(flag) => {
             // Only a proven witness displaces the computed-operand limitation.
             // The unchanged length has no new boundary to ask for.
+            crate::analysis::classify::sort_value_facts(&mut flag_inputs);
             return witnessed.has_locations().then(|| PythonBoundaryEvidence {
                 activation: BoundaryActivation::Observed,
                 discriminator: None,
@@ -204,7 +209,7 @@ pub(super) fn evidence(
                     flag.flag
                 ),
                 observed_calls: witnessed,
-                observed_values: observed_arguments(&rows),
+                observed_values: flag_inputs,
             });
         }
         Edit::Widened {
