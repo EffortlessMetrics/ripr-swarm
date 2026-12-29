@@ -89,6 +89,7 @@ use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
 
 pub(super) mod argument_raise;
+pub(super) mod guard_raise_match;
 pub(super) mod local_read;
 pub(super) mod membership;
 pub(super) mod other_raise;
@@ -1836,7 +1837,7 @@ pub(super) fn literal_message_pattern(assertion_text: &str) -> Option<String> {
 /// Whether `re.search(pattern, message)` holds for a pattern made only of
 /// literal characters and the `.` wildcard. A pattern with any other regex
 /// syntax is not evaluated and reports `false`, which keeps the gate off.
-fn pattern_matches(pattern: &str, message: &str) -> bool {
+pub(super) fn pattern_matches(pattern: &str, message: &str) -> bool {
     if !pattern_is_literal(pattern) {
         return false;
     }
@@ -1918,7 +1919,7 @@ fn may_match_text(pattern: &[char], message: &[char]) -> bool {
 
 /// Whether a pattern is made only of literal characters and the `.`
 /// wildcard, the only patterns [`pattern_matches`] evaluates.
-fn pattern_is_literal(pattern: &str) -> bool {
+pub(super) fn pattern_is_literal(pattern: &str) -> bool {
     !pattern.chars().any(|ch| {
         matches!(
             ch,
@@ -1926,6 +1927,10 @@ fn pattern_is_literal(pattern: &str) -> bool {
         )
     })
 }
+
+#[cfg(test)]
+#[path = "message_pin/guard_raise_match_tests.rs"]
+mod guard_raise_match_tests;
 
 #[cfg(test)]
 mod tests;

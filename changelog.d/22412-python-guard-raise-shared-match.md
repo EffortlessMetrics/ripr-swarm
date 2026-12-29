@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a changed comparison whose `if` and `else` arms both raise the same exception type now reads `weakly_exposed` when every related `pytest.raises` / `assertRaisesRegex` `match=` pattern fits both static messages alike; distinguishing literal patterns and distinct exception types still read `exposed` (#22412).
