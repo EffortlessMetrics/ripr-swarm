@@ -4,10 +4,10 @@
 //! Repositories that use Yarn Berry check multi-megabyte `.cjs` bundles under
 //! `.yarn/releases/` and `.yarn/plugins/`. They are workspace sources for
 //! discovery, but when no diff touches them and no test imports them, parsing
-//! them on every run wastes time without changing findings. Those files stay
-//! out of the owner and test extraction pass; their bytes are still read for
-//! bounded importer-graph facts. The skip is disclosed in the run's
-//! limitations.
+//! them on every run wastes time without changing findings. Workspace reads stay
+//! in discovery order under the shared capped-read budget; only owner and test
+//! extraction are skipped for those paths, while a lighter importer-graph pass
+//! still runs. The skip is disclosed in the run's limitations.
 
 use super::bounded_read::CappedWorkspaceSources;
 use super::offpath_mocks::import_specifiers;
@@ -29,6 +29,8 @@ pub(crate) const YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX: &str =
 /// Most bytes read from one file when scanning test imports for bundle paths.
 const TEST_IMPORT_SCAN_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
+const IMPORT_KEYWORDS: &[&str] = &["from", "import", "require", "require.resolve"];
+
 #[cfg(test)]
 thread_local! {
     static LAST_YARN_BUNDLE_CONTENT_SKIPPED: std::cell::Cell<usize> =
@@ -45,11 +47,12 @@ pub(crate) fn last_yarn_bundle_content_skipped_for_test() -> usize {
 pub(crate) struct YarnBundleScanPlan {
     pub(crate) skipped_count: usize,
     /// Normalized workspace-relative bundle paths whose owner/test extraction
-    /// was skipped (their sources are still read for importer-graph facts).
+    /// was skipped (their sources are still read in discovery order).
     pub(crate) skipped_paths: BTreeSet<String>,
 }
 
-/// Read workspace sources, deferring unchanged Yarn bundles that no test names.
+/// Read workspace sources once in discovery order, then decide which bundles
+/// skip owner/test extraction.
 pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
     root: &Path,
     workspace_files: &[PathBuf],
@@ -59,17 +62,9 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
 ) -> (CappedWorkspaceSources, YarnBundleScanPlan) {
     let yarn_paths = yarn_bundle_paths(workspace_files);
     let changed_yarn = changed_yarn_paths(changed_paths, &yarn_paths);
-    let first_pass_files: Vec<PathBuf> = workspace_files
-        .iter()
-        .filter(|file| {
-            let normalized = normalized_path(file);
-            !yarn_paths.contains(normalized.as_str()) || changed_yarn.contains(normalized.as_str())
-        })
-        .cloned()
-        .collect();
-    let mut workspace_read = super::bounded_read::read_workspace_sources_capped(
+    let workspace_read = super::bounded_read::read_workspace_sources_capped(
         root,
-        &first_pass_files,
+        workspace_files,
         file_read_limit,
         workspace_read_budget,
     );
@@ -96,55 +91,20 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
         .chain(imported_yarn.iter())
         .cloned()
         .collect();
-    let to_read_yarn: Vec<PathBuf> = workspace_files
-        .iter()
-        .filter(|file| {
-            let normalized = normalized_path(file);
-            required_yarn.contains(normalized.as_str())
-                && !workspace_read.sources.contains_key(*file)
-        })
-        .cloned()
-        .collect();
-    if !to_read_yarn.is_empty() {
-        let consumed: u64 = workspace_read
-            .sources
-            .values()
-            .map(|source| source.len() as u64)
-            .sum();
-        let remaining_budget = workspace_read_budget.saturating_sub(consumed);
-        let yarn_read = super::bounded_read::read_workspace_sources_capped(
-            root,
-            &to_read_yarn,
-            file_read_limit,
-            remaining_budget,
-        );
-        merge_workspace_reads(&mut workspace_read, yarn_read);
-    }
-    let skipped_paths: BTreeSet<String> = yarn_paths
-        .iter()
-        .filter(|path| !required_yarn.contains(path.as_str()))
-        .cloned()
-        .collect();
-    let to_hydrate_importers: Vec<PathBuf> = workspace_files
-        .iter()
-        .filter(|file| skipped_paths.contains(normalized_path(file).as_str()))
-        .cloned()
-        .collect();
-    if !to_hydrate_importers.is_empty() {
-        let consumed: u64 = workspace_read
-            .sources
-            .values()
-            .map(|source| source.len() as u64)
-            .sum();
-        let remaining_budget = workspace_read_budget.saturating_sub(consumed);
-        let importer_read = super::bounded_read::read_workspace_sources_capped(
-            root,
-            &to_hydrate_importers,
-            file_read_limit,
-            remaining_budget,
-        );
-        merge_workspace_reads(&mut workspace_read, importer_read);
-    }
+    let tests_unread = workspace_files.iter().any(|file| {
+        is_test_for_import_scan(file) && !workspace_read.sources.contains_key(file)
+    });
+    let skipped_paths: BTreeSet<String> = if tests_unread {
+        // A test we could not read may still import a bundle; skipping content
+        // would be fail-closed on the import graph (#21585 review).
+        BTreeSet::new()
+    } else {
+        yarn_paths
+            .iter()
+            .filter(|path| !required_yarn.contains(path.as_str()))
+            .cloned()
+            .collect()
+    };
     let skipped_count = skipped_paths.len();
     #[cfg(test)]
     LAST_YARN_BUNDLE_CONTENT_SKIPPED.with(|cell| cell.set(skipped_count));
@@ -157,20 +117,20 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
     )
 }
 
-fn merge_workspace_reads(into: &mut CappedWorkspaceSources, extra: CappedWorkspaceSources) {
-    for (path, source) in extra.sources {
-        into.sources.insert(path, source);
-    }
-    into.limits.extend(extra.limits);
-    into.io_failures.extend(extra.io_failures);
-    into.consumed.absorb(extra.consumed);
-}
-
 fn yarn_bundle_paths(workspace_files: &[PathBuf]) -> BTreeSet<String> {
+    let untracked: BTreeSet<String> = crate::analysis::committed_source::current_overlay()
+        .map(|overlay| {
+            overlay
+                .untracked_source_paths()
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default();
     workspace_files
         .iter()
         .filter(|file| is_yarn_committed_package_manager_path(file))
         .map(|file| normalized_path(file))
+        .filter(|path| !untracked.contains(path))
         .collect()
 }
 
@@ -199,7 +159,7 @@ fn yarn_paths_imported_by_tests(
             continue;
         };
         let scan = capped_test_import_scan_prefix(source, TEST_IMPORT_SCAN_MAX_BYTES);
-        for specifier in import_specifiers(scan) {
+        for specifier in yarn_bundle_test_import_specifiers(scan) {
             if let Some(path) =
                 yarn_path_named_by_import(root, file, &specifier, yarn_paths, alias_map)
             {
@@ -208,6 +168,131 @@ fn yarn_paths_imported_by_tests(
         }
     }
     imported
+}
+
+/// Module specifiers a test file may use to name a Yarn bundle, including
+/// `import /* … */ "bundle"` forms and helper-call literals `import_specifiers`
+/// does not keyword-match.
+fn yarn_bundle_test_import_specifiers(source: &str) -> Vec<String> {
+    let mut out = import_specifiers(source);
+    for (start, quote) in source
+        .char_indices()
+        .filter(|(_, ch)| matches!(ch, '"' | '\'' | '`'))
+    {
+        let body_start = start + quote.len_utf8();
+        let Some(rest) = source.get(body_start..) else {
+            continue;
+        };
+        let Some(len) = rest.find([quote, '\n']) else {
+            continue;
+        };
+        if !rest[len..].starts_with(quote) {
+            continue;
+        }
+        let Some(literal) = unescape_import_literal(&rest[..len]) else {
+            continue;
+        };
+        if literal.is_empty() || literal.len() > 512 {
+            continue;
+        }
+        if literal.contains(char::is_whitespace) || literal.contains("${") {
+            continue;
+        }
+        let keyword_led = import_keyword_led_at(source, start);
+        let yarn_shaped = literal.contains(".yarn/releases")
+            || literal.contains(".yarn/plugins")
+            || literal.starts_with('.')
+            || literal.starts_with('/')
+            || literal.starts_with('@');
+        if (keyword_led || yarn_shaped) && !out.iter().any(|seen| seen == &literal) {
+            out.push(literal);
+        }
+    }
+    out
+}
+
+fn import_keyword_led_at(source: &str, literal_start: usize) -> bool {
+    let before = strip_trailing_line_comments(strip_trailing_block_comments(
+        source[..literal_start].trim_end(),
+    ));
+    let before = before.strip_suffix('(').map_or(before, str::trim_end);
+    IMPORT_KEYWORDS.iter().any(|keyword| {
+        before.strip_suffix(keyword).is_some_and(|head| {
+            !head
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+        })
+    })
+}
+
+fn strip_trailing_block_comments(mut text: &str) -> &str {
+    loop {
+        text = text.trim_end();
+        let Some(close) = text.rfind("*/") else {
+            break;
+        };
+        let Some(open) = text[..close].rfind("/*") else {
+            break;
+        };
+        text = text[..open].trim_end();
+    }
+    text
+}
+
+fn strip_trailing_line_comments(mut text: &str) -> &str {
+    loop {
+        text = text.trim_end();
+        let Some((head, tail)) = text.rsplit_once("//") else {
+            break;
+        };
+        if tail.contains(['"', '\'', '`']) {
+            break;
+        }
+        text = head;
+    }
+    text
+}
+
+fn unescape_import_literal(literal: &str) -> Option<String> {
+    if !literal.contains('\\') {
+        return Some(literal.to_string());
+    }
+    let mut out = String::with_capacity(literal.len());
+    let mut chars = literal.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next()? {
+            '\\' => out.push('\\'),
+            '"' => out.push('"'),
+            '\'' => out.push('\''),
+            '/' => out.push('/'),
+            'u' => {
+                if chars.next()? != '{' {
+                    return None;
+                }
+                let mut hex = String::new();
+                while let Some(&next) = chars.peek() {
+                    if next == '}' {
+                        chars.next();
+                        break;
+                    }
+                    hex.push(next);
+                    chars.next();
+                }
+                let code = u32::from_str_radix(&hex, 16).ok()?;
+                out.push(char::from_u32(code)?);
+            }
+            other => {
+                out.push('\\');
+                out.push(other);
+            }
+        }
+    }
+    Some(out)
 }
 
 fn yarn_path_named_by_import(

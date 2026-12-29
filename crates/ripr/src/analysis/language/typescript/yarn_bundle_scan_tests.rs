@@ -524,6 +524,12 @@ fn extensionless_query_and_percent_encoded_bundle_imports_still_scan() -> Result
             "import \"../{NESTED_PLUGIN}\";\nimport {{ value }} from \"../src/value\";\n\ntest(\"extless\", () => {{ expect(value(0)).toBe(1); }});\n"
         ),
         format!(
+            "import /* keep */ \"../{NESTED_PLUGIN}\";\nimport {{ value }} from \"../src/value\";\n\ntest(\"plain\", () => {{ expect(value(0)).toBe(1); }});\n"
+        ),
+        format!(
+            "const plugin = \"../{NESTED_PLUGIN}\";\nimport {{ value }} from \"../src/value\";\n\ntest(\"helper\", () => {{ expect(value(0)).toBe(1); }});\n"
+        ),
+        format!(
             "import \"../{NESTED_PLUGIN}?raw\";\nimport {{ value }} from \"../src/value\";\n\ntest(\"query\", () => {{ expect(value(0)).toBe(1); }});\n"
         ),
         format!(
@@ -542,6 +548,66 @@ fn extensionless_query_and_percent_encoded_bundle_imports_still_scan() -> Result
             ));
         }
         let _ = std::fs::remove_dir_all(&case_root);
+    }
+    Ok(())
+}
+
+#[test]
+fn tight_workspace_read_budget_honors_discovery_order_with_imported_release() -> Result<(), String>
+{
+    const RELEASE_STUB: &str = ".yarn/releases/yarn-4.18.1.cjs";
+    const BUDGET: u64 = 1300;
+    let bundle = "x".repeat(1000);
+    let filler = format!("{}\r\n", "a".repeat(278));
+    if filler.len() != 280 {
+        return Err(format!(
+            "filler fixture must be 280 bytes, got {}",
+            filler.len()
+        ));
+    }
+    let price = "export function price(q: number): number {\n  if (q >= 10) {\n    return 1;\n  }\n  return 0;\n}\n";
+    let test_source = format!(
+        "import {{ test, expect }} from \"vitest\";\nimport \"../{RELEASE_STUB}\";\nimport {{ price }} from \"../src/price\";\n\ntest(\"price\", () => {{\n  expect(price(10)).toBe(1);\n}});\n"
+    );
+    let root = ts_unique_tempdir("yarn-tight-read-budget")?;
+    ts_write_file(&root.join(RELEASE_STUB), &bundle)?;
+    ts_write_file(&root.join("src/filler.ts"), &filler)?;
+    ts_write_file(&root.join("src/price.ts"), price)?;
+    ts_write_file(&root.join("tests/price.test.ts"), &test_source)?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-read-budget-fixture\",\"private\":true,\"devDependencies\":{\"vitest\":\"^2.0.0\"}}\n",
+    )?;
+    let workspace_files = vec![
+        PathBuf::from(RELEASE_STUB),
+        PathBuf::from("src/filler.ts"),
+        PathBuf::from("src/price.ts"),
+        PathBuf::from("tests/price.test.ts"),
+    ];
+    let (workspace_read, plan) = read_workspace_sources_with_yarn_bundle_skips(
+        &root,
+        &workspace_files,
+        &["src/price.ts".to_string()],
+        ts_file_read_limit(),
+        BUDGET,
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    if plan.skipped_count != 0 {
+        return Err(format!(
+            "imported release bundle must not be content-skipped, got {} skips",
+            plan.skipped_count
+        ));
+    }
+    if !workspace_read.sources.contains_key(Path::new(RELEASE_STUB)) {
+        return Err("release bundle must be read first in discovery order".to_string());
+    }
+    if workspace_read.sources.contains_key(Path::new("src/price.ts"))
+        || workspace_read.sources.contains_key(Path::new("tests/price.test.ts"))
+    {
+        return Err(format!(
+            "tight budget must leave price and test unread after bundle and filler, got keys {:?}",
+            workspace_read.sources.keys().collect::<Vec<_>>()
+        ));
     }
     Ok(())
 }
