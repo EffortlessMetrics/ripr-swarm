@@ -89,9 +89,12 @@ Keep a changed data row even beside a renamed private name. Leave a real
 comment after the closing quote out of that comparison. In an f-string,
 spacing in a field can be invisible or printed by a debug field. When
 fields or escapes make the spelling ambiguous, swap just that row's
-text in the token. A changed parse tree distinguishes data from a real
-comment in a field. If parsing fails or the per-file allowance runs out,
-the spelling check leaves the previous classification in place.
+text in the token. When the old spelling already shows a change, check
+whether an extra `#` affects the new token. A real field comment leaves
+the tree unchanged. It cannot carry deleted data, even when the edit
+also changes a comma. The deleted-statement rule in RIPR-SPEC-0156
+applies. If parsing fails or the per-file allowance runs out, the
+spelling check leaves the previous classification in place.
 
 When a line gains or loses only a trailing comma, the reader
 checks the comma and its insertion point against each file's string tokens.

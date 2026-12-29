@@ -42,6 +42,7 @@ pub(super) fn refine(
     // Decide the existing separator cases first. A spelling edit in a
     // long f-string cannot take the allowance for a later separator.
     let mut spelling = Vec::new();
+    let mut comma_rows = Vec::new();
     let mut old_rows: BTreeMap<_, _> = changed
         .removed_lines
         .iter()
@@ -65,6 +66,13 @@ pub(super) fn refine(
             }
             continue;
         };
+        if let Some(prior) = prior
+            && let Some(current) = new.and_then(|ctx| hash_row(ctx, line))
+            && column <= prior.text.len().min(current.text.len())
+            && (!current.before_fields || !prior.before_fields)
+        {
+            comma_rows.push((current, prior));
+        }
         let after = new.and_then(|c| site(c, line, column));
         let before = old.and_then(|c| site(c, removed, column));
         let sites = [after.as_ref(), before.as_ref()];
@@ -118,37 +126,50 @@ pub(super) fn refine(
         }
     }
     for (line, current, prior) in spelling {
-        if let Some(row) = &current
-            && !brackets.new_standalone_string(row.site.at)
-            && row.compare(prior.as_ref(), &mut remaining) == Some(Comparison::Changed)
+        let old_data = prior.as_ref().filter(|row| {
+            !brackets.old_standalone_string(row.site.at)
+                && row.compare(current.as_ref(), &mut remaining) == Some(Comparison::Changed)
+        });
+        // If the old spelling already proves a change, we need only the
+        // current row's role. Do not spend the allowance twice on it.
+        let comparison = current.as_ref().and_then(|row| {
+            let other = if old_data.is_some() {
+                None
+            } else {
+                prior.as_ref()
+            };
+            row.compare(other, &mut remaining)
+        });
+        if comparison == Some(Comparison::Changed)
+            && current
+                .as_ref()
+                .is_some_and(|row| !brackets.new_standalone_string(row.site.at))
         {
             data.added.insert(line.line, LiteralEdit::HashText);
         }
-        if let Some(row) = &prior
-            && !brackets.old_standalone_string(row.site.at)
-            && row.compare(current.as_ref(), &mut remaining) == Some(Comparison::Changed)
-        {
-            data.removed.insert(row.site.line, LiteralEdit::HashText);
-            // Even inside an f-string, a new field comment cannot carry
-            // deleted data. Removing just the comment must leave the tree intact.
-            let comment = match current {
-                Some(row) => {
-                    !data.added.contains_key(&line.line)
-                        && matches!(row.site.kind, Kind::Formatted { .. })
-                        && row.compare(None, &mut remaining) == Some(Comparison::Unchanged)
+        if let Some(row) = old_data {
+            let comment = if current.is_some() {
+                match comparison {
+                    Some(Comparison::Unchanged) => true,
+                    Some(Comparison::Changed) => false,
+                    // Old data alone cannot identify an unverified current hash.
+                    Some(Comparison::Limited) | None => continue,
                 }
-                None => {
-                    line.text.trim_start().starts_with('#')
-                        && new
-                            .and_then(|ctx| site(ctx, line, 0))
-                            .is_some_and(|s| s.kind == Kind::Code)
-                }
+            } else if line.text.trim_start().starts_with('#') {
+                let Some(site) = new.and_then(|ctx| site(ctx, line, 0)) else {
+                    continue;
+                };
+                site.kind == Kind::Code
+            } else {
+                false
             };
+            data.removed.insert(row.site.line, LiteralEdit::HashText);
             if comment {
                 counterparts.remove(&line.line);
             }
         }
     }
+
     for (line, row) in old_rows {
         if !brackets.old_standalone_string(row.site.at)
             && row.compare(None, &mut remaining) == Some(Comparison::Changed)
@@ -156,6 +177,35 @@ pub(super) fn refine(
             data.removed.insert(line, LiteralEdit::HashText);
         }
     }
+    // A one-comma pair can also move a hash from returned text to a
+    // field comment. Keep the comma decision unless both roles are
+    // known and different. A separator after a quote never reaches here.
+    for (current, prior) in comma_rows {
+        let (added, removed) = (current.site.line, prior.site.line);
+        if separators.contains(&(added, removed)) {
+            continue;
+        }
+        match (
+            current.compare(None, &mut remaining),
+            prior.compare(None, &mut remaining),
+        ) {
+            (Some(Comparison::Unchanged), Some(Comparison::Changed)) => {
+                data.added.remove(&added);
+                if !brackets.old_standalone_string(prior.site.at) {
+                    data.removed.entry(removed).or_insert(LiteralEdit::HashText);
+                    counterparts.remove(&added);
+                }
+            }
+            (Some(Comparison::Changed), Some(Comparison::Unchanged)) => {
+                data.removed.remove(&removed);
+                if !brackets.new_standalone_string(current.site.at) {
+                    data.added.entry(added).or_insert(LiteralEdit::HashText);
+                }
+            }
+            _ => {}
+        }
+    }
+
     data
 }
 
@@ -190,34 +240,39 @@ fn hash_row<'a>(ctx: &'a PythonIdentityContext<'a>, line: &ChangedLine) -> Optio
 }
 
 impl HashRow<'_> {
+    /// Swap just this row to compare spelling. With no comparison row,
+    /// add a hash at the beginning instead. It leaves a field comment
+    /// unchanged and changes printed text without unbalancing braces.
     fn compare(&self, prior: Option<&HashRow<'_>>, remaining: &mut usize) -> Option<Comparison> {
-        let other = prior.map_or("", |row| row.text);
-        if self.text == other {
-            return Some(Comparison::Unchanged);
-        }
-        // A field can reformat code and escapes can spell the same value.
-        // Swap just this row so a change elsewhere cannot give it credit.
-        if self.before_fields
-            && !self.text.contains('\\')
-            && !other.contains('\\')
-            && (self.site.kind == Kind::Text || !other.contains(['{', '}']))
-        {
+        let (cut, replacement) = if let Some(row) = prior {
+            if self.text == row.text {
+                return Some(Comparison::Unchanged);
+            }
+            if self.before_fields
+                && !self.text.contains('\\')
+                && !row.text.contains('\\')
+                && (self.site.kind == Kind::Text || !row.text.contains(['{', '}']))
+            {
+                return Some(Comparison::Changed);
+            }
+            (self.text.len(), row.text)
+        } else if self.before_fields {
             return Some(Comparison::Changed);
-        }
-        let source = self.site.context.source;
-        let cost = self.token.len() + other.len().saturating_sub(self.text.len());
-        // Require evidence before overriding the ordinary comment guard.
-        // A field comment can be indistinguishable from text without a parse.
+        } else {
+            (0, "#")
+        };
+        let cost = self.token.len() + replacement.len().saturating_sub(cut);
         if cost > *remaining {
             return Some(Comparison::Limited);
         }
         *remaining -= cost;
+        let source = self.site.context.source;
         let start = self.site.at;
         let prefix = source.get(self.token.start..start)?;
-        let suffix = source.get(start + self.text.len()..self.token.end)?;
+        let suffix = source.get(start + cut..self.token.end)?;
         compare_trees(
             source.get(self.token.clone())?,
-            &format!("{prefix}{other}{suffix}"),
+            &format!("{prefix}{replacement}{suffix}"),
         )
     }
 }

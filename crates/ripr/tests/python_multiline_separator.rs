@@ -452,17 +452,13 @@ fn a_comment_shaped_data_line_can_be_added_or_removed() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn a_field_comment_cannot_carry_deleted_text_in_a_kept_string() -> TestResult {
-    let source = "def load():\n    return f\"\"\"\n    {[\n    #shade\n    1]}\n    \"\"\"\n";
-    let hunks =
-        "@@ -3,3 +3,3 @@\n-    old\n-    #color\n-    kept\n+    {[\n+    #shade\n+    1]}\n";
-    let findings = check(source, hunks, r"'\n    old\n    #color\n    kept\n    '")?;
+fn check_field_comment_records(findings: &[Finding], old: &str) -> TestResult {
     let mut rows = Vec::new();
     for finding in findings {
         if finding.source_currentness == SourceCurrentness::BaseDeleted {
             assert_eq!(finding.base_line, Some(4));
-            assert_eq!(finding.probe.expression, "    #color");
+            assert_eq!(finding.probe.location.line, 3);
+            assert_eq!(finding.probe.expression, format!("    {old}"));
             rows.push((4, true));
         } else {
             assert_eq!(
@@ -479,6 +475,57 @@ fn a_field_comment_cannot_carry_deleted_text_in_a_kept_string() -> TestResult {
     rows.sort_unstable();
     assert_eq!(rows, [(3, false), (4, true), (5, false)]);
     Ok(())
+}
+
+#[test]
+fn a_field_comment_cannot_carry_deleted_text_in_a_kept_string() -> TestResult {
+    for (old, comment) in [
+        ("#color", "#shade"),
+        ("#color", "#color,"),
+        ("#color,", "#color"),
+        ("#color,", "#color,,"),
+        ("#color ", "#color ,"),
+    ] {
+        let before =
+            format!("def load():\n    return f\"\"\"\n    old\n    {old}\n    kept\n    \"\"\"\n");
+        let after = format!(
+            "def load():\n    return f\"\"\"\n    {{[\n    {comment}\n    1]}}\n    \"\"\"\n"
+        );
+        let hunks = format!(
+            "@@ -3,3 +3,3 @@\n-    old\n-    {old}\n-    kept\n+    {{[\n+    {comment}\n+    1]}}\n"
+        );
+        let expected = format!(r"'\n    old\n    {old}\n    kept\n    '");
+        check_field_comment_records(&check(&after, &hunks, &expected)?, old)?;
+        check_change(
+            &after,
+            &before,
+            r"'\n    [1]\n    '",
+            &[3, 4, 5],
+            SourceCurrentness::CandidateCurrent,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn the_last_comparison_must_distinguish_a_field_comment_from_deleted_data() -> TestResult {
+    use std::fmt::Write;
+    // The 92 harmless commas leave room for one comparison of the
+    // current token. Comparing the same field twice would lose its role.
+    let source = format!(
+        "def load():\n    if True: return f\"\"\"\n    {{[\n    #shade\n    1]}}\n{}{}\"\"\"\n",
+        "{str(\n1,\n)}".repeat(92),
+        "x".repeat(4640)
+    );
+    let mut hunks = String::from(
+        "@@ -3,3 +3,3 @@\n-    old\n-    #color\n-    kept\n+    {[\n+    #shade\n+    1]}\n",
+    );
+    for i in 0..92 {
+        let line = 7 + 2 * i;
+        writeln!(hunks, "@@ -{line} +{line} @@\n-1\n+1,")?;
+    }
+    let expected = r"'\n    old\n    #color\n    kept\n' + '1' * 92 + 'x' * 4640";
+    check_field_comment_records(&check(&source, &hunks, expected)?, "#color")
 }
 
 #[test]
