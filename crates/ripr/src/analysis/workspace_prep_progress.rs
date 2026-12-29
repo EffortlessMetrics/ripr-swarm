@@ -50,7 +50,7 @@ pub(crate) fn report_indexed_files(completed: u64, total: u64) {
     if total < u64::try_from(LARGE_WORKSPACE_FILE_THRESHOLD).unwrap_or(u64::MAX) {
         return;
     }
-    if crate::env_progress::progress_suppressed_by_env() {
+    if crate::env_progress::voluntary_progress_suppressed() {
         return;
     }
     let report = completed == 1 || completed == total || completed.is_multiple_of(250);
@@ -63,7 +63,7 @@ pub(crate) fn report_indexed_files(completed: u64, total: u64) {
 /// unaffected; small workspaces stay quiet.
 pub(crate) fn disclose_large_workspace_index(file_count: usize) {
     if file_count < LARGE_WORKSPACE_FILE_THRESHOLD
-        || crate::env_progress::progress_suppressed_by_env()
+        || crate::env_progress::voluntary_progress_suppressed()
     {
         return;
     }

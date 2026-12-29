@@ -100,13 +100,6 @@ pub(crate) fn verbose_env_value(value: Option<&str>) -> bool {
     env_switch_on(value)
 }
 
-/// `RIPR_QUIET` semantics: unset, empty, `0` or `false` (any case) leave
-/// progress on; any other value silences it.
-/// True when `RIPR_QUIET` suppresses voluntary stderr status not tied to errors.
-pub(crate) fn progress_suppressed_by_env() -> bool {
-    crate::env_progress::progress_suppressed_by_env()
-}
-
 pub(crate) fn quiet_env_value(value: Option<&str>) -> bool {
     crate::env_progress::quiet_env_value(value)
 }
@@ -381,6 +374,8 @@ struct Projection {
     now: NowFn,
     /// When the in-app check pipeline hands terminal completion to the CLI.
     deferred_app_finished_ms: Option<u64>,
+    /// Progress and heartbeat lines only; `-v` timing still uses the sink.
+    suppress_voluntary_stderr_lines: bool,
 }
 
 struct SinkInner {
@@ -475,6 +470,11 @@ impl CliProgressSink {
         sink.hold_success_terminal();
         sink.install_as_stderr_notice_owner();
         sink
+    }
+
+    /// Hold deferred timing and failure state without `ripr progress:` lines.
+    pub(crate) fn suppress_voluntary_stderr_lines(&self) {
+        Self::lock_state(&self.inner).suppress_voluntary_stderr_lines = true;
     }
 
     /// Mid-run stderr notice: finish any held-open TTY progress row, then
@@ -605,6 +605,7 @@ impl CliProgressSink {
                     total_units: None,
                     now,
                     deferred_app_finished_ms: None,
+                    suppress_voluntary_stderr_lines: false,
                 }),
                 stop: Arc::new(AtomicBool::new(false)),
                 heartbeat: Mutex::new(None),
@@ -622,7 +623,7 @@ impl CliProgressSink {
     }
 
     fn write_line(projection: &mut Projection, line: &str) {
-        if !progress_line_is_safe(line) {
+        if projection.suppress_voluntary_stderr_lines || !progress_line_is_safe(line) {
             return;
         }
         let rendered = if projection.tty {
@@ -777,7 +778,13 @@ impl CliProgressSink {
 
     fn heartbeat_tick(inner: &SinkInner) {
         let mut projection = Self::lock_state(inner);
-        if projection.terminal || projection.pending_success.is_some() {
+        if projection.terminal {
+            return;
+        }
+        if projection.pending_success.is_some() && projection.deferred_app_finished_ms.is_none() {
+            return;
+        }
+        if projection.suppress_voluntary_stderr_lines {
             return;
         }
         if projection.heartbeat_count >= projection.policy.max_heartbeats {

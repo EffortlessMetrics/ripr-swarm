@@ -3767,11 +3767,9 @@ impl RustAdapter {
         // cache. This avoids re-parsing unchanged files with ra_ap_syntax on
         // every ripr check / LSP save (#1912). The cache is keyed on a
         // content hash; unchanged files hit the cache and skip the parse.
-        let loaded_file_total = u64::try_from(index_files.len()).unwrap_or(u64::MAX);
         let loaded_files = index_files
             .iter()
-            .enumerate()
-            .map(|(index, file)| {
+            .map(|file| {
                 // Cooperative cancellation (#1972): a superseded or
                 // deadline-expired LSP refresh stops the load loop instead
                 // of reading the whole working set. No-op without a token
@@ -3779,31 +3777,17 @@ impl RustAdapter {
                 cancellation::checkpoint()?;
                 // Committed-history diffs read HEAD content for dirty
                 // tracked files; a path with no content at HEAD is skipped.
-                let result =
-                    crate::analysis::committed_source::read_source_bytes(&options.root, file)
-                        .map(|bytes| {
-                            rust_consumed_sources.record(file, bytes.as_deref());
-                            bytes.map(|bytes| (file.clone(), bytes))
-                        })
-                        .map_err(|err| {
-                            format!(
-                                "failed to read {}: {err}",
-                                options.root.join(file).display()
-                            )
-                        });
-                if result.is_ok() {
-                    let completed = u64::try_from(index + 1).unwrap_or(u64::MAX);
-                    let report = completed == 1
-                        || completed == loaded_file_total
-                        || completed.is_multiple_of(250);
-                    if report {
-                        crate::analysis::workspace_prep_progress::report_indexed_files(
-                            completed,
-                            loaded_file_total,
-                        );
-                    }
-                }
-                result
+                crate::analysis::committed_source::read_source_bytes(&options.root, file)
+                    .map(|bytes| {
+                        rust_consumed_sources.record(file, bytes.as_deref());
+                        bytes.map(|bytes| (file.clone(), bytes))
+                    })
+                    .map_err(|err| {
+                        format!(
+                            "failed to read {}: {err}",
+                            options.root.join(file).display()
+                        )
+                    })
             })
             .filter_map(Result::transpose)
             .collect::<Result<Vec<_>, String>>()?;
