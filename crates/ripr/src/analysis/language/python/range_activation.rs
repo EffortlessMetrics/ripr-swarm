@@ -322,13 +322,19 @@ pub(super) fn closed_test_body(
             Some(crate::domain::OwnerKind::Method | crate::domain::OwnerKind::ClassMethod)
         ),
     );
-    let mut receiver = function
-        .args
-        .posonlyargs
-        .iter()
-        .chain(&function.args.args)
-        .next()
-        .map(|arg| arg.def.arg.as_str());
+    let mut positional = function.args.posonlyargs.iter().chain(&function.args.args);
+    let mut receiver = positional.next().map(|arg| arg.def.arg.as_str());
+    // TestCase supplies just the instance. A decorator can change how
+    // the method binds, and a second required argument prevents entry.
+    if unittest_method.is_some()
+        && (!test.decorators.is_empty()
+            || receiver.is_none()
+            || positional
+                .chain(&function.args.kwonlyargs)
+                .any(|arg| arg.default.is_none()))
+    {
+        return false;
+    }
     let mut selected = 0;
     for statement in &function.body {
         let local = super::source_utils::line_for_range_start(&parsed, statement.range());

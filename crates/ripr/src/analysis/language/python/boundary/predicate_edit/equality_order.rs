@@ -24,8 +24,13 @@ enum Edit<'a> {
 }
 
 impl<'a> Edit<'a> {
-    fn read(old: &'a str, new: &'a str, owner: &PythonOwner, source: &str) -> Option<Self> {
-        if let Some(flag) = AddedFlag::read(old, new, owner, source) {
+    fn read(
+        old: &'a str,
+        new: &'a str,
+        context: (&PythonOwner, &[PythonOwner]),
+        source: &str,
+    ) -> Option<Self> {
+        if let Some(flag) = AddedFlag::read(old, new, context, source) {
             return Some(Self::Added(flag));
         }
         let old = Comparison::parse(old)?;
@@ -72,29 +77,12 @@ pub(super) fn evidence(
         return None;
     }
 
-    let edit = Edit::read(if_condition(old)?, if_condition(new)?, owner, source)?;
-    if matches!(edit, Edit::Added(_)) {
-        // A module can discover a function without spelling its name, then
-        // replace its code or defaults before the asserted call runs.
-        let module = owners
-            .iter()
-            .find(|other| other.is_module_owner() && other.file == owner.file)?;
-        let foreign = &module.foreign_writes;
-        // Keyword-only defaults live in a mutable dict. Reflective code
-        // can update that dict without assigning the attribute itself.
-        let keyword_defaults = owner
-            .parameters
-            .iter()
-            .any(|parameter| parameter.keyword_only && parameter.default.is_some());
-        if foreign.may_replace_reader_code()
-            || foreign.may_rebind(&owner.name, &owner.file)
-            || (keyword_defaults
-                && (foreign.reflection_elsewhere()
-                    || py::module_value::mentions_reflection(source)))
-        {
-            return None;
-        }
-    }
+    let edit = Edit::read(
+        if_condition(old)?,
+        if_condition(new)?,
+        (owner, owners),
+        source,
+    )?;
     // Only read a top-level owner whose entire body is the changed header
     // and two direct returns. This also excludes earlier paths and rebindings.
     let mut body = String::new();

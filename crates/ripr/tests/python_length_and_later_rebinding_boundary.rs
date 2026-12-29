@@ -840,6 +840,7 @@ fn the_flag_needs_the_original_function_and_defaults() -> Result<(), String> {
     // default tuple leaves the new return at one.
     for (action, target, expected) in [
         ("fn.__defaults__ = (False, 0)", 0, "weakly_exposed"),
+        ("fn.__\u{ff44}efaults__ = (False, 0)", 0, "weakly_exposed"),
         (
             "fn.__code__ = (lambda xs, strict=False, out=1: 0).__code__",
             0,
@@ -864,6 +865,33 @@ fn the_flag_needs_the_original_function_and_defaults() -> Result<(), String> {
 }
 
 #[test]
+fn a_helper_can_replace_a_builtin_used_by_the_length_check() -> Result<(), String> {
+    let plain = ("    if len(xs) > 2:", "    if len(xs) > 2 or strict:");
+    let wrapped = (
+        "    if bool(len(xs) > 2):",
+        "    if bool(len(xs) > 2 or strict):",
+    );
+    for ((old, new), assignment, expected) in [
+        (plain, "m.len = sum", "weakly_exposed"),
+        (plain, "m.\u{2113}en = sum", "weakly_exposed"),
+        (wrapped, "m.bool = lambda value: True", "weakly_exposed"),
+        // The plain condition never calls bool. A spelling in a comment
+        // does not replace a name either.
+        (plain, "m.bool = lambda value: True", "exposed"),
+        (plain, "# m.\u{2113}en = sum", "exposed"),
+    ] {
+        let scratch = Scratch::create()?;
+        scratch.write("adapt.py", &format!("import size as m\n{assignment}\n"))?;
+        let owner = format!(
+            "def pick(xs, strict=False):\n{new}\n        return 'no'\n    return 'ok'\n\nimport adapt\n"
+        );
+        let found = finding_in(&scratch, &owner, old, new, &asserts(&[("[3], True", "no")]))?;
+        assert_eq!(class(&found), expected, "{assignment}: {found}");
+    }
+    Ok(())
+}
+
+#[test]
 fn unittest_siblings_must_pass_on_the_same_version() -> Result<(), String> {
     let method = |receiver, body: &str| {
         let body = body.replace('\n', "\n        ");
@@ -880,6 +908,9 @@ fn unittest_siblings_must_pass_on_the_same_version() -> Result<(), String> {
         ("self", format!("{fails}\n{selected}"), "weakly_exposed"),
         ("self", format!("{selected}\n{fails}"), "weakly_exposed"),
         ("self", format!("self = None\n{selected}"), "weakly_exposed"),
+        ("self, missing", selected.to_string(), "weakly_exposed"),
+        ("self, *, missing", selected.to_string(), "weakly_exposed"),
+        ("self, optional=None", selected.to_string(), "exposed"),
         ("other", selected.to_string(), "weakly_exposed"),
         (
             "self",
@@ -893,6 +924,18 @@ fn unittest_siblings_must_pass_on_the_same_version() -> Result<(), String> {
             &method(receiver, &body),
         )?;
         assert_eq!(class(&found), expected, "{body}: {found}");
+    }
+    for (declaration, receiver) in [
+        ("@classmethod", "self"),
+        ("@staticmethod", "self=None"),
+        ("def \u{ff41}ssertEqual(self, a, b): pass", "self"),
+    ] {
+        let tests = method(receiver, &format!("{passes}\n{selected}")).replace(
+            "    def test_no",
+            &format!("    {declaration}\n    def test_no"),
+        );
+        let found = added_flag("len(xs) > 2", "len(xs) > 2 or strict", &tests)?;
+        assert_eq!(class(&found), "weakly_exposed", "{tests}: {found}");
     }
     // Widening equality still reads only bare assert pins.
     for (body, expected) in [
