@@ -116,6 +116,7 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
         eligible_yarn
             .iter()
             .filter(|path| !required_yarn.contains(path.as_str()))
+            .filter(|path| !super::discovery::is_test_file(Path::new(path.as_str())))
             .cloned()
             .collect()
     };

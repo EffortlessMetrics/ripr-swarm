@@ -21,7 +21,10 @@
 //!   in it;
 //! - a computed load (`import(name)`, `import.meta.glob`) may name every
 //!   candidate in the loading file's package;
-//! - a workspace file that was not read may import any candidate.
+//! - a workspace file that was not read may import any candidate, except an
+//!   importer passed to [`type_check_only_files`] as `intentionally_unread`
+//!   (for example a committed Yarn bundle read for importer-graph facts only)
+//!   which is not treated as naming every candidate (#21585).
 //!
 //! A name without a path and a package name count only where the parsed file
 //! imports them: `import ky from 'ky'` in a doc example and

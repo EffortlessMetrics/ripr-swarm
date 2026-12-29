@@ -1171,16 +1171,10 @@ impl TypeScriptAdapter {
                         }
                         export_facts_by_file.insert(relative.clone(), export_facts);
                     }
-                    Err(reason) => {
-                        if changed_paths
-                            .iter()
-                            .any(|changed| changed == &normalized_path(relative))
-                        {
-                            parse_limits.push(TypeScriptParseLimit {
-                                file: relative.clone(),
-                                reason,
-                            });
-                        }
+                    Err(_reason) => {
+                        // Changed bundles are never content-skipped; unchanged
+                        // skipped bundles keep default importer facts on failure
+                        // (#21585, mirrors unchanged-file contract below).
                     }
                 }
                 continue;
