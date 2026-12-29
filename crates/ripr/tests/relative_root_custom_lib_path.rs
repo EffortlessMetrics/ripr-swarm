@@ -221,9 +221,11 @@ fn relative_class(source: &str) -> Result<ExposureClass, String> {
             output.status
         ));
     }
+    // A single-threaded libtest writes `test <name> ... ` without a newline
+    // before the test runs, so the result can share that line.
     stdout
         .lines()
-        .find_map(|line| line.strip_prefix(RESULT))
+        .find_map(|line| line.split_once(RESULT).map(|(_, result)| result))
         .ok_or_else(|| format!("the child entry printed no result:\n{stdout}\n{stderr}"))
         .and_then(|text| {
             serde_json::from_str(text).map_err(|error| format!("result {text:?}: {error}"))
