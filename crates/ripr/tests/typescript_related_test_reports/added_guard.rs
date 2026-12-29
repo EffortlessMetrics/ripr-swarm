@@ -45,12 +45,7 @@ fn inspect_after(
     run_check(&source, &test, &diff, head.lines().count() + 1)
 }
 
-fn run_check(
-    source: &str,
-    test: &str,
-    diff: &str,
-    first_line: usize,
-) -> Result<Vec<Value>, String> {
+fn run_check(source: &str, test: &str, diff: &str, line: usize) -> Result<Vec<Value>, String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let root = dir.path();
     let package = r#"{"type":"module","devDependencies":{"vitest":"*"}}"#;
@@ -63,14 +58,15 @@ fn run_check(
     ] {
         fs::write(root.join(file), contents).map_err(|e| e.to_string())?;
     }
-    let output = rows::run(
-        root,
-        &["check", "--format", "json", "--diff", "change.diff"],
-    )?;
+    let check = |format: &str| {
+        let args = ["check", "--format", format, "--diff", "change.diff"];
+        rows::run(root, &args)
+    };
+    let output = check("json")?;
     let report: Value = serde_json::from_str(&output).map_err(|e| e.to_string())?;
     let findings = report["findings"].as_array().ok_or("missing findings")?;
     let finding = findings.first().ok_or("missing guard")?;
-    assert_eq!(finding["probe"]["line"], first_line);
+    assert_eq!(finding["probe"]["line"], line);
     let ready = finding["preview_actionability"]["repair_packet_ready"] == true;
     let withheld_exact = finding["classification"] == "weakly_exposed"
         && finding["missing_discriminators"][0]["value"].is_string()
@@ -82,10 +78,8 @@ fn run_check(
             .as_str()
             .ok_or("missing input")?;
         let id = finding["id"].as_str().ok_or("missing finding id")?;
-        let text = rows::run(
-            root,
-            &["explain", "--format", "agent", "--diff", "change.diff", id],
-        )?;
+        let args = ["explain", "--format", "agent", "--diff", "change.diff", id];
+        let text = rows::run(root, &args)?;
         if ready {
             assert!(text.contains(&format!("|missing={missing}|")), "{text}");
             assert!(
@@ -95,16 +89,12 @@ fn run_check(
             if let Some(returned) = findings.get(1)
                 && returned["classification"] == "reachable_unrevealed"
             {
-                let human = rows::run(
-                    root,
-                    &["check", "--format", "human", "--diff", "change.diff"],
-                )?;
+                let human = check("human")?;
                 assert!(human.contains(missing), "{human}");
-                assert!(
-                    returned["recommended_next_step"]
-                        .as_str()
-                        .is_some_and(|step| step.contains(missing))
-                );
+                let step = returned["recommended_next_step"]
+                    .as_str()
+                    .ok_or("next step")?;
+                assert!(step.contains(missing), "{step}");
                 assert!(returned["typescript_repair_packet"].is_null());
                 assert_eq!(
                     returned["preview_actionability"]["repair_packet_ready"],
@@ -155,27 +145,14 @@ fn advises(finding: &Value, input: i64) {
     let shape = format!("expect(f({input})).toBe(expected)");
     assert_eq!(finding["classification"], "weakly_exposed");
     assert_eq!(finding["missing_discriminators"][0]["value"], missing);
-    assert_eq!(
-        finding["typescript_repair_packet"]["missing_discriminator"],
-        missing
-    );
-    assert_eq!(
-        finding["typescript_repair_packet"]["assertion_shape"],
-        shape
-    );
-    assert_eq!(
-        finding["preview_actionability"]["repair_packet_ready"],
-        true
-    );
-    assert_eq!(
-        finding["preview_actionability"]["authority_boundary"],
-        "preview_advisory_only"
-    );
-    assert!(
-        finding["preview_actionability"]["repair_route"]
-            .as_str()
-            .is_some_and(|route| route.contains(&shape))
-    );
+    let packet = &finding["typescript_repair_packet"];
+    assert_eq!(packet["missing_discriminator"], missing);
+    assert_eq!(packet["assertion_shape"], shape);
+    let action = &finding["preview_actionability"];
+    assert_eq!(action["repair_packet_ready"], true);
+    assert_eq!(action["authority_boundary"], "preview_advisory_only");
+    let route = action["repair_route"].as_str();
+    assert!(route.is_some_and(|route| route.contains(&shape)));
 }
 
 #[test]
@@ -481,19 +458,10 @@ fn a_direct_default_import_can_observe_the_changed_result() -> Result<(), String
 #[test]
 fn a_blank_or_comment_is_not_an_existing_guard() -> Result<(), String> {
     for old in ["  ", "  // handle negatives", "  /* handle negatives */"] {
-        let findings = inspect(
-            old,
-            "  if (v < 0) return 0;",
-            "v * 2",
-            "expect(f(0)).toBe(0);",
-        )?;
+        let guard = "  if (v < 0) return 0;";
+        let findings = inspect(old, guard, "v * 2", "expect(f(0)).toBe(0);")?;
         advises(&findings[0], -1);
-        let hit = inspect(
-            old,
-            "  if (v < 0) return 0;",
-            "v * 2",
-            "expect(f(-1)).toBe(0);",
-        )?;
+        let hit = inspect(old, guard, "v * 2", "expect(f(-1)).toBe(0);")?;
         assert_eq!(hit[0]["classification"], "exposed");
     }
     Ok(())
