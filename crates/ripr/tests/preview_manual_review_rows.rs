@@ -236,17 +236,7 @@ fn a_python_project_without_tests_gets_the_first_test_step() -> Result<(), Strin
 
 #[test]
 fn a_python_boundary_without_an_input_keeps_the_inspection_step() -> Result<(), String> {
-    let seen = surfaces(
-        &[
-            (
-                "pyproject.toml",
-                "[project]\nname = \"pkg\"\nversion = \"0\"\n",
-            ),
-            ("pkg/__init__.py", ""),
-            ("pkg/a.py", "def foo(a, b):\n    return a > b.size\n"),
-            (
-                "tests/test_a.py",
-                r#"from types import SimpleNamespace
+    let test = r#"from types import SimpleNamespace
 from pkg.a import foo
 
 def get_item():
@@ -254,22 +244,37 @@ def get_item():
 
 def test_foo():
     assert foo(5, get_item()) == True
-"#,
-            ),
-        ],
-        &[("pkg/a.py", "def foo(a, b):\n    return a >= b.size\n")],
-    )?;
-    assert_manual_guidance(
-        &seen,
-        "pkg/a.py",
-        &[
-            "weakly_exposed in foo: ",
-            "return a >= b.size",
-            "static evidence cannot bind",
-            "Inspect the related test inputs",
-            "check whether it distinguishes this boundary change",
-        ],
-    )
+"#;
+    let long = format!("size_{}", "measurement_".repeat(22));
+    for attribute in ["size", long.as_str()] {
+        let source = format!("def foo(a, b):\n    return a > b.{attribute}\n");
+        let test = test.replace("size", attribute);
+        let seen = surfaces(
+            &[
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"pkg\"\nversion = \"0\"\n",
+                ),
+                ("pkg/__init__.py", ""),
+                ("pkg/a.py", &source),
+                ("tests/test_a.py", &test),
+            ],
+            &[("pkg/a.py", &source.replace("> ", ">= "))],
+        )?;
+        assert_manual_guidance(
+            &seen,
+            "pkg/a.py",
+            &[
+                "weakly_exposed in foo: ",
+                "return a >= b.size",
+                "static evidence cannot bind",
+                "the boundary equality cannot become a repair target",
+                "Inspect the related test inputs",
+                "check whether it distinguishes this boundary change",
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 /// Reduced from the withTrailingSlash edit in #20331. The existing exact
@@ -284,34 +289,42 @@ fn a_strong_typescript_check_is_inspected_before_adding_an_input() -> Result<(),
   return input.endsWith("/") || input === "" ? input : input + "/";
 }
 "#;
-    let seen = surfaces(
-        &[
-            ("package.json", TS_PACKAGE),
-            ("src/utils.ts", before),
-            (
-                "test/trailing.test.ts",
-                r#"import { expect, test } from "vitest";
+    let test = r#"import { expect, test } from "vitest";
 import { withTrailingSlash } from "../src/utils";
 
 test("falsy value", () => {
   expect(withTrailingSlash()).toBe("/");
 });
-"#,
-            ),
-        ],
-        &[("src/utils.ts", after)],
-    )?;
-    assert_manual_guidance(
-        &seen,
-        "src/utils.ts",
-        &[
-            "weakly_exposed in withTrailingSlash: ",
-            r#"return input.endsWith("/") || input === "" ? input : input + "/";"#,
-            "is missing or falsy",
-            "check by hand whether that test already notices this change",
-            "only if it does not, exercise the changed branch with an input that flips it",
-        ],
-    )
+"#;
+    let long = format!("withTrailingSlash_{}", "input_".repeat(48));
+    for (owner, label) in [
+        ("withTrailingSlash", "weakly_exposed in withTrailingSlash: "),
+        (long.as_str(), "weakly_exposed in withTrailingSlash_input_"),
+    ] {
+        let seen = surfaces(
+            &[
+                ("package.json", TS_PACKAGE),
+                ("src/utils.ts", &before.replace("withTrailingSlash", owner)),
+                (
+                    "test/trailing.test.ts",
+                    &test.replace("withTrailingSlash", owner),
+                ),
+            ],
+            &[("src/utils.ts", &after.replace("withTrailingSlash", owner))],
+        )?;
+        assert_manual_guidance(
+            &seen,
+            "src/utils.ts",
+            &[
+                label,
+                r#"return input.endsWith("/") || input === "" ? input : input + "/";"#,
+                "is missing or falsy",
+                "check by hand whether that test already notices this change",
+                "only if it does not, exercise the changed branch with an input that flips it",
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 #[test]
