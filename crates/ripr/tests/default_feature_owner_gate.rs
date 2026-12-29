@@ -401,9 +401,47 @@ fn target_specific_dependency_tables_active_vs_inactive() -> Result<(), String> 
         "wscore = {{ path = \"wscore\", default-features = false }}\n{inactive_target}wscore = {{ path = \"wscore\", features = [\"on\"] }}\n",
     );
     assert_eq!(
-        cross_crate_class_with_provider(&base, PROVIDER_WITH_TWIN, "assert_eq!(wscore::f(5), 10);")?,
+        cross_crate_class_with_provider(
+            &base,
+            PROVIDER_WITH_TWIN,
+            "assert_eq!(wscore::f(5), 10);"
+        )?,
         ExposureClass::WeaklyExposed,
         "inactive target dependency must not enable provider default features"
+    );
+    Ok(())
+}
+
+#[test]
+fn bare_linux_target_cfg_follows_cargo_not_host_os_alias() -> Result<(), String> {
+    if !cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    let bogus = "wscore = { path = \"wscore\", default-features = false }\n[target.'cfg(linux)'.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n";
+    assert_eq!(
+        cross_crate_class_with_provider(
+            bogus,
+            PROVIDER_WITH_TWIN,
+            "assert_eq!(wscore::f(5), 10);"
+        )?,
+        ExposureClass::WeaklyExposed,
+        "bare `linux` is not a settled rustc cfg option"
+    );
+    let negated = "wscore = { path = \"wscore\", default-features = false }\n[target.'cfg(not(linux))'.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n";
+    assert_eq!(
+        cross_crate_class_with_provider(
+            negated,
+            PROVIDER_WITH_TWIN,
+            "assert_eq!(wscore::f(5), 10);"
+        )?,
+        ExposureClass::WeaklyExposed,
+        "`not(linux)` must not activate without a settled `linux` atom"
+    );
+    let control = "wscore = { path = \"wscore\", default-features = false }\n[target.'cfg(target_os = \"linux\")'.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n";
+    assert_eq!(
+        cross_crate_class_with_provider(control, PROVIDER_GATE_ONLY, "assert_eq!(f(5), 10);")?,
+        ExposureClass::Exposed,
+        "target_os = \"linux\" is the real Cargo predicate"
     );
     Ok(())
 }

@@ -698,12 +698,13 @@ fn target_cfg_predicate_holds(predicate: &str, defaults: &BTreeSet<String>) -> O
     }
 }
 
+/// Bare cfg options rustc defines (`unix`, `windows`, `test`). Names such as
+/// `linux` are not Cargo target predicates unless written as
+/// `target_os = "linux"`.
 fn host_cfg_atom_holds(atom: &str) -> Option<bool> {
     match atom {
         "unix" => Some(cfg!(unix)),
         "windows" => Some(cfg!(windows)),
-        "linux" => Some(cfg!(target_os = "linux")),
-        "macos" => Some(cfg!(target_os = "macos")),
         "test" => Some(true),
         _ => None,
     }
