@@ -412,6 +412,23 @@ fn a_constant_edit_with_the_same_return_on_both_sides_earns_nothing() -> Result<
 }
 
 #[test]
+fn a_reversed_comparison_keeps_its_boundary_test() -> Result<(), String> {
+    let old = guarded("x >= 11", "y", "n");
+    let new = guarded("11 <= x", "y", "n");
+    // Reversing the comparison keeps the same boundary. The assertion
+    // passes on both versions, and would fail if the equality were lost.
+    for (body, class) in [
+        ("expect(f(11)).toBe('y');", "exposed"),
+        ("expect(f(11)).toBe('zz');", "weakly_exposed"),
+        ("await expect(f(11)).resolves.toBe('y');", "weakly_exposed"),
+    ] {
+        let finding = check_test(&old, &new, body)?;
+        assert_eq!(finding["classification"], class, "{body}: {finding}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_changed_return_must_be_possible_on_this_call() -> Result<(), String> {
     // At 25 the old function takes the fallback, so it never returns 'old'.
     let old = guarded("x * 2 > 50", "old", "fallback");

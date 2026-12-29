@@ -5846,6 +5846,7 @@ type TsExpectedRun<'a> = &'a dyn Fn(&[String], &str) -> Option<ReturnsExpected>;
 pub(crate) struct TsReturnsExpected<'a> {
     run: TsExpectedRun<'a>,
     refusal: &'a std::cell::Cell<Option<&'static str>>,
+    require_different_returns: bool,
 }
 
 impl TsReturnsExpected<'_> {
@@ -5866,7 +5867,7 @@ impl TsReturnsExpected<'_> {
             Some(ReturnsExpected::Neither) => {
                 "An assertion expects a value that neither version returns for the tested input."
             }
-            Some(ReturnsExpected::Both) => {
+            Some(ReturnsExpected::Both) if self.require_different_returns => {
                 "The tested call returns the expected value both before and after the change."
             }
             _ => return false,
@@ -12922,6 +12923,8 @@ fn classify_resolved_owner_once(
         .then_some(TsReturnsExpected {
             run: &returns_expected,
             refusal: &refusal,
+            // The text reader claims only one version can produce this text.
+            require_different_returns: true,
         });
     // #21009, #21141: an exact assertion expects a text that only one version
     // of the changed line can give.
@@ -13730,6 +13733,14 @@ fn classify_resolved_owner_once(
     let witness_literals = changed_constant
         .as_ref()
         .and_then(TsChangedConstant::witness_literals);
+    // A derived input must distinguish the changed comparison. A test
+    // can still pin a boundary across a rewrite such as `x >= 10` to
+    // `10 <= x`, where both versions should pass. An assertion that fails
+    // on both versions remains unusable in either case.
+    let boundary_checks = checks.map(|checks| TsReturnsExpected {
+        require_different_returns: witness_literals.is_some(),
+        ..checks
+    });
     let adjust_fact =
         |fact: Option<TypeScriptBoundaryFact>| match (predicate_guard, &changed_constant) {
             (Some(guard), _) => fact.and_then(|fact| guard.adjust_fact(fact)),
@@ -13778,7 +13789,7 @@ fn classify_resolved_owner_once(
             witness_literals,
             operator_differs,
             only_new_returns: runs_decide.then_some(&only_new_returns),
-            returns_expected: checks,
+            returns_expected: boundary_checks,
             strictness: strictness.as_ref(),
         };
         ts_predicate_boundary_row_activation(&context, candidate)

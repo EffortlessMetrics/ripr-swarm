@@ -3952,10 +3952,13 @@ or a second statement of the line, which the test could see instead (a changed
 text counts, also one of the same length). At most 200 different calls of a finding
 are run. The same runs can withdraw credit on a single replaced predicate
 line, including a change to a constant or to both a comparison and its
-returned text (#22431). An exact primitive check cannot witness it when both
-versions return the expected primitive or neither does. A promise check
-on a plain return fails on both versions. A surrounding `Promise.resolve`
-can wrap that return for `.resolves`. An outer `await` unwraps it again.
+returned text (#22431). An exact primitive check cannot witness it when
+neither version returns the expected primitive. A derived input for a
+changed constant must also distinguish the returns. A rewrite that merely
+reverses the operands and operator can keep a passing boundary test.
+A promise check on a plain return fails on both versions. A surrounding
+`Promise.resolve` can wrap that return for `.resolves`. An outer `await`
+unwraps it again.
 An exact primitive comparison with the wrapped promise itself fails on
 both versions. A local binding of `Promise` can give the wrapper a
 different meaning, and a callable `then` can supply a settled value that

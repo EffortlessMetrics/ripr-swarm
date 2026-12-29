@@ -771,14 +771,20 @@ and `x == false` decide alike).
 
 For one replaced predicate line (#22431), reaching the boundary is only
 part of the check. When both versions can be evaluated on the asserted
-call, an exact primitive assertion earns no credit if both return the
-expected value, neither returns it, or the assertion expects a promise
-from a plain result. Comparing a wrapped promise directly to a primitive
-also fails twice. A local binding named `Promise` can change what the
-wrapper returns even under `await`. A separate test can still distinguish
+call, an exact primitive assertion earns no credit if neither returns the
+expected value or the assertion expects a promise from a plain result.
+At an input derived from a changed constant, returning the expected value
+on both versions also earns no credit. A rewrite such as `x >= 11` to
+`11 <= x` keeps the same boundary. A passing assertion at 11 can still
+distinguish inclusion from exclusion of that point.
+
+Comparing a wrapped promise directly to a primitive fails on both versions.
+A local binding named `Promise` can change what the wrapper returns
+even under `await`. A separate test can still distinguish
 the edit. When this check rules out the last witness, report the assertion
 gap and withhold a guided repair. Keep the existing boundary advice when
 the numeric rule has already ruled out the expectation.
+
 For example, changing `x === 10` to `x === 11` can change `f(11)` from
 `'n'` to `'y'`. An expectation of either result distinguishes the edit.
 An expectation of `'zz'` fails twice.
