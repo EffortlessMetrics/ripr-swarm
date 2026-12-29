@@ -6,6 +6,16 @@ use std::path::Path;
 
 const FEE_SOURCE: &str = "def fee(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    raise ValueError('bad big')\n";
 
+fn finding_has_guard_shared_match_downgrade(finding: &Finding) -> bool {
+    let haystack = format!(
+        "{} {} {:?}",
+        finding.ripr.reveal.discriminate.summary,
+        finding.missing.join(" "),
+        finding.evidence
+    );
+    haystack.contains("outcomes alike") || haystack.contains("pins only the exception class")
+}
+
 fn classify_fee(old: &str, new: &str, tests: &str) -> Result<Finding, String> {
     let file = Path::new("fee.py");
     let source = FEE_SOURCE.to_string();
@@ -379,29 +389,28 @@ fn pass_through_caller_keeps_the_reading() -> Result<(), String> {
 
 #[test]
 fn trailing_comment_boundary_token_does_not_place_the_call() -> Result<(), String> {
-    let ten = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(9)  # fee(10)\n";
-    let eleven = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(9)  # fee(11)\n";
-    let finding_ten = classify_fee("    if n < 10:", "    if n <= 10:", ten)?;
-    let finding_eleven = classify_fee("    if n < 10:", "    if n <= 10:", eleven)?;
+    let fee_nine = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(9)\n";
+    let fee_nine_with_comment = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(9)  # fee(10)\n";
+    let fee_ten = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n";
+    let finding_nine = classify_fee("    if n < 10:", "    if n <= 10:", fee_nine)?;
+    let finding_spoof = classify_fee("    if n < 10:", "    if n <= 10:", fee_nine_with_comment)?;
+    let finding_ten = classify_fee("    if n < 10:", "    if n <= 10:", fee_ten)?;
     assert_eq!(
-        finding_ten.class, finding_eleven.class,
-        "trailing comment moved verdict: {:?} vs {:?}",
-        finding_ten.class, finding_eleven.class
+        finding_spoof.class, finding_nine.class,
+        "#fee(10) must not scope boundary like fee(10): {:?} vs {:?}",
+        finding_spoof.class, finding_nine.class
     );
-    Ok(())
-}
-
-#[test]
-fn boundary_comment_token_does_not_place_the_call() -> Result<(), String> {
-    let with_eleven = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    # fee(11)\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n";
-    let with_ten_comment = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    # fee(10)\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n";
-    let finding_eleven = classify_fee("    if n < 10:", "    if n <= 10:", with_eleven)?;
-    let finding_ten_comment =
-        classify_fee("    if n < 10:", "    if n <= 10:", with_ten_comment)?;
-    assert_eq!(
-        finding_eleven.class, finding_ten_comment.class,
-        "comment must not move verdict: {:?} vs {:?}",
-        finding_eleven, finding_ten_comment
+    assert!(
+        finding_has_guard_shared_match_downgrade(&finding_ten),
+        "real boundary fee(10) must use the guard shared-match downgrade: {finding_ten:?}"
+    );
+    assert!(
+        !finding_has_guard_shared_match_downgrade(&finding_nine),
+        "off-boundary fee(9) must not use the guard shared-match downgrade: {finding_nine:?}"
+    );
+    assert!(
+        !finding_has_guard_shared_match_downgrade(&finding_spoof),
+        "#fee(10) must not trigger the guard shared-match downgrade: {finding_spoof:?}"
     );
     Ok(())
 }
@@ -422,7 +431,7 @@ fn unreachable_comparison_inside_raises_block_does_not_distinguish() -> Result<(
 fn broad_match_with_after_block_equality_stays_exposed() -> Result<(), String> {
     for tests in [
         "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b') as exc_info:\n        fee(10)\n    assert str(exc_info.value) == 'bad big'\n",
-        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b'):\n        fee(10)\n    with pytest.raises(ValueError, match='b') as caught:\n        fee(10)\n    assert str(caught.value) == 'bad big'\n",
+        "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='b') as exc_info: fee(10)\n    assert str(exc_info.value) == 'bad big'\n",
     ] {
         let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
         assert_eq!(

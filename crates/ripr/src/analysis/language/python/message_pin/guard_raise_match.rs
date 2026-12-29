@@ -99,8 +99,6 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
             saw_match = true;
             let verdict = if raises_assertion_pins_distinguish_arms(assertion, &arms)
                 || post_block_assertion_distinguishes_arms(
-                    boundary,
-                    gate.owner,
                     candidate.test,
                     assertion,
                     &arms,
@@ -232,8 +230,6 @@ fn call_argument_matches_boundary_literal(arg: &str, literal: &str) -> bool {
 }
 
 fn post_block_assertion_distinguishes_arms(
-    boundary: &PythonBoundaryEvidence,
-    owner: &PythonOwner,
     test: &PythonTest,
     header: &PythonAssertion,
     arms: &GuardArms,
@@ -243,25 +239,47 @@ fn post_block_assertion_distinguishes_arms(
     else {
         return false;
     };
-    let with_last_line = raises_gate_last_line(header);
+    let with_last_line = with_statement_last_source_line(&test.body_text, header.line);
     test.assertions.iter().any(|inner| {
         if inner.line == header.line && inner.text == header.text {
             return false;
         }
-        if inner.line <= with_last_line {
-            return false;
-        }
-        boundary.assertion_is_witnessed(owner, test, inner, false)
+        inner.line > with_last_line
             && assertion_literal_distinguishes_arm_messages(inner, true_message, false_message)
     })
 }
 
-fn raises_gate_last_line(header: &PythonAssertion) -> usize {
-    let suite_lines = header
-        .exception_body_end
-        .and_then(|end| header.gate_text.get(..end))
-        .map_or(1, |text| text.lines().count().max(1));
-    header.line.saturating_add(suite_lines.saturating_sub(1))
+/// The last source line of the `with` suite that holds `header`, in test-body
+/// line numbers. A one-line `with ...: fee(10)` stays on `with_line`; do not
+/// count the synthetic newline `gate_text` inserts before a separate body slice.
+fn with_statement_last_source_line(body_text: &str, with_line: usize) -> usize {
+    let lines: Vec<&str> = body_text.lines().collect();
+    let Some(with_idx) = with_line.checked_sub(1).filter(|idx| *idx < lines.len()) else {
+        return with_line;
+    };
+    let header = lines[with_idx];
+    let header_indent = source_line_indent(header);
+    if let Some((_prefix, after_colon)) = header.split_once(':')
+        && !after_colon.trim().is_empty()
+    {
+        return with_line;
+    }
+    let mut last_idx = with_idx;
+    for (idx, line) in lines.iter().enumerate().skip(with_idx + 1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if source_line_indent(line) <= header_indent {
+            break;
+        }
+        last_idx = idx;
+    }
+    last_idx + 1
+}
+
+fn source_line_indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
 }
 
 fn raises_assertion_pins_distinguish_arms(assertion: &PythonAssertion, arms: &GuardArms) -> bool {
