@@ -2084,6 +2084,30 @@ fn library_features_for_a_test_consumer_follows_the_dependency_edge() -> Result<
         "dep:wscore must turn the optional edge on: {enabled:?}"
     );
     let _ = std::fs::remove_dir_all(&optional_dep_feature_root);
+    let optional_feature_activation_root = temp_workspace(
+        "consumer-provider-features-optional-name-slash-feature",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", optional = true, default-features = false, features = [\"on\"] }\n[features]\ndefault = [\"wscore/on\"]\non = [\"wscore/on\"]\n[workspace]\nmembers = [\"wscore\"]\n",
+            ),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&optional_feature_activation_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected wscore/on optional activation")?;
+    assert!(
+        enabled.contains("on"),
+        "wscore/on must activate the optional dependency edge: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&optional_feature_activation_root);
     let same_package_root = temp_workspace(
         "consumer-provider-features-same",
         &[

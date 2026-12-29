@@ -856,6 +856,7 @@ impl FreeOwnerBinding<'_> {
             self.name,
             self.owner_start_line,
             Some(&test.file),
+            false,
         ) else {
             return false;
         };

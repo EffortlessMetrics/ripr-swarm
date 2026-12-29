@@ -282,6 +282,7 @@ impl FreeOwnerBinding<'_> {
             self.name,
             self.owner_start_line,
             Some(&test.file),
+            false,
         )?;
         modules.insert((self.owner_file.clone(), nesting.modules));
         // A `#[test]` in a module that product code shares.

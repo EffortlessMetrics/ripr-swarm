@@ -3086,6 +3086,12 @@ fn optional_dependency_active(
             .flatten()
             .filter_map(toml::Value::as_str)
             .any(|entry| {
+                if let Some((dependency, _)) = entry.split_once('/')
+                    && !dependency.ends_with('?')
+                    && normalized(dependency) == key
+                {
+                    return true;
+                }
                 entry
                     .strip_prefix("dep:")
                     .is_some_and(|dependency| normalized(dependency) == key)

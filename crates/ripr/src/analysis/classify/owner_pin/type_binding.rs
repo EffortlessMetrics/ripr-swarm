@@ -260,6 +260,7 @@ pub(super) fn crate_path_names_type(
             &test.name,
             test.start_line,
             Some(&test.file),
+            false,
         )?;
         let walk = NameWalk {
             declaration,
@@ -311,6 +312,7 @@ fn call_target_visibility(
         &test.name,
         test.start_line,
         Some(&test.file),
+        false,
     )?;
     let nesting = syntax.item_nesting(
         index,
@@ -318,6 +320,7 @@ fn call_target_visibility(
         &function.name,
         function.start_line,
         Some(&test.file),
+        false,
     )?;
     let mut declaration = Declaration {
         kind: Kind::Function,
