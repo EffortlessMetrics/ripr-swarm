@@ -69,8 +69,20 @@ fn a_vitest_namespace_with_vi_member_spy_on_keeps_console_harmless() {
 }
 
 #[test]
-fn a_vitest_namespace_import_alias_keeps_console_harmless() {
-    let source = "import * as v from 'vitest';\nfor (const name of ['log'] as const) {\n  v.spyOn(console, name).mockImplementation(() => {});\n}\n";
+fn a_vitest_named_export_alias_keeps_console_harmless() {
+    let source = "import { vitest as v } from 'vitest';\nfor (const name of ['log'] as const) {\n  v.spyOn(console, name).mockImplementation(() => {});\n}\n";
+    assert!(!may_replace(source), "{source}");
+}
+
+#[test]
+fn whitespace_before_spy_on_parentheses_still_enables_analysis() {
+    let source = "import { vi } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  vi.spyOn (c, name).mockReturnValue(90);\n}\n";
+    assert!(may_replace(source), "{source}");
+}
+
+#[test]
+fn whitespace_before_spy_on_parentheses_call_through_does_not_replace_every_member() {
+    let source = "import { vi } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  vi.spyOn (c, name);\n}\n";
     assert!(!may_replace(source), "{source}");
 }
 

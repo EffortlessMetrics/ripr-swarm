@@ -97,13 +97,30 @@ fn source_has_get_own_property_descriptor(source: &str) -> bool {
     ts_mask_literals_and_comments(source).contains("getOwnPropertyDescriptor")
 }
 
-fn source_mentions_spies(source: &str) -> bool {
-    let masked = ts_mask_literals_and_comments(source);
-    masked.contains("mock.method") || masked.contains("spyOn(")
+#[derive(Default)]
+struct RunnerSpyMention {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for RunnerSpyMention {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(member) = &call.callee
+            && matches!(member.property.name.as_str(), "spyOn" | "method")
+        {
+            self.found = true;
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+fn program_mentions_runner_spy(program: &Program<'_>) -> bool {
+    let mut scan = RunnerSpyMention::default();
+    scan.visit_program(program);
+    scan.found
 }
 
 fn spies_from_program(program: &Program<'_>, source: &str) -> Option<Spies> {
-    if !source_mentions_spies(source) || source_has_get_own_property_descriptor(source) {
+    if source_has_get_own_property_descriptor(source) || !program_mentions_runner_spy(program) {
         return None;
     }
     let mut spies = Spies::default();
@@ -228,7 +245,7 @@ impl Spies {
     }
 
     fn note_spy_on_runner_import(&mut self, source: &str, imported: &str, local: &str) {
-        if (source == "vitest" && imported == "vi")
+        if (source == "vitest" && matches!(imported, "vi" | "vitest"))
             || (source == "@jest/globals" && imported == "jest")
         {
             self.spy_on_runners.insert(local.to_string());
@@ -270,7 +287,9 @@ impl Spies {
     fn callee_object_is_spy_on_runner(&self, object: &Expression<'_>) -> bool {
         match object.get_inner_expression() {
             Expression::Identifier(runner) => self.is_spy_on_runner(runner.name.as_str()),
-            Expression::StaticMemberExpression(member) if member.property.name.as_str() == "vi" => {
+            Expression::StaticMemberExpression(member)
+                if matches!(member.property.name.as_str(), "vi" | "vitest") =>
+            {
                 matches!(
                     member.object.get_inner_expression(),
                     Expression::Identifier(namespace) if self.is_spy_on_runner(namespace.name.as_str())
@@ -301,7 +320,7 @@ impl Spies {
                         BindingPattern::AssignmentPattern(assignment) => &assignment.left,
                         value => value,
                     };
-                    if property.key.static_name().as_deref() == Some("vi")
+                    if matches!(property.key.static_name().as_deref(), Some("vi" | "vitest"))
                         && let BindingPattern::BindingIdentifier(local) = value
                     {
                         self.spy_on_runners.insert(local.name.to_string());

@@ -558,6 +558,13 @@ fn a_variable_member_spy_alone_withholds_when_it_may_replace_the_method() -> Res
                     "    const c = new Cart();\n    for (const name of ['apply'] as const) vi./* gap */ spyOn(c, name).mockReturnValue(90);\n{CALL}"
                 ),
             ),
+            (
+                "m-unnamed-only-spy-on-space-before-paren",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    for (const name of ['apply'] as const) vi.spyOn (c, name).mockReturnValue(90);\n{CALL}"
+                ),
+            ),
         ],
         false,
     )?;
@@ -580,8 +587,8 @@ fn a_variable_member_spy_alone_withholds_when_it_may_replace_the_method() -> Res
                 ),
             ),
             (
-                "m-unnamed-only-console-vitest-namespace",
-                "import * as v from 'vitest';\n",
+                "m-unnamed-only-console-vitest-named-export",
+                "import { vitest as v } from 'vitest';\n",
                 &format!(
                     "    const c = new Cart();\n    for (const m of ['log', 'warn'] as const) v.spyOn(console, m).mockImplementation(() => {{}});\n{CALL}"
                 ),
@@ -598,6 +605,13 @@ fn a_variable_member_spy_alone_withholds_when_it_may_replace_the_method() -> Res
                 "",
                 &format!(
                     "    const c = new Cart();\n    for (const name of ['apply'] as const) vi.spyOn(c, name);\n{CALL}"
+                ),
+            ),
+            (
+                "m-unnamed-only-call-through-spy-on-space",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    for (const name of ['apply'] as const) vi.spyOn (c, name);\n{CALL}"
                 ),
             ),
         ],
