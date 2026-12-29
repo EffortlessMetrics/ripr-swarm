@@ -1290,7 +1290,7 @@ pub(super) fn expand_star_import_module_reach(
     for (_, writes) in writes_by_file.iter_mut() {
         let mut extra = Vec::new();
         for write in writes.iter() {
-            if write.attribute != IMPORTED_BY_ANOTHER_FILE {
+            if write.attribute != STAR_IMPORTED_BY_ANOTHER_FILE {
                 continue;
             }
             let Some(exports) = package_star_exports.get(&write.module) else {
@@ -1315,6 +1315,8 @@ pub(super) fn expand_star_import_module_reach(
 
 /// Stands in a foreign attribute list for "another file imports this module".
 pub(super) const IMPORTED_BY_ANOTHER_FILE: &str = "<imported>";
+/// Star-import reach marker expanded through package `__all__` (#21644).
+pub(super) const STAR_IMPORTED_BY_ANOTHER_FILE: &str = "<star-imported>";
 
 /// Writes of `<module>.<attr>` in `statements`: attribute assignment,
 /// `setattr(<mod>, "NAME", ...)`, and `monkeypatch.setattr` (#11424).
@@ -1335,6 +1337,7 @@ pub(super) fn module_attribute_writes(
     // no attribute write shows. Record the import under a marker no
     // identifier can equal; only readers that ask for it see it.
     let mut modules: Vec<String> = Vec::new();
+    let mut star_modules: Vec<String> = Vec::new();
     for import in imports {
         modules.push(imported_module_path(import));
         modules.push(import.source_module.clone());
@@ -1357,6 +1360,7 @@ pub(super) fn module_attribute_writes(
             {
                 source = package;
             }
+            let has_star = import.names.iter().any(|alias| alias.name.as_str() == "*");
             // A star import names its source module only: `*` as a module
             // would stand for every module and withhold every test's client.
             for alias in import
@@ -1369,17 +1373,19 @@ pub(super) fn module_attribute_writes(
                     modules.push(format!("{source}.{}", alias.name));
                 }
             }
-            if !source.is_empty() {
+            if has_star && !source.is_empty() {
+                star_modules.push(source);
+            } else if !source.is_empty() {
                 modules.push(source);
             }
         }
         _ => {}
     });
-    let importer_aliases =
-        dynamic_module_import::ImporterAliases::from_statements(statements, imports);
-    // `import_module("tests.test_app")`, `resolve_name`, `importorskip`,
-    // `exec("import …")` and `__import__(..)` import by text when the target
-    // module is spelled literally.
+    modules.extend(dynamic_module_import::collect_modules_from_dynamic_calls(
+        statements, imports,
+    ));
+    // `sys.modules[...]` keys and `mock.patch("module.attr")` name attribute
+    // writes; dynamic import calls are collected above in source order.
     visit_exprs_in_statements(statements, &mut |expr| {
         modules.extend(dynamic_module_import::sys_modules_literal_keys(expr));
         let Expr::Call(call) = expr else {
@@ -1388,11 +1394,6 @@ pub(super) fn module_attribute_writes(
         let Some(func) = expr_full_name(call.func.as_ref()) else {
             return;
         };
-        modules.extend(dynamic_module_import::modules_from_dynamic_import_call(
-            call,
-            &func,
-            &importer_aliases,
-        ));
         if (func == "patch" || func.ends_with(".patch"))
             && let Some(path) = call
                 .args
@@ -1413,6 +1414,15 @@ pub(super) fn module_attribute_writes(
                 attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
             });
         }
+    }
+    for module in star_modules {
+        if module.is_empty() {
+            continue;
+        }
+        writes.push(PythonModuleAttributeWrite {
+            module,
+            attribute: STAR_IMPORTED_BY_ANOTHER_FILE.to_string(),
+        });
     }
     writes.sort_by(|left, right| {
         left.module
@@ -1438,12 +1448,15 @@ fn star_import_source_module(
     }
     let paths = super::related_tests::owner_module_paths(file);
     let full = paths.first()?;
-    let parts: Vec<&str> = full.split('.').collect();
-    let level = level as usize;
-    if level > parts.len() {
+    let mut parts: Vec<&str> = full.split('.').filter(|part| !part.is_empty()).collect();
+    if file.file_name().and_then(|name| name.to_str()) != Some("__init__.py") {
+        parts.pop()?;
+    }
+    let up = level as usize - 1;
+    if up > parts.len() {
         return None;
     }
-    let keep = parts.len() - level;
+    let keep = parts.len() - up;
     if keep == 0 {
         return None;
     }

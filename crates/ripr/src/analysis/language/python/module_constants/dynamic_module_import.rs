@@ -4,7 +4,9 @@ use rustpython_parser::ast::{self, Expr, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::expr_full_name;
+use super::super::source_facts::parse_module_result;
 use super::string_constant;
+use super::{visit_statement_exprs, visit_statements};
 
 /// Names bound to `importlib.import_module`, `__import__`, or similar.
 #[derive(Clone, Debug, Default)]
@@ -13,15 +15,12 @@ pub(super) struct ImporterAliases {
     bare_import: BTreeSet<String>,
     /// Names bound to the `importlib` module (`import importlib as il`).
     importlib_modules: BTreeSet<String>,
-    /// Module paths a name was assigned from literal text at module scope.
+    /// Module paths a name was assigned from literal text in the current scope.
     module_literals: BTreeMap<String, String>,
 }
 
 impl ImporterAliases {
-    pub(super) fn from_statements(
-        statements: &[Stmt],
-        imports: &[super::super::PythonImport],
-    ) -> Self {
+    pub(super) fn bootstrap(imports: &[super::super::PythonImport]) -> Self {
         let mut aliases = Self::default();
         aliases.importlib_modules.insert("importlib".to_string());
         for import in imports {
@@ -33,55 +32,6 @@ impl ImporterAliases {
             }
             if import.imported == "__import__" {
                 aliases.bare_import.insert(import.alias.clone());
-            }
-        }
-        for statement in statements {
-            match statement {
-                Stmt::Import(import) => {
-                    for alias in &import.names {
-                        if alias.name.as_str() == "importlib" {
-                            aliases
-                                .importlib_modules
-                                .insert(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
-                        }
-                    }
-                }
-                Stmt::ImportFrom(import) if import.module.as_deref() == Some("importlib") => {
-                    for alias in &import.names {
-                        if alias.name.as_str() == "import_module" {
-                            aliases
-                                .import_module
-                                .insert(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
-                        }
-                    }
-                }
-                Stmt::Assign(assign) => {
-                    if let [Expr::Name(target)] = assign.targets.as_slice() {
-                        record_importer_alias(
-                            target.id.as_str(),
-                            assign.value.as_ref(),
-                            &mut aliases,
-                        );
-                        if let Some(module) = concat_string_constant(assign.value.as_ref()) {
-                            aliases
-                                .module_literals
-                                .insert(target.id.to_string(), module);
-                        }
-                    }
-                }
-                Stmt::AnnAssign(assign) => {
-                    if let Expr::Name(target) = assign.target.as_ref()
-                        && let Some(value) = assign.value.as_deref()
-                    {
-                        record_importer_alias(target.id.as_str(), value, &mut aliases);
-                        if let Some(module) = concat_string_constant(value) {
-                            aliases
-                                .module_literals
-                                .insert(target.id.to_string(), module);
-                        }
-                    }
-                }
-                _ => {}
             }
         }
         aliases
@@ -97,16 +47,167 @@ impl ImporterAliases {
                     .strip_suffix(".import_module")
                     .is_some_and(|receiver| self.importlib_modules.contains(receiver)))
     }
+
+    fn apply_statement(&mut self, statement: &Stmt) {
+        match statement {
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    if alias.name.as_str() == "importlib" {
+                        aliases_importlib_name(self, alias.asname.as_ref().unwrap_or(&alias.name));
+                    }
+                }
+            }
+            Stmt::ImportFrom(import) if import.module.as_deref() == Some("importlib") => {
+                for alias in &import.names {
+                    if alias.name.as_str() == "import_module" {
+                        self.import_module
+                            .insert(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                    }
+                }
+            }
+            Stmt::Assign(assign) => {
+                if let [Expr::Name(target)] = assign.targets.as_slice() {
+                    let name = target.id.to_string();
+                    record_importer_alias(target.id.as_str(), assign.value.as_ref(), self);
+                    if let Some(module) = concat_string_constant(assign.value.as_ref()) {
+                        self.module_literals.insert(name, module);
+                    } else {
+                        self.module_literals.remove(&name);
+                    }
+                }
+            }
+            Stmt::AnnAssign(assign) => {
+                if let Expr::Name(target) = assign.target.as_ref() {
+                    let name = target.id.to_string();
+                    if let Some(value) = assign.value.as_deref() {
+                        record_importer_alias(target.id.as_str(), value, self);
+                        if let Some(module) = concat_string_constant(value) {
+                            self.module_literals.insert(name, module);
+                        } else {
+                            self.module_literals.remove(&name);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn aliases_importlib_name(aliases: &mut ImporterAliases, name: &str) {
+    aliases.importlib_modules.insert(name.to_string());
 }
 
 fn record_importer_alias(name: &str, value: &Expr, aliases: &mut ImporterAliases) {
     let Some(func) = expr_full_name(value) else {
         return;
     };
-    if func == "importlib.import_module" {
+    let imports_module = func == "importlib.import_module"
+        || func
+            .strip_suffix(".import_module")
+            .is_some_and(|receiver| aliases.importlib_modules.contains(receiver));
+    if imports_module {
         aliases.import_module.insert(name.to_string());
     } else if func == "__import__" {
         aliases.bare_import.insert(name.to_string());
+    }
+}
+
+/// Module paths from dynamic import calls in source order with lexical scope.
+pub(super) fn collect_modules_from_dynamic_calls(
+    statements: &[Stmt],
+    imports: &[super::super::PythonImport],
+) -> Vec<String> {
+    let mut modules = Vec::new();
+    let mut aliases = ImporterAliases::bootstrap(imports);
+    collect_modules_from_dynamic_calls_scoped(statements, &mut aliases, &mut modules);
+    modules.sort();
+    modules.dedup();
+    modules
+}
+
+fn collect_modules_from_dynamic_calls_scoped(
+    statements: &[Stmt],
+    aliases: &mut ImporterAliases,
+    modules: &mut Vec<String>,
+) {
+    for statement in statements {
+        aliases.apply_statement(statement);
+        collect_calls_in_statement_header(statement, aliases, modules);
+        collect_nested_dynamic_calls(statement, aliases, modules);
+    }
+}
+
+fn collect_calls_in_statement_header(
+    statement: &Stmt,
+    aliases: &ImporterAliases,
+    modules: &mut Vec<String>,
+) {
+    visit_statement_exprs(statement, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && let Some(func) = expr_full_name(call.func.as_ref())
+        {
+            modules.extend(modules_from_dynamic_import_call(call, &func, aliases));
+        }
+    });
+}
+
+fn collect_nested_dynamic_calls(
+    statement: &Stmt,
+    aliases: &mut ImporterAliases,
+    modules: &mut Vec<String>,
+) {
+    match statement {
+        Stmt::FunctionDef(function) => {
+            let mut local = aliases.clone();
+            collect_modules_from_dynamic_calls_scoped(&function.body, &mut local, modules);
+        }
+        Stmt::AsyncFunctionDef(function) => {
+            let mut local = aliases.clone();
+            collect_modules_from_dynamic_calls_scoped(&function.body, &mut local, modules);
+        }
+        Stmt::ClassDef(class) => {
+            let mut local = aliases.clone();
+            collect_modules_from_dynamic_calls_scoped(&class.body, &mut local, modules);
+        }
+        Stmt::For(stmt) => {
+            let mut local = aliases.clone();
+            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
+            collect_modules_from_dynamic_calls_scoped(&stmt.orelse, &mut local, modules);
+        }
+        Stmt::AsyncFor(stmt) => {
+            let mut local = aliases.clone();
+            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
+            collect_modules_from_dynamic_calls_scoped(&stmt.orelse, &mut local, modules);
+        }
+        Stmt::While(stmt) => {
+            let mut local = aliases.clone();
+            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
+            collect_modules_from_dynamic_calls_scoped(&stmt.orelse, &mut local, modules);
+        }
+        Stmt::If(stmt) => {
+            let mut local = aliases.clone();
+            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
+            collect_modules_from_dynamic_calls_scoped(&stmt.orelse, &mut local, modules);
+        }
+        Stmt::With(stmt) => {
+            let mut local = aliases.clone();
+            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
+        }
+        Stmt::AsyncWith(stmt) => {
+            let mut local = aliases.clone();
+            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
+        }
+        Stmt::Try(stmt) => {
+            let mut local = aliases.clone();
+            collect_modules_from_dynamic_calls_scoped(&stmt.body, &mut local, modules);
+            for ast::ExceptHandler::ExceptHandler(handler) in &stmt.handlers {
+                collect_modules_from_dynamic_calls_scoped(&handler.body, &mut local, modules);
+            }
+            collect_modules_from_dynamic_calls_scoped(&stmt.orelse, &mut local, modules);
+            collect_modules_from_dynamic_calls_scoped(&stmt.finalbody, &mut local, modules);
+        }
+        _ => {}
     }
 }
 
@@ -119,12 +220,18 @@ pub(super) fn modules_from_dynamic_import_call(
     if aliases.is_import_module_call(func) {
         if let Some(arg) = call.args.first() {
             if let Some(module) = concat_string_constant(arg) {
-                return vec![module];
+                let resolved = resolve_relative_dynamic_module(&module, call);
+                if !resolved.is_empty() {
+                    return vec![resolved];
+                }
             }
             if let Expr::Name(name) = arg
                 && let Some(module) = aliases.module_literals.get(name.id.as_str())
             {
-                return vec![module.clone()];
+                let resolved = resolve_relative_dynamic_module(module, call);
+                if !resolved.is_empty() {
+                    return vec![resolved];
+                }
             }
         }
         return Vec::new();
@@ -160,7 +267,90 @@ pub(super) fn modules_from_dynamic_import_call(
     Vec::new()
 }
 
+fn resolve_relative_dynamic_module(name: &str, call: &ast::ExprCall) -> String {
+    if !name.starts_with('.') {
+        return name.to_string();
+    }
+    let Some(package) = package_literal_from_call(call) else {
+        return name.trim_start_matches('.').to_string();
+    };
+    let dots = name.chars().take_while(|&ch| ch == '.').count();
+    let rest = name.trim_start_matches('.');
+    let parts: Vec<&str> = package.split('.').filter(|part| !part.is_empty()).collect();
+    let up = dots.saturating_sub(1);
+    if up > parts.len() {
+        return String::new();
+    }
+    let keep = parts.len().saturating_sub(up);
+    let base = if keep == 0 {
+        String::new()
+    } else {
+        parts[..keep].join(".")
+    };
+    if rest.is_empty() {
+        base
+    } else if base.is_empty() {
+        rest.to_string()
+    } else {
+        format!("{base}.{rest}")
+    }
+}
+
+fn package_literal_from_call(call: &ast::ExprCall) -> Option<String> {
+    for keyword in &call.keywords {
+        if keyword.arg.as_deref() == Some("package") {
+            return concat_string_constant(&keyword.value);
+        }
+    }
+    call.args.get(1).and_then(concat_string_constant)
+}
+
 pub(super) fn modules_mentioned_in_exec(text: &str) -> Vec<String> {
+    use rustpython_parser::ast::Mod;
+    let path = std::path::Path::new("<exec>");
+    if let Ok(Mod::Module(module)) = parse_module_result(path, text) {
+        let mut modules = modules_from_import_statements(&module.body);
+        modules.sort();
+        modules.dedup();
+        return modules;
+    }
+    modules_mentioned_in_exec_fallback(text)
+}
+
+fn modules_from_import_statements(statements: &[Stmt]) -> Vec<String> {
+    let mut modules = Vec::new();
+    visit_statements(statements, &mut |stmt| match stmt {
+        Stmt::Import(import) => {
+            for alias in &import.names {
+                modules.push(alias.name.to_string());
+            }
+        }
+        Stmt::ImportFrom(import) => {
+            let source = import
+                .module
+                .as_ref()
+                .map(|module| module.to_string())
+                .unwrap_or_default();
+            for alias in import
+                .names
+                .iter()
+                .filter(|alias| alias.name.as_str() != "*")
+            {
+                modules.push(alias.name.to_string());
+                if !source.is_empty() {
+                    modules.push(format!("{source}.{}", alias.name));
+                }
+            }
+            if !source.is_empty() {
+                modules.push(source);
+            }
+        }
+        _ => {}
+    });
+    modules
+}
+
+fn modules_mentioned_in_exec_fallback(text: &str) -> Vec<String> {
     let mut modules = Vec::new();
     for line in text.lines() {
         for statement in line
@@ -169,11 +359,12 @@ pub(super) fn modules_mentioned_in_exec(text: &str) -> Vec<String> {
             .filter(|part| !part.is_empty())
         {
             if let Some(rest) = statement.strip_prefix("from ") {
-                if let Some((module, _)) = rest.split_once(" import") {
+                if let Some((module, imported)) = rest.split_once(" import") {
                     let module = module.trim();
                     if !module.is_empty() && module != "." {
                         modules.push(module.to_string());
                     }
+                    record_fallback_from_import_names(module, imported.trim(), &mut modules);
                 }
             } else if let Some(rest) = statement.strip_prefix("import ") {
                 for clause in rest.split(',') {
@@ -187,6 +378,26 @@ pub(super) fn modules_mentioned_in_exec(text: &str) -> Vec<String> {
     modules.sort();
     modules.dedup();
     modules
+}
+
+fn record_fallback_from_import_names(module: &str, imported: &str, modules: &mut Vec<String>) {
+    let imported = imported.trim().trim_end_matches(';');
+    if imported == "*" || imported.is_empty() {
+        return;
+    }
+    let list = imported
+        .trim_matches(|ch| matches!(ch, '(' | ')'))
+        .split(',');
+    for clause in list {
+        let name = clause.trim().split(" as ").next().unwrap_or("").trim();
+        if name.is_empty() {
+            continue;
+        }
+        modules.push(name.to_string());
+        if !module.is_empty() {
+            modules.push(format!("{module}.{name}"));
+        }
+    }
 }
 
 fn import_clause_module(clause: &str) -> Option<String> {

@@ -1408,6 +1408,45 @@ fn unrelated_dynamic_imports_do_not_withhold_a_module_client() -> Result<(), Str
 }
 
 #[test]
+fn plain_package_import_does_not_star_expand_a_submodule_client() -> Result<(), String> {
+    let test = module_client("client = TestClient(app)");
+    let files = [
+        ("app/a.py", OWN_APP),
+        ("tests/__init__.py", "__all__ = [\"test_items\"]\n"),
+        ("tests/conftest.py", "import tests\n"),
+        ("tests/test_items.py", &test),
+    ];
+    let (owners, mut tests) = super::fixtures_tests::workspace(&files);
+    let writes: Vec<_> = files
+        .iter()
+        .map(|(path, source)| {
+            let path = std::path::PathBuf::from(path);
+            let facts = super::source_facts::extract_source_facts(&path, source);
+            (path, facts.module_attribute_writes)
+        })
+        .collect();
+    let stored: Vec<(std::path::PathBuf, String)> = files
+        .iter()
+        .map(|(path, source)| (std::path::PathBuf::from(path), (*source).to_string()))
+        .collect();
+    let package_star_exports = super::module_constants::package_star_export_modules(
+        stored.iter().map(|(path, source)| (path, source)),
+    );
+    let mut writes = writes;
+    super::module_constants::expand_star_import_module_reach(&mut writes, &package_star_exports);
+    super::module_constants::apply_foreign_module_attribute_writes(&mut tests, &writes);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "items")
+        .ok_or_else(|| "expected items owner".to_string())?;
+    let relation = related_test_candidates(owner, &tests)
+        .first()
+        .map(|candidate| candidate.relation);
+    assert_eq!(relation, IDENTIFIED);
+    Ok(())
+}
+
+#[test]
 fn a_star_import_through_literal_all_reaches_a_submodule_client() -> Result<(), String> {
     let test = module_client("client = TestClient(app)");
     let files = [

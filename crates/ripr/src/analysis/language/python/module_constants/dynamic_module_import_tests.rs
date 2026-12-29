@@ -1,8 +1,10 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 
 use super::super::source_facts::extract_source_facts;
-use super::IMPORTED_BY_ANOTHER_FILE;
-use super::dynamic_module_import::modules_mentioned_in_exec;
+use super::{
+    IMPORTED_BY_ANOTHER_FILE, STAR_IMPORTED_BY_ANOTHER_FILE,
+    dynamic_module_import::modules_mentioned_in_exec,
+};
 use std::path::Path;
 
 #[test]
@@ -21,7 +23,28 @@ fn exec_import_text_splits_statements_and_import_lists() {
         modules_mentioned_in_exec(
             "import os; from tests.test_items import client; client.__init__(None)"
         ),
-        ["os", "tests.test_items"]
+        [
+            "client",
+            "os",
+            "tests.test_items",
+            "tests.test_items.client"
+        ]
+    );
+}
+
+#[test]
+fn exec_from_import_records_submodule_names() {
+    assert_eq!(
+        modules_mentioned_in_exec("from tests import test_items"),
+        ["test_items", "tests", "tests.test_items"]
+    );
+}
+
+#[test]
+fn exec_ignores_import_like_text_inside_string_literals() {
+    assert_eq!(
+        modules_mentioned_in_exec("message = \"\"\"\nimport tests.test_items\n\"\"\"\n"),
+        Vec::<String>::new()
     );
 }
 
@@ -36,11 +59,87 @@ fn importlib_module_alias_reaches_import_module_calls() {
 }
 
 #[test]
+fn importlib_alias_assignment_reaches_import_module_calls() {
+    let source =
+        "import importlib as il\n\nfetch = il.import_module\nfetch(\"tests.test_items\")\n";
+    let writes =
+        extract_source_facts(Path::new("tests/conftest.py"), source).module_attribute_writes;
+    assert!(writes.iter().any(|write| {
+        write.module == "tests.test_items" && write.attribute == IMPORTED_BY_ANOTHER_FILE
+    }));
+}
+
+#[test]
+fn function_local_import_module_alias_reaches_dynamic_import() {
+    let source = "import importlib\n\n\ndef load():\n    from importlib import import_module as fetch\n    fetch(\"tests.test_items\")\n";
+    let writes =
+        extract_source_facts(Path::new("tests/conftest.py"), source).module_attribute_writes;
+    assert!(writes.iter().any(|write| {
+        write.module == "tests.test_items" && write.attribute == IMPORTED_BY_ANOTHER_FILE
+    }));
+}
+
+#[test]
+fn literal_rebinding_after_import_call_keeps_earlier_target() {
+    let source = "import importlib\n\ntarget = \"tests.test_items\"\nimportlib.import_module(target)\ntarget = \"os\"\n";
+    let writes =
+        extract_source_facts(Path::new("tests/conftest.py"), source).module_attribute_writes;
+    assert!(
+        writes
+            .iter()
+            .any(|write| write.module == "tests.test_items")
+    );
+    assert!(
+        !writes.iter().any(|write| write.module == "os"),
+        "later rebinding must not rewrite an earlier dynamic import"
+    );
+}
+
+#[test]
+fn relative_dynamic_import_resolves_package_anchor() {
+    let source =
+        "import importlib\n\nimportlib.import_module(\".sub.test_items\", package=\"tests\")\n";
+    let writes =
+        extract_source_facts(Path::new("tests/conftest.py"), source).module_attribute_writes;
+    assert!(writes.iter().any(|write| {
+        write.module == "tests.sub.test_items" && write.attribute == IMPORTED_BY_ANOTHER_FILE
+    }));
+}
+
+#[test]
 fn relative_star_import_uses_import_level() {
     let source = "from .. import *\n";
     let file = Path::new("tests/pkg/sub/test_other.py");
     let facts = extract_source_facts(file, source);
     assert!(facts.module_attribute_writes.iter().any(|write| {
-        write.module == "tests.pkg" && write.attribute == IMPORTED_BY_ANOTHER_FILE
+        write.module == "tests.pkg" && write.attribute == STAR_IMPORTED_BY_ANOTHER_FILE
     }));
+}
+
+#[test]
+fn init_py_relative_star_import_resolves_to_its_package() {
+    let source = "from . import *\n";
+    let file = Path::new("tests/pkg/__init__.py");
+    let facts = extract_source_facts(file, source);
+    assert!(facts.module_attribute_writes.iter().any(|write| {
+        write.module == "tests.pkg" && write.attribute == STAR_IMPORTED_BY_ANOTHER_FILE
+    }));
+}
+
+#[test]
+fn plain_package_import_does_not_star_expand_submodules() {
+    let source = "import tests\n";
+    let writes =
+        extract_source_facts(Path::new("tests/conftest.py"), source).module_attribute_writes;
+    assert!(
+        writes.iter().any(|write| {
+            write.module == "tests" && write.attribute == IMPORTED_BY_ANOTHER_FILE
+        })
+    );
+    assert!(
+        !writes
+            .iter()
+            .any(|write| write.attribute == STAR_IMPORTED_BY_ANOTHER_FILE),
+        "plain import must not use the star-import marker"
+    );
 }
