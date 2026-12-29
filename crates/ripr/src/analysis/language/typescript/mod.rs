@@ -2346,6 +2346,24 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.owner_brace_structure_changed = changed
+                                .added_lines
+                                .iter()
+                                .filter(|line| {
+                                    owner.start_line <= line.line && line.line <= owner.end_line
+                                })
+                                .any(|line| {
+                                    probe_shape::is_brace_structure_changed_line(&line.text)
+                                })
+                                || changed
+                                    .removed_lines
+                                    .iter()
+                                    .filter(|line| {
+                                        owner.start_line <= line.line && line.line <= owner.end_line
+                                    })
+                                    .any(|line| {
+                                        probe_shape::is_brace_structure_changed_line(&line.text)
+                                    });
                             context.old_owner = old_file
                                 .get_or_insert_with(|| {
                                     let source = source_by_normalized.get(&changed_norm)?;

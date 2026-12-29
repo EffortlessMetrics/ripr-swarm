@@ -4,10 +4,10 @@
 use super::ChangedThrow;
 use crate::analysis::diff::ChangedLine;
 use crate::analysis::language::typescript::{
-    TypeScriptAssertionAdmission, TypeScriptImport, TypeScriptScopeBinding, TypeScriptTest,
+    OwnerKind, TypeScriptAssertionAdmission, TypeScriptImport, TypeScriptMethodKind,
+    TypeScriptOwner, TypeScriptScopeBinding, TypeScriptTest,
 };
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::path::PathBuf;
 
 /// Whether `call` runs the one line of `source` that holds `TypeError`.
@@ -23,6 +23,32 @@ fn runs(source: &str, call: &str) -> bool {
             namespace: false,
         }],
     )
+}
+
+fn area_owner() -> TypeScriptOwner {
+    TypeScriptOwner {
+        name: "area".into(),
+        file: PathBuf::from("src/area.ts"),
+        start_line: 1,
+        end_line: 20,
+        owner_kind: OwnerKind::Function,
+        class_name: None,
+        decorated: false,
+        exported_as_default: false,
+        class_default_export: false,
+        default_object_keys: Vec::new(),
+        default_object_unsafe_siblings: Vec::new(),
+        commonjs_default_export: false,
+        commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
+        constructor_callback: false,
+        module_entries: Vec::new(),
+        arity: None,
+        params: Vec::new(),
+        source_text: None,
+        imports: Default::default(),
+        method_kind: TypeScriptMethodKind::Ordinary,
+    }
 }
 
 fn minimal_test(imports: &[TypeScriptImport]) -> TypeScriptTest {
@@ -54,6 +80,7 @@ fn minimal_test(imports: &[TypeScriptImport]) -> TypeScriptTest {
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
+        harmless_spies_in_file: Default::default(),
         conditional_registration: None,
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
@@ -67,15 +94,15 @@ fn runs_from(source: &str, call: &str, test_source: &str, imports: &[TypeScriptI
         .position(|line| line.contains("TypeError"))
         .map_or(0, |at| at + 1);
     let test = minimal_test(imports);
+    let owner = area_owner();
     ChangedThrow {
-        owner: "area",
-        file: Path::new("src/area.ts"),
+        owner: &owner,
         source,
         line,
         class: "TypeError",
         old_class: "RangeError",
     }
-    .runs_in(call, &test, test_source)
+    .runs_in(call, &test, test_source, None, None)
 }
 
 /// `area(w, h)` that throws under `condition`.
@@ -278,10 +305,10 @@ fn an_import_alias_of_the_owner_is_the_callable_name() {
         parameter_end: None,
     }]
     .into();
+    let owner = area_owner();
     assert!(
         !ChangedThrow {
-            owner: "area",
-            file: Path::new("src/area.ts"),
+            owner: &owner,
             source: &source,
             line: source
                 .lines()
@@ -294,6 +321,8 @@ fn an_import_alias_of_the_owner_is_the_callable_name() {
             "() => compute(-1)",
             &shadowed,
             "import { area as compute } from './area';\n",
+            None,
+            None,
         )
     );
 }

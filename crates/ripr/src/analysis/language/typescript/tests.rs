@@ -7223,6 +7223,20 @@ fn inline_guarded_throw_classifies_as_predicate_not_error_path() {
 }
 
 #[test]
+fn throw_in_the_guard_condition_is_not_the_guarded_throw_operand() {
+    use super::probe_shape::typescript_missing_discriminator_value;
+    use crate::domain::ProbeFamily;
+    assert_eq!(
+        typescript_missing_discriminator_value(
+            &ProbeFamily::ErrorPath,
+            "if (throwCount < 0) throw new RangeError(\"bad\");",
+        )
+        .as_deref(),
+        Some("throws RangeError matching \"bad\"")
+    );
+}
+
+#[test]
 fn a_one_line_method_is_read_by_its_statement() {
     use super::probe_shape::{one_line_function_body, one_line_function_first_statement as first};
     // #21726: a method head must not hide the returned comparison.

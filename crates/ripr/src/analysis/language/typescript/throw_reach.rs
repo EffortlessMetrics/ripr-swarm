@@ -13,7 +13,8 @@ use super::error_payload_guard::SIBLING_CLASSES;
 use super::probe_shape::should_ignore_typescript_changed_line;
 use super::source_type_for;
 use super::types::{
-    TypeScriptAssertion, TypeScriptErrorPayloadKind, TypeScriptImport, TypeScriptTest,
+    TypeScriptAssertion, TypeScriptErrorPayloadKind, TypeScriptImport, TypeScriptOwner,
+    TypeScriptTest,
 };
 use crate::analysis::diff::ChangedLine;
 use oxc_allocator::Allocator;
@@ -75,8 +76,7 @@ impl Value {
 /// The changed `throw` of `owner`: it starts on `line` (from 1) of `source`
 /// and constructs `class`, where it constructed `old_class` before.
 pub(super) struct ChangedThrow<'a> {
-    pub(super) owner: &'a str,
-    pub(super) file: &'a Path,
+    pub(super) owner: &'a TypeScriptOwner,
     pub(super) source: &'a str,
     pub(super) line: usize,
     pub(super) class: &'a str,
@@ -87,18 +87,33 @@ impl ChangedThrow<'_> {
     /// `true` when `observed`, the argument of `expect(...)` in `test_source`,
     /// calls the owner so that this `throw` runs, and `class` is the built-in
     /// one in both files.
-    pub(super) fn runs_in(&self, observed: &str, test: &TypeScriptTest, test_source: &str) -> bool {
-        self.first_run(observed, test, test_source) == Some(self.line)
+    pub(super) fn runs_in(
+        &self,
+        observed: &str,
+        test: &TypeScriptTest,
+        test_source: &str,
+        alias_map: Option<&super::TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> bool {
+        self.first_run(observed, test, test_source, alias_map, workspace_root) == Some(self.line)
     }
 
     /// The line of the `throw` that the observed call runs.
-    fn first_run(&self, observed: &str, test: &TypeScriptTest, test_source: &str) -> Option<usize> {
+    fn first_run(
+        &self,
+        observed: &str,
+        test: &TypeScriptTest,
+        test_source: &str,
+        alias_map: Option<&super::TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Option<usize> {
         let arguments = call_arguments(self.owner, observed, &test.imports_in_file, test)?;
         if binds_any(&test.file, test_source, &[self.class])? {
             return None;
         }
         let allocator = Allocator::default();
-        let parsed = Parser::new(&allocator, self.source, source_type_for(self.file)).parse();
+        let parsed =
+            Parser::new(&allocator, self.source, source_type_for(&self.owner.file)).parse();
         if parsed.panicked
             || !parsed.errors.is_empty()
             || program_binds(
@@ -108,7 +123,7 @@ impl ChangedThrow<'_> {
         {
             return None;
         }
-        let (params, body) = top_level_function(&parsed.program, self.owner)?;
+        let (params, body) = top_level_function(&parsed.program, &self.owner.name)?;
         let values = parameter_values(params, &arguments)?;
         let thrown = first_throw(&body.statements, &values)?;
         let start = usize::try_from(thrown.span.start).ok()?;
@@ -308,15 +323,17 @@ fn declares_its_own(declaration: &Declaration<'_>) -> bool {
 /// Whether `local` names the owner in a call, including `import { area as compute }`.
 fn callee_names_owner(
     local: &str,
-    owner: &str,
+    owner: &TypeScriptOwner,
     imports: &[TypeScriptImport],
     test: &TypeScriptTest,
 ) -> bool {
-    if local == owner {
+    if local == owner.name {
         return true;
     }
     let Some(import) = imports.iter().find(|import| {
-        !import.namespace && import.local == local && import.imported.as_deref() == Some(owner)
+        !import.namespace
+            && import.local == local
+            && import.imported.as_deref() == Some(owner.name.as_str())
     }) else {
         return false;
     };
@@ -327,7 +344,7 @@ fn callee_names_owner(
 /// as the body of a parameterless function. `None` when an argument runs code
 /// of its own, which could throw first.
 fn call_arguments(
-    owner: &str,
+    owner: &TypeScriptOwner,
     observed: &str,
     imports: &[TypeScriptImport],
     test: &TypeScriptTest,

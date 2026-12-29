@@ -12085,6 +12085,8 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
+    /// A `{` or `}`-only changed line in the owner body (#22006).
+    pub(crate) owner_brace_structure_changed: bool,
     pub(crate) old_owner: OldOwner,
     /// Another workspace file may replace a member of `Math` (#21469).
     pub(crate) math_patched_elsewhere: bool,
@@ -12218,6 +12220,7 @@ pub(crate) fn owner_line_context<'a>(
         result_reading: std::sync::OnceLock::new(),
         deleted_line: None,
         single_owner_replacement: false,
+        owner_brace_structure_changed: false,
         old_owner: OldOwner::Unknown,
         math_patched_elsewhere: false,
         removed_throw_candidates: Vec::new(),
@@ -16064,6 +16067,7 @@ fn classify_resolved_owner_once(
     // sides.
     if error_checked_directly
         && context.single_owner_replacement
+        && !context.owner_brace_structure_changed
         && context.removed_lines_keep_names
         && let Some((old_class, class)) = error_facts.swapped_builtin_class()
         && let Some(sources) = sources
@@ -16076,13 +16080,14 @@ fn classify_resolved_owner_once(
             related_candidates,
             sources,
             &super::throw_reach::ChangedThrow {
-                owner: &owner.name,
-                file,
+                owner,
                 source: owner_source,
                 line,
                 class,
                 old_class,
             },
+            alias_map,
+            workspace_root,
         )
     {
         evidence.push(format!("typescript_error_class_pin: {class}"));
@@ -21544,6 +21549,8 @@ fn message_checks_run_throw(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     sources: &std::collections::HashMap<PathBuf, String>,
     throw: &super::throw_reach::ChangedThrow<'_>,
+    alias_map: Option<&super::TsAliasMap>,
+    workspace_root: Option<&Path>,
 ) -> bool {
     let mut checks = candidates
         .iter()
@@ -21572,7 +21579,7 @@ fn message_checks_run_throw(
                 .zip(sources.get(&test.file))
                 .is_some_and(|(call, source)| {
                     super::throw_reach::takes_a_second_check(test, check, source)
-                        && throw.runs_in(call, test, source)
+                        && throw.runs_in(call, test, source, alias_map, workspace_root)
                 })
         })
 }

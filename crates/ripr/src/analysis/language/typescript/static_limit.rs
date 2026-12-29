@@ -691,7 +691,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
                 match super::related_tests::import_source_resolution(
                     &test.file,
                     &import.source,
-                    owner,
+                    &owner.file,
                     alias_map,
                     workspace_root,
                 ) {

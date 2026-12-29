@@ -663,6 +663,22 @@ pub(crate) fn should_ignore_typescript_changed_line(line_text: &str) -> bool {
         })
 }
 
+/// A line that changes only block punctuation (`{`, `}`, `});`, …). Such a
+/// line is excluded from replacement counts but can still alter control flow
+/// (#22006 / throw-class repair admission). JSDoc/block comments can contain
+/// `{` / `}` without moving control flow, so ignore comment-only lines here.
+pub(crate) fn is_brace_structure_changed_line(line_text: &str) -> bool {
+    let text = line_text.trim();
+    !text.is_empty()
+        && !text.starts_with("//")
+        && !text.starts_with("/*")
+        && !text.starts_with("*/")
+        && text.chars().all(|ch| {
+            matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',') || ch.is_whitespace()
+        })
+        && text.chars().any(|c| matches!(c, '{' | '}'))
+}
+
 #[cfg(test)]
 pub(crate) fn classify_probe_shape(line_text: &str) -> (ProbeFamily, DeltaKind) {
     let detail = classify_probe_shape_detail(line_text);
@@ -1273,10 +1289,8 @@ fn typescript_error_path_discriminator(line_text: &str) -> Option<String> {
         .trim_end_matches(';')
         .trim();
     if super::throw_boundary_guard::line_is_guarded_throw(text) {
-        let masked = ts_mask_literals_and_comments(text);
-        let throw_idx = masked.find("throw")?;
-        let operand = text.get(throw_idx + "throw".len()..)?.trim();
-        return typescript_error_value("throws", operand);
+        let operand = super::throw_boundary_guard::guarded_throw_operand(text)?;
+        return typescript_error_value("throws", &operand);
     }
     if text.starts_with("throw ") || text.starts_with("throw(") {
         let raised = text

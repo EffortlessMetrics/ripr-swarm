@@ -32,13 +32,21 @@ pub(crate) fn line_is_guarded_throw(line_text: &str) -> bool {
     guarded_throw_class(line_text).is_some()
 }
 
-fn guarded_throw_class(line_text: &str) -> Option<Option<String>> {
+/// The raised expression after `throw` on a one-line `if (…) throw …` line.
+pub(crate) fn guarded_throw_operand(line_text: &str) -> Option<String> {
     let masked = ts_mask_literals_and_comments(line_text);
-    // The masked text must line up byte for byte with the original so the
-    // class name can be read from the original.
     if masked.len() != line_text.len() {
         return None;
     }
+    guarded_throw_tail(line_text, &masked).map(|tail| tail.operand.to_string())
+}
+
+struct GuardedThrowTail<'a> {
+    operand: &'a str,
+    class: Option<String>,
+}
+
+fn guarded_throw_tail<'a>(line_text: &'a str, masked: &'a str) -> Option<GuardedThrowTail<'a>> {
     let code = masked.trim();
     let code = code.strip_prefix("} else").map_or(code, str::trim_start);
     let code = code.strip_prefix("else").map_or(code, str::trim_start);
@@ -74,19 +82,27 @@ fn guarded_throw_class(line_text: &str) -> Option<Option<String>> {
     if after_throw.starts_with(is_identifier_char) {
         return None;
     }
-    // `masked` and `line_text` have equal length, so the same distance from
-    // the end locates the text after the keyword in the original.
     let tail_len = after_throw.trim_end().len();
     let trailing = masked.len() - masked.trim_end().len();
     let tail_start = line_text.len() - trailing - tail_len;
-    let class = line_text
-        .get(tail_start..line_text.len() - trailing)
-        .map(str::trim_start)
-        .and_then(|text| text.strip_prefix("new "))
+    let operand = line_text
+        .get(tail_start..line_text.len() - trailing)?
+        .trim_end_matches(';')
+        .trim();
+    let class = operand
+        .strip_prefix("new ")
         .map(str::trim_start)
         .and_then(leading_identifier)
         .map(str::to_string);
-    Some(class)
+    Some(GuardedThrowTail { operand, class })
+}
+
+fn guarded_throw_class(line_text: &str) -> Option<Option<String>> {
+    let masked = ts_mask_literals_and_comments(line_text);
+    if masked.len() != line_text.len() {
+        return None;
+    }
+    Some(guarded_throw_tail(line_text, &masked)?.class)
 }
 
 /// `true` when the only failure source the owner text shows is its one
