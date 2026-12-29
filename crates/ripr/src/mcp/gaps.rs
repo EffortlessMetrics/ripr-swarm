@@ -681,7 +681,7 @@ impl GapItem {
         let (stub_route, stub_seam_id, stub_route_was) = if stub_route.is_some()
             && matches!(
                 repair_readiness.ineligibility,
-                Some("seam_not_found" | "seam_ambiguous")
+                Some("seam_not_found" | "seam_ambiguous" | "seam_gate_refused")
             ) {
             let (choice, was) =
                 crate::app::test_stub::stub_route_mcp_projection(root, finding, changed);

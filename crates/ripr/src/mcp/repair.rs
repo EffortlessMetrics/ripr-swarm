@@ -1197,7 +1197,8 @@ fn refusal_next(
         stub_seam_id,
         stub_route_was,
     );
-    if matches!(reason, "seam_not_found" | "seam_ambiguous")
+    if (matches!(reason, "seam_not_found" | "seam_ambiguous")
+        || reason == super::repair_admission::SEAM_GATE_REFUSED && stub_route_was.is_some())
         && let Some(command) = command
     {
         next["stub_route"] = json!({

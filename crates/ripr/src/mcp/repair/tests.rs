@@ -465,7 +465,6 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
     }
     for reason in [
         "seam_already_gripped",
-        "seam_gate_refused",
         "seam_inventory_truncated",
         "something_new",
     ] {
@@ -481,6 +480,36 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
         if next.get("stub_route").is_some() {
             return Err(format!("{reason} must not name a stub route: {next}"));
         }
+    }
+    if refusal_next(
+        "seam_gate_refused",
+        "weakly_exposed",
+        "gap:x",
+        Some(&route),
+        None,
+        None,
+        None,
+    )
+    .get("stub_route")
+    .is_some()
+    {
+        return Err("seam_gate_refused without --was must not carry stub_route".into());
+    }
+    let gated = refusal_next(
+        "seam_gate_refused",
+        "infection_unknown",
+        "gap:x",
+        Some(&route),
+        None,
+        Some("10 <= value"),
+        None,
+    );
+    if gated["stub_route"]["command"]
+        != "ripr agent stub --at src/pricing.rs:88 --kind predicate --was '10 <= value'"
+    {
+        return Err(format!(
+            "seam_gate_refused must carry --was when the snapshot has it: {gated}"
+        ));
     }
     if refusal_next(
         "seam_not_found",
