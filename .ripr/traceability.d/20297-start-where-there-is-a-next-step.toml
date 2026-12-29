@@ -1,0 +1,6 @@
+# Start here prefers the equal finding that has a next step (#20297).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/triage/tests.rs::start_here_prefers_the_equal_finding_with_a_next_step",
+]

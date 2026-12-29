@@ -2148,7 +2148,13 @@ fn render_human(report: &TargetedRerunReport) -> String {
         ));
     }
     lines.push(format!("Boundary: {}", report.authority_boundary));
-    lines.join("\n")
+    // Paths, call names, seam owners and ledger commands are repository text:
+    // each entry stays on its own line. The JSON report keeps the raw values.
+    lines
+        .iter()
+        .map(|line| crate::terminal_text::single_line(line))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]

@@ -1,0 +1,20 @@
+{
+  "id": "python_list_slice_reads_changed_element_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_list_slice_reads_changed_element_control",
+  "vector": "literal_slice_reads_the_changed_list_element_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+diff --git a/src/utils.py b/src/utils.py
+index 167f9f7..d4d421f 100644
+--- a/src/utils.py
++++ b/src/utils.py
+@@ -3,6 +3,6 @@ def norm(text):
+ 
+ 
+ def kind(text):
+-    if "INX" in norm(text):
++    if "INT" in norm(text):
+         return "int"
+     return "str"

@@ -1,0 +1,20 @@
+{
+  "id": "python_tuple_index_reads_changed_element_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_tuple_index_reads_changed_element_control",
+  "vector": "control: an index that reads the changed element of the returned tuple",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+# The membership read resolves the callee through the test's own imports (#17435).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/uncredited_membership/tests.rs::an_imported_alias_of_the_owner_withholds_the_card",
+  "crates/ripr/src/analysis/language/python/uncredited_membership/tests.rs::a_same_named_function_from_another_module_keeps_the_card",
+]
+fixtures = [
+  "fixtures/python_unittest_membership_member_return",
+  "fixtures/python_unittest_membership_container_return",
+]

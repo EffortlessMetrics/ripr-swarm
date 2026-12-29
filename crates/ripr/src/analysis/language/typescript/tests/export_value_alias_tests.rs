@@ -120,7 +120,7 @@ fn an_alias_of_a_let_or_derived_binding_stays_unrelated() -> Result<(), String> 
             "{label}: no path is established, related: {:?}",
             finding.related_tests
         );
-        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+        assert!(finds_no_call(&finding), "{label}: {:?}", finding.class);
     }
     Ok(())
 }
@@ -188,6 +188,6 @@ fn a_const_alias_stays_a_distinct_binding_in_star_ambiguity() -> Result<(), Stri
         "the alias and the original are different bindings: {:?}",
         mixed.related_tests
     );
-    assert_eq!(mixed.class, ExposureClass::NoStaticPath);
+    assert!(finds_no_call(&mixed), "{:?}", mixed.class);
     Ok(())
 }
