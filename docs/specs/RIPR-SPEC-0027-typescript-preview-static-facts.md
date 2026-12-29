@@ -773,13 +773,13 @@ See `crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs`.
 A constant-only edit (#18978) keeps the operator and the non-constant side of
 the selected comparison and replaces a literal constant (`x > 5` to `x > 4`,
 `=== false` to `=== true`, `=== "replace"` to `=== "add"`). The old and new
-code agree at the new constant, so the boundary is read from both lines. For
+code may agree at the new constant, so the boundary is read from both lines. For
 an ordering comparison of two unsigned decimal constants the answer changes on
 the half-open range between them (`(min, max]` for `>` and `<=`, `[min, max)`
 for `>=` and `<`, mirrored for a constant on the left), and its included end,
 always one of the two constants, is the named boundary and the only witnessing
-literal (`x > 5` to `x > 4` names `x == 5`). For an equality the old and the
-new value each discriminate: either witnesses, and the new value is named. The
+literal (`x > 5` to `x > 4` names `x == 5`). For an equality either the old or the
+new value can flip the comparison. The new value is named. The
 module boundary-input fact is re-pointed at the end only when the range holds
 exactly one integer; otherwise it is dropped, so a test at another input in the
 range is never read as off the boundary. A negative, non-decimal or
@@ -794,6 +794,26 @@ the other constant, when another line of the file was also edited
 (a changed branch result can make both versions return alike), and for a loose
 `==`/`!=` edit unless both constants are numbers or both are strings (`x == 0`
 and `x == false` decide alike).
+
+For one replaced predicate line (#22431), reaching the boundary is only
+part of the check. When both versions can be evaluated on the asserted
+call, an exact primitive assertion earns no credit if neither returns the
+expected value or the assertion expects a promise from a plain result.
+At an input derived from a changed constant, returning the expected value
+on both versions also earns no credit. A rewrite such as `x >= 11` to
+`11 <= x` keeps the same boundary. A passing assertion at 11 can still
+distinguish inclusion from exclusion of that point.
+
+Comparing a wrapped promise directly to a primitive fails on both versions.
+A test can change what the wrapper returns by binding `Promise` or
+assigning the method it calls. A separate test can still distinguish
+the edit. When this check rules out the last witness, report the assertion
+gap and withhold a guided repair. Keep the existing boundary advice when
+the numeric rule has already ruled out the expectation.
+
+For example, changing `x === 10` to `x === 11` can change `f(11)` from
+`'n'` to `'y'`. An expectation of either result distinguishes the edit.
+An expectation of `'zz'` fails twice.
 
 An operator-only edit (#22276) replaces the operator of the selected comparison
 and nothing else on the line, with no other edit in the file. Where both versions
