@@ -774,8 +774,11 @@ part of the check. When both versions can be evaluated on the asserted
 call, an exact primitive assertion earns no credit if both return the
 expected value, neither returns it, or the assertion expects a promise
 from a plain result. Comparing a wrapped promise directly to a primitive
-also fails twice. A separate test can still distinguish the edit. When no
-assertion does, report the assertion gap and withhold a guided repair.
+also fails twice. A local binding named `Promise` can change what the
+wrapper returns even under `await`. A separate test can still distinguish
+the edit. When this check rules out the last witness, report the assertion
+gap and withhold a guided repair. Keep the existing boundary advice when
+the numeric rule has already ruled out the expectation.
 For example, changing `x === 10` to `x === 11` can change `f(11)` from
 `'n'` to `'y'`. An expectation of either result distinguishes the edit.
 An expectation of `'zz'` fails twice.

@@ -65,11 +65,19 @@ pub(super) fn observed_without_comments(observed: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// The whole call and whether the outer value is wrapped as a promise.
+/// Even an awaited wrapper may transform its input if the test supplies
+/// its own binding named `Promise`.
+#[derive(Clone, Copy)]
+pub(super) enum PromiseWrapper {
+    Awaited,
+    Direct,
+}
+
+/// The whole call and any promise wrapper around it.
 #[derive(Clone, Copy)]
 pub(super) struct WholeCall<'a> {
     pub(super) text: &'a str,
-    pub(super) promised: bool,
+    pub(super) wrapper: Option<PromiseWrapper>,
 }
 
 /// The one whole owner call the asserted value is, for any of
@@ -105,7 +113,8 @@ pub(super) fn whole_owner_call<'a>(
     let mut value = scan.trim();
     // The outermost promise operation decides: `await Promise.resolve(f())`
     // yields a plain result, whereas `Promise.resolve(await f())` wraps it.
-    let mut promised = None;
+    let mut awaited = false;
+    let mut wrapper = None;
     // Each step strips at least one byte, so the loop ends.
     loop {
         if call_spellings
@@ -115,41 +124,41 @@ pub(super) fn whole_owner_call<'a>(
             let start = value.as_ptr() as usize - scan.as_ptr() as usize;
             return Some(WholeCall {
                 text: observed.get(start..start + value.len())?,
-                promised: promised.unwrap_or(false),
+                wrapper,
             });
         }
-        value = unwrap_value_preserving(value, identity_helpers, &mut promised)?.trim();
+        if let Some(rest) = value.strip_prefix("await")
+            && rest.starts_with(|c: char| c.is_whitespace() || c == '(')
+        {
+            awaited = true;
+            value = rest.trim();
+        } else if let Some(inner) = ["Promise.resolve", "Promise.reject"]
+            .into_iter()
+            .find_map(|name| single_argument_of(value, name))
+        {
+            wrapper.get_or_insert(if awaited {
+                PromiseWrapper::Awaited
+            } else {
+                PromiseWrapper::Direct
+            });
+            value = inner.trim();
+        } else {
+            value = unwrap_value_preserving(value, identity_helpers)?.trim();
+        }
     }
 }
 
 /// One value-preserving layer around `value`, removed, or `None` when
 /// `value` has none.
-fn unwrap_value_preserving<'a>(
-    value: &'a str,
-    identity_helpers: &[&str],
-    promised: &mut Option<bool>,
-) -> Option<&'a str> {
+fn unwrap_value_preserving<'a>(value: &'a str, identity_helpers: &[&str]) -> Option<&'a str> {
     if let Some(inner) = whole_parenthesized(value) {
         return Some(inner);
-    }
-    if let Some(rest) = value.strip_prefix("await")
-        && rest.starts_with(|c: char| c.is_whitespace() || c == '(')
-    {
-        promised.get_or_insert(false);
-        return Some(rest);
     }
     if let Some(body) = thunk_body(value) {
         return Some(body);
     }
     if let Some(inner) = type_only_suffix_removed(value) {
         return Some(inner);
-    }
-    let promise = ["Promise.resolve", "Promise.reject"]
-        .into_iter()
-        .find_map(|wrapper| single_argument_of(value, wrapper));
-    if promise.is_some() {
-        promised.get_or_insert(true);
-        return promise;
     }
     identity_helpers
         .iter()

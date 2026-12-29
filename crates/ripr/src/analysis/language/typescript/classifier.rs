@@ -13,7 +13,7 @@ use super::local_constant::{
     BodyConstant, test_body_integer_constant, test_body_string_constant, test_file_integer_constant,
 };
 use super::version_run::ReturnsExpected;
-use super::whole_owner_value::{observed_without_comments, whole_owner_call};
+use super::whole_owner_value::{PromiseWrapper, observed_without_comments, whole_owner_call};
 use super::*;
 use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
@@ -6334,7 +6334,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             // #22299, #22431: spelling a boundary argument does not make
             // an exact check distinguish the two versions. Preserve the
             // existing advice for numeric expectations ruled out above.
-            let wrapped = whole_call.is_some_and(|call| call.promised);
+            let wrapper = whole_call.and_then(|call| call.wrapper);
             if (operator_differs.is_some()
                 || read_by_running
                 || (assertion.oracle_kind == OracleKind::ExactValue
@@ -6342,8 +6342,13 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 && assertion.error_payload.is_none()
                 && let Some(expected) = assertion.expected_value_or_variant.as_deref()
                 && let Some(checks) = returns_expected
-                && (!wrapped || !super::related_tests::test_binds_promise(candidate.test))
-                && checks.rejects(&arguments, expected, assertion.settles_subject, wrapped)
+                && (wrapper.is_none() || !super::related_tests::test_binds_promise(candidate.test))
+                && checks.rejects(
+                    &arguments,
+                    expected,
+                    assertion.settles_subject,
+                    matches!(wrapper, Some(PromiseWrapper::Direct)),
+                )
             {
                 reached = true;
                 continue;

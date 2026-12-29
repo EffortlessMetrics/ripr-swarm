@@ -356,6 +356,14 @@ fn a_wrapped_return_must_be_unwrapped_for_an_exact_literal() -> Result<(), Strin
         ),
         (valid, "exposed"),
         (
+            "expect(await Promise.resolve(f(11))).toBe('tagy');",
+            "weakly_exposed",
+        ),
+        (
+            "const Promise = { resolve: (x: string) => 'tag' + x }; expect(await Promise.resolve(f(11))).toBe('tagy');",
+            "exposed",
+        ),
+        (
             "const Promise = { resolve: (v: string) => v }; expect(Promise.resolve(f(11))).toBe('y');",
             "exposed",
         ),
