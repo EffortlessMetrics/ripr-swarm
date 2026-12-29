@@ -194,6 +194,11 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// break, or the file could not be lexed to rule that out. A spacing or
     /// comment-looking change there edits the string (#10706).
     pub(super) new_line_in_multiline_string: bool,
+    /// A would-be separator is part of string data (#21928). The row can
+    /// look like a comment, bare string, parameter or annotated binding.
+    pub(super) new_data_comma: bool,
+    /// The old side has its own token, if the line is still paired.
+    pub(super) old_data_comma: bool,
     /// Bracket-continuation facts for the changed line (#13875).
     pub(super) brackets: BracketLine<'a>,
     /// The changed line is the first line of its enclosing owner, and that
@@ -380,13 +385,21 @@ fn classify_change_full<'a>(
     // A line in a type-checking-only block (#14156) is the same kind of fact:
     // it never runs. Runtime code moved INTO such a block (old line
     // behavioral) keeps its probe.
+    // A row of literal data only looks like Python when read in isolation.
+    // Keep the actual docstring and type-only evidence on both sides.
+    let new_text_is_noop = |in_brackets| {
+        !no_behavior.new_data_comma && is_python_no_behavior_line_at(line_text, in_brackets)
+    };
+    let old_text_is_noop = |old: &str, in_brackets| {
+        !no_behavior.old_data_comma && is_python_no_behavior_line_at(old, in_brackets)
+    };
     let new_is_noop = no_behavior.new_line_in_docstring
         || no_behavior.new_line_type_checking_only
-        || is_python_no_behavior_line_at(line_text, no_behavior.brackets.new_in);
+        || new_text_is_noop(no_behavior.brackets.new_in);
     let old_is_noop = old_line_text.is_none_or(|old| {
         no_behavior.old_line_in_docstring
             || no_behavior.old_line_type_checking_only
-            || is_python_no_behavior_line_at(old, no_behavior.brackets.old_in)
+            || old_text_is_noop(old, no_behavior.brackets.old_in)
     });
     if new_is_noop && old_is_noop {
         return None;
@@ -400,13 +413,12 @@ fn classify_change_full<'a>(
     // bracket-blind too.
     let new_file_unlexed = no_behavior.brackets.new_in && no_behavior.brackets.span.is_none();
     let old_reads_noop = if new_file_unlexed {
-        old_line_text.is_none_or(|old| {
-            no_behavior.old_line_in_docstring || is_python_no_behavior_line_at(old, false)
-        })
+        old_line_text
+            .is_none_or(|old| no_behavior.old_line_in_docstring || old_text_is_noop(old, false))
     } else {
         old_is_noop
     };
-    if is_python_no_behavior_line_at(line_text, false)
+    if new_text_is_noop(false)
         && !line_text.trim().is_empty()
         && !line_text.trim_start().starts_with('#')
         && no_behavior.brackets.span.is_none()
@@ -428,7 +440,10 @@ fn classify_change_full<'a>(
     // multi-line header carry no behavior of their own (cachetools c0fdf6a
     // probed nine such lines of a reflowed `__setitem__` signature). A paired
     // old line must be structural too, so `key=None,` -> `key,` keeps its probe.
+    // `null,` in a JSON default is data even though it resembles a parameter.
     if no_behavior.structural_def_header_line
+        && !no_behavior.new_data_comma
+        && !no_behavior.old_data_comma
         && old_line_text.is_none_or(is_structural_def_header_text)
     {
         return None;
@@ -764,7 +779,10 @@ fn classify_change_for_owner_inner<'a>(
     // yet, so the safe stance is to fail closed for every class body. Also fails
     // closed when anything beyond the annotation differs (value, target) or the
     // line is not a parseable annotated assignment.
+    // A literal `color: blue #tag,` has no Python annotation or comment.
     if owner.is_module_owner()
+        && !no_behavior.new_data_comma
+        && !no_behavior.old_data_comma
         && let Some(old) = old_line_text
         && same_indentation(old, line_text)
         && is_annotation_only_var_change(old, line_text)
