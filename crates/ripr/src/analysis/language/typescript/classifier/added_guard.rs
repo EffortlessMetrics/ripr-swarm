@@ -486,23 +486,30 @@ fn number(text: &str) -> Option<f64> {
         .filter(|n| safe(*n))
 }
 
-/// Only a comparison of the single binding with a decimal literal
-/// supplies a bound. Reversing the operands needs no operator rewrite.
-fn bound<'a>(test: &Expression<'_>, name: &str, source: &'a str) -> Option<&'a str> {
+/// Identify the comparison separately from proving a literal bound. For
+/// example, an expression on the right can still belong to the same exit.
+fn compared_with<'a, 'b>(test: &'b Expression<'a>, name: &str) -> Option<&'b Expression<'a>> {
     let Expression::BinaryExpression(test) = test.get_inner_expression() else {
         return None;
     };
     if !test.operator.is_compare() {
         return None;
     }
-    let literal = match (
+    match (
         test.left.get_inner_expression(),
         test.right.get_inner_expression(),
     ) {
-        (Expression::Identifier(p), n) | (n, Expression::Identifier(p)) if p.name == name => n,
-        _ => return None,
-    };
-    let raw = literal.span().source_text(source);
+        (Expression::Identifier(p), n) | (n, Expression::Identifier(p)) if p.name == name => {
+            Some(n)
+        }
+        _ => None,
+    }
+}
+
+/// Only a comparison of the single binding with a decimal literal
+/// supplies a bound. Reversing the operands needs no operator rewrite.
+fn bound<'a>(test: &Expression<'_>, name: &str, source: &'a str) -> Option<&'a str> {
+    let raw = compared_with(test, name)?.span().source_text(source);
     number(raw)?;
     Some(raw)
 }
@@ -720,20 +727,39 @@ impl Guard {
             {
                 return None;
             }
-            let primary = primary && sync && names.len() == 1 && prefix.is_empty();
             let old_test = if let Some(edit) = reflow {
-                let [Statement::IfStatement(old)] = prior else {
+                let [earlier @ .., Statement::IfStatement(old)] = prior else {
                     return None;
                 };
-                if !primary || !edit.same_exit(old, &previous, branch, source, base) {
+                let [name] = names.as_slice() else {
+                    return None;
+                };
+                if !primary
+                    || !sync
+                    || !edit.same_exit(old, &previous, branch, source, base, name)
+                    || !earlier
+                        .iter()
+                        .map(|s| s.span().source_text(&previous))
+                        .eq(prefix.iter().map(|s| s.span().source_text(source)))
+                {
                     return None;
                 }
-                bound(&old.test, names[0], &previous)?;
                 Some(&old.test)
             } else {
                 None
             };
-            let before = original.argument.as_ref()?;
+            // After identifying the same exit, a failure to evaluate a
+            // condition or tail cannot turn that exit back into an edit.
+            let unresolved = || old_test.map(|_| (None, BTreeMap::new(), true, sync));
+            if let Some(old) = old_test
+                && (!prefix.is_empty() || bound(old, names[0], &previous).is_none())
+            {
+                return unresolved();
+            }
+            let primary = primary && sync && names.len() == 1 && prefix.is_empty();
+            let Some(before) = original.argument.as_ref() else {
+                return unresolved();
+            };
             let before = match (prior, prefix) {
                 ([], []) => before,
                 ([_], []) if old_test.is_some() => before,
@@ -757,11 +783,14 @@ impl Guard {
             };
             let after = ret.argument.as_ref()?;
             if !pure(before, 0) || !pure(after, 0) {
-                return None;
+                return unresolved();
             }
-            let (name, raw) = names
+            let Some((name, raw)) = names
                 .iter()
-                .find_map(|name| Some((name, bound(&branch.test, name, source)?)))?;
+                .find_map(|name| Some((name, bound(&branch.test, name, source)?)))
+            else {
+                return unresolved();
+            };
             let mut example = None;
             let results = |inputs: &[u64]| {
                 let (fallthrough, new) =

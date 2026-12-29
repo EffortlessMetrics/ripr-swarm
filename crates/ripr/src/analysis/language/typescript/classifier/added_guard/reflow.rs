@@ -30,13 +30,13 @@ impl Edit {
             && inline.text.trim_start().starts_with("if")
             && inline.text.contains("return")
             && header.text.trim_start().starts_with("if")
-            && header.text.trim_end().ends_with('{')
+            && header.text.contains('{')
             && arm.text.trim_start().starts_with("return")
-            && close.text.trim() == "}")
-            .then_some(Self {
-                start,
-                old_end: old.last()?.line,
-            })
+            && close.text.trim_start().starts_with('}'))
+        .then_some(Self {
+            start,
+            old_end: old.last()?.line,
+        })
     }
 
     pub(super) fn old_lines(self) -> std::ops::RangeInclusive<usize> {
@@ -50,11 +50,13 @@ impl Edit {
         new: &IfStatement<'_>,
         source: &str,
         base: usize,
+        parameter: &str,
     ) -> bool {
         let arm = |branch: &IfStatement<'_>, text: &str, end: usize| {
             let lines = SourceText::new(text);
             let line = |offset: u32| base + lines.line_for_offset(offset as usize) - 1;
             let ret = sole_return(branch)?;
+            compared_with(&branch.test, parameter)?;
             if branch.alternate.is_some()
                 || line(branch.span.start) != self.start
                 || line(branch.test.span().end) != self.start
@@ -63,9 +65,9 @@ impl Edit {
             {
                 return None;
             }
-            let value = ret.argument.as_ref()?.span();
-            number(value.source_text(text))?;
-            Some(value)
+            let value = ret.argument.as_ref()?;
+            scalar(value)?;
+            Some(value.span())
         };
         let end = if self.old_end == self.start {
             self.start + 2

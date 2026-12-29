@@ -750,10 +750,14 @@ one current predicate when the only edit in the file replaces that inline
 statement with a three-line guard or the reverse, both parsed arms return the
 same numeric literal, and the fall-through is unchanged. This rule requires
 a directly exported synchronous function or block arrow with one plain
-parameter, a comparison against a decimal literal and no other statements.
-An edited return or another edit keeps its own analysis.
+parameter. Each guard must compare that parameter with another operand
+using an ordering operator. An edited return or a second edit keeps its
+own analysis.
 
 Use the actual conditions of both revisions and the assertion checks above.
+An earlier statement, a bound outside the supported decimal syntax, or
+an unevaluated tail can leave the comparison unresolved. None makes the
+unchanged arm an independent edit.
 For `v > 10` becoming `v > 11`, a test at 12 takes the same exit twice.
 A test at 11 can distinguish the two returns. For `v >= 10` becoming
 `v >= 11`, the separating integer is 10. Only a moved limit on a braced

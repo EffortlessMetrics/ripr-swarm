@@ -1,7 +1,7 @@
 //! #22501. A braced guard and its inline spelling can be the same exit.
 //! Pin the current predicate and its evidence through the public command.
 
-use super::added_guard::inspect;
+use super::added_guard::{inspect, inspect_after};
 use serde_json::Value;
 
 const INLINE: &str = "  if (v > 10) return 1;";
@@ -122,6 +122,55 @@ fn a_changed_arm_keeps_its_own_observation() -> Result<(), String> {
             }),
             "{rows:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn recognizing_the_same_exit_does_not_require_a_computable_input() -> Result<(), String> {
+    let above = "expect(f(12)).toBe(1);";
+    for (old, new, tail) in [
+        ("  if (v > 5 + 5) return 1;", BRACED, "0"),
+        (INLINE, "  if (v > 5 + 6) {\n    return 1;\n  }", "0"),
+        ("  if (v > 10.) return 1;", BRACED, "0"),
+        (INLINE, BRACED, "Math.abs(v)"),
+    ] {
+        for (from, to) in [(old, new), (new, old)] {
+            let f = predicate(from, to, tail, above)?;
+            no_credit(&f);
+            no_packet(&f);
+        }
+    }
+    for limit in ["1e309", "9007199254740993"] {
+        let block = BRACED.replace("11", limit);
+        let f = predicate(INLINE, &block, "0", "expect(f(10)).toBe(0);")?;
+        no_credit(&f);
+        no_packet(&f);
+    }
+    for prefix in ["\n  if (v >= 0) return 1;", "\n  v += 1;"] {
+        let rows = inspect_after(prefix, INLINE, BRACED, "0", "expect(f(11)).toBe(1);")?;
+        let [f] = rows.as_slice() else {
+            return Err(format!(
+                "one comparison after prefix expected, got {rows:?}"
+            ));
+        };
+        assert_eq!(f["probe"]["family"], "predicate");
+        no_credit(f);
+        no_packet(f);
+    }
+    Ok(())
+}
+
+#[test]
+fn comments_on_the_braces_preserve_the_pair() -> Result<(), String> {
+    for block in [
+        BRACED.replace('{', "{ // limit"),
+        format!("{BRACED} // limit"),
+    ] {
+        no_credit(&predicate(INLINE, &block, "0", "expect(f(12)).toBe(1);")?);
+        let changed = predicate(INLINE, &block, "0", "expect(f(11)).toBe(0);")?;
+        assert_eq!(changed["classification"], "exposed", "{changed}");
+        no_packet(&changed);
     }
     Ok(())
 }
