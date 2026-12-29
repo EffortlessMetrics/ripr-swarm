@@ -1511,7 +1511,16 @@ fn direct_comparison_operand_name(operand: &str, name: &str) -> bool {
 }
 
 fn segment_contains_binary_arithmetic(segment: &str) -> bool {
-    segment.contains(['+', '*', '/', '%']) || segment.split_whitespace().any(|word| word == "-")
+    segment.contains(['+', '*', '/', '%'])
+        || segment.char_indices().any(|(index, ch)| {
+            ch == '-'
+                && !segment[index + 1..].starts_with('>')
+                && segment[..index]
+                    .trim_end()
+                    .chars()
+                    .last()
+                    .is_some_and(|prev| prev.is_ascii_alphanumeric() || prev == '_' || prev == ')')
+        })
 }
 
 /// `source` with string, char and raw-string literals and comments blanked,

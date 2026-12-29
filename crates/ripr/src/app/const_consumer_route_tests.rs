@@ -129,6 +129,10 @@ fn comparison_operand_detection_ignores_arithmetic() {
         "if v >= MAX - 1 {",
         "MAX"
     ));
+    assert!(!constant_is_direct_comparison_operand(
+        "if v >= MAX-1 {",
+        "MAX"
+    ));
 }
 
 fn holds_ge(v: i64, limit: i64) -> bool {
@@ -141,6 +145,36 @@ fn literal_input_separates_both_const_revisions_but_max_minus_one_does_not() {
     let new_at_max_minus_one = holds_ge(10, 11);
     assert_eq!(old_at_max_minus_one, new_at_max_minus_one);
     assert_ne!(holds_ge(10, 10), holds_ge(10, 11));
+}
+
+#[test]
+fn const_max_predicate_stub_emits_literal_separating_input_with_was() -> Result<(), String> {
+    let source =
+        "const MAX: i64 = 11;\npub fn f(v: i64) -> i64 {\n    if v >= MAX { 1 } else { 2 }\n}\n";
+    let root = scratch_stub_crate("max-stub-input", source)?;
+    let config = RiprConfig::default();
+    let resolution = resolve_at_location(
+        &root,
+        &config,
+        "src/lib.rs",
+        3,
+        Some("predicate"),
+        &mut None,
+        OldCondition::Stated("v >= 10"),
+    )
+    .map_err(|error| format!("{error:?}"))?;
+    let stub = resolution
+        .outcome
+        .map_err(|refusal| refusal.reason().to_string())?;
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stub.derived_inputs,
+        vec!["v = 10".to_string()],
+        "the generated stub must name the old literal limit, not MAX - 1 evaluated per revision"
+    );
+    assert_ne!(holds_ge(10, 10), holds_ge(10, 11));
+    assert_eq!(holds_ge(9, 10), holds_ge(10, 11));
+    Ok(())
 }
 
 #[test]

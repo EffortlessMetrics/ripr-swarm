@@ -106,7 +106,7 @@ fn a_moved_limit_or_added_guard_changes_the_suggested_input() -> Result<(), Stri
             "const MAX: i64 = 11;\npub fn owner(v: i64) -> bool {\n    v >= MAX\n}\n".to_string(),
             "v >= MAX",
             "v >= 10",
-            "v = MAX - 1",
+            "v = 10",
             true,
         ),
         (

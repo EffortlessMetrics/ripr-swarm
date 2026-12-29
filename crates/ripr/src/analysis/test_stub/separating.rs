@@ -770,7 +770,11 @@ impl Question<'_> {
                     format!("{name} + 1")
                 }
                 Operand::Const { name, .. } if limit.checked_sub(value) == Some(1) => {
-                    format!("{name} - 1")
+                    if old_limit == Some(value) {
+                        value.to_string()
+                    } else {
+                        format!("{name} - 1")
+                    }
                 }
                 _ => value.to_string(),
             };
