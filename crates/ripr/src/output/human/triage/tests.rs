@@ -257,6 +257,7 @@ fn stub_block_names_the_inputs_the_stub_already_holds() {
                     line: 42,
                     kind: "predicate",
                     preview: StubPreview { derived_inputs },
+                    was: None,
                 },
             }]);
         let drill_in = FindingDrillIn::Commands(navigation);
@@ -310,18 +311,26 @@ fn limited_journey_hidden_unique_route_is_not_rendered() {
     hidden.probe.location.line = 42;
     hidden.recommended_next_step = Some("inspect the boundary".to_string());
     assert!(offers_test_stub(&hidden), "eligible hidden subject");
-    let output = test_output(vec![top.clone(), hidden.clone()]);
-    let triage = HumanTriage {
-        state: HumanTriageState::TopGap,
-        selected: Some(&top),
-        omitted: vec![&hidden],
-    };
-    let render = |decision| {
+    let render = |hidden: &Finding, decision| {
+        let output = test_output(vec![top.clone(), hidden.clone()]);
+        let triage = HumanTriage {
+            state: HumanTriageState::TopGap,
+            selected: Some(&top),
+            omitted: vec![hidden],
+        };
+        let ambiguous = matches!(decision, StubRouteDecision::Ambiguous { .. });
         let navigation =
             crate::app::FindingNavigation::legacy().with_stub_routes(vec![StubRoute {
                 finding_id: hidden.id.clone(),
                 decision,
             }]);
+        if ambiguous {
+            assert!(
+                finding_routes_json(&navigation, hidden)
+                    .get("stub_command")
+                    .is_none()
+            );
+        }
         let drill_in = FindingDrillIn::Commands(navigation);
         let mut text = String::new();
         render_human_triage(
@@ -334,25 +343,54 @@ fn limited_journey_hidden_unique_route_is_not_rendered() {
         );
         text
     };
-    let unique = render(StubRouteDecision::Stub {
-        file: "src/lib.rs".to_string(),
-        line: 42,
-        kind: "predicate",
-        preview: crate::app::test_stub::StubPreview::default(),
-    });
+    let unique = render(
+        &hidden,
+        StubRouteDecision::Stub {
+            file: "src/lib.rs".to_string(),
+            line: 42,
+            kind: "predicate",
+            preview: crate::app::test_stub::StubPreview::default(),
+            was: None,
+        },
+    );
     let hidden_block = unique
         .split_once("Hidden:")
         .map(|(_, block)| block)
         .unwrap_or_default();
     assert!(hidden_block.contains("src/lib.rs:42"));
     assert!(!hidden_block.contains("ripr agent stub"), "{unique}");
-    let ambiguous = render(StubRouteDecision::Ambiguous {
+    let choice = |was: &str| StubChoice {
+        was: Some(was.to_string()),
+        known_preview: Some(StubPreview {
+            derived_inputs: vec!["v = 9".to_string()],
+        }),
+    };
+    let routes = |first| StubRouteDecision::Ambiguous {
         reason: "choose the intended predicate".to_string(),
-        seam_ids: vec![
-            "0123456789abcdef".to_string(),
-            "fedcba9876543210".to_string(),
+        choices: vec![
+            ("0123456789abcdef".to_string(), first),
+            ("fedcba9876543210".to_string(), choice("v < 9")),
         ],
-    });
+    };
+    let was = crate::agent::loop_commands::shell_arg("v < 9");
+    let changed = render(&hidden, routes(StubChoice::default()));
+    let conditional = "Finding id: finding:hidden-unique\n      If no existing test covers it, start one:\n        Inputs from the changed code: v = 9\n";
+    assert!(changed.contains(conditional), "{changed}");
+    assert!(changed.contains(&format!("--seam-id fedcba9876543210 --was {was}\n")));
+    assert!(!changed.contains("0123456789abcdef") && !changed.contains("Choose a test-stub spot"));
+    // Like guard_operand_added_deciding_row, the hidden predicate alone
+    // is limited. Its heading cannot inherit the lead's assessment.
+    let mut limited = hidden.clone();
+    limited.class = ExposureClass::InfectionUnknown;
+    let uncertain = render(&limited, routes(StubChoice::default()));
+    assert!(uncertain.contains(conditional), "{uncertain}");
+    limited.recommended_next_step =
+        Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
+    let first = render(&limited, routes(StubChoice::default()));
+    assert!(first.contains("Finding id: finding:hidden-unique\n      Write a test for it:\n        Inputs from the changed code: v = 9\n"), "{first}");
+    let ambiguous = render(&hidden, routes(choice("true")));
+    assert!(ambiguous.contains(&format!("--seam-id fedcba9876543210 --was {was}\n")));
+    assert!(ambiguous.contains("--seam-id 0123456789abcdef --was true\n"));
     assert!(ambiguous.contains("Choose a test-stub spot for finding:hidden-unique:"));
     assert!(ambiguous.contains("--seam-id 0123456789abcdef"));
     assert!(ambiguous.contains("--seam-id fedcba9876543210"));
@@ -586,6 +624,7 @@ fn a_cross_language_limited_finding_offers_no_rust_stub() {
                 line: 3,
                 kind: "predicate",
                 preview: crate::app::test_stub::StubPreview::default(),
+                was: None,
             },
         },
     ]);
@@ -2133,6 +2172,125 @@ fn start_here_does_not_rank_a_name_token_link_as_a_related_test() {
     );
 }
 
+/// #21212: a line with no test path and no named limit leads a routed weak
+/// gap with better evidence. With a named limit, among preview findings or as a
+/// base-side row the weak gap keeps the lead.
+#[test]
+fn start_here_leads_with_an_unexplained_no_path_line() {
+    let mut weak = finding_at(
+        "finding:weak",
+        "src/a_analysis.rs",
+        ExposureClass::WeaklyExposed,
+    );
+    weak.recommended_next_step = Some("strengthen the assertion".to_string());
+    weak.confidence = 0.9;
+    assert!(has_ranked_repair_route(&weak));
+    let mut no_path = finding_at(
+        "finding:no-path",
+        "src/z_provider.rs",
+        ExposureClass::NoStaticPath,
+    );
+    no_path.confidence = 0.3;
+    let selected_over = |weak: &Finding, no_path: &Finding| {
+        let output = test_output(vec![weak.clone(), no_path.clone()]);
+        let triage = select_human_triage(&output, &RiprConfig::default());
+        triage.selected.map(|finding| finding.id.clone())
+    };
+    let selected = |no_path: &Finding| selected_over(&weak, no_path);
+    assert_eq!(selected(&no_path).as_deref(), Some("finding:no-path"));
+    let rendered = |finding: &Finding| {
+        let output = test_output(vec![finding.clone()]);
+        let triage = select_human_triage(&output, &RiprConfig::default());
+        assert_eq!(triage.state, HumanTriageState::StaticLimited);
+        let mut out = String::new();
+        render_human_triage(
+            &mut out,
+            &triage,
+            &output,
+            &RiprConfig::default(),
+            None,
+            CheckDiffProvenance::CommittedHistory,
+        );
+        out
+    };
+    let named = "State: a possible test gap (no test path found)";
+    assert!(rendered(&no_path).contains(named));
+
+    let mut limited = no_path.clone();
+    limited.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    assert_eq!(selected(&limited).as_deref(), Some("finding:weak"));
+    assert!(!rendered(&limited).contains(named));
+
+    let mut base_side = no_path.clone();
+    base_side.source_currentness = SourceCurrentness::BaseDeleted;
+    assert_eq!(selected(&base_side).as_deref(), Some("finding:weak"));
+
+    // Both rows are preview findings, so the preview key cannot decide.
+    let preview = |finding: &Finding| {
+        let mut finding = finding.clone();
+        finding.language = Some(LanguageId::TypeScript);
+        finding.language_status = Some(LanguageStatus::Preview);
+        finding
+    };
+    assert_eq!(
+        selected_over(&preview(&weak), &preview(&no_path)).as_deref(),
+        Some("finding:weak")
+    );
+}
+
+/// #21212: the order of two rows does not turn a run that holds a gap into a
+/// limited one, and Rust tests ripr could not read keep the undecided words.
+#[test]
+fn an_unexplained_no_path_lead_keeps_the_run_state_and_yields_to_unread_tests() -> Result<(), String>
+{
+    use crate::analysis_outcome::AnalysisOutcomeKind::{
+        CompleteWithFindings, PartialWithLimitations,
+    };
+    let no_path = finding_at(
+        "finding:no-path",
+        "src/z_provider.rs",
+        ExposureClass::NoStaticPath,
+    );
+    let other = |class| finding_at("finding:other", "src/a_analysis.rs", class);
+    let run = |kind, other: Finding| -> Result<_, String> {
+        let output =
+            crate::output::human::agent_tests::outcome_output(kind, vec![other, no_path.clone()])?;
+        let triage = select_human_triage(&output, &RiprConfig::default());
+        assert_eq!(
+            triage.selected.map(|finding| finding.id.as_str()),
+            Some("finding:no-path")
+        );
+        let mut out = String::new();
+        render_human_triage(
+            &mut out,
+            &triage,
+            &output,
+            &RiprConfig::default(),
+            None,
+            CheckDiffProvenance::CommittedHistory,
+        );
+        Ok((triage.state, out))
+    };
+    let possible = "State: a possible test gap (no test path found)";
+    let action = "Safe next action: look at the reason below and the existing tests";
+
+    let (state, out) = run(CompleteWithFindings, other(ExposureClass::WeaklyExposed))?;
+    assert_eq!(state, HumanTriageState::TopGap);
+    assert!(out.contains(possible) && out.contains(action), "{out}");
+
+    let (state, out) = run(CompleteWithFindings, other(ExposureClass::StaticUnknown))?;
+    assert_eq!(state, HumanTriageState::StaticLimited);
+    assert!(out.contains(possible) && out.contains(action), "{out}");
+
+    let (_, out) = run(PartialWithLimitations, other(ExposureClass::WeaklyExposed))?;
+    assert!(!out.contains(possible), "{out}");
+    assert!(
+        out.contains("State: ripr cannot tell from reading the code"),
+        "{out}"
+    );
+    Ok(())
+}
+
 /// #14266 item 2: static-limited findings share one tier, so the
 /// evidence keys still order them among themselves. A `no_static_path`
 /// finding sorts first by path, is listed first and has the better class
@@ -2145,6 +2303,7 @@ fn start_here_orders_static_limited_findings_by_evidence_not_class() {
         ExposureClass::NoStaticPath,
     );
     no_path.recommended_next_step = Some("Tests cannot close this limitation".to_string());
+    no_path.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
     let mut unknown = finding_at(
         "finding:unknown-with-gap",
         "src/z_impls.rs",
@@ -2216,12 +2375,11 @@ fn start_here_prefers_a_limited_weak_finding_over_an_unclassified_change() {
         Some("finding:limited-weak")
     );
 
-    // Control: `no_static_path` names no gap either, so between it and the
-    // unknown the evidence keys still decide.
+    // Control: `no_static_path` behind a named limit names no gap either, so
+    // between it and the unknown the evidence keys still decide.
     let mut no_path = weak;
     no_path.id = "finding:no-path".to_string();
     no_path.class = ExposureClass::NoStaticPath;
-    no_path.static_limit_kind = None;
     let output = test_output(vec![no_path, unclassified]);
     let triage = select_human_triage(&output, &RiprConfig::default());
     assert_eq!(
@@ -3207,9 +3365,10 @@ fn unreferenced_owner_is_a_top_gap_not_a_static_limit() {
 }
 
 /// #14919 review: an unreferenced owner prints no repair route, so its
-/// advisory next step must not lift it over a gap whose route prints.
+/// advisory next step does not count as one. It still leads a routed gap,
+/// because it is an unexplained `no_static_path` line (#21212).
 #[test]
-fn unreferenced_owner_ranks_behind_a_routed_gap() {
+fn unreferenced_owner_leads_a_routed_gap_without_a_route() {
     let mut unreferenced = unreferenced_owner_finding("finding:unreferenced");
     unreferenced.recommended_next_step = Some("add a test that calls levy".to_string());
     unreferenced.confidence = 0.9;
@@ -3222,11 +3381,11 @@ fn unreferenced_owner_ranks_behind_a_routed_gap() {
     routed.confidence = 0.3;
     assert!(!has_ranked_repair_route(&unreferenced));
     assert!(has_ranked_repair_route(&routed));
-    let output = test_output(vec![unreferenced, routed]);
+    let output = test_output(vec![routed, unreferenced]);
     let triage = select_human_triage(&output, &RiprConfig::default());
     assert_eq!(
         triage.selected.map(|finding| finding.id.as_str()),
-        Some("finding:routed")
+        Some("finding:unreferenced")
     );
 }
 
@@ -3311,7 +3470,7 @@ fn untied_weak_finding(id: &str, file: &str) -> Finding {
 
 /// #19531: a strong-but-untied weak finding is listed first (and sorts first
 /// by path) yet an unmarked weak gap leads `Start here` over it; it still
-/// leads `no_static_path`, a static unknown and `exposed`.
+/// leads a limited `no_static_path`, a static unknown and `exposed`.
 #[test]
 fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
     let selected = |findings: Vec<Finding>| {
@@ -3340,10 +3499,9 @@ fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
     ]);
     assert_eq!(id.as_deref(), Some("finding:untied"));
 
-    let (id, _) = selected(vec![
-        finding_at("finding:no-path", "src/0.rs", ExposureClass::NoStaticPath),
-        untied(),
-    ]);
+    let mut no_path = finding_at("finding:no-path", "src/0.rs", ExposureClass::NoStaticPath);
+    no_path.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    let (id, _) = selected(vec![no_path, untied()]);
     assert_eq!(id.as_deref(), Some("finding:untied"));
 
     let (id, state) = selected(vec![
@@ -3363,4 +3521,17 @@ fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
         finding_at("finding:weak", "src/b.rs", ExposureClass::WeaklyExposed),
     ]);
     assert_eq!(id.as_deref(), Some("finding:untied"));
+}
+
+/// #21814: the row carries the old condition, so it also needs the form that
+/// PowerShell reads.
+#[cfg(not(windows))]
+#[test]
+fn a_listed_test_id_spells_its_old_condition_for_both_shells() {
+    assert_eq!(test_id_lines("ab12", None), "      Test id: ab12\n");
+    let plain = test_id_lines("ab12", Some("n > 9"));
+    assert_eq!(plain, "      Test id: ab12 --was 'n > 9'\n");
+    let quoted = test_id_lines("ab12", Some("c == 'x'"));
+    let powershell = "(PowerShell) Test id: ab12 --was 'c == ''x'''\n";
+    assert!(quoted.ends_with(powershell), "{quoted}");
 }

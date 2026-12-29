@@ -67,7 +67,7 @@ fn is_word(ch: char) -> bool {
 }
 
 /// `source` with every string and comment blanked, line breaks kept.
-fn code_only(source: &str) -> String {
+pub(super) fn code_only(source: &str) -> String {
     let mut hidden = PythonHiddenCode::new(source);
     let mut code = String::with_capacity(source.len());
     for (offset, ch) in source.char_indices() {
