@@ -1,0 +1,19 @@
+[[extend]]
+id = "RIPR-SPEC-0005"
+code = [
+  "crates/ripr/src/analysis/extract/oracles/arguments.rs",
+  "crates/ripr/src/analysis/test_grip_evidence.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs",
+  "crates/ripr/src/analysis/classify/text/constructor.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/extract/oracles/arguments/tests.rs::a_comment_after_a_literal_keeps_the_less_than_comparison",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::call_arguments_keep_punctuation_in_one_argument",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::call_arguments_require_a_live_and_complete_call",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::a_comma_in_a_note_cannot_supply_the_boundary_argument",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_quoted_parenthesis_does_not_end_the_call_operand",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_quoted_parenthesis_cannot_hide_a_trailing_expression",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::a_parenthesis_in_a_char_cannot_hide_a_variant_payload",
+  "crates/ripr/src/analysis/classify/text/constructor/tests.rs::constructor_payloads_keep_the_literal_after_punctuation",
+  "crates/ripr/src/analysis/classify/text/constructor/tests.rs::text_inside_a_raw_string_or_nested_comment_is_not_a_constructor",
+]
