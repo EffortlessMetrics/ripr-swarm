@@ -6,3 +6,5 @@
 - Error-path discriminate and missing-evidence lines no longer tell developers
   to escalate with `toBe` / `toEqual` when the changed line throws or rejects
   (#21337).
+- Integration fixtures that use AVA register `async t =>` and a Node harness
+  executes the written test body so an unbound callback fails (#21337).

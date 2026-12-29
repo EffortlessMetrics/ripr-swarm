@@ -8,6 +8,7 @@ use ripr::config::RiprConfig;
 use ripr::domain::LanguageId;
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat};
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 struct TempRepo {
@@ -69,15 +70,7 @@ fn advice(
         std::fs::create_dir_all(repo.root.join(directory))
             .map_err(|error| format!("create {directory} failed: {error}"))?;
     }
-    let test = if imports.contains("'ava'") {
-        format!(
-            "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async t => {{\n  {body}\n}});\n"
-        )
-    } else {
-        format!(
-            "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async () => {{\n  {body}\n}});\n"
-        )
-    };
+    let test = load_test_file_contents(imports, export_name, body);
     for (path, text) in [
         ("package.json", "{\"name\":\"w\"}\n"),
         ("src/load.ts", source),
@@ -130,6 +123,95 @@ const AVA: &str = "import test from 'ava'";
 const LITERAL_REJECT_SOURCE: &str =
     "export function load(): Promise<string> {\n  return Promise.reject('boom')\n}\n";
 
+/// Single source for the related `tests/load.test.ts` file every fixture uses.
+fn load_test_file_contents(imports: &str, export_name: &str, body: &str) -> String {
+    if imports.contains("'ava'") {
+        format!(
+            "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async t => {{\n  {body}\n}});\n"
+        )
+    } else {
+        format!(
+            "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async () => {{\n  {body}\n}});\n"
+        )
+    }
+}
+
+const AVA_STUB: &str = r"export default async function avaTest(_title, fn) {
+  const t = {
+    true(value) {
+      if (!value) {
+        throw new Error('t.true expected a truthy value');
+      }
+    },
+  };
+  await fn(t);
+}
+";
+
+const LOAD_JS: &str = r"export function load(read) {
+  try {
+    return Promise.resolve(read());
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+";
+
+fn ava_test_registration_binds_context(test_file: &str) -> Result<(), String> {
+    if test_file.contains("test('load', async t =>")
+        || test_file.contains("test('load', async (t) =>")
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "AVA harness must register `test('load', async t => ...)` so the body can use `t`:\n{test_file}"
+        ))
+    }
+}
+
+fn run_generated_ava_test_module(test_file: &str) -> Result<(), String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-ava-run-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let runnable = test_file
+        .replace(
+            "import test from 'ava'",
+            "import test from './ava_stub.mjs'",
+        )
+        .replace(
+            "import { load } from '../src/load'",
+            "import { load } from './load.mjs'",
+        );
+    for (name, text) in [
+        ("ava_stub.mjs", AVA_STUB),
+        ("load.mjs", LOAD_JS),
+        ("test.mjs", runnable.as_str()),
+    ] {
+        std::fs::write(root.join(name), text).map_err(|error| error.to_string())?;
+    }
+    let output = Command::new("node")
+        .arg(root.join("test.mjs"))
+        .output()
+        .map_err(|error| {
+            format!("node must be available to execute the AVA harness control: {error}")
+        })?;
+    std::fs::remove_dir_all(&root).ok();
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "AVA harness execution failed ({}):\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
 fn assert_error_path_advice_not_exact_value_equality(text: &str, context: &str) {
     const ESCALATE: &str = "use `toBe` / `toEqual` / `toStrictEqual` to escalate";
     const ADD_VALUE: &str = "exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`)";
@@ -165,15 +247,7 @@ fn check_error_path_repo(
         std::fs::create_dir_all(repo.root.join(directory))
             .map_err(|error| format!("create {directory} failed: {error}"))?;
     }
-    let test = if imports.contains("'ava'") {
-        format!(
-            "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async t => {{\n  {body}\n}});\n"
-        )
-    } else {
-        format!(
-            "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async () => {{\n  {body}\n}});\n"
-        )
-    };
+    let test = load_test_file_contents(imports, export_name, body);
     for (path, text) in [
         ("package.json", "{\"name\":\"w\"}\n"),
         ("src/load.ts", source),
@@ -281,6 +355,19 @@ fn changed_rejection_without_error_assertions_name_jest_node_and_ava() -> Result
 }
 
 #[test]
+fn ava_harness_generated_test_binds_t_and_executes() -> Result<(), String> {
+    let body = "t.true((await load(() => 'ok')) !== '')";
+    let test_file = load_test_file_contents(AVA, "load", body);
+    ava_test_registration_binds_context(&test_file)?;
+    run_generated_ava_test_module(&test_file)?;
+    let unbound = test_file.replace("async t =>", "async () =>");
+    if run_generated_ava_test_module(&unbound).is_ok() {
+        return Err("AVA body uses `t`; `async () =>` must not execute successfully".to_string());
+    }
+    Ok(())
+}
+
+#[test]
 fn error_path_full_report_surfaces_agree_on_error_not_equality() -> Result<(), String> {
     let ok_reader = "() => 'ok'";
     for (label, imports, body) in [
@@ -330,6 +417,11 @@ fn error_path_full_report_surfaces_agree_on_error_not_equality() -> Result<(), S
             human.contains("asserts the exact error"),
             "{label}: {human}"
         );
+        if label == "ava" {
+            let test_file = load_test_file_contents(imports, "load", &body);
+            ava_test_registration_binds_context(&test_file)?;
+            run_generated_ava_test_module(&test_file)?;
+        }
     }
     Ok(())
 }

@@ -8,6 +8,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/throws_payload_form_tests.rs::the_broad_error_next_step_names_the_runner_form",
   "crates/ripr/tests/typescript_error_path_advice.rs::error_path_full_report_surfaces_agree_on_error_not_equality",
   "crates/ripr/tests/typescript_error_path_advice.rs::a_changed_literal_rejection_avoids_exact_value_equality_advice",
+  "crates/ripr/tests/typescript_error_path_advice.rs::ava_harness_generated_test_binds_t_and_executes",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::error_path_recommendation",
