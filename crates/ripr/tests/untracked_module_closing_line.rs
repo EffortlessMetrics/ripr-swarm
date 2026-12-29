@@ -236,6 +236,14 @@ fn the_printed_rerun_keeps_an_explicit_base_and_the_file_scope() -> Result<(), S
         ],
         "{report}"
     );
+    // The scope also stays quoted in the host's form: unquoted, it decodes to
+    // the same argv, but a Unix shell would expand the glob.
+    let quoted = if cfg!(windows) {
+        "\"src/**\""
+    } else {
+        "'src/**'"
+    };
+    assert!(line.contains(&format!("--path {quoted}")), "{report}");
 
     // A scope that leaves the new file out still names it: the refusal is
     // root-wide. The replayed rerun keeps that scope and drops the refusal.
