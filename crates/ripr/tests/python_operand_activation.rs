@@ -256,6 +256,29 @@ fn the_operand_reason_depends_on_which_calls_reach_the_chain() -> Result<(), Str
     Ok(())
 }
 
+/// An earlier unconditional return still rules out *every* input (#20142),
+/// even beside a guard that already sends the observed call away (#22311).
+#[test]
+fn an_operand_after_an_unconditional_exit_has_no_test_input() -> Result<(), String> {
+    for guard in ["", "    if a > 5:\n        return False\n"] {
+        let old = "    return a or b";
+        let new = "    return a or b == 2";
+        let finding = expect_weak_without_card(
+            &format!("def check(a, b):\n{guard}    return False\n{new}\n"),
+            "from subject import check\n\ndef test_early():\n    assert check(9, 0) is False\n",
+            (old, new),
+        )?;
+        assert_eq!(finding["ripr"]["observe"]["state"], "weak");
+        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+        let reason = finding["missing"][0].as_str().ok_or("missing reason")?;
+        assert!(
+            reason.contains("no test input can run the changed line"),
+            "{reason}"
+        );
+    }
+    Ok(())
+}
+
 /// The skipped operand compares receiver state, which no test input binds
 /// (#18217). The finding stays weak and must not turn into a repair card that
 /// asks only for a call reaching the operand.

@@ -2983,6 +2983,14 @@ fn classify_change_for_owner_inner<'a>(
         })
         && !super::oracles::unittest_list::literal_change_discriminated(old_line_text, line_text);
 
+    // When the guard reader can name no input that reaches the line
+    // (#20142), keep that refusal even for an inactive operand (#22311).
+    // The assertion still gives only weak evidence for the operand.
+    let operand_without_input = operand_gap.is_some()
+        && guarded_arm_gap
+            .as_ref()
+            .is_some_and(|gap| gap.discriminator.is_empty());
+
     let (class, reach_state, observe_state, discriminate_state, mut missing) = if static_limit
         .is_some()
     {
@@ -3372,6 +3380,7 @@ fn classify_change_for_owner_inner<'a>(
         && boundary_gap
             .as_ref()
             .is_none_or(|gap| gap.discriminator.is_some())
+        && !operand_without_input
         && let Some(gap) = &operand_gap
     {
         // No strong related call activates the edited `and`/`or` operand
@@ -3529,7 +3538,11 @@ fn classify_change_for_owner_inner<'a>(
         (
             ExposureClass::WeaklyExposed,
             StageState::Yes,
-            StageState::Yes,
+            if operand_without_input {
+                StageState::Weak
+            } else {
+                StageState::Yes
+            },
             StageState::Weak,
             vec![message],
         )
