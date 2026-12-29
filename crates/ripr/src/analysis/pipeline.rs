@@ -7,8 +7,9 @@ use super::language::PythonAdapter;
 #[cfg(feature = "lang-typescript")]
 use super::language::TypeScriptAdapter;
 use super::language::{
-    LanguageDiffResult, LanguageId, LanguageRepoResult, PartialDiffScope, RustAdapter,
-    diff_limit_env, is_script_language, positive_limit_from_env, route, unanalyzed_source_language,
+    DiffCoverage, LanguageDiffResult, LanguageId, LanguageRepoResult, PartialDiffScope,
+    RustAdapter, diff_limit_env, is_script_language, positive_limit_from_env, route,
+    unanalyzed_source_language,
 };
 use super::{
     AnalysisOptions, AnalysisResult, LanguageRun, LanguageRunStatus, PreviewLanguageAdvisory, diff,
@@ -94,11 +95,11 @@ pub(crate) const ADAPTER_PANIC_REASON_PREFIX: &str = "static limit adapter_panic
 /// findings, let alone an actionable repair signal. The panic payload is
 /// not echoed: it can quote repository text, and the installed panic hook
 /// has already reported it on stderr.
-fn contain_adapter_panic<T>(
+fn contain_adapter_panic<T, E: From<String>>(
     options: &AnalysisOptions,
     language: LanguageId,
-    run: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
+    run: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
     let contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         #[cfg(test)]
         injected_adapter_panic::fire(&options.root, language);
@@ -108,10 +109,10 @@ fn contain_adapter_panic<T>(
     let _ = options;
     match contained {
         Ok(result) => result,
-        Err(_payload) => Err(format!(
+        Err(_payload) => Err(E::from(format!(
             "{ADAPTER_PANIC_REASON_PREFIX}the {} adapter stopped on an internal error while analyzing this workspace; its findings are unavailable for this run",
             language.as_str()
-        )),
+        ))),
     }
 }
 
@@ -465,16 +466,11 @@ fn committed_history_overlay(
     let Some(overlay) = committed_source::probe(&options.root, options.git_timeout)? else {
         return Ok(None);
     };
-    if crate::stderr_diagnostics() {
-        let dirty = overlay.dirty_paths().collect::<Vec<_>>();
-        eprintln!(
-            "{}",
-            terminal_safe(format!(
-                "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
-                dirty.len(),
-                dirty.join(", ")
-            ))
-        );
+    if crate::stderr_diagnostics()
+        && let Some(message) =
+            committed_dirty_disclosure(&overlay.dirty_paths().collect::<Vec<_>>())
+    {
+        eprintln!("{}", terminal_safe(message));
     }
     if let Some(message) =
         committed_paths_missing_disclosure(&overlay.committed_paths_missing_on_disk())
@@ -482,6 +478,18 @@ fn committed_history_overlay(
         eprintln!("{}", terminal_safe(message));
     }
     Ok(Some(std::sync::Arc::new(overlay)))
+}
+
+/// An overlay can exist with no dirty path (ignored files, or an unverified
+/// superproject), and then there is nothing to name.
+fn committed_dirty_disclosure(dirty: &[&str]) -> Option<String> {
+    (!dirty.is_empty()).then(|| {
+        format!(
+            "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
+            dirty.len(),
+            dirty.join(", ")
+        )
+    })
 }
 
 /// Tracked files that exist at HEAD but were deleted from the working tree
@@ -554,10 +562,12 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
     // analysis keeps the cores; on a loaded host the worker loses that
     // race and the join extends every refresh by the probes' full wall
     // time (measured: four git children, ~2.2s of the didOpen →
-    // first-publish window). The disclosure fields stay empty here, which
-    // is honest because this consumer renders neither field; the check
-    // output surfaces (CLI, MCP) keep `Run` and their disclosures.
-    if disclosure_probes == super::DisclosureProbes::Skip {
+    // first-publish window). The revisions field stays empty here, which
+    // is honest because this consumer never renders it; the check output
+    // surfaces (CLI, MCP) keep `Run` and their disclosures. The untracked
+    // naming is filled inline only for an empty scope (#20388), the one
+    // case this consumer renders it.
+    if disclosure_probes != super::DisclosureProbes::Run {
         let mut result = run_pipeline_for_diff_text_with_language_config(
             options,
             oracle_policy,
@@ -567,6 +577,9 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
             intake,
             &loaded.text,
         )?;
+        if disclosure_probes == super::DisclosureProbes::UntrackedOnEmptyScope {
+            name_untracked_paths_of_empty_scope(&mut result, options, language_config);
+        }
         bind_effective_base(&mut result, loaded.effective_base)?;
         return Ok(result);
     }
@@ -660,6 +673,32 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
     })
 }
 
+/// #20388: an empty analysis scope on a working-tree read names the untracked
+/// routed files, the input the tracked-only diff cannot contain. Runs inline
+/// after the analysis, only for an empty-scope outcome, so a run that did
+/// real analysis work pays nothing. A status read that fails leaves the list
+/// empty: the consumer then keeps its generic not-all-clear sentence, which
+/// makes no claim about untracked files either way.
+fn name_untracked_paths_of_empty_scope(
+    result: &mut AnalysisResult,
+    options: &AnalysisOptions,
+    language_config: &crate::config::LanguagesConfig,
+) {
+    let empty_scope = result
+        .analysis_outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.kind.is_empty_scope());
+    if !empty_scope {
+        return;
+    }
+    if let Ok((untracked, _ignored)) =
+        committed_source::untracked_and_ignored_routed_paths(&options.root, options.git_timeout)
+    {
+        result.untracked_source_paths = untracked;
+        drop_never_analyzed_untracked_paths(result, language_config);
+    }
+}
+
 /// #7292/#7716 test seam, invocation-scoped: the probe-worker observer the
 /// driving test installs on its own thread. The worktree pipeline captures
 /// the observer from the invoking thread before spawning the worker, so a
@@ -667,7 +706,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
 /// ordinary parallel `Run` test registers nothing, and its worker can never
 /// satisfy (or be waited on by) another test's seam. This replaces the
 /// earlier process-global flag pair, whose unconditional worker-body store
-/// let sibling `Run` invocations flip a `Skip` test's "never started"
+/// let sibling `Run` invocations flip a no-worker test's "never started"
 /// assertion (P1 review on #7757, reproduction in #7799).
 #[cfg(test)]
 #[derive(Default)]
@@ -719,6 +758,62 @@ thread_local! {
     /// them only if it keeps the result (#15330).
     static DEFERRED_DISCLOSURES: std::cell::RefCell<Option<Vec<String>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// Which part of the repository the range diff behind a [`GitRangeInput`]
+/// covers, so an empty one is described by no more than it showed.
+#[derive(Clone, Copy)]
+pub(crate) enum GitRangeScope {
+    /// `ripr diff`: the diff is `--relative` to the analyzed root.
+    AnalyzedRoot,
+    /// `ripr pr-evidence`: the diff is not narrowed by `--root`.
+    WholeRepository,
+}
+
+/// The Git range behind the diff file of a run, when ripr itself wrote that
+/// file from Git (`ripr diff`, `ripr pr-evidence`). The caller never passed
+/// `--diff`, so disclosures must not name it (#20513).
+#[derive(Clone)]
+struct GitRangeInput {
+    base: String,
+    head: String,
+    scope: GitRangeScope,
+    /// The `--root` the caller typed, carried into suggested commands.
+    root: Option<String>,
+}
+
+thread_local! {
+    static GIT_RANGE_INPUT: std::cell::RefCell<Option<GitRangeInput>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Restores the previous range on drop, so an unwinding `work` cannot leave
+/// this thread describing later runs with a stale range.
+struct RestoreGitRangeInput(Option<GitRangeInput>);
+
+impl Drop for RestoreGitRangeInput {
+    fn drop(&mut self) {
+        GIT_RANGE_INPUT.with(|slot| *slot.borrow_mut() = self.0.take());
+    }
+}
+
+/// Run `work` with its diff file described as the Git range `base...head`.
+pub(crate) fn with_git_range_input<T>(
+    base: &str,
+    head: &str,
+    scope: GitRangeScope,
+    root: Option<&str>,
+    work: impl FnOnce() -> T,
+) -> T {
+    let input = GitRangeInput {
+        base: base.to_string(),
+        head: head.to_string(),
+        scope,
+        root: root.map(str::to_string),
+    };
+    let _restore =
+        RestoreGitRangeInput(GIT_RANGE_INPUT.with(|slot| slot.borrow_mut().replace(input)));
+    work()
 }
 
 /// Print one analysis disclosure on stderr, or buffer it under
@@ -999,16 +1094,20 @@ fn unanalyzed_source_files<'a>(
     (by_language, paths)
 }
 
-/// Canonical diff outcomes for changed languages without an adapter.
+/// Canonical outcomes and their measured file counts for changed languages without an adapter.
 pub(crate) fn unsupported_diff_outcomes<'a>(
     files: impl Iterator<Item = &'a diff::ChangedFile> + Clone,
     scope: &str,
-) -> Vec<LanguageAnalysisOutcomeV1> {
+) -> impl Iterator<Item = (LanguageAnalysisOutcomeV1, usize)> {
     unanalyzed_source_files(files)
         .0
         .into_iter()
-        .map(|(language, count)| LanguageAnalysisOutcomeV1::unsupported(language, count, scope))
-        .collect()
+        .map(move |(language, count)| {
+            (
+                LanguageAnalysisOutcomeV1::unsupported(language, count, scope),
+                count,
+            )
+        })
 }
 
 /// The typed limitation for changed source files in languages no ripr adapter
@@ -1350,7 +1449,7 @@ const DIFF_CHANGED_PYTHON_LINE_LIMIT: usize = 2_000;
 
 /// Env override for [`DIFF_CHANGED_PYTHON_LINE_LIMIT`]. Operators can raise
 /// it for larger runners or lower it to exercise the guard.
-pub(crate) const DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_PYTHON_LINES";
+pub(crate) use crate::diff_scope_guard::DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV;
 
 /// Default ceiling on the number of added/removed TypeScript diff lines that
 /// may enter the TypeScript adapter (#10730). Counts the whole TS/JS source
@@ -1359,8 +1458,7 @@ pub(crate) const DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANG
 const DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT: usize = 2_000;
 
 /// Env override for [`DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT`].
-pub(crate) const DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV: &str =
-    "RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES";
+pub(crate) use crate::diff_scope_guard::DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV;
 
 pub(crate) fn diff_changed_python_line_limit() -> Result<usize, String> {
     diff_changed_python_line_limit_from_env(diff_limit_env(DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV))
@@ -1430,18 +1528,15 @@ pub(crate) fn language_admits_changed_path(
 }
 
 /// The `diff_scope_oversized` refusal for one preview language, in the same
-/// voice as the Rust guard's message. The exact `diff_scope_oversized:`
-/// prefix keeps `is_diff_scope_oversized`, the LSP limited-snapshot
-/// conversion and the CLI exit-2 path working unchanged (#10730). The named
-/// counts admit only files the adapter would probe.
+/// voice as the Rust guard's message. The typed guard keeps the LSP
+/// limited-snapshot conversion and the CLI exit-2 path working unchanged
+/// (#10730). The named counts admit only files the adapter would probe.
 fn enforce_changed_language_line_limit(
     changed_files: &[diff::ChangedFile],
     language: LanguageId,
-    language_label: &str,
-    limit_env: &str,
     line_limit: usize,
     language_config: &crate::config::LanguagesConfig,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let changed_line_count = changed_language_line_count(changed_files, language, language_config);
     if changed_line_count <= line_limit {
         return Ok(());
@@ -1450,15 +1545,13 @@ fn enforce_changed_language_line_limit(
         .iter()
         .filter(|file| language_admits_changed_path(&file.path, language, language_config))
         .count();
-    Err(format!(
-        "diff_scope_oversized: {changed_line_count} changed {language_label} lines across \
-         {changed_file_count} {language_label} files exceed the {limit_env} limit ({line_limit}); \
-         analysis was not run to protect runner memory before probe expansion. Repair route: \
-         reduce the diff scope, split the extraction PR, run a narrower diff, or raise the \
-         limit via {limit_env}=<number>. To analyze a subset, pass `--path <glob>` and/or \
-         `--exclude <glob>` to `ripr check` (repeatable, repository-relative; files left out \
-         are reported as not analyzed). From a pre-commit hook, set those flags in the \
-         hook's `args:`, or skip this hook for one commit with `SKIP=ripr git commit ...`."
+    Err(CoreError::from(
+        crate::diff_scope_guard::DiffScopeOversized::changed_lines(
+            language,
+            changed_line_count,
+            changed_file_count,
+            line_limit,
+        ),
     ))
 }
 
@@ -1467,7 +1560,7 @@ fn enforce_changed_language_line_limit(
 /// dispatch level — not inside the adapters — because a preview adapter
 /// failure is non-abort (recorded in `language_runs`), while this refusal is
 /// infra-class and must propagate exactly like the Rust guard's, so the
-/// `diff_scope_oversized` prefix handling (LSP conversion, CLI exit 2,
+/// typed diff-scope handling (LSP conversion, CLI exit 2,
 /// `--json` limited artifact) keeps working. Runs after the Rust adapter,
 /// over the selected partition when one exists (#13641), so an oversized
 /// diff degrades into `limited_partial_scope` and only a diff in which no
@@ -1479,13 +1572,11 @@ fn enforce_changed_preview_line_limits(
     languages: &[LanguageId],
     changed_files: &[diff::ChangedFile],
     language_config: &crate::config::LanguagesConfig,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     if languages.contains(&LanguageId::Python) {
         enforce_changed_language_line_limit(
             changed_files,
             LanguageId::Python,
-            "Python",
-            DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
             diff_changed_python_line_limit()?,
             language_config,
         )?;
@@ -1496,8 +1587,6 @@ fn enforce_changed_preview_line_limits(
         enforce_changed_language_line_limit(
             changed_files,
             LanguageId::TypeScript,
-            "TypeScript",
-            DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
             diff_changed_typescript_line_limit()?,
             language_config,
         )?;
@@ -1528,6 +1617,7 @@ fn run_pipeline_for_diff_text(
         },
         diff_text,
     )
+    .map_err(|error| error.to_string())
 }
 
 /// [`run_pipeline_for_diff_text`] with the parsed `[languages]` repository
@@ -1544,14 +1634,14 @@ fn run_pipeline_for_diff_text_with_language_config(
     // the intake exclusion also covers that writer base (#8751).
     intake: DiffIntake<'_>,
     diff_text: &str,
-) -> Result<AnalysisResult, String> {
+) -> Result<AnalysisResult, CoreError> {
     let diff_scope = intake.scope;
     // #9331: the scope is applied as each section's path registers, so the
     // parse-time file bound measures only what was asked for.
     // #17936: the same pass records patterns that miss a file only by
     // letter case, for the refusal or the stderr note below.
     let letter_case_misses = LetterCaseMisses::default();
-    let mut parsed_diff = diff::parse_unified_diff_bounded_scoped(diff_text, |path| {
+    let mut parsed_diff = diff::parse_unified_diff_bounded_scoped_core(diff_text, |path| {
         letter_case_misses.observe(diff_scope, path);
         diff_scope.admits(path)
     })?;
@@ -1655,7 +1745,8 @@ fn run_pipeline_for_diff_text_with_language_config(
             diff_scope,
             &out_of_scope,
             letter_case_misses.note().as_deref(),
-        ));
+        )
+        .into());
     }
     // #17936: the run goes on, so a pattern that missed by letter case alone
     // (an `--exclude` that removed nothing) would otherwise have no signal.
@@ -1722,6 +1813,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     let renamed_file_count = parsed_diff.renamed_file_count;
     let pure_rename_file_count = parsed_diff.pure_rename_file_count;
     let pure_rename_paths = parsed_diff.pure_rename_paths;
+    let renames = parsed_diff.renames;
     // #4959: raw line-1 BOM evidence, for the eol-only churn discrimination.
     let raw_line1_bom_paths = parsed_diff.raw_line1_bom_paths;
     // Truncated-stream evidence (#4375): file sections that parsed a textual
@@ -1736,6 +1828,39 @@ fn run_pipeline_for_diff_text_with_language_config(
             languages,
         )?;
     limitations.extend(generator_header_skip);
+    // #18826: whether the adapter sees every section of the diff. A section
+    // the scope, the artifact or LFS partitions, the generator-header skip or
+    // the parser set aside is not in `changed_files`, so the adapter cannot
+    // tell that file was edited; a credit that reads an unseen file as
+    // unchanged must refuse. Any limitation or non-text section also clears it.
+    let every_text_edit_is_seen = limitations.is_empty()
+        && submodule_file_count == 0
+        && symlink_file_count == 0
+        && truncated_file_sections == 0
+        && out_of_scope.count == 0
+        && own_artifact_files.is_empty()
+        && !diff::has_a_rust_binary_patch(diff_text);
+    let diff_coverage = DiffCoverage {
+        whole: every_text_edit_is_seen && binary_paths.is_empty() && deleted_file_count == 0,
+        // #21350: a deleted file is on no path in the new sources, and an
+        // image holds no name.
+        every_source_edit: every_text_edit_is_seen
+            && !binary_paths.iter().any(|path| {
+                path.extension()
+                    .is_none_or(|extension| extension == "rs" || extension == "toml")
+            }),
+        renames,
+    };
+    // #22006: a changed file that is not in `changed_files`, or that the diff
+    // names by one of its two sides only. Read here, where every limitation
+    // is about such a file.
+    let some_files_unread = !limitations.is_empty()
+        || !configured_exclusions.is_empty()
+        || out_of_scope.count > 0
+        || truncated_file_sections > 0
+        || symlink_file_count > 0
+        || submodule_file_count > 0
+        || renamed_file_count > 0;
     let analysis_changed_files = changed_files
         .iter()
         .filter(|file| !pure_rename_paths.contains(&file.path))
@@ -1780,6 +1905,8 @@ fn run_pipeline_for_diff_text_with_language_config(
                 oracle_policy,
                 &analysis_changed_files,
                 single_file_patch,
+                &diff_coverage,
+                &|| diff::every_changed_file(diff_text, &options.root),
                 languages,
                 rust_config,
                 language_config,
@@ -1933,7 +2060,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     // A larger diff degrades into `limited_partial_scope` above; this stays a
     // backstop, and refuses the whole diff when no file fits (no partition). The
     // refusal propagates like the Rust guard's, keeping the
-    // diff_scope_oversized prefix handling (LSP conversion, CLI exit 2,
+    // typed diff-scope handling (LSP conversion, CLI exit 2,
     // --json limited artifact) intact. The count admits only files each
     // adapter's generated-name and excluded-directory authorities would let
     // it probe.
@@ -1947,10 +2074,10 @@ fn run_pipeline_for_diff_text_with_language_config(
     let scope_label = diff_scope_label(partial_scope.as_ref());
     if let Some(limitation) = unanalyzed_source_language_limitation(&analysis_changed_files)? {
         limitations.push(limitation);
-        diff_outcomes.extend(unsupported_diff_outcomes(
-            analysis_changed_files.iter(),
-            &scope_label,
-        ));
+        diff_outcomes.extend(
+            unsupported_diff_outcomes(analysis_changed_files.iter(), &scope_label)
+                .map(|(outcome, _)| outcome),
+        );
     }
     // Otherwise the full diff is dispatched as before.
     let preview_changed_files: &[diff::ChangedFile] =
@@ -2106,6 +2233,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     preview_fact_caches.push((adapter_language, result.preview_fact_cache.clone()));
                 }
                 value_origins.extend(result.value_origins);
+                rust_consumed_sources.absorb(result.rust_consumed_sources);
                 findings.extend(result.findings);
                 if vouches_evidence_only(&result.limitations) {
                     evidence_only_languages.push(*language);
@@ -2236,7 +2364,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     &scope_label,
                 ));
             }
-            let (adapter_name, files_name) = advisory.prose_names();
+            let (adapter_name, _) = advisory.prose_names();
             let recovery = match advisory.unavailable_adapter_recovery() {
                 Some(recovery) => recovery,
                 None if javascript_present => format!(
@@ -2248,17 +2376,6 @@ fn run_pipeline_for_diff_text_with_language_config(
                     advisory.language
                 ),
             };
-            let detail = if javascript_present {
-                format!(
-                    "{} changed {files_name} file(s), but the {adapter_name} preview adapter was not enabled or available",
-                    advisory.file_count
-                )
-            } else {
-                format!(
-                    "{} changed {} file(s), but the preview adapter was not enabled or available",
-                    advisory.language, advisory.file_count
-                )
-            };
             limitations.push(
                 AnalysisLimitation::new(
                     AnalysisLimitationKind::LanguageAdapterUnavailable,
@@ -2266,7 +2383,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     AnalysisRecovery::new(AnalysisRecoveryKind::EnableLanguage, recovery)?,
                 )
                 .with_affected_items(advisory.file_count as u64)?
-                .with_detail(detail)?,
+                .with_detail(advisory.unavailable_adapter_detail())?,
             );
         }
     }
@@ -2338,23 +2455,27 @@ fn run_pipeline_for_diff_text_with_language_config(
         let (recovery_kind, recovery) = match skip_class {
             PreviewSkipClass::ExcludedDirectory => (
                 AnalysisRecoveryKind::DeclareHandwrittenFiles,
-                format!(
-                    "Not analyzed by the {name} preview adapter: {listed}. It skips \
-                     {skipped_kinds}; if one of these is hand-written, declare its exact \
-                     repository-relative path in `[{config_section}] handwritten_files` \
-                     and re-run the analysis.",
-                    skipped_kinds = excluded_path_skip_kinds(language),
-                ),
+                limitation_text_with_listing(&skipped, |listed| {
+                    format!(
+                        "Not analyzed by the {name} preview adapter: {listed}. It skips \
+                         {skipped_kinds}; if one of these is hand-written, declare its exact \
+                         repository-relative path in `[{config_section}] handwritten_files` \
+                         and re-run the analysis.",
+                        skipped_kinds = excluded_path_skip_kinds(language),
+                    )
+                }),
             ),
             PreviewSkipClass::GeneratedName => (
                 AnalysisRecoveryKind::RenameGeneratedMarkedSource,
-                format!(
-                    "Not analyzed by the {name} preview adapter: {listed}. Its file name \
-                     marks it as generated, and generated-name skips have no configuration \
-                     override — declaring the path in `[{config_section}] handwritten_files` \
-                     cannot admit it; if it is actually hand-written, rename it so the name \
-                     no longer marks it generated and re-run the analysis."
-                ),
+                limitation_text_with_listing(&skipped, |listed| {
+                    format!(
+                        "Not analyzed by the {name} preview adapter: {listed}. Its file name \
+                         marks it as generated, and generated-name skips have no configuration \
+                         override — declaring the path in `[{config_section}] handwritten_files` \
+                         cannot admit it; if it is actually hand-written, rename it so the name \
+                         no longer marks it generated and re-run the analysis."
+                    )
+                }),
             ),
             PreviewSkipClass::ConfiguredPattern => (
                 AnalysisRecoveryKind::DeclarePreviewExcludedPatterns,
@@ -2497,10 +2618,11 @@ fn run_pipeline_for_diff_text_with_language_config(
         && diff_text.trim().is_empty()
         && let Some(diff_file) = options.diff_file.as_deref()
     {
-        disclose!(
-            "{}",
-            empty_diff_input_disclosure(diff_file == std::path::Path::new("-"))
-        );
+        let from_stdin = diff_file == std::path::Path::new("-");
+        match GIT_RANGE_INPUT.with(|slot| slot.borrow().clone()) {
+            Some(input) => disclose!("{}", empty_git_range_disclosure(&input)),
+            None => disclose!("{}", empty_diff_input_disclosure(from_stdin)),
+        }
     }
 
     // Disclose a truncated diff stream (#4375): at least one file section
@@ -2656,6 +2778,12 @@ fn run_pipeline_for_diff_text_with_language_config(
         );
     }
 
+    super::import_redirect::withhold_class_pins(
+        &mut findings,
+        &changed_files,
+        &[deleted_paths.as_slice(), binary_paths.as_slice()].concat(),
+        some_files_unread,
+    );
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_changed_files, &findings);
@@ -2704,6 +2832,15 @@ fn run_pipeline_for_diff_text_with_language_config(
             super::stable_path_text(&file.path),
             file.added_lines.iter().map(|line| line.new_side_line),
         );
+        // Only the Rust stub route reads these (#21814).
+        if file.path.extension().is_some_and(|ext| ext == "rs") {
+            changed_line_index.record_removed_lines(
+                super::stable_path_text(&file.path),
+                file.removed_lines
+                    .iter()
+                    .map(|line| (line.new_side_line, line.text.clone())),
+            );
+        }
     }
     for (path, setting) in configured_exclusions {
         changed_line_index.record_configured_exclusion(path, setting);
@@ -3102,6 +3239,7 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
                         typescript_repo_scope_excluded_files = result.file_accounting.skipped;
                     }
                     value_origins.extend(result.value_origins);
+                    rust_consumed_sources.absorb(result.rust_consumed_sources);
                     findings.extend(result.findings);
                     // The shared adapter's file total covers the whole
                     // TS/JS family. With both ids selected it is attributed
@@ -3312,11 +3450,12 @@ fn preview_advisories_from_discovered(
             .iter()
             .filter(|path| is_javascript_family_path(std::path::Path::new(path)))
             .count();
-        let sample_paths: Vec<String> = files.into_iter().take(3).collect();
+        let sample_paths: Vec<String> = files.iter().take(3).cloned().collect();
         advisories.push(PreviewLanguageAdvisory {
             language: language.as_str().to_string(),
             file_count,
             sample_paths,
+            changed_paths: files,
             javascript_file_count,
             enabled: analyzed_only,
             nested_packages: Vec::new(),
@@ -3366,7 +3505,7 @@ fn detect_preview_advisories<'a, I>(
 where
     I: Iterator<Item = &'a diff::ChangedFile>,
 {
-    // `(language, file count, JavaScript-family count, sample paths)`.
+    // `(language, file count, JavaScript-family count, changed paths)`.
     let mut counts: Vec<(LanguageId, usize, usize, Vec<String>)> = Vec::new();
     for changed in paths {
         let Some(language) = super::language::route(&changed.path) else {
@@ -3390,12 +3529,10 @@ where
         let normalized = changed.path.to_string_lossy().replace('\\', "/");
         let javascript = usize::from(is_javascript_family_path(&changed.path));
         match counts.iter_mut().find(|(lang, _, _, _)| *lang == language) {
-            Some((_, count, javascript_count, samples)) => {
+            Some((_, count, javascript_count, paths)) => {
                 *count += 1;
                 *javascript_count += javascript;
-                if samples.len() < 3 {
-                    samples.push(normalized);
-                }
+                paths.push(normalized);
             }
             None => counts.push((language, 1, javascript, vec![normalized])),
         }
@@ -3403,13 +3540,15 @@ where
 
     let mut advisories: Vec<PreviewLanguageAdvisory> = Vec::new();
     for language in PREVIEW_LANGUAGE_ORDER {
-        if let Some((_, file_count, javascript_file_count, sample_paths)) =
+        if let Some((_, file_count, javascript_file_count, changed_paths)) =
             counts.iter().find(|(lang, _, _, _)| lang == language)
         {
+            let sample_paths: Vec<String> = changed_paths.iter().take(3).cloned().collect();
             advisories.push(PreviewLanguageAdvisory {
                 language: language.as_str().to_string(),
                 file_count: *file_count,
-                sample_paths: sample_paths.clone(),
+                sample_paths,
+                changed_paths: changed_paths.clone(),
                 javascript_file_count: *javascript_file_count,
                 enabled: enabled.contains(language) && language.is_available(),
                 nested_packages: Vec::new(),
@@ -3574,13 +3713,38 @@ pub(crate) fn bounded_path_listing(paths: &[String]) -> String {
     } else {
         shown
     };
-    if listed.chars().count() > 160 {
-        let kept = listed.chars().take(159).collect::<String>();
-        // A cut must not leave half of a `\n` escape behind.
-        format!("{}…", kept.trim_end_matches('\\'))
-    } else {
-        listed
+    shortened_listing(listed, 160)
+}
+
+/// `listed` cut to at most `max` characters, ending in `…` when cut.
+fn shortened_listing(listed: String, max: usize) -> String {
+    if listed.chars().count() <= max {
+        return listed;
     }
+    let kept = listed
+        .chars()
+        .take(max.saturating_sub(1))
+        .collect::<String>();
+    // A cut must not leave half of a `\n` escape behind.
+    format!("{}…", kept.trim_end_matches('\\'))
+}
+
+/// A limitation text around the listing of `paths`, never longer than a
+/// limitation accepts (#20741). Long names shorten the listing, so the
+/// instruction around it stays whole and the run keeps its findings.
+fn limitation_text_with_listing(paths: &[String], text: impl Fn(&str) -> String) -> String {
+    const MAX: usize = crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS;
+    let listed = bounded_path_listing(paths);
+    let whole = text(&listed);
+    let excess = whole.chars().count().saturating_sub(MAX);
+    if excess == 0 {
+        return whole;
+    }
+    let room = listed.chars().count().saturating_sub(excess);
+    text(&shortened_listing(listed, room))
+        .chars()
+        .take(MAX)
+        .collect()
 }
 
 /// The stderr line naming the ripr-artifact files the intake dropped from
@@ -4266,6 +4430,54 @@ fn empty_diff_input_disclosure(from_stdin: bool) -> &'static str {
          This empty result says nothing about whether changed behavior is tested; \
          check that the --diff path points to the diff you meant."
     }
+}
+
+/// Stderr note for an empty Git range that ripr loaded itself (#20513).
+///
+/// The claim is no wider than the diff that was read, and only a root-scoped
+/// diff can be widened by `--root`. The next step must be able to change the
+/// result: committing does not when the base moves with `HEAD`, or when
+/// `--head` names another ref. It names no example revision, because a root
+/// commit or a depth-1 clone has no parent to resolve.
+fn empty_git_range_disclosure(input: &GitRangeInput) -> String {
+    use crate::agent::loop_commands::shell_arg;
+    let GitRangeInput {
+        base,
+        head,
+        scope,
+        root,
+    } = input;
+    let (under_root, outside_root) = match scope {
+        GitRangeScope::AnalyzedRoot => (
+            " under the analyzed root",
+            root.as_ref().map(
+                |_| " If the changes are outside that root, pass `--root` naming their directory.",
+            ),
+        ),
+        GitRangeScope::WholeRepository => ("", None),
+    };
+    let outside_root = outside_root.unwrap_or_default();
+    let next_step = if head == "HEAD" {
+        let root_arg = root
+            .as_deref()
+            .map(|root| format!(" --root {}", shell_arg(root)))
+            .unwrap_or_default();
+        format!(
+            "this command does not read uncommitted edits, so run `ripr check{root_arg}`, \
+             which reads edits to tracked files, or pass `--base <rev>` naming an earlier \
+             commit to analyze committed changes."
+        )
+    } else {
+        format!(
+            "this command analyzes only commits, so pass `--base <rev>` naming a commit \
+             before `{head}`, or `--head <rev>` naming the commits you meant."
+        )
+    };
+    format!(
+        "ripr: the {base}...{head} range has no changes{under_root}, so nothing was \
+         analyzed.{outside_root} This empty result says nothing about whether changed \
+         behavior is tested; {next_step}"
+    )
 }
 
 /// Stderr note for a non-empty diff that parsed to zero changed files.

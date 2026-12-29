@@ -3,10 +3,12 @@ mod cargo_input_identity;
 mod cargo_targets;
 mod classify;
 mod discover;
+mod enclosing_package;
 mod module_graph;
 mod named_dependent_scope;
 mod path_dependencies;
-mod project_facts_digest;
+pub(super) mod project_facts_digest;
+mod project_root;
 #[cfg_attr(
     not(test),
     expect(
@@ -38,10 +40,13 @@ pub(crate) use cargo_targets::{
     explicit_target_roots_are_covered, linked_production_roots, manifest_side_module_identity,
 };
 pub(crate) use discover::is_regular_source_below_root;
+pub(crate) use enclosing_package::{EnclosingCargoPackage, enclosing_cargo_package};
 pub(crate) use module_graph::{
-    apply_module_graph_evidence, autodiscovered_test_is_shadowed,
-    covered_rust_source_manifest_dirs, discovers_targets, inherited_workspace_edition,
-    normalize_components, standalone_packages_have_no_source_aliases, target_manifest_directories,
+    apply_module_graph_evidence, apply_module_graph_evidence_inside_workspace,
+    autodiscovered_test_is_shadowed, covered_rust_source_manifest_dirs, discovers_targets,
+    inherited_workspace_edition, loaded_files_in_shadowed_test_root_trees,
+    names_manifest_or_rust_source, normalize_components, shadowed_tree_files_running_tests_load,
+    standalone_packages_have_no_source_aliases, target_manifest_directories,
     workspace_symlink_identity,
 };
 pub(crate) use path_dependencies::{
@@ -60,8 +65,9 @@ pub(crate) use discover::discover_probe;
 pub use discover::discover_rust_files;
 pub(crate) use discover::{
     changed_source_files_absent_from_worktree, discover_preview_language_files,
-    discover_python_test_files, discover_readable_rust_files, discover_routed_language_files,
-    discover_rust_files_tolerating_unreadable, discover_unanalyzed_source_files,
+    discover_preview_language_files_bounded, discover_python_test_files,
+    discover_readable_rust_files, discover_routed_language_files,
+    discover_rust_files_tolerating_unreadable, discover_unanalyzed_source_files_bounded,
     has_inspectable_source_file, limitations_for_absent_changed_files,
     limitations_for_unreadable_unchanged_paths, refuse_unreadable_dir_over_changed_path,
     split_unreadable_unchanged_files, supplement_absent_file_limitations,
@@ -69,9 +75,13 @@ pub(crate) use discover::{
     worktree_regular_source_file,
 };
 pub(crate) use discover::{is_ignored_dir_name, path_enters_ignored_dir};
+pub(crate) use module_graph::{keep_module_tree_scans, stored_module_tree_edges};
 pub(crate) use named_dependent_scope::{
     composes_modules, withheld_source_disables_crate_root_routing,
 };
+#[cfg(test)]
+pub(crate) use project_root::resolve_workspace_root;
+pub(crate) use project_root::{ImplicitRootReason, resolve_project_root};
 pub(crate) use select::{
     module_parent_candidates, select_rust_files_for_mode_with_dependent_packages,
     with_module_context_files,

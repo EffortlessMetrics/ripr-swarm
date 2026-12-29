@@ -894,17 +894,36 @@ fn review_comments_writes_json_and_markdown_from_loaded_diff() -> Result<(), Str
     let out = root.join("target/ripr/review/comments.json");
     let root_arg = root.display().to_string();
     let out_arg = out.display().to_string();
+    let loaded_range = std::cell::RefCell::new(None);
     review_comments_with_diff_loader(
         &args(&[
             "--root", &root_arg, "--base", "HEAD~1", "--head", "HEAD", "--out", &out_arg,
         ]),
         |diff_root, base, head| {
             assert_eq!(diff_root, root.as_path());
-            assert_eq!(base, "HEAD~1");
-            assert_eq!(head, "HEAD");
+            loaded_range.replace(Some((base.to_string(), head.to_string())));
             Ok("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-    if amount >= 10 { amount - 1 } else { amount }\n+    if amount > 10 { amount - 1 } else { amount }\n".to_string())
         },
     )?;
+
+    // #18667: the loader reads the commits the receipt resolved, not the
+    // revision names again. The fixture root may sit inside a checkout where
+    // both names resolve, or where one does not; then the names pass through.
+    let receipt_text = std::fs::read_to_string(out.with_file_name("run-receipt.json"))
+        .map_err(|err| format!("read run receipt: {err}"))?;
+    let receipt: serde_json::Value =
+        serde_json::from_str(&receipt_text).map_err(|err| format!("parse run receipt: {err}"))?;
+    let (loaded_base, loaded_head) = loaded_range.take().ok_or("the diff loader must run once")?;
+    let is_commit = |value: &str| value.len() >= 40 && value.bytes().all(|b| b.is_ascii_hexdigit());
+    let receipt_base = receipt["base_sha"].as_str().ok_or("receipt base_sha")?;
+    let receipt_head = receipt["head_sha"].as_str().ok_or("receipt head_sha")?;
+    if is_commit(receipt_base) && is_commit(receipt_head) {
+        assert_eq!(loaded_base, receipt_base);
+        assert_eq!(loaded_head, receipt_head);
+    } else {
+        assert_eq!(loaded_base, "HEAD~1");
+        assert_eq!(loaded_head, "HEAD");
+    }
 
     let rendered_json =
         std::fs::read_to_string(&out).map_err(|err| format!("read review comments JSON: {err}"))?;
@@ -2894,6 +2913,192 @@ fn review_comments_disclosure_bounds_head_blobs_beyond_dirty_worktree() -> Resul
             );
         }
     }
+    remove_fixture_tree(&root)
+}
+
+/// #19023: the diff is the committed range but the evidence is read from the
+/// files on disk. The receipt may offer a reusable identity for `head_sha`
+/// only when the tracked files are that commit. An uncommitted tracked edit
+/// and a checkout of another commit both keep the run `complete` and say, on
+/// the receipt, in the embedded receipt and in the guidance warnings, that the
+/// guidance is not bound to the head commit. An untracked file changes nothing.
+#[test]
+fn review_comments_binds_the_receipt_to_head_only_when_the_worktree_is_that_commit()
+-> Result<(), String> {
+    use crate::output::review_comments_receipt::{
+        WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY, WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM,
+        is_completed_receipt,
+    };
+    use crate::testing::fixture_git::{fixture_git_ok, fixture_git_stdout, remove_fixture_tree};
+    let root = unique_command_test_dir("review-worktree-head-identity");
+    std::fs::create_dir_all(root.join("src")).map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname=\"head_identity\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n",
+    )
+    .map_err(|err| err.to_string())?;
+    std::fs::write(root.join(".gitignore"), "target/\n").map_err(|err| err.to_string())?;
+    fixture_git_ok(&root, &["init", "-q"])?;
+    for (key, value) in [
+        ("user.name", "Review fixture"),
+        ("user.email", "review@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        fixture_git_ok(&root, &["config", "--local", key, value])?;
+    }
+    let lib = root.join("src/lib.rs");
+    let source =
+        |operator: &str| format!("pub fn acceptable(n: u32) -> bool {{ n {operator} 3 }}\n");
+    std::fs::write(&lib, source(">")).map_err(|err| err.to_string())?;
+    fixture_git_ok(&root, &["add", "."])?;
+    fixture_git_ok(&root, &["commit", "-qm", "base"])?;
+    let base = fixture_git_stdout(&root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+    std::fs::write(&lib, source(">=")).map_err(|err| err.to_string())?;
+    fixture_git_ok(&root, &["commit", "-qam", "head"])?;
+    let head = fixture_git_stdout(&root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+
+    let run = |label: &str| -> Result<(serde_json::Value, serde_json::Value), String> {
+        let out = root.join(format!("target/{label}/review.json"));
+        review_comments_with_diff_loader(
+            &args(&[
+                "--root",
+                &root.display().to_string(),
+                "--base",
+                &base,
+                "--head",
+                &head,
+                "--out",
+                &out.display().to_string(),
+            ]),
+            load_review_comments_diff,
+        )?;
+        let report: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&out).map_err(|err| err.to_string())?)
+                .map_err(|err| err.to_string())?;
+        Ok((report, read_receipt(&out)?))
+    };
+    let worktree_warnings = |report: &serde_json::Value| -> Vec<String> {
+        report["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|warning| warning["message"].as_str().or(warning.as_str()))
+            .filter(|text| text.contains("worktree_"))
+            .map(str::to_string)
+            .collect()
+    };
+    let gap_ids = |report: &serde_json::Value| -> Vec<String> {
+        report["comments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|comment| comment["canonical_gap_id"].as_str())
+            .map(str::to_string)
+            .collect()
+    };
+
+    // Control: the checkout is the head commit.
+    let (clean_report, clean_receipt) = run("clean")?;
+    assert_eq!(clean_receipt["status"], "complete");
+    assert_eq!(clean_receipt["head_sha"], head.as_str());
+    assert_eq!(clean_receipt["limitations"], serde_json::json!([]));
+    let identity = clean_receipt["reusable_cache_identity"]
+        .as_str()
+        .ok_or("a run on the head commit offers a reusable identity")?
+        .to_string();
+    assert!(identity.starts_with("sha256:"));
+    assert_eq!(
+        clean_report["run_receipt"]["reusable_cache_identity"],
+        identity.as_str()
+    );
+    assert!(is_completed_receipt(&clean_report["run_receipt"]));
+    assert_eq!(worktree_warnings(&clean_report), Vec::<String>::new());
+    let clean_gaps = gap_ids(&clean_report);
+    assert!(
+        !clean_gaps.is_empty(),
+        "fixture must report a gap: {clean_report}"
+    );
+
+    // An untracked file is not a tracked difference.
+    std::fs::write(root.join("notes.txt"), "scratch\n").map_err(|err| err.to_string())?;
+    let (untracked_report, untracked_receipt) = run("untracked")?;
+    assert_eq!(
+        untracked_receipt["reusable_cache_identity"],
+        identity.as_str()
+    );
+    assert_eq!(untracked_receipt["limitations"], serde_json::json!([]));
+    assert_eq!(worktree_warnings(&untracked_report), Vec::<String>::new());
+    assert_eq!(gap_ids(&untracked_report), clean_gaps);
+    std::fs::remove_file(root.join("notes.txt")).map_err(|err| err.to_string())?;
+
+    let assert_unbound = |label: &str,
+                          report: &serde_json::Value,
+                          receipt: &serde_json::Value|
+     -> Result<(), String> {
+        for (surface, receipt) in [("file", receipt), ("embedded", &report["run_receipt"])] {
+            assert_eq!(receipt["status"], "complete", "{label} {surface}");
+            assert_eq!(receipt["head_sha"], head.as_str(), "{label} {surface}");
+            assert!(
+                receipt["reusable_cache_identity"].is_null(),
+                "{label} {surface}: {receipt}"
+            );
+            let limitations = receipt["limitations"]
+                .as_array()
+                .ok_or("limitations must be an array")?;
+            assert_eq!(limitations.len(), 1, "{label} {surface}: {receipt}");
+            assert_eq!(
+                limitations[0]["category"], WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
+                "{label} {surface}"
+            );
+            let route = limitations[0]["repair_route"].as_str().unwrap_or_default();
+            assert!(route.contains(&head), "{label} {surface}: {route}");
+            assert!(
+                route.contains("ripr check --root"),
+                "{label} {surface}: {route}"
+            );
+            assert!(
+                receipt["non_claims"].as_array().is_some_and(|claims| claims
+                    .iter()
+                    .any(|claim| claim == WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM)),
+                "{label} {surface}: {receipt}"
+            );
+            assert!(!is_completed_receipt(receipt), "{label} {surface}");
+        }
+        let warnings = worktree_warnings(report);
+        assert_eq!(warnings.len(), 1, "{label}: {report}");
+        assert!(
+            warnings[0].contains(WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY)
+                && warnings[0].contains(&head),
+            "{label}: {warnings:?}"
+        );
+        Ok(())
+    };
+
+    // An uncommitted tracked edit: same range, other bytes, another gap.
+    std::fs::write(&lib, source("<")).map_err(|err| err.to_string())?;
+    let (dirty_report, dirty_receipt) = run("dirty")?;
+    assert_unbound("dirty", &dirty_report, &dirty_receipt)?;
+    assert_ne!(
+        gap_ids(&dirty_report),
+        clean_gaps,
+        "the fixture must show that the uncommitted edit changed the evidence"
+    );
+    fixture_git_ok(&root, &["checkout", "-q", "--", "src/lib.rs"])?;
+
+    // A clean checkout of another commit.
+    fixture_git_ok(&root, &["checkout", "-q", "--detach", &base])?;
+    let (elsewhere_report, elsewhere_receipt) = run("elsewhere")?;
+    assert_unbound("elsewhere", &elsewhere_report, &elsewhere_receipt)?;
+
+    // Back on the head commit the identity is offered again, unchanged.
+    fixture_git_ok(&root, &["checkout", "-q", "--detach", &head])?;
+    let (_, again) = run("again")?;
+    assert_eq!(again["reusable_cache_identity"], identity.as_str());
+    assert_eq!(again["limitations"], serde_json::json!([]));
     remove_fixture_tree(&root)
 }
 

@@ -13,8 +13,9 @@ use crate::output::agent_seam_packets::{
     suggested_assertion_for_classified_seam, targeted_test_brief_outline_for_classified_seam,
 };
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
+use crate::output::gap_decision_ledger::{GapRecord, preview_receipt_write_command};
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
-use crate::output::markdown::code_span;
+use crate::output::markdown::{code_span, inline_prose_literal};
 use crate::output::placeholder_assertion::fill_in_note_line;
 use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
@@ -65,9 +66,11 @@ pub(super) enum NoEvidenceState {
     AnalyzedNoScope {
         kind: crate::analysis_outcome::AnalysisOutcomeKind,
         requested_base: Option<String>,
-        /// The whole disclosure when the saved diff only deleted files
-        /// (#16992): it names the deletion and drops the base retry.
-        deletion_only: Option<String>,
+        /// The whole disclosure when the cause is known and a base retry
+        /// cannot help: the saved diff only deleted files (#16992) or changed
+        /// only test evidence (#20489), or untracked routed files are the
+        /// unread input (#20388).
+        definite_cause: Option<String>,
     },
     /// A snapshot committed; this position simply has no evidence.
     Analyzed,
@@ -170,13 +173,13 @@ pub(super) fn hover_response_without_evidence(
         // `empty_scope_hint` carries; only the surface wrapper differs, so a
         // no-scope session never dead-ends in the generic analyzed advice.
         NoEvidenceState::AnalyzedNoScope {
-            deletion_only: Some(disclosure),
+            definite_cause: Some(disclosure),
             ..
         } => format!("**ripr** {disclosure}"),
         NoEvidenceState::AnalyzedNoScope {
             kind,
             requested_base,
-            deletion_only: None,
+            definite_cause: None,
         } => {
             let cause = kind.empty_scope_cause_sentence(
                 requested_base.as_deref(),
@@ -219,7 +222,7 @@ pub(super) fn diagnostic_hover_response(diagnostic: &Diagnostic) -> Hover {
 
 #[cfg(test)]
 pub(super) fn finding_hover_response(finding: &Finding, diagnostic: &Diagnostic) -> Hover {
-    finding_hover_response_among(finding, diagnostic, &[])
+    finding_hover_response_among(Path::new("/workspace"), finding, diagnostic, &[])
 }
 
 /// Hover for a finding whose diagnostic shares the cursor position with
@@ -227,12 +230,15 @@ pub(super) fn finding_hover_response(finding: &Finding, diagnostic: &Diagnostic)
 /// projected onto the same current-file position, so the hover of the first
 /// finding would otherwise hide the rest: the other removed code is listed
 /// under it with its old-file line.
+///
+/// `root` is the snapshot's workspace root, which copied commands name.
 pub(super) fn finding_hover_response_among(
+    root: &Path,
     finding: &Finding,
     diagnostic: &Diagnostic,
     others: &[&Finding],
 ) -> Hover {
-    let mut value = finding_hover_markdown(diagnostic, finding);
+    let mut value = finding_hover_markdown(root, diagnostic, finding);
     if let Some(note) = other_removed_code_note(others) {
         value.push_str("\n\n");
         value.push_str(&note);
@@ -277,6 +283,11 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
 
 /// Bound on findings rendered in one line hover; the rest are counted.
 const MAX_LINE_HOVER_FINDINGS: usize = 5;
+
+/// How many related tests a finding hover lists, as the seam hover does. A
+/// changed line in a widely used function can have dozens, and the full list
+/// pushed every other section out of view.
+const HOVER_RELATED_TESTS: usize = 5;
 
 /// Actionable-profile guidance for a line that has snapshot findings but no
 /// published diagnostic. Names routes that exist for every LSP client: the
@@ -746,10 +757,13 @@ fn push_gap_verify_and_receipt(lines: &mut Vec<String>, data: &Value) {
         .and_then(Value::as_array)
         .map(|items| items.iter().take(5).collect::<Vec<_>>())
         .unwrap_or_default();
+    let regeneration_withheld =
+        value_at(data, &["regeneration_commands_withheld"]).and_then(Value::as_bool) == Some(true);
     let receipt = value_at(data, &["receipt"]);
     if verify_commands.is_empty()
         && regeneration_commands.is_empty()
         && regeneration_specs.is_empty()
+        && !regeneration_withheld
         && receipt.is_none()
     {
         return;
@@ -771,6 +785,12 @@ fn push_gap_verify_and_receipt(lines: &mut Vec<String>, data: &Value) {
     }
     for command in regeneration_commands {
         lines.push(format!("- regenerate: {}", code_span(command)));
+    }
+    if regeneration_withheld {
+        lines.push(
+            "- regenerate: not shown: the recorded command cannot be bound to this workspace root"
+                .to_string(),
+        );
     }
     if let Some(path) = receipt
         .and_then(|receipt| value_at(receipt, &["path"]))
@@ -822,7 +842,7 @@ fn value_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
     Some(current)
 }
 
-fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String {
+fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Finding) -> String {
     let classification = diagnostic
         .code
         .as_ref()
@@ -830,7 +850,7 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
         .unwrap_or_else(|| "static exposure".to_string());
     let mut lines = vec![hover_header(&classification), String::new()];
     push_preview_boundary(&mut lines, finding);
-    push_preview_actionability(&mut lines, finding);
+    push_preview_actionability(&mut lines, root, finding);
     if let Some(disclosure) = finding.source_currentness_disclosure() {
         lines.push(format!("**Source:** {disclosure}"));
         lines.push(String::new());
@@ -883,7 +903,7 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
     if !finding.related_tests.is_empty() {
         lines.push(String::new());
         lines.push("## Related Tests".to_string());
-        for test in &finding.related_tests {
+        for test in finding.related_tests.iter().take(HOVER_RELATED_TESTS) {
             // #5344: a test that misses the change says why instead of
             // listing a `none` oracle grade.
             let why = crate::output::related_test_miss::related_test_miss_reason(
@@ -927,6 +947,16 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
                 code_span(&format!("{}:{}", test.file.display(), test.line)),
                 code_span(&test.name.to_string()),
                 oracle_text
+            ));
+        }
+        let omitted = finding
+            .related_tests
+            .len()
+            .saturating_sub(HOVER_RELATED_TESTS);
+        if omitted > 0 {
+            let tests = if omitted == 1 { "test" } else { "tests" };
+            lines.push(format!(
+                "- {omitted} more related {tests}; `ripr explain` lists them all"
             ));
         }
     }
@@ -1095,7 +1125,7 @@ fn push_preview_boundary(lines: &mut Vec<String>, finding: &Finding) {
     lines.push(String::new());
 }
 
-fn push_preview_actionability(lines: &mut Vec<String>, finding: &Finding) {
+fn push_preview_actionability(lines: &mut Vec<String>, root: &Path, finding: &Finding) {
     let Some(actionability) = preview_actionability_for(finding) else {
         return;
     };
@@ -1134,21 +1164,22 @@ fn push_preview_actionability(lines: &mut Vec<String>, finding: &Finding) {
 
     // §PR8 (RIPR-SPEC-0088): a ready packet adds a "Repair packet" section
     // with the full work-packet from the shared GapRecord projection.
-    push_ts_repair_packet_section(lines, finding);
+    push_ts_repair_packet_section(lines, root, finding);
 }
 
 /// Push a `## Repair instructions (TypeScript preview, advisory)` hover section for
 /// an actionable TypeScript finding (RIPR-SPEC-0088 §PR8).
-fn push_ts_repair_packet_section(lines: &mut Vec<String>, finding: &Finding) {
+fn push_ts_repair_packet_section(lines: &mut Vec<String>, root: &Path, finding: &Finding) {
     let Some(record) = typescript_gap_record_for(finding) else {
         return;
     };
     lines.push("## Repair instructions (TypeScript preview, advisory)".to_string());
-    if let Some(verify) = record.verification_commands.first() {
-        lines.push(format!("Verify: {}", code_span(verify)));
+    let (verify, receipt) = ts_repair_packet_commands(root, &record);
+    if let Some(verify) = verify {
+        lines.push(format!("Verify: {}", verify.hover_text()));
     }
-    if let Some(receipt) = &record.receipt_command {
-        lines.push(format!("Receipt: {}", code_span(receipt)));
+    if let Some(receipt) = receipt {
+        lines.push(format!("Receipt: {}", receipt.hover_text()));
     }
     if let Some(route) = &record.repair_route {
         let edit_surface = allowed_edit_surface_for_gap_route(route);
@@ -1166,6 +1197,56 @@ fn push_ts_repair_packet_section(lines: &mut Vec<String>, finding: &Finding) {
     }
     lines.push("Authority: preview advisory only".to_string());
     lines.push(String::new());
+}
+
+/// The record's verify and receipt commands as the hover may show them
+/// (#4001): safe payloads bound to `root`, or withheld. The receipt records
+/// that the verify command ran, so it is withheld with it.
+/// They follow the rule for the first-useful-action report's commands. A
+/// command without `--root` is workspace-relative by producer contract and is
+/// shown as recorded.
+fn ts_repair_packet_commands(
+    root: &Path,
+    record: &GapRecord,
+) -> (Option<FirstActionCommand>, Option<FirstActionCommand>) {
+    let nested = record
+        .verify_cwd
+        .as_deref()
+        .filter(|cwd| !cwd.trim().is_empty());
+    let verify = record.verification_commands.first().map(|recorded| {
+        match (FirstActionCommand::bind(root, recorded), nested) {
+            // #18019: a nested package's command runs from its package
+            // directory, named under the workspace root. A directory that
+            // does not resolve inside the workspace withholds the command.
+            (FirstActionCommand::Bound(command), Some(cwd)) => {
+                crate::output::markdown::verify_command_clipboard_for_record(
+                    root,
+                    &serde_json::json!({ "verify_cwd": cwd }),
+                    &command,
+                )
+                .map_or(FirstActionCommand::Withheld, FirstActionCommand::Bound)
+            }
+            (command, _) => command,
+        }
+    });
+    let receipt = record
+        .receipt_command
+        .as_ref()
+        .map(|recorded| match &verify {
+            Some(FirstActionCommand::Withheld) => FirstActionCommand::Withheld,
+            // The receipt carries the verify command as one quoted argument, so
+            // the payload check would refuse a quote or a wrapper `&&` inside it.
+            // It names no root. ripr's own rendering of a verify command that
+            // just passed the check is shown as recorded; any other receipt is
+            // checked itself.
+            Some(FirstActionCommand::Bound(_))
+                if *recorded == preview_receipt_write_command(record) =>
+            {
+                FirstActionCommand::Bound(recorded.clone())
+            }
+            _ => FirstActionCommand::bind(root, recorded),
+        });
+    (verify, receipt)
 }
 
 fn push_missing_actionability_fields(
@@ -1582,7 +1663,13 @@ fn push_first_useful_action(lines: &mut Vec<String>, first_action: &FirstUsefulA
         "- action: {}",
         code_span(&first_action.action_kind)
     ));
-    lines.push(format!("- title: {}", first_action.title));
+    // The title is free text from a report file in the analyzed repository.
+    // It stays prose, but link, image and emphasis markers render literally
+    // (#17514).
+    lines.push(format!(
+        "- title: {}",
+        inline_prose_literal(&first_action.title)
+    ));
     if let Some(location) = &first_action.selected_location {
         lines.push(format!("- location: {}", code_span(location)));
     }
@@ -1596,10 +1683,10 @@ fn push_first_useful_action(lines: &mut Vec<String>, first_action: &FirstUsefulA
         lines.push(format!("- related test: {}", code_span(related_test)));
     }
     if let Some(verify) = &first_action.verify_command {
-        lines.push(format!("- verify: {}", code_span(verify)));
+        lines.push(format!("- verify: {}", verify.hover_text()));
     }
     if let Some(receipt) = &first_action.receipt_command {
-        lines.push(format!("- receipt: {}", code_span(receipt)));
+        lines.push(format!("- receipt: {}", receipt.hover_text()));
     }
 }
 
@@ -1622,8 +1709,6 @@ fn push_editor_commands(
         );
         return;
     };
-    let mode = snapshot.mode.as_str();
-    let base = snapshot.base.as_deref();
     let root = loop_commands::bound_root(&snapshot.root.to_string_lossy());
     // Only a seam `agent repair` would accept (the fail-closed repair-packet
     // flip, RIPR-SPEC-0087 §8, plus a test-surface target) names the repair
@@ -1659,14 +1744,8 @@ fn push_editor_commands(
             }
         }
     }
-    lines.push(format!(
-        "- packet: {}",
-        code_span(&loop_commands::agent_packet_command(
-            &root,
-            seam_id,
-            loop_commands::EDITOR_AGENT_PACKET_ARTIFACT,
-        ))
-    ));
+    let commands = loop_commands::editor_agent_commands(&root, seam_id, snapshot.mode.as_str());
+    lines.push(format!("- packet: {}", code_span(&commands.packet)));
     // Gate the brief handoff rather than reroute or annotate it: `ripr
     // agent brief --seam-id` already refuses static-limitation classes
     // (opaque and `*_unknown`) with an empty brief and a named omission
@@ -1674,42 +1753,14 @@ fn push_editor_commands(
     // handoff the brief itself will not populate. The packet line stays:
     // packets still render `inspect_static_limitation` for those seams.
     if !entry.class.is_static_limitation() {
-        lines.push(format!(
-            "- brief: {}",
-            code_span(&loop_commands::agent_brief_command(
-                &root,
-                seam_id,
-                loop_commands::EDITOR_AGENT_BRIEF_ARTIFACT,
-            ))
-        ));
+        lines.push(format!("- brief: {}", code_span(&commands.brief)));
     }
     lines.push(format!(
         "- after snapshot: {}",
-        code_span(&loop_commands::check_repo_exposure_command_with_base(
-            &root,
-            base,
-            mode,
-            loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-        ))
+        code_span(&commands.after_snapshot)
     ));
-    lines.push(format!(
-        "- verify: {}",
-        code_span(&loop_commands::agent_verify_command(
-            &root,
-            loop_commands::PILOT_BEFORE_SNAPSHOT_ARTIFACT,
-            loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-            Some(loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT),
-        ))
-    ));
-    lines.push(format!(
-        "- receipt: {}",
-        code_span(&loop_commands::agent_receipt_command(
-            &root,
-            loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT,
-            seam_id,
-            Some(loop_commands::EDITOR_AGENT_RECEIPT_ARTIFACT),
-        ))
-    ));
+    lines.push(format!("- verify: {}", code_span(&commands.verify)));
+    lines.push(format!("- receipt: {}", code_span(&commands.receipt)));
 }
 
 fn push_static_limits(lines: &mut Vec<String>) {
@@ -1739,8 +1790,38 @@ struct FirstUsefulActionHover {
     missing_discriminator: Option<String>,
     target: Option<String>,
     related_test: Option<String>,
-    verify_command: Option<String>,
-    receipt_command: Option<String>,
+    verify_command: Option<FirstActionCommand>,
+    receipt_command: Option<FirstActionCommand>,
+}
+
+/// A command the first-useful-action report recorded, as the hover may show
+/// it (#4001). The report is a repository file and records portable
+/// `--root .` commands; a command copied from the editor runs wherever it is
+/// pasted, so it is shown only once it names the selected workspace root.
+#[derive(Debug, Clone, Eq, PartialEq)]
+enum FirstActionCommand {
+    /// Safe payload, bound to the selected workspace root.
+    Bound(String),
+    /// Recorded, but not a safe payload or not bindable to this root.
+    Withheld,
+}
+
+impl FirstActionCommand {
+    fn bind(root: &Path, recorded: &str) -> Self {
+        super::gap_artifacts::command_payload_is_safe(root, recorded)
+            .then(|| super::gap_artifacts::bind_portable_command(root, recorded))
+            .flatten()
+            .map_or(Self::Withheld, Self::Bound)
+    }
+
+    fn hover_text(&self) -> String {
+        match self {
+            Self::Bound(command) => code_span(command),
+            Self::Withheld => {
+                "not shown: the recorded command cannot be bound to this workspace root".to_string()
+            }
+        }
+    }
 }
 
 fn first_useful_action_for_seam(root: &Path, seam_id: &str) -> Option<FirstUsefulActionHover> {
@@ -1792,11 +1873,11 @@ fn first_useful_action_for_seam(root: &Path, seam_id: &str) -> Option<FirstUsefu
         verify_command: commands
             .and_then(|commands| commands.get("verify"))
             .and_then(string_value)
-            .map(ToOwned::to_owned),
+            .map(|recorded| FirstActionCommand::bind(root, recorded)),
         receipt_command: commands
             .and_then(|commands| commands.get("receipt"))
             .and_then(string_value)
-            .map(ToOwned::to_owned),
+            .map(|recorded| FirstActionCommand::bind(root, recorded)),
     })
 }
 
@@ -2028,3 +2109,6 @@ mod plain_hover_summary_tests;
 
 #[cfg(test)]
 mod witness_change_lines_tests;
+
+#[cfg(test)]
+mod typescript_repair_hover_tests;

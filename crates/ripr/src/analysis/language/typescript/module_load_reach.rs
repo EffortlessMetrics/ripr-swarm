@@ -55,7 +55,7 @@ pub(crate) fn test_loading_owner_module<'t>(
         if test
             .mocks_in_file
             .iter()
-            .any(|mocked| resolves(test, mocked))
+            .any(|mocked| resolves(test, mocked.specifier()))
         {
             return None;
         }

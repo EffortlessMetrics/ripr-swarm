@@ -164,7 +164,53 @@ class PreparedHelp(unittest.TestCase):
             return native_run(command, **kwargs)
 
         with mock.patch.object(subprocess, "run", side_effect=stall_ls_files):
-            self.refused(r"^git ls-files exceeded 10s \(observed [0-9.]+s\); rerun the shard")
+            with self.assertRaisesRegex(
+                    GUIDE.Unobserved, r"^git ls-files exceeded 10s \(observed [0-9.]+s\); time this"):
+                GUIDE.verify(self.root, self.directory)
+
+    def consume(self, stalled=None):
+        """Runs the `verify` entry point in this process; returns (exit, stdout, stderr)."""
+        native_run = subprocess.run
+
+        def run(command, **kwargs):
+            if stalled is not None and stalled in command:
+                raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+            return native_run(command, **kwargs)
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        arguments = ["guide-help.py", "verify", "--root", str(self.root)]
+        with mock.patch.object(sys, "argv", arguments), \
+                mock.patch.object(subprocess, "run", side_effect=run), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            return GUIDE.main(), stdout.getvalue(), stderr.getvalue()
+
+    def test_a_stalled_custody_command_is_unobserved_and_selects_no_prepared_copy(self):
+        self.assertEqual(self.consume(), (0, f"{self.private}\n", ""))
+        for stalled, name in (("ls-files", "git ls-files"), ("ls-tree", "git ls-tree"),
+                              ("-vV", "rustc")):
+            code, stdout, stderr = self.consume(stalled)
+            self.assertEqual((code, stdout), (GUIDE.UNOBSERVED_EXIT, ""), stderr)
+            self.assertRegex(stderr, rf"^guide_help=verify_unobserved reason={name} exceeded 10s ")
+
+    def test_a_changed_source_stays_a_refusal_when_a_later_command_would_stall(self):
+        self.source_path.write_bytes(self.source.replace(b"native", b"forged"))
+        code, stdout, stderr = self.consume("-vV")
+        self.assertEqual((code, stdout), (2, ""), stderr)
+        self.assertIn("guide_help=verify_refused reason=changed checkout source contents", stderr)
+
+    def test_source_validation_past_its_deadline_is_unobserved(self):
+        # Ten seconds pass at every reading, so the third source entry is
+        # checked 30 s after the deadline was set, whatever came before it.
+        now = [0.0]
+
+        def monotonic():
+            now[0] += 10.0
+            return now[0]
+
+        with mock.patch.object(GUIDE.time, "monotonic", side_effect=monotonic):
+            with self.assertRaisesRegex(
+                    GUIDE.Unobserved, r"^source validation exceeded 30s after [0-9]+ of the tracked"):
+                GUIDE.verify(self.root, self.directory)
 
     def test_absent_optional_handoff_has_no_prepared_credit(self):
         (self.directory / "manifest.json").unlink()

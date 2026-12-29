@@ -15,6 +15,8 @@ const ORIGINAL_CASES: &[&str] = &[
     "diff_file_utf16::utf16_that_cannot_be_decoded_exactly_is_refused_by_name",
     // Added after the baseline (#17739).
     "diff_file_utf16::input_with_no_decodable_diff_is_refused_not_reported_complete",
+    // Added after the baseline (#4861).
+    "diff_file_copy_sections::a_copied_file_over_the_line_ceiling_gets_the_limited_document",
 ];
 
 fn native_cases(ignored_only: bool) -> Result<Vec<String>, Box<dyn std::error::Error>> {

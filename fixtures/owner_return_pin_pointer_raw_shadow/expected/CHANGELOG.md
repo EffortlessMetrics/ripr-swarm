@@ -266,3 +266,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_return_pin_pointer_raw_shadow (23)
+
+Reason:
+RIPR-SPEC-0197: the assertion sits in a block that declares an item which may rebind the owner's pointer call, so it no longer pins; weakly_exposed becomes reachable_unrevealed (#19523)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_pointer_raw_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

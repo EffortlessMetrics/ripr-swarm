@@ -52,6 +52,9 @@ use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+mod unrun_bodies;
+pub(super) use unrun_bodies::mark_unrun_case_bodies;
+
 /// Bound on base chains; a deeper chain keeps its reading.
 const MAX_BASE_DEPTH: usize = 16;
 
@@ -80,7 +83,7 @@ pub(super) fn drop_tests_of_plain_case_base_classes(
     let files: BTreeSet<PathBuf> = tests
         .iter()
         .filter(|test| test.framework == PythonFramework::Unittest)
-        .map(|test| test.file.clone())
+        .map(|test| test.collected_file().to_path_buf())
         .collect();
     let mut modules = Modules {
         sources,
@@ -104,7 +107,8 @@ pub(super) fn drop_tests_of_plain_case_base_classes(
                 .split_once('.')
                 .is_none_or(|(class, member)| {
                     member.contains('.')
-                        || !uncollected.contains(&(test.file.clone(), class.to_string()))
+                        || !uncollected
+                            .contains(&(test.collected_file().to_path_buf(), class.to_string()))
                 })
     });
 }

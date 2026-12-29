@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_class_pytestmark_skip_weakly_exposed (3)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_class_pytestmark_skip_weakly_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_class_pytestmark_skip_weakly_exposed (1)
 
 Reason:

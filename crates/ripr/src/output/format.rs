@@ -17,12 +17,12 @@ pub enum OutputFormat {
     JsonCompact,
     /// The same findings, verdicts and identity fields as
     /// [`OutputFormat::Json`], semantically compacted for token-priced LLM
-    /// consumers: repeated prose templates in `evidence_path`/`evidence`/
-    /// `missing`/`assertion_texts` become legend codes, and same-value alias
-    /// fields are emitted once. The full strings are recoverable from the
-    /// document-head `evidence_legend`; no finding or verdict is dropped,
-    /// and the one omitted member, `finding_routes`, is documented. See
-    /// `docs/OUTPUT_SCHEMA.md` "json-terse".
+    /// consumers: repeated prose templates become legend codes, repeated
+    /// related-test/observed-value/flow-sink rows are indexed through document
+    /// tables, and same-value alias fields are emitted once. The full strings
+    /// and rows are recoverable from the document-head metadata; no finding or
+    /// verdict is dropped, and the one omitted member, `finding_routes`, is
+    /// documented. See `docs/OUTPUT_SCHEMA.md` "json-terse".
     JsonTerse,
     /// Unbounded `json` check findings with the producer `artifact` identity
     /// envelope (ADR 0020 amendment), so a gap-keyed verify can reject a
@@ -479,8 +479,9 @@ impl OutputFormat {
     }
 
     /// Returns `true` only when warm reruns of the format's walk can hit a
-    /// seam-facts cache: the classified and compact-classified inventory
-    /// paths. The raw `repo-seams-*` walks rebuild the corpus index on every
+    /// seam-facts cache: the classified inventory paths. Retired
+    /// compact-classified on-disk families are not part of the product walk.
+    /// The raw `repo-seams-*` walks rebuild the corpus index on every
     /// invocation and read no cache, so only this group may claim faster
     /// warm reruns (#4945 review).
     pub(crate) fn is_seam_fact_cache_backed(&self) -> bool {
@@ -496,7 +497,7 @@ impl OutputFormat {
     /// `repo-exposure-json` run took about 76 minutes on 4 vCPUs, a warm run
     /// with the classified cache 42 seconds), without promising a wall clock.
     /// The warm-rerun clause is honest per format: only the
-    /// cache-backed classified/compact-classified walks claim seam-facts
+    /// cache-backed classified walks claim seam-facts
     /// cache reuse; the raw `repo-seams-*` walks disclose that every run
     /// pays the full walk (#4945 review).
     pub(crate) fn repo_audit_path_disclosure(

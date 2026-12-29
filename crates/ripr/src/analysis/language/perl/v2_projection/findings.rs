@@ -9,7 +9,7 @@ use super::super::row_miss;
 use super::super::static_limit;
 use super::super::*;
 use super::dispositions::{
-    behavior_hint_to_probe_family, perl_oracle_kind_to_domain, perl_oracle_strength_to_domain,
+    behavior_hint_to_probe_family, displayed_perl_oracle_strength, perl_oracle_kind_to_domain,
     perl_relation_to_domain,
 };
 use super::sink_alignment::{perl_row_observation_unconfirmed, sink_aligned_observation};
@@ -467,9 +467,8 @@ pub(in super::super) fn packet_to_findings_with_currentness(
                     oracle_kind: oracle
                         .map(|o| perl_oracle_kind_to_domain(o.kind))
                         .unwrap_or(DomainOracleKind::Unknown),
-                    oracle_strength: ev
-                        .oracle_strength
-                        .map(perl_oracle_strength_to_domain)
+                    oracle_strength: oracle
+                        .map(displayed_perl_oracle_strength)
                         .unwrap_or(DomainOracleStrength::Unknown),
                     relation_reason: perl_relation_reason,
                     relation_confidence: perl_relation_confidence,

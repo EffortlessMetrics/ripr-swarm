@@ -25,8 +25,8 @@ half of the case.
 
 The finding carries one direct-aligned Python repair card: the strong
 `assertTrue(is_small(3))` oracle reaches the owner, and the card names the
-missing `n == 10` boundary input (row in
-`gap_decision_ledger/tests/python_repair_card_inventory.rs`).
+missing `n == 10` boundary input (pinned in
+this fixture's `repair_cards.toml`).
 
 ## Must Not
 

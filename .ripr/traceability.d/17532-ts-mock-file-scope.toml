@@ -4,7 +4,8 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_mock_file_scope.rs::a_mock_in_another_test_file_leaves_an_unmocked_exposure_unlimited",
   "crates/ripr/tests/typescript_mock_file_scope.rs::a_mock_in_the_observing_test_file_keeps_the_limit",
-  "crates/ripr/tests/typescript_mock_file_scope.rs::a_setup_file_mock_keeps_the_limit",
+  "crates/ripr/tests/typescript_mock_file_scope.rs::an_unrelated_setup_mock_preserves_the_deciding_files_scope",
+  "crates/ripr/tests/typescript_mock_file_scope.rs::a_setup_mock_of_the_changed_callee_keeps_the_limit_in_every_file",
   "crates/ripr/tests/typescript_mock_file_scope.rs::rule8_mocked_changed_callee_keeps_the_limit",
   "crates/ripr/tests/typescript_mock_file_scope.rs::spec0243_ex33_unmocked_file_lifts_the_mock_limit",
 ]

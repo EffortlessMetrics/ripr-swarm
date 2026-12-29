@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit under `if path.endswith(".py"):` or `if path.startswith("docs/"):` no longer reads `exposed` when every observed test input lacks that suffix or prefix (`language("build.rs") == "other"`). The finding reads `weakly_exposed` and names the call as the missing input. The call is read only on a bare parameter name bound to a plain string literal, with one plain string literal or a tuple of them as its argument, optionally under `not`; any other receiver, argument or string method keeps the previous reading (#17965).

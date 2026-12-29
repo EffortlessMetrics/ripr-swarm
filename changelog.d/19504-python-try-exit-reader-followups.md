@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Python: the `try`-clause and early-exit readers no longer misread two shapes. A `#` inside a quoted dict value no longer hides the later keys of a module-level table, and a trailing comment on an exit header is not read as part of its condition. An `else` clause behind a `try` body that returns whenever it does not raise now reads `weakly_exposed` with the reason that no input runs the clause, instead of naming an input nobody can supply (#19504).

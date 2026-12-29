@@ -161,9 +161,56 @@ Each publishable or stale-comment operation in `operations[]` must have one
   comment's body and marker instead of posting a second comment beside it.
 - `keep`: an existing RIPR comment with the same `dedupe_key` already matches
   the planned body and placement.
-- `delete`: an existing RIPR comment is stale and no longer corresponds to a
-  publishable `comments[]` item. Deletion is optional and must be explicit in
-  implementation; the plan still records the stale state.
+- `resolve`: an existing RIPR comment that is not outdated has no matching
+  recommendation, and this run no longer reports its gap (#17596). The plan
+  carries a one-line body, the earlier lead struck through and
+  `No longer reported.`, with `source_collection` `existing_comments` and
+  placement mode `resolved_existing`. In `inline` mode with safe
+  same-repository permissions the publisher rewrites that comment in place,
+  adds the head commit it checked, and closes the marker with
+  `presentation=resolved-v1` so the `dedupe_key` stays readable. A later run
+  reads that comment back with `resolved: true` and plans `keep` for it with
+  the same placement mode and no request. If the gap is reported again under
+  that key or on that line, the ordinary `update` restores its card. Nothing
+  is deleted. The rewrite is a statement about what RIPR reports, so it fails
+  closed: it is planned only when the guidance `status` is not `incomplete`,
+  no `comments[]`, `summary_only[]` or `suppressed[]` item names the
+  comment's `dedupe_key` or sits on its path, line and side, and the guidance
+  `analysis_scope` passes the baseline delta's rule for reading absence as
+  resolved for the comment's file (#9301), in its form for a reported gap: a
+  diff-scoped disclosure with `cap_omitted_seams` present and 0,
+  `omitted_by_policy` present, no `unevaluated_seams` or
+  `budget_stopped_seams`, no unjudged seam that may sit in the comment's own
+  function, and the file listed in
+  `changed_production_files` and neither parser-declined nor absent.
+  `omitted_by_policy` may be above 0: once the test is added, the seam on the
+  changed line is judged, found not actionable and counted there, so that
+  count is the fixed gap itself. Seams ripr could not judge are counted in
+  `static_limited_omitted_seams`, which covers the whole diff scope. When it
+  is present, the comment's line must be inside a function listed in
+  `fully_judged_changed_functions`: a changed function whose span holds no
+  unjudged seam and overlaps no function that holds one (#20321). An unjudged
+  seam in a function the pull request did not change, or in another changed
+  function, therefore does not hold the comment. An unjudged seam in the
+  comment's own function does, and so does a guidance document without the
+  list, or a comment outside every listed function. A listed key is also compared
+  by its `file:line` tail, so a summary-only item with no placement still
+  holds a comment whose seam got a new id on the same line. A gap class the
+  repository configures off is likewise no longer reported, and its comment
+  is rewritten; the line states what RIPR reports, not that a test was
+  added. Guidance
+  with no `analysis_scope` never yields `resolve`. A recommendation that is
+  still listed but not posted inline (over the cap, summary-only, suppressed,
+  no test to suggest, too large) leaves its comment a `delete`, and a
+  rewritten comment whose key or line is listed again without being posted
+  inline becomes a review-only `delete` instead of `keep`. The publisher
+  recognises a rewritten comment only by the `presentation=resolved-v1`
+  marker on its last line.
+- `delete`: an existing RIPR comment is stale, no longer corresponds to a
+  publishable `comments[]` item, and does not qualify for `resolve` (it is
+  outdated, or RIPR still lists its gap, or the analysis was incomplete).
+  Deletion is review-only: the plan records the stale state and the generated
+  publisher never deletes.
 Skipped and blocked candidates are recorded in the sibling `skipped[]` and
 `blocked[]` arrays with bounded reasons rather than being posted or converted
 into publishable operations.
@@ -212,8 +259,8 @@ The publish-plan contract is proven only when the implementation can show:
   mode, PR context, repository trust context, and permission state;
 - `off`, `plan`, and `inline` mode handling with `off` as the generated-CI
   default;
-- operation vocabulary coverage for `create`, `update`, `keep`, and `delete`,
-  plus skipped and blocked reason coverage;
+- operation vocabulary coverage for `create`, `update`, `keep`, `delete`, and
+  `resolve`, plus skipped and blocked reason coverage;
 - summary-only guidance recorded as skipped, never inline-publishable;
 - cap behavior that defaults to three publishable comments;
 - dedupe/upsert behavior keyed by `dedupe_key`;
@@ -266,6 +313,7 @@ The JSON report uses schema version `0.1`:
     "planned_update": 1,
     "planned_keep": 0,
     "planned_delete": 0,
+    "planned_resolve": 0,
     "skipped": 2,
     "blocked": 0,
     "safe_to_publish": false
@@ -320,17 +368,32 @@ Field contract:
 - `limits.comments_default` is `off`.
 - `summary.guidance_comments`, `summary.summary_only`, and
   `summary.suppressed` mirror the input collections when available.
+- `summary.cap_omitted_seams` and `summary.unevaluated_seams` are present only
+  when nonzero. They carry the guidance's findings left out at the item limit
+  (`analysis_scope.cap_omitted_seams`) and the seams it never evaluated
+  (`unevaluated_seams` plus `budget_stopped_seams`). A cap that dropped only
+  unchanged code (`cap_omitted_seams_may_include_changed_lines: false`) is not
+  carried, as in the summary comment. The review text must state
+  the left-out findings apart from the recommendations that remain in the
+  report, because no report lists them (#20325). It names the report files by
+  their path in the `ripr-reports` artifact, not by the runner's `target/` path.
 - `summary.publishable` counts `comments[]` items eligible under placement,
   cap, permission, and dedupe rules.
-- `summary.safe_to_publish` is `true` only when mode is `inline` and every
-  planned publishing operation satisfies the permission boundary.
-- `operations[]` records candidate comment operations sourced only from
-  `comments[]`.
-- `operations[].source_collection` must be `comments`.
-- `operations[].dedupe_key` is required for `create`, `update`, `keep`, and
-  `delete`.
-- `operations[].placement` is copied from the source `comments[]` item; the
-  plan must not invent placement.
+- `summary.safe_to_publish` is `true` only when mode is `inline`, every
+  planned publishing operation satisfies the permission boundary, and the plan
+  has a publishable comment or a safe `resolve`.
+- `summary.planned_resolve` counts `resolve` operations.
+- `operations[]` records candidate comment operations sourced from
+  `comments[]`, and stale-comment operations sourced from existing-comment
+  metadata.
+- `operations[].source_collection` is `comments` for `create`, `update` and
+  `keep`, and `existing_comments` for `delete`, `resolve` and the `keep` of an
+  already rewritten comment.
+- `operations[].dedupe_key` is required for `create`, `update`, `keep`,
+  `delete`, and `resolve`.
+- `operations[].placement` is copied from the source `comments[]` item, or
+  from the existing comment for a stale-comment operation; the plan must not
+  invent placement.
 - `operations[].body` must preserve advisory static-evidence language and must
   not claim runtime mutation results.
 - `skipped[]` records capped, summary-only, suppressed, disabled, and
@@ -342,6 +405,19 @@ Field contract:
   unsupported optional metadata, and other non-authoritative context.
 - `limits_note` preserves the default-off, advisory, no-summary-only-inline,
   and separate-gate-authority boundaries.
+
+## Comment Card
+
+A reviewer without ripr installed has only the comment to act on. The card's
+`Test to add` section, and the visible lead above the folded card, name what
+the source `comments[]` item carries (#20324): the function (`owner`, without
+the file the comment sits on), the test file
+(`suggested_test.recommended_file`, or the repair route's `target_file` on a
+gap-ledger card), the related test to follow with its location
+(`suggested_test.related_test`) and the assertion shape
+(`suggested_test.assertion_shape`, unless the Repair line already is that
+text). Each is one bounded code span on its own line. A fact the item does not
+carry adds no line; the publisher infers none.
 
 ## Markdown Shape
 
@@ -448,7 +524,11 @@ publisher exists, but the plan should support this stable minimal shape:
 }
 ```
 
-The plan may use metadata to decide `create`, `update`, `keep`, or `delete`.
+An entry for a comment the publisher already rewrote as no longer reported
+also carries `"resolved": true`.
+
+The plan may use metadata to decide `create`, `update`, `keep`, `delete`, or
+`resolve`.
 It must not require live GitHub reads during read-only planning when metadata
 is absent; absent metadata means the plan cannot prove update or keep
 operations.
@@ -494,6 +574,10 @@ make comment publishing required for merge.
 - Existing comment metadata with the same `dedupe_key` yields `update` or
   `keep` instead of another `create`.
 - Stale existing RIPR comments are visible as stale or delete candidates.
+- An existing RIPR comment still on its line whose gap is no longer reported
+  yields `resolve`; a rerun over the rewritten comment yields `keep` and no
+  request; a gap that is still listed, or an incomplete analysis, yields
+  `delete` instead.
 - Same-repository `inline` mode with write permission marks safe operations
   publishable.
 - Fork PR context without an explicitly proven safe policy records

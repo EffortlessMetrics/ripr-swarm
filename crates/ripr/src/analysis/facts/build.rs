@@ -33,6 +33,12 @@ pub(crate) struct CachedRustIndex {
     /// the same bytes, so a caller holding a key from an earlier read can
     /// detect that a file changed before this build read it (#4996).
     pub(crate) files_content_hash: String,
+    /// The index as parsed, before any post-parse pass, kept by
+    /// `build_extensible_analysis_index_from_loaded_files` so a later
+    /// extension post-processes parsed facts once instead of rerunning the
+    /// passes over their own output (#21723). `None` for every other production build,
+    /// and once a reuse has consumed or discarded it.
+    pub(crate) unprocessed: Option<Box<RustIndex>>,
 }
 
 /// Whether a cached build names which misses replaced an entry this build
@@ -364,6 +370,7 @@ fn build_index_with_file_fact_cache_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
         index,
         file_fact_cache: stats,
         files_content_hash,
+        unprocessed: None,
     })
 }
 
@@ -477,6 +484,7 @@ fn insert_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     let mut index = RustIndex::default();
     let mut content_hash = FilesContentHashBuilder::new();
     let token = cancellation::current_token();
+    let cache_base_answers = crate::analysis::seam_cache::current_cache_base_answer_scope();
     for batch in batches {
         let batch = batch?;
         let batch = batch.as_ref();
@@ -492,15 +500,20 @@ fn insert_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
         let lookups: Vec<Result<Lookup, String>> = batch
             .par_iter()
             .map(|(file, bytes)| {
-                cancellation::with_optional_token(token.as_ref(), || {
-                    cancellation::checkpoint()?;
-                    let key = RepoFileFactCacheKey::new(file, bytes);
-                    if let Some(facts) = memo.and_then(|memo| memo.lookup(file, bytes)) {
-                        return Ok((key, CacheLoad::Hit(facts), true));
-                    }
-                    let load = cache.load_file_facts_for_path(&key, file);
-                    Ok((key, load, false))
-                })
+                crate::analysis::seam_cache::with_cache_base_answer_scope(
+                    &cache_base_answers,
+                    || {
+                        cancellation::with_optional_token(token.as_ref(), || {
+                            cancellation::checkpoint()?;
+                            let key = RepoFileFactCacheKey::new(file, bytes);
+                            if let Some(facts) = memo.and_then(|memo| memo.lookup(file, bytes)) {
+                                return Ok((key, CacheLoad::Hit(facts), true));
+                            }
+                            let load = cache.load_file_facts_for_path(&key, file);
+                            Ok((key, load, false))
+                        })
+                    },
+                )
             })
             .collect();
         let mut pending: Vec<Pending> = Vec::with_capacity(batch.len());
@@ -851,8 +864,11 @@ fn build_index_with_adapters(
     Ok(index)
 }
 
-/// The crate names of the analyzed root manifest: the `[package] name`
-/// plus the `[lib] name` target when the manifest declares one. Root
+/// The crate names of the analyzed root manifest: the `[lib] name` target
+/// when the manifest declares one, else the `[package] name`. Cargo resolves
+/// an import root by extern crate name, so with `[lib] name = "svlib"` a
+/// test's `use sv::...` names a dependency keyed `sv`, never this package
+/// (#20017): the package name joins only when it is the library's name. Root
 /// manifest only: a member crate's import of another member's owner is
 /// admitted per test and owner by `MemberCrates`, which reads the member
 /// manifests (RIPR-SPEC-0197 rule 5). Each name is stored in BOTH spellings —
@@ -877,19 +893,23 @@ fn manifest_package_names(root: &Path) -> std::collections::BTreeSet<String> {
         names.insert(name.to_string());
         names.insert(name.replace('-', "_"));
     };
-    if let Some(name) = value
+    let package = value
         .get("package")
         .and_then(|package| package.get("name"))
-        .and_then(toml::Value::as_str)
-    {
-        insert(name);
-    }
-    if let Some(name) = value
+        .and_then(toml::Value::as_str);
+    let lib = value
         .get("lib")
         .and_then(|lib| lib.get("name"))
-        .and_then(toml::Value::as_str)
-    {
-        insert(name);
+        .and_then(toml::Value::as_str);
+    match (package, lib) {
+        (Some(package), Some(lib)) => {
+            insert(lib);
+            if package.replace('-', "_") == lib.replace('-', "_") {
+                insert(package);
+            }
+        }
+        (Some(name), None) | (None, Some(name)) => insert(name),
+        (None, None) => {}
     }
     names
 }
@@ -1072,12 +1092,21 @@ pub(crate) fn rust_source_text(bytes: &[u8]) -> RustSourceText<'_> {
     let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
     let text = String::from_utf8_lossy(bytes);
     let not_utf8 = matches!(text, std::borrow::Cow::Owned(_));
-    let text = if text.contains("\r\n") {
-        std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
-    } else {
-        text
-    };
+    let text = crate::analysis::source_text::lf_cow(text);
     RustSourceText { text, not_utf8 }
+}
+
+/// Byte offset in a Rust file's on-disk `bytes` of `offset` in its
+/// [`rust_source_text`] reading: the dropped byte-order mark and each `\r`
+/// of a `\r\n` are added back. A writer splicing at a seam offset into the
+/// file itself needs this, since the seam offset is in the reading (#14230).
+pub(crate) fn rust_source_raw_offset(bytes: &[u8], offset: usize) -> usize {
+    let skipped = if bytes.starts_with(UTF8_BOM) {
+        UTF8_BOM.len()
+    } else {
+        0
+    };
+    crate::analysis::source_text::raw_offset(bytes, skipped, offset)
 }
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";

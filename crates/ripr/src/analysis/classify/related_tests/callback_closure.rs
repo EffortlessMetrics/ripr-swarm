@@ -80,7 +80,7 @@ impl<'a> Callbacks<'a> {
                         ast::CallExpr::cast(node.clone()).is_some_and(|call| {
                             matches!(call.expr(), Some(ast::Expr::PathExpr(path))
                                 if path.syntax().text() == callee.parameter.as_str())
-                        }) && node_executes_in(&node, function)
+                        }) && node_executes_in(&node, function, None)
                     })
                 })
         })
@@ -200,7 +200,7 @@ impl<'a> Callbacks<'a> {
             || callee.item.has_self_param
             || !callee.item.has_body
             || invoked_closure::bindings_of(scope.syntax(), &name) != 0
-            || enclosing_fn_binds(call.syntax(), &name)
+            || enclosing_fn_binds(call.syntax(), &name, &|_, _| false)
         {
             return None;
         }
@@ -553,6 +553,7 @@ pub(super) fn assertion_closure_operands_resolve(
     admitted: &dyn Fn(&ast::MacroCall) -> bool,
     resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
     callee_runs: invoked_closure::CalleeRuns<'_>,
+    file_for_block_on: Option<&SyntaxNode>,
 ) -> bool {
     if !body.contains('|') {
         return false;
@@ -627,6 +628,7 @@ pub(super) fn assertion_closure_operands_resolve(
                                     &node,
                                     scope.syntax(),
                                     callee_runs,
+                                    file_for_block_on,
                                 )
                         })
                 })

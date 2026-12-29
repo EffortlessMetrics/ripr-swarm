@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_invoice.py
   Suggested test: test_invoice_payload_smoke
   Test node: tests/test_invoice.py::test_invoice_payload_smoke
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_dict_field_repair_gap/input && python -m pytest tests/test_invoice.py::test_invoice_payload_smoke) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_dict_field_repair_gap/input && python -m pytest tests/test_invoice.py::test_invoice_payload_smoke)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with a field/object assertion for the missing check `status == "paid"`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

@@ -172,6 +172,26 @@ pub(super) fn module_import_unshadowed(
     })
 }
 
+/// A source, package or compiled module on any admitted import root can replace
+/// the external module, including sources excluded from the workspace facts.
+pub(super) fn external_module_unshadowed(
+    root: &Path,
+    import_roots: &BTreeSet<&Path>,
+    extension_names: Option<&BTreeSet<String>>,
+    module: &Path,
+) -> bool {
+    import_roots.contains(Path::new(""))
+        && extension_names
+            .is_some_and(|names| !super::module_value::shadowed_by_extension(names, module))
+        && !super::module_value::compiled_package_shadow(root, import_roots, module)
+        && import_roots.iter().all(|directory| {
+            matches!(
+                std::fs::symlink_metadata(root.join(directory).join(module)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        })
+}
+
 fn module_identifier(name: &str) -> bool {
     let mut characters = name.chars();
     characters

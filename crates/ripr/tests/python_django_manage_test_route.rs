@@ -46,6 +46,16 @@ fn run(manage_py: Option<&str>, test_module: &str) -> Result<Run, String> {
 /// [`run`] with the Django project under `dir` (`""` for the root, or
 /// `"name/"` for a nested project that declares itself with `setup.py`).
 fn run_in(dir: &str, manage_py: Option<&str>, test_module: &str) -> Result<Run, String> {
+    run_module(dir, manage_py, "tests_utils.py", test_module)
+}
+
+/// [`run_in`] with the test module under the given file name.
+fn run_module(
+    dir: &str,
+    manage_py: Option<&str>,
+    file_name: &str,
+    test_module: &str,
+) -> Result<Run, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = std::env::temp_dir();
     fs::create_dir_all(&parent).map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
@@ -71,7 +81,7 @@ fn run_in(dir: &str, manage_py: Option<&str>, test_module: &str) -> Result<Run, 
     write_file(root, &format!("{dir}app/__init__.py"), "")?;
     write_file(root, &format!("{dir}app/tests/__init__.py"), "")?;
     write_file(root, &format!("{dir}app/utils.py"), OWNER_NEW)?;
-    write_file(root, &format!("{dir}app/tests/tests_utils.py"), test_module)?;
+    write_file(root, &format!("{dir}app/tests/{file_name}"), test_module)?;
     write_file(
         root,
         "change.diff",
@@ -263,11 +273,12 @@ fn routes_without_django_manage_py_evidence_stay_unittest() -> Result<(), String
 #[test]
 fn pytest_route_in_a_django_project_is_unchanged() -> Result<(), String> {
     let pytest_test = "import django\n\nfrom app import utils\n\n\ndef test_parts():\n    assert utils.parts(5) == \"5 minutes\"\n";
-    let run = run(Some(MANAGE_PY), pytest_test)?;
+    // pytest does not collect `tests_utils.py` (#20122).
+    let run = run_module("", Some(MANAGE_PY), "test_utils.py", pytest_test)?;
     let command = evidence_value(&run.finding, "suggested_verify_command: ");
     assert_eq!(
         command.as_deref(),
-        Some("python -m pytest app/tests/tests_utils.py::test_parts"),
+        Some("python -m pytest app/tests/test_utils.py::test_parts"),
         "{}",
         run.finding
     );

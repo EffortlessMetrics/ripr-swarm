@@ -28,6 +28,16 @@ fn fixture_command(root: &Path, role: &str) -> Result<Command, String> {
 
 fn fixture(role: &str) -> Result<(), String> {
     let root = PathBuf::from(std::env::var_os(FIXTURE_ROOT).ok_or("fixture root missing")?);
+    if role == "partial-packed" {
+        let result = ripr_help::candidate_binary_using(|command| {
+            assert_eq!(command.get_program(), "python3");
+            assert_eq!(command.get_args().last(), Some("select-guide".as_ref()));
+            Err("packed selector refused".into())
+        });
+        assert_eq!(result, Err("packed selector refused".to_string()));
+        println!("refused without Cargo");
+        return Ok(());
+    }
     if role == "answer" {
         println!("answered");
         return Ok(());
@@ -297,8 +307,20 @@ fn timeout_reaps_primary_and_terminates_descendant() -> Result<(), String> {
 #[test]
 fn timeout_retains_primary_and_every_cleanup_error() -> Result<(), String> {
     let mut failures = Vec::new();
-    for (group, reap) in [(true, false), (false, true), (true, true)] {
-        let error = timeout_control(false, group, reap)?;
+    // Each control waits out the whole budget in its own scratch root with
+    // its own fixture process, so the three waits run side by side.
+    let controls = [(true, false), (false, true), (true, true)];
+    let outcomes = std::thread::scope(|scope| {
+        let running =
+            controls.map(|(group, reap)| scope.spawn(move || timeout_control(false, group, reap)));
+        running.map(|control| {
+            control
+                .join()
+                .map_err(|_panic| "timeout control thread panicked".to_string())
+        })
+    });
+    for ((group, reap), outcome) in controls.into_iter().zip(outcomes) {
+        let error = outcome??;
         if !error.contains("help proof command exceeded 8s")
             || !error.contains("Ok(None)")
             || (group && !error.contains("injected group cleanup failure"))
@@ -512,8 +534,6 @@ fn guide_routes_preserve_cargo_arguments_and_validate_each_consumer() -> Result<
             "ripr",
             "--locked",
             "--offline",
-            "--jobs",
-            "1",
             "--message-format=json",
         ]
         .into_iter()
@@ -554,6 +574,28 @@ fn guide_routes_preserve_cargo_arguments_and_validate_each_consumer() -> Result<
             assert_eq!(calls, 1);
             assert_eq!(result, Err("observed required Cargo validation".into()));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_packed_guide_inputs_never_request_a_build() -> Result<(), String> {
+    let scratch = ripr_help::Scratch::new("partial-packed")?;
+    let markers = [
+        "RIPR_PACKED_TEST_PARTITION",
+        "RIPR_PACKED_CLI_SHA256",
+        "RIPR_PACKED_PARTITION_TMP",
+    ];
+    for marker in markers {
+        let mut child = fixture_command(&scratch.0, "partial-packed")?;
+        for key in markers {
+            child.env_remove(key);
+        }
+        child
+            .env_remove("RIPR_GUIDE_CANDIDATE_BINARY")
+            .env(marker, "present");
+        let output = ripr_help::require_success(ripr_help::run(child)?, marker)?;
+        assert!(String::from_utf8_lossy(&output.stdout).contains("refused without Cargo"));
     }
     Ok(())
 }
@@ -821,8 +863,63 @@ fn guide_prepared_help_handoff_requires_fresh_source_and_product() -> Result<(),
         "prepared guide help native fixture controls",
     )?;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Ran 21 tests in"), "{stderr}");
+    assert!(stderr.contains("Ran 24 tests in"), "{stderr}");
     assert!(stderr.contains("\nOK\n"), "{stderr}");
+    Ok(())
+}
+
+#[cfg(unix)]
+fn custody_output(code: i32, stdout: &str, stderr: &str) -> std::process::Output {
+    use std::os::unix::process::ExitStatusExt;
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
+}
+
+/// #19637: a custody check that ran out of time selects no prepared binary
+/// and does not fail the proof; a refusal, or an exit 3 that does not carry
+/// the unobserved receipt alone, still fails it.
+#[cfg(unix)]
+#[test]
+fn an_unobserved_custody_check_keeps_cargo_and_a_refusal_still_fails() -> Result<(), String> {
+    use ripr_help::{Custody, custody_selection};
+    let unobserved = "guide_help=verify_unobserved reason=git ls-files exceeded 10s \
+                      (observed 10.0s); time this command on the runner if it repeats";
+    assert_eq!(
+        custody_selection(custody_output(3, "", &format!("{unobserved}\n")))?,
+        Custody::Unobserved(unobserved.to_string())
+    );
+    assert_eq!(
+        custody_selection(custody_output(
+            0,
+            "/runner/ripr-guide-help/nonce/ripr\n",
+            ""
+        ))?,
+        Custody::Prepared(PathBuf::from("/runner/ripr-guide-help/nonce/ripr"))
+    );
+    assert_eq!(
+        custody_selection(custody_output(0, "", ""))?,
+        Custody::Unavailable
+    );
+    let refused = "guide_help=verify_refused reason=changed checkout source contents\n";
+    for (code, stdout, stderr) in [
+        (2, "", refused),
+        (3, "", refused),
+        (3, "/runner/ripr-guide-help/nonce/ripr\n", unobserved),
+        (3, "", ""),
+        (1, "", unobserved),
+    ] {
+        let error = match custody_selection(custody_output(code, stdout, stderr)) {
+            Err(error) => error,
+            Ok(selection) => return Err(format!("exit {code} `{stderr}` selected {selection:?}")),
+        };
+        assert!(
+            error.starts_with("prepared guide help custody failed (exit status: "),
+            "{error}"
+        );
+    }
     Ok(())
 }
 

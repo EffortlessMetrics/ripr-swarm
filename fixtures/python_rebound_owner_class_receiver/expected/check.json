@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"self.writes += 2","line":6}
       ],
-      "evidence": ["owner: Stats.record", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_stats.py", "suggested_test_name: test_record", "suggested_test_node_id: tests/test_stats.py::test_record", "suggested_verify_command: python -m pytest tests/test_stats.py::test_record", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_record)", "test_verify_command: python -m pytest tests/test_stats.py::test_record (test_record)", "related_test_relation: syntactic_call (test_record)", "test_oracle: exact_value strong (test_record)", "test_oracle_shape: field_assertion (test_record)"],
+      "evidence": ["owner: Stats.record", "owner_kind: method", "test_framework: pytest (test_record)", "test_verify_command: python -m pytest tests/test_stats.py::test_record (test_record)", "related_test_relation: syntactic_call (test_record)", "test_oracle: exact_value strong (test_record)", "test_oracle_shape: field_assertion (test_record)"],
       "missing": ["A strong Python oracle reaches `record`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
       },
@@ -85,13 +85,6 @@
           "oracle": "assert stats.writes == 0"
         }
       ],
-      "repair_placement": {
-        "suggested_test_file": "tests/test_stats.py",
-        "suggested_test_name": "test_record",
-        "suggested_test_node_id": "tests/test_stats.py::test_record",
-        "verify_command": "python -m pytest tests/test_stats.py::test_record",
-        "verify_command_confidence": "high"
-       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",

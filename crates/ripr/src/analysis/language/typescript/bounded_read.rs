@@ -160,6 +160,9 @@ pub(crate) struct CappedWorkspaceSources {
     /// entries: disclosure is owned by the read-failure lane, which counts
     /// them as skipped files and names unreadable changed paths.
     pub(crate) io_failures: Vec<(std::path::PathBuf, String)>,
+    /// Digests of the raw bytes behind `sources`, before BOM and CRLF
+    /// folding, so a later read can tell whether a file changed (#20432).
+    pub(crate) consumed: crate::analysis::consumed_source::ConsumedRustSources,
 }
 
 /// Read every `files` entry under `root` with a per-file cap and an aggregate
@@ -185,16 +188,23 @@ pub(crate) fn read_workspace_sources_capped(
     let mut sources = HashMap::new();
     let mut limits = Vec::new();
     let mut io_failures = Vec::new();
+    let mut consumed_sources = crate::analysis::consumed_source::ConsumedRustSources::default();
     let mut consumed = 0u64;
     for relative in files {
         let mut remaining = workspace_budget.saturating_sub(consumed);
         let outcome = match crate::analysis::committed_source::lookup(root, relative) {
             crate::analysis::committed_source::CommittedSourceRead::Worktree => {
-                read_source_capped(&root.join(relative), file_limit, Some(&mut remaining))
+                read_source_capped_observed(
+                    &root.join(relative),
+                    file_limit,
+                    Some(&mut remaining),
+                    &mut |bytes| consumed_sources.record_preview(relative, bytes),
+                )
             }
             // A committed-history diff reads HEAD content for a dirty tracked
             // file under the same caps; a path absent at HEAD is not source.
             crate::analysis::committed_source::CommittedSourceRead::Committed(bytes) => {
+                consumed_sources.record_preview(relative, &bytes);
                 committed_source_capped(&root.join(relative), bytes, file_limit, remaining)
             }
             crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => continue,
@@ -223,6 +233,7 @@ pub(crate) fn read_workspace_sources_capped(
         sources,
         limits,
         io_failures,
+        consumed: consumed_sources,
     }
 }
 
@@ -232,13 +243,9 @@ pub(crate) fn read_workspace_sources_capped(
 /// downgrade witnesses refuse text that contains `\r`; without this a CRLF
 /// checkout lost those witnesses and kept a stronger verdict than the same
 /// LF file got (a skipped `typeof` guard read `exposed` instead of
-/// `reachable_unrevealed`).
+/// `reachable_unrevealed`). Python reads through the same shared fold (#14230).
 pub(crate) fn normalize_crlf(text: String) -> String {
-    if text.contains("\r\n") {
-        text.replace("\r\n", "\n")
-    } else {
-        text
-    }
+    crate::analysis::source_text::lf_string(text)
 }
 
 /// Whether a config path should be read for the current input authority.
@@ -278,10 +285,10 @@ pub(crate) fn read_config_capped(
     let file_limit = ts_file_read_limit();
     match crate::analysis::committed_source::lookup(workspace_root, relative) {
         crate::analysis::committed_source::CommittedSourceRead::Worktree => {
-            read_source_capped(path, file_limit, None)
+            read_source_capped(path, file_limit, None).map(normalize_crlf)
         }
         crate::analysis::committed_source::CommittedSourceRead::Committed(bytes) => {
-            committed_source_capped(path, bytes, file_limit, file_limit)
+            committed_source_capped(path, bytes, file_limit, file_limit).map(normalize_crlf)
         }
         crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => {
             Err(CappedReadError::Io(format!(
@@ -334,12 +341,28 @@ pub(crate) fn read_source_text(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok().map(without_utf8_bom)
 }
 
+/// The file on disk, within the size limit. Never the committed copy: for files
+/// a build wrote, which no commit holds.
+pub(super) fn read_on_disk_capped(path: &Path) -> Result<String, CappedReadError> {
+    read_source_capped(path, ts_file_read_limit(), None)
+}
+
 /// Bounded read mirroring `edit_cage.rs`: metadata check → regular-file open
 /// → `take(limit + 1)` → reject on excess.
 fn read_source_capped(
     path: &Path,
     file_limit: u64,
     budget: Option<&mut u64>,
+) -> Result<String, CappedReadError> {
+    read_source_capped_observed(path, file_limit, budget, &mut |_| {})
+}
+
+/// [`read_source_capped`] handing the raw bytes it read to `observe`.
+fn read_source_capped_observed(
+    path: &Path,
+    file_limit: u64,
+    budget: Option<&mut u64>,
+    observe: &mut dyn FnMut(&[u8]),
 ) -> Result<String, CappedReadError> {
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|err| CappedReadError::Io(format!("inspect {}: {err}", path.display())))?;
@@ -368,6 +391,7 @@ fn read_source_capped(
     if bytes.len() as u64 > file_limit {
         return Err(CappedReadError::OverFileLimit { limit: file_limit });
     }
+    observe(&bytes);
     let text = String::from_utf8(bytes)
         .map(without_utf8_bom)
         .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))?;
@@ -382,7 +406,7 @@ fn read_source_capped(
 /// concurrent path swap cannot stall the bounded read between the metadata
 /// check above and the open; the opened handle is then validated as a regular
 /// file before any bytes are read.
-fn open_source_read_no_follow(path: &Path) -> Result<std::fs::File, CappedReadError> {
+pub(super) fn open_source_read_no_follow(path: &Path) -> Result<std::fs::File, CappedReadError> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(all(

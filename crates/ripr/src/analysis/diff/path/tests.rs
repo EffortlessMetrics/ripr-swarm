@@ -157,8 +157,8 @@ fn ripr_artifact_roots_default_is_the_artifact_root() {
 fn ripr_artifact_roots_adds_relocated_bases_inside_the_repo() {
     let root = std::env::temp_dir().join("ripr-artifact-roots-relocated");
     // An in-repo relocation (RIPR_CACHE_DIR=.ripr-cache) joins the roots
-    // at the writer's layer directories: the writer only creates
-    // CACHE_LAYER_NAMES children there, so those are what ripr owns
+    // at recognized layer directories under the relocated base, including
+    // retired families older builds may still have written (#19764).
     // (PR #8901 review, devin #3).
     let mut expected = vec![PathBuf::from("target").join("ripr")];
     expected.extend(
@@ -169,6 +169,12 @@ fn ripr_artifact_roots_adds_relocated_bases_inside_the_repo() {
     assert_eq!(
         ripr_artifact_roots(&root, &root.join(".ripr-cache"), None),
         expected
+    );
+    assert!(
+        expected
+            .iter()
+            .any(|path| path == &PathBuf::from(".ripr-cache").join("repo-compact-classified-seams")),
+        "retired compact layers remain ripr-owned under an in-repo cache dir (#19764)"
     );
     // A configured [perl].cache_dir leaving target/ripr joins too; the
     // Perl writer owns the whole configured directory.
@@ -1032,4 +1038,67 @@ fn lexical_normalize_keeps_a_leading_parent_chain() {
     );
     assert_eq!(lexical_normalize(Path::new("a/../..")), Path::new(".."));
     assert_eq!(lexical_normalize(Path::new("a/b/..")), Path::new("a"));
+}
+
+#[test]
+fn a_rename_header_must_name_exactly_the_metadata_pair() {
+    let matches = |header: &str, old: &str, new: &str| {
+        super::git_header_matches_rename(header, Path::new(old), Path::new(new))
+    };
+    for (header, old, new) in [
+        (
+            "diff --git a/src/old.rs b/src/new.rs",
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        (
+            r#"diff --git "a/src/q\"x.rs" "b/src/n\"w.rs""#,
+            "src/q\"x.rs",
+            "src/n\"w.rs",
+        ),
+    ] {
+        assert!(matches(header, old, new), "{header}");
+    }
+    for (header, old, new) in [
+        // Another old file, quoted or not.
+        (
+            r#"diff --git "a/src/q\"x.rs" b/src/new.rs"#,
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        (
+            "diff --git a/src/other.rs b/src/new.rs",
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        // A side without its prefix.
+        (
+            r#"diff --git "src/old.rs" b/src/new.rs"#,
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        (
+            "diff --git a/src/old.rs src/new.rs",
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        (
+            r#"diff --git a/src/old.rs "src/new.rs""#,
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        // Text after the destination.
+        (
+            r#"diff --git a/src/old.rs "b/src/new.rs" more"#,
+            "src/old.rs",
+            "src/new.rs",
+        ),
+        (
+            "diff --git a/src/old.rs b/src/new.rs\tmore",
+            "src/old.rs",
+            "src/new.rs",
+        ),
+    ] {
+        assert!(!matches(header, old, new), "{header}");
+    }
 }

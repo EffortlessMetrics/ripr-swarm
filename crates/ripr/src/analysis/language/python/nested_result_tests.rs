@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Nested-call activation and observation (#12182, #19169).
 
 use super::nested_result::plain_return;

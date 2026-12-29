@@ -1499,3 +1499,57 @@ async fn save_and_watched_file_handlers_invalidate_only_affected_index_keys() ->
     }
     Ok(())
 }
+
+/// A file the diff scope leaves out is read for its `cfg` gates (#15037). The
+/// snapshot rests on those bytes, but the file was not analyzed, so it has no
+/// digest a clean open could adopt the snapshot on; opened, it is indexed.
+#[test]
+#[serial]
+fn a_file_read_only_for_its_gates_has_no_analyzed_digest() -> Result<(), String> {
+    let fixture = boundary_gap_git_fixture_root("gate-only-read")?;
+    let root = fixture.path();
+    let gated = Path::new("src/gated_alias.rs");
+    let bytes = b"#[cfg(test)]\npub use crate::fake::stub as ready;\n";
+    fs::write(root.join(gated), bytes).map_err(|error| error.to_string())?;
+    run_lsp_scope_git(root, &["add", "src/gated_alias.rs"])?;
+    run_lsp_scope_git(
+        root,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "tracked gate file",
+        ],
+    )?;
+    let lib = root.join("src/lib.rs");
+    let edited = fs::read_to_string(&lib)
+        .map_err(|error| error.to_string())?
+        .replace(">=", ">");
+    fs::write(&lib, edited).map_err(|error| error.to_string())?;
+    let config = boundary_gap_lsp_config(crate::config::RiprConfig::default());
+    for (open_paths, digest) in [
+        (std::collections::BTreeSet::new(), None),
+        (
+            std::collections::BTreeSet::from([gated.to_path_buf()]),
+            Some(content_digest(bytes)),
+        ),
+    ] {
+        let result =
+            crate::lsp::diagnostics::workspace_diagnostics_with_config_and_open_rust_paths(
+                root,
+                &config,
+                true,
+                &open_paths,
+            )?;
+        assert!(!result.snapshot.findings.is_empty(), "the edit is analyzed");
+        let consumed = &result.snapshot.rust_consumed_sources;
+        assert!(consumed.is_captured_input(gated), "{open_paths:?}");
+        assert_eq!(consumed.digest(gated), digest, "{open_paths:?}");
+    }
+    Ok(())
+}

@@ -31,7 +31,8 @@ Start here:
   Suggested test file: tests/test_lib.py
   Suggested test: test_months
   Test node: tests/test_lib.py::test_months
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constant_arithmetic_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_months) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constant_arithmetic_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_months)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an exact return-value
     assertion for the missing check `call `months` with `days` with a value that `round(days /
     30.5)` and `round(days / 30.4)` evaluate differently, such as `137``

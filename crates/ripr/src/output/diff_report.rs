@@ -167,6 +167,12 @@ pub(crate) struct DiffPreviewLanguageAdvisory {
     pub(crate) category: &'static str,
     /// Human-readable advisory note.
     pub(crate) why: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) nested_packages: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) nested_packages_with_changes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) suggested_check_root: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -317,19 +323,34 @@ pub(crate) fn build_diff_report(
             .iter()
             .map(|advisory| {
                 let analyzed = advisory.analyzed(&output.language_runs);
-                DiffPreviewLanguageAdvisory {
-                language: advisory.language.clone(),
-                file_count: advisory.file_count,
-                sample_paths: advisory.sample_paths.clone(),
-                enabled: advisory.enabled,
-                analyzed,
-                category: "preview_language_advisory",
-                why: if analyzed {
-                    "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean".to_string()
-                } else {
-                    advisory.unaudited_why(&output.language_runs)
-                },
-            }
+                {
+                    let nested = crate::output::nested_python_preview::disclosure_from_advisory(
+                        advisory,
+                        &output.root,
+                    );
+                    let (nested_packages, nested_packages_with_changes, suggested_check_root) =
+                        if let Some(disclosure) = nested {
+                            (
+                                disclosure.packages,
+                                disclosure.packages_with_changes,
+                                disclosure.suggested_check_root,
+                            )
+                        } else {
+                            (Vec::new(), Vec::new(), None)
+                        };
+                    DiffPreviewLanguageAdvisory {
+                        language: advisory.language.clone(),
+                        file_count: advisory.file_count,
+                        sample_paths: advisory.sample_paths.clone(),
+                        enabled: advisory.enabled,
+                        analyzed,
+                        category: "preview_language_advisory",
+                        why: advisory.report_why(&output.language_runs),
+                        nested_packages,
+                        nested_packages_with_changes,
+                        suggested_check_root,
+                    }
+                }
             })
             .collect(),
     }
@@ -418,6 +439,9 @@ fn render_diff_report_human_unescaped(report: &DiffReport) -> String {
     if report.changed_seams.is_empty() {
         out.push_str("  none\n");
     } else {
+        // #20589: seams of one edit often carry the same advice. A later one
+        // names the seam that printed it instead of printing it again.
+        let mut printed: Vec<(&str, Option<&String>, Option<&String>)> = Vec::new();
         for seam in &report.changed_seams {
             out.push_str(&format!(
                 "  - {} {}:{} {}\n",
@@ -426,12 +450,28 @@ fn render_diff_report_human_unescaped(report: &DiffReport) -> String {
             if let Some(canonical_gap_id) = &seam.canonical_gap_id {
                 out.push_str(&format!("    canonical_gap_id: {canonical_gap_id}\n"));
             }
-            if let Some(next_step) = &seam.recommended_next_step {
+            let (next_step, evidence) =
+                (seam.recommended_next_step.as_ref(), seam.evidence.first());
+            if next_step.is_some()
+                && let Some((first, ..)) = printed
+                    .iter()
+                    .find(|(_, step, seen)| *step == next_step && *seen == evidence)
+            {
+                let shared = if evidence.is_some() {
+                    "next action and evidence"
+                } else {
+                    "next action"
+                };
+                out.push_str(&format!("    {shared}: same as {first} above\n"));
+                continue;
+            }
+            if let Some(next_step) = next_step {
                 out.push_str(&format!("    next action: {next_step}\n"));
             }
-            if let Some(evidence) = seam.evidence.first() {
+            if let Some(evidence) = evidence {
                 out.push_str(&format!("    evidence: {evidence}\n"));
             }
+            printed.push((&seam.seam_id, next_step, evidence));
         }
     }
     out

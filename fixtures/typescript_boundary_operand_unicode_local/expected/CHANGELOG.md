@@ -79,3 +79,28 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_boundary_operand_unicode_local (8)
+
+Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_unicode_local --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — typescript_boundary_operand_unicode_local (9)
+
+Reason:
+RIPR-SPEC-0027: a changed boundary on a local the function sets itself names the local, and RIPR-SPEC-0087 refuses its repair packet (#20482)
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_unicode_local --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -3261,14 +3261,24 @@ pub(crate) fn init_generator_self_pin_problems(
 
 fn prepare_init_generator_self_pin_root() -> Result<PathBuf, String> {
     let root = Path::new(INIT_GENERATOR_SELF_PIN_ROOT);
-    if root.exists() {
-        fs::remove_dir_all(root)
-            .map_err(|err| format!("reset {INIT_GENERATOR_SELF_PIN_ROOT}: {err}"))?;
-    }
-    fs::create_dir_all(root)
-        .map_err(|err| format!("create {INIT_GENERATOR_SELF_PIN_ROOT}: {err}"))?;
-    run_git_output_in_dir(root, &["init", "--quiet"])?;
+    prepare_init_generator_self_pin_root_at(root)?;
     Ok(root.to_path_buf())
+}
+
+/// `ripr init` warns on stderr about a root with nothing to analyze, and the
+/// self-pin check requires an empty stderr, so the root holds a manifest.
+fn prepare_init_generator_self_pin_root_at(root: &Path) -> Result<(), String> {
+    let display = root.display();
+    if root.exists() {
+        fs::remove_dir_all(root).map_err(|err| format!("reset {display}: {err}"))?;
+    }
+    fs::create_dir_all(root).map_err(|err| format!("create {display}: {err}"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"init-self-pin\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|err| format!("write {display}/Cargo.toml: {err}"))?;
+    run_git_output_in_dir(root, &["init", "--quiet"]).map(drop)
 }
 
 fn init_generator_self_pin_check(
@@ -4073,7 +4083,25 @@ pub(crate) fn command_details(result: &CommandResult) -> Vec<String> {
     });
     push_trimmed_detail(&mut details, "stdout", &result.stdout);
     push_trimmed_detail(&mut details, "stderr", &result.stderr);
+    if !result.success {
+        push_last_stderr_line(&mut details, &result.stderr);
+    }
     details
+}
+
+/// A failed `cargo xtask` command opens stderr with Cargo's build output and
+/// ends it with the reason, so the first line alone never says what failed.
+fn push_last_stderr_line(details: &mut Vec<String>, stderr: &str) {
+    let mut lines = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next();
+    if let Some(last) = lines.next_back()
+        && first != Some(last)
+    {
+        details.push(format!("stderr (last line): {last}"));
+    }
 }
 
 fn push_trimmed_detail(details: &mut Vec<String>, label: &str, text: &str) {
@@ -4277,9 +4305,9 @@ mod tests {
     use super::{
         CommandResult, EditorVersion, FIRST_PR_HELP_NEEDLES, FIRST_SCREEN_NEEDLES, PackageVersion,
         RELEASE_LOOP_NEEDLES, ReleaseReadinessCheck, ReleaseReadinessReport,
-        changelog_has_release_heading, check_install_provenance, create_external_doctor_fixture,
-        extension_version_check_from, extract_packaged_crate, file_url_path,
-        init_generator_self_pin_problems, init_pin_version_check_from,
+        changelog_has_release_heading, check_install_provenance, command_details,
+        create_external_doctor_fixture, extension_version_check_from, extract_packaged_crate,
+        file_url_path, init_generator_self_pin_problems, init_pin_version_check_from,
         latency_parity_contradiction, latency_readiness_from, latest_released_version_in,
         missing_required_needles, package_version, packaged_archive_commit,
         parse_release_readiness_args, read_crate_version, readiness_check, records_ripr_bin,
@@ -4440,6 +4468,9 @@ mod tests {
 
     /// Select the authenticated debug fixture or retain the native Cargo route.
     fn built_ripr_binary() -> Result<String, String> {
+        if let Some(path) = crate::test_binary::packed_ripr_binary()? {
+            return Ok(path);
+        }
         let exe = std::env::current_exe().map_err(|err| format!("resolve test binary: {err}"))?;
         if !cfg!(debug_assertions) {
             return build_pilot_ripr();
@@ -5249,6 +5280,36 @@ mod tests {
         Ok(())
     }
 
+    /// The readiness report is what an operator reads when a gate fails, so a
+    /// failed nested `cargo xtask` command must carry its closing reason and
+    /// not only Cargo's opening build line.
+    #[test]
+    fn failed_command_details_carry_the_closing_stderr_line() {
+        let result = |success: bool, stderr: &str| CommandResult {
+            status: Some(i32::from(!success)),
+            success,
+            stdout: String::new(),
+            stderr: stderr.to_string(),
+        };
+        let built = "Finished `dev` profile\n     Running `xtask`\nxtask: clone failed\n\n";
+        assert_eq!(
+            command_details(&result(false, built)),
+            [
+                "exit code: 1",
+                "stderr: Finished `dev` profile",
+                "stderr (last line): xtask: clone failed",
+            ]
+        );
+        assert_eq!(
+            command_details(&result(true, built)),
+            ["exit code: 0", "stderr: Finished `dev` profile"]
+        );
+        for repeated in ["xtask: clone failed\n", "same\nmiddle\nsame\n"] {
+            assert_eq!(command_details(&result(false, repeated)).len(), 2);
+        }
+        assert_eq!(command_details(&result(false, "")), ["exit code: 1"]);
+    }
+
     #[test]
     fn installed_version_requires_observed_exit_zero_and_empty_stderr() -> Result<(), String> {
         for (status, success, stderr) in [
@@ -5839,6 +5900,24 @@ mod tests {
                 value: lock.map(str::to_string),
             },
         ]
+    }
+
+    /// `ripr init` warns about a root with no manifest and no source, and the
+    /// self-pin check fails on any stderr, so an empty root fails the check on
+    /// a correctly bumped release commit.
+    #[test]
+    fn init_generator_self_pin_root_holds_a_manifest_in_a_git_work_tree() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("ripr-self-pin-root-{}", std::process::id()));
+        let prepared = super::prepare_init_generator_self_pin_root_at(&root);
+        let manifest = root.join("Cargo.toml").is_file();
+        let repository = root.join(".git").is_dir();
+        let cleanup = fs::remove_dir_all(&root);
+        prepared?;
+        cleanup.map_err(|err| format!("remove {}: {err}", root.display()))?;
+        if !manifest || !repository {
+            return Err(format!("manifest: {manifest}, repository: {repository}"));
+        }
+        Ok(())
     }
 
     #[test]

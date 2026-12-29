@@ -1257,6 +1257,72 @@ fn narrowed_outside_gates_keep_credit_and_local_ones_gate() -> Result<(), String
     Ok(())
 }
 
+/// A gated import is ignored only when it cannot bring in another item: a
+/// private `use super::ready;` directly in a `#[cfg(test)]` module, or one
+/// from a standard crate, with nothing beside it that may bind the same
+/// name. Each refused row differs from an ignored one in one item.
+#[test]
+fn a_gated_import_is_ignored_only_when_nothing_else_binds_its_name() -> Result<(), String> {
+    let gated = |lib: &str| -> Result<bool, String> {
+        Ok(verify_in(
+            ("src/real.rs", REAL_OLD, REAL_NEW),
+            &[("src/lib.rs", lib, lib)],
+            "ready",
+            "false",
+        )?
+        .ok_or("identity refused")?
+        .cfg_gated)
+    };
+    let in_tests = |gate: &str, items: &str| {
+        format!("mod real;\npub use real::ready;\n{gate}\nmod tests {{\n    {items}\n}}\n")
+    };
+    let import = "#[cfg(unix)]\n    use super::ready;";
+    for (items, expected) in [
+        (import, false),
+        ("#[cfg(unix)]\n    pub use super::ready;", true),
+        ("#[cfg(unix)]\n    use super::fake as ready;", true),
+        (
+            "fn runs() {\n        #[cfg(unix)]\n        use super::ready;\n    }",
+            true,
+        ),
+    ] {
+        let lib = in_tests("#[cfg(test)]", items);
+        assert_eq!(gated(&lib)?, expected, "{lib}");
+    }
+    for gate in ["", "#[cfg(all(test, unix))]"] {
+        let lib = in_tests(gate, import);
+        assert!(gated(&lib)?, "{lib}");
+    }
+    for (beside, expected) in [
+        ("use super::*;", false),
+        ("use super::{fake, other as spare};", false),
+        ("extern crate fake;", false),
+        ("fn other() {}", false),
+        ("use crate::fake::*;", true),
+        ("use super::{other, fake as ready};", true),
+        ("extern crate fake as ready;", true),
+        ("make!();", true),
+    ] {
+        let lib = in_tests("#[cfg(test)]", &format!("{import}\n    {beside}"));
+        assert_eq!(gated(&lib)?, expected, "{lib}");
+    }
+
+    let standard = "mod real;\n#[cfg(unix)]\nuse core::convert::identity as ready;\n";
+    for (beside, expected) in [
+        ("", false),
+        ("use std::fmt::*;", false),
+        ("make!();", false),
+        ("use fake::*;", true),
+        ("use fake::core;", true),
+        ("extern crate fake as core;", true),
+        ("make!(core);", true),
+    ] {
+        let lib = format!("{standard}{beside}\n");
+        assert_eq!(gated(&lib)?, expected, "{lib}");
+    }
+    Ok(())
+}
+
 /// The caller's lexical prefilter keeps every file in which the scanner
 /// finds a gate outside `mod` declarations, and drops the common shapes
 /// that hold none.
@@ -1361,8 +1427,9 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
             .map(|(path, source)| (path.as_path(), source.as_str()))
     };
     let changed_files = || [(&touched, Some("mod plain;\nmod added;\n"))];
-    let serial = ModuleDeclarations::read_with(declaring(), changed_files(), false);
-    let parallel = ModuleDeclarations::read_with(declaring(), changed_files(), true);
+    let omitted = OmittedGateSources::default();
+    let serial = ModuleDeclarations::read_with(declaring(), changed_files(), &omitted, false);
+    let parallel = ModuleDeclarations::read_with(declaring(), changed_files(), &omitted, true);
     assert!(
         serial.unreadable,
         "fixture premise: the broken file is read"
@@ -1398,7 +1465,7 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     // Reordering the inputs does not change the reading either.
     let reversed: Vec<(&Path, &str)> = declaring().rev().collect();
     assert_eq!(
-        ModuleDeclarations::read_with(reversed, changed_files(), true),
+        ModuleDeclarations::read_with(reversed, changed_files(), &omitted, true),
         serial
     );
     Ok(())
@@ -1535,4 +1602,165 @@ fn an_enclosing_attribute_gate_stays_linear_in_the_file() -> Result<(), String> 
 fn normalized_keeps_a_leading_parent_chain() {
     assert_eq!(normalized(Path::new("../..")), Some(PathBuf::from("../..")));
     assert_eq!(normalized(Path::new("a/../..")), Some(PathBuf::from("..")));
+}
+
+/// A temporary root holding `files`, for [`OmittedGateSources::read`].
+fn package_root(files: &[(&str, &str)]) -> Result<tempfile::TempDir, String> {
+    let root = tempfile::tempdir().map_err(|error| format!("temporary root: {error}"))?;
+    std::fs::create_dir(root.path().join("src")).map_err(|error| format!("create src: {error}"))?;
+    for (path, text) in files {
+        std::fs::write(root.path().join(path), text)
+            .map_err(|error| format!("write {path}: {error}"))?;
+    }
+    Ok(root)
+}
+
+const GATED_READY: &str = "#[cfg(test)]\npub use crate::fake::stub as ready;\n";
+
+/// A file the index leaves out is read as the indexed files are: at the
+/// commit under a committed-history diff, whatever the worktree holds. Every
+/// file read is recorded for source custody, gate or no gate (#15037).
+#[test]
+fn omitted_files_are_read_at_the_analyzed_commit() -> Result<(), String> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    use std::sync::Arc;
+    const PLAIN: &str = "pub use crate::real::ready;\n";
+    let paths = ["src/lib.rs", "src/wiring.rs"].map(PathBuf::from);
+    let wiring = Path::new("src/wiring.rs");
+    for (worktree, committed, gated) in [
+        (GATED_READY, Some(PLAIN), false),
+        (PLAIN, Some(GATED_READY), true),
+        (GATED_READY, None, false),
+    ] {
+        let root = package_root(&[("src/lib.rs", "mod wiring;\n"), ("src/wiring.rs", worktree)])?;
+        let read = || {
+            let mut consumed = ConsumedRustSources::default();
+            OmittedGateSources::read(root.path(), &paths[..1], &paths, &mut consumed)
+                .map(|omitted| (omitted, consumed))
+        };
+        // The read is a recorded input at exactly these bytes, and never an
+        // analyzed source, with a gate or without.
+        let recorded_as = |consumed: &ConsumedRustSources, text: Option<&str>| {
+            assert_eq!(consumed.digest(wiring), None);
+            assert_eq!(consumed.is_captured_input(wiring), text.is_some());
+            let same = consumed.first_drift([wiring], |_| text.map(|text| text.into()));
+            assert_eq!(same, None);
+            let edited = consumed.first_drift([wiring], |_| Some(b"edited".to_vec()));
+            assert_eq!(edited.is_some(), text.is_some());
+        };
+        let overlay = CommittedSourceOverlay::from_entries(
+            root.path(),
+            [("src/wiring.rs", committed.map(str::as_bytes))],
+        );
+        let (omitted, consumed) = with_overlay(Some(Arc::new(overlay)), read)?;
+        assert_eq!(!omitted.sources.is_empty(), gated, "{worktree}");
+        assert!(!omitted.incomplete);
+        recorded_as(&consumed, committed);
+        // An indexed file is the index loader's to record.
+        assert!(!consumed.is_captured_input(Path::new("src/lib.rs")));
+        // With no overlay the worktree is what the analysis reads.
+        let (omitted, consumed) = read()?;
+        assert_eq!(!omitted.sources.is_empty(), worktree == GATED_READY);
+        recorded_as(&consumed, Some(worktree));
+    }
+    Ok(())
+}
+
+/// An omitted file gates the names it spells and adds nothing else; past the
+/// budget, or with a file that cannot be read, every owner refuses. A file
+/// of another package is not read (#15037).
+#[test]
+fn omitted_files_past_the_budget_refuse_every_owner() -> Result<(), String> {
+    let lib = "mod real;\n";
+    let source = "pub fn ready() -> bool {\n    false\n}\npub fn steady() -> bool {\n    true\n}\n";
+    let old = source.replace("false", "true");
+    let changed = changed_at("src/real.rs", &old, source)?;
+    let names: Vec<String> = (0..=OMITTED_GATE_SOURCE_BUDGET)
+        .map(|index| format!("src/gate_{index}.rs"))
+        .collect();
+    let gated: Vec<(&str, &str)> = names
+        .iter()
+        .map(|name| (name.as_str(), GATED_READY))
+        .collect();
+    let root = package_root(&gated)?;
+    let index = [PathBuf::from("src/lib.rs"), PathBuf::from("src/real.rs")];
+    let refused = |files: &[PathBuf]| -> Result<[bool; 2], String> {
+        let mut consumed = ConsumedRustSources::default();
+        let omitted = OmittedGateSources::read(root.path(), &index, files, &mut consumed)?;
+        let modules = ModuleDeclarations::read_with_omitted(
+            [
+                (Path::new("src/lib.rs"), lib),
+                (Path::new("src/real.rs"), source),
+            ],
+            [(&changed, Some(source))],
+            &omitted,
+        );
+        Ok([("ready", 1), ("steady", 4)].map(|(name, line)| {
+            verified_base_owner(
+                source,
+                Path::new("src/real.rs"),
+                &changed,
+                &modules,
+                name,
+                line,
+                line + 2,
+            )
+            .is_none_or(|owner| owner.cfg_gated)
+        }))
+    };
+    let files: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+    assert_eq!(refused(&[])?, [false, false], "premise: both are credited");
+    assert_eq!(
+        refused(&files[..OMITTED_GATE_SOURCE_BUDGET])?,
+        [true, false]
+    );
+    assert_eq!(refused(&files)?, [true, true], "one past the budget");
+    assert_eq!(refused(&["src/missing.rs".into()])?, [true, true]);
+    assert_eq!(refused(&["other/src/missing.rs".into()])?, [false, false]);
+    Ok(())
+}
+
+/// A changed function is found among its siblings by offset. Numbering the
+/// lines of every sibling read the file from its start for each of them, for
+/// every changed function (#17226).
+#[test]
+fn checking_one_function_does_not_number_its_siblings() -> Result<(), String> {
+    let numberings = |siblings: usize| -> Result<usize, String> {
+        let source = |value: u8| {
+            let mut text = String::new();
+            for n in 0..siblings {
+                text.push_str(&format!("pub fn other_{n}() -> u8 {{\n    0\n}}\n"));
+            }
+            text.push_str(&format!("pub fn subject() -> u8 {{\n    {value}\n}}\n"));
+            text
+        };
+        let before = LINE_NUMBERINGS.with(std::cell::Cell::get);
+        let base =
+            verify(&source(7), &source(9), "subject", "9")?.ok_or("in-place change refused")?;
+        assert_eq!(base.old_text, "pub fn subject() -> u8 {\n    7\n}");
+        Ok(LINE_NUMBERINGS.with(std::cell::Cell::get) - before)
+    };
+    let few = numberings(2)?;
+    assert!(few > 0, "the counter must see the subject's own lines");
+    assert_eq!(few, numberings(60)?);
+    Ok(())
+}
+
+#[test]
+fn a_line_extent_holds_exactly_the_offsets_numbered_as_that_line() {
+    for source in ["", "\n", "a", "a\n", "a\nbc\n\nd", "\u{e9}\r\nb\r\n"] {
+        let offsets = || (0..=source.len()).filter(|at| source.is_char_boundary(*at));
+        let last = source.matches('\n').count() + 1;
+        for line in 1..=last {
+            let extent = line_extent(source, line);
+            for at in offsets() {
+                assert_eq!(
+                    extent.as_ref().is_some_and(|extent| extent.contains(&at)),
+                    line_of(source, at) == Some(line),
+                    "{source:?} line {line} offset {at}"
+                );
+            }
+        }
+        assert_eq!(line_extent(source, last + 1), None, "{source:?}");
+    }
 }

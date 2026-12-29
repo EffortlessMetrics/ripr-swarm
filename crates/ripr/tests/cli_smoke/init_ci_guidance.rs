@@ -31,6 +31,7 @@ fn init_ci_followup_explains_adoption_for_created_and_refreshed_workflows() -> T
             assert!(workflow.is_file());
             assert_eq!(std::fs::read_to_string(root.join("ripr.toml"))?, config);
             let stdout = String::from_utf8(output.stdout)?;
+            let stderr = String::from_utf8(output.stderr)?;
             let guidance = stdout.lines().find(|line| line.starts_with("CI next:"));
             let guidance =
                 guidance.ok_or_else(|| format!("missing workflow adoption guidance: {stdout}"))?;
@@ -43,11 +44,37 @@ fn init_ci_followup_explains_adoption_for_created_and_refreshed_workflows() -> T
                 "advisory by default",
                 "RIPR_GATE_MODE",
                 "opt-in",
-                "commit",
                 "pull request",
                 "job summary",
             ] {
                 assert!(guidance.contains(expected), "missing {expected}: {stdout}");
+            }
+            if stderr.contains("is a development version") {
+                assert!(
+                    stderr.contains("hold off committing the workflow"),
+                    "development warning must keep its hold-off guidance: {stderr}"
+                );
+                assert!(
+                    guidance.contains("hold off committing the generated files"),
+                    "stdout must not contradict the warning: {stdout}"
+                );
+                assert!(
+                    guidance.contains(&format!(
+                        "until ripr {} is published and the workflow is refreshed",
+                        env!("CARGO_PKG_VERSION")
+                    )),
+                    "stdout must name the same repair as the warning: {stdout}"
+                );
+                assert!(
+                    !guidance.contains("commit the generated files, then"),
+                    "stdout must not give the released-build adoption instruction: {stdout}"
+                );
+            } else {
+                assert!(
+                    guidance
+                        .contains("commit the generated files, then open or update a pull request"),
+                    "released-build guidance must retain the adoption instruction: {stdout}"
+                );
             }
             assert!(stdout.contains("ripr doctor --root"), "{stdout}");
             assert!(stdout.contains("ripr check --root"), "{stdout}");
@@ -84,6 +111,41 @@ fn init_ci_followup_does_not_claim_adoption_for_config_only_or_preview() -> Test
             let stdout = String::from_utf8(output.stdout)?;
             assert!(!stdout.contains("CI next:"), "{stdout}");
             assert!(!root.join(".github/workflows/ripr.yml").exists());
+        }
+        Ok(())
+    })();
+    std::fs::remove_dir_all(&root)?;
+    result
+}
+
+/// #20374: a development build pins an older release, so the GitLab job must
+/// not pass it a flag it rejects, and the preview must say what was left out.
+#[test]
+fn init_ci_gitlab_preview_matches_the_flags_of_its_pinned_release() -> TestResult {
+    let root = unique_temp_workspace("init-ci-gitlab-pin-flags");
+    std::fs::create_dir_all(&root)?;
+    let result: TestResult = (|| {
+        git_init_root(&root)?;
+        let root_arg = root.to_str().ok_or("fixture root must be UTF-8")?;
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            None,
+            &["init", "--root", root_arg, "--ci", "gitlab", "--dry-run"],
+        )?;
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout)?;
+        let stderr = String::from_utf8(output.stderr)?;
+        let review = stdout
+            .lines()
+            .find(|line| line.trim_start().starts_with("ripr review-comments "))
+            .ok_or_else(|| format!("missing review-comments line: {stdout}"))?;
+        let own_pin = format!("version=\"{}\"", env!("CARGO_PKG_VERSION"));
+        if stdout.contains(&own_pin) {
+            assert!(review.contains("--check-output "), "{review}");
+            assert!(!stderr.contains("without `--check-output`"), "{stderr}");
+        } else {
+            assert!(!review.contains("--check-output"), "{review}");
+            assert!(stderr.contains("without `--check-output`"), "{stderr}");
         }
         Ok(())
     })();

@@ -31,6 +31,12 @@
 //! `tests/**` is likewise scoped to the crate root and `src/**`: the
 //! `examples/*/tests/**` trees are shipped deliberately (see the `ripr`
 //! manifest) as the analyzable sample workspace, not as this crate's tests.
+//!
+//! The gate also estimates the size of the `ripr` crate the publish stage
+//! would package and fails above a budget below the crates.io upload limit
+//! (`package_content/upload_size.rs`, #20334).
+
+mod upload_size;
 
 use crate::{FixKind, PolicyReportSpec, finish_policy_report};
 
@@ -79,6 +85,11 @@ const PRODUCTION_ALLOWLIST: &[(&str, &str, &str)] = &[
     ),
     (
         "ripr",
+        "src/analysis/language/rust/program_tests.rs",
+        "unconditional `mod program_tests;` in language/rust/mod.rs; names the program-run limit",
+    ),
+    (
+        "ripr",
         "src/analysis/language/typescript/related_tests.rs",
         "unconditional pub(crate) module in typescript/mod.rs; production related-test lookup for TypeScript analysis",
     ),
@@ -98,6 +109,7 @@ const PRODUCTION_DIRECTORY_ALLOWLIST: &[(&str, &str)] = &[
     ("ripr", "src/analysis/language/python/doctest_tests"),
     ("ripr", "src/analysis/language/python/owners_tests"),
     ("ripr", "src/analysis/language/python/related_tests"),
+    ("ripr", "src/analysis/language/typescript/related_tests"),
     ("ripr", "src/analysis/test_grip_evidence/related_tests"),
 ];
 
@@ -114,10 +126,11 @@ pub(crate) fn check_package_content() -> Result<(), String> {
             &["package", "-p", package, "--list", "--allow-dirty"],
         );
         if let (Ok(list), Some(crates_dir)) = (&package_list, &crates_dir) {
-            violations.extend(package_module_violations(
-                package,
-                &listed_members(&crates_dir.join(package), list),
-            ));
+            let members = listed_members(&crates_dir.join(package), list);
+            violations.extend(package_module_violations(package, &members));
+            if *package == upload_size::SIZED_PACKAGE {
+                violations.extend(upload_size::upload_size_violations(&members));
+            }
         }
         collect_package_violations(package, package_list, &mut violations);
     }
@@ -205,6 +218,7 @@ fn report_spec() -> PolicyReportSpec<'static> {
             "Exclude test-only paths from the crate `include` list in its Cargo.toml (negated patterns after the production includes), or move the test-only code behind the publish stage.",
             "If a flagged `*_tests.rs` file is production code (declared without #[cfg(test)] and called from production code), add its exact path with a reason to PRODUCTION_ALLOWLIST in xtask/src/policy/package_content.rs and re-include it explicitly in the crate Cargo.toml after the exclusion, as the existing production `*_tests.rs` modules do; otherwise exclude it from the package.",
             "Keep `src/testing/**` helpers out of the packaged `src/**` glob.",
+            "If the estimated published crate is over the upload budget, reduce what `crates/ripr` packages (the publish stage in xtask/src/publish_stage.rs already blanks comments and strips inline tests), then confirm the exact size with `cargo xtask publish-dry-run`.",
         ],
         rerun_command: "cargo xtask check-package-content",
         exception_template: None,
@@ -601,11 +615,11 @@ src/analysis/test_grip_evidence/related_tests/visibility.rs
             "src/analysis/language/python/related_tests/evil_tests/clean.rs",
             "src/analysis/language/python/owners_tests/tests/clean.rs",
             "src/analysis/test_grip_evidence/related_tests/nested_tests/deep/clean.rs",
+            "src/analysis/language/typescript/related_tests/evil_tests/clean.rs",
             // File-only allowlisted modules own no directory waiver.
             "src/analysis/facts/macro_generated_tests/clean.rs",
             "src/analysis/facts/parameterized_tests/clean.rs",
             "src/analysis/executable_tests/clean.rs",
-            "src/analysis/language/typescript/related_tests/clean.rs",
             "src/analysis/language/python/doctest_tests/evil_tests/clean.rs",
             // Backslash spellings of the same probes.
             "src\\analysis\\classify\\related_tests\\evil_tests\\clean.rs",
@@ -622,6 +636,7 @@ src/analysis/test_grip_evidence/related_tests/visibility.rs
             "src/analysis/language/python/doctest_tests/glob.rs",
             "src/analysis/language/python/owners_tests/clean.rs",
             "src/analysis/language/python/related_tests/clean.rs",
+            "src/analysis/language/typescript/related_tests/default_spy_modules.rs",
             "src/analysis/test_grip_evidence/related_tests/clean.rs",
             "src/analysis/classify/related_tests/subdir/clean.rs",
         ] {
@@ -749,7 +764,7 @@ src/analysis/test_grip_evidence/related_tests/visibility.rs
         for (package, path) in [
             ("ripr-contract", "src/domain/causal_delta_kani.rs"),
             ("ripr-contract", "src/domain/probe_kani.rs"),
-            ("ripr", "src/bounded_input_kani.rs"),
+            ("ripr-contract", "src/bounded_input_kani.rs"),
             ("ripr", "src/analysis/diff/parse/hunk_kani.rs"),
             ("ripr", "src/kani_smoke.rs"),
             ("ripr", "src\\terminal_text_kani.rs"),

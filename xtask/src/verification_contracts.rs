@@ -79,7 +79,7 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         // here.
         "diff-refusal",
         &[producer(
-            "crates/ripr/src/cli/commands.rs",
+            "crates/ripr/src/cli/commands/diff.rs",
             "const DIFF_REFUSAL_SCHEMA_VERSION: &str = \"",
             1,
         )],
@@ -100,6 +100,18 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         &[producer(
             "crates/ripr/src/cli/rerun.rs",
             "const TARGETED_RERUN_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // The plan-only receipt `cargo xtask readiness-rehearsal --sha <rev>
+        // --plan --json` prints. The 1.0 receipt shares the kind and the Rust
+        // model but has no published schema, so only the plan version is
+        // registered here.
+        "readiness-rehearsal-plan",
+        &[producer(
+            "xtask/src/readiness_snapshot/model.rs",
+            "pub(crate) const REHEARSAL_PLAN_SCHEMA_VERSION: &str = \"",
             1,
         )],
     ),
@@ -202,6 +214,16 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         &[producer(
             "crates/ripr/src/output/pr_evidence_ledger.rs",
             "const SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // `ripr agent verify --json` stdout and the agent-verify.json the
+        // after phase of `ripr agent repair` writes.
+        "agent-verify",
+        &[producer(
+            "crates/ripr/src/output/outcome/mod.rs",
+            "pub(crate) const AGENT_VERIFY_SCHEMA_VERSION: &str = \"",
             1,
         )],
     ),
@@ -883,6 +905,16 @@ const CONTRACTS: &[VerificationContract] = &[
             "coverage_grip_frontier.status",
             "top_repair_route",
         ],
+    },
+    // `ripr agent verify --json` (#17458). The fixture is a real capture;
+    // the producer-byte authority is `agent_verify_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/agent-verify.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/agent-verify.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["artifact_currentness", "changed_seams[].gap_movement"],
     },
     // Agent receipt (#17458). The fixture is a real receipt from a seam
     // repair attempt with the host's absolute root replaced by
@@ -4431,6 +4463,48 @@ mod tests {
         );
 
         assert!(violations.is_empty(), "{violations:#?}");
+        Ok(())
+    }
+
+    #[test]
+    fn review_comments_receipt_identity_is_a_nonempty_string_or_null() -> Result<(), String> {
+        // #19023: a run whose files are not the head commit offers no reusable
+        // identity, so `run_receipt.reusable_cache_identity` may be `null`.
+        // It is still required, and never empty or another type.
+        let root = repo_root()?;
+        let schema = read_json(root.join("schemas/ripr/review-comments.schema.json"))?;
+        let fixture =
+            read_json(root.join("tests/fixtures/verification/ripr/review-comments.valid.json"))?;
+        assert!(fixture["run_receipt"]["reusable_cache_identity"].is_string());
+        let check = |value: &Value| {
+            let mut violations = Vec::new();
+            validate_value_against_schema(
+                value,
+                &schema,
+                &schema,
+                "review comments receipt identity".to_string(),
+                &mut violations,
+            );
+            violations
+        };
+        assert!(check(&fixture).is_empty(), "{:#?}", check(&fixture));
+        let mut unbound = fixture.clone();
+        unbound["run_receipt"]["reusable_cache_identity"] = Value::Null;
+        unbound["run_receipt"]["limitations"] = serde_json::json!([{
+            "category": "worktree_differs_from_head",
+            "repair_route": "check out the head commit, then rerun review-comments",
+        }]);
+        assert!(check(&unbound).is_empty(), "{:#?}", check(&unbound));
+        for bad in [serde_json::json!(""), serde_json::json!(5)] {
+            let mut broken = fixture.clone();
+            broken["run_receipt"]["reusable_cache_identity"] = bad;
+            assert!(!check(&broken).is_empty());
+        }
+        let mut missing = fixture.clone();
+        if let Some(receipt) = missing["run_receipt"].as_object_mut() {
+            receipt.remove("reusable_cache_identity");
+        }
+        assert!(!check(&missing).is_empty());
         Ok(())
     }
 

@@ -29,7 +29,8 @@ Start here:
   Suggested test file: svc/a/tests/test_pricing.py
   Suggested test: test_above
   Test node: svc/a/tests/test_pricing.py::test_above
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_class_export_constant_boundary/input/svc/a && python -m pytest tests/test_pricing.py::test_above) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_class_export_constant_boundary/input/svc/a && python -m pytest tests/test_pricing.py::test_above)
+  Verify confidence: high
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 3 related Python test(s) found for owner `discount`

@@ -30,7 +30,7 @@ fn render_selected(
     config: &RiprConfig,
     commands: output::human::ExplainCommands<'_>,
     root: &Path,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
     suppressed: bool,
 ) -> String {
     match format {
@@ -162,7 +162,7 @@ pub(crate) fn explain_finding_with_config_navigation_mode_and_progress(
                     full_record: &navigation.full_record_command(),
                 },
                 &output.root,
-                output.source_value_files(finding),
+                output::human::shown_value_files(&output.value_origins, finding).as_deref(),
                 output.suppression.as_ref().is_some_and(|outcome| {
                     outcome
                         .suppressed
@@ -407,7 +407,10 @@ pub(crate) fn no_finding_matched_fresh_run(
         if !worktree
             && committed_history
             && selector.contains(':')
-            && crate::analysis::working_tree_has_tracked_changes(root)
+            && crate::analysis::working_tree_has_tracked_changes(
+                root,
+                crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+            )
         {
             message.push_str(&format!(
                 ". Uncommitted tracked edits exist in this repository and are not analyzed without `--worktree`; if the finding came from uncommitted edits, retry `{retry_command}` (or list worktree finding ids with `{worktree_list_command}`)"

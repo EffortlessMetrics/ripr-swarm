@@ -17,6 +17,52 @@ fn check_fixture(name: &str) -> Result<ripr::CheckOutput, String> {
     })
 }
 
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn a_skipped_typescript_branch_names_the_missing_input_in_the_digest_and_card() -> Result<(), String>
+{
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/typescript_untaken_arm_reachable_unrevealed");
+    let check = |format: &str| -> Result<String, String> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .args(["check", "--root"])
+            .arg(fixture.join("input"))
+            .arg("--diff")
+            .arg(fixture.join("diff.patch"))
+            .args(["--mode", "fast", "--format", format])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        String::from_utf8(output.stdout).map_err(|error| error.to_string())
+    };
+    let human = check("human")?;
+    assert!(
+        human.contains("Why unrevealed: No related test call enters `coupon === 'HALF'`"),
+        "{human}"
+    );
+    assert!(
+        human.contains("add a test input that exercises the changed behavior"),
+        "{human}"
+    );
+    assert!(
+        human.contains("no repair start offered: see the Safe next action above")
+            && !human.contains("add or strengthen the test by hand"),
+        "{human}"
+    );
+    let json = check("json")?;
+    let value: serde_json::Value =
+        serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    let card = &value["findings"][0]["typescript_preview_card"];
+    let shape = card["suggested_assertion_shape"]
+        .as_str()
+        .ok_or("missing TypeScript suggestion")?;
+    assert!(shape.contains("coupon === 'HALF'"), "{shape}");
+    assert_eq!(card["repair_packet_ready"], false);
+    Ok(())
+}
+
 #[test]
 fn producer_evidence_and_public_renderers_agree_about_reach() -> Result<(), String> {
     for (name, reach, class, relation, hint) in [
@@ -30,9 +76,9 @@ fn producer_evidence_and_public_renderers_agree_about_reach() -> Result<(), Stri
         (
             "owner_return_pin_pointer_glob_shadow",
             "weak",
-            "weakly_exposed",
+            "reachable_unrevealed",
             "same_test_file",
-            "Why weak: test reach to this change is not established",
+            "Why unrevealed: no test is confirmed to reach this change; related tests are linked only by a shared file or name",
         ),
         (
             "owner_self_body_same_name_with_caller_control",
@@ -87,18 +133,12 @@ fn producer_evidence_and_public_renderers_agree_about_reach() -> Result<(), Stri
             )
         };
         let bucket = match class {
-            "weakly_exposed" => format!(
-                "1 partly noticed{}, 0 reached but not noticed, ",
-                note("notice")
-            ),
-            _ => format!(
-                "0 partly noticed, 1 reached but not noticed{}, ",
-                note("reach")
-            ),
+            "weakly_exposed" => format!(": 1 partly noticed{}", note("notice")),
+            _ => format!(": 1 reached but not noticed{}", note("reach")),
         };
         if reach == "yes" {
             assert!(!summary.contains("could not confirm"), "{name}: {summary}");
-            assert!(summary.contains("1 partly noticed, "), "{name}: {summary}");
+            assert!(summary.ends_with(": 1 partly noticed"), "{name}: {summary}");
         } else {
             assert!(summary.contains(&bucket), "{name}: {summary}");
         }
@@ -109,7 +149,7 @@ fn producer_evidence_and_public_renderers_agree_about_reach() -> Result<(), Stri
 
 #[test]
 fn unestablished_reach_never_takes_the_weak_discriminator_shortcut() -> Result<(), String> {
-    let original = check_fixture("owner_return_pin_pointer_glob_shadow")?;
+    let original = check_fixture("owner_return_pin_pointer_cfg_binding")?;
     assert_eq!(original.findings.len(), 1);
     assert_eq!(
         original.findings[0].ripr.reveal.discriminate.state,
@@ -283,7 +323,7 @@ fn exercise_summary_suppression(
     let unsuppressed = summary_of(None)?;
     assert!(
         unsuppressed.contains(
-            "2 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it), "
+            "2 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it)"
         ),
         "{unsuppressed}"
     );
@@ -305,10 +345,7 @@ fn exercise_summary_suppression(
     // Summary bucket, and the unconfirmed-link note leaves with it.
     let policy = policy_for("policy", suppressed_path)?;
     let suppressed = summary_of(Some(&policy))?;
-    assert!(
-        suppressed.contains("1 partly noticed, 0 reached but not noticed, "),
-        "{suppressed}"
-    );
+    assert!(suppressed.contains(": 1 partly noticed. "), "{suppressed}");
     assert!(!suppressed.contains("could not confirm"), "{suppressed}");
     assert!(
         suppressed.contains("1 suppressed by your settings"),
@@ -324,7 +361,7 @@ fn exercise_summary_suppression(
     assert!(
         other_suppressed
             .contains(
-                "1 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it), "
+                "1 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it). "
             ),
         "{other_suppressed}"
     );

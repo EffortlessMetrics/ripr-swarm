@@ -1,6 +1,6 @@
 use crate::domain::{
     ExposureClass, Finding, LanguageId, LanguageStatus, OracleKind, OracleStrength, ProbeFamily,
-    RelatedTest, STRONG_CHECK_UNTIED_NEXT_STEP, StaticLimitKind,
+    RelatedTest, STRONG_CHECK_UNTIED_NEXT_STEP, StageState, StaticLimitKind,
 };
 use crate::output::preview_actionability::{
     PreviewActionability, PreviewRawEvidenceRef, preview_actionability_for,
@@ -27,6 +27,9 @@ pub(crate) struct TypeScriptPreviewCard {
     pub(crate) suggested_assertion_shape: String,
     pub(crate) static_limits: Vec<String>,
     pub(crate) verify_command: Option<String>,
+    /// Root-relative package directory the verify command runs from (#18019);
+    /// `None` for a root-level package.
+    pub(crate) verify_cwd: Option<String>,
     pub(crate) why_not_actionable: String,
     pub(crate) repair_route: String,
     pub(crate) repair_packet_ready: bool,
@@ -103,6 +106,19 @@ pub(crate) struct TypeScriptBunStableByteProofMode {
     pub(crate) mutation_execution: bool,
     pub(crate) miri_execution: bool,
     pub(crate) proof_claim: bool,
+}
+
+/// The adapter established that the observed inputs never exercise the edit.
+/// Its infection summary names the missed guard or default and the calls read.
+pub(crate) fn unactivated_typescript_input(finding: &Finding) -> Option<&str> {
+    let infect = &finding.ripr.infect;
+    (matches!(
+        finding.language,
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+    ) && finding.class == ExposureClass::ReachableUnrevealed
+        && infect.state == StageState::No
+        && !infect.summary.is_empty())
+    .then_some(infect.summary.as_str())
 }
 
 pub(crate) fn typescript_preview_card(finding: &Finding) -> Option<TypeScriptPreviewCard> {
@@ -189,6 +205,9 @@ pub(crate) fn typescript_preview_card(finding: &Finding) -> Option<TypeScriptPre
         static_limits,
         verify_command: evidence_value(finding, "typescript_verify_command: ")
             .map(ToString::to_string),
+        // A cwd qualifies a command; it is never carried without one.
+        verify_cwd: evidence_value(finding, "typescript_verify_command: ")
+            .and_then(|_| typescript_nested_verify_cwd(finding)),
         why_not_actionable: actionability.why_not_actionable,
         repair_route: actionability.repair_route,
         repair_packet_ready: actionability.repair_packet_ready,
@@ -215,6 +234,12 @@ pub(crate) fn typescript_preview_card_json_value(card: &TypeScriptPreviewCard) -
         );
     }
 
+    let mut verify = serde_json::Map::new();
+    verify.insert("command".to_string(), json!(card.verify_command.as_deref()));
+    if let Some(cwd) = &card.verify_cwd {
+        verify.insert("cwd".to_string(), json!(cwd));
+    }
+
     json!({
         "card_version": card.card_version.as_str(),
         "source": card.source.as_str(),
@@ -236,9 +261,7 @@ pub(crate) fn typescript_preview_card_json_value(card: &TypeScriptPreviewCard) -
         "missing_discriminator": card.missing_discriminator.as_deref(),
         "suggested_assertion_shape": card.suggested_assertion_shape.as_str(),
         "static_limits": &card.static_limits,
-        "verify": {
-            "command": card.verify_command.as_deref(),
-        },
+        "verify": verify,
         "why_not_actionable": card.why_not_actionable.as_str(),
         "repair_route": card.repair_route.as_str(),
         "repair_packet_ready": card.repair_packet_ready,
@@ -291,19 +314,41 @@ fn suggested_assertion_shape(
     static_limits: &[String],
     jest_matcher_form: bool,
 ) -> String {
-    if evidence_value(finding, "actionability_category: ") == Some("private_member_reach_unknown") {
-        return evidence_value(finding, "repair_route: ")
-            .unwrap_or("Establish private-member reach before choosing an assertion shape.")
-            .to_string();
+    match evidence_value(finding, "actionability_category: ") {
+        Some("private_member_reach_unknown") => {
+            return evidence_value(finding, "repair_route: ")
+                .unwrap_or("Establish private-member reach before choosing an assertion shape.")
+                .to_string();
+        }
+        // #16962: no test was read, so no assertion shape is chosen either.
+        Some("unrecognized_test_runner") => {
+            return evidence_value(finding, "repair_route: ")
+                .unwrap_or("Inspect the suite's tests by hand before choosing an assertion shape.")
+                .to_string();
+        }
+        _ => {}
     }
     if !static_limits.is_empty() {
         return "Resolve the named static limitation before selecting an assertion shape."
             .to_string();
     }
 
-    if finding.recommended_next_step.as_deref() == Some(crate::domain::TERNARY_COMPARISON_NEXT_STEP)
-    {
-        return crate::domain::TERNARY_COMPARISON_NEXT_STEP.to_string();
+    if let Some(reason) = unactivated_typescript_input(finding) {
+        return format!("{reason} Add a test input that exercises the changed behavior.");
+    }
+
+    if let Some(step) = finding.recommended_next_step.as_deref().filter(|step| {
+        if *step == crate::domain::RETURNED_CLAUSE_NEXT_STEP {
+            return true;
+        }
+        matches!(
+            *step,
+            crate::domain::TERNARY_COMPARISON_NEXT_STEP
+                | crate::domain::RETURNED_LITERAL_NEXT_STEP
+                | crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP
+        )
+    }) {
+        return step.to_string();
     }
 
     // A strong snapshot or exact-value check already exists, so asking for
@@ -321,7 +366,7 @@ fn suggested_assertion_shape(
             Some(OracleKind::Snapshot | OracleKind::ExactValue)
         )
     {
-        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it."
+        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Check by hand whether that test already notices this change; only if it does not, exercise the changed branch with an input that flips it."
             .to_string();
     }
 
@@ -403,6 +448,23 @@ fn suggested_assertion_shape(
     }
 }
 
+/// The root-relative directory a nested TypeScript package's verify command
+/// runs from (#18019): the package root the producer already resolved
+/// (`typescript_package_root`, #5439), reused as-is. `None` for a root-level
+/// package (`.`), so root-level output stays unchanged. A root that is not a
+/// plain relative path is never rooted: it yields `None`, not a `cd` outside
+/// the selected root. The directory is the same on every host: the producer's
+/// command is package-relative on Windows too, so dropping it there left a
+/// command that names a missing file from the selected root (#20838).
+pub(crate) fn typescript_nested_verify_cwd(finding: &Finding) -> Option<String> {
+    let dir = evidence_value(finding, "typescript_package_root: ")?;
+    let path = std::path::Path::new(dir);
+    let plain = path
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    (!dir.is_empty() && dir != "." && plain).then(|| dir.to_string())
+}
+
 fn evidence_value<'a>(finding: &'a Finding, prefix: &str) -> Option<&'a str> {
     finding
         .evidence
@@ -431,14 +493,52 @@ fn evidence_static_limit_names(finding: &Finding) -> Vec<&str> {
         .collect()
 }
 
+/// Grips read from registered cross-language edge evidence, or `None` when
+/// the finding carries no such row. A finding can arrive from JSON, so this
+/// reading is the same in every build.
+fn registered_edge_grips(
+    finding: &Finding,
+    actionability: &PreviewActionability,
+    placements: &[&str],
+) -> Option<Vec<TypeScriptBunCrossLanguageGrip>> {
+    let edges = crate::analysis::language::registered_edge_evidence_values(finding);
+    if edges.is_empty() {
+        return None;
+    }
+    let grips = edges
+        .iter()
+        .filter_map(|edge| {
+            let suggested_test_file =
+                super::bun_cross_language_registered_edge::suggested_test_file_for_registered_edge(
+                    edge,
+                );
+            let placement = suggested_test_file.as_deref().and_then(|suggested| {
+                placements.iter().copied().find(|candidate| {
+                    keyed_value(candidate, "suggested_test_file").as_deref() == Some(suggested)
+                })
+            });
+            super::bun_cross_language_registered_edge::bun_cross_language_grip_from_registered_edge(
+                edge,
+                actionability,
+                placement,
+            )
+        })
+        .collect();
+    Some(grips)
+}
+
 fn bun_cross_language_grips(
     finding: &Finding,
     actionability: &PreviewActionability,
 ) -> Vec<TypeScriptBunCrossLanguageGrip> {
+    let placements = evidence_values(finding, "typescript_bun_ub_test_placement: ");
+    if let Some(grips) = registered_edge_grips(finding, actionability, &placements) {
+        return grips;
+    }
+
     let hints = evidence_values(finding, "typescript_bun_ub_bridge_hint: ");
     let verdicts = evidence_values(finding, "typescript_bun_ub_bridge_verdict: ");
     let grips = evidence_values(finding, "typescript_bun_ub_cross_language_grip: ");
-    let placements = evidence_values(finding, "typescript_bun_ub_test_placement: ");
     if hints.len() != verdicts.len() || hints.len() != grips.len() {
         return Vec::new();
     }
@@ -827,6 +927,10 @@ fn raw_ref_json(raw_ref: &PreviewRawEvidenceRef) -> Value {
         "leg": raw_ref.leg.as_deref(),
         "sample": raw_ref.sample.as_deref(),
     })
+}
+
+pub(crate) fn bun_test_placement_from_evidence(input: &str) -> Option<TypeScriptBunTestPlacement> {
+    bun_test_placement(input)
 }
 
 fn bun_test_placement(input: &str) -> Option<TypeScriptBunTestPlacement> {

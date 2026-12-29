@@ -68,7 +68,7 @@ JavaScript preview card (advisory)
   changed behavior: return_value changed at lib/calc.js:3: `return q * 4;`
   related test: test/calc.test.js:4 p
   oracle: exact_value (strong)
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: No related test call enters `q > 100`: observed `price` calls: `(2)`. Add a test input that exercises the changed behavior.
   verify: node --test test/calc.test.js
   repair packet ready: false
   why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape

@@ -11,7 +11,7 @@ use crate::analysis::extract::mask_comments_and_strings;
 
 /// One `macro_rules!` definition: its name and 1-based inclusive line extent.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct MacroDefinition {
+pub(crate) struct MacroDefinition {
     pub name: String,
     pub start_line: usize,
     pub end_line: usize,
@@ -38,7 +38,7 @@ fn skip_ws(bytes: &[u8], mut at: usize) -> usize {
 /// definition that never closes runs to the end of the file, so every later
 /// line counts as macro text (typically an edit in progress); it is not
 /// evidence that those lines are macro text.
-pub(super) fn macro_definitions(source: &str) -> Vec<MacroDefinition> {
+pub(crate) fn macro_definitions(source: &str) -> Vec<MacroDefinition> {
     let masked = mask_comments_and_strings(source);
     let bytes = masked.as_bytes();
     let line_of = |at: usize| bytes[..at].iter().filter(|b| **b == b'\n').count() + 1;

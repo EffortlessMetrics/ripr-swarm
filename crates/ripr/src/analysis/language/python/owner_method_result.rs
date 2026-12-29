@@ -14,6 +14,10 @@
 //! - a call of one of the class's own alternate constructors
 //!   (`Cls.parse(...)`): a plain `@classmethod` whose every `return` is
 //!   `cls(...)`, recorded at extraction as [`constructs_own_class`];
+//! - a call of a module-level factory function of the class's own file
+//!   (#18216): undecorated, the file's only binding of its name, whose every
+//!   `return` constructs exactly this class and whose last statement is a
+//!   `return` ([`returns_only_class`]), spelled as the test imports it;
 //! - a local bound exactly once to one of the above;
 //! - a receiver the existing binding rules already accept (a setup-hook path
 //!   or a literal-instance fixture).
@@ -27,14 +31,17 @@
 //! parameter) gets none through it: the returned value need not depend on
 //! that write (#18849).
 //!
-//! Everything else stays unread: a factory function, a chained call on
+//! Everything else stays unread: any other factory function, a chained call on
 //! another call's result, an attribute of the result, a dunder, coroutine or
-//! decorated owner, and a test that rebinds or patches the method.
+//! decorated owner, and a test that rebinds or patches the method, in its
+//! body or in a helper it calls (#19495).
 
 use super::bool_oracle::count_bindings;
 use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::owner_result_field::dedent;
-use super::related_tests::{owner_class_locals, owner_method_bound_locals};
+use super::related_tests::{
+    owner_class_locals, owner_method_bound_locals, owner_module_function_locals,
+};
 use super::source_facts::parse_module_result;
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -139,9 +146,29 @@ pub(super) fn changed_line_feeds_return(source: &str, owner: &PythonOwner, line:
     }
 }
 
+/// The body of `owner` as `read` sees it, when `source` parses and holds the
+/// function.
+pub(super) fn with_owner_body<T>(
+    source: &str,
+    owner: &PythonOwner,
+    read: impl FnOnce(&[Stmt]) -> T,
+) -> Option<T> {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<owner-return-flow>"), source)
+    else {
+        return None;
+    };
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(index, _)| index + 1))
+        .collect();
+    let line_of = |offset: rustpython_parser::text_size::TextSize| {
+        line_starts.partition_point(|start| *start <= usize::from(offset))
+    };
+    owner_function_body(&module.body, owner, owner.start_line, &line_of).map(read)
+}
+
 /// The body of the innermost function named like `owner` whose span holds
 /// `line`, searching classes and nested functions.
-fn owner_function_body<'a>(
+pub(super) fn owner_function_body<'a>(
     stmts: &'a [Stmt],
     owner: &PythonOwner,
     line: usize,
@@ -253,8 +280,61 @@ fn visit_own_scope(stmts: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
     }
 }
 
+/// For a plain module-level function: the one bare class name that every
+/// `return` of its own scope constructs directly (`return Version(...)`), or
+/// `None`. Fail-closed on everything else (#18216): a coroutine or generator,
+/// a bare `return`, a return of any other expression (a local mutated after
+/// construction, a cached or global instance, `Other(...)`, `cls.make(...)`),
+/// two different class names, a body whose last statement is not a `return`
+/// (a path that falls off the end hands back `None`), and a function that
+/// binds the class name itself (parameter, local, nested definition, walrus).
+pub(super) fn returns_only_class(
+    args: &ast::Arguments,
+    body: &[Stmt],
+    is_async: bool,
+    may_yield: bool,
+    text: &str,
+) -> Option<String> {
+    if is_async || may_yield || text.contains(":=") {
+        return None;
+    }
+    let mut class: Option<String> = None;
+    let mut returns = 0usize;
+    let mut constructing = 0usize;
+    let mut consistent = true;
+    own_scope_returns(body, &mut |value| {
+        returns += 1;
+        if let Some(Expr::Call(call)) = value
+            && let Expr::Name(name) = call.func.as_ref()
+        {
+            constructing += 1;
+            match &class {
+                Some(seen) if seen != name.id.as_str() => consistent = false,
+                Some(_) => {}
+                None => class = Some(name.id.to_string()),
+            }
+        }
+    });
+    let class = class?;
+    let binds_parameter = args
+        .posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .map(|arg| arg.def.arg.as_str())
+        .chain(args.vararg.iter().map(|arg| arg.arg.as_str()))
+        .chain(args.kwarg.iter().map(|arg| arg.arg.as_str()))
+        .any(|parameter| parameter == class);
+    (consistent
+        && returns == constructing
+        && matches!(body.last(), Some(Stmt::Return(_)))
+        && !binds_parameter
+        && count_bindings(body, &class) == 0)
+        .then_some(class)
+}
+
 /// Every `return` of a function body, not entering nested definitions.
-fn own_scope_returns(body: &[Stmt], out: &mut impl FnMut(Option<&Expr>)) {
+pub(super) fn own_scope_returns(body: &[Stmt], out: &mut impl FnMut(Option<&Expr>)) {
     for stmt in body {
         match stmt {
             Stmt::Return(ret) => out(ret.value.as_deref()),
@@ -311,6 +391,9 @@ pub(super) struct MethodResultReads {
     class_locals: Vec<String>,
     /// Alternate constructors of the owner's class.
     factories: Vec<String>,
+    /// Spellings of the module-level factory functions of the owner's class
+    /// in this test (`make`, `mod.make`), #18216.
+    function_factories: Vec<String>,
     /// Dotted receivers that hold an instance of the owner's class.
     instances: Vec<String>,
     /// Names whose every binding is an owner call's result.
@@ -356,6 +439,10 @@ impl MethodResultReads {
                 .decorators
                 .iter()
                 .any(|decorator| decorator.contains("patch"))
+            // The bound-receiver guard's reading: also a keyword or call-form
+            // write and a replacement inside a helper the test calls (#19495).
+            || super::bound_receiver_guard::test_replaces_method(test, method)
+            || super::bound_receiver_guard::setup_replaces_owner(test, owner)
         {
             return None;
         }
@@ -381,6 +468,12 @@ impl MethodResultReads {
             method: method.to_string(),
             class_locals,
             factories: owner.class_facts.instance_factories.as_ref().clone(),
+            function_factories: owner
+                .class_facts
+                .module_factories
+                .iter()
+                .flat_map(|name| owner_module_function_locals(test, owner, name))
+                .collect(),
             instances: owner_method_bound_locals(test, owner, class, method),
             result_locals: Vec::new(),
             class_receiver,
@@ -481,6 +574,9 @@ impl MethodResultReads {
         let Expr::Call(call) = expr else {
             return false;
         };
+        if dotted(call.func.as_ref()).is_some_and(|path| self.function_factories.contains(&path)) {
+            return true;
+        }
         match call.func.as_ref() {
             Expr::Subscript(subscript) => self.is_class(&subscript.value),
             Expr::Attribute(attribute) if !self.is_class(call.func.as_ref()) => {

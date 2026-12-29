@@ -52,8 +52,12 @@ fn inspect_source(
         owner.source_text.as_deref(),
         &owner.params,
         new,
+        None,
+        None,
     );
     let facts = typescript_missing_discriminators(&shape, 2, new, None);
+    let root = tests::ts_unique_tempdir("row-discriminator")?;
+    tests::ts_write_file(&root.join(&owner.file), source)?;
     let mock_facts = MockCallFacts::read(
         new,
         owner.source_text.as_deref(),
@@ -73,6 +77,7 @@ fn inspect_source(
     );
     context.credits.changed_field = field;
     context.discriminator = facts.first();
+    context.workspace_root = Some(&root);
     if matches!(
         shape.family,
         ProbeFamily::SideEffect | ProbeFamily::CallDeletion
@@ -85,6 +90,7 @@ fn inspect_source(
         );
     }
     check(&context, &rows);
+    let _ = std::fs::remove_dir_all(root);
     Ok(())
 }
 

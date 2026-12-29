@@ -38,6 +38,18 @@ fn literal_only_assertions_are_recognized_and_reads_are_not() {
 }
 
 #[test]
+fn wrapped_assert_eq_oracle_text_retains_multiline_owner_call() {
+    let text = "assert_eq!(\n            decode_to_slice(b\"6\", &mut output_3),\n            Err(FromHexError::OddLength)\n        );";
+    let oracle = assertion_oracle_text(text);
+    assert!(
+        oracle
+            .as_ref()
+            .is_some_and(|oracle| oracle.contains("decode_to_slice")),
+        "oracle must retain the owner call across wrapped lines: {oracle:?}"
+    );
+}
+
+#[test]
 fn oracle_operands_exclude_all_diagnostic_arguments() {
     for text in [
         r#"assert_eq!(rdr.len(), 10, "read error");"#,

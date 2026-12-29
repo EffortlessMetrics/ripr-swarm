@@ -199,6 +199,10 @@ fn every_stderr_progress_sink_uses_the_shared_interactive_decision() {
             include_str!("../commands/context.rs"),
         ),
         (
+            "cli/commands/explain.rs",
+            include_str!("../commands/explain.rs"),
+        ),
+        (
             "cli/commands/pilot.rs",
             include_str!("../commands/pilot.rs"),
         ),

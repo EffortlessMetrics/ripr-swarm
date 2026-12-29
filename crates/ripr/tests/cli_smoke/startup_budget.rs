@@ -9,14 +9,21 @@
 //! The commands below do no analysis, so their cost is the cost of starting.
 //! The numbers come from the process's own resource-cost receipt (#5213): CPU
 //! time and peak resident memory. Neither grows when the runner is busy, which
-//! wall time does, so the ceilings can sit close enough to catch a regression
-//! without flaking. Wall time is checked only as the best of several runs
+//! wall time does. Wall time is checked only as the best of several runs
 //! against a ceiling hundreds of times the measured value.
 //!
-//! Measured 2026-11-11 on Linux x86_64, dev profile, 100 runs per command, run
-//! from this repository's root: `--version` and `--help` peak at 23.0 to
-//! 25.3 MiB, `check --help` and `capabilities` at 31.4 to 36.4 MiB; CPU time
-//! was below one 10 ms clock tick in every run; wall time was 5 to 14 ms.
+//! Measured 2026-12-25 on hosted Linux x86_64 runners, dev and test profiles,
+//! from this repository's root: `--version` and `--help` peak at 37.3 to
+//! 46.5 MiB, `check --help` and `capabilities` at 48.2 to 64.6 MiB; CPU time
+//! was below one 10 ms clock tick in every run; wall time was about 10 ms.
+//! (On 2026-11-11 the peaks were 23.0 to 36.4 MiB.)
+//!
+//! About 6.5 MiB of that is memory the process owns. The rest is pages of the
+//! `ripr` program file, which the kernel maps in blocks around each access, so
+//! the peak follows the size of the program and how its file sits in the page
+//! cache. One unchanged file peaked at 41 to 58 MiB on `check --help` after
+//! being copied, dropped from the cache or read back (#21160). The peak
+//! ceilings therefore catch only a large startup allocation.
 //!
 //! A deliberate startup cost raises a ceiling in the same change and says why.
 //! To re-measure, run this module with `--nocapture`; every command prints its
@@ -61,12 +68,12 @@ const PEAK_FLOOR_BYTES: u64 = MIB;
 const WALL_BEST_CEILING: Duration = Duration::from_secs(2);
 
 /// One no-analysis command and its peak resident memory ceiling in MiB, about
-/// 1.75 to 1.9 times the largest measured peak.
+/// 1.7 times the largest measured peak.
 const BUDGETS: &[(&[&str], u64)] = &[
-    (&["--version"], 48),
-    (&["--help"], 48),
-    (&["check", "--help"], 64),
-    (&["capabilities"], 64),
+    (&["--version"], 80),
+    (&["--help"], 80),
+    (&["check", "--help"], 112),
+    (&["capabilities"], 112),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -383,6 +383,10 @@
           "type": "boolean"
         },
         "size_bytes": { "type": "integer", "minimum": 0 },
+        "size_partial": {
+          "description": "Present and true only when the size walk stopped at its entry budget, so `size_bytes` is a lower bound (#16387). Absent when the walk completed.",
+          "const": true
+        },
         "size_display": { "type": "string", "minLength": 1 },
         "artifact_ignore": { "$ref": "#/$defs/artifact_ignore" },
         "artifact_tracking": { "$ref": "#/$defs/artifact_tracking" }
@@ -511,6 +515,10 @@
         "pm_files": { "type": "integer", "minimum": 0 },
         "pl_files": { "type": "integer", "minimum": 0 },
         "t_files": { "type": "integer", "minimum": 0 },
+        "counts_partial": {
+          "description": "Present and true only when the Perl file-count walk stopped at its entry budget, so the counts are lower bounds (#16387). Absent when the walk completed.",
+          "const": true
+        },
         "adapter_compiled": {
           "description": "Whether this binary was built with the `lang-perl` Cargo feature.",
           "type": "boolean"

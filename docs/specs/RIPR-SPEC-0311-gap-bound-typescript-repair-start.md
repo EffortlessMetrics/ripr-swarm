@@ -199,6 +199,15 @@ existed with no way to begin the attempt.
     than one row per counted boundary: a row per boundary also named the
     unchanged comparison. This is wording only: no start command is built and
     readiness stays the shared validator's.
+    The generic no-repair-card reason is wording only too (#19532): when
+    the finding prints a Missing check and no more specific decline applies,
+    `ripr check` and the `agent repair` refusal say `static evidence names the
+    missing check but not enough to build a card from it` (the Missing check
+    can be a missing assertion value, a skipped test, a stand-in or a heuristic
+    link, so the reason does not name one cause); a finding with no Missing
+    check text, or whose text prints as an analyzer limit, reads `static
+    evidence names no concrete missing check`. Both surfaces take the sentence
+    from one helper.
 12. Preview Route On Seam Inspection Surfaces (#13791): when the selected
     scope's changed code is TypeScript or Python preview only (every changed
     file the shared language router routes is an enabled TypeScript or Python
@@ -334,16 +343,16 @@ existed with no way to begin the attempt.
   `python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start`,
   `python_status_after_pilot_names_the_gap_bound_start`,
   `python_refused_variant_is_offered_no_gap_bound_start`.
-- `crates/ripr/src/app/navigation.rs`:
+- `crates/ripr/src/app/navigation/tests.rs`:
   `commit_prerequisite_commits_literal_paths_from_a_decoy_directory`;
-  `crates/ripr/src/app/task_first.rs`:
+  `crates/ripr/src/app/task_first/tests.rs`:
   `dirty_paths_outside_surface_mirror_the_start_premise_check`,
-  `commit_hint_paths_are_relative_to_the_analyzed_root`;
-  `crates/ripr/src/app/agent_status.rs`:
+  `commit_hint_paths_are_relative_to_a_subdirectory_root`;
+  `crates/ripr/src/app/agent_status/tests.rs`:
   `pilot_routing_messages_name_the_commit_before_a_start_on_a_dirty_tree`;
-  `crates/ripr/src/output/human.rs`:
+  `crates/ripr/src/output/human/tests.rs`:
   `gap_bound_start_names_the_commit_first_on_a_dirty_tree`.
-- `crates/ripr/src/app/gap_bound_repair.rs` unit tests
+- `crates/ripr/src/app/gap_bound_repair/tests.rs` unit tests
   `python_gap_subjects_need_a_printable_tail` and
   `a_python_lookup_fails_closed_without_one_validated_record`,
   `a_python_record_the_shared_validator_refuses_is_not_a_start`,
@@ -352,7 +361,7 @@ existed with no way to begin the attempt.
   `crates/ripr/src/app/agent_status.rs` and
   `crates/ripr/src/output/agent_seam_packets.rs` unit tests named in the
   traceability entry.
-- #13571 (item 13): `crates/ripr/src/app/task_first.rs`
+- #13571 (item 13): `crates/ripr/src/app/task_first/tests.rs`
   (`disabled_python_scope_languages_requires_all_routed_python_and_disabled`)
   and `crates/ripr/tests/cli_smoke/agent_seam_preview_route.rs`
   (`python_disabled_flat_layout_brief_names_the_enable_step`), listed in
@@ -369,6 +378,11 @@ existed with no way to begin the attempt.
   unit tests in `app/gap_bound_repair.rs`, `output/human/triage.rs`,
   `output/gap_decision_ledger.rs` and `cli/commands/task_first.rs`, listed in
   `.ripr/traceability.d/13790-repair-preview-wording.toml`.
+- #19532 (item 11): `crates/ripr/src/output/human/triage/tests.rs`
+  (`preview_safe_action_does_not_deny_a_named_missing_check`) and
+  `crates/ripr/tests/python_preview_refusal_circle.rs`
+  (`python_no_card_finding_check_and_agent_repair_agree`), listed in
+  `.ripr/traceability.d/19532-python-no-card-reason.toml`.
 
 ## Implementation Mapping
 

@@ -1,3 +1,4 @@
 <!-- section: Internal / CI -->
-- Check that the shared witness keeps each TypeScript and JavaScript test’s
-  input and assertion together when the tests change order (#6408).
+- Check that when two TypeScript or JavaScript tests make equally exact
+  assertions, only the one whose input sits on the changed boundary owns the
+  witness evidence, in every test order (#6408).

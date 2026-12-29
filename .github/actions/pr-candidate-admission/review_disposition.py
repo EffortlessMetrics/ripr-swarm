@@ -83,8 +83,13 @@ TAIL_LITERALS = (
 )
 # Any line that speaks about disposition or readiness state. After the first line,
 # such a line is only allowed when it is itself an exact positive line.
+# #14755: the prefixed refusal family (``SOURCE_REVIEW_NOT_READY``,
+# ``REVIEW_WITHDRAWN``, ...) is a state token too. Without it a line opening with
+# one matched no alternative at its start, so the body read as neutral and a
+# description carrier admitted the head over that refusal.
 STATE_TOKEN = re.compile(
-    r"(?:SOURCE_)?REVIEW_(?:READY|INCOMPLETE|BLOCKED)|REPAIR_REQUIRED"
+    r"(?:SOURCE_)?REVIEW_(?:READY|INCOMPLETE|BLOCKED|NOT_READY|WITHDRAWN|SUPERSEDED"
+    r"|CHANGES_REQUESTED)|REPAIR_REQUIRED"
     r"|NOT_READY|WITHDRAWN|SUPERSEDED|CHANGES_REQUESTED",
     re.IGNORECASE,
 )
@@ -115,7 +120,8 @@ STATE_LINE_PREFIX = r"^(?:[ \t>*\-+_#~`]|\d{1,9}[.)]|\[[ \txX]?\])*"
 # arrow or an equals sign. A positive value (``- **Status:** REVIEW_READY``) is not
 # matched here, so it stays narration rather than voiding the body (#14653).
 NEGATIVE_STATE_TOKEN = (
-    r"(?:SOURCE_)?REVIEW_(?:INCOMPLETE|BLOCKED)|REPAIR_REQUIRED"
+    r"(?:SOURCE_)?REVIEW_(?:INCOMPLETE|BLOCKED|NOT_READY|WITHDRAWN|SUPERSEDED"
+    r"|CHANGES_REQUESTED)|REPAIR_REQUIRED"
     r"|NOT_READY|WITHDRAWN|SUPERSEDED|CHANGES_REQUESTED"
 )
 LABELLED_STATE_FIELD = (
@@ -205,6 +211,14 @@ NEGATION = re.compile(
     r"|\bblockers?[ \t]+(?:found|remains?|remaining|open|still|exists?)\b"
     r"|\btests?[ \t]+(?:fail|fails|failed|failing)\b|\bci[ \t]+(?:is[ \t]+)?red\b"
     r"|\b(?:build|ci)[ \t]+(?:is[ \t]+)?(?:still[ \t]+|remains?[ \t]+|continues?[ \t]+to[ \t]+be[ \t]+)?(?:red|broken|failing|fails?)(?![-\w])"
+    # #17158: a standalone bare defect line ("The lane fails.", "The suite
+    # is broken.") states a live defect for every subject the "still" clause
+    # below anchors to, not only build/ci/tests. The hyphen guard keeps
+    # idioms such as "CI fail-closed" admitting.
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:(?:is|are)[ \t]+)?(?:still[ \t]+|remains?[ \t]+|continues?[ \t]+to[ \t]+be[ \t]+)?(?:red|broken|failing|fails?|failed|incomplete)(?![-\w])"
+    # #17158/#16211: the same subjects in a bare not-yet-positive form.
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:is|are)[ \t]+not[ \t]+(?:yet[ \t]+)?(?:green|passing|ready)\b"
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:has|have)[ \t]+not[ \t]+(?:yet[ \t]+)?passed\b"
     # #15980 review: the widened negated-blocker filler set makes the phrase
     # strippable, so the remainder scan must cover the "still"/"remains"/
     # "continues to" forms that report a live defect. Without these, "No new
@@ -213,7 +227,7 @@ NEGATION = re.compile(
     # subjects, so narration such as "a wrongly gated control still fails" or
     # "a redirect still fails" admits. The other still-forms stay
     # subject-agnostic.
-    r"|\b(?:build|test|tests|suite|ci|check|checks|job|jobs|lane|lanes|run|runs|pipeline|workflow|gate|step|steps|shard|shards|matrix|probe|fixture|golden|mutant|assertion)\b[^.;\n]*\bstill[ \t]+fail(?:s|ed|ing)?(?![-\w])\b"
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)\b[^.;\n]*\bstill[ \t]+fail(?:s|ed|ing)?(?![-\w])\b"
     r"|\bstill[ \t]+(?:wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
     r"|\bremains?[ \t]+(?:fail(?:s|ed|ing)?|wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
     r"|\bcontinues?[ \t]+to(?:[ \t]+be)?[ \t]+(?:fail(?:s|ed|ing)?|wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
@@ -284,7 +298,11 @@ BENIGN_REMAINDER = re.compile(
 # "no code change needed. The build is red." still refuses.
 NEGATED_CHANGE = re.compile(
     r"\b(?:no|without)\b[ \t]+"
-    r"(?:(?:a|an|any|further|code|source|production)[ \t]+){0,2}"
+    r"(?:(?:a|an|any|further|code|source|production"
+    # #16193: subject words seen in real resolved-work statements, such as
+    # "so no cache version change is needed." The set stays closed.
+    r"|cache|version|test|docs?|config|fixtures?|workflow|schema|api|public"
+    r"|breaking|behaviou?r|logic)[ \t]+){0,2}"
     r"(?:repairs?|changes?|fix(?:es)?)\b[ \t]+"
     r"(?:(?:is|are)[ \t]+)?(?:still[ \t]+)?(?:required|needed)\b",
     re.IGNORECASE,
@@ -990,8 +1008,15 @@ def pull_allows_source_attestation(pull: dict[str, Any] | None, *, head: str) ->
     return body_attests_head(str(pull.get("body") or ""), head)
 
 
+class _InvalidReviewId(ValueError):
+    """Ordering requires a numeric ID. Never substitute an order on conversion failure."""
+
+
 def _order(review: dict[str, Any]) -> tuple[str, int]:
-    return (str(review.get("submitted_at") or ""), int(review.get("id") or 0))
+    try:
+        return (str(review.get("submitted_at") or ""), int(review.get("id") or 0))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise _InvalidReviewId("cannot order reviews (review ID unavailable)") from exc
 
 
 def _trusted(review: dict[str, Any]) -> bool:
@@ -1163,8 +1188,13 @@ def reviews_allow_source_attestation(
     head: str,
     author: str | None = None,
     pull: dict[str, Any] | None = None,
+    selected: list[dict[str, Any]] | None = None,
 ) -> bool:
-    """Whether review evidence admits qualification for ``head``."""
+    """Whether review evidence admits qualification for ``head``.
+
+    For diagnostics, append the review that actually admitted the head. A
+    description has no review ID. No candidate is reported before the vetoes.
+    """
     del author  # same-account COMMENT attestation is allowed; trust comes from author_association.
     if any(_state(r) != "PENDING" and not r.get("submitted_at") for r in reviews):
         return False  # cannot be ordered, so it cannot be proven superseded
@@ -1178,15 +1208,18 @@ def reviews_allow_source_attestation(
     negatives = _negative_statements(reviews, head)
     if any(not _cleared_by_later_positive(r, reviews, head) for r in negatives):
         return False
-    if approvals:
-        return True
-    if any(
-        _comment_attests(r, head)
-        for r in _latest_by_login(_effective_statements(reviews, head))
-        if not _withdrawn_by_later_native(r, reviews)
-    ):
-        return True
-    return pull_allows_source_attestation(pull, head=head)
+    witness = approvals[0] if approvals else next(
+        (
+            r for r in _latest_by_login(_effective_statements(reviews, head))
+            if not _withdrawn_by_later_native(r, reviews) and _comment_attests(r, head)
+        ),
+        None,
+    )
+    if witness is None:
+        return pull_allows_source_attestation(pull, head=head)
+    if selected is not None:
+        selected.append(witness)
+    return True
 
 
 # Main-merge carry (#18997): a review marker attests the PR's own change. When the
@@ -1492,7 +1525,8 @@ def carry_step(facts: CommitFacts, head: str) -> tuple[str | None, str]:
 
 
 def carried_attestation(
-    reviews: list[dict[str, Any]], *, head: str, facts: CommitFacts
+    reviews: list[dict[str, Any]], *, head: str, facts: CommitFacts,
+    selected: list[dict[str, Any]] | None = None,
 ) -> tuple[str | None, list[str]]:
     """The attested head that ``head`` carries from across base merges, if any.
 
@@ -1517,7 +1551,7 @@ def carried_attestation(
         if earlier is None:
             notes.append(why)
             return None, notes
-        if reviews_allow_source_attestation(reviews, head=earlier):
+        if reviews_allow_source_attestation(reviews, head=earlier, selected=selected):
             return earlier, notes
         current = earlier
     notes.append(f"no attested head within {CARRY_MAX_HOPS} base merges")
@@ -1721,6 +1755,21 @@ def negative_reason(body: str, head: str) -> str:
     return body_refusal_reason(body, head) or "it states a negative"
 
 
+def _review_id(review: dict[str, Any]) -> str:
+    """Only print a native decimal ID. Older fixtures can omit it."""
+    value = review.get("id")
+    if isinstance(value, (int, str)) and re.fullmatch(r"[1-9][0-9]{0,19}", str(value)):
+        return str(value)
+    return "unavailable"
+
+
+def _attestation_source(selected: list[dict[str, Any]]) -> str:
+    if not selected:
+        return "PR description"
+    review = selected[0]
+    return f"{_state(review)} review ID {_review_id(review)}"
+
+
 def _superseded_note(
     statement: dict[str, Any], reviews: list[dict[str, Any]], head: str
 ) -> str:
@@ -1729,21 +1778,29 @@ def _superseded_note(
     login = _review_login(statement)
     earlier = [
         r for r in _effective_statements(reviews, head)
-        if _review_login(r) == login
+        if r is not statement
+        and _review_login(r) == login
         and _order(r) < _order(statement)
         and _comment_attests(r, head)
     ]
     if not earlier:
         return ""
+    previous = max(earlier, key=_order)
     return (
         ". It supersedes the same login's attesting review at "
-        f"{max(earlier, key=_order).get('submitted_at')} although the head has not "
+        f"{previous.get('submitted_at')} (review ID {_review_id(previous)}) although the head has not "
         "changed; post a fresh plain marker review"
     )
 
 
 def _describe(review: dict[str, Any]) -> str:
-    return f"{_review_login(review)}'s review at {review.get('submitted_at')}"
+    # A deleted user's internal identity contains the raw ID. Display it only
+    # through _review_id, without changing how the reader groups reviews.
+    login = (review.get("user") or {}).get("login") or "<anonymous>"
+    return (
+        f"{login}'s review at {review.get('submitted_at')} "
+        f"(review ID {_review_id(review)})"
+    )
 
 
 def refusal_details(
@@ -1948,6 +2005,20 @@ def self_test() -> None:
         ("REVIEW_READY\nCode change needed.", False),
         ("REVIEW_READY\nA change is needed.", False),
         ("REVIEW_READY\nChanges required.", False),
+        # #16193: a subject word from the widened closed set is still filler.
+        (
+            "REVIEW_READY\nThe key is the same, so no cache version change is needed.",
+            True,
+        ),
+        ("REVIEW_READY\nNo test changes needed.", True),
+        ("REVIEW_READY\nNo schema change is required.", True),
+        ("REVIEW_READY\nCache version change is needed.", False),
+        ("REVIEW_READY\nNo cache version change needed. The build is red.", False),
+        ("REVIEW_READY\nNo findings and schema change needed.", False),
+        (
+            "SOURCE_REVIEW_READY\nNo cache version change is needed. REPAIR_REQUIRED.",
+            False,
+        ),
         ("REVIEW_READY\nRepairs required.", False),
         ("REVIEW_READY\nNo code change needed, but repairs required.", False),
         # #14355: the real #14117 line 6 is mid-line, followed by other sentences.
@@ -2509,6 +2580,18 @@ def self_test() -> None:
             "SOURCE_REVIEW_READY\nIt still fails when no string value carries the missing root",
             True,
         ),
+        # #17158: a standalone bare defect line refuses for every subject in
+        # the "still" list, not only tests, build and ci.
+        ("SOURCE_REVIEW_READY\nThe lane fails.", False),
+        ("SOURCE_REVIEW_READY\nThe check fails.", False),
+        ("SOURCE_REVIEW_READY\nThe job failed.", False),
+        ("SOURCE_REVIEW_READY\nThe suite is broken.", False),
+        ("SOURCE_REVIEW_READY\nThe pipeline is red.", False),
+        ("SOURCE_REVIEW_READY\nThe gate is incomplete.", False),
+        ("SOURCE_REVIEW_READY\nTests are failing.", False),
+        ("SOURCE_REVIEW_READY\nThe lane is not yet green.", False),
+        ("SOURCE_REVIEW_READY\nThe check has not passed.", False),
+        ("REVIEW_READY\nThe run fails.", False),
         # #15980: standalone defect lines, the subject-anchored form now covers
         # probe/fixture/golden/mutant/assertion.
         ("SOURCE_REVIEW_READY\nThe probe still fails.", False),
@@ -3376,8 +3459,9 @@ def main() -> int:
             )
             return 1
     carry_notes: list[str] = []
+    selected: list[dict[str, Any]] = []
     if not reviews_allow_source_attestation(
-        reviews, head=args.head, author=args.author, pull=pull
+        reviews, head=args.head, author=args.author, pull=pull, selected=selected
     ):
         facts: CommitFacts | None = None
         try:
@@ -3394,11 +3478,14 @@ def main() -> int:
         except ValueError as exc:
             carry_notes.append(f"commit facts are malformed ({exc})")
         if facts is not None:
-            carried, carry_notes = carried_attestation(reviews, head=args.head, facts=facts)
+            carried, carry_notes = carried_attestation(
+                reviews, head=args.head, facts=facts, selected=selected
+            )
             if carried is not None:
                 print(
-                    f"::notice::source review attestation for {carried} carried to {args.head} "
-                    "across base merges that leave the PR's change unchanged",
+                    f"::notice::source review attestation for {_log_safe(carried)} "
+                    f"carried to {_log_safe(args.head)} across base merges that leave "
+                    f"the PR's change unchanged, from {_attestation_source(selected)}",
                     file=sys.stderr,
                 )
                 return 0
@@ -3420,6 +3507,8 @@ def main() -> int:
         # refusal into a traceback, and review data is untrusted log text.
         try:
             details = refusal_details(reviews, head=args.head, pull=pull)
+        except _InvalidReviewId as exc:
+            details = [str(exc)]
         except Exception as exc:  # diagnostics never change the exit code
             details = [f"the refusal could not be explained ({type(exc).__name__})"]
         for detail in details + [f"main-merge carry: {note}" for note in carry_notes]:
@@ -3428,8 +3517,20 @@ def main() -> int:
                 file=sys.stderr,
             )
         return 1
+    print(
+        f"::notice::source review attestation for {_log_safe(args.head)} "
+        f"from {_attestation_source(selected)}",
+        file=sys.stderr,
+    )
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except _InvalidReviewId as exc:
+        print(
+            f"::error::source review attestation refused: {exc}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)

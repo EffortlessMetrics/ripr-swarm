@@ -249,6 +249,52 @@ fn a_package_or_unresolved_alias_mock_keeps_the_limit() -> Result<(), String> {
 }
 
 #[test]
+fn a_mock_of_a_package_that_exports_nothing_keeps_the_findings_own_reason() -> Result<(), String> {
+    // A module on the owner's path loads the marker, as Next.js server code does.
+    for marker in ["server-only", "client-only"] {
+        let labels = format!("import \"{marker}\";\n{LABELS}");
+        let overrides = [("src/labels.ts", labels.as_str())];
+        let unmocked = owner_finding_with("marker-unmocked", None, &overrides)?;
+        let mocked = owner_finding_with("marker", Some(marker), &overrides)?;
+        if mocked.static_limit.is_some()
+            || mocked.actionability != unmocked.actionability
+            || mocked.class != unmocked.class
+        {
+            return Err(format!(
+                "a mock of `{marker}` must leave the finding as without it: {unmocked:?} vs {mocked:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_marker_name_mapped_to_a_workspace_file_keeps_the_limit() -> Result<(), String> {
+    let labels = "import { trim } from \"server-only\";\nexport function trimmed(text: string): string {\n  return trim(text);\n}\n";
+    let finding = owner_finding_with(
+        "marker-mapped",
+        Some("server-only"),
+        &[
+            ("src/labels.ts", labels),
+            (
+                "src/shim.ts",
+                "export const trim = (text: string) => text.trim();\n",
+            ),
+            (
+                "tsconfig.json",
+                "{ \"compilerOptions\": { \"paths\": { \"server-only\": [\"./src/shim.ts\"] } } }\n",
+            ),
+        ],
+    )?;
+    if finding.static_limit.as_deref() != Some("mocked_module") {
+        return Err(format!(
+            "a mock of a workspace file named `server-only` must keep the limit, got {finding:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_mock_a_computed_load_on_the_owner_path_may_reach_keeps_the_limit() -> Result<(), String> {
     // `labels.ts`, on the owner's path, loads a handler through a template
     // specifier the text cannot resolve, so a mock of any handler may stand
@@ -362,6 +408,50 @@ fn a_mock_of_a_module_the_owner_imports_through_an_unnamed_runner_alias_keeps_th
     if finding.static_limit.as_deref() == Some("mocked_module") {
         return Err(format!(
             "control: with no alias config the store mock is off the owner's path, got {finding:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn kept_mocked_module_limitation_sample_points_at_the_mock_call_not_the_change()
+-> Result<(), String> {
+    let finding = owner_finding("onpath-sample", Some("./kinds"))?;
+    let sample = finding
+        .evidence
+        .iter()
+        .find(|line| {
+            line.starts_with("typescript_limitation_sample: typescript_mock_only_observer at ")
+        })
+        .ok_or_else(|| format!("missing limitation sample line: {:?}", finding.evidence))?;
+    if sample.contains(OWNER_FILE) {
+        return Err(format!(
+            "limitation sample must not point at the changed production line, got {sample}"
+        ));
+    }
+    if !sample.contains("src/view.test.ts:") {
+        return Err(format!(
+            "limitation sample must point at the declaring test file, got {sample}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn multiple_kept_mocks_pick_the_first_mock_call_by_file_and_line() -> Result<(), String> {
+    const VIEW_TWO_MOCKS: &str = "import { expect, test, vi } from \"vitest\";\nimport { remoteCount } from \"./view\";\n\nvi.mock(\"./labels\");\nvi.mock(\"./kinds\");\n\ntest(\"counts remote kinds from the store\", () => {\n  expect(remoteCount()).toBe(2);\n});\n";
+    let finding = owner_finding_with("two-mocks", None, &[("src/view.test.ts", VIEW_TWO_MOCKS)])?;
+    let sample = finding
+        .evidence
+        .iter()
+        .find(|line| {
+            line.starts_with("typescript_limitation_sample: typescript_mock_only_observer at ")
+        })
+        .ok_or_else(|| format!("missing limitation sample: {:?}", finding.evidence))?;
+    if sample != "typescript_limitation_sample: typescript_mock_only_observer at src/view.test.ts:4"
+    {
+        return Err(format!(
+            "deterministic mock-call selection must use the lexicographically first kept site, got {sample}"
         ));
     }
     Ok(())

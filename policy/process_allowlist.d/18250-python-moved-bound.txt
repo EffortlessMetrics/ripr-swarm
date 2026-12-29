@@ -1,0 +1,2 @@
+crates/ripr/tests/python_moved_bound.rs|Command::new|1|cli-tests|#18250: runs the built ripr binary (`check --diff`) against an isolated temp workspace to show a moved comparison constant is credited only by an input the old and the new comparison treat differently. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_moved_bound.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_session.py
   Suggested test: test_session_refresh
   Test node: tests/test_session.py::test_session_refresh
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_adversarial_attribute_sink_same_value_other_receiver/input && python -m pytest tests/test_session.py::test_session_refresh) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_adversarial_attribute_sink_same_value_other_receiver/input && python -m pytest tests/test_session.py::test_session_refresh)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with a field/object assertion for the missing check `self.status == "active"`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

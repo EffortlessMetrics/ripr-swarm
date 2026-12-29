@@ -124,21 +124,31 @@ fn an_input_that_separates_the_versions_stays_exposed_beside_prose() -> Result<(
 }
 
 #[test]
-fn a_second_real_call_outside_the_assertion_keeps_its_verdict() -> Result<(), String> {
+fn a_second_real_call_whose_value_is_used_keeps_its_verdict() -> Result<(), String> {
     // A call outside the assertion is code, not prose: the fold never saw its
     // input, so the equal-value reading still declines and the credit stays.
-    let cases = [
-        "println!(\"{}\", scale(4));\n        assert_eq!(scale(0), 0);",
-        "let _ = scale(4);\n        assert_eq!(scale(0), 0);",
-    ];
-    for body in cases {
-        let finding = return_value_finding(body)?;
-        let class = classification(&finding);
-        if class != "exposed" {
-            return Err(format!(
-                "expected the unchanged exposed reading for {body}, found {class}: {finding}"
-            ));
-        }
+    let body = "println!(\"{}\", scale(4));\n        assert_eq!(scale(0), 0);";
+    let finding = return_value_finding(body)?;
+    let class = classification(&finding);
+    if class != "exposed" {
+        return Err(format!(
+            "expected the unchanged exposed reading for {body}, found {class}: {finding}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_real_call_whose_value_is_discarded_adds_no_credit() -> Result<(), String> {
+    // Nothing reads `scale(4)`, and `scale(0)` is 0 on both versions, so the
+    // test passes before and after the edit (#19069).
+    let body = "let _ = scale(4);\n        assert_eq!(scale(0), 0);";
+    let finding = return_value_finding(body)?;
+    let class = classification(&finding);
+    if class != "weakly_exposed" {
+        return Err(format!(
+            "expected weakly_exposed for {body}, found {class}: {finding}"
+        ));
     }
     Ok(())
 }

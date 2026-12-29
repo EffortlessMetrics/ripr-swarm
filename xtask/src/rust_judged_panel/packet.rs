@@ -54,12 +54,12 @@ struct PortableIndex {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct PortableIndexEntry {
-    case_id: String,
-    packet_path: String,
+pub(crate) struct PortableIndexEntry {
+    pub(crate) case_id: String,
+    pub(crate) packet_path: String,
     packet_sha256: String,
     semantic_sha256: String,
-    attestation_path: String,
+    pub(crate) attestation_path: String,
     attestation_sha256: String,
 }
 
@@ -1282,13 +1282,7 @@ fn validate_host_evidence(
     Ok(())
 }
 
-fn validate_index_shape(
-    index: &PortableIndex,
-    current: &PortableCurrent,
-    manifest_sha256: &str,
-    subjects_sha256: &str,
-    expected_len: usize,
-) -> Result<(), String> {
+fn validate_index_header(index: &PortableIndex) -> Result<(), String> {
     require_eq(&index.schema_version, "0.1", "portable index schema")?;
     require_eq(
         &index.kind,
@@ -1300,6 +1294,43 @@ fn validate_index_shape(
         "complete",
         "portable publication state",
     )?;
+    Ok(())
+}
+
+/// A historical index binds its own inputs. Checking it against the active
+/// manifest or pointer would silently discard valid predecessor generations.
+pub(crate) fn retained_generation(generation: &Path) -> Result<Vec<PortableIndexEntry>, String> {
+    let index: PortableIndex =
+        read_strict_json(&generation.join("packet-index.json"), "retained index")?;
+    validate_index_header(&index)?;
+    let expected = generation_id(
+        &index.manifest_sha256,
+        &index.subjects_sha256,
+        &index.packets,
+    )?;
+    require_eq(
+        &index.generation_id,
+        &expected,
+        "retained generation identity",
+    )?;
+    if generation.file_name() != Some(std::ffi::OsStr::new(&expected)) {
+        return Err(format!(
+            "wrong generation directory: {}",
+            generation.display()
+        ));
+    }
+    validate_generation_files(generation, &index)?;
+    Ok(index.packets)
+}
+
+fn validate_index_shape(
+    index: &PortableIndex,
+    current: &PortableCurrent,
+    manifest_sha256: &str,
+    subjects_sha256: &str,
+    expected_len: usize,
+) -> Result<(), String> {
+    validate_index_header(index)?;
     require_eq(
         &index.generation_id,
         &current.generation_id,

@@ -1644,6 +1644,57 @@ fn limitation_names_the_producer_static_limit_ahead_of_readiness_gates() -> Resu
     Ok(())
 }
 
+/// #19934: MCP `ripr_get_top_limitation` recovery matches the human Static
+/// limitation block when the producer records route-specific Python guidance
+/// on `missing`; without that marker the kind-level next step still applies.
+#[test]
+fn python_static_limit_recovery_matches_human_route_guidance() -> Result<(), String> {
+    let mut limited = finding()?;
+    limited.language = Some(crate::domain::LanguageId::Python);
+    limited.class = crate::domain::ExposureClass::NoStaticPath;
+    limited.static_limit_kind =
+        Some(crate::domain::StaticLimitKind::PythonTransitiveReachUnresolved);
+    limited.missing = vec![format!(
+        "{} {}",
+        crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.0,
+        crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.1
+    )];
+    let item = GapItem::from_finding(&limited, Path::new("."))?;
+    let document = item.limitation_document("snapshot:sha256:abc");
+    assert_eq!(
+        limitation_field(&document, "reason")?,
+        crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.0
+    );
+    assert_eq!(
+        limitation_field(&document, "recovery")?,
+        crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.1
+    );
+    let cli = crate::output::human::render_finding(&limited);
+    assert!(
+        cli.contains(&format!(
+            "  Next: {}\n",
+            crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.1
+        )),
+        "{cli}"
+    );
+
+    // Negative control: same kind without the route-specific missing marker
+    // falls back to the kind-level vocabulary.
+    limited.missing = vec!["No related test path was established".to_string()];
+    let fallback = GapItem::from_finding(&limited, Path::new("."))?;
+    let document = fallback.limitation_document("snapshot:sha256:abc");
+    assert_eq!(
+        limitation_field(&document, "reason")?,
+        crate::domain::StaticLimitKind::PythonTransitiveReachUnresolved.describe()
+    );
+    assert_eq!(
+        limitation_field(&document, "recovery")?,
+        crate::domain::StaticLimitKind::PythonTransitiveReachUnresolved
+            .next_step_for_language(Some(crate::domain::LanguageId::Python))
+    );
+    Ok(())
+}
+
 /// Closed gap: an already-gripped `exposed` item's limitation says nothing
 /// remains to do, while an already-gripped non-exposed item keeps the
 /// edit-and-refresh recovery.

@@ -11,7 +11,7 @@ use super::super::discriminators::{
     python_keyword_argument_parts, split_python_constructor_call, top_level_colon,
     top_level_python_segments,
 };
-use super::literal_key;
+use super::{attribute_selector, literal_key};
 
 /// Joins a selector and one member below it. A unit separator cannot appear
 /// in a literal key the readers accept, so paths never collide with a key.
@@ -44,7 +44,9 @@ pub(super) fn value_members(value: &str) -> Option<Vec<(String, String)>> {
         let (_, args) = split_python_constructor_call(value)?;
         for segment in top_level_python_segments(args) {
             if let Some((name, member)) = python_keyword_argument_parts(segment) {
+                // Read by key (a `dict(..)` call) or by attribute (#18742).
                 members.push((name.to_string(), member.to_string()));
+                members.push((attribute_selector(name), member.to_string()));
             }
         }
     }

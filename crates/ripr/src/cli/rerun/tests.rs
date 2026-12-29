@@ -31,6 +31,7 @@ use crate::domain::{
 use crate::output::gap_decision_ledger::{GapAnchor, GapRecord};
 #[cfg(feature = "lang-typescript")]
 use crate::output::typescript_packet_projection::typescript_canonical_gap_id;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -840,7 +841,7 @@ fn verify_spec_fixture(
 ) -> crate::domain::CommandSpec {
     crate::domain::CommandSpec {
         schema_version: crate::domain::CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: command_id.to_string(),
+        command_id: crate::testing::fixture_command_id(command_id),
         role: crate::domain::CommandRole::Verify,
         execution_mode: crate::domain::CommandExecutionMode::Direct,
         program: "ripr".to_string(),
@@ -914,7 +915,7 @@ fn targeted_rerun_route_carries_typed_specs() -> Result<(), String> {
     );
     let receipt_spec = crate::domain::CommandSpec {
         schema_version: crate::domain::CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: "ripr:agent:receipt".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:receipt"),
         role: crate::domain::CommandRole::Receipt,
         authority_boundary: crate::domain::CommandAuthorityBoundary::ReceiptRouteOnly,
         display: "ripr agent receipt --json".to_string(),
@@ -1112,7 +1113,7 @@ fn conflicted_legacy_receipts_drop_the_typed_receipt_spec() -> Result<(), String
     );
     let receipt_spec = crate::domain::CommandSpec {
         schema_version: crate::domain::CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: "ripr:agent:receipt".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:receipt"),
         role: crate::domain::CommandRole::Receipt,
         authority_boundary: crate::domain::CommandAuthorityBoundary::ReceiptRouteOnly,
         display: "ripr agent receipt --json".to_string(),
@@ -1167,7 +1168,7 @@ fn conflicted_legacy_receipts_drop_the_typed_receipt_spec() -> Result<(), String
 fn typed_spec_divergence_from_legacy_strings_is_published_as_is() -> Result<(), String> {
     let verify_spec = crate::domain::CommandSpec {
         schema_version: crate::domain::CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: "ripr:agent:verify".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:verify"),
         role: crate::domain::CommandRole::Verify,
         execution_mode: crate::domain::CommandExecutionMode::Direct,
         program: "ripr".to_string(),
@@ -1936,6 +1937,7 @@ fn error_variant_entry() -> ClassifiedSeam {
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     let class = classify_seam(&seam, &evidence);
@@ -2570,4 +2572,45 @@ fn before_input_fingerprint_names_only_real_input_changes() -> Result<(), String
     assert_eq!(report.cache.invalidation_status, "not_available");
     assert!(report.cache.recomputation_reasons.is_empty());
     Ok(())
+}
+
+/// The human report prints ledger and file text; none of it adds a line or
+/// reaches the terminal as a control character.
+#[test]
+fn repository_text_stays_on_its_own_line_in_the_human_report() {
+    let report = super::report(
+        "current_state_only",
+        TargetedRerunSelector {
+            kind: "changed_test",
+            changed_test: Some("tests/a\nState: closed.rs".to_string()),
+            canonical_gap_id: Some("gap:\u{1b}[2K".to_string()),
+            gap_ledger: Some("l\r.json".to_string()),
+            matched_record_count: None,
+            recomputed_scope_count: None,
+            selected_test_count: 0,
+            direct_call_names: Vec::new(),
+        },
+        TargetedRerunCache {
+            schema_version: "ripr-targeted-rerun-cache-v1",
+            reuse_state: "full_reuse",
+            file_fact_status: String::new(),
+            hits: 0,
+            misses: 0,
+            corrupt_ignored: 0,
+            stores: 0,
+            store_errors: 0,
+            store_failures: Vec::new(),
+            store_failures_dropped: 0,
+            recomputation_reasons: Vec::new(),
+            invalidation_status: String::new(),
+            input_fingerprint: None,
+        },
+        Vec::new(),
+        None,
+        None,
+        Vec::new(),
+    );
+    let rendered = super::render_human(&report);
+    assert_eq!(rendered.matches("\nState:").count(), 0, "{rendered}");
+    assert!(!rendered.contains(['\u{1b}', '\r']), "{rendered:?}");
 }

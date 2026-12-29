@@ -169,10 +169,41 @@ where
 
 /// Availability in a test build: `Some(true)` is enabled, `Some(false)`
 /// disabled, and `None` unestablished. Unlike the test-only role query,
-/// this evaluates `test = true` and empty Boolean combinators. Feature,
-/// target and custom atoms stay unknown; no host configuration is guessed.
+/// this evaluates `test = true`, `miri = false` (only the Miri interpreter
+/// sets it) and empty Boolean combinators. Feature, target and custom atoms
+/// stay unknown; no host configuration is guessed.
 pub(crate) fn attribute_test_build_availability(attr_text: &str) -> Option<bool> {
     attribute_build_availability(attr_text, true)
+}
+
+/// Whether a `mod` declaration gate is an unevaluable plain `cfg` atom: a
+/// direct `#[cfg(..)]` whose test-build availability is [`None`], or a
+/// `#[cfg_attr(<P>, ..)]` whose `<P>` is known true in a test build and the
+/// attributes it introduces carry only an unevaluable effective `cfg` gate
+/// (for example `#[cfg_attr(all(), cfg(feature = ".."))]`).
+///
+/// `Some(true)` matches the `module_declaration_unestablished_gate` reader;
+/// `Some(false)` means no unevaluable `cfg` gate; [`None`] means provably
+/// off, malformed, an unestablished `cfg_attr` condition, or a nested or
+/// non-`cfg` introduction ripr cannot treat as that atom.
+pub(crate) fn attribute_carries_unestablished_cfg_gate(attr_text: &str) -> Option<bool> {
+    let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
+    let gated_shape = compact.starts_with("#[cfg(")
+        || compact.starts_with("#![cfg(")
+        || compact.starts_with("#[cfg_attr(")
+        || compact.starts_with("#![cfg_attr(");
+    match attribute_test_build_availability(attr_text) {
+        Some(true) => return gated_shape.then_some(false),
+        Some(false) => return None,
+        None => {}
+    }
+    if compact.starts_with("#[cfg(") || compact.starts_with("#![cfg(") {
+        return Some(true);
+    }
+    if gated_shape {
+        return cfg_attr_evaluable_unestablished_cfg_gate(attr_text);
+    }
+    None
 }
 
 /// Availability with the test atom fixed and target, feature and custom atoms unknown.
@@ -315,6 +346,64 @@ pub(crate) fn attribute_availability_with_features_off(
         },
         [Token::Word(name), ..] if name == "cfg" || name == "cfg_attr" || name == "r" => None,
         _ => Some(true),
+    }
+}
+
+/// Whether one `#[cfg(<predicate>)]` / `#![cfg(<predicate>)]` attribute is
+/// decided once every bare atom named in `off` is false (#19134): `Some(false)`
+/// compiled out, `Some(true)` compiled in, `None` when the attribute is not a
+/// plain `cfg`, is malformed, or still depends on another atom (`test`, a
+/// feature, a target, a custom name outside `off`). The caller owns the proof
+/// that the names in `off` are off.
+pub(crate) fn cfg_attribute_decided_with_atoms_off(
+    attr_text: &str,
+    off: &std::collections::BTreeSet<String>,
+) -> Option<bool> {
+    let positioned = positioned_tokens(attr_text)?;
+    let mut tokens: Vec<Token> = Vec::with_capacity(positioned.len());
+    for (index, current) in positioned.iter().enumerate() {
+        let bare_atom = !matches!(
+            positioned.get(index + 1).map(|next| &next.token),
+            Some(Token::Punct('=' | '('))
+        );
+        match &current.token {
+            Token::Word(word) if bare_atom && off.contains(word) => tokens.extend([
+                Token::Word("any".to_string()),
+                Token::Punct('('),
+                Token::Punct(')'),
+            ]),
+            token => tokens.push(token.clone()),
+        }
+    }
+    let body = match tokens.as_slice() {
+        [
+            Token::Punct('#'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ]
+        | [
+            Token::Punct('#'),
+            Token::Punct('!'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ] => body,
+        _ => return None,
+    };
+    match body {
+        [
+            Token::Word(cfg),
+            Token::Punct('('),
+            inner @ ..,
+            Token::Punct(')'),
+        ] if cfg == "cfg" && body_is_balanced(inner) => match availability_arguments(inner) {
+            Ok(parts) if parts.len() == 1 => availability_predicate_with(parts[0], 1, None)
+                .ok()
+                .flatten(),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -1020,6 +1109,9 @@ fn availability_predicate_with(
     }
     match tokens {
         [Token::Word(name)] if name == "test" => Ok(test),
+        // Only the Miri interpreter sets `miri`; the build a reader of `test`
+        // asks about is what Cargo compiles for `cargo test` or a library.
+        [Token::Word(name)] if name == "miri" && test.is_some() => Ok(Some(false)),
         [Token::Word(_)] | [Token::Word(_), Token::Punct('='), Token::Literal] => Ok(None),
         [
             Token::Word(name),
@@ -1055,6 +1147,63 @@ fn availability_all(values: &[Option<bool>]) -> Option<bool> {
         Some(true)
     } else {
         None
+    }
+}
+
+fn attribute_envelope_body(tokens: &[Token]) -> Option<&[Token]> {
+    match tokens {
+        [
+            Token::Punct('#'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ]
+        | [
+            Token::Punct('#'),
+            Token::Punct('!'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ] => Some(body),
+        _ => None,
+    }
+}
+
+fn cfg_attr_evaluable_unestablished_cfg_gate(attr_text: &str) -> Option<bool> {
+    let tokens: Vec<_> = positioned_tokens(attr_text)?
+        .into_iter()
+        .map(|positioned| positioned.token)
+        .collect();
+    let body = attribute_envelope_body(tokens.as_slice())?;
+    let [
+        Token::Word(name),
+        Token::Punct('('),
+        inner @ ..,
+        Token::Punct(')'),
+    ] = body
+    else {
+        return None;
+    };
+    if name != "cfg_attr" || !body_is_balanced(inner) {
+        return None;
+    }
+    let parts = availability_arguments(inner).ok()?;
+    let (condition, introduced) = parts.split_first()?;
+    if introduced.is_empty() {
+        return None;
+    }
+    if availability_predicate(condition, 0) != Ok(Some(true)) {
+        return None;
+    }
+    let introduced = introduced
+        .iter()
+        .map(|part| availability_attribute(part, 1, true))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    match availability_all(&introduced) {
+        None => Some(true),
+        Some(true) => Some(false),
+        Some(false) => None,
     }
 }
 
@@ -1203,9 +1352,20 @@ fn classify_predicate_at_depth(tokens: &[Token], depth: usize) -> CfgTestRequire
                     // unreadable operand stays unknown. The operand shares
                     // this frame's depth budget so chained `not`s cannot
                     // restart the recursion counter.
-                    match classify_predicate_at_depth(inner, depth) {
-                        Unknown => Unknown,
-                        _ => Independent,
+                    //
+                    // Reuse the operand's branch reading instead of
+                    // classifying `inner` again: a second walk per `not`
+                    // doubles the work at every level, so a 34-deep
+                    // `not(not(...))` chain never finished. `inner` with a
+                    // top-level comma never matched a readable shape, so
+                    // anything but exactly one operand stays unknown.
+                    if split_top_level_commas(inner).len() != 1 {
+                        return Unknown;
+                    }
+                    match branches.as_slice() {
+                        [Unknown] => Unknown,
+                        [_] => Independent,
+                        _ => Unknown,
                     }
                 }
                 _ => Unknown,
@@ -1327,6 +1487,48 @@ fn attribute_conditionally_introduces_path(attribute: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// The files the `path = ".."` attributes a `cfg_attr` introduces can name, in
+/// a build where its condition is not known false (#20309). `None` when the
+/// attribute cannot be read, or when a `path` in it is not one plain string
+/// literal, so the file it names is unknown.
+///
+/// Every `path = ".."` in the attribute counts, a `cfg` key of that name
+/// included: a reader that asks which files may be loaded can take one too
+/// many, never one too few.
+pub(crate) fn conditional_path_literals(attribute: &str) -> Option<Vec<String>> {
+    let tokens = positioned_tokens(attribute)?;
+    let plain: Vec<Token> = tokens.iter().map(|token| token.token.clone()).collect();
+    if let [
+        Token::Punct('#'),
+        Token::Punct('['),
+        Token::Word(name),
+        Token::Punct('('),
+        inner @ ..,
+        Token::Punct(')'),
+        Token::Punct(']'),
+    ] = plain.as_slice()
+        && name == "cfg_attr"
+        && let Some(condition) = split_top_level_commas(inner).first()
+        && availability_predicate(condition, 0) == Ok(Some(false))
+    {
+        return Some(Vec::new());
+    }
+    let mut literals = Vec::new();
+    for (at, token) in plain.iter().enumerate() {
+        if !matches!(token, Token::Word(name) if rust_ident_name(name) == "path") {
+            continue;
+        }
+        let (Some(Token::Punct('=')), Some(Token::Literal), Some(Token::Punct(',' | ')'))) =
+            (plain.get(at + 1), plain.get(at + 2), plain.get(at + 3))
+        else {
+            return None;
+        };
+        let literal = preservation_string_literal(attribute, tokens.get(at + 2)?.offset)?;
+        literals.push(preservation_string_value(literal)?);
+    }
+    (!literals.is_empty()).then_some(literals)
 }
 
 /// Walks `cfg_attr(condition, introduced...)` argument tokens at a bounded

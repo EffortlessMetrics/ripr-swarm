@@ -8,7 +8,9 @@
 //! A golden written before the change therefore matches the new output, in
 //! whichever order the wording PR and the queued fixture PRs land, and every
 //! other difference (including output that regresses to `old`) is still drift.
-//! JSON surfaces never migrate: their text is a contract.
+//! JSON surfaces never migrate: their text is a contract. Migration is check
+//! equivalence only; bless planning still sees the canonical-byte change so an
+//! explicit bless can drain old wording without first deleting the entry.
 //!
 //! Draining: once the queue has turned over, a sweep PR re-blesses the goldens
 //! that still carry `old` and deletes the entry. Keep the table short.
@@ -21,6 +23,21 @@
 //! accepts the actual line only when it is the same line with that span
 //! replaced by one of `new`. Every other line must still be identical (after
 //! the plain entries above), so a rule cannot hide unrelated drift.
+//!
+//! Lift rule (#20589): a selected gap's `Next step` line moved up into the
+//! place of the pointer line that named it. The new line is another line of
+//! the same golden, so `next_step_lift.rs` rewrites the block itself.
+//!
+//! Compaction rule (#20589): several report-wide lines lost the parts another
+//! line already states. `human_compaction.rs` rewrites them from the numbers
+//! and reasons on the golden's own lines.
+//!
+//! Split rules (#17363): the Python verify-command migration cannot be a
+//! plain or line rule because the command carries both a fixture root and a
+//! test selector, and one old line becomes two output lines. The narrow
+//! matcher below rewrites only an exact Bash verify-command line carrying a
+//! trailing confidence into the bare command plus its adjacent confidence
+//! line. Every other line must still be identical after all migrations.
 
 /// One approved wording change. `old` and `new` are exact text, `old` at least
 /// 24 bytes, chosen so they cannot alias unrelated lines.
@@ -48,6 +65,31 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         old: "the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the",
         new: "the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the",
     },
+    // #17336: when every no-path finding is an analyzer limitation, the closing
+    // Note no longer ends by asking for co-located tests. The text is pinned
+    // with its line wrap, which every affected golden shares.
+    WordingMigration {
+        issue: 17336,
+        old: "static model does not yet trace; if\n  none does, add co-located tests that observe the changed behavior.",
+        new: "static model does not yet trace;\n  tests through the public API cannot close ripr's tracing limitation, so add a test only if an\n  independent check (for example running the real tests) confirms none does.",
+    },
+    // #21410: the `mocked_module` text no longer claims that the changed code
+    // itself is mocked. The step is pinned plain and with its line wrap.
+    WordingMigration {
+        issue: 21410,
+        old: "A mocked module replaces the real implementation, so a passing test may not observe the actual changed behavior.",
+        new: "A related test replaces a module with a mock, so a passing test may not observe the actual changed behavior.",
+    },
+    WordingMigration {
+        issue: 21410,
+        old: "Add a test that runs the real implementation, with no mock replacing the changed module, and assert on its result.",
+        new: "Assert the exact result that the mocked data should give, or, if the mock replaces the changed code itself, add a test that runs the real code.",
+    },
+    WordingMigration {
+        issue: 21410,
+        old: "Add a test that runs the\n    real implementation, with no mock replacing the changed module, and assert on its result; no\n    actionable repair packet is emitted",
+        new: "Assert the exact result\n    that the mocked data should give, or, if the mock replaces the changed code itself, add a test\n    that runs the real code; no actionable repair packet is emitted",
+    },
     // #17363: a startable preview finding read from a bare `--diff` names the
     // missing base instead of the incomplete-packet reason.
     WordingMigration {
@@ -59,6 +101,34 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         issue: 17363,
         old: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
         new: "no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this JavaScript finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints",
+    },
+    // #18905: a reach-family static limitation's own `Next:` replaces the
+    // generic `transitive_reach_unresolved` line in `Stop reasons:`.
+    WordingMigration {
+        issue: 18905,
+        old: "(transitive_reach_unresolved)\n    Next: Call the changed owner directly from a test if tests can name it; if it is private or reached only through private helpers, ripr cannot finish the call chain, so the edge can stay unresolved even with an exact assertion.\n",
+        new: "(transitive_reach_unresolved)\n",
+    },
+    // #18347: a finding with no test path asks for inspection of existing test
+    // calls first, as its Next step does.
+    WordingMigration {
+        issue: 18347,
+        old: "no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
+        new: "no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`",
+    },
+    WordingMigration {
+        issue: 18347,
+        old: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
+        new: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`",
+    },
+    // #11619: the error-path Missing check and Hidden-list reason name what
+    // a test asserts. The TypeScript and Python advice lines it also rewords
+    // wrap or are cut at a different point, so an exact-text entry cannot
+    // carry them; those goldens are rare and re-bless directly.
+    WordingMigration {
+        issue: 11619,
+        old: "No exact error variant discriminator was detected",
+        new: "No assertion of the exact error variant was detected",
     },
 ];
 
@@ -91,6 +161,19 @@ pub(super) const LINE_MIGRATIONS: &[LineMigration] = &[
     },
 ];
 
+/// One approved one-to-two-line migration. The transformation is intentionally
+/// specific because the command text carries variable root and selector data.
+pub(super) struct VerifyConfidenceSplitMigration {
+    /// The issue or PR that changed the wording, for the sweep.
+    pub(super) issue: u32,
+}
+
+/// Active verify-confidence split rules, oldest first.
+pub(super) const VERIFY_CONFIDENCE_SPLIT_MIGRATIONS: &[VerifyConfidenceSplitMigration] = &[
+    // #17363: confidence moved out of executable Python Bash verify commands.
+    VerifyConfidenceSplitMigration { issue: 17363 },
+];
+
 fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<String> {
     let mut text: Option<String> = None;
     for migration in migrations {
@@ -104,6 +187,70 @@ fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<Strin
         }
     }
     text
+}
+
+/// Split one old Python Bash verify-command line into the executable command
+/// and its adjacent confidence line. The command shape stays narrow so a
+/// lookalike sentence cannot migrate.
+fn split_verify_confidence_line(line: &str) -> Option<(String, String)> {
+    let (before_confidence, confidence) = line.rsplit_once(" (")?;
+    let confidence = confidence.strip_suffix(')')?;
+    if !matches!(confidence, "high" | "medium" | "low") {
+        return None;
+    }
+    let (command, confidence_label) =
+        if let Some(command) = before_confidence.strip_prefix("  Verify command (Bash): ") {
+            (command, "  Verify confidence: ")
+        } else {
+            let command = before_confidence.strip_prefix("  verify (Bash): ")?;
+            (command, "  verify confidence: ")
+        };
+    if !command.starts_with("(cd -P -- ")
+        || !command.contains(" && python -m pytest ")
+        || !command.ends_with(')')
+    {
+        return None;
+    }
+    Some((
+        before_confidence.to_string(),
+        format!("{confidence_label}{confidence}"),
+    ))
+}
+
+fn migrate_verify_confidence_splits_with(
+    migrations: &[VerifyConfidenceSplitMigration],
+    expected: &str,
+) -> Option<String> {
+    if !migrations.iter().any(|migration| migration.issue != 0) {
+        return None;
+    }
+    let mut applied = false;
+    let mut lines = Vec::new();
+    for line in expected.split('\n') {
+        if let Some((command, confidence)) = split_verify_confidence_line(line) {
+            lines.push(command);
+            lines.push(confidence);
+            applied = true;
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    applied.then(|| lines.join("\n"))
+}
+
+fn lifted(expected: &str) -> String {
+    super::next_step_lift::lift_next_steps(expected).unwrap_or_else(|| expected.to_string())
+}
+
+/// `expected` as the current renderer words it, for the drift message. When an
+/// old golden differs in one real line, comparing the raw text named the first
+/// line this module already accepts and hid the one that failed (#20589).
+pub(super) fn in_current_wording(surface: &str, expected: &str) -> String {
+    if surface == "human.txt" {
+        super::human_compaction::compact(&lifted(expected))
+    } else {
+        expected.to_string()
+    }
 }
 
 /// Whether `expected` (already normalized) matches `actual` only through the
@@ -128,7 +275,48 @@ fn matches_with(
     if surface.ends_with(".json") {
         return false;
     }
-    let migrated = migrate_with(migrations, expected);
+    if matches_tables(migrations, line_migrations, surface, expected, actual) {
+        return true;
+    }
+    if surface != "human.txt" {
+        return false;
+    }
+    // #20589: the default human screen says each thing once. The rewritten
+    // golden is compared exactly first and only then through the tables: a
+    // plain entry whose old text some runs still print (#17336) would
+    // otherwise rewrite a line that needs no change. A table entry can also
+    // replace the reason the compaction reads, so both orders are tried.
+    let lifted = lifted(expected);
+    let mut candidates = vec![super::human_compaction::compact(&lifted)];
+    if let Some(migrated) = migrate_with(migrations, &lifted) {
+        candidates.push(super::human_compaction::compact(&migrated));
+    }
+    candidates.push(lifted);
+    candidates.iter().any(|candidate| {
+        candidate != expected
+            && (candidate == actual
+                || matches_tables(migrations, line_migrations, surface, candidate, actual))
+    })
+}
+
+fn matches_tables(
+    migrations: &[WordingMigration],
+    line_migrations: &[LineMigration],
+    surface: &str,
+    expected: &str,
+    actual: &str,
+) -> bool {
+    let plain_migrated = migrate_with(migrations, expected);
+    let split_migrations = if matches!(surface, "human.txt" | "human-full.txt") {
+        VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
+    } else {
+        &[]
+    };
+    let split_migrated = {
+        let after_plain = plain_migrated.as_deref().unwrap_or(expected);
+        migrate_verify_confidence_splits_with(split_migrations, after_plain)
+    };
+    let migrated = split_migrated.or(plain_migrated);
     if migrated.as_deref() == Some(actual) {
         return true;
     }
@@ -262,6 +450,27 @@ mod tests {
     fn active_table_is_well_formed() {
         assert_eq!(table_problems(WORDING_MIGRATIONS), Vec::<String>::new());
         assert_eq!(line_table_problems(LINE_MIGRATIONS), Vec::<String>::new());
+        assert!(
+            VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
+                .iter()
+                .all(|migration| migration.issue != 0)
+        );
+    }
+
+    /// The stub's inputs line had a drain rule until every golden pinned it
+    /// (#20283). A golden without the line is drift now, under either heading.
+    #[test]
+    fn a_golden_without_the_stub_inputs_line_is_drift() {
+        for heading in [
+            "Write a test for it:",
+            "If no existing test covers it, start one:",
+        ] {
+            let old = format!("{heading}\n  ripr agent stub --at src/lib.rs:2\n");
+            let new = format!(
+                "{heading}\n  Inputs from the changed code: n = 10\n  ripr agent stub --at src/lib.rs:2\n"
+            );
+            assert!(!matches_after_migration("human.txt", &old, &new));
+        }
     }
 
     const PREFIX: &str = "covers Rust files only, so this Python finding in `";
@@ -277,6 +486,32 @@ mod tests {
 
     fn old_line(path: &str) -> String {
         format!("  no repair start offered: {PREFIX}{path}{SUFFIX}")
+    }
+
+    const VERIFY_COMMAND: &str =
+        "(cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)";
+
+    fn old_verify_line(uppercase: bool, confidence: &str) -> String {
+        let label = if uppercase {
+            "Verify command"
+        } else {
+            "verify"
+        };
+        format!("  {label} (Bash): {VERIFY_COMMAND} ({confidence})")
+    }
+
+    fn new_verify_lines(uppercase: bool, confidence: &str) -> String {
+        let command_label = if uppercase {
+            "Verify command"
+        } else {
+            "verify"
+        };
+        let confidence_label = if uppercase {
+            "Verify confidence"
+        } else {
+            "verify confidence"
+        };
+        format!("  {command_label} (Bash): {VERIFY_COMMAND}\n  {confidence_label}: {confidence}")
     }
 
     #[test]
@@ -345,6 +580,87 @@ mod tests {
     }
 
     #[test]
+    fn verify_confidence_split_migration_accepts_the_exact_line_split() {
+        for (uppercase, confidence) in [(true, "high"), (false, "medium")] {
+            let old = old_verify_line(uppercase, confidence);
+            let new = new_verify_lines(uppercase, confidence);
+            let expected = format!("head\n{old}\ntail\n");
+            let actual = format!("head\n{new}\ntail\n");
+            assert!(
+                matches_with(&[], &[], "human.txt", &expected, &actual),
+                "uppercase={uppercase} confidence={confidence}"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_confidence_split_migration_applies_every_occurrence() {
+        let first = old_verify_line(true, "high");
+        let second = old_verify_line(false, "high");
+        let expected = format!("head\n{first}\nmiddle\n{second}\ntail\n");
+        let actual = format!(
+            "head\n{}\nmiddle\n{}\ntail\n",
+            new_verify_lines(true, "high"),
+            new_verify_lines(false, "high")
+        );
+        assert!(matches_with(&[], &[], "human.txt", &expected, &actual));
+    }
+
+    #[test]
+    fn verify_confidence_split_migration_never_hides_other_drift() {
+        let old = old_verify_line(true, "high");
+        let new = new_verify_lines(true, "high");
+        let command = format!("  Verify command (Bash): {VERIFY_COMMAND}");
+        let expected = format!("head\n{old}\ntail\n");
+        for (name, actual) in [
+            ("missing confidence", format!("head\n{command}\ntail\n")),
+            (
+                "wrong confidence",
+                format!("head\n{command}\n  Verify confidence: low\ntail\n"),
+            ),
+            (
+                "wrong confidence label",
+                format!("head\n{command}\n  verify confidence: high\ntail\n"),
+            ),
+            ("extra line", format!("head\n{new}\nextra\ntail\n")),
+            ("unrelated drift", format!("head changed\n{new}\ntail\n")),
+        ] {
+            assert!(
+                !matches_with(&[], &[], "human.txt", &expected, &actual),
+                "{name}"
+            );
+        }
+        let split_actual = format!("head\n{new}\ntail\n");
+        assert!(!matches_with(
+            &[],
+            &[],
+            "check.json",
+            &expected,
+            &split_actual
+        ));
+        assert!(!matches_with(
+            &[],
+            &[],
+            "github.txt",
+            &expected,
+            &split_actual
+        ));
+        let lookalike = "  Verify command (Bash): echo hi (high)";
+        let expected = format!("head\n{lookalike}\ntail\n");
+        let actual = "head\n  Verify command (Bash): echo hi\n  Verify confidence: high\ntail\n";
+        assert!(!matches_with(&[], &[], "human.txt", &expected, actual));
+    }
+
+    #[test]
+    fn verify_confidence_split_composes_with_plain_and_line_migrations() {
+        let verify_old = old_verify_line(false, "high");
+        let verify_new = new_verify_lines(false, "high");
+        let expected = format!("{OLD}\n{verify_old}\n{}\n", old_line("src/lib.py"));
+        let actual = format!("{NEW}\n{verify_new}\n  no repair start offered: {NEW_A}\n");
+        assert!(matches_with(ONE, RULE, "human.txt", &expected, &actual));
+    }
+
+    #[test]
     fn line_table_checks_refuse_weak_rules() {
         let weak = [
             LineMigration {
@@ -397,6 +713,63 @@ mod tests {
             "agent-context.md",
             &expected,
             &actual
+        ));
+    }
+
+    /// #20589: an old golden's pointer line and lower `Next step` match the
+    /// new output on `human.txt` only, alone or with a plain entry, and the
+    /// old layout coming back is drift.
+    #[test]
+    fn next_step_lift_applies_on_the_default_human_surface_only() {
+        let pointer = super::super::next_step_lift::POINTER_LINES[0];
+        let expected = format!(
+            "Start here:\n{pointer}\n  File: ./a.rs:2\n  Next step: Add a test\n  Evidence: reach yes\n\n  no repair start offered: ({OLD})\n"
+        );
+        let actual = format!(
+            "Start here:\n  Next step: Add a test\n  File: ./a.rs:2\n  Evidence: reach yes\n\n  no repair start offered: ({NEW})\n"
+        );
+        assert!(matches_with(ONE, &[], "human.txt", &expected, &actual));
+        let lift_only_expected = expected.replace(OLD, NEW);
+        assert!(matches_with(
+            &[],
+            &[],
+            "human.txt",
+            &lift_only_expected,
+            &actual
+        ));
+        assert!(!matches_with(
+            ONE,
+            &[],
+            "human-full.txt",
+            &expected,
+            &actual
+        ));
+        assert!(!matches_with(ONE, &[], "check.json", &expected, &actual));
+        assert!(!matches_with(
+            &[],
+            &[],
+            "human.txt",
+            &lift_only_expected,
+            &lift_only_expected
+        ));
+        // A plain entry whose old text the output still prints must not
+        // stop a golden that needs only the lift.
+        let still_old = actual.replace(NEW, OLD);
+        let still_old_expected = expected.clone();
+        assert!(matches_with(
+            ONE,
+            &[],
+            "human.txt",
+            &still_old_expected,
+            &still_old
+        ));
+        let other_drift = actual.replace("./a.rs:2", "./a.rs:3");
+        assert!(!matches_with(
+            ONE,
+            &[],
+            "human.txt",
+            &expected,
+            &other_drift
         ));
     }
 

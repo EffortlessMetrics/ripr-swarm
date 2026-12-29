@@ -33,7 +33,10 @@ jobs:
 ```
 
 Replace the placeholder with the tag of ripr 0.11.0 or later (`v0.11.0`), or
-a commit SHA; earlier release tags do not contain the Action.
+a commit SHA; earlier release tags do not contain the Action. A commit SHA
+installs the release that the Action's `version` input defaults to at that
+commit, which can be older than the commit itself; set `with: { version: ... }`
+to a published release to choose another.
 It handles the default shallow checkout, caches analysis, prints the report to
 the job log and summary, and fails only when ripr could not complete. Details:
 [CI strategy](CI.md#composite-action-ripr-check).
@@ -90,9 +93,15 @@ Details: [CI strategy](CI.md), generated workflow section.
 What to expect on the first pull request:
 
 - **Where the result is.** The `RIPR advisory reports` check. Read its job
-  summary first, then the `ripr-reports` artifact it links. On a
-  same-repository pull request with Rust findings the workflow also posts
-  one summary comment and updates it on every push.
+  summary first, then the `ripr-reports` artifact it links. By default, the
+  workflow posts one summary comment for eligible findings and updates it
+  on later pushes to the same pull request. Fork and Dependabot pull
+  requests skip the comment.
+- **Which findings appear.** A pull request that changes only Python,
+  TypeScript or JavaScript can get a summary comment and changed-line
+  annotations. If it also changes Rust production code, those two surfaces
+  show Rust findings. Look for the other languages in the job summary and
+  in `ripr/pr/check.json` in the artifact.
 - **Permissions.** The workflow asks for three, and two are optional:
 
   | Permission | Used for | To do without it |
@@ -102,8 +111,9 @@ What to expect on the first pull request:
   | `security-events: write` | SARIF upload to code scanning | set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow, then delete the line |
 
 - **Time.** About a minute on a small repository. The workflow checks out
-  the full history (`fetch-depth: 0`) to compare with the base branch, so on a
-  large repository the checkout is most of that.
+  one commit, and its `Install ripr` step (`fetch-base: true`) fetches only
+  the branch it compares with and as much history as the two sides need to
+  meet, so a large repository does not pay for every branch's full history.
 - **Cache.** As for the Action: reused on later pushes to the same pull
   request.
 
@@ -139,16 +149,18 @@ to stop those comments.
 ## 3. Create a baseline
 
 Download the `ripr-reports` artifact from a representative `visible-only` run,
-then checkpoint its reviewed gate decision:
+then checkpoint its reviewed gate decision. Inside the artifact the file is
+`ripr/reports/gate-decision.json` (the workflow writes it under `target/`).
+With the GitHub CLI, using the run's ID:
 
 ```bash
+gh run download RUN_ID --name ripr-reports --dir /tmp/ripr-reports
 ripr baseline create \
-  --from target/ripr/reports/gate-decision.json \
+  --from /tmp/ripr-reports/ripr/reports/gate-decision.json \
   --out .ripr/gate-baseline.json
 ```
 
-`--from` is the downloaded `gate-decision.json`; the path above is where the
-workflow writes it. The command refuses to overwrite an existing output unless
+The command refuses to overwrite an existing output unless
 `--force` is passed. Review `.ripr/gate-baseline.json` before committing it in
 its own PR, still in `visible-only`. The baseline is scoped to
 the pull request the decision came from. To checkpoint the whole repository
@@ -225,12 +237,35 @@ without blocking, which is the input for step 3.
 complete, bounded repair route. If a new gap shows as `advisory` with a reason
 such as `incomplete_repair_route: missing repair_target`, nothing is wrong with
 the workflow: the gate names the fields it could not fill and stays advisory
-rather than block on a repair it cannot describe. `repair_target` is the nearest
-strong existing test to imitate (or a production caller), so a repository whose
-only related tests are weak, such as `assert!(f(1) > 0)`, will not block until
-a stronger test exists. Open `gate-decision.md` for the exact reason on each
-candidate. The same applies when a test changed in the pull request next to the
-gap: that candidate stays advisory with the reason stated.
+rather than block on a repair it cannot describe. `repair_target` is a strong
+related test or a production caller to work from, or, when the related tests
+are only weak, such as `assert!(f(1) > 0)`, a new test location that ripr
+proposes (`kind: proposed`). In Rust, weak tests of that kind therefore do not
+keep a gap advisory. For that example's boundary change:
+
+| Mode | Result for the new Rust gap |
+| --- | --- |
+| `visible-only` | `advisory`; never blocks on findings |
+| `acknowledgeable` | `blocked`, unless the pull request carries the waiver label |
+| `baseline-check` | `blocked`, unless the baseline already holds the gap |
+| `calibrated-gate` (needs a baseline) | `advisory` without calibration input; a new gap blocks only when supplied calibration supports it |
+
+`calibrated-gate` also blocks, with no calibration input, when a changed Rust
+file could not be parsed, or when a changed file is missing from the working
+tree ([exit codes](EXIT_CODES.md)). A Python or TypeScript file with a syntax
+error did not block it in our runs: the gate reported `pass`. The same boundary change in Python and in
+TypeScript (preview analysis) was reported by `ripr check` but gave the gate
+nothing to evaluate: `advisory` in `visible-only` and `pass` in the other three
+modes.
+
+Two Rust cases stayed out of the blocking set in enforcing modes: a crate with
+no tests at all (`advisory`, `missing repair_target`, because ripr does not
+propose a target for a first test), and a test that only calls the changed
+function and asserts nothing (`suppressed`, `static_limitation`). Once the crate
+has any test module or test file, a gap in a function no test reaches blocks like
+the rest. A gap also stays advisory, with the reason stated, when a test changed
+next to it in the pull request. Open `gate-decision.md` for the exact reason on
+each candidate.
 
 ## When the summary says `blocked`
 
@@ -239,8 +274,10 @@ not that the pull request is blocked. The summary gives the reason on the next
 lines:
 
 - `Reason:` names a base branch that is not in the checkout. The generated
-  workflow checks out with `fetch-depth: 0`; a shallow checkout (a lower
-  `fetch-depth`, or another checkout action) cannot compare against the base.
+  workflow's `Install ripr` step fetches it (`fetch-base: true`); a workflow
+  without that line, or a run whose step warned that it could not fetch the
+  base, cannot compare against it. Setting `fetch-depth: 0` on the checkout
+  also repairs it.
 - `No pull request in this run` appears on a manual run (`workflow_dispatch`).
   Repository-wide reports do not need a pull request; the changed-behavior
   findings do.
@@ -279,16 +316,27 @@ the job summary state the cause and, for a setup problem, the way out.
 
 ## GitLab merge requests
 
+If `ripr init --ci gitlab` says your build is a development version, the
+pipeline it writes installs ripr 0.10.0, the latest published release. It
+leaves `--check-output` off `ripr review-comments`, because that release rejects
+the flag, so the command analyzes the diff again itself. Once the newer release
+is published, upgrade ripr and run the `ripr init --ci gitlab --force` command
+the note prints, then review the diff.
+
 Steps 2 to 4 above are GitHub-only: they use the GitHub workflow's `RIPR_GATE_MODE`
 and `RIPR_GATE_BASELINE` variables. For GitLab, `ripr init --ci gitlab` writes
 `.gitlab-ci.yml` with one `ripr-advisory` job that runs only on merge-request
 pipelines and has `allow_failure: true`, so it never blocks a merge request. It
 runs `ripr check` and `ripr review-comments` and keeps `target/ripr/` as a job
-artifact for 14 days. It does not post merge-request comments, render SARIF, or
-configure gate modes. For a merge request from a fork, it fetches the target
+artifact for 14 days. If the repository already has its own `.gitlab-ci.yml`,
+init writes nothing and tells you how to add the job from a separate file with
+`include:`; `--force` would replace your whole pipeline. It does not post merge-request comments, render SARIF, or
+configure gate modes. A `.gitlab-ci.yml` that pins 0.10.0 and passes
+`--check-output` fails at that line without failing the pipeline: remove the flag
+and its path from the line. For a merge request from a fork, it fetches the target
 project's branch as the diff base. It needs no secrets (only public release downloads), so
 keep protected CI/CD variables out of merge-request pipelines. To turn it off, delete
-the `ripr-advisory` job from `.gitlab-ci.yml`; "Rolling back" below is GitHub-only.
+the `ripr-advisory` job (or its `include:` entry) from `.gitlab-ci.yml`; "Rolling back" below is GitHub-only.
 Details: [CI strategy](CI.md).
 
 ## Rolling back

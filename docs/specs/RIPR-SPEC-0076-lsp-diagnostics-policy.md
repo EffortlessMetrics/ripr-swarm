@@ -96,10 +96,20 @@ lack a complete repair packet by definition.
 
 A configured `warning` on base-side evidence, or on a `weakly_exposed` or
 `reachable_unrevealed` finding whose reach is not established (reach not
-`yes`, or callee-only), is INFORMATION. This is the effective severity the
+`yes`, or callee-only), or on an `infection_unknown` finding whose reach is not
+`yes` (#18971), is INFORMATION. This is the effective severity the
 human report, GitHub annotations and SARIF use (`output::finding_severity`,
 RIPR-SPEC-0008), so the editor does not show a Warning for a finding CI
 reports as a `notice` (#17756). Established reach keeps the configured level.
+
+Base-side evidence is then published as HINT, whatever level is configured
+(#21212). Its own text says it recommends no test change, and editors sort the
+Problems list by severity and line, so at INFORMATION a removed line stood above
+the live finding next to it. Only the `full` profile publishes these rows.
+`off` still publishes nothing, and the JSON, GitHub and SARIF levels are
+unchanged. A canonical group is a HINT when every finding in it is base-side,
+also when their classes differ. With a current finding in it, a group that
+mixes classes stays INFORMATION, and no such group is published as HINT.
 
 **Gap-record diagnostics** (`gap_record_diagnostic_severity`):
 
@@ -146,6 +156,14 @@ equal in every field except identity and the probe-family seeding (`id`,
 facts, related tests, next step, static-limit and currentness state included.
 Any differing site or repair signal keeps findings separate; every probe stays
 listed in `data.raw_findings` with `group_reason` `same_site_and_repair_signal`.
+
+A diagnostic's `data` carries at most eight related tests per finding, the
+headline test first, and the per-test evidence lines of the first three
+(#21107).
+`related_tests_total` and `evidence_omitted` keep the full counts. Without the
+cap one heavily tested finding fills the document's byte budget and the other
+findings of the file are dropped.
+
 The grouping owner is `canonical_group_members`, shared by publication, counts
 and withheld disclosure; actionability is unchanged.
 
@@ -200,7 +218,7 @@ and status surfaces, and it cannot authorize full-run gap diagnostics.
 
 - Spec registered in `docs/specs/README.md` and `policy/doc-artifacts.toml`.
 - 7 reject-list tests in
-  `crates/ripr/src/lsp/diagnostics.rs::diagnostic_policy_tests`.
+  `crates/ripr/src/lsp/diagnostics/diagnostic_policy_tests.rs`.
 
 ## Acceptance Examples
 

@@ -10,8 +10,8 @@
 //! in-memory sink remains for tests that do not need recovery. Command authority is
 //! checked inside the execution loop, not preflighted. Manifest, repository and
 //! tool identity are caller-declared, not bound to a trusted current authority.
-//! The retry helper retries only the first subject (#13033). These must be
-//! repaired before the wiring leaf: #13528 (preflight), #13529 (trusted identity).
+//! These must be repaired before the wiring leaf: #13528 (preflight),
+//! #13529 (trusted identity).
 
 #![cfg_attr(
     not(test),
@@ -673,6 +673,40 @@ pub(crate) fn termination_succeeded(termination: &ShadowCommandTerminationV1) ->
     matches!(termination, ShadowCommandTerminationV1::Exited { code: 0 })
 }
 
+fn apply_same_command_retry<A: ShadowCommandAdapter>(
+    mut execution: FullVerificationExecutionV1,
+    adapter: &A,
+    command_line: &str,
+    working_directory: &str,
+    tool_identity: &str,
+    environment_class: &str,
+) -> FullVerificationExecutionV1 {
+    let first = execution.clone();
+    let retry_observation = adapter.run(
+        command_line,
+        working_directory,
+        tool_identity,
+        environment_class,
+    );
+    execution.first_attempt_retained = true;
+    execution.first_attempt_termination = Some(first.termination.clone());
+    execution.first_attempt_detail = first.detail.clone();
+    execution.retry_attempt = 1;
+    execution.observed = retry_observation.observed.clone();
+    execution.termination = retry_observation.termination.clone();
+    execution.terminal_observation = retry_observation.terminal_observation;
+    execution.detail = bound_shadow_text(&retry_observation.detail, SHADOW_DETAIL_MAX_CHARS);
+    execution.output = retry_observation.output.clone();
+    execution.elapsed_ms = first
+        .elapsed_ms
+        .saturating_add(retry_observation.elapsed_ms);
+    execution.terminal_state = classify_terminal_state(
+        retry_observation.terminal_observation,
+        &retry_observation.termination,
+    );
+    execution
+}
+
 fn execution_from_observation(
     declared_command_line: &str,
     observation: &ShadowCommandObservationV1,
@@ -833,6 +867,7 @@ pub(crate) fn execute_verification_allocation_shadow_with_parts<
     commit_sink: &mut S,
     cleanup: &C,
     options: &VerificationAllocationShadowRunOptionsV1,
+    retry_same_command: bool,
 ) -> Result<VerificationAllocationShadowReceiptV1, String> {
     validate_manifest(manifest)?;
     if !options.expected_tool_identity.is_empty()
@@ -871,10 +906,21 @@ pub(crate) fn execute_verification_allocation_shadow_with_parts<
             &manifest.tool_identity,
             &manifest.environment_class,
         );
+        let mut full_verification = execution_from_observation(&command_line, &observation);
+        if retry_same_command && !termination_succeeded(&full_verification.termination) {
+            full_verification = apply_same_command_retry(
+                full_verification,
+                adapter,
+                &command_line,
+                &manifest.working_directory,
+                &manifest.tool_identity,
+                &manifest.environment_class,
+            );
+        }
         subject_rows.push(ShadowSubjectReceiptV1 {
             subject_id: entry.subject_id.clone(),
             recommendation,
-            full_verification: execution_from_observation(&command_line, &observation),
+            full_verification,
         });
     }
 
@@ -915,6 +961,7 @@ fn execute_verification_allocation_shadow_with_sink<S: RecommendationCommitSink>
     adapter: &impl ShadowCommandAdapter,
     commit_sink: &mut S,
     options: &VerificationAllocationShadowRunOptionsV1,
+    retry_same_command: bool,
 ) -> Result<VerificationAllocationShadowReceiptV1, String> {
     let cleanup = OptionsCleanupObserver { options };
     execute_verification_allocation_shadow_with_parts(
@@ -923,6 +970,7 @@ fn execute_verification_allocation_shadow_with_sink<S: RecommendationCommitSink>
         commit_sink,
         &cleanup,
         options,
+        retry_same_command,
     )
 }
 
@@ -938,10 +986,17 @@ pub(crate) fn execute_verification_allocation_shadow<A: ShadowCommandAdapter>(
             adapter,
             &mut commit_sink,
             options,
+            false,
         );
     }
     let mut commit_sink = InMemoryRecommendationJournal::default();
-    execute_verification_allocation_shadow_with_sink(manifest, adapter, &mut commit_sink, options)
+    execute_verification_allocation_shadow_with_sink(
+        manifest,
+        adapter,
+        &mut commit_sink,
+        options,
+        false,
+    )
 }
 
 pub(crate) fn execute_verification_allocation_shadow_with_retry<A: ShadowCommandAdapter>(
@@ -950,7 +1005,7 @@ pub(crate) fn execute_verification_allocation_shadow_with_retry<A: ShadowCommand
     options: &VerificationAllocationShadowRunOptionsV1,
     retry_same_command: bool,
 ) -> Result<VerificationAllocationShadowReceiptV1, String> {
-    let mut receipt = match options.journal_path.as_ref() {
+    match options.journal_path.as_ref() {
         Some(path) => {
             let mut commit_sink = DurableRecommendationJournal::open(path)?;
             execute_verification_allocation_shadow_with_sink(
@@ -958,7 +1013,8 @@ pub(crate) fn execute_verification_allocation_shadow_with_retry<A: ShadowCommand
                 adapter,
                 &mut commit_sink,
                 options,
-            )?
+                retry_same_command,
+            )
         }
         None => {
             let mut commit_sink = InMemoryRecommendationJournal::default();
@@ -967,49 +1023,10 @@ pub(crate) fn execute_verification_allocation_shadow_with_retry<A: ShadowCommand
                 adapter,
                 &mut commit_sink,
                 options,
-            )?
+                retry_same_command,
+            )
         }
-    };
-    if receipt.subjects.is_empty() {
-        return Err("retry requires at least one subject".to_string());
     }
-    let entry = manifest
-        .subjects
-        .first()
-        .ok_or_else(|| "retry requires at least one subject".to_string())?;
-    let first = receipt.subjects[0].full_verification.clone();
-    if retry_same_command && !termination_succeeded(&first.termination) {
-        let retry_observation = adapter.run(
-            &entry.full_verification_command,
-            &manifest.working_directory,
-            &manifest.tool_identity,
-            &manifest.environment_class,
-        );
-        receipt.subjects[0].full_verification.first_attempt_retained = true;
-        receipt.subjects[0]
-            .full_verification
-            .first_attempt_termination = Some(first.termination.clone());
-        receipt.subjects[0].full_verification.first_attempt_detail = first.detail.clone();
-        receipt.subjects[0].full_verification.retry_attempt = 1;
-        receipt.subjects[0].full_verification.observed = retry_observation.observed.clone();
-        receipt.subjects[0].full_verification.termination = retry_observation.termination.clone();
-        receipt.subjects[0].full_verification.terminal_observation =
-            retry_observation.terminal_observation;
-        receipt.subjects[0].full_verification.detail =
-            bound_shadow_text(&retry_observation.detail, SHADOW_DETAIL_MAX_CHARS);
-        receipt.subjects[0].full_verification.output = retry_observation.output.clone();
-        receipt.subjects[0].full_verification.elapsed_ms = first
-            .elapsed_ms
-            .saturating_add(retry_observation.elapsed_ms);
-        receipt.subjects[0].full_verification.terminal_state = classify_terminal_state(
-            retry_observation.terminal_observation,
-            &retry_observation.termination,
-        );
-    }
-    for row in &receipt.subjects {
-        validate_recommendation_precedes_execution(row)?;
-    }
-    Ok(receipt)
 }
 
 #[cfg(test)]
@@ -1757,6 +1774,211 @@ mod shadow_semantics {
             receipt.subjects[0].full_verification.termination,
             ShadowCommandTerminationV1::Exited { code: 0 }
         );
+        assert_eq!(
+            receipt.subjects[0]
+                .full_verification
+                .first_attempt_detail
+                .text,
+            "product_failure"
+        );
+        Ok(())
+    }
+
+    fn clean_observation(
+        command: &str,
+        manifest: &VerificationAllocationShadowManifestV1,
+    ) -> ShadowCommandObservationV1 {
+        exited_observation(
+            argv_from_declared_line(command),
+            &manifest.working_directory,
+            &manifest.tool_identity,
+            &manifest.environment_class,
+            0,
+            ShadowTerminalObservationV1::Clean,
+            "clean",
+        )
+    }
+
+    fn product_failure_observation(
+        command: &str,
+        manifest: &VerificationAllocationShadowManifestV1,
+        code: i32,
+        detail: &str,
+    ) -> ShadowCommandObservationV1 {
+        exited_observation(
+            argv_from_declared_line(command),
+            &manifest.working_directory,
+            &manifest.tool_identity,
+            &manifest.environment_class,
+            code,
+            ShadowTerminalObservationV1::ProductFailure,
+            detail,
+        )
+    }
+
+    #[test]
+    fn verification_allocation_shadow_retry_only_retries_failing_subjects_in_order()
+    -> Result<(), String> {
+        let manifest = sample_manifest(vec![
+            entry_with_command("subject-a", "cmd-a"),
+            entry_with_command("subject-b", "cmd-b"),
+        ]);
+        let options = VerificationAllocationShadowRunOptionsV1 {
+            expected_tool_identity: manifest.tool_identity.clone(),
+            ..Default::default()
+        };
+        let receipt = execute_verification_allocation_shadow_with_retry(
+            &manifest,
+            &SequentialShadowAdapter::new(
+                &manifest,
+                &[
+                    clean_observation("cmd-a", &manifest),
+                    product_failure_observation("cmd-b", &manifest, 1, "subject_b_fail_1"),
+                    clean_observation("cmd-b", &manifest),
+                ],
+            ),
+            &options,
+            true,
+        )?;
+        assert_eq!(receipt.subjects.len(), 2);
+        assert_eq!(receipt.subjects[0].subject_id, "subject-a");
+        assert_eq!(receipt.subjects[1].subject_id, "subject-b");
+
+        let row_a = &receipt.subjects[0].full_verification;
+        assert_eq!(row_a.retry_attempt, 0);
+        assert_eq!(
+            row_a.first_attempt_termination, None,
+            "successful subject must not record a discarded first attempt"
+        );
+        assert_eq!(
+            row_a.termination,
+            ShadowCommandTerminationV1::Exited { code: 0 }
+        );
+
+        let row_b = &receipt.subjects[1].full_verification;
+        assert!(row_b.first_attempt_retained);
+        assert_eq!(row_b.retry_attempt, 1);
+        assert_eq!(
+            row_b.first_attempt_termination,
+            Some(ShadowCommandTerminationV1::Exited { code: 1 })
+        );
+        assert_eq!(row_b.first_attempt_detail.text, "subject_b_fail_1");
+        assert_eq!(
+            row_b.termination,
+            ShadowCommandTerminationV1::Exited { code: 0 }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verification_allocation_shadow_retry_retains_first_attempt_when_both_fail()
+    -> Result<(), String> {
+        let manifest = sample_manifest(vec![entry_with_command("subject-a", "cmd-a")]);
+        let options = VerificationAllocationShadowRunOptionsV1 {
+            expected_tool_identity: manifest.tool_identity.clone(),
+            ..Default::default()
+        };
+        let receipt = execute_verification_allocation_shadow_with_retry(
+            &manifest,
+            &SequentialShadowAdapter::new(
+                &manifest,
+                &[
+                    product_failure_observation("cmd-a", &manifest, 1, "fail_attempt_1"),
+                    product_failure_observation("cmd-a", &manifest, 2, "fail_attempt_2"),
+                ],
+            ),
+            &options,
+            true,
+        )?;
+        let row = &receipt.subjects[0].full_verification;
+        assert_eq!(row.retry_attempt, 1);
+        assert_eq!(
+            row.first_attempt_termination,
+            Some(ShadowCommandTerminationV1::Exited { code: 1 })
+        );
+        assert_eq!(row.first_attempt_detail.text, "fail_attempt_1");
+        assert_eq!(
+            row.termination,
+            ShadowCommandTerminationV1::Exited { code: 2 }
+        );
+        assert_eq!(row.detail.text, "fail_attempt_2");
+        assert_eq!(row.terminal_state, ShadowTerminalStateV1::ProductFailure);
+        Ok(())
+    }
+
+    #[test]
+    fn verification_allocation_shadow_retry_skipped_when_disabled_or_already_clean()
+    -> Result<(), String> {
+        let manifest = sample_manifest(vec![
+            entry_with_command("subject-a", "cmd-a"),
+            entry_with_command("subject-b", "cmd-b"),
+        ]);
+        let options = VerificationAllocationShadowRunOptionsV1 {
+            expected_tool_identity: manifest.tool_identity.clone(),
+            ..Default::default()
+        };
+        let receipt = execute_verification_allocation_shadow_with_retry(
+            &manifest,
+            &SequentialShadowAdapter::new(
+                &manifest,
+                &[
+                    product_failure_observation("cmd-a", &manifest, 1, "would_retry"),
+                    clean_observation("cmd-b", &manifest),
+                ],
+            ),
+            &options,
+            false,
+        )?;
+        assert_eq!(receipt.subjects[0].full_verification.retry_attempt, 0);
+        assert_eq!(
+            receipt.subjects[0].full_verification.termination,
+            ShadowCommandTerminationV1::Exited { code: 1 }
+        );
+        assert_eq!(
+            receipt.subjects[0].full_verification.detail.text,
+            "would_retry"
+        );
+        assert_eq!(receipt.subjects[1].full_verification.retry_attempt, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn verification_allocation_shadow_retry_retains_non_exit_failure_first_attempt()
+    -> Result<(), String> {
+        let manifest = sample_manifest(vec![entry_with_command("subject-a", "cmd-a")]);
+        let options = VerificationAllocationShadowRunOptionsV1 {
+            expected_tool_identity: manifest.tool_identity.clone(),
+            ..Default::default()
+        };
+        let spawn_failed = fixture_observation(FixtureObservationParts {
+            argv: argv_from_declared_line("cmd-a"),
+            cwd: &manifest.working_directory,
+            tool_identity: &manifest.tool_identity,
+            environment_class: &manifest.environment_class,
+            termination: ShadowCommandTerminationV1::SpawnFailed,
+            terminal_observation: ShadowTerminalObservationV1::Inconclusive,
+            detail: "spawn_failed",
+            stdout: "",
+            stderr: "",
+        });
+        let receipt = execute_verification_allocation_shadow_with_retry(
+            &manifest,
+            &SequentialShadowAdapter::new(&manifest, &[spawn_failed.clone(), spawn_failed]),
+            &options,
+            true,
+        )?;
+        let row = &receipt.subjects[0].full_verification;
+        assert_eq!(row.retry_attempt, 1);
+        assert_eq!(
+            row.first_attempt_termination,
+            Some(ShadowCommandTerminationV1::SpawnFailed)
+        );
+        assert_eq!(row.first_attempt_detail.text, "spawn_failed");
+        assert_eq!(row.termination, ShadowCommandTerminationV1::SpawnFailed);
+        assert_eq!(
+            row.terminal_state,
+            ShadowTerminalStateV1::InfrastructureFailure
+        );
         Ok(())
     }
 
@@ -2126,6 +2348,7 @@ mod shadow_semantics {
                 expected_tool_identity: manifest.tool_identity.clone(),
                 ..Default::default()
             },
+            false,
         )
         .is_ok()
         {

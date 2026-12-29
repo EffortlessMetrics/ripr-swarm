@@ -9,6 +9,30 @@ fn names(test: &str, attrs: &[&str], body: &str, oracle: &str, file: &str) -> Op
 const FILE: &str = "use insta::assert_json_snapshot;\n";
 
 #[test]
+fn stem_names_snapshot_matches_the_borrowed_suffix_rule() {
+    // Exact, module-prefixed, counted, and settings-suffixed stems belong;
+    // a stem that merely ends with the name without the `__` separator, a
+    // longer name, and a counted non-number do not.
+    for (stem, name, expected) in [
+        ("report", "report", true),
+        ("module__report", "report", true),
+        ("module__report-2", "report", true),
+        ("module__report@settings", "report", true),
+        ("module__report-2@settings", "report", true),
+        ("xreport", "report", false),
+        ("module__reports", "report", false),
+        ("module__report-x", "report", false),
+        ("other", "report", false),
+    ] {
+        assert_eq!(
+            stem_names_snapshot(stem, name),
+            expected,
+            "{stem} vs {name}"
+        );
+    }
+}
+
+#[test]
 fn unnamed_assertion_names_the_function_and_its_test_stripped_form() {
     let body = "fn test_record() { insta::assert_json_snapshot!(record.items); }";
     assert_eq!(

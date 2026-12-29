@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::zero_bound_locally_or_in_each_table_row_hides_a_multiplier_change",
+  "crates/ripr/tests/invisible_change.rs::an_unread_multiplier_input_stays_weak_without_claiming_equal_values",
+  "crates/ripr/tests/invisible_change.rs::a_known_nonzero_input_preserves_credit_for_a_multiplier_change",
+]
+fixtures = ["fixtures/invisible_change_bound_multiplier_input"]

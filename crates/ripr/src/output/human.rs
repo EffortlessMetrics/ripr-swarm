@@ -79,8 +79,7 @@ fn unanalyzed_working_tree_note(output: &CheckOutput) -> String {
 fn has_untracked_header(output: &CheckOutput) -> bool {
     output.analyzed_revisions.is_some()
         && !output.untracked_working_tree_source_paths.is_empty()
-        && (output.unanalyzed_working_tree
-            || crate::output::analyzed_revisions::is_working_tree_read(output))
+        && crate::output::analyzed_revisions::untracked_is_relevant(output)
 }
 
 /// The bounded empty-scope action can own the remedy instead of the header.
@@ -151,6 +150,10 @@ pub(crate) fn selected_triage_finding<'a>(
 ) -> Option<&'a Finding> {
     triage::select_human_triage(output, config).selected
 }
+
+/// The gap the selected finding leads ahead of only because no test reaches it
+/// (#21212), so the check pipeline can look up that gap's repair start.
+pub(crate) use triage::displaced_gap_in;
 
 /// The selected subject and the eligible rows from the first 20 omitted
 /// findings in report order, which is the stub-route cutoff rather than the
@@ -409,10 +412,108 @@ fn no_behavior_base_hint(output: &CheckOutput) -> String {
     )
 }
 
-/// The empty-findings headline. An incomplete analysis checked less than it
-/// was asked to, so claiming it "checked no changed behavior" would contradict
-/// the `Analysis outcome` disclosure printed just above it.
-fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
+const NO_CHANGED_BEHAVIOR: &str = "No findings: ripr checked no changed behavior.\n";
+
+/// The empty-findings closing line. When the shared verification owner refuses
+/// completion over untracked source (the fact `--format agent` stops on), the
+/// line says the result is not clean and names the repair (#20830).
+fn no_findings_line(
+    output: &CheckOutput,
+    drill_in: Option<&FindingDrillIn>,
+) -> std::borrow::Cow<'static, str> {
+    let scope = no_findings_scope_line(output);
+    let Some(repair) = untracked_closing_repair(output, drill_in) else {
+        return scope;
+    };
+    let line = if scope.contains("not a clean result") {
+        format!(
+            "{} Untracked source was also not analyzed. {repair}\n",
+            scope.trim_end()
+        )
+    } else if scope == NO_CHANGED_BEHAVIOR {
+        format!(
+            "No findings reported: untracked source was not analyzed, so this is not a clean result. {repair}\n"
+        )
+    } else {
+        format!(
+            "{} Untracked source was not analyzed, so this is not a clean result. {repair}\n",
+            scope.trim_end()
+        )
+    };
+    std::borrow::Cow::Owned(line)
+}
+
+/// The command that brings the left-out untracked source into the diff, or
+/// `None` when no untracked source blocks a clean claim. The rerun is the
+/// run's own [`FindingNavigation::worktree_list_command`], so its explicit
+/// base and file scope are kept. Library rendering has no run inputs and binds
+/// the root and the analyzed base from `output`.
+fn untracked_closing_repair(
+    output: &CheckOutput,
+    drill_in: Option<&FindingDrillIn>,
+) -> Option<String> {
+    use crate::agent::loop_commands::shell_arg;
+    use crate::app::check_verification::VerificationRefusal::UntrackedSourceExcluded;
+    /// Beyond this many files the closing line stops spelling each one.
+    const SPELLED_PATHS: usize = 10;
+    if !crate::output::analyzed_revisions::untracked_is_relevant(output)
+        || !output
+            .verification()
+            .refusals
+            .contains(&UntrackedSourceExcluded)
+    {
+        return None;
+    }
+    let paths = output
+        .untracked_enabled_language_source()
+        .collect::<Vec<_>>();
+    let replay = drill_in.and_then(|FindingDrillIn::Commands(navigation)| {
+        Some((
+            navigation.worktree_list_command()?.to_string(),
+            Some(shell_arg(navigation.root_display())),
+        ))
+    });
+    let (rerun, root) = replay.unwrap_or_else(|| {
+        let root = (output.root != Path::new("."))
+            .then(|| shell_arg(&crate::output::path::human_path(&output.root)));
+        let mut rerun = "ripr check".to_string();
+        if let Some(root) = &root {
+            rerun.push_str(&format!(" --root {root}"));
+        }
+        if let Some(base) = output.base.as_deref() {
+            rerun.push_str(&format!(" --base {}", shell_arg(base)));
+        }
+        if !crate::output::analyzed_revisions::is_working_tree_read(output) {
+            rerun.push_str(" --worktree");
+        }
+        (rerun, root)
+    });
+    // `--literal-pathspecs`: a name holding `[`, `*` or `?` is never read as
+    // a pattern, as in `app::navigation::commit_prerequisite_command`.
+    let git = root.map_or_else(
+        || "git --literal-pathspecs".to_string(),
+        |root| format!("git -C {root} --literal-pathspecs"),
+    );
+    let add = if paths.len() > SPELLED_PATHS {
+        format!(
+            "Run `{git} add -N -- <paths>` for the untracked files (`--json` lists the untracked paths in `untracked_working_tree_source_paths`)"
+        )
+    } else {
+        let files = paths
+            .iter()
+            .map(|path| shell_arg(path))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("Run `{git} add -N -- {files}`")
+    };
+    Some(format!("{add}, then re-run `{rerun}`."))
+}
+
+/// What the run examined when it has no findings. An incomplete analysis
+/// checked less than it was asked to, so claiming it "checked no changed
+/// behavior" would contradict the `Analysis outcome` disclosure printed just
+/// above it.
+fn no_findings_scope_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
     use std::borrow::Cow;
     match &output.analysis_outcome {
         Some(outcome) if !outcome.kind.is_complete() => Cow::Borrowed(
@@ -457,7 +558,7 @@ fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
         _ if evidence_only_change(output) => Cow::Borrowed(
             "Nothing to check: every changed source file in scope is test code (test, bench or example files, inline test modules, or files outside a source layout), so ripr examined no production behavior.\n",
         ),
-        _ => Cow::Borrowed("No findings: ripr checked no changed behavior.\n"),
+        _ => Cow::Borrowed(NO_CHANGED_BEHAVIOR),
     }
 }
 
@@ -488,7 +589,7 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     render_partial_scope_disclosure(&mut out, output);
 
     if output.findings.is_empty() {
-        out.push_str(&no_findings_line(output));
+        out.push_str(&no_findings_line(output, drill_in));
         if !has_untracked_header(output) {
             out.push_str(&no_behavior_base_hint(output));
         }
@@ -564,7 +665,7 @@ pub(crate) fn render_full_with_config_and_navigation(
     render_partial_scope_disclosure(&mut out, output);
 
     if output.findings.is_empty() {
-        out.push_str(&no_findings_line(output));
+        out.push_str(&no_findings_line(output, drill_in));
         out.push_str(&no_behavior_base_hint(output));
         // RIPR-SPEC-0083: disclose when no analysis scope was provided
         // (#4012: or when the established range is empty — the note then
@@ -611,7 +712,7 @@ pub(crate) fn render_full_with_config_and_navigation(
             &output.root,
             JsonPointerWording::CheckFlag,
             shared_sections,
-            output.source_value_files(finding),
+            shown_value_files(&output.value_origins, finding).as_deref(),
             sections::FindingBlockStyle {
                 plain_repair_card_wording: false,
                 full_record_command: None,
@@ -858,26 +959,29 @@ pub(super) fn render_header_summary(
             } else {
                 format!(" ({untraced} through a call path ripr could not trace)")
             };
-            let mut classes = format!(
-                "{} appear noticed by tests, {} partly noticed{}, {} reached but not noticed{}, {} no test path{untraced}",
-                s.exposed,
-                s.weakly_exposed,
-                unconfirmed(
-                    crate::domain::ExposureClass::WeaklyExposed,
+            let mut classes = summary_line::class_buckets(&[
+                (s.exposed, "appear noticed by tests", String::new()),
+                (
                     s.weakly_exposed,
-                    "notice"
+                    "partly noticed",
+                    unconfirmed(
+                        crate::domain::ExposureClass::WeaklyExposed,
+                        s.weakly_exposed,
+                        "notice",
+                    ),
                 ),
-                s.reachable_unrevealed,
-                unconfirmed(
-                    crate::domain::ExposureClass::ReachableUnrevealed,
+                (
                     s.reachable_unrevealed,
-                    "reach"
+                    "reached but not noticed",
+                    unconfirmed(
+                        crate::domain::ExposureClass::ReachableUnrevealed,
+                        s.reachable_unrevealed,
+                        "reach",
+                    ),
                 ),
-                s.no_static_path,
-            );
-            if unknown > 0 {
-                classes.push_str(&format!(", {unknown} unclear"));
-            }
+                (s.no_static_path, "no test path", untraced),
+                (unknown, "unclear", String::new()),
+            ]);
             // #12921: "no test path" is not "no guard of any kind". Say how many of
             // them are reached only by a verifier harness ripr does not evaluate.
             if s.proof_harness_only > 0 {
@@ -887,24 +991,18 @@ pub(super) fn render_header_summary(
                 ));
             }
             // #15313: two checks (a predicate and a return value) can sit on one
-            // edited line. Name the line count the `Counts:` line also prints, so a
-            // reader can match "2 changed behaviors" to their one-line edit.
+            // edited line. Name the line count, so a reader can match "2 changed
+            // behaviors" to their one-line edit.
             let on_lines = shared_line_note(output);
             // #15313: `found` means "listed for review", and a reader takes it as a
             // gap count. `all_clear` is the decision behind the Start here
             // `State: no test gap found` (`triage::reads_all_clear`); the Summary
             // says so in the same words, and only then.
-            let listed = if all_clear {
-                format!("No test gap: {unsuppressed} listed")
-            } else {
-                format!("{unsuppressed} found")
-            };
+            let listed = summary_line::listed_clause(s.probes, unsuppressed, suppressed, all_clear);
             out.push_str(&format!(
-                "Summary: {} changed {} checked{on_lines}: {}. {listed}, {} suppressed by your settings{owner_opt_out}{base_side}\n\n",
+                "Summary: {} changed {} checked{on_lines}{classes}{listed}{owner_opt_out}{base_side}\n\n",
                 s.probes,
                 if s.probes == 1 { "behavior" } else { "behaviors" },
-                classes,
-                suppressed,
             ));
         }
     } else {
@@ -948,7 +1046,7 @@ pub(super) fn render_header_summary(
 /// #15313: names the candidate-line count when several checks share a line
 /// (" on 1 candidate line"). Empty when each check has its own line or the run
 /// carries no analysis outcome. The count is the producer's own
-/// `candidate_line_count`, the number the `Counts:` line prints.
+/// `candidate_line_count`.
 fn shared_line_note(output: &CheckOutput) -> String {
     let Some(outcome) = &output.analysis_outcome else {
         return String::new();
@@ -1033,6 +1131,16 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
         ));
     }
     if outcome.limitations.is_empty() {
+        if plain {
+            out.push_str(&summary_line::counts_line(
+                outcome.counts.changed_file_count,
+                outcome.counts.changed_line_count,
+                outcome.counts.candidate_line_count,
+                outcome.counts.probe_count,
+            ));
+            out.push('\n');
+            return;
+        }
         out.push_str(&format!(
             // #7756: labelled field line — no trailing period.
             "  Counts: {} changed file(s), {} changed line(s), {} candidate line(s), {} changed behavior(s) checked, {} finding(s)\n\n",
@@ -1610,6 +1718,23 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
     } else {
         "add co-located tests that observe the changed behavior"
     };
+    // #17336: a finding whose next step says tests cannot close its analyzer
+    // limitation must not be told here to add tests; the route comes from the
+    // shared next-step owner, never a second judgment in this renderer.
+    let analyzer_limited_count = output
+        .findings
+        .iter()
+        .filter(|finding| crate::output::next_step::tests_cannot_close_limitation(finding))
+        .count();
+    let tail = if analyzer_limited_count == output.findings.len() && analyzer_limited_count > 0 {
+        "tests through the public API cannot close ripr's tracing limitation, so add a test only if an independent check (for example running the real tests) confirms none does".to_string()
+    } else if analyzer_limited_count > 0 {
+        format!(
+            "if none does, {repair}; where a finding's next step says tests through the public API cannot close its limitation, add a test only for an independently confirmed gap"
+        )
+    } else {
+        format!("if none does, {repair}")
+    };
     // #8389: the lead sentence follows the classes, not the reach rollup. A
     // `no_static_path` finding is the only class that asserts absence of a
     // path; the three unknown classes mean ripr could not classify the change,
@@ -1630,15 +1755,11 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
             s.no_static_path
         )
     };
-    let mut note = if output
-        .findings
-        .iter()
-        .all(no_path_note::offers_first_rust_test)
-    {
-        format!("Note: {lead} {scope_summary} ripr found no Rust tests in the analyzed workspace.")
+    let mut note = if let Some(first) = no_path_note::shared_first_test(&output.findings) {
+        format!("Note: {lead} {scope_summary} {}.", first.no_tests)
     } else {
         format!(
-            "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; if none does, {repair}."
+            "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; {tail}."
         )
     };
     // #6340: name the tests ripr cannot link to a Rust change. Human output
@@ -1718,7 +1839,7 @@ pub(super) fn wrap_human_prose(
 /// Three wordings per the producer-owned completion state:
 ///
 /// - enabled and completed — the preview adapter ran; the empty/partial result
-///   is advisory and may be incomplete, not Rust-grade clean.
+///   is advisory and may be incomplete, not an all-clear.
 /// - enabled but failed — the files were routed but not analyzed to adapter
 ///   completion; the typed `language_runs` status is disclosed.
 /// - not enabled — the files were detected but not analyzed because the
@@ -1739,9 +1860,9 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
         if advisory.analyzed(&output.language_runs) {
             // The empty-result caveat only applies when there is no finding.
             let caveat = if output.findings.is_empty() {
-                "An empty result here is NOT a clean Rust-grade result."
+                "An empty result here is not an all-clear."
             } else {
-                "Treat its findings as advisory, not Rust-grade."
+                "Treat its findings as advisory."
             };
             out.push_str(&format!(
                 "\nNote: {} {} analyzed under preview support — preview evidence is advisory and may be incomplete. {caveat}\n",
@@ -1752,18 +1873,30 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
             // edit cannot enable it (config load rejects it), so name the
             // real prerequisites instead of the TOML block.
             out.push_str(&format!(
-                "\nNote: this diff contains {} {}. The {} adapter is not compiled into this ripr binary, so these files were not analyzed — this is NOT a clean Rust-grade result. {recovery}.\n",
+                "\nNote: this diff contains {} {}. The {} adapter is not compiled into this ripr binary, so these files were not analyzed — this is not an all-clear. {recovery}.\n",
                 advisory.file_count, file_label, language,
             ));
         } else if !advisory.enabled {
             out.push_str(&format!(
-                "\nNote: this diff contains {} {}. The {} adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.\n",
+                "\nNote: this diff contains {} {}. The {} adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.\n",
                 advisory.file_count, file_label, language,
             ));
+            if let Some(reason) = crate::output::not_enabled_reason::not_enabled_reason(
+                &advisory.language,
+                &output.root,
+                config,
+            ) {
+                out.push_str(&format!("\n{reason}\n"));
+            }
             if snippet_count == 1 {
                 out.push_str(&enable_snippet_block(output, config));
             }
-            if let Some(hint) = nested_python_root_hint(advisory, &output.root) {
+            if let Some(hint) = crate::output::nested_python_preview::disclosure_from_advisory(
+                advisory,
+                &output.root,
+            )
+            .and_then(|disclosure| disclosure.human_hint())
+            {
                 out.push_str(&hint);
             }
             if advisory.language == "typescript" && advisory.javascript_file_count > 0 {
@@ -1781,12 +1914,12 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
                 "were"
             };
             out.push_str(&format!(
-                "\nNote: the {language} preview adapter did not complete successfully ({}), so {} {} {verb} not analyzed — this is NOT a clean Rust-grade result.\n",
+                "\nNote: the {language} preview adapter did not complete successfully ({}), so {} {} {verb} not analyzed — this is not an all-clear.\n",
                 run.status.as_str(), advisory.file_count, file_label,
             ));
         } else {
             out.push_str(&format!(
-                "\nNote: the {language} preview adapter was enabled but no {file_label} were routed, so nothing was analyzed — this is NOT a clean Rust-grade result.\n"
+                "\nNote: the {language} preview adapter was enabled but no {file_label} were routed, so nothing was analyzed — this is not an all-clear.\n"
             ));
         }
     }
@@ -1888,65 +2021,6 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
             "\nTo enable, set the `enabled` field of `languages` in {target}:\n\n{enabled_line}\n"
         ),
     }
-}
-
-/// The `--root` hint for a not-enabled Python advisory at a monorepo root
-/// (#13618), from the typed `nested_packages` the pipeline computed. Picks the
-/// package that contains a changed sample path; otherwise lists the packages
-/// without choosing. The suggested path is the analysis root joined with the
-/// package, so it is correct from any working directory.
-///
-/// A `--root <package>` run reads only that package's tests, so the hint says
-/// so (#17537). When the changed files span several packages, no single
-/// `--root` covers them; the hint names each one and points back at enabling
-/// Python at this root instead of picking the first.
-fn nested_python_root_hint(
-    advisory: &crate::analysis::PreviewLanguageAdvisory,
-    root: &Path,
-) -> Option<String> {
-    if advisory.nested_packages.is_empty() {
-        return None;
-    }
-    let containing: Vec<&String> = advisory
-        .nested_packages
-        .iter()
-        .filter(|package| {
-            advisory
-                .sample_paths
-                .iter()
-                .any(|path| path.starts_with(&format!("{package}/")))
-        })
-        .collect();
-    let quoted = |packages: &mut dyn Iterator<Item = &String>| {
-        packages
-            .map(|package| format!("`{package}`"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let names = quoted(&mut advisory.nested_packages.iter());
-    Some(match containing.as_slice() {
-        [] => format!(
-            "\nPython packages found below this root: {names}. Pick the one with your changes and pass it as `ripr check --root <package>`.\n"
-        ),
-        [package] => {
-            // Bind the root to an absolute path with the shared helper so the
-            // command is cwd-independent, and shell-quote it so a hostile
-            // directory name cannot execute when pasted.
-            let target = crate::agent::loop_commands::bound_root_path(&root.join(package));
-            let target = crate::agent::loop_commands::shell_arg(
-                &crate::agent::loop_commands::root_path_display(&target),
-            );
-            format!(
-                "\nPython packages found below this root: {names}. Or analyze the package with the changed files directly: `ripr check --root {target}`; tests in the other packages are then not read.\n"
-            )
-        }
-        several => {
-            let changed = quoted(&mut several.iter().copied());
-            format!(
-                "\nPython packages found below this root: {names}. Your changes are in {changed}; a `--root <package>` run reads one package and none of the others' tests, so enable Python at this root to analyze them together.\n"
-            )
-        }
-    })
 }
 
 /// Copy-paste `[languages] enabled` line for a not-enabled preview advisory.
@@ -2102,7 +2176,7 @@ pub(crate) fn render_finding_with_context_command_and_files(
     config: &RiprConfig,
     commands: ExplainCommands<'_>,
     root: &Path,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
 ) -> String {
     let context_command = commands.context;
     // #7476: explain reuses check's evidence window, but rejects the
@@ -2223,13 +2297,16 @@ mod evidence_lines;
 /// The glossary rewrite of internal reason phrases, for app-built refusals
 /// that quote a classifier reason in default human text.
 pub(crate) use evidence_lines::plain_internal_wording;
+pub(crate) use evidence_lines::shown_value_files;
 mod explain;
 #[cfg(test)]
 mod hidden_locations_tests;
 mod no_path_note;
 mod sections;
 mod shared;
+mod summary_line;
 mod triage;
+pub(crate) use triage::lead_finding;
 pub(crate) use triage::python_no_repair_packet_reason;
 
 /// Whether a finding's class names a reaching test while its reach stage does
@@ -2283,8 +2360,9 @@ pub(crate) use evidence_lines::{
 pub(crate) use sections::HUMAN_EVIDENCE_LEGEND;
 pub(crate) use sections::render_finding_with_config;
 pub(crate) use triage::{
-    last_commit_retry_applies, last_commit_retry_command, multi_comparison_predicate,
-    uncredited_boundary_reason_and_step, uncredited_boundary_test, unresolved_boundary_operand,
+    has_unresolved_strong_calls, last_commit_retry_applies, last_commit_retry_command,
+    multi_comparison_predicate, python_no_card_generic_reason,
+    uncredited_assertion_reason_and_step, uncredited_boundary_test, unresolved_boundary_operand,
 };
 
 #[cfg(test)]

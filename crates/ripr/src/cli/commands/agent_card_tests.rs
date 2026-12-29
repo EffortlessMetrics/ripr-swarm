@@ -281,7 +281,7 @@ fn prose_test_decision_with_limitations(
         },
         NextActionClass::RunCommand,
         Some(NextActionCommandRef {
-            command_id: "ripr:agent:packet".to_string(),
+            command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
             role: CommandRole::Inspection,
             display: "ripr agent packet --seam-id seam:demo --json".to_string(),
         }),
@@ -546,6 +546,16 @@ fn plain_brief_joins_sentence_limits_and_names_the_check_result() -> Result<(), 
     if !lines.contains(&capped) {
         return Err(format!("capped limits line wrong:\n{}", lines.join("\n")));
     }
+    // #20589: the witness's own sentences read in plain words; JSON keeps them.
+    card.limitations = vec![
+        crate::domain::WITNESS_LIMIT_NO_ORACLE_LINE.to_string(),
+        crate::domain::WITNESS_LIMIT_NO_ASSERTION.to_string(),
+    ];
+    let lines = brief(&card);
+    let plain = "  Limits: ripr does not know which line the related test's assertion is on; ripr has no finished assertion for you to paste";
+    if !lines.iter().any(|line| line == plain) || lines.join("\n").contains("producer") {
+        return Err(format!("plain limits line wrong:\n{}", lines.join("\n")));
+    }
     let done = "  Done when: the new test passes and `ripr check` reports no test gap for it.";
     if !lines.iter().any(|line| line == done) {
         return Err(format!("done-when line wrong:\n{}", lines.join("\n")));
@@ -685,6 +695,91 @@ fn plain_brief_keeps_card_wording_for_a_gate_refusal_without_a_next_step() -> Re
     Ok(())
 }
 
+/// The brief says one thing about whether a repair can start or has started,
+/// and only offers the start when it would work.
+#[test]
+fn plain_brief_states_one_verdict_for_every_attempt_state() {
+    use crate::app::task_first::CardStartHold;
+    let hold = |next: Option<&str>| CardStartHold {
+        reason: "the target has uncommitted changes".to_string(),
+        next: next.map(str::to_string),
+        command: None,
+    };
+    let (plain_hold, hold_with_next) = (hold(None), hold(Some("commit it")));
+    let started = "  Ready to repair. The repair has started and is waiting for your test.";
+    let held = "  Not ready to repair yet: the target has uncommitted changes";
+    let ended = "  The repair attempt has ended; inspect its status for the outcome.";
+    for (attempt, hold, verdict) in [
+        (None, None, "  Ready to repair."),
+        (Some("awaiting_edit"), None, started),
+        (Some("awaiting_edit"), Some(&plain_hold), held),
+        (Some("awaiting_edit"), Some(&hold_with_next), held),
+        (
+            Some("prepared"),
+            None,
+            "  The attempt was prepared but has not started; inspect its status.",
+        ),
+        (
+            Some("ready_to_finish"),
+            None,
+            "  The attempt's after phase has finished; inspect its status for the outcome.",
+        ),
+        (Some("completed"), None, ended),
+        (Some("completed"), Some(&hold_with_next), ended),
+    ] {
+        let mut card = prose_test_card();
+        card.attempt = attempt.map(|state| crate::domain::RepairCardAttempt {
+            attempt_id: "repair-attempt-1".to_string(),
+            state: state.to_string(),
+        });
+        let lines = agent_card_plain_lines(&card, "ripr agent packet --json", None, hold, None);
+        let case = format!("{attempt:?} {}:\n{}", hold.is_some(), lines.join("\n"));
+        let verdicts: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("eady to repair") || line.contains("inspect its status"))
+            .collect();
+        assert_eq!(verdicts, [verdict], "{case}");
+        assert_eq!(
+            lines.iter().any(|line| line.contains("Next: ripr repair ")),
+            attempt.is_none() && hold.is_none(),
+            "{case}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("Next: commit it")),
+            "a hold's own next step is for a repair that has not started: {case}"
+        );
+    }
+}
+
+/// A line with nothing to say is left out instead of printed empty.
+#[test]
+fn plain_brief_leaves_out_empty_facts() {
+    let mut card = prose_test_card();
+    card.allowed_files.clear();
+    card.forbidden_files.clear();
+    card.limitations.clear();
+    card.readiness.repair_ready = false;
+    card.readiness.missing_evidence.clear();
+    let render = |card: &RepairCardV1| {
+        agent_card_plain_lines(card, "ripr agent packet --json", None, None, None)
+    };
+    card.exact_blocker = Some(String::new());
+    let lines = render(&card);
+    assert!(
+        lines.contains(&"  Not ready to repair yet.".to_string()),
+        "{lines:?}"
+    );
+    for label in ["Files you may change", "Do not change", "Limits"] {
+        assert!(!lines.iter().any(|line| line.contains(label)), "{lines:?}");
+    }
+    card.exact_blocker = Some("the owner is unresolved".to_string());
+    let lines = render(&card);
+    assert!(
+        lines.contains(&"  Not ready to repair yet: the owner is unresolved".to_string()),
+        "{lines:?}"
+    );
+}
+
 /// #11397: the commands the brief now prints (repair start, continue) are
 /// bash spellings, so a root with an apostrophe gets the shared
 /// `(PowerShell)` pair line directly after each, like every other
@@ -801,7 +896,7 @@ fn plain_brief_is_short_and_free_of_ledger_vocabulary() -> Result<(), String> {
 fn prose_falls_back_without_canonical_action() -> Result<(), String> {
     let mut card = prose_test_card();
     card.next_action = Some(crate::domain::RepairCardCommandRef {
-        command_id: "ripr:agent:packet".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
         role: "inspection".to_string(),
         display: "ripr agent packet --seam-id seam:demo --json".to_string(),
     });

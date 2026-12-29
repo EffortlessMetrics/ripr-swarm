@@ -23,7 +23,7 @@
 
 use super::oracle::is_safe_javascript_identifier;
 use super::related_tests::{
-    BodyWalkEvent, declaration_line_declarators, declaration_scope_binds, has_member_call_boundary,
+    BodyWalkEvent, declaration_line_declarators, declaration_scope_binds, has_call_boundary,
     header_declares_identifier, is_javascript_identifier_char, is_object_literal_key,
     params_bind_identifier, walk_body_lexical,
 };
@@ -58,7 +58,7 @@ struct BindingRegions {
 pub(crate) struct BodyShadowIndex {
     scopes: Vec<(usize, usize)>,
     declarations: HashMap<String, Vec<DeclaredName>>,
-    /// Plain-code identifier tokens at a member-call boundary, by name, as
+    /// Plain-code identifier tokens at a reference boundary, by name, as
     /// `(start, end)` offsets.
     tokens: HashMap<String, Vec<(usize, usize)>>,
     regions: BindingRegions,
@@ -88,10 +88,11 @@ impl BodyShadowIndex {
             }
             BodyWalkEvent::CodePosition { idx } => {
                 // A use of `name` starts here exactly when the maximal
-                // identifier run at `idx` is `name` and the module's member
-                // boundary holds: the per-identifier scan's `starts_with` +
-                // boundary + next-char checks, for every name at once.
-                if !has_member_call_boundary(body_text, idx) {
+                // identifier run at `idx` is `name` and the module's reference
+                // boundary holds (a spread operand counts, `x.name` does
+                // not): the per-identifier scan's `starts_with` + boundary +
+                // next-char checks, for every name at once.
+                if !has_call_boundary(body_text, idx) {
                     return;
                 }
                 let run_len: usize = body_text[idx..]

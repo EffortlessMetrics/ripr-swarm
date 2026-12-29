@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_text_length_guard_skipped_input (2)
+
+Reason:
+RIPR-SPEC-0027: a TypeScript branch skipped by every related test input names the missing input in the safe next action and suggested assertion shape (#10705)
+
+Command:
+`cargo xtask goldens bless typescript_text_length_guard_skipped_input --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

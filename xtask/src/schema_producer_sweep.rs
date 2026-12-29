@@ -16,7 +16,7 @@
 //!
 //! The required Rust gate runs it on the candidate (#9505), feeding the
 //! `doctor`, `pr-evidence` and `review-comments` runtime rows from that run's
-//! own producer output. `repair-attempt` and `execution_result` need an agent
+//! own producer output; the two PR rows are fed in the PR evidence job (#20606). `repair-attempt` and `execution_result` need an agent
 //! repair transaction too heavy for that gate; they carry a reviewed narrower
 //! authority instead (#9561, pinned by a test below). The binding table below is the
 //! reviewed rule for which committed bytes are producer output, which are
@@ -164,6 +164,22 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         )],
     },
     Binding {
+        schema_path: "schemas/ripr/agent-verify.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: agent_verify_json_conforms_to_the_published_schema in crates/ripr/tests/agent_verify_json_schema.rs validates the real CLI bytes of ripr agent verify across one commit (improved, regressed, unchanged, new and resolved seams), once both snapshots are historical, from a dirty after snapshot before and after it is committed, with an owner opt-out, and over TypeScript check-findings snapshots unbound and bound with --gap-id, grip_classes_match_the_repo_exposure_schema holds the grip vocabulary equal to repo-exposure.schema.json, and published_agent_verify_schema_rejects_documents_it_forbids is the negative experiment; the workflow path target/ripr/workflow/agent-verify.json is gitignored, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/agent-verify.json",
+            "tests/fixtures/verification/ripr/agent-verify-bound-gap.valid.json",
+            "tests/fixtures/verification/ripr/agent-verify.valid.json",
+        ],
+        excluded: &[(
+            "fixtures/boundary_gap/expected/editor-agent-loop/agent-verify.json",
+            "normalized golden: both content digests are replaced by `<content_sha256>` placeholders, which the published pattern refuses",
+        )],
+    },
+    Binding {
         schema_path: "schemas/ripr/agent-receipt.schema.json",
         pointer: None,
         corpus: Corpus::Authority(
@@ -208,6 +224,15 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
             "narrower authority: rerun_json_conforms_for_every_selector_and_option in crates/ripr/tests/rerun_json_schema.rs validates the real CLI bytes for eighteen runs (one over the TypeScript preview fixture) across both selectors, --before movement and --check-parity, and published_rerun_schema_rejects_documents_it_forbids is the negative experiment; the report carries host paths and input hashes, so the committed fixture is a portable capture kept as an edge fixture",
         ),
         edge_fixtures: &["tests/fixtures/verification/ripr/rerun.valid.json"],
+        excluded: &[],
+    },
+    Binding {
+        schema_path: "schemas/ripr/readiness-rehearsal-plan.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: rehearsal_plan_producer_output_conforms_to_the_published_schema in xtask/src/readiness_snapshot/tests.rs validates the receipt the plan producer builds, encoded as `cargo xtask readiness-rehearsal --sha <rev> --plan --json` prints it, and is its own negative experiment (an executing profile, a recorded write, a claimed release cut, the 1.0 version and a 1.0 receipt with no plan block are all refused); the command writes only to stdout and the receipt names the host and the planned commit and tree, so the committed plan is illustrative data kept as an edge fixture",
+        ),
+        edge_fixtures: &["fixtures/readiness-snapshot/rehearsal-receipt.plan.json"],
         excluded: &[],
     },
     Binding {
@@ -2546,7 +2571,12 @@ mod tests {
     fn exempt_rows_name_authorities_that_still_exist() -> Result<(), String> {
         // (name, is_test_fn, source). A helper must be defined and called; a
         // test fn must sit directly under `#[test]`.
-        let pins: [(&str, bool, &str); 6] = [
+        let pins: [(&str, bool, &str); 7] = [
+            (
+                "rehearsal_plan_producer_output_conforms_to_the_published_schema",
+                true,
+                include_str!("readiness_snapshot/tests.rs"),
+            ),
             (
                 "native_muse_fixture_routes_without_inventing_repair",
                 true,
@@ -2610,6 +2640,91 @@ mod tests {
         Ok(())
     }
 
+    fn authority_binding_row_id(schema_path: &str, pointer: Option<&str>) -> String {
+        match pointer {
+            Some(pointer) => format!("{schema_path}#{pointer}"),
+            None => schema_path.to_string(),
+        }
+    }
+
+    #[test]
+    fn every_authority_row_is_live_replayed_or_named_in_the_audit_doc() -> Result<(), String> {
+        use std::collections::BTreeSet;
+
+        use crate::schema_cut_replay::LIVE_REPLAY_AUTHORITY_BINDING_IDS;
+
+        let audit = include_str!("../../docs/verification/schema-producer-audit.md");
+        let section = audit
+            .split("<!-- live-replay-authority-integration-only:start -->")
+            .nth(1)
+            .and_then(|rest| {
+                rest.split("<!-- live-replay-authority-integration-only:end -->")
+                    .next()
+            })
+            .ok_or(
+                "docs/verification/schema-producer-audit.md is missing the \
+                 live-replay-authority-integration-only markers",
+            )?;
+        let live: BTreeSet<&str> = LIVE_REPLAY_AUTHORITY_BINDING_IDS.iter().copied().collect();
+        let mut integration_only = BTreeSet::new();
+        for line in section.lines() {
+            let line = line.trim();
+            if !line.starts_with('|') || line.starts_with("| ---") {
+                continue;
+            }
+            let cells: Vec<_> = line
+                .split('|')
+                .map(str::trim)
+                .filter(|cell| !cell.is_empty())
+                .collect();
+            if cells.first().is_some_and(|cell| *cell == "schema binding") {
+                continue;
+            }
+            let Some(binding) = cells.first() else {
+                continue;
+            };
+            let binding = binding.trim_matches('`');
+            if binding.is_empty() {
+                continue;
+            }
+            integration_only.insert(binding);
+        }
+        for binding in VERIFICATION_CORPUS_BINDINGS {
+            let Corpus::Authority(_) = &binding.corpus else {
+                continue;
+            };
+            let id = authority_binding_row_id(binding.schema_path, binding.pointer);
+            if live.contains(id.as_str()) {
+                continue;
+            }
+            if integration_only.contains(id.as_str()) {
+                continue;
+            }
+            return Err(format!(
+                "authority row `{id}` has no --live-replay producer and is not listed under \
+                 live-replay-authority-integration-only in docs/verification/schema-producer-audit.md"
+            ));
+        }
+        for id in integration_only {
+            if live.contains(id) {
+                return Err(format!(
+                    "`{id}` is both live-replayed and listed as integration-test-only"
+                ));
+            }
+            let listed = VERIFICATION_CORPUS_BINDINGS.iter().any(|binding| {
+                matches!(&binding.corpus, Corpus::Authority(_))
+                    && authority_binding_row_id(binding.schema_path, binding.pointer) == id
+            });
+            if !listed {
+                return Err(format!(
+                    "audit lists integration-only authority `{id}` that is not a \
+                     Corpus::Authority binding"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn live_replay_flags_parse_and_ripr_requires_replay() -> Result<(), String> {
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -2633,31 +2748,48 @@ mod tests {
     /// produce, so deleting the step or an `--artifact` fails here (#9505).
     #[test]
     fn the_required_rust_gate_runs_the_sweep_with_live_producer_artifacts() -> Result<(), String> {
-        let gates = include_str!("../../.github/workflows/rust-gates.yml");
-        let step = gates
-            .split("- name: Schema producer sweep")
-            .nth(1)
-            .and_then(|rest| rest.split("\n      - name:").next())
-            .ok_or("rust-gates.yml has no `Schema producer sweep` step")?;
-        assert!(step.contains("cargo xtask schema-producer-sweep"));
-        let guard = step
-            .find("\"$EVENT_NAME\" = \"pull_request\" ] || [ \"$EVENT_NAME\" = \"merge_group\"")
-            .ok_or("pr-evidence and review-comments feeds are not guarded to the events that run PR evidence")?;
-        for schema in ["pr-evidence", "review-comments"] {
-            let feed = step
-                .find(&format!("--artifact schemas/ripr/{schema}.schema.json="))
-                .ok_or_else(|| format!("sweep step does not feed {schema}"))?;
+        let workflow = include_str!("../../.github/workflows/rust-gates.yml");
+        let (gates, evidence) = workflow
+            .split_once("\n  rust-gates:\n")
+            .and_then(|(_, jobs)| jobs.split_once("\n  pr-evidence:\n"))
+            .ok_or("rust-gates.yml has no gates job followed by a PR evidence job")?;
+        // The PR rows read bytes the PR evidence step writes, so they are fed in
+        // that step's job (#20606); the doctor row needs no PR and stays.
+        for (job, name, schemas) in [
+            (gates, "Schema producer sweep", &["doctor"][..]),
+            (
+                evidence,
+                "Schema producer sweep of PR evidence",
+                &["pr-evidence", "review-comments"][..],
+            ),
+        ] {
+            let mut steps = job
+                .split("\n      - ")
+                .filter(|step| step.lines().next() == Some(&format!("name: {name}")));
+            let step = steps
+                .next()
+                .ok_or_else(|| format!("rust-gates.yml has no `{name}` step in its job"))?;
+            assert!(steps.next().is_none(), "`{name}` must be one step");
+            assert!(step.contains("cargo xtask schema-producer-sweep"));
             assert!(
-                feed > guard,
-                "{schema} feed sits outside the pull_request/merge_group guard"
+                !step.lines().any(|line| line.starts_with("        if:")),
+                "`{name}` must not be skippable"
             );
+            for schema in schemas {
+                assert!(
+                    step.contains(&format!("--artifact schemas/ripr/{schema}.schema.json=")),
+                    "`{name}` does not feed the {schema} runtime row"
+                );
+            }
         }
-        for schema in ["doctor", "pr-evidence", "review-comments"] {
-            assert!(
-                step.contains(&format!("--artifact schemas/ripr/{schema}.schema.json=")),
-                "sweep step does not feed the {schema} runtime row"
-            );
-        }
+        let (producer, consumer) = evidence
+            .split_once("      - name: Schema producer sweep of PR evidence\n")
+            .ok_or("missing PR schema sweep")?;
+        assert!(
+            producer.contains("      - name: PR evidence\n")
+                && !consumer.contains("      - name: PR evidence\n"),
+            "the PR rows must be fed after the PR evidence step writes them"
+        );
         Ok(())
     }
 

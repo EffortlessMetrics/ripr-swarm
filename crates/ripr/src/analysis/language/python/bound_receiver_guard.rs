@@ -44,6 +44,13 @@
 //!    `patch.object(c,\n "add")`, `mocker.patch("pkg.Ledger.add")`), also
 //!    through a `@patch(...)` decorator. An unparsable body withholds.
 
+mod replacing_setup;
+
+pub(super) use replacing_setup::{
+    SetupReplacements, attach_setup_replacements, setup_replaces_owner,
+    setup_replaces_storing_owner,
+};
+
 use super::effect_alignment::self_attribute_write;
 use super::module_constants::walk_expr;
 use super::related_tests::is_python_identifier_char;
@@ -52,22 +59,53 @@ use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 
+/// How a changed `self.<field>` store can reach the owner's returned value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum FieldStoreCarry {
+    /// The line is not a field store, the owner is not a method, or a read
+    /// of a stored field reaches the returned value: credit unchanged.
+    #[default]
+    Carried,
+    /// No `return`/`yield` able to follow the store carries the field: the
+    /// bound-receiver credit is withheld (#19409).
+    Unreturned,
+    /// Only a returned `self` carries the stored fields (named here): the
+    /// result is the receiver, so an assertion observes the store only when
+    /// it reads one of these fields (#19495 item 2: `assert r == c` compares
+    /// the receiver with itself on both versions).
+    SelfOnly(Vec<String>),
+}
+
 /// Whether the changed `line_text` of method owner `owner` stores to a
 /// `self.<field>` that no part of the owner can carry into its returned
 /// value. `owner_source` is the owner's file; answers `false` (credit
 /// unchanged) when the line is not part of a field store or the owner is not a
 /// method, and `true` (credit withheld) when the owner cannot be parsed and
 /// the changed text itself is a field store.
+#[cfg(test)]
 pub(super) fn unreturned_field_store(
     owner_source: &str,
     owner: &PythonOwner,
     line: usize,
     line_text: &str,
 ) -> bool {
+    field_store_carry(owner_source, owner, line, line_text) == FieldStoreCarry::Unreturned
+}
+
+/// How the changed `line_text` of method owner `owner` reaches its returned
+/// value when it stores a `self.<field>` (see [`FieldStoreCarry`]).
+/// `owner_source` is the owner's file. An owner that cannot be parsed reads
+/// `Unreturned` when the changed text itself is a field store.
+pub(super) fn field_store_carry(
+    owner_source: &str,
+    owner: &PythonOwner,
+    line: usize,
+    line_text: &str,
+) -> FieldStoreCarry {
     if !matches!(owner.owner_kind, Some(OwnerKind::Method))
         || !(owner.start_line..=owner.end_line).contains(&line)
     {
-        return false;
+        return FieldStoreCarry::Carried;
     }
     let text_field = stored_field(line_text.trim());
     let span = owner_source
@@ -94,7 +132,11 @@ pub(super) fn unreturned_field_store(
     };
     // Unparsable: withhold only when the changed text itself is a store.
     let Some(body) = body else {
-        return text_field.is_some();
+        return if text_field.is_some() {
+            FieldStoreCarry::Unreturned
+        } else {
+            FieldStoreCarry::Carried
+        };
     };
     let line_of = |offset: usize| {
         owner.start_line + wrapped[..offset.min(wrapped.len())].matches('\n').count() - 1
@@ -104,6 +146,11 @@ pub(super) fn unreturned_field_store(
     // tuple or annotated target, or a one-line `if x: self.f = v` is read
     // from the parse, not from the line text.
     let mut fields: BTreeSet<&str> = BTreeSet::new();
+    // A store statement that also binds a local (`result, self.total = ...`)
+    // can hand the change back through that local, which the field reads
+    // below do not follow, so it never narrows to a returned `self`
+    // (#19905 review).
+    let mut binds_local = false;
     for statement in leaf_statements(body) {
         let range = statement.range();
         let (first, last) = (
@@ -111,6 +158,7 @@ pub(super) fn unreturned_field_store(
             line_of(usize::from(range.end())),
         );
         if (first..=last).contains(&line) {
+            binds_local |= store_binds_local(statement);
             stored_self_fields(statement, &mut fields);
         }
     }
@@ -124,14 +172,55 @@ pub(super) fn unreturned_field_store(
     if !held && let Some(field) = text_field {
         fields.insert(field);
     }
-    !fields.is_empty()
-        && (store_is_dead(body, line, &line_of)
-            || !fields.iter().any(|field| {
-                let member_reads = |member: &str, called: bool| {
-                    class_member_reads_field(owner_source, owner, member, called, field)
-                };
-                field_reaches_result(body, field, line, &line_of, &member_reads)
-            }))
+    if fields.is_empty() {
+        return FieldStoreCarry::Carried;
+    }
+    if store_is_dead(body, line, &line_of) {
+        return FieldStoreCarry::Unreturned;
+    }
+    let reaches: Vec<Reach> = fields
+        .iter()
+        .map(|field| {
+            let member_reads = |member: &str, called: bool| {
+                class_member_reads_field(owner_source, owner, member, called, field)
+            };
+            field_reaches_result(body, field, line, &line_of, &member_reads)
+        })
+        .collect();
+    if reaches.contains(&Reach::Read) || (binds_local && reaches.contains(&Reach::SelfOnly)) {
+        FieldStoreCarry::Carried
+    } else if reaches.contains(&Reach::SelfOnly) {
+        FieldStoreCarry::SelfOnly(fields.iter().map(|field| (*field).to_string()).collect())
+    } else {
+        FieldStoreCarry::Unreturned
+    }
+}
+
+/// How one stored field reaches the owner's result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// No result that can follow the store carries it.
+    None,
+    /// Only a returned `self` carries it.
+    SelfOnly,
+    /// A read of the field (or of a member that reads it) reaches a result.
+    Read,
+}
+
+/// Whether an assertion's text reads one of `fields` as an attribute
+/// (`.total`), the only way an assertion on a returned receiver can tell a
+/// changed field store apart (#19495 item 2). Text inside strings counts,
+/// which only keeps the credit a plain-text reader already gave.
+pub(super) fn assertion_reads_field(text: &str, fields: &[String]) -> bool {
+    fields.iter().any(|field| {
+        let needle = format!(".{field}");
+        text.match_indices(&needle).any(|(at, _)| {
+            !text[at + needle.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_python_identifier_char)
+        })
+    })
 }
 
 /// The `self.<field>` names a store statement writes: each target (a
@@ -146,6 +235,26 @@ fn stored_self_fields<'a>(statement: &'a Stmt, fields: &mut BTreeSet<&'a str>) {
     };
     for target in targets {
         target_self_fields(target, fields);
+    }
+}
+
+/// Whether an assignment statement binds a plain local name in any target
+/// (a tuple/list/starred element included).
+fn store_binds_local(statement: &Stmt) -> bool {
+    fn binds(target: &Expr) -> bool {
+        match target {
+            Expr::Name(_) => true,
+            Expr::Tuple(tuple) => tuple.elts.iter().any(binds),
+            Expr::List(list) => list.elts.iter().any(binds),
+            Expr::Starred(starred) => binds(&starred.value),
+            _ => false,
+        }
+    }
+    match statement {
+        Stmt::Assign(stmt) => stmt.targets.iter().any(binds),
+        Stmt::AugAssign(stmt) => binds(&stmt.target),
+        Stmt::AnnAssign(stmt) => binds(&stmt.target),
+        _ => false,
     }
 }
 
@@ -577,7 +686,7 @@ fn field_reaches_result(
     changed_line: usize,
     line_of: &dyn Fn(usize) -> usize,
     member_reads: &dyn Fn(&str, bool) -> bool,
-) -> bool {
+) -> Reach {
     let mut flow = OwnerFlow::default();
     let mut returns_self = false;
     let mut bound_once = BTreeSet::new();
@@ -725,10 +834,10 @@ fn field_reaches_result(
             _ => {}
         });
     }
-    if returns_self || result_names.contains(&None) {
-        return true;
+    if result_names.contains(&None) {
+        return Reach::Read;
     }
-    flow.assigns.iter().any(|(names, value, first)| {
+    let read_through_local = flow.assigns.iter().any(|(names, value, first)| {
         carries(*first)
             && names.iter().any(|name| {
                 result_names.contains(&Some((*name).to_string()))
@@ -745,7 +854,14 @@ fn field_reaches_result(
                 });
                 read
             }
-    })
+    });
+    if read_through_local {
+        Reach::Read
+    } else if returns_self {
+        Reach::SelfOnly
+    } else {
+        Reach::None
+    }
 }
 
 fn reads_self_field(attribute: &ast::ExprAttribute, field: &str) -> bool {
@@ -1034,41 +1150,533 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
     if decorated {
         return true;
     }
+    // #19495: a same-module helper or same-class method the test calls can
+    // replace the method on a receiver it is handed (`stub(counter)` with
+    // `def stub(obj): obj.add = ...`). Each one is read by the same rules as
+    // the test body.
+    if test.replacing_helpers.iter().any(|helper| {
+        let mut stand_in = test.clone();
+        stand_in.body_text.clone_from(helper);
+        stand_in.decorators.clear();
+        stand_in.replacing_helpers.clear();
+        test_replaces_method(&stand_in, method)
+    }) {
+        return true;
+    }
     let Some((_, body)) = super::sink_alignment::parse_test_function_scope(&test.body_text) else {
         return true;
     };
-    let mut replaced = false;
-    super::module_constants::visit_statements(&body, &mut |statement| match statement {
-        Stmt::Assign(stmt) => {
-            replaced |= stmt
-                .targets
+    let mut replaced = Replaced::default();
+    replaced.read(&body, None);
+    replaced.may_name(method)
+}
+
+/// Writes under these names decide which code runs behind every method of the
+/// object (`s.__class__ = Fake`, `Stats.record.__code__ = ..`).
+const REDIRECTING_NAMES: [&str; 3] = ["__class__", "__code__", "__getattribute__"];
+
+/// Whether `expr` is `receiver`, the test object a method runs on.
+fn is_receiver(expr: &Expr, receiver: Option<&str>) -> bool {
+    matches!(expr, Expr::Name(name) if receiver == Some(name.id.as_str()))
+}
+
+/// The attribute names a piece of code writes on some object.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Replaced {
+    names: BTreeSet<String>,
+    /// A write under a name ripr cannot read.
+    unreadable: bool,
+    /// The same writes with the object they are made on.
+    on: BTreeSet<Write>,
+}
+
+/// A write of one attribute.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+struct Write {
+    /// The object as a dotted name (`stats`, `self.order`), or none.
+    object: Option<String>,
+    /// Whether `object` is an import path that a string spells
+    /// (`patch("src.stats.record")`).
+    is_path: bool,
+    /// The attribute, or none under a name ripr cannot read.
+    name: Option<String>,
+    /// Made on an imported name by code `fixture_substitution.rs` reads.
+    in_fixture_rules: bool,
+    /// Made by code `fixture_substitution.rs` reads: it knows the strings the
+    /// names of the module spell.
+    in_fixture_code: bool,
+    /// The imported name it is made on, when the file imports that module
+    /// under another name too: those rules follow the name the test calls by.
+    second_name: Option<String>,
+}
+
+impl Replaced {
+    fn may_name(&self, method: &str) -> bool {
+        self.unreadable || self.names_method(method)
+    }
+
+    fn names_method(&self, method: &str) -> bool {
+        self.names.contains(method)
+            || REDIRECTING_NAMES
                 .iter()
-                .any(|target| target_has_attr(target, method));
+                .any(|name| self.names.contains(*name))
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.names.extend(other.names.iter().cloned());
+        self.unreadable |= other.unreadable;
+        self.on.extend(other.on.iter().cloned());
+    }
+
+    /// Note a write of `name`, or of a name ripr cannot read, on `object`.
+    fn write(&mut self, object: Option<&Expr>, name: Option<&str>) {
+        match name {
+            Some(name) => {
+                self.names.insert(name.to_string());
+            }
+            None => self.unreadable = true,
         }
-        Stmt::AugAssign(stmt) => replaced |= target_has_attr(&stmt.target, method),
-        Stmt::AnnAssign(stmt) => replaced |= target_has_attr(&stmt.target, method),
-        _ => {}
-    });
-    super::module_constants::visit_exprs_in_statements(&body, &mut |expr| {
-        if let Expr::Call(call) = expr
-            && callee_text(&call.func).is_some_and(|callee| names_patch_api(&callee))
+        self.write_on(object, name);
+    }
+
+    /// Note the write for the object alone.
+    fn write_on(&mut self, object: Option<&Expr>, name: Option<&str>) {
+        let mut on = |object: Option<String>, is_path: bool, name: Option<&str>| {
+            self.on.insert(Write {
+                object,
+                is_path,
+                name: name.map(str::to_string),
+                in_fixture_rules: false,
+                in_fixture_code: false,
+                second_name: None,
+            });
+        };
+        let path = object.and_then(|object| match object {
+            Expr::Constant(constant) => match &constant.value {
+                Constant::Str(path) => Some(path.strip_suffix(".__dict__").unwrap_or(path)),
+                _ => None,
+            },
+            _ => None,
+        });
+        if let Some(path) = path {
+            on(Some(path.to_string()), true, name);
+            if let Some((object, name)) = path.rsplit_once('.') {
+                on(Some(object.to_string()), true, Some(name));
+            }
+        } else {
+            // `stats.__class__` is the class, whatever `stats` is.
+            let object = object
+                .and_then(dotted_name)
+                .filter(|object| !object.ends_with(".__class__"));
+            on(object, false, name);
+        }
+    }
+
+    /// Read `body`. A write on `receiver` itself changes the test object and
+    /// not the owner's class.
+    fn read(&mut self, body: &[Stmt], receiver: Option<&str>) {
+        super::module_constants::visit_statements(body, &mut |statement| match statement {
+            Stmt::Assign(stmt) => {
+                for target in &stmt.targets {
+                    self.read_target(target, receiver);
+                }
+            }
+            Stmt::AugAssign(stmt) => self.read_target(&stmt.target, receiver),
+            Stmt::AnnAssign(stmt) => self.read_target(&stmt.target, receiver),
+            _ => {}
+        });
+        super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
+            self.read_expr(expr, receiver);
+        });
+    }
+
+    fn read_expr(&mut self, expr: &Expr, receiver: Option<&str>) {
+        // `for c.add in fakes:` and `with fake() as c.add:` write too.
+        if matches!(expr, Expr::Attribute(attribute) if matches!(attribute.ctx, ast::ExprContext::Store))
         {
-            for argument in call
-                .args
-                .iter()
-                .chain(call.keywords.iter().map(|k| &k.value))
+            self.read_target(expr, receiver);
+        }
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        self.read_instance_dict_call(call, receiver);
+        let Some(callee) = callee_text(&call.func).filter(|callee| names_patch_api(callee)) else {
+            return;
+        };
+        if call
+            .args
+            .first()
+            .is_some_and(|first| is_receiver(first, receiver))
+            || (receiver.is_some() && is_own_setattr(&call.func, receiver))
+        {
+            return;
+        }
+        // `setattr(c, "add", f)` and `patch.object(c, "add")` name the object
+        // first; `c.__setattr__("add", f)` is called on it.
+        let object = match call.func.as_ref() {
+            Expr::Attribute(attribute)
+                if attribute.attr.as_str() == "__setattr__"
+                    && !matches!(attribute.value.as_ref(), Expr::Name(name)
+                        if matches!(name.id.as_str(), "object" | "type")) =>
             {
-                walk_expr(argument, &mut |inner| {
-                    if let Expr::Constant(constant) = inner
-                        && let Constant::Str(text) = &constant.value
-                    {
-                        replaced |= text.rsplit('.').next() == Some(method);
-                    }
-                });
+                Some(attribute.value.as_ref())
+            }
+            _ => call.args.first().or_else(|| {
+                call.keywords
+                    .iter()
+                    .find(|keyword| matches!(keyword.arg.as_deref(), Some("target" | "in_dict")))
+                    .map(|keyword| &keyword.value)
+            }),
+        };
+        let instance_dict = object.is_some_and(is_instance_dict);
+        // `patch.dict(c.__dict__, {"add": f})`.
+        let object = object.map(|object| {
+            object_of_dict(object)
+                .filter(|_| is_instance_dict(object))
+                .unwrap_or(object)
+        });
+        // #19495 item 3: `patch.multiple(c, add=...)` names the method as a
+        // keyword (other patch keywords such as `patch.dict(d, clear=True)`
+        // are options), and `setattr(c, name, f)` hides it behind a name ripr
+        // cannot read, as `patch(TARGET)` does.
+        let api = callee.rsplit('.').next().unwrap_or(&callee);
+        if api == "multiple" {
+            for keyword in &call.keywords {
+                self.write(object, keyword.arg.as_deref());
             }
         }
+        // `patch.dict(c.__dict__, add=f)`.
+        if api == "dict" && instance_dict {
+            for keyword in &call.keywords {
+                if !matches!(keyword.arg.as_deref(), Some("in_dict" | "values" | "clear")) {
+                    self.write(object, keyword.arg.as_deref());
+                }
+            }
+        }
+        if unreadable_setattr_name(&callee, &call.args, &call.keywords)
+            || unreadable_patch_target(&callee, call)
+        {
+            self.write(object, None);
+        }
+        // `setattr(c, "label", "add")` writes `label` alone.
+        let names_at = |at: usize| match api {
+            "setattr" | "__setattr__" | "delattr" | "object" => at < 2,
+            "multiple" => at < 1,
+            _ => true,
+        };
+        let names_under = |keyword: Option<&str>| match api {
+            "setattr" | "delattr" | "object" | "multiple" => {
+                matches!(keyword, None | Some("target" | "name" | "attribute"))
+            }
+            _ => true,
+        };
+        for (argument, is_name) in call
+            .args
+            .iter()
+            .enumerate()
+            .map(|(at, argument)| (argument, names_at(at)))
+            .chain(
+                call.keywords
+                    .iter()
+                    .map(|keyword| (&keyword.value, names_under(keyword.arg.as_deref()))),
+            )
+        {
+            walk_expr(argument, &mut |inner| {
+                if let Expr::Constant(constant) = inner
+                    && let Constant::Str(text) = &constant.value
+                {
+                    let name = text.rsplit('.').next();
+                    self.names.extend(name.map(str::to_string));
+                    if is_name {
+                        self.write_on(object, name);
+                    }
+                }
+            });
+        }
+    }
+
+    /// Read a target tree: `<anything>.<name>` as an assigned name, or a write
+    /// of an instance dict (`c.__dict__[..]`, `vars(c)[..]`) under a key
+    /// (#19495 item 3).
+    fn read_target(&mut self, target: &Expr, receiver: Option<&str>) {
+        match target {
+            Expr::Attribute(attribute) if is_receiver(&attribute.value, receiver) => {}
+            Expr::Attribute(attribute) => {
+                self.write(Some(&attribute.value), Some(&attribute.attr));
+            }
+            Expr::Subscript(subscript)
+                if is_instance_dict(&subscript.value)
+                    && !is_dict_of_receiver(&subscript.value, receiver) =>
+            {
+                self.read_key(object_of_dict(&subscript.value), &subscript.slice);
+            }
+            Expr::Tuple(tuple) => tuple
+                .elts
+                .iter()
+                .for_each(|elt| self.read_target(elt, receiver)),
+            Expr::List(list) => list
+                .elts
+                .iter()
+                .for_each(|elt| self.read_target(elt, receiver)),
+            Expr::Starred(starred) => self.read_target(&starred.value, receiver),
+            _ => {}
+        }
+    }
+
+    /// #19495: a write into an instance dict through a call:
+    /// `c.__dict__.update(add=f)`, `vars(c).update({"add": f})`,
+    /// `c.__dict__.setdefault("add", f)`. A `**` keyword, a positional
+    /// argument that is not a dict literal, or a key ripr cannot read may name
+    /// any method.
+    fn read_instance_dict_call(&mut self, call: &ast::ExprCall, receiver: Option<&str>) {
+        let Expr::Attribute(attribute) = call.func.as_ref() else {
+            return;
+        };
+        if !is_instance_dict(&attribute.value) || is_dict_of_receiver(&attribute.value, receiver) {
+            return;
+        }
+        let object = object_of_dict(&attribute.value);
+        match attribute.attr.as_str() {
+            "update" => {
+                for keyword in &call.keywords {
+                    self.write(object, keyword.arg.as_deref());
+                }
+                for argument in &call.args {
+                    let Expr::Dict(dict) = argument else {
+                        self.write(object, None);
+                        continue;
+                    };
+                    for key in &dict.keys {
+                        match key {
+                            Some(key) => self.read_key(object, key),
+                            None => self.write(object, None),
+                        }
+                    }
+                }
+            }
+            "setdefault" => {
+                if let Some(key) = call.args.first() {
+                    self.read_key(object, key);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn read_key(&mut self, object: Option<&Expr>, key: &Expr) {
+        match key {
+            Expr::Constant(constant) => {
+                if let Constant::Str(text) = &constant.value {
+                    self.write(object, Some(text));
+                }
+            }
+            _ => self.write(object, None),
+        }
+    }
+}
+
+// Test-with-function comparisons made while attaching helpers, so a test can
+// pin that they do not grow with the square of the test count (#17318).
+#[cfg(test)]
+thread_local! {
+    static HELPER_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The most helpers followed from one test (#19495). Past it the test is
+/// still read, with the helpers found so far.
+const MAX_REPLACING_HELPERS: usize = 16;
+
+/// Attach to each test the source text of the module-level functions it
+/// calls by bare name and the methods of its own class it calls through
+/// `self.`, followed through those helpers' own such calls up to
+/// [`MAX_REPLACING_HELPERS`] (#19495). [`test_replaces_method`] reads each
+/// one like the test body, so a helper that replaces the owner method on a
+/// receiver it is handed withholds the bound-receiver credit. Every
+/// definition of a name is kept, so a name defined twice is read both ways.
+/// A helper imported from another module is not followed (named limit in
+/// RIPR-SPEC-0238).
+pub(super) fn attach_replacing_helpers(source: &str, module: &[Stmt], tests: &mut [PythonTest]) {
+    let text_of = |range: rustpython_parser::text_size::TextRange| {
+        source
+            .get(range.start().to_usize()..range.end().to_usize())
+            .map(str::to_string)
+    };
+    let definition = |stmt: &Stmt| match stmt {
+        Stmt::FunctionDef(function) => Some((function.name.to_string(), function.range())),
+        Stmt::AsyncFunctionDef(function) => Some((function.name.to_string(), function.range())),
+        _ => None,
+    };
+    // (class or "", name, text)
+    let mut functions: Vec<(String, String, String)> = Vec::new();
+    for stmt in module {
+        if let Some((name, range)) = definition(stmt) {
+            functions.extend(text_of(range).map(|text| (String::new(), name, text)));
+        } else if let Stmt::ClassDef(class) = stmt {
+            for member in &class.body {
+                if let Some((name, range)) = definition(member) {
+                    functions
+                        .extend(text_of(range).map(|text| (class.name.to_string(), name, text)));
+                }
+            }
+        }
+    }
+    if functions.is_empty() {
+        return;
+    }
+    let index = HelperIndex::new(&functions);
+    for test in tests.iter_mut() {
+        let own_class = test
+            .qualified_name
+            .rsplit_once('.')
+            .map_or("", |(class, _)| class);
+        let mut taken: Vec<usize> = Vec::new();
+        let mut pending: Vec<String> = vec![test.body_text.clone()];
+        while let Some(text) = pending.pop() {
+            if taken.len() >= MAX_REPLACING_HELPERS {
+                break;
+            }
+            for at in index.candidates(&text) {
+                if taken.len() >= MAX_REPLACING_HELPERS {
+                    break;
+                }
+                if taken.contains(&at) {
+                    continue;
+                }
+                let Some((class, name, body)) = functions.get(at) else {
+                    continue;
+                };
+                let qualified = if class.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{class}.{name}")
+                };
+                if qualified == test.qualified_name {
+                    continue;
+                }
+                #[cfg(test)]
+                HELPER_COMPARISONS.with(|count| count.set(count.get() + 1));
+                let called = if class.is_empty() {
+                    super::related_tests::contains_call_name(&text, name)
+                } else {
+                    class == own_class && calls_through_self(&text, name)
+                };
+                if called {
+                    taken.push(at);
+                    pending.push(body.clone());
+                }
+            }
+        }
+        test.replacing_helpers = taken
+            .into_iter()
+            .filter_map(|at| functions.get(at).map(|(_, _, body)| body.clone()))
+            .collect();
+    }
+}
+
+/// The module's functions and methods by name, so a test body is read once for
+/// the names it calls instead of once per function in the module. Asking every
+/// function of every test made a test module's cost grow with the square of its
+/// test count (#17318).
+struct HelperIndex<'a> {
+    by_name: std::collections::HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> HelperIndex<'a> {
+    fn new(functions: &'a [(String, String, String)]) -> Self {
+        let mut by_name: std::collections::HashMap<&str, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (at, (_, name, _)) in functions.iter().enumerate() {
+            by_name.entry(name.as_str()).or_default().push(at);
+        }
+        Self { by_name }
+    }
+
+    /// Positions, in module order, of the functions `text` may call: those
+    /// whose whole name stands directly before a `(`. Both call readings below
+    /// require exactly that, so no function they accept is left out; they
+    /// still decide which candidate is called.
+    fn candidates(&self, text: &str) -> Vec<usize> {
+        let mut found = Vec::new();
+        for (open, _) in text.match_indices('(') {
+            let head = &text[..open];
+            let start = head
+                .char_indices()
+                .rev()
+                .take_while(|&(_, ch)| is_python_identifier_char(ch))
+                .last()
+                .map_or(open, |(at, _)| at);
+            if let Some(named) = self.by_name.get(&head[start..]) {
+                found.extend(named);
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+}
+
+/// Whether `text` calls `self.<name>(`, with no identifier character before
+/// `self`.
+fn calls_through_self(text: &str, name: &str) -> bool {
+    let needle = format!("self.{name}(");
+    text.match_indices(&needle).any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_python_identifier_char(ch) || ch == '.')
+    })
+}
+
+/// Whether `callee(args)` is a `setattr`-style call (`setattr`,
+/// `object.__setattr__`, `monkeypatch.setattr`) whose attribute-name argument
+/// is not a string constant, so the attribute it replaces cannot be read.
+/// `monkeypatch.setattr("pkg.Ledger.add", f)` names a dotted target in its
+/// first argument and is read by the string-constant scan.
+fn unreadable_setattr_name(callee: &str, args: &[Expr], keywords: &[ast::Keyword]) -> bool {
+    let last = callee.rsplit('.').next().unwrap_or(callee);
+    if !matches!(last, "setattr" | "__setattr__") {
+        return false;
+    }
+    let is_str = |expr: &Expr| matches!(expr, Expr::Constant(constant) if matches!(constant.value, Constant::Str(_)));
+    // `monkeypatch.setattr(c, name="offset", value=2)` passes the name as a
+    // keyword; the string-constant scan reads it.
+    let keyword_name = keywords
+        .iter()
+        .find(|keyword| keyword.arg.as_deref() == Some("name"))
+        .map(|keyword| &keyword.value);
+    match (args, keyword_name) {
+        (_, Some(name)) => !is_str(name),
+        ([first, ..], None) if is_str(first) && args.len() <= 2 => false,
+        ([_, name, ..], None) => !is_str(name),
+        _ => true,
+    }
+}
+
+/// Whether `patch(target)` or `patch.object(c, name)` is given a target or a
+/// name whose last segment is not spelled out.
+fn unreadable_patch_target(callee: &str, call: &ast::ExprCall) -> bool {
+    let mut names = callee.rsplit('.');
+    let (position, keyword) = match (names.next(), names.next()) {
+        // `client.patch(url)` sends a web request.
+        (Some("patch"), None | Some("mock" | "mocker")) => (0, "target"),
+        (Some("object"), Some("patch")) => (1, "attribute"),
+        _ => return false,
+    };
+    let given = call.args.get(position).or_else(|| {
+        call.keywords
+            .iter()
+            .find(|given| given.arg.as_deref() == Some(keyword))
+            .map(|given| &given.value)
     });
-    replaced
+    let is_str = |expr: &Expr| matches!(expr, Expr::Constant(constant) if matches!(constant.value, Constant::Str(_)));
+    !given.is_some_and(|given| match given {
+        // `f"{MODULE}.sleep"` spells the name it writes.
+        Expr::JoinedStr(joined) => joined.values.last().is_some_and(|last| {
+            matches!(last, Expr::Constant(constant)
+                if matches!(&constant.value, Constant::Str(text) if text.contains('.')))
+        }),
+        given => is_str(given),
+    })
 }
 
 /// Whether text names a patching API as a whole identifier (`setattr`,
@@ -1079,13 +1687,60 @@ fn names_patch_api(text: &str) -> bool {
         .any(|word| matches!(word, "setattr" | "__setattr__" | "patch" | "monkeypatch"))
 }
 
-/// Whether the target tree holds `<anything>.<method>` as an assigned name.
-fn target_has_attr(target: &Expr, method: &str) -> bool {
-    match target {
-        Expr::Attribute(attribute) => attribute.attr.as_str() == method,
-        Expr::Tuple(tuple) => tuple.elts.iter().any(|elt| target_has_attr(elt, method)),
-        Expr::List(list) => list.elts.iter().any(|elt| target_has_attr(elt, method)),
-        Expr::Starred(starred) => target_has_attr(&starred.value, method),
+/// Whether `expr` reads an object's attribute dict: `<x>.__dict__` or
+/// `vars(<x>)`.
+fn is_instance_dict(expr: &Expr) -> bool {
+    match expr {
+        Expr::Attribute(attribute) => attribute.attr.as_str() == "__dict__",
+        Expr::Call(call) => {
+            matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "vars")
+                && call.args.len() == 1
+        }
+        _ => false,
+    }
+}
+
+/// The object whose attribute dict `dict` is.
+fn object_of_dict(dict: &Expr) -> Option<&Expr> {
+    match dict {
+        Expr::Attribute(attribute) => Some(&attribute.value),
+        Expr::Call(call) => call.args.first(),
+        _ => None,
+    }
+}
+
+/// `a` or `a.b.c`, and nothing that holds a call or a subscript.
+fn dotted_name(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Name(name) => Some(name.id.to_string()),
+        Expr::Attribute(attribute) => {
+            dotted_name(&attribute.value).map(|object| format!("{object}.{}", attribute.attr))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `callee` is `super().__setattr__`, which in a method writes on its
+/// own object.
+fn is_own_setattr(callee: &Expr, receiver: Option<&str>) -> bool {
+    let Expr::Attribute(attribute) = callee else {
+        return false;
+    };
+    attribute.attr.as_str() == "__setattr__"
+        && (is_receiver(&attribute.value, receiver)
+            || matches!(attribute.value.as_ref(), Expr::Call(call)
+                if call.args.is_empty()
+                    && matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "super")))
+}
+
+/// Whether `dict`, an instance dict, is that of `receiver`.
+fn is_dict_of_receiver(dict: &Expr, receiver: Option<&str>) -> bool {
+    match dict {
+        Expr::Attribute(attribute) => is_receiver(&attribute.value, receiver),
+        Expr::Call(call) => call
+            .args
+            .first()
+            .is_some_and(|object| is_receiver(object, receiver)),
         _ => false,
     }
 }

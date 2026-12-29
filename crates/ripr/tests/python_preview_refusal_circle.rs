@@ -121,7 +121,7 @@ fn assert_python_refusal_agreement(
     repo: &Repo,
     file_line: &str,
     probe_prefix: &str,
-    expected_reason_fragment: &str,
+    expected_reason: &str,
 ) -> Result<(), String> {
     let root = &repo.0;
     let (_, check) = ripr(root, &["check", "--base", "HEAD~1"])?;
@@ -134,12 +134,11 @@ fn assert_python_refusal_agreement(
         "check must not claim a Python finding has no gap ID when it carries a probe id:\n{check}"
     );
     assert!(
-        check.contains("ripr has no complete repair packet for this Python finding")
-            && check.contains(expected_reason_fragment),
-        "check must name the Python packet state ({expected_reason_fragment}):\n{check}"
+        check.contains(expected_reason),
+        "check must name the Python packet state ({expected_reason}):\n{check}"
     );
     assert!(
-        check.contains("follow the Safe next action above")
+        check.contains("see the Safe next action above")
             && !check.contains("as the Next step above says"),
         "check must point at Safe next action (what Python prints), not Next step:\n{check}"
     );
@@ -190,8 +189,63 @@ fn python_static_limit_check_and_agent_repair_agree() -> Result<(), String> {
         &repo,
         "src/models.py:2",
         "probe:src_models.py:python_preview:",
-        "analysis limit: code generated at run time",
+        "an analysis limit (code generated at run time) keeps this Python preview finding from a repair card",
     )
+}
+
+const PYTHON_NO_CARD_GENERIC_REASON: &str =
+    "static evidence names the missing check but not enough to build a card from it";
+
+fn gap_id_from_check(check: &str) -> Result<String, String> {
+    check
+        .lines()
+        .find_map(|line| line.strip_prefix("  Gap ID (for scripts): "))
+        .map(str::to_string)
+        .ok_or_else(|| format!("check printed no gap id:\n{check}"))
+}
+
+#[test]
+fn python_generic_no_card_gap_id_refusal_carries_the_shared_explanation() -> Result<(), String> {
+    // #19903: the adversarial buffer-token fixture prints a Missing check and
+    // a canonical gap id; agent repair must name the same generic decline the
+    // ledger uses, not only the bare bounded-route sentence.
+    let repo = repo(
+        "src/pack.py",
+        "def pack(items, limit):\n    buffer = list(items)\n    if len(buffer) < limit:\n        return buffer\n    return buffer[:limit]\n",
+        "def pack(items, limit):\n    buffer = list(items)\n    if len(buffer) <= limit:\n        return buffer\n    return buffer[:limit]\n",
+        "tests/test_pack.py",
+        "from src.pack import pack\n\n\ndef test_pack_returns_list():\n    buffered_output = list(pack([1, 2], 5)[:2])\n    assert buffered_output == [1, 2]\n",
+    )?;
+    let root = &repo.0;
+    let (_, check) = ripr(root, &["check", "--base", "HEAD~1"])?;
+    assert!(
+        check.contains("Missing check:"),
+        "precondition: check prints a Missing check:\n{check}"
+    );
+    let gap_id = gap_id_from_check(&check)?;
+    assert!(
+        gap_id.starts_with("gap:python:src/pack.py:pack:"),
+        "unexpected gap id `{gap_id}`:\n{check}"
+    );
+    let (status, refusal) = ripr(
+        root,
+        &[
+            "agent", "repair", "--gap-id", &gap_id, "--base", "HEAD~1", "--phase", "before",
+        ],
+    )?;
+    assert_eq!(status, Some(3), "{refusal}");
+    assert!(
+        refusal.contains(PYTHON_NO_CARD_GENERIC_REASON)
+            && refusal.contains("no repair attempt was started")
+            && refusal.contains("ripr has no bounded repair route and verify command for this gap"),
+        "the gap-id refusal must carry the shared generic explanation:\n{refusal}"
+    );
+    if root.join("target/ripr/workflow").exists() {
+        return Err(format!(
+            "the refused start left workflow artifacts behind:\n{refusal}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -207,6 +261,8 @@ fn python_no_card_finding_check_and_agent_repair_agree() -> Result<(), String> {
         &repo,
         "src/lib.py:8",
         "probe:src_lib.py:python_preview:",
-        "static evidence names no concrete missing check",
+        &format!(
+            "this Python preview finding has no repair card ({PYTHON_NO_CARD_GENERIC_REASON})"
+        ),
     )
 }

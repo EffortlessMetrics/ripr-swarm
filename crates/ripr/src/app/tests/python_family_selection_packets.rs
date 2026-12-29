@@ -137,7 +137,9 @@ const PARSE_RAISE_DIFF: &str = "diff --git a/src/app.py b/src/app.py\nindex 1111
 
 /// A same-named method on another class, observed only by an exception
 /// assertion, must not hand an agent a repair aimed at that other owner's
-/// test (review probe W).
+/// test (review probe W). The test never calls the changed owner's method on a
+/// receiver bound to `TokenValidator`, so no repair card names it at all
+/// (#17852); the finding stays a weak, undelegated advisory.
 #[test]
 fn no_family_relevant_row_for_same_method_on_other_class_stays_advisory() -> Result<(), String> {
     let check = check_python(
@@ -158,44 +160,72 @@ fn no_family_relevant_row_for_same_method_on_other_class_stays_advisory() -> Res
         ],
         "diff --git a/src/auth.py b/src/auth.py\nindex 0000000..1111111 100644\n--- a/src/auth.py\n+++ b/src/auth.py\n@@ -3,4 +3,4 @@ class TokenValidator:\n         self._valid = valid\n\n     def validate(self, token):\n-        return token in self._valid\n+        return token.strip() in self._valid\n",
     )?;
-    assert_not_delegated(&check, "no_family_relevant_assertion")
+    let finding = check.only_finding()?;
+    if str_field(finding, "classification") != Some("weakly_exposed")
+        || finding.get("python_repair_card").is_some()
+    {
+        return Err(format!(
+            "a foreign-receiver test must not get a repair card: {finding}"
+        ));
+    }
+    if check.agent_packet_eligible(finding)? {
+        return Err(format!("foreign-receiver finding was delegated: {finding}"));
+    }
+    Ok(())
 }
 
 /// A changed raise whose only related assertion observes a wrapper's normal
-/// value (review probe B).
+/// value (review probe B). Nothing is delegated for that test itself. A new
+/// test beside it is (#22006), unless the wrapper handles exceptions, so that
+/// the related test may already observe the raise.
 #[test]
-fn no_family_relevant_row_for_wrapper_value_on_changed_raise_stays_advisory() -> Result<(), String>
-{
-    let check = check_python(
-        "wrapper-value-changed-raise",
-        &[
-            ("src/__init__.py", ""),
-            (
-                "src/app.py",
-                "def parse(text):\n    if not text:\n        raise KeyError(\"empty\")\n    return int(text)\n\n\ndef total(a):\n    return parse(a) + 1\n",
-            ),
-            ("tests/__init__.py", ""),
-            (
-                "tests/test_app.py",
-                "from src.app import parse, total\n\ndef test_total():\n    parse(\"1\")\n    assert total(\"2\") == 3\n",
-            ),
-        ],
-        PARSE_RAISE_DIFF,
+fn a_changed_raise_beside_a_wrapper_value_is_delegated_only_as_a_new_test() -> Result<(), String> {
+    let check = |label: &str, total: &str| {
+        let source = format!(
+            "def parse(text):\n    if not text:\n        raise KeyError(\"empty\")\n    return int(text)\n\n\ndef total(a):\n{total}"
+        );
+        check_python(
+            label,
+            &[
+                ("src/__init__.py", ""),
+                ("src/app.py", &source),
+                ("tests/__init__.py", ""),
+                (
+                    "tests/test_app.py",
+                    "from src.app import parse, total\n\ndef test_total():\n    parse(\"1\")\n    assert total(\"2\") == 3\n",
+                ),
+            ],
+            PARSE_RAISE_DIFF,
+        )
+    };
+    let handled = check(
+        "wrapper-handles-changed-raise",
+        "    try:\n        return parse(a) + 1\n    except KeyError:\n        return 0\n",
     )?;
-    assert_not_delegated(&check, "no_family_relevant_assertion")?;
-    let finding = check.only_finding()?;
-    let missing = finding
-        .get("missing")
-        .and_then(Value::as_array)
-        .and_then(|missing| missing.first())
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if !missing.contains("observe a different behavior (strongest: `exact_value`)")
-        || !missing.contains("the exact exception type/message")
+    assert_not_delegated(&handled, "no_family_relevant_assertion")?;
+    let plain = check("wrapper-value-changed-raise", "    return parse(a) + 1\n")?;
+    let finding = plain.only_finding()?;
+    let card = &finding["python_repair_card"];
+    if str_field(finding, "alignment_reason") != Some("no_family_relevant_assertion")
+        || str_field(card, "repair_action") != Some("add_new_test")
+        || !plain.agent_packet_eligible(finding)?
     {
-        return Err(format!(
-            "missing prose does not name what happened: {missing}"
-        ));
+        return Err(format!("expected a delegated new test: {finding}"));
+    }
+    for finding in [finding, handled.only_finding()?] {
+        let missing = finding
+            .get("missing")
+            .and_then(Value::as_array)
+            .and_then(|missing| missing.first())
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !missing.contains("observe a different behavior (strongest: `exact_value`)")
+            || !missing.contains("the exact exception type/message")
+        {
+            return Err(format!(
+                "missing prose does not name what happened: {missing}"
+            ));
+        }
     }
     Ok(())
 }
@@ -297,6 +327,60 @@ fn error_path_class_is_independent_of_assertion_source_order() -> Result<(), Str
     if classes != vec![exposed.clone(), exposed] {
         return Err(format!(
             "a matching exception assertion must expose the raise in both orders: {classes:?}"
+        ));
+    }
+    Ok(())
+}
+
+const TARGET_TOTAL_DIFF: &str = "diff --git a/src/rules.py b/src/rules.py\nindex 1111111..2222222 100644\n--- a/src/rules.py\n+++ b/src/rules.py\n@@ -1,3 +1,3 @@\n class Target:\n     def total(self, count):\n-        return count\n+        return count + 1\n";
+
+fn declared_receiver_check(label: &str, receiver: &str) -> Result<PythonCheck, String> {
+    let test = format!(
+        "from src.rules import Target\n\n\nclass Rival:\n    def total(self, count):\n        return count\n\n\ndef make_target():\n    return Target()\n\n\ndef test_declared():\n    subject: Target = {receiver}\n    assert subject.total(1) > 0\n"
+    );
+    check_python(
+        label,
+        &[
+            ("src/__init__.py", ""),
+            (
+                "src/rules.py",
+                "class Target:\n    def total(self, count):\n        return count + 1\n",
+            ),
+            ("tests/__init__.py", ""),
+            ("tests/test_rules.py", &test),
+        ],
+        TARGET_TOTAL_DIFF,
+    )
+}
+
+/// #11058, #18811: a declared receiver (`subject: Target = make_target()`) may
+/// start a repair at its test, while the same declaration over a different
+/// class's construction names no test at all. Neither changes the class.
+#[test]
+fn declared_method_receiver_starts_a_repair_only_when_it_is_the_owner_class() -> Result<(), String>
+{
+    let declared = declared_receiver_check("declared-receiver", "make_target()")?;
+    let finding = declared.only_finding()?;
+    if str_field(finding, "classification") != Some("weakly_exposed") {
+        return Err(format!("expected a weakly exposed finding: {finding}"));
+    }
+    let name = finding
+        .get("python_repair_card")
+        .and_then(|card| card.get("suggested_location"))
+        .and_then(|location| location.get("test_name"))
+        .and_then(Value::as_str);
+    if name != Some("test_declared") {
+        return Err(format!(
+            "the declared receiver must place the repair at its test: {finding}"
+        ));
+    }
+    let rival = declared_receiver_check("declared-receiver-rival", "Rival()")?;
+    let finding = rival.only_finding()?;
+    if str_field(finding, "classification") != Some("weakly_exposed")
+        || finding.get("python_repair_card").is_some()
+    {
+        return Err(format!(
+            "a declaration over another class's construction must get no card: {finding}"
         ));
     }
     Ok(())

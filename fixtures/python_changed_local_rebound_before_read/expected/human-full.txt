@@ -54,7 +54,8 @@ Repair placement
   suggested file: tests/test_svc.py
   suggested test: test_respond
   pytest node: tests/test_svc.py::test_respond
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_changed_local_rebound_before_read/input && python -m pytest tests/test_svc.py::test_respond) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_changed_local_rebound_before_read/input && python -m pytest tests/test_svc.py::test_respond)
+  verify confidence: high
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_changed_local_rebound_before_read/input --diff <cwd>/fixtures/python_changed_local_rebound_before_read/diff.patch --mode fast probe:app_svc.py:python_preview:98cf1cf1

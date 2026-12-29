@@ -161,3 +161,64 @@ fn substitute_row_replaces_plain_reads_only() {
         Some("{ expect(f(\"points\", 1000 == 1)).toBe(\"gold\"); // points\n}")
     );
 }
+
+#[test]
+fn each_row_bodies_substitute_an_inline_literal_table_only() {
+    let registration = "it.each([\n  [5, false, \"base5\"],\n  [6, true, \"vip\"],\n])(\"%i\", (p, vip, want) => {\n  expect(tier(p, vip)).toBe(want);\n})";
+    assert_eq!(
+        super::each_row_bodies(registration),
+        Some(vec![
+            "{\n  expect(tier(5, false)).toBe(\"base5\");\n}".to_string(),
+            "{\n  expect(tier(6, true)).toBe(\"vip\");\n}".to_string(),
+        ])
+    );
+    for (name, text) in [
+        (
+            "an ordinary registration",
+            "it(\"t\", () => {\n  expect(tier(5, false)).toBe(\"base5\");\n})".to_string(),
+        ),
+        (
+            "a table variable",
+            registration.replace(
+                "[\n  [5, false, \"base5\"],\n  [6, true, \"vip\"],\n]",
+                "rows",
+            ),
+        ),
+        (
+            "a non-literal cell",
+            registration.replace("[6, true, \"vip\"]", "[six, true, \"vip\"]"),
+        ),
+        (
+            "a row of another width",
+            registration.replace("[6, true, \"vip\"]", "[6, true]"),
+        ),
+        (
+            "a third argument",
+            registration.replace("\n})", "\n}, 500)"),
+        ),
+        ("a computed title", registration.replace("\"%i\"", "title")),
+        (
+            "a rewritten parameter",
+            registration.replace("  expect(", "  vip = true;\n  expect("),
+        ),
+        (
+            "a shadowed parameter",
+            registration.replace("  expect(", "  const vip = true;\n  expect("),
+        ),
+        (
+            "a destructured parameter",
+            registration.replace("(p, vip, want)", "([p, vip, want])"),
+        ),
+        (
+            "a nested receiver",
+            registration.replace("it.each", "it.concurrent.each"),
+        ),
+        (
+            "vitest test.for",
+            registration.replace("it.each", "test.for"),
+        ),
+        ("two statements", format!("{registration};\ntier(1, true)")),
+    ] {
+        assert_eq!(super::each_row_bodies(&text), None, "{name}");
+    }
+}

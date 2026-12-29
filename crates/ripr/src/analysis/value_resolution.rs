@@ -48,7 +48,7 @@ use super::rust_index::{FileFactsView, RustIndex, TestSummary};
 use super::seams::{RepoSeam, RequiredDiscriminator};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Per-test value facts that do not depend on a specific seam. Built
@@ -848,41 +848,153 @@ fn extract_let_bindings(body: &str) -> BTreeMap<String, String> {
 /// has no literal `let` binding, is declared `mut`, or is declared by more
 /// than one `let` in the body (a shadow may rebind it to a computed value).
 pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> {
-    let cleaned = strip_comments_and_strings(body);
-    let mut declarations = find_all(&cleaned, "let ").into_iter().filter_map(|start| {
-        let after_let = &cleaned[start + 4..];
+    if !test_has_one_immutable_let_before(body, ident, body.len()) {
+        return None;
+    }
+    extract_let_bindings(body).remove(ident)
+}
+
+/// The initializer of the one immutable `let IDENT = ..;` a test body binds
+/// `ident` with, under the same single-binding rule as
+/// [`test_let_bound_literal`]. `None` when the statement carries an attribute
+/// (a `cfg` may drop it) or no initializer.
+pub(crate) fn test_let_initializer(body: &str, ident: &str) -> Option<String> {
+    use ra_ap_syntax::ast::{HasAttrs, HasName};
+    use ra_ap_syntax::{AstNode, ast};
+    if !test_has_one_immutable_let_before(body, ident, body.len()) {
+        return None;
+    }
+    let parse = crate::analysis::syntax::parse_clean_source_file(body)?;
+    let mut bound = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|statement| {
+            matches!(statement.pat(), Some(ast::Pat::IdentPat(pattern))
+                if pattern.name().is_some_and(|name| name.text() == ident))
+        });
+    let statement = bound.next()?;
+    if bound.next().is_some()
+        || statement.attrs().next().is_some()
+        || statement.let_else().is_some()
+    {
+        return None;
+    }
+    Some(statement.initializer()?.syntax().text().to_string())
+}
+
+/// Start offsets of a `let` keyword followed by whitespace in masked source.
+pub(crate) fn let_keyword_offsets(source: &str) -> impl Iterator<Item = usize> + '_ {
+    source.match_indices("let").filter_map(|(at, keyword)| {
+        let before = source[..at].chars().next_back();
+        let rest = &source[at + keyword.len()..];
+        (!before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            && rest.starts_with(char::is_whitespace))
+        .then_some(at)
+    })
+}
+
+/// Whether the only possible binding at `at` is a plain immutable `let`.
+pub(crate) fn test_has_one_immutable_let_before(body: &str, ident: &str, at: usize) -> bool {
+    let Some(prefix) = body.get(..at) else {
+        return false;
+    };
+    let cleaned = strip_comments_and_strings(prefix);
+    let mut declarations = let_keyword_offsets(&cleaned).filter_map(|start| {
+        let after_let = &cleaned[start + "let".len()..];
         let stmt = &after_let[..top_level_semicolon(after_let).unwrap_or(after_let.len())];
         let lhs = &stmt[..first_single_eq(stmt).unwrap_or(stmt.len())];
         let_binding_ident(lhs).filter(|(name, _)| *name == ident)
     });
-    let (_, is_mut) = declarations.next()?;
-    if is_mut || declarations.next().is_some() {
-        return None;
+    if !matches!(declarations.next(), Some((_, false))) || declarations.next().is_some() {
+        return false;
     }
     // A tuple or struct `let` pattern, a `for`, `if let`, closure or match
     // binding of the same name is a second binding the simple-`let` scan above
     // cannot see: `let n = 10; let (n, _) = (9, 1); owner(n)` calls with 9.
     // The parser counts every pattern; the lexical scan covers macro bodies.
-    let source = if body.trim_start().starts_with("fn ") || body.trim_start().starts_with("#[") {
-        body.to_string()
-    } else {
-        format!("fn __test() {{\n{body}\n}}")
-    };
-    // `has_match_arm_binding` is not used: it reads a one-line `match n { .. }`
+    let (source, at) =
+        if body.trim_start().starts_with("fn ") || body.trim_start().starts_with("#[") {
+            (body.to_string(), at)
+        } else {
+            let wrapper = "fn __test() {\n";
+            (format!("{wrapper}{body}\n}}"), wrapper.len() + at)
+        };
+    // `match_arm_pattern` is not used: it reads a one-line `match n { .. }`
     // scrutinee as an arm pattern, and the parser already counts real arms.
     let lexical_rebind = cleaned.lines().any(|line| {
-        has_for_binding(line, ident)
-            || has_let_pattern_binding(line, "if let ", ident)
-            || has_let_pattern_binding(line, "while let ", ident)
-            || has_closure_param_binding(line, ident)
+        for_patterns(line)
+            .chain(let_patterns(line, "if let "))
+            .chain(let_patterns(line, "while let "))
+            .chain(closure_param_patterns(line))
+            .any(|pattern| contains_identifier_token(pattern, ident))
     });
-    if crate::analysis::syntax::fn_name_binding_count(&source, ident) != Some(1)
-        || !non_simple_let_shadowing_lines(&cleaned, ident, 0).is_empty()
-        || lexical_rebind
-    {
-        return None;
+    crate::analysis::syntax::fn_name_binding_count_before(&source, ident, at) == Some(1)
+        && !non_simple_let_positions(&cleaned, 0).contains_key(ident)
+        && !lexical_rebind
+        && !inner_block_imports(&source, ident)
+}
+
+/// Whether a `use` in a block inside the function may bring in another item
+/// called `ident`, which hides an outer `let` there:
+/// `let n = 2; { use limits::n; owner(n) }` (#20375). Only a block that also
+/// mentions the name matters. A `use` in the function's own block cannot hide
+/// it: a `let` hides the items of its own block.
+fn inner_block_imports(source: &str, ident: &str) -> bool {
+    use ra_ap_syntax::ast::HasName;
+    use ra_ap_syntax::{AstNode, ast};
+    if !source.contains("use") {
+        return false;
     }
-    extract_let_bindings(body).remove(ident)
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return true;
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Use::cast)
+        .filter(|item| {
+            let mut blocks = item.syntax().ancestors().filter_map(ast::BlockExpr::cast);
+            let Some(block) = blocks.next() else {
+                return false;
+            };
+            blocks.next().is_some()
+                && block
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| {
+                        !token
+                            .parent_ancestors()
+                            .any(|node| ast::Use::can_cast(node.kind()))
+                    })
+                    .any(|token| {
+                        token.text().trim_start_matches("r#") == ident.trim_start_matches("r#")
+                    })
+        })
+        .flat_map(|item| item.syntax().descendants().filter_map(ast::UseTree::cast))
+        .filter(|tree| tree.use_tree_list().is_none())
+        .any(|tree| {
+            let last_segment = |tree: ast::UseTree| tree.path()?.segment();
+            let name = match tree.rename() {
+                Some(rename) => rename.name().map(|name| name.text().to_string()),
+                // `limits::{self}` brings in `limits`, `limits::{Other}` does not.
+                None => tree
+                    .syntax()
+                    .ancestors()
+                    .filter_map(ast::UseTree::cast)
+                    .filter_map(last_segment)
+                    .find(|segment| segment.self_token().is_none())
+                    .and_then(|segment| segment.name_ref())
+                    .map(|name| name.text().to_string()),
+            };
+            tree.star_token().is_some()
+                || name.is_some_and(|name| {
+                    name.trim_start_matches("r#") == ident.trim_start_matches("r#")
+                })
+        })
 }
 
 /// What one source file says about a named constant, for consumers that
@@ -1150,8 +1262,9 @@ fn extract_struct_field_bindings(
         })
         .collect();
     let cleaned = strip_comments_and_strings(body);
+    let mut locations = OffsetPositions::new(&cleaned, start_line);
     for start in find_all(&cleaned, "let ") {
-        let position = position_at_offset(&cleaned, start, start_line);
+        let position = locations.at(start);
         let after_let = &cleaned[start + 4..];
         let stmt_end = top_level_semicolon(after_let).unwrap_or(after_let.len());
         let stmt = &after_let[..stmt_end];
@@ -1187,13 +1300,19 @@ fn extract_struct_field_bindings(
             push_invalidation(&mut invalidations, ident, position);
         }
     }
+    if out.is_empty() {
+        return (out, invalidations);
+    }
+    let shadowing = ShadowingPositions::scan(&cleaned, start_line);
+    let field_writes = field_write_positions(&cleaned, start_line);
     for ident in out.keys() {
-        let mut lines = Vec::new();
-        lines.extend(non_simple_let_shadowing_lines(&cleaned, ident, start_line));
-        lines.extend(field_assignment_lines(&cleaned, ident, start_line));
-        lines.extend(non_let_shadowing_lines(&cleaned, ident, start_line));
-        for position in lines {
-            push_invalidation(&mut invalidations, ident, position);
+        let positions = shadowing
+            .non_simple_lets(ident)
+            .iter()
+            .chain(positions_for(&field_writes, ident))
+            .chain(shadowing.non_lets(ident));
+        for position in positions {
+            push_invalidation(&mut invalidations, ident, *position);
         }
     }
     (out, invalidations)
@@ -1204,6 +1323,7 @@ fn extract_local_binding_positions(
     start_line: usize,
 ) -> BTreeMap<String, Vec<SourcePosition>> {
     let mut bindings: BTreeMap<String, Vec<SourcePosition>> = BTreeMap::new();
+    let mut locations = OffsetPositions::new(body, start_line);
     for start in find_all(body, "let ") {
         let after_let = &body[start + 4..];
         let stmt_end = top_level_semicolon(after_let).unwrap_or(after_let.len());
@@ -1218,7 +1338,7 @@ fn extract_local_binding_positions(
         bindings
             .entry(ident.to_string())
             .or_default()
-            .push(position_at_offset(body, start, start_line));
+            .push(locations.at(start));
     }
     bindings
 }
@@ -1229,6 +1349,7 @@ fn extract_field_assignments(
     module_constants: &BTreeMap<Arc<str>, Arc<str>>,
 ) -> BTreeMap<(String, String), Vec<FieldAssignmentBinding>> {
     let mut assignments: BTreeMap<(String, String), Vec<FieldAssignmentBinding>> = BTreeMap::new();
+    let mut locations = OffsetPositions::new(body, start_line);
     let mut line_offset = 0;
     for line in body.lines() {
         let mut segment_offset = 0;
@@ -1255,7 +1376,7 @@ fn extract_field_assignments(
                 .entry((object.to_string(), field.to_string()))
                 .or_default()
                 .push(FieldAssignmentBinding {
-                    position: position_at_offset(body, assignment_offset, start_line),
+                    position: locations.at(assignment_offset),
                     values: values.into_iter().map(Arc::<str>::from).collect(),
                 });
             segment_offset += segment.len() + 1;
@@ -1352,18 +1473,18 @@ fn field_assignment_invalidations(
             )
         })
         .collect();
+    if local_bindings.is_empty() {
+        return invalidations;
+    }
+    let shadowing = ShadowingPositions::scan(body, start_line);
     for ident in local_bindings.keys() {
-        for position in non_simple_let_shadowing_lines(body, ident, start_line)
-            .into_iter()
-            .chain(non_let_shadowing_lines(body, ident, start_line))
-            .chain(
-                mutable_borrows
-                    .get(ident)
-                    .into_iter()
-                    .flat_map(|positions| positions.iter().copied()),
-            )
-        {
-            push_invalidation(&mut invalidations, ident, position);
+        let positions = shadowing
+            .non_simple_lets(ident)
+            .iter()
+            .chain(shadowing.non_lets(ident))
+            .chain(mutable_borrows.get(ident).into_iter().flatten());
+        for position in positions {
+            push_invalidation(&mut invalidations, ident, *position);
         }
     }
     invalidations
@@ -1375,6 +1496,7 @@ fn mutable_borrow_positions(
 ) -> BTreeMap<String, Vec<SourcePosition>> {
     let bytes = body.as_bytes();
     let mut positions: BTreeMap<String, Vec<SourcePosition>> = BTreeMap::new();
+    let mut locations = OffsetPositions::new(body, start_line);
     for (offset, ch) in body.char_indices() {
         if ch != '&' {
             continue;
@@ -1411,7 +1533,7 @@ fn mutable_borrow_positions(
         positions
             .entry(ident.to_string())
             .or_default()
-            .push(position_at_offset(body, offset, start_line));
+            .push(locations.at(offset));
     }
     positions
 }
@@ -1427,11 +1549,45 @@ fn push_invalidation(
         .push(position);
 }
 
-fn position_at_offset(text: &str, offset: usize, start_line: usize) -> SourcePosition {
-    let offset = offset.min(text.len());
-    let prefix = &text[..offset];
-    let line = start_line + prefix.bytes().filter(|b| *b == b'\n').count();
-    let line_start = prefix.rfind('\n').map(|idx| idx + 1).unwrap_or(0);
+/// Source positions for a run of offsets in one text. Ascending offsets read
+/// each line break once.
+struct OffsetPositions<'a> {
+    text: &'a str,
+    start_line: usize,
+    counted_to: usize,
+    line_breaks: usize,
+}
+
+impl<'a> OffsetPositions<'a> {
+    fn new(text: &'a str, start_line: usize) -> Self {
+        Self {
+            text,
+            start_line,
+            counted_to: 0,
+            line_breaks: 0,
+        }
+    }
+
+    fn at(&mut self, offset: usize) -> SourcePosition {
+        let offset = offset.min(self.text.len());
+        if offset < self.counted_to {
+            (self.counted_to, self.line_breaks) = (0, 0);
+        }
+        self.line_breaks += self.text.as_bytes()[self.counted_to..offset]
+            .iter()
+            .filter(|byte| **byte == b'\n')
+            .count();
+        self.counted_to = offset;
+        SourcePosition {
+            line: self.start_line + self.line_breaks,
+            column: column_at_offset(self.text, offset),
+        }
+    }
+}
+
+/// Column of `offset` in its line, counted after the line's indentation.
+fn column_at_offset(text: &str, offset: usize) -> usize {
+    let line_start = text[..offset].rfind('\n').map(|idx| idx + 1).unwrap_or(0);
     let line_end = text[offset..]
         .find('\n')
         .map(|idx| offset + idx)
@@ -1441,10 +1597,7 @@ fn position_at_offset(text: &str, offset: usize, start_line: usize) -> SourcePos
         .bytes()
         .take_while(|b| b.is_ascii_whitespace())
         .count();
-    SourcePosition {
-        line,
-        column: raw_column.saturating_sub(leading),
-    }
+    raw_column.saturating_sub(leading)
 }
 
 fn call_position(call_line: usize, call_name: &str, call_text: &str) -> SourcePosition {
@@ -1469,12 +1622,47 @@ fn let_binding_ident(lhs: &str) -> Option<(&str, bool)> {
     is_simple_identifier(ident).then_some((ident, is_mut))
 }
 
-fn non_simple_let_shadowing_lines(
-    body: &str,
+/// Where a body binds a name again, by name. A test can hold thousands of
+/// `let` lines, so the body is read once for all of its names rather than once
+/// per name.
+struct ShadowingPositions<'a> {
+    non_simple_lets: BTreeMap<&'a str, Vec<SourcePosition>>,
+    non_lets: BTreeMap<&'a str, Vec<SourcePosition>>,
+}
+
+impl<'a> ShadowingPositions<'a> {
+    fn scan(body: &'a str, start_line: usize) -> Self {
+        Self {
+            non_simple_lets: non_simple_let_positions(body, start_line),
+            non_lets: non_let_positions(body, start_line),
+        }
+    }
+
+    /// `let` patterns other than a plain name, such as `let (a, b) = ..`.
+    fn non_simple_lets(&self, ident: &str) -> &[SourcePosition] {
+        positions_for(&self.non_simple_lets, ident)
+    }
+
+    /// `for`, `if let`, `while let`, closure and match-arm patterns.
+    fn non_lets(&self, ident: &str) -> &[SourcePosition] {
+        positions_for(&self.non_lets, ident)
+    }
+
+    fn rebinds(&self, ident: &str) -> bool {
+        !self.non_simple_lets(ident).is_empty() || !self.non_lets(ident).is_empty()
+    }
+}
+
+fn positions_for<'m>(
+    positions: &'m BTreeMap<&str, Vec<SourcePosition>>,
     ident: &str,
-    start_line: usize,
-) -> Vec<SourcePosition> {
-    let mut positions = Vec::new();
+) -> &'m [SourcePosition] {
+    positions.get(ident).map_or(&[], Vec::as_slice)
+}
+
+fn non_simple_let_positions(body: &str, start_line: usize) -> BTreeMap<&str, Vec<SourcePosition>> {
+    let mut positions: BTreeMap<&str, Vec<SourcePosition>> = BTreeMap::new();
+    let mut locations = OffsetPositions::new(body, start_line);
     for start in find_all(body, "let ") {
         let after_let = &body[start + 4..];
         let stmt_end = top_level_semicolon(after_let).unwrap_or(after_let.len());
@@ -1482,9 +1670,13 @@ fn non_simple_let_shadowing_lines(
         let Some(eq_idx) = first_single_eq(stmt) else {
             continue;
         };
-        let (lhs, _) = stmt.split_at(eq_idx);
-        if let_binding_ident(lhs).is_none() && contains_identifier_token(lhs, ident) {
-            positions.push(position_at_offset(body, start, start_line));
+        let lhs = &stmt[..eq_idx];
+        if let_binding_ident(lhs).is_some() {
+            continue;
+        }
+        let position = locations.at(start);
+        for ident in word_tokens(lhs).collect::<BTreeSet<_>>() {
+            positions.entry(ident).or_default().push(position);
         }
     }
     positions
@@ -1532,100 +1724,89 @@ fn split_field_literal(field: &str) -> Option<(&str, &str)> {
     Some((name, value))
 }
 
-fn field_assignment_lines(body: &str, ident: &str, start_line: usize) -> Vec<SourcePosition> {
-    let mut positions = Vec::new();
-    let needle = format!("{ident}.");
-    let mut search_from = 0;
-    while let Some(rel) = body[search_from..].find(&needle) {
-        let abs = search_from + rel;
-        let boundary_ok = abs == 0
-            || body
-                .as_bytes()
-                .get(abs - 1)
-                .is_some_and(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
-        let after_start = abs + needle.len();
-        if !boundary_ok {
-            search_from = after_start;
-            continue;
-        }
-        let after = &body[after_start..];
-        let field_len = after
-            .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
-            .map(char::len_utf8)
-            .sum::<usize>();
-        if field_len > 0 && is_assignment_operator(after[field_len..].trim_start()) {
-            positions.push(position_at_offset(body, abs, start_line));
-        }
-        search_from = after_start;
-    }
-    positions
-}
-
-fn non_let_shadowing_lines(body: &str, ident: &str, start_line: usize) -> Vec<SourcePosition> {
-    let mut positions = Vec::new();
-    for (idx, line) in body.lines().enumerate() {
-        if has_for_binding(line, ident)
-            || has_let_pattern_binding(line, "if let ", ident)
-            || has_let_pattern_binding(line, "while let ", ident)
-            || has_closure_param_binding(line, ident)
-            || has_match_arm_binding(line, ident)
+/// Positions of `name.field = ..` and compound assignments, by `name`.
+fn field_write_positions(body: &str, start_line: usize) -> BTreeMap<&str, Vec<SourcePosition>> {
+    let mut positions: BTreeMap<&str, Vec<SourcePosition>> = BTreeMap::new();
+    let mut locations = OffsetPositions::new(body, start_line);
+    for (dot, _) in body.match_indices('.') {
+        let object_len = body[..dot].bytes().rev().take_while(is_word_byte).count();
+        let after = &body[dot + 1..];
+        let field_len = after.bytes().take_while(is_word_byte).count();
+        if object_len > 0
+            && field_len > 0
+            && is_assignment_operator(after[field_len..].trim_start())
         {
-            positions.push(SourcePosition {
-                line: start_line + idx,
-                column: 0,
-            });
+            let start = dot - object_len;
+            positions
+                .entry(&body[start..dot])
+                .or_default()
+                .push(locations.at(start));
         }
     }
     positions
 }
 
-fn has_for_binding(line: &str, ident: &str) -> bool {
-    let mut rest = line;
-    while let Some(idx) = rest.find("for ") {
-        let after = &rest[idx + 4..];
-        let pattern_end = after.find(" in ").unwrap_or(after.len());
-        if contains_identifier_token(&after[..pattern_end], ident) {
-            return true;
-        }
-        rest = &after[pattern_end..];
-    }
-    false
-}
-
-fn has_let_pattern_binding(line: &str, prefix: &str, ident: &str) -> bool {
-    let mut rest = line;
-    while let Some(idx) = rest.find(prefix) {
-        let after = &rest[idx + prefix.len()..];
-        let pattern_end = first_single_eq(after).unwrap_or(after.len());
-        if contains_identifier_token(&after[..pattern_end], ident) {
-            return true;
-        }
-        rest = &after[pattern_end..];
-    }
-    false
-}
-
-fn has_closure_param_binding(line: &str, ident: &str) -> bool {
-    let mut rest = line;
-    while let Some(start) = rest.find('|') {
-        let after_start = &rest[start + 1..];
-        let Some(end) = after_start.find('|') else {
-            return false;
+fn non_let_positions(body: &str, start_line: usize) -> BTreeMap<&str, Vec<SourcePosition>> {
+    let mut positions: BTreeMap<&str, Vec<SourcePosition>> = BTreeMap::new();
+    for (idx, line) in body.lines().enumerate() {
+        let position = SourcePosition {
+            line: start_line + idx,
+            column: 0,
         };
-        if contains_identifier_token(&after_start[..end], ident) {
-            return true;
+        let patterns = for_patterns(line)
+            .chain(let_patterns(line, "if let "))
+            .chain(let_patterns(line, "while let "))
+            .chain(closure_param_patterns(line))
+            .chain(match_arm_pattern(line));
+        for ident in patterns.flat_map(word_tokens).collect::<BTreeSet<_>>() {
+            positions.entry(ident).or_default().push(position);
         }
-        rest = &after_start[end + 1..];
     }
-    false
+    positions
 }
 
-fn has_match_arm_binding(line: &str, ident: &str) -> bool {
-    let Some(arm) = line.find("=>") else {
-        return false;
-    };
-    contains_identifier_token(&line[..arm], ident)
+fn for_patterns(line: &str) -> impl Iterator<Item = &str> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let after = &rest[rest.find("for ")? + 4..];
+        let (pattern, tail) = after.split_at(after.find(" in ").unwrap_or(after.len()));
+        rest = tail;
+        Some(pattern)
+    })
+}
+
+fn let_patterns<'a>(line: &'a str, prefix: &'static str) -> impl Iterator<Item = &'a str> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let after = &rest[rest.find(prefix)? + prefix.len()..];
+        let (pattern, tail) = after.split_at(first_single_eq(after).unwrap_or(after.len()));
+        rest = tail;
+        Some(pattern)
+    })
+}
+
+fn closure_param_patterns(line: &str) -> impl Iterator<Item = &str> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let (_, after) = rest.split_once('|')?;
+        let (params, tail) = after.split_once('|')?;
+        rest = tail;
+        Some(params)
+    })
+}
+
+fn match_arm_pattern(line: &str) -> Option<&str> {
+    line.split_once("=>").map(|(pattern, _)| pattern)
+}
+
+fn is_word_byte(byte: &u8) -> bool {
+    byte.is_ascii_alphanumeric() || *byte == b'_'
+}
+
+/// Every whole word in `text`: the names [`contains_identifier_token`] finds.
+fn word_tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
 }
 
 fn contains_identifier_token(text: &str, ident: &str) -> bool {
@@ -1754,6 +1935,10 @@ fn test_case_bound_context(test: &TestSummary, ident: &str) -> Option<(Vec<Vec<S
     if !test.nested_fn_names.is_empty() {
         return None;
     }
+    // The rows come first: reading them costs a look at the attributes, while
+    // the binding counts below parse the whole body, once per argument asked.
+    let (cases, params) = extract_rstest_case_params(test);
+    let position = params.iter().position(|param| param.name == ident)?;
     if crate::analysis::syntax::fn_name_binding_count(&test.body, ident) != Some(1) {
         return None;
     }
@@ -1763,14 +1948,10 @@ fn test_case_bound_context(test: &TestSummary, ident: &str) -> Option<(Vec<Vec<S
         let stmt = &after_let[..top_level_semicolon(after_let).unwrap_or(after_let.len())];
         let lhs = &stmt[..first_single_eq(stmt).unwrap_or(stmt.len())];
         let_binding_ident(lhs).is_some_and(|(name, _)| name == ident)
-    }) || !non_simple_let_shadowing_lines(&cleaned, ident, test.start_line)
-        .is_empty()
-        || !non_let_shadowing_lines(&cleaned, ident, test.start_line).is_empty();
+    }) || ShadowingPositions::scan(&cleaned, test.start_line).rebinds(ident);
     if rebound {
         return None;
     }
-    let (cases, params) = extract_rstest_case_params(test);
-    let position = params.iter().position(|param| param.name == ident)?;
     if params[position].is_mut {
         return None;
     }

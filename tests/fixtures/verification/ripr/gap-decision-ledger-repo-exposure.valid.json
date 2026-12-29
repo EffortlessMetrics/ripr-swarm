@@ -38,7 +38,7 @@
       "analyzed_production_files": [
         "src/lib.rs"
       ],
-      "cache_schema_version": "1.253",
+      "cache_schema_version": "1.254",
       "files_content_hash": "ea9665a184eb0ac9",
       "scope": "rust_workspace"
     }
@@ -59,7 +59,7 @@
       "analyzed_production_files": [
         "src/lib.rs"
       ],
-      "cache_schema_version": "1.253",
+      "cache_schema_version": "1.254",
       "files_content_hash": "ea9665a184eb0ac9",
       "portable_workspace_identity": "5232f04b23864180",
       "scope": "rust_workspace"

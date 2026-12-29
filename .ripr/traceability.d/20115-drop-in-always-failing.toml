@@ -1,0 +1,11 @@
+# Registers the always-failing reading through a pretty_assertions import (#20115) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/drop_in_always_failing.rs::a_failing_statement_beside_the_pin_is_read_through_a_drop_in_import",
+  "crates/ripr/tests/drop_in_always_failing.rs::a_discriminating_pin_keeps_its_credit_under_the_drop_in_import",
+  "crates/ripr/tests/drop_in_always_failing.rs::a_dependency_renamed_onto_another_package_keeps_the_binding_refusal",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin/always_failing.rs",
+]

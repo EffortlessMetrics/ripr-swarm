@@ -604,6 +604,7 @@ fn diff_report_includes_preview_languages_when_ts_files_in_scope() -> Result<(),
                 language: "typescript".to_string(),
                 file_count: 2,
                 sample_paths: vec!["src/discount.ts".to_string()],
+                changed_paths: Vec::new(),
                 javascript_file_count: 0,
                 enabled: true,
                 nested_packages: Vec::new(),
@@ -705,4 +706,84 @@ fn diff_report_root_renders_through_display_path() {
         PathBuf::from("repo%41/src/lib.rs"),
     );
     assert_eq!(report.root, "repo%2541");
+}
+
+/// #20589: a seam with the advice and evidence of an earlier one names that
+/// seam; a difference in either prints both lines, and JSON keeps every field.
+#[test]
+fn a_repeated_seam_advice_points_at_the_seam_that_printed_it() -> Result<(), String> {
+    let mut report = report_for(PathBuf::from("repo"), PathBuf::from("repo/src/lib.rs"));
+    let mut first = report.changed_seams[0].clone();
+    first.seam_id = "probe:one".to_string();
+    first.recommended_next_step = Some("Check the boundary.".to_string());
+    first.evidence = vec!["a test observes a value".to_string()];
+    let mut same = first.clone();
+    same.seam_id = "probe:two".to_string();
+    let mut other_evidence = first.clone();
+    other_evidence.seam_id = "probe:three".to_string();
+    other_evidence.evidence = vec!["no test observes a value".to_string()];
+    let mut other_step = first.clone();
+    other_step.seam_id = "probe:four".to_string();
+    other_step.recommended_next_step = Some("Check the error.".to_string());
+    // Rows without a next action never claim to share one.
+    let mut no_step = first.clone();
+    no_step.seam_id = "probe:five".to_string();
+    no_step.recommended_next_step = None;
+    no_step.evidence = vec!["nothing to do here".to_string()];
+    let mut no_step_again = no_step.clone();
+    no_step_again.seam_id = "probe:six".to_string();
+    // A shared action without evidence does not claim shared evidence.
+    let mut no_evidence = first.clone();
+    no_evidence.seam_id = "probe:seven".to_string();
+    no_evidence.recommended_next_step = Some("Check the call.".to_string());
+    no_evidence.evidence = Vec::new();
+    let mut no_evidence_again = no_evidence.clone();
+    no_evidence_again.seam_id = "probe:eight".to_string();
+    report.changed_seams = vec![
+        first,
+        same,
+        other_evidence,
+        other_step,
+        no_step,
+        no_step_again,
+        no_evidence,
+        no_evidence_again,
+    ];
+
+    let human = render_diff_report_human(&report);
+    assert_eq!(
+        human
+            .matches("    next action: Check the boundary.\n")
+            .count(),
+        2,
+        "{human}"
+    );
+    assert_eq!(
+        human
+            .matches("    next action and evidence: same as probe:one above\n")
+            .count(),
+        1,
+        "{human}"
+    );
+    assert!(
+        human.contains("    next action: same as probe:seven above\n"),
+        "{human}"
+    );
+    assert!(
+        human.contains("    evidence: no test observes a value\n")
+            && human.contains("    next action: Check the error.\n"),
+        "{human}"
+    );
+    assert_eq!(
+        human.matches("    evidence: nothing to do here\n").count(),
+        2,
+        "{human}"
+    );
+    assert_eq!(
+        render_diff_report_json(&report)?
+            .matches("Check the boundary.")
+            .count(),
+        3
+    );
+    Ok(())
 }

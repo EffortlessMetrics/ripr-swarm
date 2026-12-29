@@ -159,3 +159,27 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_diverging_call_error_side (14)
+
+Reason:
+RIPR-SPEC-0227: the assertion operand names a same-file function that reaches process exit, so the assertion no longer counts as run; weakly_exposed becomes reachable_unrevealed (#19523)
+
+Command:
+`cargo xtask goldens bless rust_diverging_call_error_side --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_diverging_call_error_side (15)
+
+Reason:
+RIPR-SPEC-0122: default human digest plain-words the error-path missing entry (no exact error variant assertion); JSON and human-full keep the classifier wording
+
+Command:
+`cargo xtask goldens bless rust_diverging_call_error_side --reason "..."`
+
+Updated:
+- `expected/human.txt`

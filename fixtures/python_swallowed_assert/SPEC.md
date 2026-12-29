@@ -19,7 +19,7 @@ after-edit tree.
 Each changed owner is `weakly_exposed`, never `exposed`.
 
 Each finding carries a Python repair card (pinned in
-`python_repair_card_inventory.rs`): two read `no_family_relevant_assertion`
+`repair_cards.toml`): two read `no_family_relevant_assertion`
 (`FamilySelection`, 2) and one reads `no_strong_oracle` (`NoStrongOracle`, 1),
 because no strong exact-value assertion is left for any owner.
 

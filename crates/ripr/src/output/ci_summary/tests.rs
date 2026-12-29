@@ -1283,6 +1283,90 @@ fn the_pull_requests_own_verdict_comes_before_ripr_orientation() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_changed_line_no_test_reaches_asks_for_a_first_test_in_the_headline() -> TestResult {
+    // #20297
+    let mut unreached = card();
+    unreached["gap_state"] = json!("static_limitation");
+    unreached["grip_class"] = json!("ungripped");
+    let fixture = Fixture::new("headline-unreached")?;
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({
+            "summary": {"comments": 1, "summary_only": 0},
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [unreached],
+            "summary_only": [],
+        }),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**RIPR found no test that reaches 1 changed-behavior spot.**"),
+        "{head}"
+    );
+    assert!(
+        head.contains("- Next step: add a test that runs `discounted_total`, or check by hand that one already does."),
+        "{head}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_card_with_no_test_to_suggest_is_not_a_weak_spot_in_the_headline() -> TestResult {
+    // #20318: a static-limitation card is counted apart from the weak spots.
+    let mut limitation = card();
+    limitation["gap_state"] = json!("static_limitation");
+    limitation["seam"]["line"] = json!(91);
+    limitation["placement"]["line"] = json!(91);
+    limitation["missing_discriminator"] = json!("\"ab\" (equality boundary)");
+    let fixture = Fixture::new("headline-no-suggestion")?;
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({
+            "summary": {"comments": 1, "summary_only": 1},
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [card()],
+            "summary_only": [limitation.clone()],
+        }),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**1 changed-behavior spot where the tests may not notice a wrong result.**"),
+        "{head}"
+    );
+    assert!(
+        head.contains("**RIPR has no test to suggest for 1 changed-behavior spot.**\n- First: `src/pricing.rs:91` in `pricing::discounted_total`"),
+        "{head}"
+    );
+    assert!(!head.contains("\"ab\""), "{head}");
+
+    let only = Fixture::new("headline-only-no-suggestion")?;
+    only.json(
+        "target/ripr/review/comments.json",
+        &json!({
+            "summary": {"comments": 0, "summary_only": 1},
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [],
+            "summary_only": [limitation],
+        }),
+    )?;
+    let summary = only.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**RIPR has no test to suggest for 1 changed-behavior spot.**"),
+        "{head}"
+    );
+    assert!(!head.contains("may not notice a wrong result"), "{head}");
+    assert!(
+        !head.contains("No changed-behavior spot with weak test evidence"),
+        "{head}"
+    );
+    assert!(!head.contains("Missing check"), "{head}");
+    Ok(())
+}
+
 /// A completed review report with no rows whose producer says the pull
 /// request changed preview-language files it does not list.
 fn preview_only_report() -> Value {
@@ -1452,7 +1536,12 @@ fn a_clean_run_is_not_reported_as_an_unfinished_one() -> TestResult {
     )?;
     let summary = unfinished.render(&[])?;
     let head = block(&summary, HEADLINE);
-    assert!(head.contains("did not complete"), "{head}");
+    // #20520: no recorded outcome is not an analysis that did not complete.
+    assert!(
+        head.contains("does not record whether the analysis completed"),
+        "{head}"
+    );
+    assert!(!head.contains("did not complete"), "{head}");
     assert!(!head.contains("No changed-behavior spot"), "{head}");
     unfinished.json(
         "target/ripr/review/comments.json",
@@ -1462,6 +1551,82 @@ fn a_clean_run_is_not_reported_as_an_unfinished_one() -> TestResult {
     let head = block(&summary, HEADLINE);
     assert!(head.contains("may be incomplete"), "{head}");
     assert!(!head.contains("No changed-behavior spot"), "{head}");
+    Ok(())
+}
+
+/// #20325: the job summary's headline states the same minimum and the same
+/// left-out count as the pull request comment.
+#[test]
+fn the_headline_counts_findings_past_the_item_limit() -> TestResult {
+    let fixture = Fixture::new("headline-capped")?;
+    let report = |scope: Value| {
+        json!({
+            "analysis_scope": scope,
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [{
+                "owner": "pricing::total",
+                "seam": {"file": "src/pricing.rs", "line": 4},
+                "placement": {"path": "src/pricing.rs", "line": 4, "mode": "exact_seam_line"},
+                "missing_discriminator": "100 (equality boundary)",
+            }],
+        })
+    };
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &report(json!({"cap_omitted_seams": 1})),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**At least 1 changed-behavior spot where the tests may not"),
+        "{head}"
+    );
+    assert!(
+        head.contains("item limit: 1 more finding for this change is neither here nor in"),
+        "{head}"
+    );
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &report(json!({"cap_omitted_seams": 0})),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(head.contains("**1 changed-behavior spot where"), "{head}");
+    assert!(!head.contains("item limit"), "{head}");
+    Ok(())
+}
+
+/// #17926: a gap-ledger report's card has no seam or owner; the headline
+/// names its placement and the missing check instead of `unknown:0`.
+#[test]
+fn a_gap_ledger_card_heads_the_summary_at_its_placement() -> TestResult {
+    let fixture = Fixture::new("headline-gap-ledger")?;
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({
+            "analysis_scope": {"scope": "gap_ledger_artifact"},
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [{
+                "source": "gap_decision_ledger",
+                "gap_id": "gap:pr:gap:python:src/calc.py:discount",
+                "kind": "MissingBoundaryAssertion",
+                "placement": {"path": "src/calc.py", "line": 2, "mode": "gap_record_anchor"},
+                "missing_discriminator": "predicate_boundary changed at src/calc.py:2",
+            }],
+        }),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**1 changed-behavior spot where the tests may not notice a wrong result.**"),
+        "{head}"
+    );
+    assert!(head.contains("- First: `src/calc.py:2`\n"), "{head}");
+    assert!(
+        head.contains("- Missing check: `predicate_boundary changed at src/calc.py:2`"),
+        "{head}"
+    );
+    assert!(!head.contains("did not complete"), "{head}");
     Ok(())
 }
 
@@ -2456,5 +2621,169 @@ fn a_compact_page_prints_one_repair_command_when_the_headline_names_one() -> Tes
     assert_eq!(compact.matches(REPAIR_DISPLAY).count(), 1, "{compact}");
     assert!(!compact.contains(carried), "{compact}");
     assert!(!compact.contains("- Start repair: "), "{compact}");
+    Ok(())
+}
+
+/// A FIFO or a link to `/dev/zero` at a summary artifact path must fail closed
+/// without blocking render (#19218).
+#[cfg(unix)]
+#[test]
+fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let refusal = || {
+        json!({
+            "analysis_scope": {
+                "scope": "diff",
+                "run_status": "diff_scope_oversized",
+                "downstream_consumable": false,
+                "repair_route": "analysis/diff-scope-budget"
+            },
+            "run_limitations": [{
+                "category": "diff_scope_oversized",
+                "run_status": "diff_scope_oversized",
+                "downstream_consumable": false,
+                "message": "diff_scope_oversized: 2878 changed Rust lines exceed the limit (2000); analysis was not run.",
+                "repair_route": "analysis/diff-scope-budget"
+            }]
+        })
+    };
+
+    let render_for_fixture = |root: &PathBuf| -> Result<String, String> {
+        let input = CiSummaryInput {
+            root: root.clone(),
+            base_ref: "main".to_string(),
+            event_name: "pull_request".to_string(),
+            upload_sarif: false,
+            pull_request: true,
+            gate_baseline: false,
+            gate_configured: false,
+            gate_mode: String::new(),
+            comment_mode: "off".to_string(),
+            configured_languages: Vec::new(),
+        };
+        String::from_utf8(render_ci_summary(&input, true))
+            .map_err(|err| format!("ci summary render is not utf-8: {err}"))
+    };
+
+    let fixture = Fixture::new("non-regular-artifacts")?;
+    let absent_baseline = render_for_fixture(&fixture.root)?;
+    for (path, plant) in [
+        ("target/ripr/pr/check.json", "fifo"),
+        ("target/ripr/reports/gate-decision.json", "zero"),
+    ] {
+        let target = fixture.root.join(path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let _ = fs::remove_file(&target);
+        if plant == "fifo" {
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&target)
+                    .status()?
+                    .success()
+            );
+        } else {
+            std::os::unix::fs::symlink("/dev/zero", &target)?;
+        }
+        let (tx, rx) = mpsc::channel();
+        let root = fixture.root.clone();
+        std::thread::spawn(move || {
+            let rendered = render_for_fixture(&root);
+            let _ = tx.send(rendered);
+        });
+        let with_non_regular = rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|err| format!("render blocked on {path}: {err}"))?
+            .map_err(|err| format!("render failed on {path}: {err}"))?;
+        // A link is also named as refused (#17514); nothing else changes.
+        let refused = if plant == "zero" {
+            format!(
+                "\n### Report files not read\n- `{path}`: it is a link; delete it, or replace it with a regular file.\n\n"
+            )
+        } else {
+            String::new()
+        };
+        assert_eq!(
+            with_non_regular,
+            format!("{absent_baseline}{refused}"),
+            "non-regular {path} must match the absent-artifact baseline"
+        );
+        let _ = fs::remove_file(&target);
+    }
+
+    let comments = fixture.root.join("target/ripr/review/comments.json");
+    if let Some(parent) = comments.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let _ = fs::remove_file(&comments);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&comments)
+            .status()?
+            .success()
+    );
+    let (tx, rx) = mpsc::channel();
+    let root = fixture.root.clone();
+    std::thread::spawn(move || {
+        let rendered = render_for_fixture(&root);
+        let _ = tx.send(rendered);
+    });
+    let with_fifo_comments = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|err| format!("render blocked on comments.json fifo: {err}"))?
+        .map_err(|err| format!("render failed on comments.json fifo: {err}"))?;
+    assert_eq!(
+        block(&with_fifo_comments, "### PR guidance annotations"),
+        block(&absent_baseline, "### PR guidance annotations"),
+        "fifo comments.json must fail closed like a missing guidance report"
+    );
+    assert!(
+        !with_fifo_comments.contains(HEADLINE),
+        "fifo comments.json must not credit parseable guidance:\n{with_fifo_comments}"
+    );
+    let _ = fs::remove_file(&comments);
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({"summary": {"comments": 1}, "comments": [card()]}),
+    )?;
+    assert!(
+        fixture.render(&[])?.contains(HEADLINE),
+        "regular comments.json must drive the PR findings headline"
+    );
+
+    // A readable refusal envelope must change the summary; a non-regular path must not.
+    fixture.json("target/ripr/pr/check.json", &refusal())?;
+    let with_refusal = fixture.render(&[])?;
+    assert!(
+        with_refusal.contains("#### PR analysis did not run"),
+        "producer refusal must surface in the summary:\n{with_refusal}"
+    );
+    Ok(())
+}
+
+/// `--full` publishes the plan file's text, so a link out of the repository
+/// is not read; a regular file still is.
+#[cfg(unix)]
+#[test]
+fn full_report_does_not_publish_a_file_a_link_names_outside_the_repository() -> TestResult {
+    let fixture = Fixture::complete("linked-report")?;
+    let outside = Fixture::complete("linked-report-outside")?;
+    outside.write("private.txt", "OUTSIDE TEXT\n")?;
+    assert!(fixture.render(&["rust"])?.contains("# Plan"));
+    let plan = fixture
+        .root
+        .join("target/ripr/review/comment-publish-plan.md");
+    fs::remove_file(&plan)?;
+    std::os::unix::fs::symlink(outside.root.join("private.txt"), &plan)?;
+    let summary = fixture.render(&["rust"])?;
+    assert!(!summary.contains("OUTSIDE TEXT"), "{summary}");
+    assert!(
+        summary.contains("### Report files not read")
+            && summary.contains("- `target/ripr/review/comment-publish-plan.md`: it is a link"),
+        "{summary}"
+    );
     Ok(())
 }

@@ -243,3 +243,81 @@ fn a_literal_guard_ahead_of_an_unread_one_still_excludes_its_row() -> Result<(),
     );
     Ok(())
 }
+
+/// `prelude`, then the two-guard chain of [`chain`].
+fn chain_under(prelude: &str, low: &str, high: &str) -> String {
+    format!("{prelude}\n\n{}", chain(low, high))
+}
+
+#[test]
+fn a_module_constant_bound_to_arithmetic_is_read_as_its_value() {
+    let source =
+        "KB = 1024\nMB = 1024**2\nGB: int = 1024 * 1024 * 1024\nHALF = 1024 // 2\nNAMED = KB * 2\n";
+    let owners = extract_owners(
+        Path::new(OWNER_FILE),
+        &format!("{source}\n\ndef f(size):\n    return size\n"),
+    );
+    let constants: Vec<(&str, &str)> = owners
+        .first()
+        .map(|owner| {
+            owner
+                .module_constants
+                .iter()
+                .map(|constant| (constant.name.as_str(), constant.value.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        constants,
+        vec![("KB", "1024"), ("MB", "1048576"), ("GB", "1073741824")]
+    );
+}
+
+#[test]
+fn an_input_below_an_arithmetic_module_constant_does_not_credit() -> Result<(), String> {
+    let owner = chain_under("KB = 1024\nMB = 1024**2", "KB", "MB");
+    assert_eq!(classify(&owner, "5", "1")?, ExposureClass::WeaklyExposed);
+    assert_eq!(classify(&owner, "2000", "2")?, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        classify(&owner, "1024 * 512", "2")?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn an_input_at_an_arithmetic_module_constant_keeps_credit() -> Result<(), String> {
+    let owner = chain_under("KB = 1024\nMB = 1024**2", "KB", "MB");
+    for argument in ["1048576", "1024**2", "2 * 1024**2"] {
+        assert_eq!(
+            classify(&owner, argument, "11")?,
+            ExposureClass::Exposed,
+            "{argument}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_arithmetic_module_constant_that_may_hold_another_value_keeps_credit() -> Result<(), String> {
+    for prelude in [
+        // Bound twice.
+        "KB = 1024\nMB = 1024**2\nMB = 4096",
+        // Rebound under a condition.
+        "import os\nKB = 1024\nMB = 1024**2\nif os.name == 'nt':\n    MB = 4096",
+        // Written by a function through `global`.
+        "KB = 1024\nMB = 1024**2\n\n\ndef widen():\n    global MB\n    MB = 4096",
+        // Arithmetic this reader does not model, or over a name.
+        "KB = 1024\nMB = 2048 * 1024 // 2",
+        "KB = 1024\nMB = KB * 1024",
+        "KB = 1024\nMB = 1 << 20",
+    ] {
+        let owner = chain_under(prelude, "KB", "MB");
+        assert_eq!(
+            classify(&owner, "2000", "2")?,
+            ExposureClass::Exposed,
+            "{prelude}"
+        );
+    }
+    Ok(())
+}

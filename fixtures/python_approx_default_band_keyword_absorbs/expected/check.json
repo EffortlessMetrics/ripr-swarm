@@ -48,7 +48,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: rounding_by_fmt", "owner_kind: function", "static_limit unsupported_syntax: related test compares through an `approx` tolerance band", "test_framework: pytest (test_rounding_by_fmt)", "test_fixtures: expected, fmt, value (test_rounding_by_fmt)", "test_parametrized: pytest (test_rounding_by_fmt)", "test_verify_command: python -m pytest tests/test_fmt.py::test_rounding_by_fmt (test_rounding_by_fmt)", "related_test_relation: syntactic_call (test_rounding_by_fmt)", "test_oracle: exact_value strong (test_rounding_by_fmt)"],
-      "missing": ["Static limit `unsupported_syntax`: a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance."],
+      "missing": ["Static limit `unsupported_syntax`: a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`, `abs=1e-12`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance."],
       "assertion_texts": {
       },
       "activation": {

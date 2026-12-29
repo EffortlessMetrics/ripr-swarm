@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- `ripr check --root <package> --format agent` now prints a `scope=` line on stdout when changed files elsewhere in the repository were left out: `scope=partial` when the package's own changes were analyzed, `scope=outside_root_only` when they were not. The line carries the count, up to three file names and the command that analyzes them too. Before, only stderr said so, and an agent reading stdout alone saw a complete check for a diff that was partly left out. JSON, GitHub and SARIF output are unchanged (#19556).

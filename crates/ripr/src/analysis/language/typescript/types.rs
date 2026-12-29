@@ -6,10 +6,11 @@ use super::*;
 ///
 /// Covers the syntax-first owner kinds accepted for the preview surface.
 ///
-/// The serialized field spellings are on-disk cache identity (#10725): the
-/// per-file fact store persists owners across runs, so any field rename or
-/// type change is a schema change. Bump
-/// `TYPESCRIPT_FILE_FACT_SCHEMA_VERSION` in `fact_store.rs` with any edit.
+/// The serialized field spellings are on-disk cache content (#10725): the
+/// per-file fact store persists owners across runs. A field rename or type
+/// change needs no `TYPESCRIPT_FILE_FACT_SCHEMA_VERSION` bump, because an
+/// entry is keyed by the build identity as well (see that constant in
+/// `fact_store.rs` for the rule and its one exception, #20594).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TypeScriptOwner {
     pub(crate) name: String,
@@ -79,6 +80,12 @@ pub(crate) struct TypeScriptOwner {
     /// set on a top-level declaration whose export name the module binds to
     /// another value (#17992, `module.exports = { price: flat }`).
     pub(crate) commonjs_whole_function: bool,
+    /// Public export names the module binds to another value. A test that
+    /// imports one of these names does not reach the same-named declaration
+    /// unless blocked only by [`commonjs_whole_function`] would also cut
+    /// barrel and wrapper paths for an aliased local (#19408).
+    #[serde(default)]
+    pub(crate) rebound_export_slots: Vec<String>,
     /// `true` for a `ModuleFunction` owner whose declarator initializer is a
     /// call with a function-valued argument (`export const X =
     /// factory("X", (inst, def) => { ... })`). The callback body runs when the
@@ -199,6 +206,81 @@ pub(crate) struct TypeScriptBarrelReach {
     pub(crate) module: String,
 }
 
+/// One syntactic `vi.mock` / `jest.mock` registration discovered in a file.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TypeScriptMockRegistration {
+    pub(crate) specifier: String,
+    pub(crate) file: PathBuf,
+    pub(crate) line: usize,
+}
+
+impl TypeScriptMockRegistration {
+    pub(crate) fn new(specifier: impl Into<String>, file: PathBuf, line: usize) -> Self {
+        Self {
+            specifier: specifier.into(),
+            file,
+            line,
+        }
+    }
+
+    pub(crate) fn specifier(&self) -> &str {
+        &self.specifier
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_specifier(specifier: impl Into<String>) -> Self {
+        Self {
+            specifier: specifier.into(),
+            file: PathBuf::new(),
+            line: 0,
+        }
+    }
+}
+
+impl serde::Serialize for TypeScriptMockRegistration {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("TypeScriptMockRegistration", 3)?;
+        state.serialize_field("specifier", &self.specifier)?;
+        state.serialize_field("file", &self.file)?;
+        state.serialize_field("line", &self.line)?;
+        state.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TypeScriptMockRegistration {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Legacy(String),
+            Full {
+                specifier: String,
+                #[serde(default)]
+                file: PathBuf,
+                #[serde(default)]
+                line: usize,
+            },
+        }
+        match Wire::deserialize(deserializer)? {
+            Wire::Legacy(specifier) => Ok(Self {
+                specifier,
+                file: PathBuf::new(),
+                line: 0,
+            }),
+            Wire::Full {
+                specifier,
+                file,
+                line,
+            } => Ok(Self {
+                specifier,
+                file,
+                line,
+            }),
+        }
+    }
+}
+
 /// Test block extracted from a TypeScript / JavaScript test file.
 ///
 /// Covers syntax-first Jest/Vitest `test('name', fn)`, `it('name', fn)`,
@@ -220,13 +302,13 @@ pub(crate) struct TypeScriptTest {
     /// The original body remains available for snippets and oracle evidence.
     pub(crate) reach_body_text: Option<String>,
     pub(crate) assertions: Vec<TypeScriptAssertion>,
-    /// Module paths referenced by syntactic `vi.mock("...")` /
-    /// `jest.mock("...")` calls discovered at the top level of the
-    /// containing test file. Populated once per file and cloned into
-    /// every `TypeScriptTest` parsed from that file so the classifier
-    /// can surface the `mocked_module` static-limit without re-parsing.
-    /// Empty when no syntactic mock indirection is present.
-    pub(crate) mocks_in_file: Shared<String>,
+    /// Module mocks referenced by syntactic `vi.mock("...")` /
+    /// `jest.mock("...")` calls discovered in the containing test file
+    /// (or merged from a runner setup file). Populated once per file and
+    /// cloned into every `TypeScriptTest` parsed from that file so the
+    /// classifier can surface the `mocked_module` static-limit without
+    /// re-parsing. Empty when no syntactic mock indirection is present.
+    pub(crate) mocks_in_file: Shared<TypeScriptMockRegistration>,
     /// Runtime imports discovered at the top level of the containing test
     /// file. Used only to map relative named or namespace imports back to a
     /// source owner before considering alias calls related.
@@ -237,6 +319,9 @@ pub(crate) struct TypeScriptTest {
     /// Imported roots whose whole-file uses can rebind, mutate or escape
     /// their member value. Rule 15 cannot infer enum identity through them.
     pub(crate) unstable_member_roots_in_file: Shared<String>,
+    /// Named value imports whose uses preserve the identity of static methods.
+    #[serde(default)]
+    pub(crate) stable_static_class_imports: Shared<String>,
     /// Names the enclosing scopes bind for this test (declarations,
     /// `beforeEach`/`beforeAll` assignments, callback parameters), each
     /// resolved to its innermost scope. Used only to find receivers built
@@ -260,6 +345,8 @@ pub(crate) struct TypeScriptTest {
     /// per directly called member (#15923); read those through
     /// [`TypeScriptTest::namespace_member_calls_in_file`].
     /// Populated once per file by `extract_tests`.
+    /// Named imports whose namespace object retains its identity also carry
+    /// the `(local, member)` pairs they call directly (#18443).
     pub(crate) default_member_only_locals_in_file: Shared<(String, String)>,
     /// What each member the file calls on an ES namespace import of a BARREL
     /// (`import * as lib from '../src'; lib.f()`) resolves to through the
@@ -280,6 +367,17 @@ pub(crate) struct TypeScriptTest {
     /// so a binding such as `let f = require('./owner')` may no longer hold
     /// the owner function. Populated once per file by `extract_tests`.
     pub(crate) written_locals_in_file: Shared<String>,
+    /// Whether the containing test file calls a render-like function
+    /// (`render(`, `renderWithProviders(`) anywhere outside its test bodies:
+    /// a setup hook, a helper or module scope. Such a render can put text on
+    /// screen that no test body shows, so Testing Library screen-query pins
+    /// (#17571) are not credited in that file. `true` also when a test body
+    /// cannot be located in the file source, or when code outside the
+    /// imports rebinds `screen` or `render`, names `document`, or runs an
+    /// unknown call in a hook or at suite scope. Populated once per file by
+    /// `extract_tests`.
+    #[serde(default)]
+    pub(crate) screen_query_unsafe_in_file: bool,
     /// Identifier tokens the containing test file passes to a replacement
     /// call (`spyOn`, `mock`, `doMock`, `stubGlobal`, `stub`, `replace`,
     /// `mockImplementation`, `mockReturnValue`) or assigns as a member
@@ -303,6 +401,12 @@ pub(crate) struct TypeScriptTest {
     /// file by `extract_tests`.
     #[serde(default)]
     pub(crate) function_replacements_in_file: Shared<String>,
+    /// Members whose every spy in the containing test file leaves a class
+    /// method running (#22372), see
+    /// `method_replacement_guard::harmless_spy_members`. Populated once per
+    /// file by `extract_tests`.
+    #[serde(default)]
+    pub(crate) harmless_spies_in_file: Shared<String>,
     /// Whether the containing test file binds or writes the `require`
     /// identifier itself (see `inline_require::file_binds_require`), so a
     /// literal `require("...")` there may not reach the module system.
@@ -628,6 +732,8 @@ pub(crate) fn reshare_file_lists(tests: &mut [TypeScriptTest]) {
             .share_with(&previous.type_only_import_locals);
         test.unstable_member_roots_in_file
             .share_with(&previous.unstable_member_roots_in_file);
+        test.stable_static_class_imports
+            .share_with(&previous.stable_static_class_imports);
         test.identity_helpers_in_file
             .share_with(&previous.identity_helpers_in_file);
         test.default_member_only_locals_in_file
@@ -638,6 +744,8 @@ pub(crate) fn reshare_file_lists(tests: &mut [TypeScriptTest]) {
             .share_with(&previous.member_replacements_in_file);
         test.function_replacements_in_file
             .share_with(&previous.function_replacements_in_file);
+        test.harmless_spies_in_file
+            .share_with(&previous.harmless_spies_in_file);
         test.dynamic_load_specifiers_in_file
             .share_with(&previous.dynamic_load_specifiers_in_file);
         test.mock_factories_in_file
@@ -807,6 +915,8 @@ impl PersistedPartialExtraction {
             "test.for registration",
             "test/it call in loop/callback/nested body",
             "runner registration kind mismatch",
+            super::tests_extract::UNMODELLED_RUNNER_IMPORT_SHAPE,
+            "test runner passed to a callback",
         ]
         .into_iter()
         .find(|known| *known == gap.shape)?;
@@ -825,6 +935,7 @@ pub(crate) struct TypeScriptOwnerExtractionGap {
     pub(crate) file: PathBuf,
     pub(crate) sample_line: usize,
     /// Detected shape, one of `arrow-function class field`,
+    /// `class field initializer`,
     /// `class method with unsupported key`, `class static block`,
     /// `accessor auto-accessor`, `enum declaration`,
     /// `module/namespace declaration`, or `module-scope loop or branch`.
@@ -1122,6 +1233,8 @@ impl TypeScriptChangedSinkObservation {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TypeScriptRelatedCandidate<'a> {
     pub(crate) test: &'a TypeScriptTest,
+    /// Prefix registered in the test file. The remaining mocks come from runner setup.
+    pub(super) local_mock_count: usize,
     pub(crate) relation: TypeScriptRelationKind,
     /// Set only by `related_tests::related_candidate`, from the same gates
     /// that assigned `relation`.
@@ -1149,6 +1262,7 @@ impl<'a> TypeScriptRelatedCandidate<'a> {
             test,
             relation,
             owner_path,
+            local_mock_count: test.mocks_in_file.len(),
             reached_entries: None,
         }
     }
@@ -1236,6 +1350,11 @@ pub(crate) struct TypeScriptAssertion {
     /// classifier keeps the reading only for a change that keeps the value's
     /// type (`ts_loose_literal_demotions`, #17991).
     pub(crate) loose_literal_pin: bool,
+    /// The chain holds `.resolves` or `.rejects`, or the subject is the
+    /// parameter of a `.then(..)` callback, so the matcher compares what the
+    /// promise settles to, not the promise itself (RIPR-SPEC-0243 rule 9c).
+    #[serde(default)]
+    pub(crate) settles_subject: bool,
     /// Whether this matcher compares objects by reference identity
     /// (`===` / `Object.is`), so RIPR-SPEC-0246 rule 1 can pin a
     /// copy-for-identity change. Built-in `toBe`, `strictEqual`, and AVA

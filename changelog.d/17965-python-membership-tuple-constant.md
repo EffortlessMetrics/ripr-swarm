@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Python: an edit under `if name in COLORS:` no longer reads `exposed` when `COLORS` is a module-level tuple constant and every observed test input is absent from it (`code("pink") == 0` against `COLORS = ("red", "green")`). The finding reads `weakly_exposed` and names `name in COLORS` as the missing input, as the inline spelling `if name in ("red", "green"):` already did. Only a tuple of scalar literals that nothing rebinds is read; a list, set or dict constant keeps its previous reading (#17965).

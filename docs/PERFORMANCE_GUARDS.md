@@ -13,6 +13,7 @@ one says nothing about workloads it does not measure (#12906).
 | Run time, parse work | `cli_smoke::parse_work_budget` | one five-gap diff each in Rust, TypeScript and Python, one worker | real (memo-missing) parses per language and TypeScript parse workers started, from the `ripr_work_counts` trace line (#17484) | with the `ripr` test suite |
 | Run time, agent loop | `cli_smoke::agent_loop_work_budget` | the five-gap Rust diff through check, warm check, `explain` and `context`; the repair-route fixture through `agent card`, `agent repair --phase before` and `ripr continue`; one worker | real Rust parses per step; classifier calls and indexed reads of each single-gap step against the whole check (#17612) | with the `ripr` test suite |
 | Run time, MCP refresh work | `mcp_refresh_work_budget` | one `ripr_refresh` after one edit, in a repository of 10,406 seams (inside the default-cut widen band), one worker | seams handed to evidence passes and to the compact path (`evidence_seams_evaluated`, `compact_evidence_seams_evaluated`) from the `ripr_work_counts` trace line (#18584) | with the `ripr` test suite |
+| Run time, Git processes and file reads | `cli_smoke::repo_growth_work` | one project per language (Rust, TypeScript, Python) at 4 and 24 source files, with 1 and 8 of them changed | Git processes started (`GIT_TRACE`), and on Linux the most times one source or test file is opened (inotify) (#21212) | with the `ripr` test suite |
 | Run time, growth | [Size scaling gate](SIZE_SCALING.md) | generated Rust, Python and TypeScript files at 1x, 2x, 4x | cost ratio per doubling | nightly `size-scaling.yml` |
 | Run time, this repository | [warm-ab](SIZE_SCALING.md#warm-check-ab-on-riprs-own-diffs-10639) | pinned diffs, baseline build against candidate build on one runner | candidate over baseline ratio | nightly `size-scaling.yml` |
 | Run time, consumers | [dx-scoreboard](METRICS.md) | pinned external repositories | warm-check ceilings | nightly `dx-scoreboard.yml` |
@@ -113,7 +114,7 @@ Each language has one small subject: five functions with a changed
 comparison each, plus unchanged tests. The test checks it once with
 `RIPR_REPO_EXPOSURE_LATENCY_TRACE` set and `RAYON_NUM_THREADS=1` and reads the
 end-of-run `ripr_work_counts` line. The counters are relaxed process-wide
-atomics at each language's shared parse entry (`analysis/work_counts.rs`):
+atomics at each language's shared parse entry (`ripr-contract` `analysis/work_counts.rs`):
 
 - `rust_file_parses`: calls that miss the per-thread Rust parse memo, and
   `rust_syntax_parses`, the edition parses those calls ran;
@@ -154,7 +155,7 @@ Limits:
 
 - Snippet parses outside each language's shared parser are not counted (a few
   Rust snippet parses, TypeScript discovery and table-row parses, Python body
-  parses). `analysis/work_counts.rs` names them.
+  parses). `ripr-contract` `analysis/work_counts.rs` names them.
 - Time inside one parse, index construction and every other kind of work are
   not counted. A quadratic scan over one parsed tree passes.
 - One small diff per language. Costs that appear only with many files are left
@@ -164,6 +165,36 @@ Limits:
 
 `cargo test -p ripr --test cli_smoke -- parse_work_budget --nocapture` prints
 one `parse-work-budget` line per language.
+
+## Repository growth
+
+One changed line should start as many Git processes in a large repository as in
+a small one, and open each file as often. This guard compares cold
+`check --base HEAD~1` runs of the same generated project at two sizes instead
+of pinning a count, so an added fixed cost passes and a cost per file fails.
+The uncommitted case below uses `check --base HEAD --worktree`:
+
+- 24 source files against 4, one changed: the number of Git processes must be
+  equal, and the most opened file may be opened at most four times more often
+  (worker threads race to fill shared memos, which moves the count by one or
+  two);
+- 8 changed files against 1, in 24: the number of Git processes must be equal.
+- 8 uncommitted Rust files against 2, beside a finding whose repair start has a
+  commit step: the number of Git processes must be equal (#22092).
+
+Every committed run must report one finding per changed file, and the
+uncommitted runs must reach the commit-step check. Negative experiment, red:
+with Git asked about the cache folder once per changed Rust file, as before
+#21212, the Rust subject started more Git processes for 8 changed files than
+for 1.
+
+Limits:
+
+- It does not judge how many Git processes a check starts, only that the number
+  does not grow. Rust routes look at no more than 21 findings, so growth past
+  that window is not seen.
+- File opens are judged on Linux only, and count Git's own opens. How often a
+  file is opened as more files *change* is not judged.
 
 ## MCP refresh work budget
 
@@ -270,3 +301,79 @@ Limits:
 
 `cargo test -p ripr --test cli_smoke -- agent_loop_work_budget --nocapture`
 prints one `agent-loop-work-budget` line per step.
+
+## Local Cargo edit measurements
+
+Use the `repo-policy` example `cargo_edit_report` to compare two observed Linux
+builds under one experimental plan (#16837). Each accepted report contains the
+native Cargo command, rebuilt artifact identities, fresh counts and time or
+space deltas (right minus left). A matched inventory describes Cargo's emitted
+packages, targets, profiles, features and output paths. Recursive dependency
+equivalence, exact linker identity, compiler-self memory and hosted savings
+require separate evidence.
+
+Start with an isolated clean Git worktree, the pinned Rust toolchain, downloaded
+dependency sources and an absent or empty product target. Keep one writer on
+that worktree and target throughout the experiment. Put evidence and the
+reporter's final and intermediate outputs outside the worktree. Charge the
+following bootstrap separately. Run it in the reporter checkout, then change
+to the isolated measurement worktree before invoking the reporter.
+
+```bash
+evidence=$(mktemp -d)
+CARGO_BUILD_BUILD_DIR="$evidence/tool-build" CARGO_TARGET_DIR="$evidence/tool-target" \
+  cargo build --offline --locked -p repo-policy --example cargo_edit_report
+reporter="$evidence/tool-target/debug/examples/cargo_edit_report"
+```
+
+Declare the package, target, edits and command order before executing. For a
+short control on RIPR, select `ripr-contract --lib` and change the closure
+parameter from `entry` to `row` at the binary search in
+`crates/ripr-contract/src/path_unicode.rs`. Apply the edit only in the owned
+worktree between the warm and edited captures.
+
+```bash
+jq -n '["cargo","build","--offline","--locked","-j","1","--timings",
+        "--message-format=json","-p","ripr-contract","--lib"] as $argv
+       | ["cold","warm","edit"] | map([.,$argv])' > "$evidence/slots.json"
+"$reporter" init "$evidence/run" "$evidence/slots.json" > "$evidence/plan-pin"
+pin=$(jq -er .plan_sha256 "$evidence/plan-pin")
+"$reporter" record "$evidence/run" "$pin" cold > "$evidence/cold-pin"
+"$reporter" record "$evidence/run" "$pin" warm > "$evidence/warm-pin"
+# Apply the declared source edit here. Verify its Git diff against the intended patch.
+"$reporter" record "$evidence/run" "$pin" edit > "$evidence/edit-pin"
+jq -n --arg pin "$pin" --slurpfile warm "$evidence/warm-pin" \
+  --slurpfile edit "$evidence/edit-pin" \
+  '{schema:1, plan_sha256:$pin, left:$warm[0], right:$edit[0]}' > "$evidence/request.json"
+"$reporter" "$evidence/run" "$evidence/request.json"
+```
+
+Keep the request and its pinned head, tree, changed-input and receipt digests
+with the experiment record, independently of files subsequently offered for
+import. Verify the recorded sources against the declared experiment. Reusing
+these pins checks the same observations offline. Generating new pins from
+replacement input gives that input a new identity.
+
+The producer fixes one native job, disabled incremental compilation, default
+Cargo build directories and an offline lockfile. It accepts a library or named
+binary and an optional feature or profile selection. It also accepts the same
+fixed Cargo options with `run -p repo-policy -- check-agent-skills` or
+`preflight`, and `test -p PACKAGE --lib -- TEST_NAME --exact`. An exact
+test comparison requires one named passing test. It reports the effective
+tool environment in `plan.json` and rejects unsupported Cargo configuration.
+The first slot must be `cold`. A failed command retains its receipt and yields
+a nonzero exit. Optional CPU, memory, time diagnostics and byte measures appear
+as null when unavailable. If Cargo creates one new bounded timing HTML file, the recorder retains it
+as a human diagnostic and records its digest. A missing or ambiguous report
+leaves the optional digest unavailable.
+The producer's disk observation is the allocated size of the retained target
+after the command. Reporter wall time brackets the native process and stdout
+drain. All observations apply to the recorded Linux worker, cache and profile.
+
+For existing native captures, compare retained receipts with the same plan and
+pin format. The reader accepts a separately observed successful `cargo build`,
+`cargo run` or `cargo test` command and checks the native exit independently
+of Cargo's terminal JSON. A request for a different source, an incomplete
+capture or a different unit inventory yields `unavailable` and a nonzero exit.
+The protected workflow's two-phase dependency-seed report has its own producer
+and context. Its aggregate counters alone cannot supply this comparison.

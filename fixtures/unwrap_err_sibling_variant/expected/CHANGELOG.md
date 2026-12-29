@@ -723,3 +723,16 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — unwrap_err_sibling_variant (61)
+
+Reason:
+RIPR-SPEC-0106 (#18691): a sibling-variant pin shares only the enum qualifier with the changed TooLarge return, so the return_value row no longer counts that qualifier as an observation (weakly_exposed -> reachable_unrevealed); the error_path row was already reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless unwrap_err_sibling_variant --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt` (added for the #18691 honesty-corpus case)

@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- TypeScript/JavaScript preview: the added-alternative rule now reads three more earlier steps exactly, so a test whose input reaches an appended `.replace(...)` through them keeps `exposed` instead of `weakly_exposed`: an arrow replacement that returns a fixed string (`s.replace(/a/g, () => ";")`), a base that joins a string to the parameter (`(s + ";")`, which every input activates), and a `\d+` or one-character `+` pattern (`s.replace(/\d+/g, ";")`). Inputs those steps leave unchanged still read `weakly_exposed` (#19614).

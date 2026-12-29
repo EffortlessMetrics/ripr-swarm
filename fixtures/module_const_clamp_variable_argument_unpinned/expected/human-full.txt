@@ -71,11 +71,11 @@ Change type
   gap id (for scripts): gap:rust:src/lib.rs:delay_ms:return_value:return_value:base_ms*2u64.pow_attempt_.min_5_000
 
 Static exposure
-  weakly_exposed (warning, confidence 0.92)
+  weakly_exposed (warning, confidence 0.84)
 
 Evidence
   - reach yes: Related tests appear to reach delay_ms: the_first_delays_double
-  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - infection weak: Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference
   - propagation yes: Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression

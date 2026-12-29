@@ -1506,6 +1506,57 @@ fn registered_worktree_reads_the_superproject_config_after_becoming_a_gitlink() 
     Ok(())
 }
 
+/// An old-form submodule retains its own .git directory. A nested clone
+/// without a gitlink remains independent even when its parent has a config.
+#[test]
+fn nested_clone_reads_the_superproject_while_the_gitlink_is_recorded() -> Result<(), String> {
+    if git_selector_env_present() {
+        return Ok(());
+    }
+    let commit = |root: &Path| {
+        fixture_git(
+            root,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "snapshot",
+            ],
+        )
+    };
+    let outer = ts_unique_tempdir("snap-vendored")?;
+    fixture_git(&outer, &["init"])?;
+    ts_write_file(&outer.join("jest.config.js"), RESOLVER_CONFIG)?;
+    fixture_git(&outer, &["add", "jest.config.js"])?;
+    let checkout = outer.join("vendor/app");
+    std::fs::create_dir_all(outer.join("vendor")).map_err(|e| e.to_string())?;
+    let source = snapshot_repo("snap-vendored-source", true, false)?;
+    commit(&source)?;
+    std::fs::rename(&source, &checkout).map_err(|e| e.to_string())?;
+    let standalone = strengths_at(&checkout);
+    fixture_git(&outer, &["add", "vendor/app"])?;
+    let staged = strengths_at(&checkout);
+    commit(&outer)?;
+    let recorded = strengths_at(&checkout);
+    fixture_git(&outer, &["rm", "--cached", "vendor/app"])?;
+    fixture_git(&outer, &["config", "diff.ignoreSubmodules", "all"])?;
+    let staged_removal = strengths_at(&checkout);
+    commit(&outer)?;
+    let independent = strengths_at(&checkout);
+    let _ = std::fs::remove_dir_all(&outer);
+    assert_eq!(standalone, vec![OracleStrength::Strong]);
+    assert_eq!(staged, vec![OracleStrength::Medium]);
+    assert_eq!(recorded, vec![OracleStrength::Medium]);
+    assert_eq!(staged_removal, vec![OracleStrength::Medium]);
+    assert_eq!(independent, vec![OracleStrength::Strong]);
+    Ok(())
+}
+
 /// #8768 review: a comment between a key and its `:` / `=`, and the compound
 /// member assignments (`||=`, `??=`, `&&=`, `+=`), still name the key, so the
 /// config reads medium. Comparisons and unrelated keys keep the credit.
@@ -3196,6 +3247,208 @@ fn commonjs_jest_presets_follow_the_wrapper_receiver() -> Result<(), String> {
         assert_eq!(
             strengths(
                 "snap-wrapper-this",
+                PRICE_TEST,
+                &[(SNAP_PATH, &snap), (file, text)]
+            )?,
+            vec![expected],
+            "{file}: {text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn jest_preset_roots_reached_through_unfollowed_values_refuse() -> Result<(), String> {
+    use OracleStrength::{Medium, Strong};
+    // #19468. Checked against Jest 29.7 with a snapshot-moving preset: each
+    // Medium row selects `custom-project`, and the committed snapshot passes
+    // both the original and a changed `price`.
+    let snap = jest_snap(&[("price 1", "140")]);
+    for (file, text, expected) in [
+        // The export leaves through a value position the reader does not follow.
+        (
+            "jest.config.cjs",
+            "const f = () => exports; f().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "[exports][0].preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const f = () => this; f().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "[this][0].preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const f = () => module.exports; f().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const cfg = module.exports; const f = () => cfg; f().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const h = { c: exports }; h.c.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "function f() { return exports; } f().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "(0, exports).preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "(true ? exports : {}).preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const h = {}; h.c = exports; h.c.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const [c] = [exports]; c.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "new Holder(exports); module.exports = {};",
+            Medium,
+        ),
+        (
+            "jest.config.ts",
+            "const config = {}; const f = () => config; f().preset = 'custom-project'; export default config;",
+            Medium,
+        ),
+        // A destructuring default aliases the export.
+        (
+            "jest.config.cjs",
+            "let other; ({ other = exports } = {}); other.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "let other; [other = module.exports] = []; other.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const { other = exports } = {}; other['preset'] = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "((other = exports) => { other.preset = 'custom-project'; })();",
+            Medium,
+        ),
+        // A preset written on a call result has no receiver to resolve.
+        (
+            "jest.config.cjs",
+            "const cfg = module.exports; cfg.valueOf().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "exports.valueOf()['preset'] = 'custom-project';",
+            Medium,
+        ),
+        // An escaped export refuses whatever is written afterwards.
+        (
+            "jest.config.cjs",
+            "const f = () => exports; f().preset = 'ts-jest';",
+            Medium,
+        ),
+        // Controls: followed positions and known presets keep the credit.
+        (
+            "jest.config.ts",
+            "const config = { testTimeout: 5000 }; (config as any).verbose = true; export default config;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "exports.valueOf().preset = 'ts-jest';",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const cfg = exports; cfg.testTimeout = 5000; if (typeof exports === 'object') { exports.verbose = true; }",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const config = { testTimeout: 5000 }; config.verbose = true; module.exports = config;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const config = { testTimeout: 5000 }; module.exports = config; module.exports.default = config;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const config = { testTimeout: 5000 }; module.exports = config; module.exports.other = config;",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "let cfg; ({ exports: cfg } = module); cfg.testTimeout = 5000;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const { testTimeout } = exports; for (const key in exports) {}",
+            Strong,
+        ),
+        (
+            "jest.config.ts",
+            "const config = { testTimeout: 5000 }; export default config;",
+            Strong,
+        ),
+        (
+            "jest.config.ts",
+            "const config = { testTimeout: 5000 }; export { config as default };",
+            Strong,
+        ),
+        (
+            "jest.config.ts",
+            "const config = { testTimeout: 5000 }; export = config;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "let other; ({ other = exports } = {}); other.testTimeout = 5000;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const other = () => ({}); other().preset = 'ts-jest'; module.exports = {};",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const x = { f() { return this; } }; x.f().testTimeout = 1; module.exports = {};",
+            Strong,
+        ),
+    ] {
+        assert_eq!(
+            strengths(
+                "snap-unfollowed-root",
                 PRICE_TEST,
                 &[(SNAP_PATH, &snap), (file, text)]
             )?,

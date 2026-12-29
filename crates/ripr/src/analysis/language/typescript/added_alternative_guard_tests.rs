@@ -259,6 +259,48 @@ fn a_concatenated_needle_names_every_input_in_the_limitation() -> Result<(), Str
 }
 
 #[test]
+fn a_suffix_concat_anchors_the_head_of_a_longer_needle() -> Result<(), String> {
+    // #20047: `(s + "b")` completes `ab` for an input ending in `a`.
+    let found = ts_added_alternative(
+        r#"return (s + "b");"#,
+        r#"return (s + "b").replace(/ab/g, "X");"#,
+    )
+    .ok_or("appended replace not read")?;
+    assert_eq!(found.base.as_deref(), Some("s"));
+    assert_eq!(found.suffix_anchors, vec!["a".to_string()]);
+    assert_eq!(found.needles, Some(vec!["ab".to_string()]));
+    let line = found.limitation("f");
+    assert!(
+        line.contains("only for an input holding `ab` or ending in `a`,"),
+        "{line}"
+    );
+    // A text that does not start with the needle's tail anchors nothing.
+    let other = ts_added_alternative(
+        r#"return (s + "c");"#,
+        r#"return (s + "c").replace(/ab/g, "X");"#,
+    )
+    .ok_or("appended replace not read")?;
+    assert!(other.suffix_anchors.is_empty());
+    // A prefix concat keeps the plain reading.
+    let prefix = ts_added_alternative(
+        r#"return ("b" + s);"#,
+        r#"return ("b" + s).replace(/ba/g, "X");"#,
+    )
+    .ok_or("appended replace not read")?;
+    assert!(prefix.suffix_anchors.is_empty());
+    assert_eq!(found.suffix_text.as_deref(), Some("b"));
+    // The final-sigma control in the integration matrix reaches the anchor
+    // path, so its withheld reading comes from evaluating the join.
+    let sigma = ts_added_alternative(
+        r#"return (s + "b").toLowerCase();"#,
+        r#"return (s + "b").toLowerCase().replace(/ςb/g, "X");"#,
+    )
+    .ok_or("appended replace not read")?;
+    assert_eq!(sigma.suffix_anchors, vec!["ς".to_string()]);
+    Ok(())
+}
+
+#[test]
 fn other_edits_are_not_added_alternatives() {
     // A changed element is not an addition.
     assert_eq!(
@@ -333,6 +375,20 @@ fn value_search_through_a_case_change_folds_the_activating_input() -> Result<(),
         read("b", "s.toLowerCase().toUpperCase()"),
         Some((None, false))
     );
+    // A negative `fromIndex` that shifts onto the appended element only.
+    let found = ts_added_alternative(
+        r#"return ["b"].includes(s.toLowerCase(), -1);"#,
+        r#"return ["b", "B"].includes(s.toLowerCase(), -1);"#,
+    )
+    .ok_or("from-index addition not read")?;
+    assert_eq!(found.needles, None);
+    assert_eq!(
+        found
+            .from_index_shift
+            .as_ref()
+            .map(|shift| shift.priors.clone()),
+        Some(vec!["b".to_string()])
+    );
     // Any other argument keeps the plain reading: the activating input must
     // still hold the element, and a `fromIndex` can only skip it.
     for argument in [
@@ -345,6 +401,62 @@ fn value_search_through_a_case_change_folds_the_activating_input() -> Result<(),
     ] {
         assert_eq!(read("b", argument), Some((b.clone(), false)), "{argument}");
     }
+    assert_eq!(
+        ts_added_alternative(
+            r#"return ["a", "b"].includes(s.toLowerCase(), -1);"#,
+            r#"return ["a", "b", "B"].includes(s.toLowerCase(), -1);"#,
+        )
+        .and_then(|found| found.from_index_shift.map(|shift| shift.priors)),
+        Some(vec!["b".to_string()]),
+        "only the prior suffix element leaves the search window, not earlier entries"
+    );
+    assert_eq!(
+        ts_added_alternative(
+            r#"return ["b"].lastIndexOf(s.toLowerCase(), -1);"#,
+            r#"return ["b", "B"].lastIndexOf(s.toLowerCase(), -1);"#,
+        )
+        .and_then(|found| found.from_index_shift),
+        None,
+        "backward lastIndexOf keeps the plain reading"
+    );
+    assert!(
+        ts_added_alternative(
+            r#"return ["B"].includes(s.toUpperCase(), -1);"#,
+            r#"return ["B", "b"].includes(s.toUpperCase(), -1);"#,
+        )
+        .is_some_and(|found| found.from_index_shift.is_some())
+    );
+    let upper_b_shift = ts_added_alternative(
+        r#"return ["b"].includes(s.toUpperCase(), -1);"#,
+        r#"return ["b", "B"].includes(s.toUpperCase(), -1);"#,
+    )
+    .ok_or("uppercase from-index addition not read")?;
+    assert_eq!(
+        upper_b_shift
+            .from_index_shift
+            .as_ref()
+            .map(|shift| shift.priors.clone()),
+        Some(vec!["b".to_string()])
+    );
+    assert_eq!(upper_b_shift.needles, None);
+    assert_eq!(
+        ts_added_alternative(
+            r#"s.replace(/x/g, ";")"#,
+            r#"s.replace(/x/g, ";").replace(/;/y, "")"#,
+        )
+        .and_then(|found| found.sticky_literal),
+        None,
+        "a sticky step after an earlier replace stays fail-closed"
+    );
+    assert_eq!(
+        ts_added_alternative(
+            r#"s.replace(/x/iy, ";")"#,
+            r#"s.replace(/x/iy, ";").replace(/;/g, "")"#,
+        )
+        .and_then(|found| found.sticky_literal),
+        None,
+        "a case-insensitive sticky replace does not borrow a case-sensitive widen"
+    );
     Ok(())
 }
 
@@ -443,12 +555,20 @@ fn appended_replace_widens_its_activating_set_only_where_exact() -> Result<(), S
         (
             r#"s.replace(/(a)/g, "$1;")"#,
             r#".replace(/;/g, "")"#,
+            (strings(&[";", "a"]), false),
+        ),
+        (
+            r#"s.replace(/(a)/g, "$1")"#,
+            r#".replace(/;/g, "")"#,
             (strings(&[";"]), false),
         ),
         (
+            // #19614: the earlier empty replacement deletes `-`, so the
+            // widened set also credits `a-b`, whose `-` deletion joins it
+            // into the appended needle `ab`.
             r#"s.replace(/-/g, "")"#,
             r#".replace(/ab/g, "X")"#,
-            (strings(&["ab"]), false),
+            (strings(&["ab", "a-b"]), false),
         ),
         (
             r#"(s + "b")"#,

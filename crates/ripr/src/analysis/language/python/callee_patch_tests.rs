@@ -235,7 +235,8 @@ fn a_patched_owner_asserted_through_its_stand_in_is_not_credited() -> Result<(),
     Ok(())
 }
 
-const OWNER: &str = "def tax_for(amount, region):\n    return amount * 3\n";
+const OWNER: &str =
+    "def tax_for(amount, region):\n    return amount * 3\n    return rate_for(region)\n";
 const MOCK_TEST: &str = "def test_tax_for_with_mock(monkeypatch):\n    monkeypatch.setattr(\"src.subject.rate_for\", lambda r: other(r))\n    assert tax_for(10, \"x\") == 30\n";
 const PLAIN_TEST: &str = "def test_tax_for_plain():\n    assert tax_for(10, \"x\") == 30\n";
 
@@ -363,7 +364,7 @@ fn receiver_literal_and_target_shapes_keep_the_limit() -> Result<(), String> {
         "    base = amount * 3\n    obj = base\n    [a] = obj\n    return rate_for(region)\n",
         "    base = amount * 3\n    obj = base\n    x = (*(obj),)\n    return rate_for(region)\n",
         "    base = amount * 3\n    obj = base\n    for item in [] or obj:\n        pass\n    return rate_for(region)\n",
-        "    base = amount * 3\n    obj = base\n    raise obj\n",
+        "    base = amount * 3\n    obj = base\n    raise obj\n    return rate_for(region)\n",
         // Unpacking, `yield from`, star, `with` and `await` run protocols.
         "    base = amount * 3\n    obj = base\n    a, b = obj\n    return rate_for(region)\n",
         "    base = amount * 3\n    obj = base\n    yield from obj\n",
@@ -401,8 +402,14 @@ fn receiver_literal_and_target_shapes_keep_the_limit() -> Result<(), String> {
         "    base = amount * 3\n    key = f\"{base}-x\"\n    return rate_for(key)\n",
     ];
     for body in bodies {
+        // A patch of a function the owner never calls is no limit (#21999).
+        let call = if body.contains("rate_for") {
+            ""
+        } else {
+            "    return rate_for(region)\n"
+        };
         let source = format!(
-            "def rate_for(region):\n    return 1\n\n\ndef tax_for(amount, region):\n{body}"
+            "def rate_for(region):\n    return 1\n\n\ndef tax_for(amount, region):\n{body}{call}"
         );
         let line = source
             .lines()
@@ -476,6 +483,7 @@ fn callee_patch_limit(
         owner,
         super::approx_band::PythonBandSource {
             text: source,
+            old_text: None,
             sole_line_replacement: false,
         },
         &candidates,
@@ -505,6 +513,20 @@ fn a_shadowed_callee_patch_target_module_keeps_the_limit() {
         callee_patch_limit(owner, rival, &[owner, "svc/b/src/pricing.py", rival]),
         Some(StaticLimitKind::MockedModule)
     );
+}
+
+/// #9098: a patch of a name the owner cannot reach is not a mocked
+/// module; a patch that can reach the owner keeps the limit.
+#[test]
+fn an_unrelated_literal_patch_keeps_the_credit() -> Result<(), String> {
+    let source = SOURCE.replace(BASE_OLD, BASE_NEW);
+    let unrelated = "from unittest.mock import patch\n\nfrom src.subject import tax_for\n\n\ndef test_tax():\n    with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        assert tax_for(10, \"x\") == 30\n";
+    let finding = classify(&source, unrelated, 6, BASE_OLD, BASE_NEW)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    let reachable = "from unittest.mock import patch\n\nfrom src.subject import tax_for\n\n\ndef test_tax():\n    with patch(\"src.subject.tax_for\", return_value=30):\n        assert tax_for(10, \"x\") == 30\n";
+    let finding = classify(&source, reachable, 6, BASE_OLD, BASE_NEW)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    Ok(())
 }
 
 const CANONICALIZE: &str = "def canonicalize(name):\n    value = name.lower().replace(\".\", \"_\").replace(\".\", \"-\")\n    return value\n";

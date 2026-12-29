@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_constants.py
   Suggested test: test_constants
   Test node: tests/test_constants.py::test_constants
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_empty_sink_unrelated_short_function/input && python -m pytest tests/test_constants.py::test_constants) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_empty_sink_unrelated_short_function/input && python -m pytest tests/test_constants.py::test_constants)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == 1`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

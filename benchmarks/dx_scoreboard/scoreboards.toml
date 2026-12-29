@@ -681,6 +681,32 @@ source = "verdict-corpus:fixtures/rust-verdict-corpus#avoidable_abstention_rate"
 pending_reason = "the rates are derived from fixtures/rust-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check` reports any drift"
 
 [[metric]]
+id = "trust.verdict_corpus_upstream_avoidable_abstention"
+board = "trust"
+title = "Avoidable abstentions on upstream Rust cases, the real-repository slice"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0.28
+regression_pct = 0
+regression_floor = 0.02
+runner_dependent = false
+source = "verdict-corpus:fixtures/rust-verdict-corpus#by_origin.upstream.avoidable_abstention_rate"
+pending_reason = "the rates are derived from fixtures/rust-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check` reports any drift"
+
+[[metric]]
+id = "trust.verdict_corpus_missed_credit"
+board = "trust"
+title = "Discriminated Rust cases where ripr abstains instead of giving earned credit"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0
+regression_pct = 0
+regression_floor = 0.01
+runner_dependent = false
+source = "verdict-corpus:fixtures/rust-verdict-corpus#missed_credit_rate"
+pending_reason = "the rates are derived from fixtures/rust-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check` reports any drift"
+
+[[metric]]
 id = "trust.verdict_corpus_false_silent"
 board = "trust"
 title = "Hand-checked edits the crate's tests miss that ripr reports as fine (counterweight to abstaining less)"
@@ -752,6 +778,32 @@ source = "verdict-corpus:fixtures/typescript-verdict-corpus#false_silent_rate"
 pending_reason = "the rates are derived from fixtures/typescript-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language typescript` reports any drift"
 
 [[metric]]
+id = "trust.verdict_corpus_typescript_abstention"
+board = "trust"
+title = "TypeScript verdict-corpus cases where ripr abstains"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0.32
+regression_pct = 0
+regression_floor = 0.01
+runner_dependent = false
+source = "verdict-corpus:fixtures/typescript-verdict-corpus#abstention_rate"
+pending_reason = "the rates are derived from fixtures/typescript-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language typescript` reports any drift"
+
+[[metric]]
+id = "trust.verdict_corpus_typescript_missed_credit"
+board = "trust"
+title = "Discriminated TypeScript cases where ripr abstains instead of giving earned credit"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0
+regression_pct = 0
+regression_floor = 0.01
+runner_dependent = false
+source = "verdict-corpus:fixtures/typescript-verdict-corpus#missed_credit_rate"
+pending_reason = "the rates are derived from fixtures/typescript-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language typescript` reports any drift"
+
+[[metric]]
 id = "trust.verdict_corpus_spec_example_coverage"
 board = "trust"
 title = "In-scope numbered spec acceptance examples (minus waived) that a runtime-labeled verdict-corpus case cites"
@@ -760,11 +812,11 @@ direction = "higher_is_better"
 # Coverage, not correctness: the verdict rates above say whether ripr is
 # right on the covered cases. `verdict-corpus check` separately fails when
 # a locked example loses its case (spec-examples.lock). Scoping in
-# a new spec lowers this displayed rate without lowering the count. The
-# committed `metrics/dx-scoreboard/baseline.json` snapshot does not yet
-# include this metric, so `--gate` reports it incomparable rather than as a
-# regression. The hard gate remains the ledger floor; seeding that snapshot
-# is a separate receipt refresh, not this producer.
+# a new spec, or a numbered example added to an in-scope spec without a
+# case citing it, lowers this displayed rate without lowering the count. The
+# committed `metrics/dx-scoreboard/baseline.json` snapshot holds this metric
+# at 1.0, so `--gate` fails on any such drop: a PR that adds an acceptance
+# example to an in-scope spec carries its runtime-labeled case (#20011).
 target = 1.0
 regression_pct = 0
 regression_floor = 0
@@ -815,6 +867,32 @@ regression_pct = 0
 regression_floor = 0
 runner_dependent = false
 source = "verdict-corpus:fixtures/python-verdict-corpus#false_silent_rate"
+pending_reason = "the rates are derived from fixtures/python-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language python` reports any drift"
+
+[[metric]]
+id = "trust.verdict_corpus_python_abstention"
+board = "trust"
+title = "Python verdict-corpus cases where ripr abstains"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0.32
+regression_pct = 0
+regression_floor = 0.02
+runner_dependent = false
+source = "verdict-corpus:fixtures/python-verdict-corpus#abstention_rate"
+pending_reason = "the rates are derived from fixtures/python-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language python` reports any drift"
+
+[[metric]]
+id = "trust.verdict_corpus_python_missed_credit"
+board = "trust"
+title = "Discriminated Python cases where ripr abstains instead of giving earned credit"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0
+regression_pct = 0
+regression_floor = 0.02
+runner_dependent = false
+source = "verdict-corpus:fixtures/python-verdict-corpus#missed_credit_rate"
 pending_reason = "the rates are derived from fixtures/python-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language python` reports any drift"
 
 [[metric]]
@@ -884,6 +962,19 @@ regression_pct = 0
 regression_floor = 0
 runner_dependent = false
 source = "verdict-corpus:fixtures/perl-verdict-corpus#by_packet_provenance.producer.abstention_rate"
+pending_reason = "the rates are derived from fixtures/perl-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language perl` reports any drift"
+
+[[metric]]
+id = "trust.perl_verdict_corpus_missed_credit"
+board = "trust"
+title = "Discriminated producer-packet Perl cases where ripr abstains instead of giving earned credit"
+unit = "ratio"
+direction = "lower_is_better"
+target = 0
+regression_pct = 0
+regression_floor = 0.01
+runner_dependent = false
+source = "verdict-corpus:fixtures/perl-verdict-corpus#by_packet_provenance.producer.missed_credit_rate"
 pending_reason = "the rates are derived from fixtures/perl-verdict-corpus/expected/rows; restore the corpus from main; `cargo xtask verdict-corpus check --language perl` reports any drift"
 
 [[metric]]

@@ -519,7 +519,8 @@ fn preflight_project_check(root: &Path) -> PreflightCheck {
             // #17787: a `package.json` beside JavaScript source only is a
             // JavaScript project; the check id keeps the adapter name.
             PreviewProject::TypeScript
-                if crate::config::language_detection::detect_languages(root)
+                if crate::config::language_detection::detect_languages_with_outcome(root)
+                    .languages
                     .contains(&crate::domain::LanguageId::JavaScript) =>
             {
                 (
@@ -646,8 +647,8 @@ pub(super) enum PreviewProject {
     Python,
     /// TypeScript or JavaScript project markers at the root.
     TypeScript,
-    /// The `ripr.toml` resolved for the root enables Python and Python source sits
-    /// below the root (a nested `py/pyproject.toml` monorepo layout).
+    /// The configuration resolved for the root enables Python and Python source
+    /// sits below the root (a nested `py/pyproject.toml` monorepo layout).
     ConfiguredPython,
     /// The `ripr.toml` resolved for the root enables TypeScript and TypeScript or
     /// JavaScript source sits below the root.
@@ -668,15 +669,18 @@ pub(super) fn preview_project(root: &Path) -> Option<PreviewProject> {
 }
 
 /// A nested project counts only when the configuration `ripr check` resolves
-/// for this root explicitly enables its language: the root's own `ripr.toml`
-/// or one inherited from an ancestor inside the repository. `ripr check`
+/// for this root enables its language: the root's own `ripr.toml`, one
+/// inherited from an ancestor inside the repository, or detection of Python
+/// packages below a root no other language claims (#20828). `ripr check`
 /// analyzes the nested project on exactly that evidence, so first-pr admits
-/// the root on the same evidence. Marker presence below the root is not
-/// enough on its own: a tooling-only `tools/pyproject.toml` is not a project
-/// `ripr check` reads, and source of that language must sit below the root.
+/// the root on the same evidence. A `tools/pyproject.toml` below a root
+/// another language claims is not enough, and source of that language must
+/// sit below the root.
 fn configured_nested_preview_project(root: &Path) -> Option<PreviewProject> {
     let config = crate::config::load_for_root(root).ok()?;
-    if !crate::config::languages_enabled_is_explicit(&config) {
+    if !crate::config::languages_enabled_is_explicit(&config)
+        && crate::config::language_detection::nested_python_packages_unclaimed(root).is_empty()
+    {
         return None;
     }
     let enabled = |language: LanguageId| {
@@ -730,7 +734,8 @@ pub(super) fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> 
         // to `doctor` (#10713). A root `doctor` also detects as Python keeps
         // `wrong_root` (its `package.json` is likely tooling), and Rust below
         // the root still means a wrong root.
-        let doctor_languages = crate::config::language_detection::detect_languages(root);
+        let doctor_outcome = crate::config::language_detection::detect_languages_with_outcome(root);
+        let doctor_languages = &doctor_outcome.languages;
         let doctor_javascript = doctor_languages.contains(&LanguageId::JavaScript);
         if LanguageId::TypeScript.is_available()
             && (doctor_javascript || doctor_languages.contains(&LanguageId::TypeScript))
@@ -748,7 +753,7 @@ pub(super) fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> 
                 "blocked_artifact",
                 "typescript_project_marker_missing",
                 format!(
-                    "The first-pr root `{}` looks like a {kind} project, but first-pr needs a `{project_markers}` at the root, or a `package.json` with JavaScript or TypeScript files at the root or under `src/`, `lib/`, `test/`, `tests/` or `__tests__/`; a `package.json` alone is not enough. This root is not necessarily wrong: add a `{marker}` (an empty `{{}}` is enough) and rerun `ripr first-pr`.",
+                    "The first-pr root `{}` looks like a {kind} project, but first-pr needs a `{project_markers}` at the root, or a `package.json` with JavaScript or TypeScript files at the root or under `src/`, `lib/`, `test/`, `tests/`, `__tests__/` or `resources/`; a `package.json` alone is not enough. This root is not necessarily wrong: add a `{marker}` (an empty `{{}}` is enough) and rerun `ripr first-pr`.",
                     options.root
                 ),
                 None,
@@ -795,10 +800,17 @@ pub(super) fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> 
                 Some(doctor_command(&options.command_root())),
             ));
         }
+        // A partial detection walk cannot prove markers absent (#16387):
+        // disclose the incomplete scan instead of asserting none were found.
+        let marker_claim = if doctor_outcome.partial {
+            "and no Python or TypeScript project markers were found in the scanned portion (language detection stopped at its entry budget)"
+        } else {
+            "and no Python or TypeScript project markers were found"
+        };
         return Some(Selection::blocked(
             "wrong_root",
             format!(
-                "The first-pr root `{}` is not a Rust/Cargo workspace because Cargo.toml is missing, and no Python or TypeScript project markers were found. Pass the repository root with `--root` before assigning repair work.",
+                "The first-pr root `{}` is not a Rust/Cargo workspace because Cargo.toml is missing, {marker_claim}. Pass the repository root with `--root` before assigning repair work.",
                 options.root
             ),
             Some(doctor_command(&options.command_root())),

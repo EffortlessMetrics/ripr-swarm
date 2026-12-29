@@ -60,3 +60,33 @@ fn missing_file_is_unreadable_stale_evidence() -> Result<(), String> {
     assert!(detail.contains(START_HERE_STALE_EVIDENCE), "{detail}");
     Ok(())
 }
+
+/// A FIFO at `start-here.json` must read as unreadable, not block (#19218).
+#[cfg(unix)]
+#[test]
+fn fifo_start_here_json_is_unreadable_without_blocking() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!(
+        "ripr-start-here-fifo-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let json = dir.join("start-here.json");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&json)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    let (tx, rx) = mpsc::channel();
+    let probe = json.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(start_here_json_version_freshness(&probe));
+    });
+    let freshness = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|err| format!("freshness blocked on fifo: {err}"))?;
+    assert_eq!(freshness, StartHereVersionFreshness::Unreadable);
+    std::fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
+    Ok(())
+}

@@ -1756,6 +1756,124 @@ fn given_a_caller_matching_a_clean_and_a_crossed_path_then_the_crossed_path_name
     Ok(())
 }
 
+fn module_leaf_finding(source: &str, tests_source: &str) -> Result<Finding, String> {
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let leaf = owners
+        .iter()
+        .find(|owner| owner.name == "leaf" && owner.qualified_name == "leaf")
+        .ok_or_else(|| "fixture must parse the module `leaf` owner".to_string())?;
+    let tests = extract_tests(Path::new("tests/test_version.py"), tests_source);
+    classify_change(
+        Path::new("src/version.py"),
+        leaf.start_line + 1,
+        "    return x > 0",
+        &owners,
+        &tests,
+    )
+    .ok_or_else(|| "expected a finding for the module `leaf` change".to_string())
+}
+
+#[test]
+fn given_a_shadowed_local_leaf_behind_an_opaque_decorated_caller_then_no_limit_is_attributed()
+-> Result<(), String> {
+    let helper = "from vendor import validator\n\n\ndef leaf(x):\n    return x > 0\n\n\n";
+    let cases = [
+        (
+            "nested def",
+            format!(
+                "{helper}def outer(x):\n    def leaf(x):\n        return x > 0\n\n    @validator\n    def entry(y):\n        return leaf(y)\n\n    return entry(x)\n"
+            ),
+        ),
+        (
+            "assignment",
+            format!(
+                "{helper}def outer(x):\n    leaf = lambda y: y > 0\n\n    @validator\n    def entry(y):\n        return leaf(y)\n\n    return entry(x)\n"
+            ),
+        ),
+        (
+            "parameter",
+            format!(
+                "{helper}def outer(leaf):\n    @validator\n    def entry(y):\n        return leaf(y)\n\n    return entry(1)\n"
+            ),
+        ),
+        (
+            "middle nesting",
+            format!(
+                "{helper}def outer(x):\n    def middle():\n        def leaf(y):\n            return y > 0\n\n        @validator\n        def entry(z):\n            return leaf(z)\n\n        return entry\n\n    return middle()(x)\n"
+            ),
+        ),
+        (
+            "class method in shadowing outer",
+            format!(
+                "{helper}def outer(x):\n    def leaf(y):\n        return y > 0\n\n    class Holder:\n        @validator\n        def entry(self, y):\n            return leaf(y)\n\n    return Holder().entry(x)\n"
+            ),
+        ),
+    ];
+    let tests = "from src.version import outer\n\n\ndef test_outer():\n    assert outer(1)\n";
+    for (label, source) in cases {
+        let finding = module_leaf_finding(&source, tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{label}: {finding:?}"
+        );
+        assert_eq!(finding.static_limit_kind, None, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_an_unshadowed_module_leaf_behind_an_opaque_decorated_caller_then_the_limit_is_named()
+-> Result<(), String> {
+    let source = "from vendor import validator\n\n\ndef leaf(x):\n    return x > 0\n\n\n@validator\ndef make(x):\n    return leaf(x)\n\n\ndef public_entry(x):\n    return make(x)\n";
+    let tests =
+        "from src.version import public_entry\n\n\ndef test_entry():\n    assert public_entry(1)\n";
+    let finding = module_leaf_finding(source, tests)?;
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::DecoratorIndirection)
+    );
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    assert!(
+        finding.evidence.iter().any(|line| {
+            line == "static_limit decorator_indirection: `public_entry` reaches `leaf` through `make`, decorated with `validator`"
+        }),
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_global_leaf_then_enclosing_shadow_check_allows_the_module_name() -> Result<(), String> {
+    let source = "def leaf(x):\n    return x > 0\n\n\ndef bridge(x):\n    global leaf\n\n    @validator\n    def entry(y):\n        return leaf(y)\n\n    return entry(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let entry = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "bridge.entry")
+        .ok_or("expected nested `bridge.entry`")?;
+    assert!(
+        !related_tests::enclosing_function_shadows_bare_name(entry, "leaf", &owners),
+        "`global leaf` must not count as an enclosing shadow"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_shadow_only_in_an_unrelated_function_then_enclosing_shadow_check_is_false()
+-> Result<(), String> {
+    let source = "def leaf(x):\n    return x > 0\n\n\ndef other():\n    def leaf(y):\n        return y > 0\n\n    return leaf(1)\n\n\n@validator\ndef make(x):\n    return leaf(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let make = owners
+        .iter()
+        .find(|owner| owner.name == "make")
+        .ok_or("expected module `make`")?;
+    assert!(
+        !related_tests::enclosing_function_shadows_bare_name(make, "leaf", &owners),
+        "a shadow in an unrelated function must not suppress limits on the module helper"
+    );
+    Ok(())
+}
+
 /// #19035 (tomli `parse_basic_str`): a caller that binds the helper to a
 /// local in either branch and calls the local reaches the helper, as a bare
 /// call does. The relation stays reach-only.

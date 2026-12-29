@@ -31,7 +31,7 @@ and `N/N = 1` for positive `N`.
 |---|---|---|
 | `speed` | How long until ripr says something useful, and whether the edit-check loop stays interactive | cold `ripr pilot` time and peak memory, warm `ripr check` p50 and p95 time over repeated samples and peak memory (the maximum over them), and the time of an edited-save refresh through `ripr lsp --stdio` (with the client answering progress creation, and with it never answering), per corpus repository |
 | `ci` | What it costs to adopt ripr in CI | lines in the workflow `ripr init --ci github` writes, whether compiling ripr is its only install route, prebuilt install time (ingested from the install harness) |
-| `trust` | Whether ripr is ever confidently wrong | commands that exit 0 on a missing repository, hostile-repository journeys (`crates/ripr/tests/hostile_repos.rs`) that neither find nor refuse cleanly, self-contradicting findings, false-verdict, false-actionable, false-exposed, false-silent and abstention rates (kept separate: fewer abstentions or false gaps are not evidence that credited verdicts are right) on the hand-checked verdict corpus (derived from the committed rows under `fixtures/rust-verdict-corpus/expected/rows/` by the `verdict-corpus:` source), false-actionable, false-exposed and false-silent rates on the authored TypeScript verdict corpus (derived the same way from `fixtures/typescript-verdict-corpus/expected/rows/`), the same three rates on the authored Python verdict corpus (derived from `fixtures/python-verdict-corpus/expected/rows/`), the oracle accuracy and overclaim rate on Rust corpus cases labeled with a spec-adopted related-test oracle kind and strength (targets 1.0 and 0; kept apart from the verdict rates, derived from the same rows), and the share of in-scope numbered spec acceptance examples (minus waived) that a verdict-corpus case cites (target 1.0; coverage, not correctness), mutation spot-check agreement on discriminator and gap claims plus join coverage (ingested), judged-panel false actionable rate |
+| `trust` | Whether ripr is ever confidently wrong | commands that exit 0 on a missing repository, hostile-repository journeys (`crates/ripr/tests/hostile_repos.rs`) that neither find nor refuse cleanly, self-contradicting findings, false-verdict, false-actionable, false-exposed, false-silent, abstention and missed-credit rates (kept separate: fewer abstentions or false gaps are not evidence that credited verdicts are right) on the hand-checked verdict corpus (derived from the committed rows under `fixtures/rust-verdict-corpus/expected/rows/` by the `verdict-corpus:` source), false-actionable, false-exposed, false-silent, abstention and missed-credit rates on the authored TypeScript verdict corpus (derived the same way from `fixtures/typescript-verdict-corpus/expected/rows/`), the same five rates on the authored Python verdict corpus (derived from `fixtures/python-verdict-corpus/expected/rows/`), the oracle accuracy and overclaim rate on Rust corpus cases labeled with a spec-adopted related-test oracle kind and strength (targets 1.0 and 0; kept apart from the verdict rates, derived from the same rows), and the share of in-scope numbered spec acceptance examples (minus waived) that a verdict-corpus case cites (target 1.0; coverage, not correctness), mutation spot-check agreement on discriminator and gap claims plus join coverage (ingested), judged-panel false actionable rate |
 | `paste` | Whether a printed command works when pasted | printed commands that break or run injected code under a hostile repository path, printed commands that drop the repository root |
 | `first_run` | The new-developer journey from install to first useful result | install seconds (source build), time to first useful result, walk seconds per crate, failed steps, steps over budget, friction events, `*_unknown` verdicts (all ingested) |
 | `agent` | Whether an agent using only ripr's help closes a real test gap quickly and without being misled | fix success, mutants caught, ripr commands and tool steps to fix, false weak findings left after the fix, stale re-checks, white-box tests written only for ripr, and how many of the stub calls `check` suggested produced a stub (ingested from the agent-as-user harness); share of `ripr agent stub` tests that compile and fail at their own todo, share of gap locations that get a stub, and `observer_required` refusals (ingested from the stub evaluation, source `agent-stub`) |
@@ -576,7 +576,13 @@ static and do not claim runtime mutation outcomes.
 
 Verdict and oracle-rate samples carry `population` (`ripr-verdict-case-population-v1`):
 `rate` and one entry per case with `case_id`, `definition_sha256`, `numerator`
-and `denominator`. Zero-eligible contributions remain in the evidence. The
+and `denominator`. Dimensioned entries also carry the case's origin, truth,
+outcome, abstention expectation, sorted classification tuple and sorted
+RIPR-SPEC-0411 stop-reason tuple. Empty tuples are explicit observations;
+a missing field is incomplete metadata, not an empty observation. Dimensioned
+entries are written as one JSON object per line because they are generated
+evidence; legacy undimensioned entries keep the original pretty layout.
+Zero-eligible contributions remain in the evidence. The
 corpus owner supplies the contributions; findings, rather than cases, supply
 the contradiction-rate denominator. The producer validates corpus definitions,
 actual retained-file pins, complete expected-row coverage and row/definition
@@ -597,7 +603,12 @@ and the parsed margins' shortest round-tripping decimal values,
 so floating subtraction does not turn an exactly allowed change into regression. JSON
 `baseline.common` records both fractions and case count; `new_cases`,
 `removed_cases`, `changed_definitions`, `added` and `removed` report composition
-separately. Markdown names both the common-case comparison and the additions.
+separately. Slice comparisons are available only when every compared case has
+complete dimension metadata. Origin, classification-cluster and stop-reason
+cluster cohorts are anchored to baseline membership, so a case that improves
+out of a cluster still counts in that fixed cohort's current denominator;
+added and removed cases are reported in their own current or baseline slices.
+Markdown names both the common-case comparison and the additions.
 Missing, duplicate, inconsistent or incomparable population evidence enters
 `gate.failed_comparisons` and fails `--gate`. It is not an unmeasured pass.
 Spec-example coverage has its separate existing producer and floor contract.

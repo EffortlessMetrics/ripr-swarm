@@ -593,14 +593,26 @@ fn rerun_gap_ledger_preserves_literal_percent_root_and_refuses_encoded_sibling()
         },
     });
     eprintln!("literal-percent root observations: {observation}");
+    // The producer records its canonical root as text. On Windows that text
+    // uses the stable spelling `ripr check` reports (`/` separators, no `\\?\`
+    // prefix, #19665); on Unix it is the native path. In both, a literal `%`
+    // stays a filename byte and is never display-encoded.
+    let native = expected_root
+        .to_str()
+        .ok_or("native fixture root is not UTF-8")?;
+    let recorded = if cfg!(windows) {
+        let slashed = native.replace('\\', "/");
+        slashed
+            .strip_prefix("//?/")
+            .map_or(slashed.clone(), str::to_string)
+    } else {
+        native.to_string()
+    };
+    assert!(recorded.ends_with("repo%percent"), "{recorded}");
     assert_eq!(
         ledger["root"].as_str(),
-        Some(
-            expected_root
-                .to_str()
-                .ok_or("native fixture root is not UTF-8")?
-        ),
-        "persisted producer identity must be the native path, without display encoding"
+        Some(recorded.as_str()),
+        "persisted producer identity must be the canonical path, without display encoding"
     );
     assert_root_binding_selected(&local, "weakly_gripped")?;
     assert_root_binding_refused(&refused, "stale_gap_ledger", "does not match rerun root")?;
@@ -1019,4 +1031,82 @@ fn lsp_real_gap_ledger_admits_native_root_beside_canonical_prefix_and_refuses_fo
         matches!(fixture.root.canonicalize()?.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)))
     );
     root_binding_lsp_alias_contract(&fixture, &ledger, &selected_root)
+}
+
+#[test]
+fn rust_gap_receipt_requires_the_anchored_owner_or_a_direct_caller() -> TestResult {
+    let (fixture, ledger) = root_binding_fixture("rerun-rust-owner")?;
+    let source = ROOT_BINDING_SOURCE
+        .replace("amount - 10", "amount - step() + Impostor.bait() + Impostor::extra() + rates::discounted_total()")
+        .replace(
+            "        amount\n",
+            "        let _label = stringify!(crate::bait());\n        let rival = || amount;\n        rival()\n",
+        );
+    std::fs::write(
+        fixture.root.join("src/lib.rs"),
+        format!(
+            "{source}\nmod rates;\nfn step() -> i32 {{ 10 }}\nfn surcharge() -> i32 {{ 20 }}\nfn rival() -> i32 {{ 42 }}\nfn bait() -> i32 {{ 1 }}\nstruct Impostor;\nimpl Impostor {{ fn bait(&self) -> i32 {{ 0 }} fn extra() -> i32 {{ 0 }} }}\n"
+        ),
+    )?;
+    std::fs::write(
+        fixture.root.join("src/rates.rs"),
+        "pub fn discounted_total() -> i32 { 0 }\n",
+    )?;
+    let record = &ledger["records"][0];
+    let ledger_path = fixture.root.join("owned-ledger.json");
+    for (file, owner, accepted) in [
+        ("src/lib.rs", "src/lib.rs::surcharge", false),
+        ("src/lib.rs", "src/lib.rs::rival", false),
+        ("src/lib.rs", "src/lib.rs::bait", false),
+        ("src/lib.rs", "src/lib.rs::discounted_total", true),
+        ("src/lib.rs", "discounted_total", true),
+        ("src/lib.rs", "crate::discounted_total", true),
+        ("src/lib.rs", "src/lib.rs::step", true),
+        ("src/lib.rs", "extra", true),
+        ("src/rates.rs", "src/rates.rs::discounted_total", true),
+    ] {
+        let mut record = record.clone();
+        record["anchor"]["file"] = file.into();
+        record["anchor"]["owner"] = owner.into();
+        let input = serde_json::json!({"root": fixture.root, "records": [record]});
+        std::fs::write(&ledger_path, serde_json::to_vec(&input)?)?;
+        let output = root_binding_probe(
+            &fixture.root,
+            &[
+                "rerun",
+                "--root",
+                ".",
+                "--gap",
+                ROOT_BINDING_GAP,
+                "--gap-ledger",
+                "owned-ledger.json",
+                "--json",
+                "--out",
+                "owner-receipt.json",
+            ],
+        )?;
+        assert!(output.status.success(), "{output:?}");
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fixture.root.join("owner-receipt.json"))?)?;
+        let seams = receipt["seams"].as_array().ok_or("missing seams")?;
+        if accepted {
+            assert_eq!(receipt["state"], "current_state_only", "{owner}: {receipt}");
+            assert!(
+                seams
+                    .iter()
+                    .any(|seam| seam["owner"] == "src/lib.rs::discounted_total"
+                        && seam["seam_id"] == record["seam_id"]),
+                "{owner}: {receipt}"
+            );
+        } else {
+            assert_eq!(receipt["state"], "limited", "{owner}: {receipt}");
+            assert!(seams.is_empty());
+            assert!(receipt.get("route").is_none());
+            assert_eq!(
+                receipt["scope_limitations"][0]["kind"],
+                "gap_scope_unresolved"
+            );
+        }
+    }
+    Ok(())
 }

@@ -822,6 +822,7 @@ fn a_recorded_partial_extraction_restores_only_known_shapes() {
         "test.for registration",
         "test/it call in loop/callback/nested body",
         "runner registration kind mismatch",
+        "test runner passed to a callback",
     ] {
         let gap = TypeScriptTestExtractionGap {
             file: file.to_path_buf(),

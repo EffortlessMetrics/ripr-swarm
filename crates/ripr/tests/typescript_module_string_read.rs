@@ -220,11 +220,14 @@ fn a_constant_read_only_by_an_uncalled_private_function_stays_unreached() -> Res
     Ok(())
 }
 
+/// The tag receives the pieces, so the value is not followed as a string read
+/// and never credits. The called reader still references it, so since #18675 it
+/// relates as a closure entry and the finding reads `static_unknown`.
 #[test]
 fn a_tagged_template_is_not_a_read() -> Result<(), String> {
     let lib = "export const GREETING = 'hi';\ndeclare function tag(s: TemplateStringsArray, ...v: unknown[]): string;\n\nexport function greet(name: string): string {\n  return tag`${GREETING}, ${name}`;\n}\n";
     let class = classification("tagged", "export const GREETING = 'hello';", lib, WEAK)?;
-    assert_eq!(class, "no_static_path");
+    assert_eq!(class, "static_unknown");
     Ok(())
 }
 
@@ -259,6 +262,7 @@ fn an_exported_value_another_module_could_mutate_is_not_followed() -> Result<(),
 fn a_compound_assignment_or_update_is_not_a_read() -> Result<(), String> {
     let lib = "const GREETING = 'hi';\n\nexport function greet(name: string): string {\n  GREETING += name;\n  return name;\n}\n";
     let class = classification("compound", "const GREETING = 'hello';", lib, WEAK)?;
-    assert_eq!(class, "no_static_path");
+    // No credit, but the test runs `greet`, whose code names it (#21293).
+    assert_eq!(class, "static_unknown");
     Ok(())
 }

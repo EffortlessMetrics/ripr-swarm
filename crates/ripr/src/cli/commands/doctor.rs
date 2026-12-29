@@ -6,12 +6,20 @@
 //! for the doctor command family.
 
 use crate::analysis;
-use crate::app::Mode;
+use crate::analysis::cancellation;
+use crate::app::{
+    AnalysisProgressScope, AnalysisProgressSink, AnalysisProgressStage, Mode, ProgressRun,
+};
 use crate::cli::CommandError;
 use crate::cli::help;
 use crate::cli::parse::reconcile_root;
+use crate::cli::progress::{CliProgressSink, ProgressPolicy};
 use crate::cli::suggest::{unknown_argument, unknown_value};
-use crate::config::language_detection::{detect_languages, is_skipped_walk_dir, is_walkable_dir};
+#[cfg(test)]
+use crate::config::language_detection::detect_languages;
+use crate::config::language_detection::{
+    LanguageDetectionOutcome, detect_languages_with_outcome, is_skipped_walk_dir, is_walkable_dir,
+};
 use crate::config::{CONFIG_FILE_NAME, DEFAULT_LSP_SEAM_DIAGNOSTICS, RiprConfig};
 use crate::domain::{LanguageId, LanguageStatus};
 use crate::output;
@@ -20,9 +28,96 @@ use crate::process_owner::program_path::{
 };
 use std::path::{Path, PathBuf};
 
+/// Advisory check name added only when workspace language detection hits its
+/// entry budget (#16387). Absent on bounded complete scans, so normal reports
+/// stay unchanged.
+const LANGUAGE_DETECTION_PARTIAL_CHECK: &str = "language_detection";
+
+/// Advisory check names added when a bounded discovery walk stopped at its
+/// entry budget (#16387).
+const UNANALYZED_SCAN_PARTIAL_CHECK: &str = "unanalyzed_source_scan";
+const CACHE_SIZE_PARTIAL_CHECK: &str = "cache_size";
+
+fn bounded_scan_advisories(environment: &DoctorEnvironment) -> Vec<(&'static str, String)> {
+    let budget = crate::config::language_detection::DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES;
+    let mut advisories = Vec::new();
+    if environment.unanalyzed_partial {
+        advisories.push((
+            UNANALYZED_SCAN_PARTIAL_CHECK,
+            format!(
+                "unanalyzed-source scan partial: workspace walk stopped at the entry budget ({budget}); unanalyzed language counts are a lower bound"
+            ),
+        ));
+    }
+    if environment.cache_partial {
+        advisories.push((
+            CACHE_SIZE_PARTIAL_CHECK,
+            format!(
+                "cache size partial: cache walk stopped at the entry budget ({budget}); the reported cache size is a lower bound"
+            ),
+        ));
+    }
+    advisories
+}
+
+pub(super) fn language_detection_partial_advisory(
+    outcome: &LanguageDetectionOutcome,
+) -> Option<String> {
+    if !outcome.partial {
+        return None;
+    }
+    Some(format!(
+        "language detection partial: workspace walk stopped after {} entries (budget {}); pass `--root <subdir>` or configure `[languages] enabled` in ripr.toml",
+        outcome.entries_visited, outcome.entry_budget
+    ))
+}
+
+/// Root markers determine checks and runtime probes. The broader inventory
+/// adds nested package markers for the visible list, tip and budget advisory.
+struct DoctorLanguageScan {
+    detection: LanguageDetectionOutcome,
+    inventory: LanguageDetectionOutcome,
+    elapsed: std::time::Duration,
+}
+
+impl DoctorLanguageScan {
+    fn new(root: &Path) -> Self {
+        let started = std::time::Instant::now();
+        let detection = detect_languages_with_outcome(root);
+        let inventory =
+            crate::config::language_detection::doctor_language_inventory(root, &detection);
+        Self {
+            detection,
+            inventory,
+            elapsed: started.elapsed(),
+        }
+    }
+}
+
+fn doctor_progress_sink(quiet: bool, json_output: bool) -> Option<CliProgressSink> {
+    use std::io::IsTerminal;
+    if crate::cli::progress::progress_silenced(quiet, json_output) {
+        return None;
+    }
+    Some(CliProgressSink::for_stderr(
+        std::io::stderr().is_terminal(),
+        ProgressPolicy::STANDARD,
+    ))
+}
+
+fn check_doctor_cancelled() -> Result<(), CommandError> {
+    if cancellation::checkpoint().is_err() {
+        return Err(CommandError::Interrupted(
+            "doctor interrupted; rerun the same command when ready.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     let mut json_output = false;
     let mut timings = false;
+    let mut quiet = false;
     let mut profile = output::doctor::DoctorProfile::Analysis;
     let mut root: Option<String> = None;
     let mut arguments = args.iter();
@@ -37,6 +132,8 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
             // document omits them and stays byte-stable across runs;
             // `--timings` restores the pre-#9807 projection.
             "--timings" => timings = true,
+            // #16387: suppress stderr progress lines, matching `pilot`.
+            "--quiet" => quiet = true,
             "--profile" => {
                 profile = match arguments.next().map(String::as_str) {
                     Some("analysis") => output::doctor::DoctorProfile::Analysis,
@@ -62,7 +159,10 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
                     // directory named after the flag (#4318 review). The
                     // pre-#4318 parser answered `missing value for --root`
                     // here. Other dash-prefixed paths stay legitimate values.
-                    Some("--help" | "-h" | "--json" | "--timings" | "--profile" | "--root") => {
+                    Some(
+                        "--help" | "-h" | "--json" | "--timings" | "--quiet" | "--profile"
+                        | "--root",
+                    ) => {
                         return Err(CommandError::from(crate::cli::parse::missing_value(
                             "--root",
                         )));
@@ -123,51 +223,88 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     // #8540: one clock for the whole run, shared by both surfaces, so the
     // total the human screen prints is the total the JSON document carries.
     let run_started = std::time::Instant::now();
+    // #16387: per-phase stderr progress matching `pilot`, suppressed by
+    // `--quiet` / `RIPR_QUIET` (and silent on non-TTY `--json` unless
+    // `RIPR_PROGRESS` opts in).
+    let progress_sink = doctor_progress_sink(quiet, json_output);
+    let progress_ref = progress_sink
+        .as_ref()
+        .map(|sink| sink as &dyn AnalysisProgressSink);
+    let mut progress = ProgressRun::new(progress_ref, AnalysisProgressScope::Repo);
+    progress.emit(AnalysisProgressStage::LoadingInput);
+    check_doctor_cancelled()?;
 
-    // One marker scan per run, shared by both surfaces. `--json` used to branch
+    // Share root detection between JSON and human output. `--json` used to branch
     // away before any of the environment facts were gathered, so the machine
     // surface reported none of them (#5214).
-    let detection_started = std::time::Instant::now();
-    let detected = detect_languages(&root);
-    let language_detection_elapsed = detection_started.elapsed();
+    let scan = DoctorLanguageScan::new(&root);
+    check_doctor_cancelled()?;
+    let detected = &scan.detection.languages;
+    progress.emit(AnalysisProgressStage::Analyzing);
 
     if json_output {
-        return doctor_json(
-            &root,
-            profile,
-            &detected,
-            run_started,
-            language_detection_elapsed,
-            timings,
-        );
+        let result = doctor_json(&root, profile, &scan, run_started, timings, &mut progress);
+        if let Some(sink) = &progress_sink {
+            match &result {
+                Ok(()) => sink.commit_success(),
+                // #20301: failed checks are a completed diagnosis the
+                // document already carries, not a crashed run.
+                Err(CommandError::Decision(_)) => {
+                    AnalysisProgressSink::user_fixable_failure(sink);
+                }
+                Err(_) => {}
+            }
+        }
+        return result;
     }
 
     // Human-readable path. Gather every typed fact first, then project a
     // compact screen (or the verbose full screen). Printing while probing
     // used to bury failures under later passing checks (#8168).
-    let core_evaluation =
-        output::doctor::evaluate_doctor_core_with_config_for_profile(&root, &detected, profile);
+    let core_evaluation = output::doctor::evaluate_doctor_core_for_detection(
+        &root,
+        detected,
+        scan.detection.partial,
+        profile,
+    );
+    check_doctor_cancelled()?;
     let mut report = core_evaluation.report;
+    if let Some(advisory) = language_detection_partial_advisory(&scan.inventory) {
+        report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
+    }
     let mut ok = matches!(report.status, output::doctor::DoctorStatus::Pass);
     let enabled_languages = enabled_languages(&core_evaluation.config);
     let environment = DoctorEnvironment::probe(
         &root,
-        &detected,
+        &scan,
         &core_evaluation.config,
         core_evaluation.nested_cargo_manifest,
-        language_detection_elapsed,
     );
+    check_doctor_cancelled()?;
+    for (name, advisory) in bounded_scan_advisories(&environment) {
+        report.add_advisory_check(name, advisory);
+    }
     report.segments = environment.facts.segments.clone();
     let binary = output::doctor_binary::probe_binary_identity(&root);
     record_mcp_checks(&root, &binary, &mut report);
     add_language_runtime_probes(
         &root,
-        &detected,
+        detected,
         &enabled_languages,
         &mut report,
         false,
         probe_runtime,
     );
+    // Probed once, so every line of the screen reads the same answer.
+    if output::doctor::DoctorFirstCommand::resolve_for_report(&report, || false)
+        == output::doctor::DoctorFirstCommand::NoDefaultBase
+    {
+        report.no_default_base = Some(analysis::no_default_base_step(
+            &root,
+            Some(output::doctor::DOCTOR_TOOL_TIMEOUT),
+        ));
+    }
+    check_doctor_cancelled()?;
     for name in ["root_directory", "cargo_toml", "git_repository"] {
         if check_named(&report, name).is_none() {
             ok = false;
@@ -178,8 +315,13 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
             ok = false;
         }
     }
+    // A signal after the last probe must not print a complete-looking
+    // report and then exit 130 through the interrupt wrapper (#17168
+    // review): check once more before rendering either surface.
+    check_doctor_cancelled()?;
     let passed = ok && report.status == output::doctor::DoctorStatus::Pass;
     report.elapsed_ms = Some(run_started.elapsed().as_millis() as u64);
+    progress.emit(AnalysisProgressStage::BuildingOutput);
     let screen = render_doctor_human_screen(DoctorHumanScreen {
         root: &root,
         profile,
@@ -191,20 +333,35 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         passed,
     })
     .join("\n");
+    // Rendering can still run a Git status probe to choose the next command,
+    // and a cancelled probe degrades to "unknown" there instead of failing.
+    // Check again at the publication boundary so an interrupted run prints
+    // nothing rather than a passing screen followed by exit 130 (#17168
+    // review).
+    check_doctor_cancelled()?;
     // The shared styling policy (ADR 0029), env-driven on this surface:
     // doctor's status glyphs are ripr-owned line starts.
     let screen = {
-        use std::io::IsTerminal as _;
         let choice = std::env::var("RIPR_COLOR")
             .map(|value| crate::output::style::ColorChoice::parse(&value))
             .unwrap_or_default();
-        let enabled = choice.enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-        );
+        let enabled = choice.enabled_for_stdout();
         crate::output::style::style_human_report(&screen, enabled)
     };
     println!("{screen}");
+    progress.complete();
+    // The sink holds the completed terminal until success is committed; a
+    // passing run that never commits drops into a `failed` projection
+    // (#17168 review). Failed checks are a completed diagnosis whose `!`
+    // lines are already on the screen, so the held terminal is discarded
+    // instead of projecting `ripr progress: failed` under them (#20301).
+    if let Some(sink) = &progress_sink {
+        if passed {
+            sink.commit_success();
+        } else {
+            AnalysisProgressSink::user_fixable_failure(sink);
+        }
+    }
 
     if passed {
         Ok(())
@@ -222,14 +379,23 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
 fn doctor_json(
     root: &Path,
     profile: output::doctor::DoctorProfile,
-    detected: &[LanguageId],
+    scan: &DoctorLanguageScan,
     run_started: std::time::Instant,
-    language_detection_elapsed: std::time::Duration,
     timings: bool,
+    progress: &mut ProgressRun<'_>,
 ) -> Result<(), CommandError> {
-    let evaluation =
-        output::doctor::evaluate_doctor_core_with_config_for_profile(root, detected, profile);
+    let detected = &scan.detection.languages;
+    let evaluation = output::doctor::evaluate_doctor_core_for_detection(
+        root,
+        detected,
+        scan.detection.partial,
+        profile,
+    );
+    check_doctor_cancelled()?;
     let mut report = evaluation.report;
+    if let Some(advisory) = language_detection_partial_advisory(&scan.inventory) {
+        report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
+    }
     let binary = output::doctor_binary::probe_binary_identity(root);
     record_mcp_checks(root, &binary, &mut report);
     report.binary = Some(binary);
@@ -242,16 +408,20 @@ fn doctor_json(
         false,
         probe_runtime,
     );
+    check_doctor_cancelled()?;
     if let Some(advisory) = generated_workflow_advisory(root) {
         report.add_advisory_check("generated_workflow", advisory);
     }
     let environment = DoctorEnvironment::probe(
         root,
-        detected,
+        scan,
         &evaluation.config,
         evaluation.nested_cargo_manifest,
-        language_detection_elapsed,
     );
+    check_doctor_cancelled()?;
+    for (name, advisory) in bounded_scan_advisories(&environment) {
+        report.add_advisory_check(name, advisory);
+    }
     report.apply_environment(environment.facts);
     if profile == output::doctor::DoctorProfile::SourceBuild
         && let Some(advisory) = linker_temp_redirect_advisory(root)
@@ -259,7 +429,11 @@ fn doctor_json(
         report.add_advisory_check("linker_temp_redirect", advisory);
     }
     report.attach_canonical_next_action(root);
+    // Same pre-render cancellation rule as the human surface: no complete
+    // JSON document for a run the user already interrupted (#17168 review).
+    check_doctor_cancelled()?;
     report.elapsed_ms = Some(run_started.elapsed().as_millis() as u64);
+    progress.emit(AnalysisProgressStage::BuildingOutput);
     // #9807: timing fields are volatile, so the default `--json` document
     // renders without them and stays byte-stable across runs that changed
     // nothing; `--timings` restores the full projection.
@@ -268,6 +442,7 @@ fn doctor_json(
     } else {
         println!("{}", report.render_json_stable()?);
     }
+    progress.complete();
     // #5102: a rendered report with failed checks is a completed typed
     // answer (exit 3); render failures above stay could-not-complete (2).
     output::doctor::doctor_report_result(&report).map_err(CommandError::Decision)
@@ -279,34 +454,37 @@ fn doctor_json(
 /// The typed facts live in one owner
 /// ([`output::doctor::DoctorEnvironmentFacts`]) that both surfaces read, so a
 /// fact cannot be printed for a user and missing from the machine document.
-/// Each one reuses a probe the human screen already performs; nothing here adds
-/// a new observation, and none of it can change a check's status or the exit
-/// code. The tip's own inputs stay here because the tip is prose, not an
-/// observation.
+/// Check status and exit code come from the checks themselves. The human tip
+/// uses these environment facts to suggest configuration changes.
 struct DoctorEnvironment {
     facts: output::doctor::DoctorEnvironmentFacts,
     preview_enablement: Option<PreviewEnablement>,
+    /// The unanalyzed-source scan stopped at its entry budget, so its
+    /// counts are a lower bound (#16387).
+    unanalyzed_partial: bool,
+    /// The cache-size walk stopped at its entry budget (#16387).
+    cache_partial: bool,
 }
 
 impl DoctorEnvironment {
     fn probe(
         root: &Path,
-        detected: &[LanguageId],
+        scan: &DoctorLanguageScan,
         config: &Result<RiprConfig, String>,
         nested_cargo_manifest: bool,
-        language_detection_elapsed: std::time::Duration,
     ) -> Self {
         let loaded = config.as_ref().ok();
-        let preview_enablement = preview_languages_to_enable(root, detected, config);
+        let listed = &scan.inventory.languages;
+        let preview_enablement = preview_languages_to_enable(root, listed, config);
         // #8540 follow-up: each expensive computation is timed where it runs
         // and named after itself, so the segment list can explain the run
         // total alongside the timed checks and probes.
         let mut segments = vec![output::doctor::DoctorSegmentTiming {
             name: "language_detection".to_string(),
-            elapsed_ms: language_detection_elapsed.as_millis() as u64,
+            elapsed_ms: scan.elapsed.as_millis() as u64,
         }];
         let segment_started = std::time::Instant::now();
-        let unanalyzed_source_languages = unanalyzed_language_entries(root);
+        let (unanalyzed_source_languages, unanalyzed_partial) = unanalyzed_language_entries(root);
         segments.push(output::doctor::DoctorSegmentTiming {
             name: "unanalyzed_source_scan".to_string(),
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
@@ -319,7 +497,7 @@ impl DoctorEnvironment {
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
         });
         let segment_started = std::time::Instant::now();
-        let (test_surfaces, perl_counts) = detect_test_surfaces(root, detected);
+        let (test_surfaces, perl_counts) = detect_test_surfaces(root, &scan.detection.languages);
         segments.push(output::doctor::DoctorSegmentTiming {
             name: "test_surfaces".to_string(),
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
@@ -330,10 +508,15 @@ impl DoctorEnvironment {
             name: "perl_preview".to_string(),
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
         });
+        let cache_partial = cache.size_partial;
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
-                    &listed_languages(detected, nested_cargo_manifest),
+                    &listed_languages(
+                        listed,
+                        nested_cargo_manifest,
+                        loaded.is_some_and(|config| config.source_text().is_none()),
+                    ),
                     loaded.map(|config| config.languages().enabled()),
                     loaded.is_some_and(|config| config.source_text().is_none()),
                 ),
@@ -346,21 +529,31 @@ impl DoctorEnvironment {
                 segments,
             },
             preview_enablement,
+            unanalyzed_partial,
+            cache_partial,
         }
     }
 }
 
 /// The languages the detected-languages line and JSON list: the shallow
-/// marker scan, plus Rust when the `cargo_toml` check credited a crate below
+/// package inventory, plus Rust when the `cargo_toml` check credited a crate below
 /// the root and the scan named another language (#17341). `ripr check`
 /// analyzes that nested Rust under the default enablement, so a line naming
 /// only Python beside a passing `Cargo.toml found at safetensors/Cargo.toml`
-/// contradicts itself. An empty scan keeps its own line (#15195), which names
-/// the configured languages instead. Only the listing changes: scope, probes
-/// and tips keep reading the shallow scan.
-fn listed_languages(detected: &[LanguageId], nested_cargo_manifest: bool) -> Vec<LanguageId> {
+/// contradicts itself. The same holds for an empty scan without a `ripr.toml`
+/// (#21034); with one, the line names the configured languages instead (#15195).
+/// Only the listing changes: scope, probes
+/// and tips keep their separate inputs.
+fn listed_languages(
+    detected: &[LanguageId],
+    nested_cargo_manifest: bool,
+    built_in_config: bool,
+) -> Vec<LanguageId> {
     let mut listed = detected.to_vec();
-    if nested_cargo_manifest && !listed.is_empty() && !listed.contains(&LanguageId::Rust) {
+    if nested_cargo_manifest
+        && (built_in_config || !listed.is_empty())
+        && !listed.contains(&LanguageId::Rust)
+    {
         // Rust first, matching `detect_languages` order.
         listed.insert(0, LanguageId::Rust);
     }
@@ -407,8 +600,14 @@ fn detected_language_entries(
         .collect()
 }
 
-fn unanalyzed_language_entries(root: &Path) -> Vec<output::doctor::DoctorUnanalyzedLanguage> {
-    crate::analysis::workspace_unanalyzed_source_languages(root)
+fn unanalyzed_language_entries(
+    root: &Path,
+) -> (Vec<output::doctor::DoctorUnanalyzedLanguage>, bool) {
+    let (counts, partial) = crate::analysis::workspace_unanalyzed_source_languages_bounded(
+        root,
+        crate::config::language_detection::DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES,
+    );
+    let entries = counts
         .into_iter()
         .map(
             |(language, file_count)| output::doctor::DoctorUnanalyzedLanguage {
@@ -416,7 +615,8 @@ fn unanalyzed_language_entries(root: &Path) -> Vec<output::doctor::DoctorUnanaly
                 file_count,
             },
         )
-        .collect()
+        .collect();
+    (entries, partial)
 }
 
 /// The enablement tip's payload as typed data: which `[languages] enabled`
@@ -480,13 +680,17 @@ fn cache_status(root: &Path, perl_cache_dir: Option<&Path>) -> output::doctor::D
     let cache_dir = analysis::seam_cache::cache_base_dir(root);
     let relocated =
         std::env::var(analysis::seam_cache::CACHE_DIR_ENV).is_ok_and(|v| !v.trim().is_empty());
-    let size_bytes = dir_size_bytes(&cache_dir);
+    let (size_bytes, size_partial) = dir_size_bytes_bounded(
+        &cache_dir,
+        crate::config::language_detection::DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES,
+    );
     let artifact_roots = analysis::ripr_artifact_roots(root, &cache_dir, perl_cache_dir);
     let artifact_ignore = artifact_ignore_verdict(root, &artifact_roots);
     output::doctor::DoctorCacheStatus {
         cache_dir: output::path::human_path(&cache_dir),
         relocated_by_env: relocated,
         size_bytes,
+        size_partial,
         size_display: format_bytes(size_bytes),
         artifact_ignore,
         artifact_tracking: ripr_artifact_tracking(root, &artifact_roots),
@@ -522,6 +726,17 @@ fn ignored_config_source(root: &Path) -> Option<&'static str> {
         .ok()
         .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
     has_key.then_some("package.json \"ripr\" key")
+}
+
+fn push_ignored_config_hint(lines: &mut Vec<String>, root: &Path) {
+    if let Some(source) = ignored_config_source(root) {
+        lines.push(format!(
+            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
+        ));
+        lines.push(format!(
+            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
+        ));
+    }
 }
 
 fn check_named<'a>(
@@ -735,7 +950,26 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
         _ => false,
     };
-    if let Err(err) = config {
+    if let Some(language) = report.uncompiled_detected_language
+        && let Err(err) = config
+    {
+        // #20845: no `ripr.toml` exists, so no file is named as invalid.
+        let feature = language.required_feature();
+        lines.push(format!(
+            "! Config: this ripr binary was built without Cargo feature `{feature}`"
+        ));
+        lines.push(format!(
+            "  Fix: {}, then rerun `ripr doctor`",
+            language.unavailable_adapter_recovery()
+        ));
+        lines.push(format!(
+            "- No {CONFIG_FILE_NAME} was found; this is not an error in a config file."
+        ));
+        for error in crate::config::config_error_display_lines(err, verbose) {
+            lines.push(format!("  error: {}", display_text(&error)));
+        }
+        push_ignored_config_hint(&mut lines, root);
+    } else if let Err(err) = config {
         let path = display_path(&root.join(CONFIG_FILE_NAME));
         lines.push(format!("! Config: invalid {CONFIG_FILE_NAME}"));
         lines.push(format!(
@@ -791,6 +1025,10 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
     }
     if let Some(check) = check_named(report, "git_operation") {
+        let evidence = check.evidence.as_deref().unwrap_or(check.name.as_str());
+        lines.push(compact_tilde_line(evidence));
+    }
+    if let Some(check) = check_named(report, LANGUAGE_DETECTION_PARTIAL_CHECK) {
         let evidence = check.evidence.as_deref().unwrap_or(check.name.as_str());
         lines.push(compact_tilde_line(evidence));
     }
@@ -867,14 +1105,7 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
                 }
                 None => {
                     workspace.push("Config: not found; using built-in defaults".to_string());
-                    if let Some(source) = ignored_config_source(root) {
-                        lines.push(format!(
-                            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
-                        ));
-                        lines.push(format!(
-                            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
-                        ));
-                    }
+                    push_ignored_config_hint(&mut lines, root);
                 }
             }
         } else {
@@ -941,6 +1172,13 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         &environment.facts.unanalyzed_source_languages,
         &configured,
     ));
+    // #17168 review: the unanalyzed-source counts above are lower bounds when
+    // their walk hit the entry budget. Say so beside them on both the compact
+    // and the verbose screen, separately from the language-marker advisory.
+    if let Some(check) = check_named(report, UNANALYZED_SCAN_PARTIAL_CHECK) {
+        let evidence = check.evidence.as_deref().unwrap_or(check.name.as_str());
+        lines.push(compact_tilde_line(evidence));
+    }
     lines.extend(perl_not_enabled_line(
         &environment.facts.detected_languages,
         environment.facts.perl_preview.as_ref(),
@@ -984,9 +1222,14 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         lines.push(format!("- Cache check skipped: {reason}"));
     } else {
         lines.push(format!(
-            "✓ Cache: {} ({})",
+            "✓ Cache: {} ({}{})",
             display_text(&cache_loc),
-            cache.size_display
+            cache.size_display,
+            if cache.size_partial {
+                ", partial: walk stopped at entry budget"
+            } else {
+                ""
+            }
         ));
     }
     // Keep the historical `- Cache location:` / `- Cache size:` spellings on
@@ -994,8 +1237,8 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
     if (!cache.relocated_by_env && !root.is_dir()) || output_location_refused {
         // A missing root already failed `root_directory`, and a refused
         // output location already has its `!` line; do not probe.
-    } else if let Some(reason) =
-        cache_unwritable_reason(&analysis::seam_cache::cache_base_dir(root))
+    } else if let Some(reason) = default_cache_link_reason(root, cache.relocated_by_env)
+        .or_else(|| cache_unwritable_reason(&analysis::seam_cache::cache_base_dir(root)))
     {
         lines.push(format!(
             "~ Cache not writable: {}; results stay correct but every run recomputes. \
@@ -1052,22 +1295,32 @@ Point RIPR_CACHE_DIR at a writable directory.",
 
     if profile == output::doctor::DoctorProfile::Analysis {
         let packet = root.join("target/ripr/reports/start-here.md");
+        // It replaces the preview-language "Before that" line, which names
+        // only part of what is off.
+        let empty_languages = empty_enabled_languages_line(root, config);
         if verbose {
             lines.extend(doctor_start_here_lines(
                 root,
                 report,
-                environment.preview_enablement.as_ref(),
+                environment
+                    .preview_enablement
+                    .as_ref()
+                    .filter(|_| empty_languages.is_none()),
             ));
+            lines.extend(empty_languages);
         } else {
             let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-                analysis::working_tree_has_tracked_changes(root)
+                analysis::working_tree_has_tracked_changes(
+                    root,
+                    crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+                )
             });
             // A present packet is the user's next artifact, but Recovery /
             // Proof / Refresh-scope stay behind `-v` so the default screen
             // still fits 80x24 (#8168).
             if passed && packet.is_file() {
                 lines.extend(doctor_packet_status_lines(root));
-            } else if let Err(error) = first.command_line_for_root(root) {
+            } else if let Err(error) = first.command_line_for_report(report, root) {
                 lines.push(format!(
                     "- Safe next action: {error}; restore access or select a lossless root alias, then rerun doctor."
                 ));
@@ -1077,16 +1330,16 @@ Point RIPR_CACHE_DIR at a writable directory.",
             {
                 lines.push(line.to_string());
             }
-            lines.extend(first.recommendation_lines_for(root));
+            lines.extend(first.recommendation_lines_for_report(report, root));
             if matches!(first, output::doctor::DoctorFirstCommand::Worktree) {
                 lines.push(
                     "- Scope note: `--worktree` analyzes staged and unstaged tracked edits; untracked files remain out of scope until staged or supplied through `--diff`."
                         .to_string(),
                 );
             }
-            if let Some(line) =
+            if let Some(line) = empty_languages.or_else(|| {
                 enable_before_first_command_line(environment.preview_enablement.as_ref(), first)
-            {
+            }) {
                 lines.push(line);
             }
         }
@@ -1288,9 +1541,12 @@ fn doctor_start_here_lines(
     // changes, and a git binary that cannot run still wins over the
     // repository state (#4735).
     let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-        analysis::working_tree_has_tracked_changes(root)
+        analysis::working_tree_has_tracked_changes(
+            root,
+            crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+        )
     });
-    let recommendation = first.command_line_for_root(root);
+    let recommendation = first.command_line_for_report(report, root);
     // The safe next action follows the packet's freshness, because `first-pr`
     // composes the packet out of artifacts `ripr check` produces -- it runs no
     // analysis of its own (the boundary `help --all` states). Recommending it
@@ -1334,12 +1590,16 @@ fn doctor_start_here_lines(
                 .to_string(),
         );
         match &recommendation {
-            Ok(_) => {
+            Ok(command) => {
                 // The missing-root recommendation is a recovery action, not a
                 // runnable command (#5252 item 3): sending the reader to "run"
                 // it would prescribe the failure doctor just diagnosed.
                 let fallback = if first == output::doctor::DoctorFirstCommand::NoAnalyzableSource {
                     output::doctor::SAFE_NEXT_ACTION_NO_ANALYZABLE_SOURCE_LINE
+                } else if command.is_empty()
+                    && first == output::doctor::DoctorFirstCommand::NoDefaultBase
+                {
+                    output::doctor::SAFE_NEXT_ACTION_REPAIR_BASE_LINE
                 } else {
                     output::doctor::SAFE_NEXT_ACTION_RUN_FIRST_LINE
                 };
@@ -1373,7 +1633,7 @@ fn doctor_start_here_lines(
     // Git will not read (#4531) cannot run the diff-scoped first command, and
     // probing its working tree only prints a raw git failure for a problem the
     // checks above already name.
-    lines.extend(first.recommendation_lines_for(root));
+    lines.extend(first.recommendation_lines_for_report(report, root));
     match first {
         output::doctor::DoctorFirstCommand::Worktree => {
             lines.push(
@@ -1392,20 +1652,15 @@ fn doctor_start_here_lines(
         | output::doctor::DoctorFirstCommand::OutsideGit
         | output::doctor::DoctorFirstCommand::BareRepository
         | output::doctor::DoctorFirstCommand::InvalidConfig
+        | output::doctor::DoctorFirstCommand::LanguageNotInBuild(_)
         | output::doctor::DoctorFirstCommand::DamagedRefs
         | output::doctor::DoctorFirstCommand::FailedPrerequisites
         | output::doctor::DoctorFirstCommand::NoAnalyzableSource => {}
         // #5259: the recommended line above already names the commit-first
         // repair; the advisory `git_head` check line carries the same state.
         output::doctor::DoctorFirstCommand::UnbornHead => {}
-        // The advisory `git_default_base` line carries the reason and repair;
-        // say what the placeholder stands for and how to read local edits.
-        output::doctor::DoctorFirstCommand::NoDefaultBase => {
-            lines.push(
-                "- Base note: replace `REF` with the branch or commit this work started from; `--base HEAD` reads uncommitted tracked edits."
-                    .to_string(),
-            );
-        }
+        // The recommendation carries its own base note, on both screens.
+        output::doctor::DoctorFirstCommand::NoDefaultBase => {}
     }
     // A detected preview language that is not enabled is skipped by `ripr
     // check`, so in a TypeScript-only repository the recommended command is a
@@ -1414,6 +1669,20 @@ fn doctor_start_here_lines(
         lines.push(line);
     }
     lines
+}
+
+/// An empty `[languages] enabled` list turns the recommended command into a
+/// no-op, so say so next to it (#17363). A root that is not a directory has
+/// its own failure to repair first.
+fn empty_enabled_languages_line(
+    root: &Path,
+    config: &Result<RiprConfig, String>,
+) -> Option<String> {
+    if !root.is_dir() {
+        return None;
+    }
+    crate::config::empty_enabled_languages_advisory(config.as_ref().ok()?, root)
+        .map(|advisory| format!("- Before that: {advisory}"))
 }
 
 fn enable_before_first_command_line(
@@ -1476,7 +1745,9 @@ fn add_language_runtime_probes<F>(
     for (language, tool, hint) in language_runtime_probes_for(root, detected, enabled) {
         let probe_started = std::time::Instant::now();
         let (status, evidence) = if language == "python" && tool == "pytest" {
-            python_pytest_runtime_probe(root, &mut probe)
+            let (status, evidence) = python_pytest_runtime_probe(root, &mut probe);
+            let evidence = with_python_src_layout_note(root, status, evidence);
+            (status, evidence)
         } else if tool == NODE_MODULES_PROBE {
             node_modules_runtime_probe(root)
         } else {
@@ -1505,6 +1776,48 @@ fn add_language_runtime_probes<F>(
             println!("{}", language_runtime_probe_display_line(probe));
         }
     }
+}
+
+/// #17341: on a `src/`-layout project whose package nothing static makes
+/// importable, the printed pytest command fails at import until the project
+/// is installed into the verify interpreter. A passing pytest line names that
+/// step; a failing one already names an install and stays one message.
+fn with_python_src_layout_note(
+    root: &Path,
+    status: output::doctor::DoctorStatus,
+    evidence: String,
+) -> String {
+    #[cfg(feature = "lang-python")]
+    if status == output::doctor::DoctorStatus::Pass
+        && analysis::python_src_layout_needs_install(root)
+    {
+        // Paste from the caller's directory even with `--root` elsewhere.
+        let at_root = root.as_os_str().is_empty() || root == Path::new(".");
+        let quoted = |path: &Path| crate::agent::loop_commands::shell_arg(&path.to_string_lossy());
+        let project = if at_root {
+            ".".to_string()
+        } else {
+            quoted(root)
+        };
+        let venv = analysis::python_env::project_venv_python(root).map(|venv| {
+            if at_root {
+                venv.to_string()
+            } else {
+                quoted(&root.join(venv))
+            }
+        });
+        let install = match (venv, root.join("uv.lock").exists()) {
+            (Some(venv), true) => format!("uv pip install --python {venv} -e {project}"),
+            (Some(venv), false) => format!("{venv} -m pip install -e {project}"),
+            (None, _) => format!("python -m pip install -e {project}"),
+        };
+        return format!(
+            "{evidence}; src layout: install the project into that interpreter before running the printed verify command (`{install}`)"
+        );
+    }
+    #[cfg(not(feature = "lang-python"))]
+    let _ = (root, status);
+    evidence
 }
 
 /// The pytest probe describes the interpreter the printed verify command
@@ -1621,6 +1934,15 @@ fn node_modules_runtime_probe(root: &Path) -> (output::doctor::DoctorStatus, Str
             ),
         );
     }
+    // `npm install` in a package that declares no dependency installs
+    // nothing, and a runner such as `node --test` needs no node_modules
+    // (#20301).
+    if package_json_declares_no_dependencies(root) {
+        return (
+            output::doctor::DoctorStatus::Pass,
+            "no dependencies declared in package.json, so there is nothing to install".to_string(),
+        );
+    }
     let install = node_install_command(root);
     (
         output::doctor::DoctorStatus::Fail,
@@ -1629,6 +1951,56 @@ fn node_modules_runtime_probe(root: &Path) -> (output::doctor::DoctorStatus, Str
              launch the project's test runner; install dependencies with `{install}`"
         ),
     )
+}
+
+/// Whether `npm install` has nothing to install for `root`: its own
+/// `package.json` is readable, is not a workspace root and lists no entry
+/// under any dependency key, and the same holds for every `package.json`
+/// above it up to the repository top (a workspace member's runner is usually
+/// declared by a parent). A `pnpm-workspace.yaml` on that path declares
+/// members outside `package.json`, so it answers `false`. Without a
+/// repository top every ancestor is read. An unreadable or malformed
+/// manifest answers `false`, so the missing-`node_modules` line stays.
+fn package_json_declares_no_dependencies(root: &Path) -> bool {
+    if !package_manifest_declares_no_dependencies(&root.join("package.json")) {
+        return false;
+    }
+    let Ok(absolute) = std::path::absolute(root) else {
+        return false;
+    };
+    let top = absolute.ancestors().find(|dir| dir.join(".git").exists());
+    absolute
+        .ancestors()
+        .take_while(|dir| top.is_none_or(|top| dir.starts_with(top)))
+        .all(|dir| {
+            let manifest = dir.join("package.json");
+            !dir.join("pnpm-workspace.yaml").exists()
+                && (dir == absolute
+                    || !manifest.is_file()
+                    || package_manifest_declares_no_dependencies(&manifest))
+        })
+}
+
+fn package_manifest_declares_no_dependencies(manifest: &Path) -> bool {
+    const DEPENDENCY_KEYS: [&str; 4] = [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ];
+    let Ok(text) = crate::bounded_input::read_repository_artifact(manifest) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    manifest.is_object()
+        && !crate::config::package_json_declares_workspace(&manifest)
+        && DEPENDENCY_KEYS.iter().all(|key| {
+            manifest
+                .get(key)
+                .is_none_or(|entries| entries.as_object().is_some_and(serde_json::Map::is_empty))
+        })
 }
 
 /// The nearest parent directory of `root`, up to and including the
@@ -1732,14 +2104,25 @@ fn append_missing_primary_runtime_probes(
 ) {
     for (language, tool, hint) in primary_runtime_probes() {
         let enabled_language = enabled.iter().any(|id| id.as_str() == language);
+        // JavaScript source is analyzed by the adapter named `typescript`,
+        // so a JavaScript-only project already carries this Node probe under
+        // its detected language; a second row for the adapter name repeats
+        // the same version (#20301).
+        let same_runtime_family = |found: &str| {
+            found == language || (is_node_language(found) && is_node_language(language))
+        };
         if enabled_language
-            && !probes
-                .iter()
-                .any(|(found, detected_tool, _)| *found == language && *detected_tool == tool)
+            && !probes.iter().any(|(found, detected_tool, _)| {
+                same_runtime_family(found) && *detected_tool == tool
+            })
         {
             probes.push((language, tool, hint));
         }
     }
+}
+
+fn is_node_language(language: &str) -> bool {
+    matches!(language, "typescript" | "javascript")
 }
 
 fn language_runtime_probe_display_line(probe: &output::doctor::DoctorRuntimeProbe) -> String {
@@ -2199,16 +2582,21 @@ fn detect_test_surfaces(
             LanguageId::Perl => {
                 // Phase D PR 2 (#1408): upgraded Perl doctor diagnostics.
                 let counts = count_perl_files(root);
-                let PerlFileCounts { pm, pl, t } = counts;
+                let PerlFileCounts { pm, pl, t, partial } = counts;
                 perl_counts = Some(counts);
                 if pm > 0 || pl > 0 || t > 0 {
                     let framework = detect_perl_framework(root);
+                    let partial_note = if partial {
+                        "; counts partial: walk stopped at entry budget"
+                    } else {
+                        ""
+                    };
                     surfaces.push(surface(
                         "perl",
                         perl_framework_name(framework),
                         format!(
-                            "perl: {} .pm, {} .pl, {} .t; framework: {}",
-                            pm, pl, t, framework
+                            "perl: {} .pm, {} .pl, {} .t; framework: {}{}",
+                            pm, pl, t, framework, partial_note
                         ),
                     ));
                     // Report adapter availability.
@@ -2246,6 +2634,12 @@ fn detect_test_surfaces(
                             "perl: first command: ripr check --perl-facts <packet.json> --diff <diff.patch> --json".to_string(),
                         ));
                     }
+                } else if partial {
+                    surfaces.push(surface(
+                        "perl",
+                        None,
+                        "perl: no Perl files detected in the scanned portion (walk stopped at entry budget)".to_string(),
+                    ));
                 } else {
                     surfaces.push(surface(
                         "perl",
@@ -2274,31 +2668,53 @@ struct PerlFileCounts {
     pm: usize,
     pl: usize,
     t: usize,
+    /// The walk stopped at its entry budget, so the counts are a lower bound
+    /// (#16387 whole-command bound, following the language-detection budget).
+    partial: bool,
 }
 
 fn count_perl_files(root: &Path) -> PerlFileCounts {
-    fn visit(dir: &Path, counts: &mut PerlFileCounts) {
+    count_perl_files_with_budget(
+        root,
+        crate::config::language_detection::DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES,
+    )
+}
+
+fn count_perl_files_with_budget(root: &Path, max_entries: usize) -> PerlFileCounts {
+    fn visit(dir: &Path, counts: &mut PerlFileCounts, visited: &mut usize, max_entries: usize) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
+            if counts.partial {
+                return;
+            }
+            if cancellation::checkpoint().is_err() {
+                return;
+            }
+            *visited += 1;
+            if *visited > max_entries {
+                counts.partial = true;
+                return;
+            }
             let path = entry.path();
             if is_walkable_dir(&entry) {
                 if !is_skipped_walk_dir(&path) {
-                    visit(&path, counts);
+                    visit(&path, counts, visited, max_entries);
                 }
-            } else if path.is_file() {
-                match path.extension().and_then(|ext| ext.to_str()) {
-                    Some("pm") => counts.pm += 1,
-                    Some("pl") => counts.pl += 1,
-                    Some("t") => counts.t += 1,
+            } else if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
+                match ext {
+                    "pm" if path.is_file() => counts.pm += 1,
+                    "pl" if path.is_file() => counts.pl += 1,
+                    "t" if path.is_file() => counts.t += 1,
                     _ => {}
                 }
             }
         }
     }
     let mut counts = PerlFileCounts::default();
-    visit(root, &mut counts);
+    let mut visited = 0usize;
+    visit(root, &mut counts, &mut visited, max_entries);
     counts
 }
 
@@ -2317,7 +2733,7 @@ fn detect_perl_framework(root: &Path) -> &'static str {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|e| e == "t"))
-        .filter_map(|path| std::fs::read_to_string(path).ok());
+        .filter_map(|path| crate::bounded_input::read_repository_artifact(path).ok());
     perl_framework_in(sources).unwrap_or("not detected")
 }
 
@@ -2463,8 +2879,15 @@ fn perl_preview_lines(preview: &output::doctor::DoctorPerlPreview) -> Vec<String
     let mut lines = vec![
         "- Perl preview:".to_string(),
         format!(
-            "project: {} .pm, {} .pl, {} .t",
-            preview.pm_files, preview.pl_files, preview.t_files
+            "project: {} .pm, {} .pl, {} .t{}",
+            preview.pm_files,
+            preview.pl_files,
+            preview.t_files,
+            if preview.counts_partial {
+                " (counts partial: walk stopped at entry budget)"
+            } else {
+                ""
+            }
         ),
     ];
 
@@ -2577,6 +3000,7 @@ fn probe_perl_preview(
         pm_files: counts.pm,
         pl_files: counts.pl,
         t_files: counts.t,
+        counts_partial: counts.partial,
         adapter_compiled,
         producer: producer_configured.clone(),
         ignored_configured_executable: refused_executable.map(|path| path.display().to_string()),
@@ -2790,6 +3214,7 @@ fn run_exporter_probe(
     timeout: std::time::Duration,
 ) -> Option<std::process::Output> {
     let mut command = std::process::Command::new(candidate);
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command.args(args);
     crate::git::collect_output_with_deadline_and_limit(
         command,
@@ -2868,7 +3293,7 @@ fn detect_perl_frameworks(root: &Path) -> Vec<&'static str> {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "t")
-                && let Ok(content) = std::fs::read_to_string(&path)
+                && let Ok(content) = crate::bounded_input::read_repository_artifact(&path)
             {
                 contents.push(content);
             }
@@ -3030,8 +3455,8 @@ fn ripr_artifact_ignore(
             warning: format!(
                 "~ ripr's own reports under target/ripr are ignored, but Rust repair \
                  requires Cargo's whole build directory `target/` to be Git-ignored. \
-                 Add this line to .gitignore: {}",
-                artifact_gitignore_entries(&uncovered),
+                 {}",
+                artifact_gitignore_advice(&uncovered),
             ),
         };
     }
@@ -3039,21 +3464,26 @@ fn ripr_artifact_ignore(
         warning: format!(
             "~ ripr artifacts under {} are not covered by git ignore rules; \
              `git add -A` would commit ripr's own reports into your history. \
-             Add this line to .gitignore: {}",
+             {}",
             artifact_roots_display(&uncovered),
-            artifact_gitignore_entries(&uncovered),
+            artifact_gitignore_advice(&uncovered),
         ),
     }
 }
 
-/// The exact `.gitignore` entries for the uncovered roots, one wording on
-/// every surface that names the repair.
-fn artifact_gitignore_entries(uncovered: &[String]) -> String {
-    uncovered
+/// Pasteable `.gitignore` advice for uncovered roots. One entry keeps the
+/// historical single-line wording; multiple entries are newline-separated
+/// because Git applies one pattern per line.
+fn artifact_gitignore_advice(uncovered: &[String]) -> String {
+    let entries: Vec<String> = uncovered
         .iter()
         .map(|root| analysis::artifact_root_gitignore_entry(Path::new(root)))
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect();
+    match entries.len() {
+        0 => String::new(),
+        1 => format!("Add this line to .gitignore: {}", entries[0]),
+        _ => format!("Add these lines to .gitignore:\n{}", entries.join("\n")),
+    }
 }
 
 /// The repository-relative artifact roots git positively reports as not
@@ -3154,18 +3584,17 @@ fn self_ignored_contents(root: &Path, pathspec: &str) -> Option<bool> {
 /// guidance, then `ripr pilot` leaves a `target/` tree their VCS flags, one
 /// `git add .` from being committed. Python/TypeScript templates never ignore
 /// Cargo-conventional `target/`, so probe the would-be root anyway and warn
-/// before the first write. Cargo projects keep the historical first-run
-/// silence: Rust behavior is identical. A probe that cannot establish
-/// coverage (not a git repository, git unavailable, deadline) stays
-/// `NotChecked`-quiet like the existing verdict.
+/// before the first write. A Cargo project keeps first-run silence for the
+/// default `target/ripr` tree only — the whole-`target/` convention and
+/// self-ignore cover that path — while relocated in-repository bases stay
+/// warned the same as in non-Cargo projects (#12100). A probe that cannot
+/// establish coverage (not a git repository, git unavailable, deadline)
+/// stays `NotChecked`-quiet like the existing verdict.
 fn preemptive_artifact_ignore(
     root: &Path,
     artifact_roots: &[PathBuf],
 ) -> output::doctor::DoctorArtifactIgnore {
     use output::doctor::DoctorArtifactIgnore;
-    if root.join("Cargo.toml").is_file() {
-        return DoctorArtifactIgnore::NoArtifacts;
-    }
     // The default `target/ripr` tree ignores itself the moment a command
     // first writes there (`atomic_file::write_self_ignore_file`), so
     // only a relocated in-repository writer base still needs a user rule.
@@ -3174,6 +3603,10 @@ fn preemptive_artifact_ignore(
         .filter(|relative| {
             analysis::artifact_root_pathspec(relative) != crate::atomic_file::DEFAULT_OUTPUT_ROOT
         })
+        // #20604: nothing can be written under a path that runs through a
+        // file (`RIPR_CACHE_DIR` naming a file), so there is nothing to
+        // ignore; the cache note says what is wrong instead.
+        .filter(|relative| !runs_through_a_file(root, relative))
         .cloned()
         .collect();
     if relocated.is_empty() {
@@ -3189,11 +3622,22 @@ fn preemptive_artifact_ignore(
         warning: format!(
             "~ ripr will write artifacts under {} in this project (not covered by \
              git ignore rules); `git add -A` would commit ripr's own reports \
-             into your history. Add this line to .gitignore: {}",
+             into your history. {}",
             artifact_roots_display(&uncovered),
-            artifact_gitignore_entries(&uncovered),
+            artifact_gitignore_advice(&uncovered),
         ),
     }
+}
+
+/// True when `relative` or one of its ancestors below `root` exists and is
+/// not a directory, so no file can ever be created under it.
+fn runs_through_a_file(root: &Path, relative: &Path) -> bool {
+    relative
+        .ancestors()
+        .filter(|ancestor| !ancestor.as_os_str().is_empty())
+        .any(|ancestor| {
+            std::fs::metadata(root.join(ancestor)).is_ok_and(|metadata| !metadata.is_dir())
+        })
 }
 
 /// The one ignore verdict doctor and the first-`check` note share. Existing
@@ -3264,7 +3708,7 @@ pub(crate) fn first_check_artifact_ignore_note(root: &Path) -> Option<String> {
 fn note_with_tracking_probe(warning: String, probe: ArtifactTrackingProbe, root: &Path) -> String {
     match probe {
         ArtifactTrackingProbe::Tracked(tracked_roots) => format!(
-            "{warning} These files are already tracked by git, so adding the line alone \
+            "{warning}\n\nThese files are already tracked by git, so adding the line alone \
              will not remove them; untrack them with: {}",
             analysis::untrack_artifacts_command(root, &tracked_roots),
         ),
@@ -3399,6 +3843,34 @@ fn artifact_roots_display(roots: &[String]) -> String {
 // `analysis::untrack_artifacts_command` (#12432): doctor's tracking fact,
 // the first-`check` ignore note, and the tracked-cache-base advisory spell
 // one cure through one owner.
+
+/// Why the default cache would refuse a write: a link checked in below
+/// `target/ripr/cache` moves one of its folders out of the repository. Judges
+/// every folder the probes below write in, the per-key folders of a sharded
+/// store included, before they would write through that link. A cache the user
+/// relocated is theirs to link.
+fn default_cache_link_reason(root: &Path, relocated: bool) -> Option<String> {
+    if relocated {
+        return None;
+    }
+    analysis::seam_cache::production_entry_dirs(&root.join("target/ripr/cache"))
+        .iter()
+        .find_map(|(dir, makes_subdirs)| {
+            let refused = |path: &Path| {
+                crate::atomic_file::ensure_path_within_root(root, path, "cache folder").err()
+            };
+            refused(dir).or_else(|| {
+                let key_dirs = makes_subdirs
+                    .then(|| std::fs::read_dir(dir).ok())
+                    .flatten()?;
+                key_dirs
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir())
+                    .find_map(|path| refused(&path))
+            })
+        })
+}
 
 /// Why a cache entry could not be created under `cache_dir`, or `None` when
 /// one could. For every directory a production cache writes entries into,
@@ -3880,6 +4352,7 @@ const CARGO_CONFIG_MAX_BYTES: u64 = 1024 * 1024;
 struct LinkerTempRedirect {
     vars: Vec<&'static str>,
     dirs: Vec<String>,
+    tmp_dir: Option<String>,
     all_forced: bool,
 }
 
@@ -3909,18 +4382,59 @@ fn is_workspace_relative_value(dir: &str) -> bool {
 /// are not reported — an over-broad match would warn on workspaces the
 /// failure cannot hit, and a missing directory is only a defect while it is
 /// the linker's temp directory.
+/// Whether an inherited temp path names the configured workspace directory.
+///
+/// This preflight describes the local workspace compiler, which Cargo runs
+/// at the workspace root wherever doctor itself was invoked, so a relative
+/// inherited path resolves from `root`; an absolute one keeps its own base.
+/// The configured directory is usually absent when this matters, so the
+/// comparison resolves each containing directory on disk and compares the
+/// final names. That follows `child/../target` and a link into the
+/// workspace. A spelling whose containing directory cannot be resolved
+/// selects nothing here.
+fn selects_workspace_directory(root: &Path, inherited: &Path, dir: &str) -> bool {
+    fn located(path: &Path) -> Option<PathBuf> {
+        if let Ok(resolved) = std::fs::canonicalize(path) {
+            return Some(resolved);
+        }
+        let name = path.file_name()?;
+        Some(std::fs::canonicalize(path.parent()?).ok()?.join(name))
+    }
+    if inherited.as_os_str().is_empty() {
+        return false;
+    }
+    match (located(&root.join(inherited)), located(&root.join(dir))) {
+        (Some(selected), Some(configured)) => selected == configured,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
 fn linker_temp_redirect(config_text: &str) -> Option<LinkerTempRedirect> {
+    linker_temp_redirect_with_env(config_text, Path::new("."), |_| None)
+}
+
+fn linker_temp_redirect_with_env(
+    config_text: &str,
+    root: &Path,
+    environment_value: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<LinkerTempRedirect> {
     let config = toml::from_str::<toml::Value>(config_text).ok()?;
     let env = config.get("env")?.as_table()?;
     let mut redirect = LinkerTempRedirect {
         vars: Vec::new(),
         dirs: Vec::new(),
+        tmp_dir: None,
         all_forced: true,
     };
     for var in LINKER_TEMP_VARS {
         let Some(entry) = env.get(var) else {
             continue;
         };
+        let forced = entry
+            .get("force")
+            .and_then(|force| force.as_bool())
+            .unwrap_or(false);
         if !entry
             .get("relative")
             .and_then(|relative| relative.as_bool())
@@ -3934,17 +4448,26 @@ fn linker_temp_redirect(config_text: &str) -> Option<LinkerTempRedirect> {
         if !is_workspace_relative_value(dir) {
             continue;
         }
+        // A caller-supplied value may select this same missing path (including
+        // a fallback populated by a parent Cargo process). Only a different
+        // path makes the workspace-relative default irrelevant. An empty
+        // supplied value is invalid, but does not select this fallback.
+        if !forced
+            && environment_value(var)
+                .is_some_and(|path| !selects_workspace_directory(root, &path, dir))
+        {
+            continue;
+        }
         if !redirect.vars.contains(&var) {
             redirect.vars.push(var);
         }
         if !redirect.dirs.iter().any(|known| known == dir) {
             redirect.dirs.push(dir.to_string());
         }
-        if !entry
-            .get("force")
-            .and_then(|force| force.as_bool())
-            .unwrap_or(false)
-        {
+        if var == "TMP" {
+            redirect.tmp_dir = Some(dir.to_string());
+        }
+        if !forced {
             redirect.all_forced = false;
         }
     }
@@ -3972,20 +4495,22 @@ fn read_workspace_cargo_config(root: &Path) -> Option<(&'static str, String)> {
 
 /// Preflight for the workspace-relative linker-temp redirect (#5280).
 ///
-/// ripr's own `.cargo/config.toml` force-sets `TEMP`/`TMP`/`TMPDIR` to
-/// workspace-relative `target/` so MSVC `link.exe` never writes its temp
-/// files to a full system temp drive (PR #397). The redirect is deliberate
-/// and stays; the cost is that a checkout where the workspace-local
-/// directory does not exist — a fresh `git worktree add` building with an
-/// isolated `CARGO_TARGET_DIR` — fails linking with an opaque
-/// `LNK1104 ... <workspace>\target\lnk{GUID}.tmp` even though objects and
-/// `/OUT` land in the isolated target. This surfaces the constraint and the
-/// one-line repair before the build hits it. Advisory only: a normal
-/// workspace build creates `target/` itself, and a present directory means
-/// the failure cannot occur.
+/// A workspace can redirect `TEMP`/`TMP`/`TMPDIR` to a local directory even
+/// while Cargo outputs go to an external target. When that effective temp
+/// directory is absent, MSVC can fail with LNK1104. A caller's different temp
+/// path overrides non-forced defaults; forced entries still select the default.
+/// This only diagnoses the selected workspace-relative path, not the health
+/// of an external temp directory or the build volume's available capacity.
 fn linker_temp_redirect_advisory(root: &Path) -> Option<String> {
+    linker_temp_redirect_advisory_with_env(root, |name| std::env::var_os(name).map(PathBuf::from))
+}
+
+fn linker_temp_redirect_advisory_with_env(
+    root: &Path,
+    environment_value: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<String> {
     let (relative_path, config_text) = read_workspace_cargo_config(root)?;
-    let redirect = linker_temp_redirect(&config_text)?;
+    let redirect = linker_temp_redirect_with_env(&config_text, root, environment_value)?;
     let absent: Vec<&str> = redirect
         .dirs
         .iter()
@@ -4028,37 +4553,74 @@ fn linker_temp_redirect_advisory(root: &Path) -> Option<String> {
             format!("Create each before building from source (for example `mkdir {repair_paths}`)"),
         )
     };
+    let variables = redirect.vars.join("/");
     let override_note = if redirect.all_forced {
-        "exported TEMP/TMP cannot override it (force = true)"
+        format!("exported {variables} cannot override these entries (force = true)")
     } else {
-        "an exported TEMP/TMP overrides entries without force = true"
+        format!("exported {variables} values override entries without force = true")
     };
+    let linker_note = redirect
+        .tmp_dir
+        .as_deref()
+        .filter(|dir| absent.contains(dir))
+        .map(|dir| {
+            format!(
+                " MSVC linking can fail with LNK1104 naming {}/lnk*.tmp when TMP selects this missing directory.",
+                output::path::human_path(&root.join(dir))
+            )
+        })
+        .unwrap_or_default();
     Some(format!(
         "{relative_path} redirects linker temp variables ({}) into workspace-relative \
-         {dirs_phrase}, which {existence}; building with an isolated CARGO_TARGET_DIR fails \
-         MSVC linking (LNK1104 naming {}/lnk*.tmp) until {persistence}. {repair}; \
+         {dirs_phrase}, which {existence}; processes using these temp paths can fail \
+         until {persistence}, even with an isolated CARGO_TARGET_DIR.{linker_note} {repair}; \
          {override_note}",
         redirect.vars.join(", "),
-        output::path::human_path(&root.join(absent[0])),
     ))
 }
 
 /// Recursively sum file sizes under `dir`. Returns 0 when the directory
 /// does not exist or cannot be read — cache absence is not a problem.
+#[cfg(all(test, unix))]
 fn dir_size_bytes(dir: &Path) -> u64 {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return 0,
-    };
-    let mut total: u64 = 0;
-    for entry in entries.flatten() {
-        if is_walkable_dir(&entry) {
-            total = total.saturating_add(dir_size_bytes(&entry.path()));
-        } else if let Ok(meta) = entry.metadata() {
-            total = total.saturating_add(meta.len());
+    dir_size_bytes_bounded(dir, usize::MAX).0
+}
+
+/// [`dir_size_bytes`] with a visited-entry budget; the second value reports
+/// whether the walk stopped at the budget, so the total is a lower bound.
+/// Measuring the cache is the one place doctor walks the tree it reports
+/// on, so the size itself stays bounded too (#16387).
+fn dir_size_bytes_bounded(dir: &Path, max_entries: usize) -> (u64, bool) {
+    fn visit(dir: &Path, visited: &mut usize, max_entries: usize, partial: &mut bool) -> u64 {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(_) => return 0,
+        };
+        let mut total: u64 = 0;
+        for entry in entries.flatten() {
+            if *partial {
+                return total;
+            }
+            if cancellation::checkpoint().is_err() {
+                return total;
+            }
+            *visited += 1;
+            if *visited > max_entries {
+                *partial = true;
+                return total;
+            }
+            if is_walkable_dir(&entry) {
+                total = total.saturating_add(visit(&entry.path(), visited, max_entries, partial));
+            } else if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+            }
         }
+        total
     }
-    total
+    let mut visited = 0usize;
+    let mut partial = false;
+    let total = visit(dir, &mut visited, max_entries, &mut partial);
+    (total, partial)
 }
 
 /// Format a byte count in human-readable form (B, KB, MB, GB).

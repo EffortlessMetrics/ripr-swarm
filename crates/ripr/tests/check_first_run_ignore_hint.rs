@@ -88,6 +88,16 @@ fn check(root: &Path, extra: &[&str]) -> Result<Output, String> {
         .map_err(|error| format!("spawn ripr check: {error}"))
 }
 
+fn check_with_cache_dir(root: &Path, extra: &[&str], cache_dir: &Path) -> Result<Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--base", "main", "--root"])
+        .arg(root)
+        .args(extra)
+        .env("RIPR_CACHE_DIR", cache_dir)
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))
+}
+
 const ENTRY: &str = "Add this line to .gitignore: /target/ripr/";
 
 fn git_stdout(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -367,18 +377,17 @@ fn relocated_cache_base_is_probed_and_named() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let cache = scratch.0.join(".ripr-cache");
     let run = |scratch: &Scratch| -> Result<String, String> {
-        let out = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(["check", "--base", "main", "--root"])
-            .arg(&scratch.0)
-            .env("RIPR_CACHE_DIR", &cache)
-            .output()
-            .map_err(|error| format!("spawn ripr check: {error}"))?;
+        let out = check_with_cache_dir(&scratch.0, &[], &cache)?;
         Ok(String::from_utf8_lossy(&out.stderr).into_owned())
     };
     let stderr = run(&scratch)?;
     assert!(
-        stderr.contains("Add this line to .gitignore: /.ripr-cache/"),
+        stderr.contains("Add these lines to .gitignore:") && stderr.contains(".ripr-cache"),
         "{stderr}"
+    );
+    assert!(
+        !stderr.contains(", /"),
+        "ignore advice must be one pattern per line: {stderr}"
     );
     assert!(!stderr.contains("/target/ripr/"), "{stderr}");
     std::fs::write(
@@ -388,8 +397,69 @@ fn relocated_cache_base_is_probed_and_named() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     let covered = run(&scratch)?;
     assert!(
-        !covered.contains("Add this line to .gitignore"),
+        !covered.contains("Add this line to .gitignore")
+            && !covered.contains("Add these lines to .gitignore"),
         "{covered}"
+    );
+    Ok(())
+}
+
+/// #12100: a Cargo workspace keeps first-run silence for the default
+/// `target/ripr` tree, but still names a relocated in-repository cache base.
+#[test]
+fn cargo_project_warns_on_relocated_cache_but_not_default_target() -> Result<(), String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-first-check-hint-cargo-relocated-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let _scratch = Scratch(root.clone());
+    let excludes = root.join("empty-excludes");
+    std::fs::write(&excludes, "").map_err(|error| error.to_string())?;
+    git(&root, &["init", "-q", "-b", "main"])?;
+    git(&root, &["config", "user.email", "ripr@example.invalid"])?;
+    git(&root, &["config", "user.name", "ripr tests"])?;
+    git(
+        &root,
+        &[
+            "config",
+            "core.excludesFile",
+            excludes.to_str().ok_or("non-utf8 excludes path")?,
+        ],
+    )?;
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"witness\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), "pub fn ok() {}\n")
+        .map_err(|error| error.to_string())?;
+    git(&root, &["add", "Cargo.toml", "src/lib.rs"])?;
+    git(&root, &["commit", "-q", "-m", "base"])?;
+    git(&root, &["checkout", "-q", "-b", "feat"])?;
+    std::fs::write(root.join("src/lib.rs"), "pub fn ok() -> bool { true }\n")
+        .map_err(|error| error.to_string())?;
+    git(&root, &["commit", "-q", "-am", "change"])?;
+
+    let cache = root.join(".ripr-cache");
+    let out = check_with_cache_dir(&root, &[], &cache)?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        (stderr.contains("Add these lines to .gitignore:")
+            || stderr.contains("Add this line to .gitignore:"))
+            && stderr.contains(".ripr-cache"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains(", /"),
+        "ignore advice must be one pattern per line: {stderr}"
+    );
+    assert!(
+        !stderr.contains("/target/ripr/"),
+        "cargo first-run silence for default root: {stderr}"
     );
     Ok(())
 }

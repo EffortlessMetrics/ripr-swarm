@@ -56,7 +56,10 @@ pub(crate) fn render_agent_packet_from_gap_ledger(
         },
     );
     let (causal_projection, causal_projection_warning) =
-        crate::app::causal_projection::CausalDeltaArtifact::load_optional(root);
+        crate::app::causal_projection::CausalDeltaArtifact::load_optional(
+            root,
+            crate::app::causal_projection::CausalDeltaSubject::checkout_head(root).as_ref(),
+        );
     if let Some(warning) = causal_projection_warning {
         eprintln!(
             "{}",

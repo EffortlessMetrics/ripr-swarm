@@ -191,3 +191,60 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — manual_let_else_pairing (18)
+
+Reason:
+RIPR-SPEC-0159: default-build view (#19134 row 6): the test file's imports gated on the declared custom cfg test_node_semver are read as a plain cargo test compiles them, so the VersionReq tests relate to src/eval.rs through the public matches method (reach only, no exposed)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — manual_let_else_pairing (19)
+
+Reason:
+RIPR-SPEC-0197: a bare assert! in the helper's for loop takes the predicate run-context gate (#19988); three predicate findings lose the weak oracle, classes and next steps unchanged
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — manual_let_else_pairing (20)
+
+Reason:
+RIPR-SPEC-0240: the refusal of an assertion inside a helper's loop names the helper and the loop (#20463)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — manual_let_else_pairing (21)
+
+Reason:
+RIPR-SPEC-0122: the default screen lists removed lines once and puts the remainder under its rows (#20589)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — manual_let_else_pairing (22)
+
+Reason:
+RIPR-SPEC-0122: the Hidden block names other possible gaps by file and class and counts the rest (#21212)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -6,6 +6,7 @@ use crate::domain::{
     StageEvidence, StageState, ValueFact,
 };
 use crate::output::markdown::{code_span, inline_prose_literal};
+use std::collections::BTreeMap;
 
 fn unique_suffix() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,20 +33,40 @@ fn write_fixture_file(path: &std::path::Path, content: &str) -> Result<(), Strin
 }
 
 fn list_compact_family_entries(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
-    let dir = root
+    let layer = root
         .join("target")
         .join("ripr")
         .join("cache")
-        .join("repo-compact-classified-seams")
-        .join(crate::analysis::seam_cache::COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION);
-    if !dir.exists() {
+        .join("repo-compact-classified-seams");
+    if !layer.exists() {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(&dir).map_err(|err| format!("read {}: {err}", dir.display()))? {
-        out.push(entry.map_err(|err| format!("read entry: {err}"))?.path());
+    for entry in walkdir_compact_layer(&layer)? {
+        if entry.extension().is_some_and(|ext| ext == "json") {
+            out.push(entry);
+        }
     }
     out.sort();
+    Ok(out)
+}
+
+fn walkdir_compact_layer(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut pending = vec![dir.to_path_buf()];
+    let mut out = Vec::new();
+    while let Some(path) = pending.pop() {
+        for entry in
+            std::fs::read_dir(&path).map_err(|err| format!("read {}: {err}", path.display()))?
+        {
+            let entry = entry.map_err(|err| format!("read entry: {err}"))?;
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -256,13 +277,13 @@ fn prerendered_seam_json_matches_streamed_document_and_respects_budget() {
             disclosures,
             None,
             None,
-            &SeamJsons::new(&classified, budget, None),
+            &SeamJsons::new(&classified, budget, None.into()),
             &mut out,
         )
         .map_err(|err| err.to_string())?;
         Ok(out)
     };
-    let all = SeamJsons::new(&classified, usize::MAX, None).prefix;
+    let all = SeamJsons::new(&classified, usize::MAX, None.into()).prefix;
     assert_eq!(all.len(), classified.len());
     assert!(
         all.windows(2).all(|pair| pair[0] != pair[1]),
@@ -272,16 +293,22 @@ fn prerendered_seam_json_matches_streamed_document_and_respects_budget() {
     let last = all.last().map_or(0, String::len);
 
     // The kept prefix is the longest run of entries within the budget.
-    assert_eq!(SeamJsons::new(&classified, total, None).prefix, all);
+    assert_eq!(SeamJsons::new(&classified, total, None.into()).prefix, all);
     assert_eq!(
-        SeamJsons::new(&classified, total - 1, None).prefix,
+        SeamJsons::new(&classified, total - 1, None.into()).prefix,
         all[..all.len() - 1].to_vec()
     );
     assert_eq!(
-        SeamJsons::new(&classified, total - last, None).prefix.len(),
+        SeamJsons::new(&classified, total - last, None.into())
+            .prefix
+            .len(),
         all.len() - 1
     );
-    assert!(SeamJsons::new(&classified, 0, None).prefix.is_empty());
+    assert!(
+        SeamJsons::new(&classified, 0, None.into())
+            .prefix
+            .is_empty()
+    );
 
     // Full, partial and empty prefixes all write the same document.
     let streamed = document(0);
@@ -305,7 +332,7 @@ fn source_subject_named_files_match_rendered_json_across_budgets() -> Result<(),
         classified_at("src/b.rs", "b::gate", 7, SeamGripClass::Ungripped),
     ];
     // Oracle: the pre-change parse-back over the rendered strings.
-    let oracle_seams = SeamJsons::new(&classified, usize::MAX, None);
+    let oracle_seams = SeamJsons::new(&classified, usize::MAX, None.into());
     let mut expected_files = BTreeSet::new();
     for pos in 0..oracle_seams.order.len() {
         let parsed: Result<serde_json::Value, String> = oracle_seams.with_entry(pos, |text| {
@@ -329,7 +356,7 @@ fn source_subject_named_files_match_rendered_json_across_budgets() -> Result<(),
         .and_then(|stamp| serde_json::to_value(stamp).map_err(|err| err.to_string()))?;
     // 0 = no prefix (tail path), 1 = partial prefix, MAX = full prefix.
     for budget in [0usize, 1, usize::MAX] {
-        let seams = SeamJsons::new(&classified, budget, None);
+        let seams = SeamJsons::new(&classified, budget, None.into());
         let subject = repo_exposure_source_subject(&seams, &root)
             .ok_or_else(|| format!("source subject missing at budget {budget}"))?;
         assert_eq!(subject, expected, "budget {budget}");
@@ -409,6 +436,7 @@ fn classified_at(file: &str, owner: &str, line: usize, class: SeamGripClass) -> 
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     ClassifiedSeam {
@@ -1421,7 +1449,7 @@ fn seam_files(document: &serde_json::Value) -> Vec<String> {
 fn byte_bound_cuts_seams_and_discloses_the_cut_in_the_document() -> Result<(), String> {
     let classified = byte_bound_corpus();
     let canonical_gaps = canonical_gap_identities(&classified);
-    let one = render_seam_json(&classified[0], &canonical_gaps, None)
+    let one = render_seam_json(&classified[0], &canonical_gaps, None.into())
         .0
         .len();
     // Room for exactly three entries.
@@ -1478,7 +1506,11 @@ fn byte_bound_that_fits_changes_nothing() -> Result<(), String> {
     let canonical_gaps = canonical_gap_identities(&classified);
     let total: usize = classified
         .iter()
-        .map(|entry| render_seam_json(entry, &canonical_gaps, None).0.len())
+        .map(|entry| {
+            render_seam_json(entry, &canonical_gaps, None.into())
+                .0
+                .len()
+        })
         .sum::<usize>()
         + (classified.len() - 1) * SEAM_SEPARATOR_BYTES;
     for budget in [Some((total, SeamLimitSource::Default)), None] {
@@ -1509,7 +1541,7 @@ fn byte_bound_that_fits_changes_nothing() -> Result<(), String> {
 fn byte_bound_keeps_the_current_change_seams_first() -> Result<(), String> {
     let classified = byte_bound_corpus();
     let canonical_gaps = canonical_gap_identities(&classified);
-    let one = render_seam_json(&classified[0], &canonical_gaps, None)
+    let one = render_seam_json(&classified[0], &canonical_gaps, None.into())
         .0
         .len();
     let bound = bound_repo_exposure_seams(
@@ -1533,7 +1565,7 @@ fn byte_bound_overflow_in_the_keep_group_ends_selection_for_both_groups() -> Res
     // smaller-or-equal rest seams must not fill leftover budget.
     let classified = byte_bound_corpus();
     let canonical_gaps = canonical_gap_identities(&classified);
-    let one = render_seam_json(&classified[0], &canonical_gaps, None)
+    let one = render_seam_json(&classified[0], &canonical_gaps, None.into())
         .0
         .len();
     let bound = bound_repo_exposure_seams(
@@ -1566,9 +1598,13 @@ fn corpus_with_oversized(big: usize) -> Vec<ClassifiedSeam> {
 }
 
 fn one_entry_bytes(classified: &[ClassifiedSeam]) -> usize {
-    render_seam_json(&classified[0], &canonical_gap_identities(classified), None)
-        .0
-        .len()
+    render_seam_json(
+        &classified[0],
+        &canonical_gap_identities(classified),
+        None.into(),
+    )
+    .0
+    .len()
 }
 
 /// #12151: an oversized seam in the middle of the current-change group is
@@ -1582,7 +1618,7 @@ fn byte_bound_skips_an_oversized_seam_without_starving_later_ones_or_crossing_gr
     let one = one_entry_bytes(&classified);
     let budget = one * 7 / 2;
     let canonical_gaps = canonical_gap_identities(&classified);
-    let big = render_seam_json(&classified[1], &canonical_gaps, None)
+    let big = render_seam_json(&classified[1], &canonical_gaps, None.into())
         .0
         .len();
     assert!(big > budget, "fixture: seam 1 must exceed the budget");
@@ -1721,7 +1757,7 @@ fn byte_bounded_metrics_name_their_population_and_the_true_total() -> Result<(),
 #[test]
 fn seam_jsons_subset_never_serves_a_stale_prefix_entry() {
     let classified = byte_bound_corpus();
-    let mut seams = SeamJsons::new(&classified, usize::MAX, None);
+    let mut seams = SeamJsons::new(&classified, usize::MAX, None.into());
     assert_eq!(seams.prefix.len(), classified.len(), "fixture: prerendered");
     seams.restrict_to(&[3]);
     assert!(seams.prefix.is_empty());
@@ -1736,7 +1772,11 @@ fn byte_bound_counts_the_separators_the_writer_adds_at_the_exact_threshold() -> 
     let canonical_gaps = canonical_gap_identities(&classified);
     let sizes: Vec<usize> = classified
         .iter()
-        .map(|entry| render_seam_json(entry, &canonical_gaps, None).0.len())
+        .map(|entry| {
+            render_seam_json(entry, &canonical_gaps, None.into())
+                .0
+                .len()
+        })
         .collect();
     let three = sizes[..3].iter().sum::<usize>() + 2 * SEAM_SEPARATOR_BYTES;
     for (budget, expect) in [(three, 3usize), (three - 1, 2)] {

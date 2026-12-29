@@ -24,3 +24,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — typescript_module_entry_beyond_call_bound (3)
+
+Reason:
+RIPR-SPEC-0122 #19440: the finding reads static_unknown and its Next step asks for a hand check, so the no-repair-start line ends with that hand check instead of asking for a stronger test; check.json unchanged
+
+Command:
+`cargo xtask goldens bless typescript_module_entry_beyond_call_bound --reason "..."`
+
+Updated:
+- `expected/human.txt`

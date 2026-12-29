@@ -1,0 +1,20 @@
+{
+  "id": "rust_effect_observer_fresh_literal_operands",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_effect_observer_fresh_literal_operands",
+  "vector": "a_whole_object_comparison_of_a_fresh_literal_the_owner_never_ran_on",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

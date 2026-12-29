@@ -12,6 +12,7 @@ fn edge(declaration: &str) -> SourceRoleProvenanceEdge {
         declaration: declaration.to_string(),
         line: 1,
         requires_test: false,
+        block_level: false,
     }
 }
 

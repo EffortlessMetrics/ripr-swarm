@@ -45,9 +45,17 @@ use oxc_ast::ast::{
 };
 use std::collections::BTreeSet;
 
+/// Export slots rebound to another value, and locals also exported under
+/// another public name (ESM only).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ModuleReboundExports {
+    pub slots: BTreeSet<String>,
+    pub aliased_locals: BTreeSet<String>,
+}
+
 /// The export names that `statements` bind to something other than the
 /// same-named top-level binding.
-pub(super) fn rebound_export_names(statements: &[Statement<'_>]) -> BTreeSet<String> {
+pub(super) fn module_rebound_exports(statements: &[Statement<'_>]) -> ModuleReboundExports {
     let mut rebound = BTreeSet::new();
     let es_module = statements.iter().any(|statement| {
         matches!(
@@ -88,9 +96,13 @@ pub(super) fn rebound_export_names(statements: &[Statement<'_>]) -> BTreeSet<Str
         }
         // A declaration still exported under another name stays reachable
         // through it, and the owner marker would also cut that alias's
-        // barrel and wrapper paths, so it is left unmarked (#19408).
-        rebound.retain(|name| !aliased.contains(name));
-        return rebound;
+        // barrel and wrapper paths, so those declarations are not marked
+        // `commonjs_whole_function`; the rebound slot list still blocks a
+        // test that imports the rebound public name (#19408).
+        return ModuleReboundExports {
+            slots: rebound,
+            aliased_locals: aliased,
+        };
     }
     let assignments: Vec<&AssignmentExpression<'_>> = statements
         .iter()
@@ -115,7 +127,10 @@ pub(super) fn rebound_export_names(statements: &[Statement<'_>]) -> BTreeSet<Str
     for assign in assignments {
         record_assignment_chain(assign, bare_exports_detached, &mut rebound);
     }
-    rebound
+    ModuleReboundExports {
+        slots: rebound,
+        aliased_locals: BTreeSet::new(),
+    }
 }
 
 /// Whether `assign` or an assignment chained on its right side writes a

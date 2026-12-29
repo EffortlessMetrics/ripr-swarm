@@ -2,8 +2,9 @@ mod case_identity;
 
 use super::{
     COLLECTION_CONTENTS_CHECK_EVIDENCE, ClassifiedSeam, RepairPacketIneligibility,
-    RepairTargetSelection, collection_contents_check_suggestion,
-    cross_language_oracle_visibility_unresolved, discriminator_fact_matches, humanize_evidence,
+    RepairTargetSelection, SAFE_TEST_TARGET_EVIDENCE, UNCONFIRMED_ACTIVATION_EVIDENCE,
+    collection_contents_check_suggestion, cross_language_oracle_visibility_unresolved,
+    discriminator_fact_matches, first_plain_missing_check, humanize_evidence,
     is_safe_for_repair_packet, repair_packet_eligibility, repair_packet_queue_visible,
 };
 use crate::analysis::new_test_target::{
@@ -19,6 +20,7 @@ use crate::domain::{
     Confidence, DiscriminatorShape, MissingDiscriminatorFact, OracleKind, OracleStrength,
     RelationReason, StageEvidence, StageState,
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn stage(state: StageState) -> StageEvidence {
@@ -126,6 +128,7 @@ fn classified_with(
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class,
     }
@@ -323,6 +326,77 @@ fn contents_check_is_proposed_only_for_a_marked_side_effect_push() -> Result<(),
 }
 
 #[test]
+fn reachable_unrevealed_with_unknown_activation_names_activation_need() -> Result<(), String> {
+    // #12257: class moved to reachable_unrevealed but activation stage
+    // can still be unknown; the missing list must keep the activation item.
+    let mut entry = classified_with(
+        boundary_seam(),
+        SeamGripClass::ReachableUnrevealed,
+        vec![rust_related_test(RelationReason::DirectOwnerCall)],
+    );
+    // No producer-owned boundary fact, so the route is not ready.
+    entry.evidence.missing_discriminators.clear();
+    entry.evidence.activate = stage(StageState::Unknown);
+    let readiness = repair_packet_eligibility(&entry).readiness;
+    const ACTIVATION: &str = UNCONFIRMED_ACTIVATION_EVIDENCE;
+    if !readiness
+        .missing_evidence
+        .iter()
+        .any(|item| item == ACTIVATION)
+    {
+        return Err(format!(
+            "missing list must name unknown activation: {:?}",
+            readiness.missing_evidence
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_ready_route_with_unknown_activation_lists_nothing_missing() -> Result<(), String> {
+    // #12257: the repair card prints `repair_ready` beside the missing list,
+    // so a ready route must not name an unconfirmed stage as missing.
+    let mut entry = classified_with(
+        boundary_seam(),
+        SeamGripClass::ReachableUnrevealed,
+        vec![rust_related_test(RelationReason::DirectOwnerCall)],
+    );
+    entry.evidence.activate = stage(StageState::Unknown);
+    let readiness = repair_packet_eligibility(&entry).readiness;
+    if !readiness.is_repair_ready() || !readiness.missing_evidence.is_empty() {
+        return Err(format!(
+            "a ready route must list nothing missing: {readiness:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn weakly_gripped_with_unknown_activation_does_not_gain_the_activation_need() -> Result<(), String>
+{
+    // Negative control for #12257: the activation item is reachable_unrevealed-only.
+    let mut entry = classified_with(
+        boundary_seam(),
+        SeamGripClass::WeaklyGripped,
+        vec![rust_related_test(RelationReason::DirectOwnerCall)],
+    );
+    entry.evidence.activate = stage(StageState::Unknown);
+    let readiness = repair_packet_eligibility(&entry).readiness;
+    const ACTIVATION: &str = UNCONFIRMED_ACTIVATION_EVIDENCE;
+    if readiness
+        .missing_evidence
+        .iter()
+        .chain(readiness.required_evidence.iter())
+        .any(|item| item == ACTIVATION)
+    {
+        return Err(format!(
+            "weakly_gripped must not gain the activation item from an unknown stage: {readiness:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn humanize_evidence_maps_each_discriminator_kind_to_plain_words() -> Result<(), String> {
     let cases = [
         (
@@ -405,6 +479,74 @@ fn humanize_evidence_maps_each_evidence_stage_to_plain_words() -> Result<(), Str
         if got != plain || got.contains("evidence stage") {
             return Err(format!("{internal:?} must render {plain:?}, got {got:?}"));
         }
+    }
+    Ok(())
+}
+
+/// #19156: the first missing evidence a reader can act on. Placement codes,
+/// the opaque stage and the collection-contents sentence are skipped, in any
+/// position, and a list of only those names nothing.
+#[test]
+fn first_plain_missing_check_skips_codes_that_name_no_check() {
+    let list = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        first_plain_missing_check(&list(&[
+            SAFE_TEST_TARGET_EVIDENCE,
+            "incomplete evidence stage: opaque",
+            COLLECTION_CONTENTS_CHECK_EVIDENCE,
+            "producer-owned missing discriminator fact: field_value",
+            "producer-owned missing discriminator fact: return_value",
+        ])),
+        Some("a test assertion that checks the changed field value".to_string())
+    );
+    assert_eq!(
+        first_plain_missing_check(&list(&["incomplete evidence stage: propagation"])),
+        Some("a test that follows the changed value through to something it can check".to_string())
+    );
+    assert_eq!(
+        first_plain_missing_check(&list(&[
+            SAFE_TEST_TARGET_EVIDENCE,
+            "new test proposal blocked: file collision",
+            "incomplete evidence stage: opaque",
+            COLLECTION_CONTENTS_CHECK_EVIDENCE,
+        ])),
+        None
+    );
+    assert_eq!(
+        first_plain_missing_check(&list(&[UNCONFIRMED_ACTIVATION_EVIDENCE])),
+        None
+    );
+    assert_eq!(first_plain_missing_check(&[]), None);
+}
+
+/// A missing activation stage is named before an earlier discriminator: the
+/// calls ripr saw do not reach the change, so an assertion on them cannot
+/// tell it apart (#19167 review).
+#[test]
+fn first_plain_missing_check_names_missing_activation_before_an_assertion() {
+    let missing = [
+        "producer-owned missing discriminator fact: boundary_value",
+        "incomplete evidence stage: activation",
+    ]
+    .map(str::to_string);
+    assert_eq!(
+        first_plain_missing_check(&missing),
+        Some("a test input that reaches the changed code".to_string())
+    );
+}
+
+#[test]
+fn unconfirmed_activation_renders_as_unconfirmed_not_missing_input() -> Result<(), String> {
+    let got = humanize_evidence(UNCONFIRMED_ACTIVATION_EVIDENCE);
+    if got != "static confirmation that a test input reaches the changed code" {
+        return Err(format!(
+            "unconfirmed activation must keep its uncertainty, got {got:?}"
+        ));
     }
     Ok(())
 }

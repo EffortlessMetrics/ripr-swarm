@@ -49,7 +49,7 @@
 mod handoffs;
 mod initializers;
 
-use self::initializers::TestBody;
+use self::initializers::{TestBody, VisibleLet};
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FunctionContainer;
@@ -249,25 +249,37 @@ enum Tok {
 }
 
 fn tokenize(text: &str) -> Vec<Tok> {
+    tokenize_with_lines(text).0
+}
+
+/// [`tokenize`], with the zero-based line each token ends on.
+fn tokenize_with_lines(text: &str) -> (Vec<Tok>, Vec<usize>) {
     let masked = mask_comments_and_strings(text);
     let mut tokens = Vec::new();
+    let mut lines = Vec::new();
+    let mut line = 0;
     let mut current = String::new();
     for ch in masked.chars() {
-        if ch.is_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             current.push(ch);
             continue;
         }
         if !current.is_empty() {
             tokens.push(Tok::Ident(std::mem::take(&mut current)));
+            lines.push(line);
         }
-        if !ch.is_whitespace() {
+        if ch == '\n' {
+            line += 1;
+        } else if !ch.is_whitespace() {
             tokens.push(Tok::Punct(ch));
+            lines.push(line);
         }
     }
     if !current.is_empty() {
         tokens.push(Tok::Ident(current));
+        lines.push(line);
     }
-    tokens
+    (tokens, lines)
 }
 
 fn ident(tokens: &[Tok], index: usize) -> Option<&str> {
@@ -302,8 +314,10 @@ fn matching_close(tokens: &[Tok], open: usize) -> Option<usize> {
 pub(in crate::analysis::classify) fn base_type_name(self_ty: &str) -> Option<&str> {
     let without_generics = self_ty.trim().split('<').next()?.trim();
     let base = without_generics.rsplit("::").next()?.trim();
-    let plain = base.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let plain = base.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && base
+            .chars()
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_');
     plain.then_some(base)
 }
 
@@ -369,6 +383,90 @@ fn free_fn_field_use(body: &[Tok], param: &str) -> FieldUse {
         }
     }
     scan_field_use(&aliased, "self")
+}
+
+/// The `&Self` parameter of a free `fn` whose body is only a member chain on
+/// it (`s.history().to_vec()`), so a call returns a projection of the receiver
+/// it borrows. A body with a statement, a second binding, a copy of the whole
+/// parameter, or a return type that names the self type is not one.
+fn projecting_borrow_param(signature: &[Tok], body: &[Tok], self_ty: &str) -> Option<String> {
+    let base = base_type_name(self_ty)?;
+    let open = signature
+        .iter()
+        .position(|token| *token == Tok::Punct('('))?;
+    let close = matching_close(signature, open)?;
+    // An opaque or generic return may be the receiver itself.
+    if signature[close..]
+        .iter()
+        .any(|token| matches!(token, Tok::Ident(name) if name == base || name == "impl" || name == "dyn"))
+    {
+        return None;
+    }
+    let (Some(Tok::Punct('{')), Some(Tok::Punct('}'))) = (body.first(), body.last()) else {
+        return None;
+    };
+    let mut expression = &body[1..body.len() - 1];
+    while punct(expression, 0, '&') {
+        expression = &expression[1..];
+    }
+    let param = ident(expression, 0)?;
+    let borrows_self = top_level_elements(&signature[open + 1..close])
+        .into_iter()
+        .any(|element| {
+            let element = element
+                .strip_prefix(&[Tok::Ident("mut".into())])
+                .unwrap_or(element);
+            ident(element, 0) == Some(param)
+                && punct(element, 1, ':')
+                && punct(element, 2, '&')
+                && ident(element, element.len() - 1) == Some(base)
+                && !element.contains(&Tok::Ident("mut".into()))
+        });
+    if !borrows_self
+        || !punct(expression, 1, '.')
+        || ident(expression, 2).is_none_or(|member| {
+            matches!(
+                member,
+                "clone" | "to_owned" | "borrow" | "as_ref" | "into" | "deref"
+            )
+        })
+    {
+        return None;
+    }
+    let only_a_chain = expression
+        .iter()
+        .enumerate()
+        .skip(1)
+        .all(|(index, token)| match token {
+            Tok::Ident(name) => {
+                punct(expression, index - 1, '.') || name.starts_with(|c: char| c.is_ascii_digit())
+            }
+            Tok::Punct(ch) => matches!(ch, '.' | '(' | ')' | '[' | ']' | ','),
+        });
+    only_a_chain.then(|| param.to_owned())
+}
+
+/// `tokens` split at the commas outside brackets, without a trailing empty
+/// element.
+fn top_level_elements(tokens: &[Tok]) -> Vec<&[Tok]> {
+    let mut elements = Vec::new();
+    let mut depth = 0isize;
+    let mut start = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Tok::Punct('(' | '[' | '{') => depth += 1,
+            Tok::Punct(')' | ']' | '}') => depth -= 1,
+            Tok::Punct(',') if depth == 0 => {
+                elements.push(&tokens[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < tokens.len() {
+        elements.push(&tokens[start..]);
+    }
+    elements
 }
 
 /// The identifier of the first `&mut` parameter whose type names the self type.
@@ -617,9 +715,11 @@ pub(in crate::analysis::classify) fn self_type_field_types(
             let before_ok = !source[..start]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
             let rest = source[start + matched.len()..].trim_start();
-            if !before_ok || rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') {
+            if !before_ok
+                || rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+            {
                 continue;
             }
             if found.is_some() {
@@ -663,7 +763,9 @@ fn parse_struct_fields(body: &str) -> Option<BTreeMap<String, String>> {
                 let name = name
                     .split_whitespace()
                     .last()?
-                    .trim_start_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_');
+                    .trim_start_matches(|ch: char| {
+                        !crate::analysis::is_name_letter(ch) && ch != '_'
+                    });
                 fields.insert(name.to_string(), ty.trim().to_string());
             }
             _ => {}
@@ -677,7 +779,7 @@ fn parse_struct_fields(body: &str) -> Option<BTreeMap<String, String>> {
 /// workspace also defines or imports from a non-std path (`type Vec<T> = ..`,
 /// `use my::HashMap`, `struct Vec`) is not the std item (#18001).
 fn std_only_type(ty: &str, shadowed: &BTreeSet<String>) -> bool {
-    ty.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    ty.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|segment| !segment.is_empty())
         .all(|segment| {
             (STD_FIELD_TYPES.contains(&segment) || STD_ROOTS.contains(&segment))
@@ -815,6 +917,15 @@ impl<'a> EffectMethods<'a> {
     }
 }
 
+/// A constant receipt has neither operand connected to the changed state.
+/// Other carrier refusals still allow independent token evidence on the row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::analysis) enum EffectObservation {
+    Possible,
+    Unconfirmed,
+    ConstantReceipt,
+}
+
 type TestBodyCacheKey = (PathBuf, usize, u64);
 type TestBodyCache = RefCell<BTreeMap<TestBodyCacheKey, Arc<TestBody>>>;
 
@@ -897,6 +1008,35 @@ impl<'a> EffectStateCarrier<'a> {
             effect_methods,
             false,
         )
+        // #20713: a write the statement names keeps the Part C reading.
+        // [`Self::directly_written_field`] lends it to the one refusal.
+        .filter(|_| directly_mutated_field(&probe.expression).is_none())
+    }
+
+    /// #20713: the field `self.log.push(value)` writes, when the gates of a
+    /// carrier hold: no other state of the object depends on it.
+    pub(in crate::analysis) fn directly_written_field(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &'a RustIndex,
+        workspace_complete: bool,
+        effect_methods: &EffectMethods<'_>,
+    ) -> Option<String> {
+        let field = directly_mutated_field(&probe.expression)?;
+        if let Some(before) = &probe.before
+            && directly_mutated_field(before).as_ref() != Some(&field)
+        {
+            return None;
+        }
+        Self::establish_inner(
+            probe,
+            owner,
+            index,
+            workspace_complete,
+            effect_methods,
+            false,
+        )
+        .map(|_| field)
     }
 
     /// `relaxed` skips the gates whose failure only means "the state this
@@ -940,18 +1080,27 @@ impl<'a> EffectStateCarrier<'a> {
             local = MethodCensus::collect(index);
             local.for_type(self_ty)
         };
-        let (callee, callee_name) =
-            resolve_effect_callee(&probe.expression, owner, self_ty, index, &methods)?;
-        let (signature, _) = split_signature(callee)?;
-        if callee.item.has_self_param {
-            if !mut_self_without_return(&signature) {
-                return None;
+        // #20713: `self.log.push(value)` names the field it writes, so no
+        // callee is resolved. Every gate below still applies.
+        let direct_field = directly_mutated_field(&probe.expression);
+        let callee = match &direct_field {
+            Some(_) => None,
+            None => {
+                let (callee, name) =
+                    resolve_effect_callee(&probe.expression, owner, self_ty, index, &methods)?;
+                let (signature, _) = split_signature(callee)?;
+                if callee.item.has_self_param {
+                    if !mut_self_without_return(&signature) {
+                        return None;
+                    }
+                } else if !free_fn_takes_mut_self(&signature, self_ty)
+                    || !fn_signature_has_no_return(&signature)
+                {
+                    return None;
+                }
+                Some((callee, name))
             }
-        } else if !free_fn_takes_mut_self(&signature, self_ty)
-            || !fn_signature_has_no_return(&signature)
-        {
-            return None;
-        }
+        };
         // A user `Drop` impl runs on values a collection mutator removes or
         // replaces, so an in-object store may still reach outside the object
         // (#7046 review).
@@ -967,7 +1116,10 @@ impl<'a> EffectStateCarrier<'a> {
         {
             return None;
         }
-        let written_fields = transitive_writes(callee, &methods)?;
+        let written_fields = match (&callee, direct_field) {
+            (Some((callee, _)), _) => transitive_writes(callee, &methods)?,
+            (None, field) => field.into_iter().collect(),
+        };
         if written_fields.is_empty() {
             return None;
         }
@@ -993,8 +1145,9 @@ impl<'a> EffectStateCarrier<'a> {
         let owner_uses = function_field_use(owner)?;
         if !relaxed
             && owner_uses.whole_self
-            && (callee.item.has_self_param
-                || !owner_bare_self_only_hands_to_callee(owner, &callee_name))
+            && callee.as_ref().is_none_or(|(callee, name)| {
+                callee.item.has_self_param || !owner_bare_self_only_hands_to_callee(owner, name)
+            })
         {
             return None;
         }
@@ -1003,10 +1156,10 @@ impl<'a> EffectStateCarrier<'a> {
                 .reads
                 .iter()
                 .any(|field| written_fields.contains(field))
-                || owner_uses
-                    .self_calls
-                    .iter()
-                    .any(|call| *call != callee_name && reader_methods.contains(call)))
+                || owner_uses.self_calls.iter().any(|call| {
+                    callee.as_ref().is_none_or(|(_, name)| call != name)
+                        && reader_methods.contains(call)
+                }))
         {
             return None;
         }
@@ -1025,7 +1178,7 @@ impl<'a> EffectStateCarrier<'a> {
             carrier
         } else {
             Self {
-                callee_name,
+                callee_name: callee.map(|(_, name)| name).unwrap_or_default(),
                 ..carrier
             }
         })
@@ -1200,9 +1353,21 @@ impl<'a> EffectStateCarrier<'a> {
     /// Whether every compared operand is a projection of a binding with no
     /// whole receiver anywhere (`None` when a whole receiver or an unknown
     /// value may carry the unbounded write).
-    fn projection_only(&self, tokens: &[Tok], body: &TestBody, depth: usize) -> Option<bool> {
+    ///
+    /// `at` is the token of `body` whose scope the operand is read in.
+    fn projection_only(
+        &self,
+        tokens: &[Tok],
+        body: &TestBody,
+        depth: usize,
+        at: usize,
+    ) -> Option<bool> {
         let mut projected = false;
+        let mut resume_at = 0;
         for (index, token) in tokens.iter().enumerate() {
+            if index < resume_at {
+                continue;
+            }
             let Tok::Ident(name) = token else { continue };
             let name = name.as_str();
             if index > 0 && punct(tokens, index - 1, '.') {
@@ -1230,6 +1395,15 @@ impl<'a> EffectStateCarrier<'a> {
                 {
                     continue;
                 }
+                if path_root(tokens, index).is_none()
+                    && !(index > 0 && punct(tokens, index - 1, ':'))
+                    && matches!(body.visible_let(name, at), VisibleLet::Unbound)
+                    && self.is_projecting_free_helper(name)
+                {
+                    projected = true;
+                    resume_at = matching_close(tokens, index + 1)?;
+                    continue;
+                }
                 // A free function result may be the receiver itself.
                 return None;
             }
@@ -1245,11 +1419,23 @@ impl<'a> EffectStateCarrier<'a> {
                 projected = true;
                 continue;
             }
-            // A bare binding: resolved through its single `let` initializer.
+            // A bare binding: resolved through the `let` in scope at `at`,
+            // or its single `let` where none is.
             if depth >= MAX_BINDING_DEPTH {
                 return None;
             }
-            let (annotation, initializer) = body.single_let_initializer(name)?;
+            let (annotation, initializer, bound_at) = match body.visible_let(name, at) {
+                VisibleLet::Bound {
+                    annotation,
+                    initializer,
+                    at,
+                } => (annotation, initializer, at),
+                VisibleLet::Opaque => return None,
+                VisibleLet::Unbound => {
+                    let (annotation, initializer) = body.single_let_initializer(name)?;
+                    (annotation, initializer, at)
+                }
+            };
             if annotation
                 .iter()
                 .any(|token| matches!(token, Tok::Ident(ty) if *ty == self.self_ty || ty == "Self"))
@@ -1261,9 +1447,44 @@ impl<'a> EffectStateCarrier<'a> {
             }) {
                 return None;
             }
-            projected |= self.projection_only(initializer, body, depth + 1)?;
+            projected |= self.projection_only(initializer, body, depth + 1, bound_at)?;
         }
         Some(projected)
+    }
+
+    /// Whether `name` is the workspace's one free `fn` of that name and only
+    /// projects the receiver it borrows, away from every field the callee is
+    /// known to write (`fn history_of(s: &Store) -> Vec<Event>
+    /// { s.history().to_vec() }`).
+    fn is_projecting_free_helper(&self, name: &str) -> bool {
+        let mut named = self
+            .index
+            .functions()
+            .iter()
+            .filter(|function| function.name == name);
+        let (Some(helper), None) = (named.next(), named.next()) else {
+            return false;
+        };
+        if helper.item.has_self_param
+            || !matches!(
+                helper.item.container,
+                FunctionContainer::Free | FunctionContainer::Unknown
+            )
+        {
+            return false;
+        }
+        let Some((signature, body)) = split_signature(helper) else {
+            return false;
+        };
+        let Some(param) = projecting_borrow_param(&signature, &body, &self.self_ty) else {
+            return false;
+        };
+        let uses = free_fn_field_use(&body, &param);
+        uses.writes.is_empty()
+            && !uses.whole_self
+            && !uses.opaque
+            && uses.reads.is_disjoint(&self.written_fields)
+            && uses.self_calls.is_disjoint(&self.reader_methods)
     }
 
     fn test_body_cache_key(test: &TestSummary) -> TestBodyCacheKey {
@@ -1283,11 +1504,33 @@ impl<'a> EffectStateCarrier<'a> {
         }
         #[cfg(test)]
         TEST_BODY_TOKENIZE_COUNT.with(|count| count.set(count.get() + 1));
-        let cached = Arc::new(TestBody::new(tokenize(body)));
+        let cached = Arc::new(TestBody::from_source(body));
         self.test_body_cache
             .borrow_mut()
             .insert(key, Arc::clone(&cached));
         cached
+    }
+
+    pub(in crate::analysis) fn observation(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        syntax: &super::owner_pin::OwnerPinSyntax,
+    ) -> EffectObservation {
+        if super::literal_assertion::compares_constant_helper_receipt(
+            test,
+            assertion,
+            &self.self_ty,
+            index,
+            syntax,
+        ) {
+            EffectObservation::ConstantReceipt
+        } else if self.admits(test, assertion) {
+            EffectObservation::Possible
+        } else {
+            EffectObservation::Unconfirmed
+        }
     }
 
     /// Whether `assertion` may observe the written state. Only a whole-object
@@ -1299,7 +1542,7 @@ impl<'a> EffectStateCarrier<'a> {
         let body = self.cached_test_body(test);
         if self.unbounded {
             return self.owner_binding_untouched_for_assertion(test, assertion)
-                && !self.refuses_unbounded(assertion, &body);
+                && !self.refuses_unbounded(test, assertion, &body);
         }
         if self.owner_binding_untouched_for_assertion(test, assertion) {
             // An inline format capture names its value inside the string
@@ -1322,14 +1565,20 @@ impl<'a> EffectStateCarrier<'a> {
     /// An unbounded receiver effect refuses a whole-object equality whose
     /// operands are all projections of bindings; a whole receiver, an unknown
     /// binding, a free call or an inline format capture keeps Part C.
-    fn refuses_unbounded(&self, assertion: &OracleFact, body: &TestBody) -> bool {
+    fn refuses_unbounded(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        body: &TestBody,
+    ) -> bool {
         let mut tokens = tokenize(&assertion.text);
+        let at = body.position_of(assertion.line.saturating_sub(test.start_line), &tokens);
         for name in inline_format_captures(&assertion.text) {
             // `{s:?}` compares the whole value.
             tokens.push(Tok::Punct(','));
             tokens.push(Tok::Ident(name));
         }
-        self.projection_only(&tokens, body, 0) == Some(true)
+        self.projection_only(&tokens, body, 0, at) == Some(true)
     }
 
     /// #6579 / #7688 review: refuse a whole-object equality when the test
@@ -1409,7 +1658,7 @@ impl<'a> EffectStateCarrier<'a> {
         read_line: usize,
     ) -> BTreeSet<String> {
         let masked = mask_comments_and_strings(&test.body);
-        let ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+        let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         let needle = format!(".{}(", self.owner_name);
         let mut bindings = BTreeSet::new();
         for (at, _) in masked.match_indices(&needle) {
@@ -1422,7 +1671,7 @@ impl<'a> EffectStateCarrier<'a> {
             }
             let prefix = masked[..at].trim_end();
             let binding = prefix
-                .rsplit_once(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .rsplit_once(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .map_or(prefix, |(_, name)| name)
                 .trim();
             if binding.is_empty() || binding == "Self" {
@@ -1964,6 +2213,47 @@ fn fn_signature_has_no_return(signature: &[Tok]) -> bool {
         .any(|(index, _)| punct(signature, index, '-') && punct(signature, index + 1, '>'))
 }
 
+/// Associated and std functions that write to none of their arguments. Any
+/// other path call in a pushed value (`std::mem::take(pending)`) may write
+/// through one.
+const PURE_STD_FUNCTIONS: &[&str] = &["default", "from", "max", "min", "new", "with_capacity"];
+
+/// The one field `self.<field>.<mutator>(..)` changes, when the whole
+/// expression is that statement and its arguments use no other receiver state
+/// and nothing opaque (#20713). The mutator is a std collection method by
+/// name; the field's declared type settles that it is one.
+fn directly_mutated_field(expression: &str) -> Option<String> {
+    let mut tokens = tokenize(expression.trim().trim_end_matches(';').trim_end());
+    if ident(&tokens, 0) != Some("self")
+        || !punct(&tokens, 1, '.')
+        || !punct(&tokens, 3, '.')
+        || !punct(&tokens, 5, '(')
+        || !COLLECTION_MUTATORS.contains(&ident(&tokens, 4)?)
+        || matching_close(&tokens, 5) != Some(tokens.len() - 1)
+        // `push({ *count += 1; 7 })` changes more than the field, and so may
+        // `push(std::mem::take(pending))`.
+        || tokens[6..].contains(&Tok::Punct('='))
+        || (6..tokens.len()).any(|index| {
+            punct(&tokens, index - 1, ':')
+                && punct(&tokens, index + 1, '(')
+                && ident(&tokens, index).is_some_and(|name| {
+                    name.starts_with(|ch: char| ch.is_lowercase() || ch == '_')
+                        && !PURE_STD_FUNCTIONS.contains(&name)
+                })
+        })
+    {
+        return None;
+    }
+    let field = ident(&tokens, 2)?.to_string();
+    tokens.push(Tok::Punct(';'));
+    let uses = scan_field_use(&tokens, "self");
+    let only_writes_field = uses.writes.iter().eq([&field])
+        && !uses.whole_self
+        && !uses.opaque
+        && uses.self_calls.is_empty();
+    only_writes_field.then_some(field)
+}
+
 /// `callee` for an expression that is exactly `self.callee(args)`.
 fn self_call_name(expression: &str) -> Option<String> {
     let trimmed = expression.trim().trim_end_matches(';').trim_end();
@@ -2185,7 +2475,9 @@ fn inline_format_captures(text: &str) -> Vec<String> {
             }
             let start = index + 1;
             let mut end = start;
-            while end < raw.len() && (raw[end].is_ascii_alphanumeric() || raw[end] == b'_') {
+            while end < raw.len()
+                && ((raw[end].is_ascii_alphanumeric() || !raw[end].is_ascii()) || raw[end] == b'_')
+            {
                 end += 1;
             }
             if end > start && !raw[start].is_ascii_digit() {

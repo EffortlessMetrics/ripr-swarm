@@ -1521,6 +1521,24 @@ fn integer_range_arms_select_by_value() -> Result<(), String> {
             end: None
         })
     );
+    // #20460: char ranges read as scalar values, inclusive.
+    assert_eq!(
+        char_range("'a'..='f'"),
+        Some(PatternHead::CharRange {
+            start: Some(u32::from('a')),
+            end: Some(u32::from('f'))
+        })
+    );
+    assert_eq!(
+        char_range("'a'..'g'"),
+        Some(PatternHead::CharRange {
+            start: Some(u32::from('a')),
+            end: Some(u32::from('f'))
+        })
+    );
+    for text in ["1..=9", "b'a'..=b'z'", "'a'..=", ".."] {
+        assert_eq!(char_range(text), None, "{text}");
+    }
     // Not integer ranges: a char range, a path bound, a bare `..`, an
     // inclusive range without an end.
     for text in ["'a'..='z'", "MIN..=MAX", "..", "1..="] {
@@ -1531,6 +1549,31 @@ fn integer_range_arms_select_by_value() -> Result<(), String> {
         PatternHead::Literal(LiteralValue::Str("a..b".into()))
     );
     Ok(())
+}
+
+// #20460: exclusive and half-open bounds included. A path bound, a mixed
+// bound and an integer input are not judged.
+#[test]
+fn char_range_arms_select_by_character() {
+    for (pattern, input, expected) in [
+        ("'a'..='f'", "'a'", ArmSelection::Selects),
+        ("'a'..='f'", "'f'", ArmSelection::Selects),
+        ("'a'..='f'", "'g'", ArmSelection::SelectsOther),
+        ("'a'..'f'", "'f'", ArmSelection::SelectsOther),
+        ("'a'..", "'\\u{e9}'", ArmSelection::Selects),
+        ("..='9'", "'a'", ArmSelection::SelectsOther),
+        ("'.'..='/'", "'/'", ArmSelection::Selects),
+        ("'a'..='f'", "97", ArmSelection::Unknown),
+        ("'a'..='f'", "\"a\"", ArmSelection::Unknown),
+        ("'a'..=LAST", "'b'", ArmSelection::Unknown),
+        ("'a'..=9", "'b'", ArmSelection::Unknown),
+    ] {
+        assert_eq!(
+            judge_alternative(&pattern_head(pattern), &input_head(input)),
+            expected,
+            "{pattern} on {input}"
+        );
+    }
 }
 
 /// RIPR-SPEC-0229 example 8: widening `1..=8` to `1..=9`. The input 9
@@ -1875,6 +1918,258 @@ fn a_consumed_match_value_marks_the_arm_result_remapped() -> Result<(), String> 
     Ok(())
 }
 
+#[test]
+fn computed_arm_input_names_only_a_computed_scrutinee_with_a_readable_arm() {
+    let body = |scrutinee: &str, arm: &str| {
+        format!(
+            "fn reason(a: &str, b: &str) -> u32 {{\n    match {scrutinee} {{\n        {arm}\n        _ => 0,\n    }}\n}}"
+        )
+    };
+    let arm = "(Ok(x), Ok(y)) => x + y,";
+    let computed = "(a.parse::<u32>(), b.parse::<u32>())";
+    let owner_of = |text: &str| self::owner(text, "reason");
+    let found = |text: &str, expression: &str| {
+        computed_arm_input(&arm_probe(expression, 3), &owner_of(text))
+            .map(|computed| computed.scrutinee)
+    };
+    assert_eq!(found(&body(computed, arm), arm).as_deref(), Some(computed));
+    assert_eq!(
+        found(&body("(a.next(), b.next())", arm), arm).as_deref(),
+        Some("(a.next(), b.next())")
+    );
+    // Plain parameter, field, bare-name tuple, constructor: not computed.
+    for scrutinee in ["a", "a.len", "(a, b)", "Some(a)"] {
+        assert!(found(&body(scrutinee, arm), arm).is_none(), "{scrutinee}");
+    }
+    // A guarded arm and a removed arm are other causes.
+    let guarded = "(Ok(x), Ok(y)) if x > y => x,";
+    assert!(found(&body(computed, guarded), guarded).is_none());
+    let mut removed = arm_probe(arm, 3);
+    removed.after = None;
+    assert!(computed_arm_input(&removed, &owner_of(&body(computed, arm))).is_none());
+    // An owner with no input a test could supply.
+    let none = body(computed, arm).replace("a: &str, b: &str", "");
+    assert!(found(&none, arm).is_none());
+}
+
+#[test]
+fn computed_arm_input_needs_an_owner_input_and_a_returned_value() {
+    let arm = "(Ok(x), Ok(y)) => x + y,";
+    let computed = "(a.parse::<u32>(), b.parse::<u32>())";
+    let found = |text: &str| {
+        computed_arm_input(&arm_probe(arm, 3), &self::owner(text, "reason"))
+            .map(|computed| computed.scrutinee)
+    };
+    let shaped = |before: &str, after: &str| {
+        format!(
+            "fn reason(a: &str, b: &str, log: &mut Vec<u32>) -> u32 {{\n{before}    match {computed} {{\n        {arm}\n        _ => 0,\n    }}{after}\n}}"
+        )
+    };
+    // The match is the tail expression.
+    assert!(found(&shaped("", "")).is_some());
+    // The value is returned through a `let`, bare or by `return`, but not
+    // when it only feeds a log or is shadowed before the return.
+    let bound = |after: &str| {
+        let text = shaped("    let r =", &format!(";{after}"));
+        text.replace("let r =    match", "let r = match")
+    };
+    assert!(found(&bound("\n    r")).is_some());
+    assert!(found(&bound("\n    if r > 1 { return r; }\n    0")).is_some());
+    assert!(found(&bound("\n    log.push(r);\n    7")).is_none());
+    assert!(found(&bound("\n    let r = 3;\n    r")).is_none());
+    // A scrutinee with no owner input reads the same on every call.
+    let literal = shaped("", "").replace(computed, "\"5\".parse::<u32>()");
+    assert!(found(&literal).is_none());
+    // The raw source is kept for display, strings included.
+    let shown =
+        shaped("", "").replace(computed, "\"5\".parse::<u32>().and(a.len().checked_sub(1))");
+    assert_eq!(
+        found(&shown).as_deref(),
+        Some("\"5\".parse::<u32>().and(a.len().checked_sub(1))")
+    );
+}
+
+#[test]
+fn normalize_arm_pattern_equates_only_binding_renames() {
+    let n = normalize_arm_pattern;
+    // Binding names and `_` are one thing; whitespace collapses.
+    assert_eq!(n("(Ok(x), Ok(y)) => x"), n("(Ok(_),   Ok(_)) =>"));
+    assert_eq!(n("Some(count) =>"), "Some(_)");
+    assert_eq!(n("n @ 1..=5 =>"), n("m @ 1..=5 =>"));
+    // Literals, constructors, paths, keywords and field names are kept.
+    assert_ne!(n("Ok(0) | Err(_) =>"), n("Err(_) =>"));
+    assert_ne!(n("Ok(0) =>"), n("Ok(1) =>"));
+    assert_ne!(n("Ok(x) =>"), n("Err(x) =>"));
+    assert_ne!(n("Mode::Fast =>"), n("Mode::Slow =>"));
+    assert_ne!(n("true =>"), n("false =>"));
+    assert_ne!(n("Ok(ref x) =>"), n("Ok(x) =>"));
+    assert_ne!(n("P { x: a } =>"), n("P { y: a } =>"));
+    assert_ne!(n("\"a\" =>"), n("\"b\" =>"));
+    assert_eq!(n("Ok(x) =>"), "Ok(_)");
+    // A name before `(`, `{`, `::` or `!` is not a binding.
+    assert_eq!(n("foo(x) =>"), "foo(_)");
+    assert_eq!(n("a::B =>"), "a::B");
+    // A guard keeps its own text; an arm line's body is not part of the pattern.
+    assert_ne!(n("Ok(x) if x > 1 =>"), n("Ok(x) if x > 2 =>"));
+    assert_ne!(n("Ok(x) if x > 1 =>"), n("Ok(x) =>"));
+    assert_eq!(n("Ok(x) => x + 1,"), n("Ok(y) => y * 2,"));
+}
+
+#[test]
+fn arm_pattern_unchanged_pairs_one_removed_arm_or_a_clean_addition() {
+    let probe = |before: Option<&str>, after: &str| {
+        let mut probe = arm_probe(after, 3);
+        probe.before = before.map(str::to_string);
+        probe
+    };
+    let renamed = probe(Some("(Ok(_), Ok(_)) => a.cmp(b),"), "(Ok(x), Ok(y)) =>");
+    assert!(arm_pattern_unchanged(&renamed, Some(1)));
+    // Unknown removed lines, an ambiguous pairing and a narrowed pattern refuse.
+    assert!(!arm_pattern_unchanged(&renamed, None));
+    assert!(!arm_pattern_unchanged(&renamed, Some(2)));
+    assert!(!arm_pattern_unchanged(&renamed, Some(0)));
+    let narrowed = probe(Some("Ok(0) | Err(_) => Err(e),"), "Err(_) =>");
+    assert!(!arm_pattern_unchanged(&narrowed, Some(1)));
+    // A new arm needs a diff with no removed arm line.
+    let added = probe(None, "Ok(0) =>");
+    assert!(arm_pattern_unchanged(&added, Some(0)));
+    assert!(!arm_pattern_unchanged(&added, Some(1)));
+    assert!(!arm_pattern_unchanged(&added, None));
+    let mut removed_only = probe(Some("Ok(0) => 1,"), "Ok(0) =>");
+    removed_only.after = None;
+    assert!(!arm_pattern_unchanged(&removed_only, Some(1)));
+}
+
+/// #15320 review: a pin must compare the owner call itself, not a value
+/// derived from it or a call that wraps it.
+#[test]
+fn oracle_pins_owner_result_needs_the_call_as_the_compared_operand() {
+    let pins = |oracle: &str| oracle_pins_owner_result(oracle, "f");
+    assert!(pins("assert_eq!(f(\"1\", \"2\"), vec![1]);"));
+    assert!(pins("assert_eq!(Ok(1), f(a, b));"));
+    assert!(pins("assert_eq!(limiter.f(\"a\"), 0);"));
+    assert!(pins("assert_eq!(Self::f(1), 2);"));
+    assert!(pins("assert_eq!(&f(1), &2);"));
+    assert!(pins("assert_eq!(f::<u8>(1).unwrap(), 2);"));
+    assert!(pins("assert_ne!(f(g(1)), 2);"));
+    // Derived, wrapped or combined values, other names, and non-comparisons.
+    assert!(!pins("assert_eq!(f(\"1\", \"2\").len(), 1);"));
+    assert!(!pins("assert_eq!(f(1).0, 1);"));
+    assert!(!pins("assert_eq!(wrap(f(1)), 1);"));
+    assert!(!pins("assert_eq!(Some(f(1)), None);"));
+    assert!(!pins("assert_eq!(g(2) * f(1), 0);"));
+    assert!(!pins("assert_eq!(f(1) + 1, 2);"));
+    assert!(!pins("assert_eq!(of(1), 2);"));
+    assert!(!pins("assert_eq!(state.budget, 10);"));
+    assert!(!pins("assert_eq!(\"f(1)\", name);"));
+    assert!(!pins("assert!(f(1));"));
+    assert!(!oracle_pins_owner_result("assert_eq!(f(1), 2);", ""));
+}
+
+/// #15320 review: a local counts as an owner input only when its value
+/// derives, transitively, from a parameter or `self`.
+#[test]
+fn computed_arm_input_needs_a_scrutinee_derived_from_an_owner_input() {
+    let arm = "Some(x) => x + 1,";
+    let found = |text: &str| computed_arm_input(&arm_probe(arm, 4), &self::owner(text, "reason"));
+    let shaped = |binding: &str| {
+        format!(
+            "fn reason(a: &str) -> u32 {{\n    {binding}\n    match lookup(k) {{\n        {arm}\n        None => 0,\n    }}\n}}"
+        )
+    };
+    assert!(found(&shaped("let k = a.len();")).is_some());
+    assert!(found(&shaped("let n = a.len(); let k = n + 1;")).is_some());
+    assert!(found(&shaped("let k: usize = a.len();")).is_some());
+    // Bound from literals or constants only: the same value on every call.
+    assert!(found(&shaped("let k = 3;")).is_none());
+    assert!(found(&shaped("let n = 3; let k = n + LIMIT;")).is_none());
+    assert!(found(&shaped("let k: usize = 3; let unused = a.len();")).is_none());
+    // A name any site binds from a non-input is not an input anywhere.
+    assert!(found(&shaped("for k in a.bytes() { drop(k); } let k = 3;")).is_none());
+    assert!(found(&shaped("let k = a.len(); let k = 3;")).is_none());
+    assert!(found(&shaped("let a = 3; let k = a;")).is_none());
+    assert!(found(&shaped("let k; k = 3;")).is_none());
+    assert!(found(&shaped("let k = a.len(); let f = |k| k + 1;")).is_none());
+    assert!(found(&shaped("let n = 3; let n = a.len(); let k = n;")).is_none());
+}
+
+/// #15320 review: an arm that produces no value is not observed by an
+/// assertion on the owner's result.
+#[test]
+fn computed_arm_input_refuses_an_arm_that_diverges() {
+    let shaped = |arm: &str| {
+        format!(
+            "fn reason(a: &str) -> u32 {{\n    match a.trim().len() {{\n        {arm}\n        _ => 2,\n    }}\n}}"
+        )
+    };
+    let found = |arm: &str| {
+        let pattern = arm.split("=>").next().unwrap_or_default();
+        computed_arm_input(
+            &arm_probe(&format!("{pattern}=>"), 3),
+            &self::owner(&shaped(arm), "reason"),
+        )
+    };
+    assert!(found("0 => 1,").is_some());
+    assert!(found("0 => return 1,").is_some());
+    for arm in [
+        "0 => panic!(\"empty\"),",
+        "0 => unreachable!(),",
+        "0 => todo!(),",
+        "0 => unimplemented!(),",
+        "0 => { panic!(\"empty\") }",
+        "0 => {\n            panic!(\"empty\")\n        }",
+        "0 => { eprintln!(\"x\"); panic!(\"empty\") }",
+        "0 => {\n            let m = 1;\n            std::unreachable!(\"{m}\")\n        }",
+        "0 => std::process::exit(2),",
+        "0 => continue,",
+        "0 => { log(1); continue }",
+        "0 => {\n            log(1);\n            break;\n        }",
+    ] {
+        assert!(found(arm).is_none(), "{arm}");
+    }
+}
+
+/// #15320 review: inside a closure, `return` and the tail belong to the
+/// closure, so the arm's value is not the owner's result.
+#[test]
+fn computed_arm_input_refuses_a_match_inside_a_closure() {
+    let arm = "1 => return 1,";
+    let found = |text: &str, line: usize| {
+        computed_arm_input(&arm_probe("1 =>", line), &self::owner(text, "reason")).is_some()
+    };
+    let direct = "fn reason(a: &str) -> u32 {\n    match a.trim().len() {\n        1 => return 1,\n        _ => 0,\n    }\n}";
+    assert!(direct.contains(arm) && found(direct, 3));
+    let block = "fn reason(a: &str) -> u32 {\n    let g = || {\n        match a.trim().len() {\n            1 => return 1,\n            _ => 0,\n        }\n    };\n    let _ = g();\n    7\n}";
+    assert!(!found(block, 4));
+    let bare = "fn reason(a: &str) -> u32 {\n    let g = || match a.trim().len() {\n        1 => return 1,\n        _ => 0,\n    };\n    let _ = g();\n    7\n}";
+    assert!(!found(bare, 3));
+}
+
+/// #15320 review: the head line reported for a computed scrutinee is the line
+/// of the `match` block's opening brace.
+#[test]
+fn computed_arm_input_reports_the_match_head_line() -> Result<(), String> {
+    let text = "fn reason(a: &str, b: &str) -> u32 {\n    match (a.parse::<u32>(), b.parse::<u32>()) {\n        (Ok(x), Ok(y)) => x + y,\n        _ => 0,\n    }\n}";
+    let owner = self::owner(text, "reason");
+    let computed = computed_arm_input(&arm_probe("(Ok(x), Ok(y)) => x + y,", 3), &owner)
+        .ok_or("premise: the scrutinee is computed")?;
+    assert_eq!(computed.head_end_line, owner.start_line + 1);
+    Ok(())
+}
+
+/// #15320 review: a shorthand field names the field it reads.
+#[test]
+fn normalize_arm_pattern_keeps_shorthand_field_names() {
+    let n = normalize_arm_pattern;
+    assert_ne!(n("P { x, .. } =>"), n("P { y, .. } =>"));
+    assert_ne!(n("P { x, y: 0 } =>"), n("P { y, y: 0 } =>"));
+    assert_ne!(n("P { ref x } =>"), n("P { ref y } =>"));
+    // A binding in a field's value position, or in a tuple, is still free.
+    assert_eq!(n("P { x: a, .. } =>"), n("P { x: b, .. } =>"));
+    assert_eq!(n("P { x: (a, b) } =>"), n("P { x: (c, d) } =>"));
+    assert_eq!(n("(a, b) =>"), n("(c, d) =>"));
+}
+
 /// #17871: a one-line arm body edit in a part the arm may skip reads like a
 /// remapped result, so a selecting input confirms nothing; an edit the arm
 /// always evaluates keeps its reading.
@@ -1901,4 +2196,13 @@ fn a_body_edit_the_arm_may_skip_marks_the_arm_result_remapped() -> Result<(), St
         "Kind::C => if strict { 10 } else { 20 },"
     )?);
     Ok(())
+}
+
+/// #17514: the character in front of a name can be wider than one byte.
+#[test]
+fn a_value_call_is_read_after_a_wide_character() {
+    for text in ["→load(x)", "“load(x)", "\u{2028}load(x)"] {
+        assert!(contains_value_call(text), "{text}");
+    }
+    assert!(!contains_value_call("→Some(x)"));
 }

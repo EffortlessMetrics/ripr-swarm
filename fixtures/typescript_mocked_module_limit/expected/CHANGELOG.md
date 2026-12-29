@@ -965,3 +965,27 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_mocked_module_limit (45)
+
+Reason:
+RIPR-SPEC-0243: mocked_module limitation sample cites the mock call site (#17574)
+
+Command:
+`cargo xtask goldens bless typescript_mocked_module_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — typescript_mocked_module_limit (46)
+
+Reason:
+RIPR-SPEC-0319: the mocked_module text no longer claims the changed code is mocked (#21410)
+
+Command:
+`cargo xtask goldens bless typescript_mocked_module_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

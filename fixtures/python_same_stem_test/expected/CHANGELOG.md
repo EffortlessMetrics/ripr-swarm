@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_same_stem_test (42)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_same_stem_test --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending
 
 Reason:

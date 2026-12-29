@@ -3,8 +3,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::markdown::{code_span, code_span_content, inline_prose, prose};
+use super::baseline_delta::{PreparedAnalysisScope, reported_gap_absence_not_evaluated_reason};
+use super::markdown::{code_span, code_span_content, inline_prose, inline_prose_literal, prose};
 use super::review_comments::SUMMARY_REASON_INLINE_CAP_REACHED;
+use super::review_comments::digest::cap_may_hide_changed_lines;
 
 const SCHEMA_VERSION: &str = "0.1";
 const REPORT_KIND: &str = "pr_inline_comment_publish_plan";
@@ -28,6 +30,13 @@ const SKIP_REASON_COMMENT_BODY_TOO_LARGE: &str = "comment_body_too_large";
 pub(super) const VERIFY_IN_ARTIFACT: &str = "Read the complete Verify command for this gap in the review guidance JSON (repair_card.verify_command).";
 const SKIP_REASON_NOT_PUBLISHABLE: &str = "not_publishable";
 const GAP_STATE_ACTIONABLE: &str = "actionable";
+/// Plan operation for an existing RIPR comment whose gap this run no longer
+/// reports (#17596): its body is rewritten in place to [`resolved_body`].
+const OPERATION_RESOLVE: &str = "resolve";
+/// Placement mode of a `resolve` operation, and of the `keep` planned for a
+/// comment an earlier run already rewrote.
+pub(super) const PLACEMENT_RESOLVED_EXISTING: &str = "resolved_existing";
+const SOURCE_EXISTING_COMMENTS: &str = "existing_comments";
 /// Hard ceiling on the projected published body of one inline comment.
 ///
 /// GitHub rejects a comment body over 65,536 characters, and the generated
@@ -161,14 +170,28 @@ struct PlanSummary {
     guidance_comments: usize,
     summary_only: usize,
     suppressed: usize,
+    /// Findings `review-comments` left out of its report at the item limit
+    /// (`analysis_scope.cap_omitted_seams`, #20325). Omitted when zero, and
+    /// when the report says none of them can sit on a changed line.
+    #[serde(skip_serializing_if = "is_zero")]
+    cap_omitted_seams: u64,
+    /// Code points it did not evaluate at all (`unevaluated_seams` plus
+    /// `budget_stopped_seams`). Omitted when zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    unevaluated_seams: u64,
     publishable: usize,
     planned_create: usize,
     planned_update: usize,
     planned_keep: usize,
     planned_delete: usize,
+    planned_resolve: usize,
     skipped: usize,
     blocked: usize,
     safe_to_publish: bool,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -226,6 +249,8 @@ struct ExistingComment {
     body_hash: Option<String>,
     body: Option<String>,
     outdated: bool,
+    /// An earlier run already rewrote this comment to the resolved note.
+    resolved: bool,
 }
 
 pub(crate) fn build_comment_publish_plan_report(
@@ -290,6 +315,14 @@ pub(crate) fn build_comment_publish_plan_report(
     report.summary.guidance_comments = comments.len();
     report.summary.summary_only = summary_only.len();
     report.summary.suppressed = suppressed.len();
+    let scope_count = |key: &str| guidance["analysis_scope"][key].as_u64().unwrap_or(0);
+    // A cap that dropped only unchanged code hides nothing from this pull
+    // request, as the summary comment already reads it.
+    if cap_may_hide_changed_lines(&guidance["analysis_scope"]) {
+        report.summary.cap_omitted_seams = scope_count("cap_omitted_seams");
+    }
+    report.summary.unevaluated_seams =
+        scope_count("unevaluated_seams").saturating_add(scope_count("budget_stopped_seams"));
 
     // Keys this run's guidance names. An existing comment with one of them is
     // matched by key and never taken over by the line fallback below.
@@ -328,35 +361,180 @@ pub(crate) fn build_comment_publish_plan_report(
                 .to_string(),
         });
     }
+    let stale_scope = StaleScope::from_guidance(&guidance);
+    let resolve_is_safe =
+        input.mode == CommentMode::Inline && permission_blockers(&input).is_empty();
     for existing_comment in existing
         .values()
         .filter(|comment| !matched_existing.contains(&comment.dedupe_key))
     {
-        report.operations.push(PlanOperation {
-            operation: "delete".to_string(),
-            safe_to_publish: false,
-            dry_run: true,
-            source_collection: "existing_comments".to_string(),
-            source_id: existing_comment.comment_id.to_string(),
-            dedupe_key: existing_comment.dedupe_key.clone(),
-            placement: PlanPlacement {
-                mode: "stale_existing".to_string(),
-                ..existing_comment.placement.clone()
-            },
-            body: None,
-            existing_comment_id: Some(existing_comment.comment_id),
-            skip_reason: None,
-            blocked_reason: None,
-        });
-        report.warnings.push(PlanWarning {
-            kind: "stale_existing_comment".to_string(),
-            message: "Existing RIPR comment no longer has a matching publishable recommendation."
-                .to_string(),
-        });
+        let operation = if existing_comment.resolved && !stale_scope.still_listed(existing_comment)
+        {
+            // Already rewritten by an earlier run: nothing to send.
+            resolved_existing_operation("keep", existing_comment, None, false)
+        } else if stale_scope.no_longer_reported(existing_comment) {
+            resolved_existing_operation(
+                OPERATION_RESOLVE,
+                existing_comment,
+                Some(resolved_body(existing_comment)),
+                resolve_is_safe,
+            )
+        } else {
+            report.warnings.push(PlanWarning {
+                kind: "stale_existing_comment".to_string(),
+                message:
+                    "Existing RIPR comment no longer has a matching publishable recommendation."
+                        .to_string(),
+            });
+            PlanOperation {
+                operation: "delete".to_string(),
+                safe_to_publish: false,
+                dry_run: true,
+                source_collection: SOURCE_EXISTING_COMMENTS.to_string(),
+                source_id: existing_comment.comment_id.to_string(),
+                dedupe_key: existing_comment.dedupe_key.clone(),
+                placement: PlanPlacement {
+                    mode: "stale_existing".to_string(),
+                    ..existing_comment.placement.clone()
+                },
+                body: None,
+                existing_comment_id: Some(existing_comment.comment_id),
+                skip_reason: None,
+                blocked_reason: None,
+            }
+        };
+        report.operations.push(operation);
     }
 
     summarize(&mut report);
     report
+}
+
+/// What this run's guidance still says, for deciding whether an unmatched
+/// existing comment can be rewritten as no longer reported (#17596).
+///
+/// Fail closed: the rewrite states that RIPR no longer reports the gap, so it
+/// is planned only when the analysis completed, the guidance names neither
+/// the comment's key nor its line in any collection, and the disclosed
+/// `analysis_scope` covers the comment's file. That last part is the
+/// baseline's own predicate for reading absence as resolved (#9301), in its
+/// form for a reported gap: seams dropped by the cap, a seam ripr could not
+/// judge in the function the comment sits in (or one it cannot place outside
+/// that function, #20321), seams the staged scope or review budget skipped, a file that was not parsed or not analyzed, and a document with
+/// no scope disclosure all keep the comment a review-only `delete`. So does
+/// an outdated comment. A seam the run judged and found not actionable is
+/// the fixed gap itself and does not refuse.
+struct StaleScope<'a> {
+    complete: bool,
+    analysis_scope: PreparedAnalysisScope<'a>,
+    keys: BTreeSet<String>,
+    /// The `file:line` tail of each listed key (`ripr:<seam>:<file>:<line>`).
+    /// An edit can give a seam a new id on the same line, and a summary-only
+    /// item has no placement to compare.
+    key_locations: BTreeSet<String>,
+    lines: BTreeSet<(String, u64, String)>,
+}
+
+/// The part of a dedupe key after its seam id, when the key has one.
+fn key_location(dedupe_key: &str) -> Option<&str> {
+    dedupe_key
+        .splitn(3, ':')
+        .nth(2)
+        .filter(|tail| !tail.is_empty())
+}
+
+impl<'a> StaleScope<'a> {
+    fn from_guidance(guidance: &'a Value) -> Self {
+        let mut keys = BTreeSet::new();
+        let mut key_locations = BTreeSet::new();
+        let mut lines = BTreeSet::new();
+        for collection in ["comments", "summary_only", "suppressed"] {
+            for item in array_items(guidance, collection) {
+                if let Some(key) = string_field(item, "dedupe_key") {
+                    if let Some(location) = key_location(&key) {
+                        key_locations.insert(location.to_string());
+                    }
+                    keys.insert(key);
+                }
+                if let Some(placement) = placement_from_comment(item) {
+                    lines.insert((placement.path, placement.line, placement.side));
+                }
+            }
+        }
+        Self {
+            complete: guidance.get("status").and_then(Value::as_str) != Some("incomplete"),
+            analysis_scope: PreparedAnalysisScope::new(guidance.get("analysis_scope")),
+            keys,
+            key_locations,
+            lines,
+        }
+    }
+
+    /// Whether this run's guidance lists the comment's gap, by key or line.
+    fn still_listed(&self, comment: &ExistingComment) -> bool {
+        self.keys.contains(&comment.dedupe_key)
+            || key_location(&comment.dedupe_key)
+                .is_some_and(|location| self.key_locations.contains(location))
+            || self.lines.contains(&(
+                comment.placement.path.clone(),
+                comment.placement.line,
+                comment.placement.side.clone(),
+            ))
+    }
+
+    fn no_longer_reported(&self, comment: &ExistingComment) -> bool {
+        self.complete
+            && !comment.outdated
+            && !self.still_listed(comment)
+            && reported_gap_absence_not_evaluated_reason(
+                &self.analysis_scope,
+                &comment.placement.path,
+                comment.placement.line,
+            )
+            .is_none()
+    }
+}
+
+fn resolved_existing_operation(
+    operation: &str,
+    existing_comment: &ExistingComment,
+    body: Option<String>,
+    safe_to_publish: bool,
+) -> PlanOperation {
+    PlanOperation {
+        operation: operation.to_string(),
+        safe_to_publish,
+        dry_run: true,
+        source_collection: SOURCE_EXISTING_COMMENTS.to_string(),
+        source_id: existing_comment.comment_id.to_string(),
+        dedupe_key: existing_comment.dedupe_key.clone(),
+        placement: PlanPlacement {
+            mode: PLACEMENT_RESOLVED_EXISTING.to_string(),
+            ..existing_comment.placement.clone()
+        },
+        body,
+        existing_comment_id: Some(existing_comment.comment_id),
+        skip_reason: None,
+        blocked_reason: None,
+    }
+}
+
+/// The one-line body a comment is rewritten to once its gap is no longer
+/// reported: the earlier lead struck through, so a reviewer sees which
+/// request it was. The publish step adds the head commit and the marker.
+fn resolved_body(existing_comment: &ExistingComment) -> String {
+    let title = existing_comment
+        .body
+        .as_deref()
+        .and_then(gap_title_from_comment_body)
+        .filter(|title| !title.is_empty());
+    match title {
+        Some(title) => format!(
+            "~~**ripr: {}**~~ No longer reported.",
+            inline_prose_literal(&bounded_field(&title, TITLE_FIELD_CHAR_BUDGET))
+        ),
+        None => "~~**ripr gap**~~ No longer reported.".to_string(),
+    }
 }
 
 pub(crate) fn render_comment_publish_plan_json(
@@ -465,6 +643,15 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
                 ));
                 continue;
             }
+            if operation.source_collection == SOURCE_EXISTING_COMMENTS {
+                let what = if operation.operation == OPERATION_RESOLVE {
+                    "mark as no longer reported: existing RIPR comment"
+                } else {
+                    "keep (already marked as no longer reported): existing RIPR comment"
+                };
+                out.push_str(&format!("- {what} {}\n", code_span(&operation.dedupe_key)));
+                continue;
+            }
             out.push_str(&format!(
                 "- {} {} {}\n",
                 operation.operation,
@@ -524,6 +711,14 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
         .any(|operation| operation.operation == "delete")
     {
         out.push_str("- Stale cleanup is explicit and reviewable.\n");
+    } else if report
+        .operations
+        .iter()
+        .any(|operation| operation.source_collection == SOURCE_EXISTING_COMMENTS)
+    {
+        out.push_str(
+            "- Rewrites only RIPR comments whose gap is no longer reported; deletes nothing.\n",
+        );
     } else if report
         .operations
         .iter()
@@ -656,6 +851,10 @@ fn parse_existing_comments(
                 body: string_field(item, "body"),
                 outdated: item
                     .get("outdated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                resolved: item
+                    .get("resolved")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             },
@@ -808,13 +1007,13 @@ fn existing_comment_at_same_line<'a>(
 /// Upper bound, in UTF-8 bytes, of the body the generated workflow publishes
 /// for `body`. `output::pr_inline_comment_github::compact_body` (once the
 /// workflow's jq, #5409) wraps the full plan body with a bold line
-/// built from the gap title, the first Repair line, and the start or verify
-/// line (disjoint parts of `body`, so at most `body` again), plus fixed text
+/// built from the gap title, the first Repair line, the test facts, and the
+/// start or verify line (disjoint parts of `body`, so at most `body` again), plus fixed text
 /// and the dedupe key.
 fn projected_published_body_bytes(body: &str, dedupe_key: &str) -> usize {
     body.len()
         .saturating_mul(2)
-        .saturating_add(dedupe_key.len())
+        .saturating_add(super::pr_inline_comment_github::encode_marker_key(dedupe_key).len())
         .saturating_add(PUBLISHED_BODY_WRAPPER_BYTES)
 }
 
@@ -879,15 +1078,22 @@ fn summarize(report: &mut CommentPublishPlanReport) {
     report.summary.planned_update = count_operations(report, "update");
     report.summary.planned_keep = count_operations(report, "keep");
     report.summary.planned_delete = count_operations(report, "delete");
+    report.summary.planned_resolve = count_operations(report, OPERATION_RESOLVE);
     report.summary.skipped = report.skipped.len();
     report.summary.blocked = report.blocked.len();
+    // A plan with nothing to create or update is still worth publishing when
+    // it rewrites a comment whose gap is gone (#17596).
+    let safe_resolve = report
+        .operations
+        .iter()
+        .any(|operation| operation.operation == OPERATION_RESOLVE && operation.safe_to_publish);
     report.summary.safe_to_publish = report.mode == CommentMode::Inline
-        && report.summary.publishable > 0
+        && (report.summary.publishable > 0 || safe_resolve)
         && report.summary.blocked == 0
         && report
             .operations
             .iter()
-            .filter(|operation| operation.operation != "delete")
+            .filter(|operation| operation.source_collection != SOURCE_EXISTING_COMMENTS)
             .all(|operation| operation.safe_to_publish);
 }
 
@@ -1003,6 +1209,7 @@ fn card_body(item: &Value, include_verify: bool) -> String {
             why,
             repair_route.as_deref(),
             repair,
+            &gap_card_test_facts(item, repair),
             if include_verify {
                 NextStep::Verify(verify)
             } else {
@@ -1055,7 +1262,15 @@ fn card_body(item: &Value, include_verify: bool) -> String {
             .map(str::trim)
             .filter(|command| !command.is_empty())
             .map_or(NextStep::Verify("ripr agent verify"), NextStep::StartRepair);
-        return repair_card_body(title, changed, why, Some(route), &repair, next);
+        return repair_card_body(
+            title,
+            changed,
+            why,
+            Some(route),
+            &repair,
+            &seam_card_test_facts(item),
+            next,
+        );
     }
     let reason = string_field(item, "reason")
         .unwrap_or_else(|| "This changed-line guidance needs a bounded repair route.".to_string());
@@ -1065,8 +1280,92 @@ fn card_body(item: &Value, include_verify: bool) -> String {
         &reason,
         None,
         "Regenerate PR guidance from a gap ledger so this comment has a repair route.",
+        &[],
         NextStep::Verify("ripr review-comments --root . --base <base> --head <head>"),
     )
+}
+
+/// Heading of the card section naming where the new test goes (#20324).
+/// `pr_inline_comment_github::compact_body` copies its lines into the visible
+/// part of the comment.
+pub(super) const TEST_TO_ADD: &str = "Test to add";
+
+/// What a seam card's `comments.json` item says about the test to write: the
+/// function, the test file, a related test to follow and the assertion shape
+/// (#20324). A reviewer without ripr installed has only the comment to act
+/// on. Absent facts add no line; nothing is inferred here.
+fn seam_card_test_facts(item: &Value) -> Vec<String> {
+    let text = |pointer: &str| non_blank_at(item, pointer);
+    let mut facts = Vec::new();
+    if let Some(owner) = text("/owner") {
+        // The owner key starts with the seam's file, which the comment
+        // already sits on.
+        let name = text("/seam/file")
+            .and_then(|file| owner.strip_prefix(file))
+            .and_then(|rest| rest.strip_prefix("::"))
+            .filter(|name| !name.is_empty())
+            .unwrap_or(owner);
+        push_fact(&mut facts, "Function", name);
+    }
+    if let Some(file) =
+        text("/suggested_test/recommended_file").filter(|file| *file != "not_applicable")
+    {
+        push_fact(&mut facts, "Test file", file);
+    }
+    push_related_test(&mut facts, item);
+    if let Some(shape) = text("/suggested_test/assertion_shape") {
+        push_fact(&mut facts, "Assertion shape", shape);
+    }
+    facts
+}
+
+/// [`seam_card_test_facts`] for a gap-ledger card. The file comes from the
+/// repair route: `recommended_file` falls back to a test's name there. The
+/// assertion shape is added only when the Repair line does not already say it.
+fn gap_card_test_facts(item: &Value, repair: &str) -> Vec<String> {
+    let mut facts = Vec::new();
+    if let Some(file) = non_blank_at(item, "/repair_card/repair_route/target_file") {
+        push_fact(&mut facts, "Test file", file);
+    }
+    push_related_test(&mut facts, item);
+    if let Some(shape) = non_blank_at(item, "/suggested_test/assertion_shape")
+        .filter(|shape| *shape != repair.trim())
+    {
+        push_fact(&mut facts, "Assertion shape", shape);
+    }
+    facts
+}
+
+fn push_related_test(facts: &mut Vec<String>, item: &Value) {
+    let Some(name) = non_blank_at(item, "/suggested_test/related_test/name") else {
+        return;
+    };
+    let mut fact = format!("- Related test to follow: {}", fact_span(name));
+    if let Some(file) = non_blank_at(item, "/suggested_test/related_test/file") {
+        let line = item
+            .pointer("/suggested_test/related_test/line")
+            .and_then(Value::as_u64)
+            .filter(|line| *line > 0);
+        let place = line.map_or_else(|| file.to_string(), |line| format!("{file}:{line}"));
+        fact.push_str(&format!(" at {}", fact_span(&place)));
+    }
+    facts.push(fact);
+}
+
+fn push_fact(facts: &mut Vec<String>, label: &str, value: &str) {
+    facts.push(format!("- {label}: {}", fact_span(value)));
+}
+
+/// Repository text as one bounded, literal code span on one line.
+fn fact_span(value: &str) -> String {
+    code_span(&bounded_field(value, CODE_FIELD_CHAR_BUDGET))
+}
+
+fn non_blank_at<'a>(item: &'a Value, pointer: &str) -> Option<&'a str> {
+    item.pointer(pointer)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 /// The command a repair card closes with.
@@ -1085,6 +1384,7 @@ fn repair_card_body(
     why: &str,
     repair_route: Option<&str>,
     repair: &str,
+    test_facts: &[String],
     next: NextStep<'_>,
 ) -> String {
     // Every field may carry text from user source; each is bounded before it
@@ -1110,6 +1410,9 @@ fn repair_card_body(
     }
     body.push_str("\n\nRepair:\n");
     body.push_str(&bounded_field(repair.trim(), PROSE_FIELD_CHAR_BUDGET));
+    if !test_facts.is_empty() {
+        body.push_str(&format!("\n\n{TEST_TO_ADD}:\n{}", test_facts.join("\n")));
+    }
     match next {
         NextStep::Verify(verify) => {
             body.push_str("\n\nVerify:\n");

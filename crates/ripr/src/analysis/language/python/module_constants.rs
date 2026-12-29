@@ -36,10 +36,17 @@ use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
 use super::{PythonImport, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
+use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+mod imported_patch;
+mod module_stand_in;
+
+mod spelled_names;
+use spelled_names::names_spelled_as_data;
 
 /// A module-scope name bound once to a scalar literal and never rebound.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -71,9 +78,165 @@ pub(super) fn module_literal_constants(
     };
     statements
         .iter()
-        .filter_map(|stmt| literal_assignment(source, stmt))
+        .filter_map(|stmt| literal_assignment(source, stmt, false))
         .filter(|constant| stable.holds(&constant.name))
         .collect()
+}
+
+/// [`module_literal_constants`], also reading a constant bound to closed
+/// integer arithmetic (`GB = 1024**3`) as the integer it computes
+/// (`integer_expression.rs`, #17965). The owner facts use this reader, so a
+/// guard `size < GB` resolves like `size < 1073741824`. The module-constant
+/// edit pass keeps the literal-only reader: it replaces the changed literal
+/// itself, which an expression does not have.
+pub(super) fn module_constants_with_arithmetic(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+) -> Vec<PythonModuleConstant> {
+    let Some(stable) = StableNames::of(source, statements, false) else {
+        return Vec::new();
+    };
+    statements
+        .iter()
+        .filter_map(|stmt| literal_assignment(source, stmt, true))
+        .filter(|constant| stable.holds(&constant.name))
+        .collect()
+}
+
+/// A module-scope `NAME = Callee(...)` (or `NAME: T = Callee(...)`) nothing in
+/// the module rebinds: a module global holding the result of a call to a
+/// dotted name (`SUBJECT = Target(1)`, `SUBJECT = rules.Target.make(1)`).
+/// What the callee is stays for the reader to resolve against the test's own
+/// imports (#18811).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct PythonModuleInstance {
+    pub(super) name: String,
+    /// Dotted callee text, `Target` or `rules.Target.make`.
+    pub(super) callee: String,
+}
+
+/// A module-scope `class Sub(Base):` nothing in the module rebinds, with
+/// exactly one plain dotted base, no decorator or class keyword, and a body
+/// of only methods, `pass`, a docstring and plain attributes (#18811).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct PythonModuleSubclass {
+    pub(super) name: String,
+    /// Dotted base text, `Target` or `rules.Target`.
+    pub(super) base: String,
+    /// Every name the class body binds directly.
+    pub(super) defined: Vec<String>,
+}
+
+/// Dotted name of a plain `Name` or `Name.attr...` chain; any call, subscript
+/// or other expression in the chain reads as None.
+fn plain_dotted_name(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Name(name) => Some(name.id.to_string()),
+        Expr::Attribute(attribute) => plain_dotted_name(attribute.value.as_ref())
+            .map(|prefix| format!("{prefix}.{}", attribute.attr)),
+        _ => None,
+    }
+}
+
+/// The module-scope instance globals and plain subclasses of one parsed
+/// module that nothing in the module rebinds. Both empty when the module's
+/// bindings cannot be enumerated.
+pub(super) fn module_instance_facts(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+) -> (Vec<PythonModuleInstance>, Vec<PythonModuleSubclass>) {
+    let Some(stable) = StableNames::of(source, statements, false) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut instances = Vec::new();
+    let mut subclasses = Vec::new();
+    for statement in statements {
+        match statement {
+            Stmt::Assign(assign) => {
+                if let ([Expr::Name(name)], Expr::Call(call)) =
+                    (assign.targets.as_slice(), assign.value.as_ref())
+                    && stable.holds(name.id.as_str())
+                    && let Some(callee) = plain_dotted_name(call.func.as_ref())
+                {
+                    instances.push(PythonModuleInstance {
+                        name: name.id.to_string(),
+                        callee,
+                    });
+                }
+            }
+            Stmt::AnnAssign(assign) => {
+                if let (Expr::Name(name), Some(value)) =
+                    (assign.target.as_ref(), assign.value.as_deref())
+                    && let Expr::Call(call) = value
+                    && stable.holds(name.id.as_str())
+                    && let Some(callee) = plain_dotted_name(call.func.as_ref())
+                {
+                    instances.push(PythonModuleInstance {
+                        name: name.id.to_string(),
+                        callee,
+                    });
+                }
+            }
+            Stmt::ClassDef(class) => {
+                if let Some(subclass) = plain_subclass(class)
+                    && stable.holds(&subclass.name)
+                {
+                    subclasses.push(subclass);
+                }
+            }
+            _ => {}
+        }
+    }
+    (instances, subclasses)
+}
+
+/// The class when it has one plain dotted base, no decorator or keyword and a
+/// body that binds only methods and plain non-dunder attributes (`__init__`
+/// excepted): nothing else can change which method an instance runs.
+fn plain_subclass(class: &ast::StmtClassDef) -> Option<PythonModuleSubclass> {
+    if !class.decorator_list.is_empty() || !class.keywords.is_empty() {
+        return None;
+    }
+    let [base] = class.bases.as_slice() else {
+        return None;
+    };
+    let base = plain_dotted_name(base)?;
+    let mut defined = Vec::new();
+    for statement in &class.body {
+        match statement {
+            Stmt::FunctionDef(function) => defined.push(function.name.to_string()),
+            Stmt::AsyncFunctionDef(function) => defined.push(function.name.to_string()),
+            Stmt::Pass(_) => {}
+            Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_)) => {}
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    let Expr::Name(name) = target else {
+                        return None;
+                    };
+                    defined.push(name.id.to_string());
+                }
+            }
+            Stmt::AnnAssign(assign) => {
+                let Expr::Name(name) = assign.target.as_ref() else {
+                    return None;
+                };
+                defined.push(name.id.to_string());
+            }
+            _ => return None,
+        }
+    }
+    let dunder = |name: &String| name.starts_with("__") && name.ends_with("__");
+    if defined
+        .iter()
+        .any(|name| dunder(name) && name != "__init__")
+    {
+        return None;
+    }
+    Some(PythonModuleSubclass {
+        name: class.name.to_string(),
+        base,
+        defined,
+    })
 }
 
 /// The module-scope names bound once to a call result (`response =
@@ -120,6 +283,45 @@ pub(super) fn module_rebound_names(source: &str, statements: &[Stmt]) -> Vec<Str
     names.sort();
     names.dedup();
     names
+}
+
+/// Callback names in `setattr(obj, "field", callback)` that still have one
+/// module binding (#19110). For value-reference disclosure only, treat a
+/// literal store as `obj.field = callback`. The ordinary credit checks still
+/// see `setattr` as a dynamic writer.
+pub(super) fn literal_setattr_callbacks(source: &str, statements: &[Stmt]) -> BTreeSet<String> {
+    let mut callbacks = BTreeSet::new();
+    if !source.contains("setattr") {
+        return callbacks;
+    }
+    let mut scanned = source.as_bytes().to_vec();
+    let mut attributes = Vec::new();
+    visit_exprs_in_statements(statements, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Name(func) = call.func.as_ref()
+            && func.id.as_str() == "setattr"
+            && call.keywords.is_empty()
+            && let [Expr::Name(_), field, Expr::Name(callback)] = call.args.as_slice()
+            && let Some(attribute) = string_constant(field)
+            && !attribute.starts_with("__")
+            && let Some(bytes) = scanned.get_mut(usize::from(func.start())..usize::from(func.end()))
+        {
+            // Mask only this parsed callee. Every other writer, including
+            // setattr with an unknown attribute, still makes the scan opaque.
+            bytes.fill(b'_');
+            attributes.push(attribute);
+            callbacks.insert(callback.id.to_string());
+        }
+    });
+    if !callbacks.is_empty() {
+        let Ok(scanned) = std::str::from_utf8(&scanned) else {
+            return BTreeSet::new();
+        };
+        let mut facts = ModuleBindingFacts::of(scanned, statements);
+        facts.attributes.extend(attributes);
+        callbacks.retain(|name| facts.unbound("setattr") && facts.bound_once(name));
+    }
+    callbacks
 }
 
 /// A module-scope `NAME = <value>` binding nothing in the module rebinds,
@@ -459,6 +661,7 @@ pub(super) struct ModuleBindingFacts {
     counts: std::collections::HashMap<String, usize>,
     rebound: std::collections::HashSet<String>,
     attributes: std::collections::HashSet<String>,
+    star_import: bool,
     opaque: bool,
 }
 
@@ -480,6 +683,7 @@ impl ModuleBindingFacts {
                 .chain(walrus_target_names(source).into_iter().map(str::to_string))
                 .collect(),
             attributes: assigned_attribute_names(statements).into_iter().collect(),
+            star_import: bindings.opaque,
             opaque: bindings.opaque || writes_namespace_dynamically(source),
         }
     }
@@ -499,6 +703,20 @@ impl ModuleBindingFacts {
             && !self.rebound.contains(name)
             && !self.may_assign_attribute(name)
             && !self.counts.contains_key(name)
+    }
+
+    /// Whether a builtin name stays the builtin even in a module that may write
+    /// its namespace: such a write has to spell the name as data. `source` is
+    /// the text these facts were read from.
+    pub(super) fn never_replaces(&self, source: &str, name: &str) -> bool {
+        !self.star_import
+            && !self.rebound.contains(name)
+            && !self.attributes.contains(name)
+            && !self.attributes.contains("*")
+            && !self.counts.contains_key(name)
+            && !names_spelled_as_data(source)
+                .iter()
+                .any(|spelled| spelled == name)
     }
 
     /// Whether an attribute may be replaced, even with its receiver still bound.
@@ -609,6 +827,11 @@ pub(super) struct PythonTestRebinding {
     /// Shared by every test of the module: a per-test copy made a file with N
     /// tests hold N copies of N names (quadratic memory and sort time).
     pub(super) module_names: Arc<Vec<String>>,
+    /// The imported names this test calls after its module replaced them for
+    /// good, when the test can read nothing but those calls; empty for every
+    /// other test (`module_stand_in.rs`, #21626).
+    #[serde(default)]
+    pub(super) module_stand_ins: Vec<String>,
     /// Every name the test's module binds at least once (imports, `def`,
     /// `class`, assignments, loop and `with` targets), so a builtin it replaces
     /// is visible even when bound a single time.
@@ -619,6 +842,10 @@ pub(super) struct PythonTestRebinding {
     /// The module's bindings cannot be enumerated (a star import, a dynamic
     /// namespace writer, a module-scope `match`): no builtin name is trusted.
     pub(super) module_opaque: bool,
+    /// Names the code of the test's own file outside its tests may replace
+    /// (#22176, `bound_receiver_guard/replacing_setup.rs`).
+    #[serde(default)]
+    pub(super) setup_replacements: Arc<super::bound_receiver_guard::SetupReplacements>,
     /// Attribute names the test file assigns anywhere (`pricing.LIMIT = 5`),
     /// plus `*` when it names a dynamic namespace writer (`setattr`,
     /// `sys.modules`, ...); either can rewrite another module's constant at
@@ -634,18 +861,26 @@ pub(super) struct PythonTestRebinding {
     /// `missing_input` fails closed on it): an autouse fixture, `pytestmark`,
     /// a setup or teardown hook, a module-level call, or a `conftest.py` on
     /// the directory chain that declares a fixture or hook. Decided by
-    /// existence, never by reading what that code calls.
+    /// existence, never by reading what that code calls. Also set for a test
+    /// that can name a definition of its own file when that file defines a
+    /// function with an assertion-like name or an ordinary test-class method
+    /// (`admission::mark_helper_reach`, #19567).
     pub(super) implicit_reach: bool,
     /// The setup half of `implicit_reach` (#19567): code the runner executes
     /// around the test without the test body naming it (an autouse fixture,
     /// `pytestmark`, a setup or teardown hook, a `pytest_*` hook, a plugin,
     /// a star import, a module-level effect, a fixture-declaring
-    /// `conftest.py`). It leaves out the helper heuristics `implicit_reach`
-    /// also counts, a function with an assertion-like name and an ordinary
-    /// test-class method, which run only when a test calls them. For rules
-    /// that ask whether setup can change a value before the test's own lines.
+    /// `conftest.py`). It leaves out the per-test helper half of
+    /// `implicit_reach`. For rules that ask whether setup can change a value
+    /// before the test's own lines.
     #[serde(default)]
     pub(super) setup_reach: bool,
+    /// The helper half of `implicit_reach` is set for helper calls alone that
+    /// this test now holds as statements: as rewritten, it names no definition
+    /// of its own file, or that file defines no other helper (`helper_inline`,
+    /// #22204).
+    #[serde(default)]
+    pub(super) helper_reach_inlined: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
@@ -657,11 +892,23 @@ pub(super) struct PythonTestRebinding {
     /// test may assert on a stand-in rather than the changed code. Filled by
     /// the workspace pass.
     pub(super) fixture_substitution: bool,
+    /// The attribute stores around the test (`attribute_store.rs`, #20401).
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) around_stores: super::attribute_store::AroundStores,
+    /// The test requests monkeypatch and its inspected fixture scope leaves the builtin in place.
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) builtin_monkeypatch: bool,
     /// The test module's own scalar-literal constants: bound once at module
     /// scope, never `global`-rebound or attribute-assigned (#10707). Shared by
     /// every test of the module.
     #[serde(default)]
     pub(super) module_constants: Arc<Vec<PythonModuleConstant>>,
+    /// Module-scope names bound once to an explicit `pytest.approx(..., rel=`
+    /// / `abs=` band (#17967). Shared by every test of the module.
+    #[serde(default)]
+    pub(super) module_approx_bands: Arc<Vec<PythonModuleConstant>>,
     /// Attribute names another workspace file assigns on this test's module
     /// (`conftest.py` doing `module.TH = 49`), or `*` when a write cannot
     /// name the module or attribute (#11424). Empty until the workspace pass.
@@ -673,6 +920,25 @@ pub(super) struct PythonTestRebinding {
     /// by every test of the module.
     #[serde(default)]
     pub(super) outside_test_names: Option<Arc<Vec<String>>>,
+    /// The same without the bodies of helpers whose every call in this file
+    /// was written into its tests (`helper_inline`, #22204). `None` when there
+    /// is no such helper. Another file may still call one.
+    #[serde(default)]
+    pub(super) names_outside_read_helpers: Option<Arc<Vec<String>>>,
+    /// Every part of a module or name that an import statement of the file
+    /// spells, at any depth, relative ones resolved: `tests`, `test_core` and
+    /// `verify` for `from .test_core import verify` in `tests/` (#22204).
+    /// Shared by every test of the module.
+    #[serde(default)]
+    pub(super) import_parts: Arc<Vec<String>>,
+    /// The module's own instance globals (`SUBJECT = Target()`), bound once
+    /// and never rebound (#18811). Shared by every test of the module.
+    #[serde(default)]
+    pub(super) module_instances: Arc<Vec<PythonModuleInstance>>,
+    /// The module's own plain single-base classes, bound once (#18811).
+    /// Shared by every test of the module.
+    #[serde(default)]
+    pub(super) module_subclasses: Arc<Vec<PythonModuleSubclass>>,
     /// Names the test's file binds outside its test functions to code a test
     /// can run (#19567 review): a `def`, a `class`, or a module- or
     /// class-level assignment whose value is not a plain literal (an alias,
@@ -688,16 +954,22 @@ pub(super) struct PythonTestRebinding {
     pub(super) helpers_wired: bool,
     /// Names the module rewrites by a route that is not a plain rebinding
     /// statement: an assigned attribute (`mod.Stats = Other`), or, when the
-    /// module writes its namespace dynamically, any name the file spells in a
-    /// string (`globals()["Stats"] = ...`, `patch("m.Stats")`) or as a keyword
-    /// (`globals().update(Stats=...)`). Shared by every test of the module
-    /// (#19072).
+    /// module writes its namespace dynamically, any name the file spells as a
+    /// keyword (`globals().update(Stats=...)`) or in a string
+    /// (`globals()["Stats"] = ...`, `patch("m.Stats")`), less a mention in an
+    /// expected repr or a message where every write spells its target
+    /// (#22161). Shared by every test of the module (#19072).
     #[serde(default)]
     pub(super) rewritten_names: Arc<Vec<String>>,
     /// The module binds names the walk cannot enumerate (a star import or a
     /// module-scope `match`), so any imported name may have been replaced.
     #[serde(default)]
     pub(super) unenumerable_bindings: bool,
+    /// The module's own `NAME = TestClient(app)` clients that nothing in the
+    /// module replaces and no fixture that runs in this test can patch
+    /// (#20397). Empty until read, which identifies no application.
+    #[serde(default)]
+    pub(super) module_route_clients: Arc<Vec<super::route_client::ModuleRouteClient>>,
 }
 
 impl PythonTestRebinding {
@@ -724,6 +996,14 @@ impl PythonTestRebinding {
                 .foreign_attributes
                 .iter()
                 .any(|written| written == name)
+    }
+
+    /// Whether another workspace file imports this test's module, and so can
+    /// reach its module-level objects (#20397 review).
+    pub(super) fn imported_by_another_file(&self) -> bool {
+        self.foreign_attributes
+            .iter()
+            .any(|attribute| attribute == IMPORTED_BY_ANOTHER_FILE)
     }
 
     /// Whether the test file may assign attribute `name` on another module,
@@ -763,23 +1043,34 @@ pub(super) fn python_test_rebinding(
         opaque: locals.is_none() || contains_nested_scope(body) || body_text.contains(":="),
         names: locals.unwrap_or_default(),
         module_names: Arc::default(),
+        module_stand_ins: Vec::new(),
         module_bound: Arc::default(),
         noncallable_literals: Arc::default(),
         module_opaque: false,
+        setup_replacements: Arc::default(),
         attributes: Arc::default(),
         edited_in_diff: false,
         implicit_reach: false,
         setup_reach: false,
+        helper_reach_inlined: false,
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,
+        around_stores: Default::default(),
+        builtin_monkeypatch: false,
         module_constants: Arc::default(),
+        module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),
         outside_test_names: None,
+        names_outside_read_helpers: None,
+        import_parts: Arc::default(),
+        module_instances: Arc::default(),
+        module_subclasses: Arc::default(),
         helper_names: Arc::default(),
         helpers_wired: false,
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
+        module_route_clients: Arc::default(),
     }
 }
 
@@ -817,9 +1108,10 @@ fn final_literal_names(statements: &[Stmt], globals: &[String], source: &str) ->
 /// assigns, and constructs that bind names the walk cannot enumerate.
 /// Computed once per module.
 pub(super) fn with_module_rebinding(
-    source: &str,
+    source: &SourceText<'_>,
     statements: &[Stmt],
     module_constants: &[PythonModuleConstant],
+    module_approx_bands: &[PythonModuleConstant],
     tests: &mut [PythonTest],
 ) {
     if tests.is_empty() {
@@ -850,6 +1142,12 @@ pub(super) fn with_module_rebinding(
     module_names.sort();
     module_names.dedup();
     let module_names = Arc::new(module_names);
+    let mut stand_ins_called = if module.opaque || dynamic {
+        Vec::new()
+    } else {
+        module_stand_in::stand_ins_called(source, statements, &counts, &globals, &attributes, tests)
+    }
+    .into_iter();
     // `collect_scope_bindings` does not record `:=` targets, and a module
     // statement such as `if TypeError := Exception: pass` binds a module
     // name. Every walrus target in the source is counted as bound: a
@@ -862,6 +1160,10 @@ pub(super) fn with_module_rebinding(
     let attributes = Arc::new(attributes);
     let noncallable_literals = Arc::new(final_literal_names(statements, &globals, source));
     let module_constants = Arc::new(module_constants.to_vec());
+    let module_approx_bands = Arc::new(module_approx_bands.to_vec());
+    let (module_instances, module_subclasses) = module_instance_facts(source, statements);
+    let module_instances = Arc::new(module_instances);
+    let module_subclasses = Arc::new(module_subclasses);
     let mut rewritten_names = assigned_attribute_names(statements);
     // A module-scope walrus (`(Stats := Other)`, also inside an `if` test or
     // a comprehension) rebinds the module name; the scan cannot place a
@@ -875,12 +1177,16 @@ pub(super) fn with_module_rebinding(
     let rewritten_names = Arc::new(rewritten_names);
     for test in tests {
         let rebinding = &mut test.constant_rebinding;
+        rebinding.module_instances = Arc::clone(&module_instances);
+        rebinding.module_subclasses = Arc::clone(&module_subclasses);
         rebinding.module_constants = Arc::clone(&module_constants);
+        rebinding.module_approx_bands = Arc::clone(&module_approx_bands);
         rebinding.noncallable_literals = Arc::clone(&noncallable_literals);
         rebinding.opaque |= module.opaque || dynamic;
         rebinding.names.sort();
         rebinding.names.dedup();
         rebinding.module_names = Arc::clone(&module_names);
+        rebinding.module_stand_ins = stand_ins_called.next().unwrap_or_default();
         rebinding.module_opaque = module.opaque || dynamic;
         rebinding.unenumerable_bindings = module.opaque;
         rebinding.rewritten_names = Arc::clone(&rewritten_names);
@@ -939,6 +1245,9 @@ pub(super) fn apply_foreign_module_attribute_writes(
     }
 }
 
+/// Stands in a foreign attribute list for "another file imports this module".
+pub(super) const IMPORTED_BY_ANOTHER_FILE: &str = "<imported>";
+
 /// Writes of `<module>.<attr>` in `statements`: attribute assignment,
 /// `setattr(<mod>, "NAME", ...)`, and `monkeypatch.setattr` (#11424).
 pub(super) fn module_attribute_writes(
@@ -952,6 +1261,79 @@ pub(super) fn module_attribute_writes(
             collect_setattr_write(call, imports, &mut writes);
         }
     });
+    // #20397 review: a file that imports a module can reach every object in
+    // it (`from test_main import client` then `client.__init__(fake)`), which
+    // no attribute write shows. Record the import under a marker no
+    // identifier can equal; only readers that ask for it see it.
+    let mut modules: Vec<String> = Vec::new();
+    for import in imports {
+        modules.push(imported_module_path(import));
+        modules.push(import.source_module.clone());
+    }
+    // An import inside a function, an `if`, a `try` or a `with` reaches the
+    // module the same way, and the top-level import list does not hold it.
+    visit_statements(statements, &mut |stmt| match stmt {
+        Stmt::Import(import) => {
+            modules.extend(import.names.iter().map(|alias| alias.name.to_string()));
+        }
+        Stmt::ImportFrom(import) => {
+            let source = import
+                .module
+                .as_ref()
+                .map(|module| module.to_string())
+                .unwrap_or_default();
+            // A star import names its source module only: `*` as a module
+            // would stand for every module and withhold every test's client.
+            for alias in import
+                .names
+                .iter()
+                .filter(|alias| alias.name.as_str() != "*")
+            {
+                modules.push(alias.name.to_string());
+                modules.push(format!("{source}.{}", alias.name));
+            }
+            modules.push(source);
+        }
+        _ => {}
+    });
+    // `import_module("tests.test_app")` and `__import__(..)` import by text;
+    // a name that is not a literal may be any module.
+    visit_exprs_in_statements(statements, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let Some(func) = expr_full_name(call.func.as_ref()) else {
+            return;
+        };
+        let dynamic = ["import_module", "__import__"]
+            .iter()
+            .any(|name| func == *name || func.ends_with(&format!(".{name}")));
+        if dynamic {
+            modules.push(
+                call.args
+                    .first()
+                    .and_then(string_constant)
+                    .unwrap_or_else(|| "*".to_string()),
+            );
+        }
+    });
+    let last_segments: Vec<String> = modules
+        .iter()
+        .filter_map(|module| module.rsplit('.').next())
+        .map(str::to_string)
+        .collect();
+    modules.extend(last_segments);
+    modules.sort();
+    modules.dedup();
+    for module in modules {
+        let module = module.trim_start_matches('.').to_string();
+        if !module.is_empty() {
+            writes.push(PythonModuleAttributeWrite {
+                module,
+                attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
+            });
+        }
+    }
     writes.sort_by(|left, right| {
         left.module
             .cmp(&right.module)
@@ -1123,7 +1505,13 @@ fn imported_module_path(import: &PythonImport) -> String {
 }
 
 pub(super) fn visit_exprs_in_statements(statements: &[Stmt], visit: &mut impl FnMut(&Expr)) {
-    visit_statements(statements, &mut |stmt| match stmt {
+    visit_statements(statements, &mut |stmt| visit_statement_exprs(stmt, visit));
+}
+
+/// Visit the expressions `stmt` itself holds: a compound statement's header,
+/// not the statements of its nested blocks.
+pub(super) fn visit_statement_exprs(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
+    match stmt {
         Stmt::FunctionDef(function) => {
             for decorator in &function.decorator_list {
                 walk_expr(decorator, visit);
@@ -1223,7 +1611,7 @@ pub(super) fn visit_exprs_in_statements(statements: &[Stmt], visit: &mut impl Fn
         }
         Stmt::Match(stmt) => walk_expr(&stmt.subject, visit),
         _ => {}
-    });
+    }
 }
 
 pub(super) fn walk_arguments(args: &ast::Arguments, visit: &mut impl FnMut(&Expr)) {
@@ -1442,6 +1830,14 @@ fn function_scope_names(args: &ast::Arguments, body: &[Stmt]) -> Option<Vec<Stri
     Some(locals.names)
 }
 
+/// Whether `name` is bound exactly once in this function's own scope
+/// (parameters included), or false when the scope binds names the walk
+/// cannot enumerate (#17967).
+pub(super) fn function_binds_name_once(args: &ast::Arguments, body: &[Stmt], name: &str) -> bool {
+    function_scope_names(args, body)
+        .is_some_and(|names| names.iter().filter(|bound| bound.as_str() == name).count() == 1)
+}
+
 /// Whether a function or class body at any depth may bind `name` itself, so
 /// the name read there need not be the module's binding. A body whose
 /// bindings cannot be enumerated counts as binding it.
@@ -1519,6 +1915,19 @@ fn contains_nested_scope(statements: &[Stmt]) -> bool {
 /// code, so its text still counts, and a module the lexer rejects falls back
 /// to the whole-text scan. A false match only leaves constants unresolved.
 fn writes_namespace_dynamically(source: &str) -> bool {
+    // In unescaped ASCII, a writer name in an identifier, string, f-string
+    // or the lexer-error fallback must be present verbatim. A spaced
+    // sys . modules access still contains sys. Keep the lexer authoritative
+    // for all potential matches, escapes and non-ASCII input.
+    if source.is_ascii()
+        && !source.contains('\\')
+        && !source.contains("sys")
+        && !DYNAMIC_NAMESPACE_WRITERS
+            .iter()
+            .any(|name| source.contains(name))
+    {
+        return false;
+    }
     let mut tokens = Vec::new();
     for result in lex(source, Mode::Module) {
         match result {
@@ -1526,6 +1935,9 @@ fn writes_namespace_dynamically(source: &str) -> bool {
             Err(_) => return writes_namespace_in_text(source),
         }
     }
+    let patch_reachable = patch_writer_reachable(&tokens)
+        || imported_patch::patch_called_as_mock(&tokens)
+        || imported_patch::patch_read_from_import(&tokens, source);
     // 0: nothing pending, 1: just read `sys`, 2: just read `sys.`.
     let mut after_sys = 0;
     // An `import` statement binds a name; it writes nothing (#11102).
@@ -1554,6 +1966,7 @@ fn writes_namespace_dynamically(source: &str) -> bool {
                     .is_some_and(|(previous, _)| matches!(previous, Tok::Def | Tok::Class)) => {}
             Tok::Name { name } => {
                 if (DYNAMIC_NAMESPACE_WRITERS.contains(&name.as_str())
+                    && (name != "patch" || patch_reachable)
                     && !unpacked_attribute_copy(&tokens, index))
                     || (after_sys == 2 && name == "modules")
                 {
@@ -1577,13 +1990,23 @@ fn writes_namespace_dynamically(source: &str) -> bool {
                     && !value.trim().contains(char::is_whitespace)
                     && value
                         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .any(|part| DYNAMIC_NAMESPACE_WRITERS.contains(&part)) =>
+                        .any(|part| {
+                            DYNAMIC_NAMESPACE_WRITERS.contains(&part)
+                                && (part != "patch" || patch_reachable)
+                        }) =>
             {
                 return true;
             }
             Tok::String { kind, .. } if kind.is_any_fstring() => {
                 let text = &source[usize::from(range.start())..usize::from(range.end())];
-                if writes_namespace_in_text(text) {
+                // `f"{self.patch}"` reads an attribute; it is a writer only
+                // where `patch` can be mock's.
+                let writes = DYNAMIC_NAMESPACE_WRITERS
+                    .iter()
+                    .filter(|identifier| patch_reachable || **identifier != "patch")
+                    .any(|identifier| mentions_identifier(text, identifier))
+                    || text.contains("sys.modules");
+                if writes {
                     return true;
                 }
             }
@@ -1593,6 +2016,71 @@ fn writes_namespace_dynamically(source: &str) -> bool {
         line_start = false;
     }
     false
+}
+
+/// Whether `patch` can be `unittest.mock.patch` (or a `mock` / pytest-mock
+/// patcher) in this module (#18112): an import binds the name `patch`, a star
+/// import may, or the module names `mock`, `mocker` or a dynamic importer.
+/// [`imported_patch`] adds the `patch` read off a name an import binds, and the
+/// one called on a dotted target such as `"demo.LIMIT"` off any receiver.
+/// Otherwise `patch` is only a module-local name (a parameter, `def`,
+/// attribute or dict key such as `version.patch`) and writes nothing.
+///
+/// A statement can start after a suite colon on the same line
+/// (`if True: from helpers import patch`, `try: import patch`), so a colon
+/// also opens a statement. A colon elsewhere (a dict, slice, annotation or
+/// lambda) cannot be followed by `import` or by a statement-opening `from`,
+/// and a stray match only keeps `patch` a writer (#18337).
+fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
+    let mut in_import = false;
+    let mut line_start = true;
+    for (token, _) in tokens {
+        match token {
+            Tok::Newline | Tok::Semi => {
+                in_import = false;
+                line_start = true;
+                continue;
+            }
+            Tok::Colon if !in_import => {
+                line_start = true;
+                continue;
+            }
+            Tok::Indent | Tok::Dedent => continue,
+            Tok::Import | Tok::From if line_start => in_import = true,
+            Tok::Star if in_import => return true,
+            Tok::Name { name } => {
+                if (in_import && name == "patch") || names_patch_source(name) {
+                    return true;
+                }
+            }
+            // A dotted string (`locate('importlib.import_module')`) and an
+            // f-string's expressions (`f"{__import__('unittest.mock')...}"`)
+            // can name the same sources; a stray word only keeps `patch` a
+            // writer (review on #18337).
+            Tok::String { value, .. }
+                if value
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(names_patch_source) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        line_start = false;
+    }
+    false
+}
+
+/// A name through which `patch` can be mock's: a mock marker or a dynamic
+/// importer that can load `unittest.mock` or a module re-exporting it.
+fn names_patch_source(name: &str) -> bool {
+    is_mock_marker(name) || matches!(name, "importlib" | "__import__" | "import_module")
+}
+
+/// `mock`, `mocker` or a pytest-mock fixture spelled `*mocker`
+/// (`class_mocker`, `session_mocker`, `module_mocker`, `package_mocker`).
+fn is_mock_marker(name: &str) -> bool {
+    name == "mock" || name.ends_with("mocker")
 }
 
 /// Whether the `__dict__` or `vars` name token at `index` is the whole
@@ -1679,41 +2167,6 @@ pub(super) fn assigned_attributes(source: &str) -> Option<Vec<String>> {
 
 pub(super) fn assigned_attribute_names(statements: &[Stmt]) -> Vec<String> {
     assigned_attribute_targets(statements, &|attribute| Some(attribute.attr.to_string()))
-}
-
-/// Every word the source spells inside a string literal, and every name it
-/// spells as a keyword argument or assignment target: the names a dynamic
-/// namespace write can carry as data (`globals()["Stats"]`, `update(Stats=...)`).
-fn names_spelled_as_data(source: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    for result in lex(source, Mode::Module) {
-        match result {
-            Ok((token, _)) => tokens.push(token),
-            Err(_) => {
-                return source
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                    .filter(|word| !word.is_empty())
-                    .map(str::to_string)
-                    .collect();
-            }
-        }
-    }
-    let mut names = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        match token {
-            Tok::String { value, .. } => names.extend(
-                value
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                    .filter(|word| !word.is_empty())
-                    .map(str::to_string),
-            ),
-            Tok::Name { name } if matches!(tokens.get(index + 1), Some(Tok::Equal)) => {
-                names.push(name.to_string());
-            }
-            _ => {}
-        }
-    }
-    names
 }
 
 /// The names the module uses other than to import them or to construct them
@@ -1881,7 +2334,11 @@ fn attribute_target_names(
     }
 }
 
-fn literal_assignment(source: &SourceText<'_>, stmt: &Stmt) -> Option<PythonModuleConstant> {
+fn literal_assignment(
+    source: &SourceText<'_>,
+    stmt: &Stmt,
+    arithmetic: bool,
+) -> Option<PythonModuleConstant> {
     let (target, value) = match stmt {
         Stmt::Assign(assign) => match assign.targets.as_slice() {
             [target] => (target, assign.value.as_ref()),
@@ -1895,9 +2352,14 @@ fn literal_assignment(source: &SourceText<'_>, stmt: &Stmt) -> Option<PythonModu
     let Expr::Name(name) = target else {
         return None;
     };
+    let text = text_for_range(source, value.range());
     Some(PythonModuleConstant {
         name: name.id.to_string(),
-        value: literal_value(&text_for_range(source, value.range()))?,
+        value: literal_value(&text).or_else(|| {
+            arithmetic
+                .then(|| super::integer_expression::folded_integer(&text))
+                .flatten()
+        })?,
         line: line_for_range_start(source, stmt.range()),
     })
 }
@@ -1973,6 +2435,14 @@ pub(super) fn module_tuple_elements(
         .collect()
 }
 
+/// `name` is bound exactly once in the scope that owns `statements` (its own
+/// `def`, say) and the walk can enumerate every binding there (#18811).
+pub(super) fn scope_binds_once(statements: &[Stmt], name: &str) -> bool {
+    let mut bindings = ScopeBindings::default();
+    collect_scope_bindings(statements, &mut bindings);
+    !bindings.opaque && bindings.names.iter().filter(|bound| *bound == name).count() == 1
+}
+
 /// Every binding of a name in one scope, counted per occurrence. `opaque`
 /// marks a construct that can bind names this walk does not enumerate.
 #[derive(Default)]
@@ -2027,10 +2497,12 @@ fn collect_scope_bindings(statements: &[Stmt], out: &mut ScopeBindings) {
                 collect_scope_bindings(&stmt.orelse, out);
             }
             Stmt::While(stmt) => {
+                opaque_on_walrus(&stmt.test, out);
                 collect_scope_bindings(&stmt.body, out);
                 collect_scope_bindings(&stmt.orelse, out);
             }
             Stmt::If(stmt) => {
+                opaque_on_walrus(&stmt.test, out);
                 collect_scope_bindings(&stmt.body, out);
                 collect_scope_bindings(&stmt.orelse, out);
             }
@@ -2077,9 +2549,17 @@ fn collect_scope_bindings(statements: &[Stmt], out: &mut ScopeBindings) {
             // Case patterns capture names in forms this walk does not
             // enumerate, so a `match` in scope resolves nothing.
             Stmt::Match(_) => out.opaque = true,
+            Stmt::Expr(stmt) => opaque_on_walrus(&stmt.value, out),
             _ => {}
         }
     }
+}
+
+/// A named expression binds a name this walk does not enumerate.
+fn opaque_on_walrus(expr: &Expr, out: &mut ScopeBindings) {
+    walk_expr(expr, &mut |inner| {
+        out.opaque |= matches!(inner, Expr::NamedExpr(_));
+    });
 }
 
 fn collect_try_bindings(
@@ -2130,7 +2610,7 @@ fn collect_target_names(target: &Expr, out: &mut ScopeBindings) {
 }
 
 /// Every name any function or class body in the module declares global.
-fn collect_global_declarations(statements: &[Stmt], out: &mut Vec<String>) {
+pub(super) fn collect_global_declarations(statements: &[Stmt], out: &mut Vec<String>) {
     visit_statements(statements, &mut |stmt| {
         if let Stmt::Global(global) = stmt {
             out.extend(global.names.iter().map(ToString::to_string));

@@ -222,6 +222,12 @@ fn unmodeled_shapes_read_infection_unknown_and_never_a_packet() -> Result<(), St
         ),
         ("noop", "  return n;", "  return n + 0;", "arithmetic_noop"),
         (
+            "respell",
+            "  return n === 5;",
+            "  return n === 5.0;",
+            "literal_respell",
+        ),
+        (
             "floor-factor",
             "  return Math.floor(n * 0.9);",
             "  return Math.floor(n * 0.8);",
@@ -286,6 +292,94 @@ fn rounded_multiplier_edits_keep_exact_checks_and_ordinary_packets() -> Result<(
     )?;
     assert_eq!(ordinary.class, ExposureClass::WeaklyExposed);
     assert!(!ordinary.activation.missing_discriminators.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_exact_floor_assertion_needs_a_distinguishing_input() -> Result<(), String> {
+    let old = "  return Math.floor(amount * 0.9);";
+    let new = "  return Math.floor(amount * 0.8);";
+    let source = format!("export function price(amount: number) {{\n{new}\n}}\n");
+    let exact = weak_test("price(2)").replace("toBeGreaterThan(0)", "toBe(1)");
+    let same = finding_for("floor-pinned-same", &source, 2, old, new, &exact)?;
+    assert_eq!(same.class, ExposureClass::InfectionUnknown);
+    assert!(same.activation.missing_discriminators.is_empty());
+    let reverse = finding_for(
+        "floor-reverse",
+        &source.replace(new, old),
+        2,
+        new,
+        old,
+        &exact,
+    )?;
+    assert_eq!(reverse.class, ExposureClass::InfectionUnknown);
+
+    let mixed = exact.replace("toBe(1);", "toBe(1); expect(price(20)).toBe(18);");
+    let separated = finding_for("floor-split", &source, 2, old, new, &mixed)?;
+    assert_eq!(separated.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn close_floor_factors_can_separate_at_the_safe_integer_limit() -> Result<(), String> {
+    let old = "  return Math.floor(amount * 0.9);";
+    let new = "  return Math.floor(amount * 0.9000000000000001);";
+    let source = format!("export function price(amount: number) {{\n{new}\n}}\n");
+    let exact = weak_test("price(2)").replace("toBeGreaterThan(0)", "toBe(1)");
+    let same = finding_for("floor-close", &source, 2, old, new, &exact)?;
+    assert_eq!(same.class, ExposureClass::InfectionUnknown);
+    assert!(same.activation.missing_discriminators.is_empty());
+
+    let far = weak_test("price(9007199254740991)")
+        .replace("toBeGreaterThan(0)", "toBe(8106479329266892)");
+    let distinct = finding_for("floor-close-limit", &source, 2, old, new, &far)?;
+    assert_eq!(distinct.class, ExposureClass::Exposed);
+
+    // These products agree even at MAX_SAFE_INTEGER, but differ at 2^52.
+    let old = "  return Math.floor(amount * 0.3);";
+    let new = "  return Math.floor(amount * 0.30000000000000004);";
+    let source = format!("export function price(amount: number) {{\n{new}\n}}\n");
+    let at_two = weak_test("price(2)").replace("toBeGreaterThan(0)", "toBe(0)");
+    let same = finding_for("floor-close-third", &source, 2, old, new, &at_two)?;
+    assert_eq!(same.class, ExposureClass::InfectionUnknown);
+    let power = weak_test("price(4503599627370496)")
+        .replace("toBeGreaterThan(0)", "toBe(1351079888211148)");
+    let distinct = finding_for("floor-close-power", &source, 2, old, new, &power)?;
+    assert_eq!(distinct.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn floor_probes_require_an_isolated_unshadowed_call() -> Result<(), String> {
+    let old = "  return Math.floor(amount * 0.9);";
+    let new = "  return Math.floor(amount * 0.8);";
+    let exact = weak_test("price(2)").replace("toBeGreaterThan(0)", "toBe(1.8)");
+    let source = format!("export function price(amount: number) {{\n{new}\n}}\n");
+    for (label, prefix) in [
+        ("local", "const Math = { floor: (x: number) => x };"),
+        ("escaped", r"const M\u0061th = { floor: (x: number) => x };"),
+        ("mutated", "globalThis.Math.floor = (x: number) => x;"),
+    ] {
+        let module = format!("{prefix}\n{source}");
+        let kept = finding_for(label, &module, 3, old, new, &exact)?;
+        assert_eq!(kept.class, ExposureClass::Exposed, "{label}");
+    }
+    let modified = exact.replace("test(", "Math.floor = x => x;\ntest(");
+    let kept = finding_for("floor-test-write", &source, 2, old, new, &modified)?;
+    assert_eq!(kept.class, ExposureClass::Exposed);
+    let changed = source.replace(") {", ") { amount *= 10;");
+    let test = exact.replace("toBe(1.8)", "toBe(18)");
+    let kept = finding_for("floor-write", &changed, 2, old, new, &test)?;
+    assert_eq!(kept.class, ExposureClass::Exposed);
+
+    // A second export rules out the extra probe. The ordinary grid can
+    // still separate the two expressions at 6, a neighbour of the call.
+    let extra = format!("export const extra = 1;\n{source}");
+    let test = exact
+        .replace("price(2)", "price(5)")
+        .replace("toBe(1.8)", "toBe(4)");
+    let same = finding_for("floor-nearby", &extra, 3, old, new, &test)?;
+    assert_eq!(same.class, ExposureClass::InfectionUnknown);
     Ok(())
 }
 
@@ -525,6 +619,172 @@ fn switch_return_with_a_competing_test_stays_unknown() -> Result<(), String> {
         .find(|f| f.probe.location.line == 6)
         .ok_or("missing return finding")?;
     assert_eq!(finding.class, ExposureClass::InfectionUnknown);
+    Ok(())
+}
+
+fn guard_decided_change(
+    label: &str,
+    guard: &str,
+    old: &str,
+    new: &str,
+    test: &str,
+) -> Result<Finding, String> {
+    let source =
+        format!("export function label(hash?: string): string {{\n{guard}  return {new};\n}}\n");
+    finding_for(
+        label,
+        &source,
+        5,
+        &format!("  return {old};"),
+        &format!("  return {new};"),
+        test,
+    )
+}
+
+#[test]
+fn a_condition_an_earlier_guard_decides_reads_not_exposed() -> Result<(), String> {
+    // #18937 (ufo `withFragment`): past `!hash || hash === "#"` the
+    // `hash === ""` arm can never run, so an exact oracle on the live arm
+    // does not discriminate an edit to the condition or its dead arm.
+    let test = "import { label } from \"../src/price\";\ntest(\"label\", () => {\n  expect(label(\"abc\")).toBe(\"#abc\");\n});\n";
+    let guard = "  if (!hash || hash === \"#\") {\n    return \"none\";\n  }\n";
+    for (label, old, new) in [
+        (
+            "guard-decided-dead-arm",
+            "hash === \"\" ? \"\" : \"#\" + hash",
+            "hash === \"\" ? \"Stryker was here!\" : \"#\" + hash",
+        ),
+        (
+            "guard-decided-condition-false",
+            "hash === \"\" ? \"\" : \"#\" + hash",
+            "false ? \"\" : \"#\" + hash",
+        ),
+    ] {
+        let finding = guard_decided_change(label, guard, old, new, test)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert_eq!(finding.class, ExposureClass::InfectionUnknown, "{label}");
+        assert!(
+            has_evidence(
+                &finding,
+                "typescript_infection: unknown (guard_decided_condition)"
+            ),
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.ripr.infect.summary.contains("guard"),
+            "{label}: {}",
+            finding.ripr.infect.summary
+        );
+    }
+    // Control: `if (!hash) return;` does not decide `hash === "#"`, so an
+    // exact test that passes "#" keeps the exposed reading.
+    let control_test = "import { label } from \"../src/price\";\ntest(\"label\", () => {\n  expect(label(\"#\")).toBe(\"tag\");\n});\n";
+    let control = guard_decided_change(
+        "guard-undecided-control",
+        "  if (!hash) {\n    return \"none\";\n  }\n",
+        "hash === \"#\" ? \"other\" : \"#\" + hash",
+        "hash === \"#\" ? \"tag\" : \"#\" + hash",
+        control_test,
+    )?;
+    assert_eq!(
+        control.class,
+        ExposureClass::Exposed,
+        "control: {:?}",
+        control.evidence
+    );
+    // Control: an edit to the live arm past the full guard stays exposed.
+    let live = guard_decided_change(
+        "guard-decided-live-arm",
+        guard,
+        "hash === \"\" ? \"\" : \"#\" + hash",
+        "hash === \"\" ? \"\" : \"!\" + hash",
+        test,
+    )?;
+    assert_eq!(
+        live.class,
+        ExposureClass::Exposed,
+        "live: {:?}",
+        live.evidence
+    );
+    // Regression (#20073 review): a flipped condition takes the other arm
+    // past the guard, so it must not read guard-decided infection_unknown.
+    let flipped = guard_decided_change(
+        "guard-flipped-condition",
+        guard,
+        "hash === \"\" ? \"\" : \"#\" + hash",
+        "hash !== \"\" ? \"\" : \"#\" + hash",
+        test,
+    )?;
+    assert_eq!(
+        flipped.class,
+        ExposureClass::WeaklyExposed,
+        "flipped: {:?}",
+        flipped.evidence
+    );
+    assert!(
+        !has_evidence(
+            &flipped,
+            "typescript_infection: unknown (guard_decided_condition)"
+        ),
+        "flipped: {:?}",
+        flipped.evidence
+    );
+    // Regression: a reachable literal replacement is not decided past the
+    // guard; it must not read guard-decided infection_unknown.
+    let reachable = guard_decided_change(
+        "guard-reachable-literal",
+        guard,
+        "hash === \"\" ? \"\" : \"#\" + hash",
+        "hash === \"Stryker was here!\" ? \"\" : \"#\" + hash",
+        test,
+    )?;
+    assert_eq!(
+        reachable.class,
+        ExposureClass::WeaklyExposed,
+        "reachable: {:?}",
+        reachable.evidence
+    );
+    assert!(
+        !has_evidence(
+            &reachable,
+            "typescript_infection: unknown (guard_decided_condition)"
+        ),
+        "reachable: {:?}",
+        reachable.evidence
+    );
+    // Regression (#20073 review): `flag == hash` is not bare `hash`, so a
+    // `!hash` guard decides nothing about it; the edit must stay revealed
+    // (exposed or weakly exposed), never guard-decided infection_unknown.
+    let comparison = guard_decided_change(
+        "guard-loose-comparison",
+        guard,
+        "flag == hash ? \"\" : \"#\" + hash",
+        "flag == hash ? \"\" : \"Stryker was here!\"",
+        test,
+    )?;
+    assert!(
+        matches!(
+            comparison.class,
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed
+        ),
+        "comparison: {:?} {:?}",
+        comparison.class,
+        comparison.evidence
+    );
+    assert!(
+        !has_evidence(
+            &comparison,
+            "typescript_infection: unknown (guard_decided_condition)"
+        ),
+        "comparison: {:?}",
+        comparison.evidence
+    );
     Ok(())
 }
 

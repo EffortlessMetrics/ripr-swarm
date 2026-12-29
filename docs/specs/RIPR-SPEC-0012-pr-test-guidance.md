@@ -123,6 +123,20 @@ completes. Persisting partial classifications is deliberately not built: the
 analyzer does not expose the exact source set one classification read, so a
 stored entry could not be bound to its inputs, and a missed dependency would
 serve stale evidence (#11107; see also #11108).
+The standalone `run-receipt.json` carries `phase_timings`: one wall-time row per
+phase in transition order, each with `elapsed_ms`, `completed`, and the named steps
+that ran inside it. A phase or step still active at a terminal state is
+recorded with `completed: false` and its partial elapsed time, so a timeout
+shows where the budget went instead of only naming the last active phase.
+Step rows subdivide their phase row; consumers must not add both (#1604).
+Each `in_progress` checkpoint the producer writes also carries the phase and
+step still running as `completed: false` rows, with
+`phase_timings_measured_through_unix_ms` naming the instant they were measured
+through. If the producer is terminated before it closes that phase, the wrapper's
+timeout receipt keeps those rows and that instant; wall time after it is
+unattributed, not credited to any phase. Terminal receipts omit the instant.
+The guidance JSON omits this observed history and its instant from its embedded receipt so its
+bytes remain reproducible across equivalent runs.
 The xtask wrapper preserves the named category and incomplete/non-all-clear
 semantics, rather than turning refusal into clean guidance or a real gap. It
 matches the exact colon-terminated error tag line-wise (after removing an
@@ -171,6 +185,44 @@ the result is not an all-clear for the rest, and the run receipt stays
 Baseline diff treats a nonzero `budget_stopped_seams` like
 `unevaluated_seams`: absence is not resolution. A caller abort or deadline
 during the stage still ends the attempt.
+
+The guidance lists at most ten seams. `analysis_scope.cap_omitted_seams`
+counts the ranked seams the cap dropped, and
+`cap_omitted_seams_may_include_changed_lines` says whether one of them may be
+a seam that would be placed on a changed line: its own line changed, or
+another line of its function did. `false` is a guarantee; `true` is
+conservative. The gate judges only the listed seams, so it treats a
+nonzero or malformed count as a warning, unless that statement is `false`, and
+`calibrated-gate` blocks on it (#21204). In the other modes the dropped seams
+are still unjudged: the warning is a disclosure, not a decision about them.
+
+The diff is the committed `--base`/`--head` range, but owners, tests and
+evidence are read from the files on disk. After diff discovery the command
+compares the tracked files under `--root` with the resolved `head_sha`
+(#19023). When they differ, because of an uncommitted tracked edit or a
+checkout of another commit, the run still produces guidance and the receipt
+stays on its ordinary status, but it carries a `worktree_differs_from_head`
+limitation whose repair route names the head commit and `ripr check`, a
+non-claim, and a `null` `reusable_cache_identity`; the guidance `warnings`
+and stderr say the same. When the comparison cannot be made the limitation is
+`worktree_head_unverified`, with the same `null` identity: an unanswered
+comparison is never read as a match. A receipt without the identity is not a
+completed producer receipt for readers that require one. The comparison is
+git's own: untracked files are not compared, and paths git was told to skip
+(`assume-unchanged`, `skip-worktree`) or normalizes (line endings) read as
+unchanged. A `--head` that never resolved to a commit id is left as the
+receipt already shows it. A CI checkout of a pull request's merge ref with
+`--head` naming the pull request's head commit is such a difference whenever
+the base has moved; the generated workflow checks out the head commit.
+Readers of `base_sha` and `head_sha` carry the limitation through (#19107).
+The gate's `producer_subject` keeps the shas, which name the diff range, and
+adds `worktree_limitation` plus a decision warning, so the status is not
+`pass`. `pr-ledger record` adds the same warning to its record, from the gate
+decision or from the guidance document. The PR summary comment's last line
+says the evidence was read from a working tree that differs from the head
+commit (or was not confirmed to match it) instead of calling it evidence for
+that commit. A receipt with a `null` `reusable_cache_identity` and neither
+limitation reads as `worktree_head_unverified`.
 
 A propagated `DeadlineExceeded` finalizes the run receipt as `limited_timeout`
 with the active phase. An ordinary source error remains `failed`, even if a

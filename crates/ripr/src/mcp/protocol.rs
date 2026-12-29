@@ -74,7 +74,7 @@ pub(super) fn failure_vocabulary() -> Vec<&'static str> {
 /// this server does not, and the CLI route that runs analysis outside this
 /// session. Naming a route is not invoking it: the server still edits
 /// nothing and executes nothing (ADR 0022).
-pub(super) const INSTRUCTIONS: &str = "Flow for a known workspace: `ripr_refresh` (analyzes the default-branch diff), `ripr_list_gaps`, then one read: `ripr_get_gap` (ripr://gap/{canonical_id}) or `ripr_get_repair_card` (ripr://repair-card/{canonical_id}) to repair, not both. `ripr_workspace_status` diagnoses and polls a refresh; not a prerequisite. Repair transactions: `ripr_prepare_repair`, `ripr_get_repair_attempt` (ripr://repair-attempt/{attempt_id}), `ripr_get_receipt_status` (ripr://receipt/{receipt_id}), `ripr_list_repair_attempts`. RIPR is a static analyzer: would current tests notice wrong behavior in this diff? Gap evidence reads the changed code: a new test asserts what it does now. This read-only session never edits source, executes nothing, runs no tests or mutation, and launches no processes; it only names CLI routes. No document this server returns is a repair authorization: the client's approval and sandbox policy remain authoritative. By default, like `ripr check`, input is saved staged and unstaged tracked edits when any exist, else committed (`requested_source` and `captured_source` say which ran); `source: \"committed\"` or `source: \"worktree\"` forces one; unsaved buffers and untracked files remain outside. Worktree cards require established producer custody; otherwise withheld with the cause. Readiness depends on per-item gates. CLI: `ripr check --committed`, or `ripr check --worktree --format json` for staged and unstaged tracked edits only. Untracked files need staging/intent-to-add (`git add -N <paths>`) before `--worktree`, or explicit `--diff`.";
+pub(super) const INSTRUCTIONS: &str = "Flow for a known workspace: `ripr_refresh` (analyzes the default-branch diff), `ripr_list_gaps`, then one read: `ripr_get_gap` (ripr://gap/{canonical_id}) or `ripr_get_repair_card` (ripr://repair-card/{canonical_id}) to repair, not both. `ripr_workspace_status` diagnoses and polls a refresh; not a prerequisite. Repair transactions: `ripr_prepare_repair`, `ripr_get_repair_attempt` (ripr://repair-attempt/{attempt_id}), `ripr_get_receipt_status` (ripr://receipt/{receipt_id}), `ripr_list_repair_attempts`. RIPR is a static analyzer: would current tests notice wrong behavior in this diff? Gap evidence reads the changed code: a new test asserts what the change is meant to do; if the code does otherwise, report it. This read-only session never edits source, executes nothing, runs no tests or mutation, and launches no processes; it only names CLI routes. No document this server returns is a repair authorization: the client's approval and sandbox policy remain authoritative. By default, like `ripr check`, input is saved staged and unstaged tracked edits when any exist, else committed (`requested_source` and `captured_source` say which ran); `source: \"committed\"` or `source: \"worktree\"` forces one; unsaved buffers and untracked files remain outside. Worktree cards require established producer custody; otherwise withheld with the cause. Readiness depends on per-item gates. CLI: `ripr check --committed`, or `ripr check --worktree --format json` for staged and unstaged tracked edits only. Untracked files need staging/intent-to-add (`git add -N <paths>`) before `--worktree`, or explicit `--diff`.";
 
 const STATUS_TOOL_DESCRIPTION: &str = "Reports repository-root discovery (ready or unavailable, with why), authority facts (source edit, verification, mutation and model provider are all none) and session state: attempt (no_snapshot, in_flight, completed, failed), last completed snapshot, last-known-good, freshness and config profile. `workspace_state: ready` means only that a root was found, not that analysis ran or found nothing. No gap evidence: call ripr_refresh to analyze. It never edits source, runs tests or mutation, or executes verification commands.";
 
@@ -86,7 +86,7 @@ const GET_GAP_TOOL_DESCRIPTION: &str = "Return one item's complete bounded analy
 
 const GET_TOP_LIMITATION_TOOL_DESCRIPTION: &str = "Return the earliest committed producer limitation blocking a safe repair route for one item: kind, stage, reason, recovery, retryable and the stronger claim that stays prohibited. An item with none returns kind no_limitation_established, never null. Reads stored facts, with no analysis rerun. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable. Same document: ripr://gap/{canonical_id}/limitation.";
 
-const PREPARE_REPAIR_TOOL_DESCRIPTION: &str = "When the agent intends to repair an item from ripr_list_gaps and its readiness gates are established, create (or replay, for the same snapshot, item and root) one bounded in-memory repair transaction. A gate that is not established returns isError with repair_packet_ready: false, the reason, a next step and attempt: null; it never guesses a missing field. It never edits source, never launches a process, and never executes verification or mutation commands; the external client's approval and sandbox policy remains authoritative. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable.";
+const PREPARE_REPAIR_TOOL_DESCRIPTION: &str = "For a ready item from ripr_list_gaps, create (or replay, for the same snapshot, item and root) one bounded in-memory repair transaction. Refusal returns isError, repair_packet_ready: false, attempt: null and a next step (possibly a CLI start); it never guesses a missing field. It never edits source, never launches a process; the external client's approval and sandbox policy remains authoritative. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable.";
 
 const GET_REPAIR_ATTEMPT_TOOL_DESCRIPTION: &str = "Read one repair attempt by its attempt identity (from ripr_prepare_repair or the durable store) before acting on it: state, snapshot and seam binding, artifact digests, and typed command routes when the retained packet carries valid ones. A display string is never execution authority. Failures: attempt_not_found (also for superseded entries past the 64-entry session bound), attempt_invalid, and the superseded state with the current snapshot identity for a stale binding. Same document: ripr://repair-attempt/{attempt_id}.";
 
@@ -280,9 +280,16 @@ pub(super) fn status_document(
     max_message_bytes: usize,
     max_response_bytes: usize,
 ) -> Value {
+    // #20436: after a refresh the document reports the configuration that
+    // refresh loaded, in both the workspace and the session block.
+    let refreshed = session.refreshed_profile().map(|profile| {
+        status
+            .clone()
+            .with_configuration(profile.workspace_configuration())
+    });
     serde_json::to_value(McpStatusDocument {
         schema_version: "ripr-mcp-workspace-status-v1",
-        workspace: status,
+        workspace: refreshed.as_ref().unwrap_or(status),
         session: session.session_document(profile),
         mcp: McpSurfaceStatus {
             transport: "stdio",
@@ -542,8 +549,12 @@ fn brief_text(document: &Value) -> String {
         } else {
             format!("false:{}", text(item, "repair_ineligibility"))
         };
+        // #20431: rows sharing a canonical id carry their own address.
+        let member = item.get("finding_id").map_or_else(String::new, |_| {
+            format!(" finding_id={}", text(item, "finding_id"))
+        });
         lines.push(format!(
-            "{} {}:{} {} repair_ready={}",
+            "{} {}:{} {} repair_ready={}{member}",
             text(item, "class"),
             text(item, "file"),
             line,
@@ -652,6 +663,28 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
         identity(item.get("canonical_id")),
         identity(document.get("snapshot_id")),
     ));
+    // #20431: a text-only reader must see that the id named several items.
+    if let Some(members) = document
+        .pointer("/shared_id/members")
+        .and_then(Value::as_array)
+    {
+        let listed = members
+            .iter()
+            .map(|member| {
+                format!(
+                    "{} (line {})",
+                    identity(member.get("finding_id")),
+                    number(member.get("line"))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "shared canonical_id: {} items, this is {}; read one by finding id: {listed}",
+            number(document.pointer("/shared_id/canonical_gap_group_size")),
+            identity(document.pointer("/shared_id/served_finding_id")),
+        ));
+    }
     let changed = item.get("changed_behavior");
     // #15420: the brief pairs the old condition with the new one when the
     // producer read it; `before` (the whole old line) stays in the full JSON.
@@ -833,13 +866,32 @@ fn outcome_digest(outcome: Option<&Value>) -> String {
         }
         None => "absent".to_string(),
     };
-    format!(
+    let mut digest = format!(
         "kind={}, analysis_status={}, clean={}, limitations={}",
         scalar("kind"),
         scalar("analysis_status"),
         scalar("clean"),
         limitations
-    )
+    );
+    // #20436: a text-only host needs the setting too, not only the token.
+    for row in outcome
+        .get("languages_not_analyzed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let field = |key: &str| {
+            row.get(key)
+                .and_then(Value::as_str)
+                .map_or_else(|| "?".to_string(), escape_summary)
+        };
+        digest.push_str(&format!(
+            ", not analyzed: {} ({})",
+            field("language"),
+            field("why")
+        ));
+    }
+    digest
 }
 
 const SUMMARY_STRING_CHARS: usize = 200;
@@ -1001,10 +1053,18 @@ pub(super) fn tool_failure(
     schema_version: &str,
 ) -> Result<Value, String> {
     let document = failure.document(schema_version);
+    // The detail is a clause without a final stop in most producers; close it
+    // so the text reads as two sentences rather than "...this session
+    // Recovery: ..." (#19449).
+    let stop = if failure.detail.is_empty() || failure.detail.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
     Ok(json!({
         "content": [{
             "type": "text",
-            "text": format!("{}: {} Recovery: {}", failure.code, failure.detail, failure.recovery),
+            "text": format!("{}: {}{stop} Recovery: {}", failure.code, failure.detail, failure.recovery),
         }],
         "structuredContent": document,
         "isError": true,
@@ -1980,6 +2040,25 @@ fn refresh_output_schema() -> Value {
     })
 }
 
+/// Changed languages no adapter analyzed (#20436), a closed row each.
+fn languages_not_analyzed_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "language": { "type": "string" },
+                "file_count": { "type": "integer" },
+                "enabled": { "type": "boolean" },
+                "analyzed": { "const": false },
+                "why": { "type": "string" }
+            },
+            "required": ["language", "why"],
+            "additionalProperties": false
+        }
+    })
+}
+
 fn gap_list_output_schema() -> Value {
     success_with_stale_marker(json!({
         "type": "object",
@@ -2012,7 +2091,8 @@ fn gap_list_output_schema() -> Value {
                                 "items": { "type": "string" }
                             },
                             "analysis_status": { "type": "string", "enum": ["not_analyzed"] },
-                            "clean": { "type": "boolean", "enum": [false] }
+                            "clean": { "type": "boolean", "enum": [false] },
+                            "languages_not_analyzed": languages_not_analyzed_schema()
                         },
                         "required": ["kind", "label", "limitations"],
                         "additionalProperties": false
@@ -2168,6 +2248,7 @@ fn gap_output_schema() -> Value {
                         },
                         "required": ["related_tests_total"]
                     },
+                    "shared_id": {},
                     "claim_boundary": { "type": "string" },
                     "limitations": {
                         "type": "array",
@@ -2195,7 +2276,22 @@ fn repair_packet_output_schema() -> Value {
                     "repair_packet_ready": { "type": "boolean" },
                     "ineligibility": { "type": "object" },
                     "finding_guidance": { "type": "object" },
-                    "next": { "type": "object" },
+                    "next": {
+                        "type": "object",
+                        "properties": {
+                            "cli_repair_route": {
+                                "type": "object",
+                                "properties": {
+                                    "command": { "type": "string" },
+                                    "run_from": { "const": "the repository root" },
+                                    "gap_id": { "type": "string" },
+                                    "base": { "type": "string" },
+                                    "phase": { "const": "before" }
+                                },
+                                "required": ["command", "run_from", "gap_id", "base", "phase"]
+                            }
+                        }
+                    },
                     "recovery": { "type": "string" },
                     "item": { "type": "object" },
                     "attempt": { "type": ["object", "null"] },

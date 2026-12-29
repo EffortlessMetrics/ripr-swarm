@@ -176,7 +176,12 @@ relation ripr's reach stage treats as reaching the owner
 (`RelationReason::establishes_reach`, #5335): `direct_owner_call`,
 `helper_owner_call`, `re_export_chain_followed`, and
 `assertion_target_affinity`, which diff mode emits only for owners without a
-function. Proximity, name, import, fixture, and seam-callee relations do not
+function. A removed line that sat on a line of a function item with a body
+in the old file (from its first attribute or keyword to its closing brace)
+and has no owner in the current tree was function-bodied, so that relation
+is dropped for it (#20220). Removed lines that share a new-side line and
+their text share one answer: a module-level row whose text repeats a removed
+function line of the same hunk loses the relation too. Proximity, name, import, fixture, and seam-callee relations do not
 reach. A relation string ripr does not recognize counts as reaching. The rule
 reads the listed rows (at most eight, highest relation confidence first), so
 a reaching row ranked below the window goes uncounted.
@@ -286,19 +291,51 @@ mutants.
 
 The report states false-verdict, false-actionable (over discriminated
 cases), false-exposed and false-silent (over the rest), ideal, abstention,
-and contradiction rates as exact fractions, the verdict rates again per
-subject origin, and one row per case with its origin and a
-`changed_since_labeling` flag.
+avoidable-abstention, missed-credit (discriminated rows that abstain, over
+discriminated rows), and contradiction rates as exact fractions, the verdict
+rates again per subject origin, and one row per case with its origin, sorted
+anchored-finding stop reasons (an explicit empty array when there are none),
+and a `changed_since_labeling` flag.
+
+When a case sets `record_evidence` to true, its row includes
+`observed_evidence`. The same anchored findings that determine the verdict
+supply two sorted sets, `static_limit_kinds` from `static_limit_kind` and
+`missing_discriminators` from each `activation.missing_discriminators[].value`.
+Both arrays appear even when empty. This lets a case distinguish a named
+limit from silence on `no_static_path`, or check the exact assertion a
+repair suggests (#10617). The sets do not change verdicts or scores.
+Other cases omit the field.
+
+A case can independently set `record_reach` to true. Its `observed_reach`
+array pairs each anchored finding's reach state and summary with its total
+related-test count. The projection rejects missing values and sorts and
+deduplicates the triples. This keeps a claim of possible reach under
+`dynamic_dispatch` distinct from a claim of no reach, even when neither
+finding has related tests (RIPR-SPEC-0201 examples 7 and 8).
 
 Every consumer deriving a report from committed rows first checks each row's
-subject, truth, origin, anchor, ideal verdict, packet provenance and scored
-outcome against its case and subject definitions. Missing or extra rows and
+subject, truth, origin, anchor, ideal verdict, packet provenance, evidence
+selection and scored outcome against its case and subject definitions. Missing or extra rows and
 missing subjects fail; inconsistent rows are rejected, never silently corrected
 or excluded from denominators. Public-proof receipts and scoreboard populations
-use this same corpus-owned check. It establishes record consistency, not fresh
-analyzer execution, retained-byte validation or independent re-adjudication of
-jointly changed definitions and observations. The scoreboard retains its
-additional source-byte, oracle and comparison-identity validation.
+use this same corpus-owned check.
+
+Scoreboard case populations carry the case's `origin`, `truth`, `outcome`,
+`abstention_expected`, sorted `classification_cluster`, and sorted
+RIPR-SPEC-0411 `stop_reasons` tuple as additive slice metadata. An explicit
+empty classification or stop-reason tuple is observed evidence; a missing field
+is incomplete metadata.
+Baseline comparison reports origin, classification-cluster and stop-reason
+cluster rates separately for unchanged fixed-cohort cases and for added or
+removed cases. The unchanged cohort stays anchored to its baseline slice: when
+an analyzer improvement moves a case out of a cluster, its current contribution
+still counts in the baseline cohort rather than shrinking that cohort's
+denominator. Added cases must never replace or dilute the fixed cohort; when
+either side lacks complete slice metadata, the comparison says so rather than
+fabricating a slice. It establishes record consistency, not fresh analyzer
+execution, retained-byte validation or independent re-adjudication of jointly
+changed definitions and observations. The scoreboard retains its additional
+source-byte, oracle and comparison-identity validation.
 
 The report splits abstentions into abstention-expected and avoidable
 (#12766). A case expects its abstention when its tests catch the change
@@ -816,6 +853,8 @@ Tests live in `xtask/src/reports/verdict_corpus_tests.rs`:
 - `drift_names_moved_missing_and_stale_rows_and_a_subset_compares_only_its_rows`
 - `summary_derived_from_blessed_rows_equals_the_run_summary`
 - `expected_report_rejects_rows_that_change_scoring_definition`
+- `opted_in_rows_distinguish_named_limits_and_missing_discriminators`
+- `reach_evidence_keeps_each_state_with_its_claim_and_count`
 - `validator_rejects_a_case_that_borrows_another_cases_diff`
 - `check_all_finds_every_language_corpus_and_refuses_one_without_a_header`
 - `contradiction_counts_use_one_per_finding_unit`

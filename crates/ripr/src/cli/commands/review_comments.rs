@@ -20,7 +20,7 @@ use crate::cli::commands_agent_support::{
 use crate::cli::commands_numeric::parse_positive_u64;
 use crate::cli::commands_options::ReviewCommentsOptions;
 use crate::cli::help;
-use crate::cli::parse::{expect_value, reconcile_root};
+use crate::cli::parse::{expect_value, reconcile_root, reconcile_value};
 use crate::cli::suggest::unknown_argument;
 use crate::config::{CheckInputExplicit, RiprConfig, apply_to_check_input, load_for_root};
 use crate::domain::LanguageId;
@@ -34,7 +34,7 @@ use super::review_guidance_index_handoff::{
     ReviewGuidancePreparedWorkspace, resolve_review_guidance_prepared_workspace,
     should_record_index_recompute_compatibility, took_index_recompute_compatibility_route,
 };
-use super::write_text_file;
+use super::{set_single_path_value, write_text_file};
 
 /// Default cooperative budget: `ripr check`'s 600 s analysis default (#12940).
 /// At 120 s a 87-file diff on ripr-swarm (2,646 indexed files) timed out in
@@ -500,6 +500,47 @@ fn load_check_output_suppressed_findings(
     ))
 }
 
+/// Records on the receipt what the working-tree comparison found (#19023) and
+/// returns the warning for stderr and the guidance document. A revision that
+/// never resolved to a commit id has no commit to compare with, and the
+/// receipt already shows it unresolved, so that case adds nothing.
+fn disclose_worktree_head_state(
+    receipt: &mut ReviewCommentsReceiptRun,
+    state: analysis::WorktreeCommitMatch,
+) -> Option<String> {
+    let head_is_resolved = matches!(receipt.head_sha.len(), 40 | 64)
+        && receipt
+            .head_sha
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit());
+    match state {
+        analysis::WorktreeCommitMatch::Matches => None,
+        analysis::WorktreeCommitMatch::Unverified(_) if !head_is_resolved => None,
+        analysis::WorktreeCommitMatch::Differs => {
+            receipt.worktree_differs_from_head();
+            Some(format!(
+                "{}: tracked files in the working tree differ from --head ({}). The diff is the \
+                 committed range, but the evidence was read from the working tree, so this \
+                 guidance does not describe that commit. Next step: {}",
+                output::review_comments_receipt::WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
+                receipt.head_sha,
+                receipt.worktree_head_repair_route()
+            ))
+        }
+        analysis::WorktreeCommitMatch::Unverified(reason) => {
+            receipt.worktree_head_unverified(&reason);
+            Some(format!(
+                "{}: the working tree could not be compared with --head ({}): {reason}. The \
+                 evidence was read from the working tree, so this guidance is not shown to \
+                 describe that commit. Next step: {}",
+                output::review_comments_receipt::WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY,
+                receipt.head_sha,
+                receipt.worktree_head_repair_route()
+            ))
+        }
+    }
+}
+
 pub(in crate::cli) fn review_comments(args: &[String]) -> Result<(), String> {
     // review-comments takes no `--diff`, so the missing-git message must not
     // name it (#15257).
@@ -606,6 +647,10 @@ fn review_comments_with_admission(
         &artifacts,
         revision_budget,
     );
+    // #18667: `--base` and `--head` were read once, by the receipt. Every
+    // later stage uses these commits, never the revision names again.
+    let (pinned_base, pinned_head) = receipt.pinned_range(&options.base, &options.head);
+    let causal_subject = receipt.causal_subject().cloned();
     receipt.write_atomic(&receipt_path)?;
     receipt.phase("input_validation", "configuration");
     receipt.write_atomic(&receipt_path)?;
@@ -638,6 +683,11 @@ fn review_comments_with_admission(
                     ),
                 )
             })?;
+        // The ledger's own outcome travels with its records (#17926); the
+        // records parser has already refused text that is not JSON.
+        let ledger_outcome = serde_json::from_str::<serde_json::Value>(&gap_ledger_text)
+            .ok()
+            .and_then(|ledger| output::review_comments::gap_ledger_analysis_outcome(&ledger));
         let records = output::gap_decision_ledger::parse_gap_records_json(&gap_ledger_text)
             .map_err(|err| {
                 record_review_comments_error(
@@ -685,24 +735,31 @@ fn review_comments_with_admission(
             ledger.as_path()
         };
         let gap_ledger_path = output::pr_inline_comment_publish_plan::display_path(ledger_path);
-        let rendered_json = output::review_comments::render_gap_record_review_comments_json(
-            render_root,
-            &options.base,
-            &options.head,
-            &input.mode,
-            &gap_ledger_path,
-            &records,
-        )
-        .map_err(|error| {
-            record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
-        })?;
-        let rendered_md = output::review_comments::render_gap_record_review_comments_markdown(
-            render_root,
-            &options.base,
-            &options.head,
-            &input.mode,
-            &gap_ledger_path,
-            &records,
+        let render_context = output::review_comments::ReviewCommentsRenderContext {
+            root: render_root,
+            base: &options.base,
+            head: &options.head,
+            mode: &input.mode,
+            config: &config,
+            suppression: None,
+        };
+        let rendered_json =
+            output::review_comments::render_gap_record_review_comments_json_for_subject(
+                &render_context,
+                &gap_ledger_path,
+                &records,
+                ledger_outcome.as_ref(),
+                causal_subject.as_ref(),
+            )
+            .map_err(|error| {
+                record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
+            })?;
+        // The Markdown is drawn from the document just rendered, so both
+        // files carry the same canonical-delta binding.
+        let rendered_md = output::review_comments::render_review_comments_markdown_from_json(
+            &render_context,
+            &rendered_json,
+            false,
         );
         enforce_review_comments_deadline(
             &mut receipt,
@@ -785,7 +842,7 @@ fn review_comments_with_admission(
     receipt.phase("configuration", "diff_discovery");
     receipt.write_atomic(&receipt_path)?;
     let diff_text = analysis::cancellation::with_token(&cancellation, || {
-        load_diff(&input.root, &options.base, &options.head)
+        load_diff(&input.root, &pinned_base, &pinned_head)
     })
     .map_err(|error| {
         if error.is_git_invocation_timeout()
@@ -794,7 +851,12 @@ fn review_comments_with_admission(
         {
             record_review_comments_timeout(&mut receipt, &receipt_path, "diff_discovery")
         } else {
-            let message = error.to_string();
+            // The loader read the pinned commits, but the person typed these
+            // names, so the message must use them (#18667).
+            let message = error
+                .to_string()
+                .replace(&pinned_base, &options.base)
+                .replace(&pinned_head, &options.head);
             if message.starts_with(REVIEW_GUIDANCE_OVERSIZED_PREFIX) {
                 record_review_comments_oversized(
                     &mut receipt,
@@ -807,12 +869,14 @@ fn review_comments_with_admission(
             }
         }
     })?;
-    if analysis::working_tree_has_tracked_changes(&input.root) {
-        eprintln!(
-            "ripr: warning: working tree has uncommitted tracked changes; \
-             the committed diff at {}...{} does not include them.",
-            options.base, options.head
-        );
+    // #19023: the diff is the committed range, but owners, tests and evidence
+    // are read from the files on disk. When those are not the head commit the
+    // run goes on, and every surface says the guidance is not bound to it.
+    let worktree_head_state =
+        analysis::worktree_tracked_content_matches_commit(&input.root, &receipt.head_sha, None);
+    let worktree_head_warning = disclose_worktree_head_state(&mut receipt, worktree_head_state);
+    if let Some(warning) = &worktree_head_warning {
+        eprintln!("ripr: warning: {warning}");
     }
     enforce_review_comments_deadline(
         &mut receipt,
@@ -851,6 +915,20 @@ fn review_comments_with_admission(
                 && !analysis::is_ripr_artifact_path_under(&file.path, &artifact_roots)
         }),
         "diff_scoped_changed_files",
+    )
+    .map(|(child, files)| {
+        let row = ripr_contract::analysis::language_outcome::LanguageCompletenessRow::from_outcome(
+            child.mode, &child,
+        );
+        (row, files)
+    })
+    .collect();
+    let config_scope = crate::app::review_config_scope::review_config_scope(
+        &input.root,
+        &config,
+        &parsed,
+        &options.base,
+        &options.head,
     );
     let owner_files = changed_lines
         .iter()
@@ -902,7 +980,7 @@ fn review_comments_with_admission(
     let changed_tests = analysis::cancellation::with_token(&cancellation, || {
         analysis::diff_test_changes(
             &input.root,
-            &options.head,
+            &pinned_head,
             &diff_text,
             &config,
             ceiling
@@ -1031,6 +1109,7 @@ fn review_comments_with_admission(
     let mut selection = selection_builder.selection().map_err(|error| {
         record_review_comments_error(&mut receipt, &receipt_path, "route_construction", error)
     })?;
+    selection.warnings.extend(worktree_head_warning);
     if !scoped_inventory.absent_changed_files.is_empty() {
         let listed = scoped_inventory
             .absent_changed_files
@@ -1122,14 +1201,8 @@ fn review_comments_with_admission(
             &scoped_inventory,
         );
     analysis_scope.budget_stopped_seams = budget_stopped_seams.unwrap_or(0);
-    analysis_scope.excluded_languages = excluded_languages
-        .iter()
-        .map(|child| {
-            ripr_contract::analysis::language_outcome::LanguageCompletenessRow::from_outcome(
-                child.mode, child,
-            )
-        })
-        .collect();
+    analysis_scope.excluded_languages = excluded_languages;
+    analysis_scope.config_scope = config_scope;
     let analysis_outcome = load_review_comments_analysis_outcome(
         options.check_output.as_deref(),
         &input.root,
@@ -1175,12 +1248,13 @@ fn review_comments_with_admission(
         config: &config,
         suppression: suppression.as_ref(),
     };
-    let rendered_json = output::review_comments::render_review_comments_json_with_scope(
+    let rendered_json = output::review_comments::render_review_comments_json_for_subject(
         &render_context,
         &working_set,
         &selection,
         &analysis_scope,
         analysis_outcome.as_ref(),
+        causal_subject.as_ref(),
     )
     .map_err(|error| {
         record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
@@ -1285,6 +1359,8 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                 root = reconciled;
                 root_explicit = true;
             }
+            // #21654: the range, the inputs and the output are named once; a
+            // repeat with a different value is refused, not last-wins.
             "--base" => {
                 i += 1;
                 let value = expect_value(args, i, "--base")?;
@@ -1294,6 +1370,7 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --base requires a non-empty revision",
                     ));
                 }
+                reconcile_value(base.as_deref(), "--base", value, "review-comments")?;
                 base = Some(value.to_string());
             }
             "--head" => {
@@ -1305,6 +1382,7 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --head requires a non-empty revision",
                     ));
                 }
+                reconcile_value(head.as_deref(), "--head", value, "review-comments")?;
                 head = Some(value.to_string());
             }
             "--gap-ledger" => {
@@ -1316,7 +1394,12 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --gap-ledger requires a non-empty path; pass a path right after it (an empty value usually means an unset shell variable)",
                     ));
                 }
-                gap_ledger = Some(PathBuf::from(value));
+                set_single_path_value(
+                    &mut gap_ledger,
+                    PathBuf::from(value),
+                    "--gap-ledger",
+                    "review-comments",
+                )?;
             }
             "--check-output" => {
                 i += 1;
@@ -1327,7 +1410,12 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --check-output requires a non-empty path; pass a path right after it (an empty value usually means an unset shell variable)",
                     ));
                 }
-                check_output = Some(PathBuf::from(value));
+                set_single_path_value(
+                    &mut check_output,
+                    PathBuf::from(value),
+                    "--check-output",
+                    "review-comments",
+                )?;
             }
             "--suppression-policy" => {
                 i += 1;
@@ -1338,7 +1426,12 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --suppression-policy requires a non-empty path; pass a path right after it (an empty value usually means an unset shell variable)",
                     ));
                 }
-                suppression_policy = Some(PathBuf::from(value));
+                set_single_path_value(
+                    &mut suppression_policy,
+                    PathBuf::from(value),
+                    "--suppression-policy",
+                    "review-comments",
+                )?;
             }
             "--out" => {
                 i += 1;
@@ -1349,7 +1442,7 @@ fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOption
                         "review-comments --out requires a non-empty path; pass a path right after it (an empty value usually means an unset shell variable)",
                     ));
                 }
-                out = Some(PathBuf::from(value));
+                set_single_path_value(&mut out, PathBuf::from(value), "--out", "review-comments")?;
             }
             "--timeout-ms" => {
                 i += 1;

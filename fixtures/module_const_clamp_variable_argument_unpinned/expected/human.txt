@@ -23,7 +23,7 @@ Start here:
   State: a test gap to inspect or repair
   Safe next action: follow the Next step below; this is static advisory evidence only
   File: ./src/lib.rs:4
-  Static exposure: weak (severity: warning, confidence 0.92)
+  Static exposure: weak (severity: warning, confidence 0.84)
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:rust:src/lib.rs:delay_ms:return_value:return_value:base_ms*2u64.pow_attempt_.min_5_000
   Changed behavior: (BASE_MS * 2u64.pow(attempt)).min(5_000)
@@ -33,9 +33,9 @@ Start here:
     not establish observation of the returned value. Check whether the change can affect the
     returned value. If it can, add a separating input and assert the exact returned value. If it
     cannot, test the changed effect separately; another input cannot distinguish unchanged returns
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
     - reach yes: Related tests appear to reach delay_ms: the_first_delays_double
-    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - infection weak: Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a…
     - 11 more detail line(s) in --format human-full
 
 Next: drill into the top finding:

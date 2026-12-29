@@ -631,6 +631,73 @@ fn a_drop_impl_with_a_body_is_not_plain() {
     }
 }
 
+/// #20154: the shared closed-workspace check must not miss an `include!`
+/// reached under another spelling, or a `#[path]` module inside a macro's
+/// token tree.
+#[test]
+fn closed_workspace_refuses_renamed_raw_and_token_tree_includes() -> Result<(), String> {
+    for (label, source) in [
+        ("plain include", "include!(\"imp.inc\");\n"),
+        ("raw include", "r#include!(\"imp.inc\");\n"),
+        (
+            "renamed include",
+            "use std::include as pull;\npull!(\"imp.inc\");\n",
+        ),
+        (
+            "raw include in macro args",
+            "wrap! { r#include!(\"imp.inc\") }\n",
+        ),
+        (
+            "path mod in macro args",
+            "wrap! { #[path = \"imp.inc\"] mod hidden; }\n",
+        ),
+        (
+            "include renamed to a literal macro's name",
+            "use std::include as include_str;\ninclude_str!(\"imp.inc\");\n",
+        ),
+    ] {
+        let index = drop_index(&[("src/lib.rs", source)])?;
+        assert!(
+            !closed_field_workspace(&index, &[], false),
+            "{label} must not read closed: {source}"
+        );
+    }
+    for (label, source) in [
+        ("plain item", "pub fn f() {}\n"),
+        ("ordinary macro call", "wrap! { pub fn g() {} }\n"),
+        ("a use of std", "use std::fmt;\npub fn f() {}\n"),
+        ("an include-like name", "pub fn include() {}\n"),
+        // #20194: these expand to a literal and bring in no item.
+        (
+            "include bytes",
+            "const B: &[u8] = include_bytes!(\"imp.inc\");\n",
+        ),
+        (
+            "include str",
+            "pub const S: &str = include_str!(\"a.txt\");\n",
+        ),
+        (
+            "include str in a function",
+            "pub fn s() -> &'static str {\n    include_str!(\"a.txt\")\n}\n",
+        ),
+        (
+            "include str in macro args",
+            "pub fn n() -> usize {\n    vec![include_str!(\"a.txt\")].len()\n}\n",
+        ),
+        (
+            "renamed include str",
+            "use std::include_str as text;\npub const S: &str = text!(\"a.txt\");\n",
+        ),
+    ] {
+        let index = drop_index(&[("src/lib.rs", source)])?;
+        assert!(
+            closed_field_workspace(&index, &[], false),
+            "{label} must stay closed: {source}"
+        );
+    }
+    Ok(())
+}
+
 fn drop_index(sources: &[(&str, &str)]) -> Result<RustIndex, String> {
     use crate::analysis::facts::OwnedRustIndex;
     let mut files = std::collections::BTreeMap::new();

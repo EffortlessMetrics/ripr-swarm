@@ -31,31 +31,9 @@ use super::{PythonAssertion, PythonFramework, PythonOracleShape, PythonOwner, Py
 use crate::analysis::stale_raised_type_pin::StaleRaisedTypePin;
 use crate::domain::{OracleKind, OwnerKind};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use std::collections::BTreeSet;
 use std::path::Path;
 
 mod stale_alias;
-
-/// A local module or package can implement a different `pytest.raises`.
-/// Reuse the workspace's bounded import roots and compiled-module index;
-/// source entries are checked physically even when excluded from source facts.
-pub(super) fn pytest_import_unshadowed(
-    root: &Path,
-    import_roots: &BTreeSet<&Path>,
-    extension_names: Option<&BTreeSet<String>>,
-) -> bool {
-    let module = Path::new("pytest.py");
-    import_roots.contains(Path::new(""))
-        && extension_names
-            .is_some_and(|names| !super::module_value::shadowed_by_extension(names, module))
-        && !super::module_value::compiled_package_shadow(root, import_roots, module)
-        && import_roots.iter().all(|directory| {
-            matches!(
-                std::fs::symlink_metadata(root.join(directory).join(module)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            )
-        })
-}
 
 pub(super) struct ExceptionVariantCredit<'a> {
     pub(super) test: &'a PythonTest,
@@ -210,7 +188,7 @@ fn plain_class_import<'a>(
 
 /// How many times `name` is spelled as a whole identifier in `text`, strings
 /// and comments included.
-fn identifier_count(text: &str, name: &str) -> usize {
+pub(super) fn identifier_count(text: &str, name: &str) -> usize {
     text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
         .filter(|word| *word == name)
         .count()
@@ -882,7 +860,7 @@ pub(super) fn owner_scope_leaves_unbound(
 }
 
 /// The builtin class and its ancestors up to `BaseException`.
-fn builtin_chain(name: &str) -> Option<Vec<&str>> {
+pub(super) fn builtin_chain(name: &str) -> Option<Vec<&str>> {
     let mut chain = vec![name];
     let mut current = name;
     while current != "BaseException" {
@@ -993,7 +971,7 @@ pub(super) fn expected_builtins_outside(
 
 /// Builtin exceptions whose constructor maps or validates its arguments, so a
 /// raise of one (or of a class derived from one) may raise another class.
-const CONSTRUCTOR_CHECKED_EXCEPTIONS: [&str; 6] = [
+pub(super) const CONSTRUCTOR_CHECKED_EXCEPTIONS: [&str; 6] = [
     "OSError",
     "UnicodeDecodeError",
     "UnicodeEncodeError",
@@ -1291,7 +1269,7 @@ pub(super) fn raised_type_name(line: &str) -> Option<String> {
 /// built: a constant, a plain name, or an f-string formatting only those.
 /// A call, operator or subscript (`f"{1 / 0}"`) could raise some other class
 /// first, so the raised class would not be the constructor's (#13622 review).
-fn inert_raise_argument(argument: &Expr) -> bool {
+pub(super) fn inert_raise_argument(argument: &Expr) -> bool {
     match argument {
         Expr::Constant(_) | Expr::Name(_) => true,
         Expr::JoinedStr(joined) => joined.values.iter().all(|part| match part {
@@ -1401,7 +1379,7 @@ fn plain_parameters(function: &ast::StmtFunctionDef) -> bool {
             .all(|argument| argument.default.is_none() && argument.def.annotation.is_none())
 }
 
-fn deferred_body(body: &[Stmt]) -> bool {
+pub(super) fn deferred_body(body: &[Stmt]) -> bool {
     let mut deferred = false;
     visit_exprs_in_statements(body, &mut |expression| {
         deferred |= matches!(
@@ -1567,7 +1545,7 @@ fn disjoint(old: &str, old_kind: ClassKind<'_>, new: &str, new_kind: ClassKind<'
 /// exactly that class. `OSError` and its subclasses are left out (an `errno`
 /// argument selects a different subclass), as are the `Unicode*Error` classes
 /// (fixed constructor arity), `StopIteration` and `SyntaxError`.
-fn builtin_exception_ancestors(name: &str) -> Option<&'static [&'static str]> {
+pub(super) fn builtin_exception_ancestors(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "ArithmeticError" | "AssertionError" | "AttributeError" | "BufferError" | "EOFError"
         | "ImportError" | "LookupError" | "NameError" | "RuntimeError" | "TypeError"

@@ -205,6 +205,13 @@ pub(crate) struct Case {
     /// (see `verdict_corpus_oracle.rs`); scored apart from the verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) expected_oracle: Option<ExpectedOracle>,
+    /// Pin limit kinds and missing discriminator values even when a change
+    /// to this evidence would leave the class and verdict alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) record_evidence: bool,
+    /// Compare the reach claim with its summary and related-test count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) record_reach: bool,
 }
 
 /// What ripr said when the case was labeled, on the full pinned checkout and
@@ -254,7 +261,7 @@ pub(crate) enum TruthState {
 }
 
 impl TruthState {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Discriminated => "discriminated",
             Self::PartiallyDiscriminated => "partially_discriminated",
@@ -356,7 +363,7 @@ pub(crate) enum Outcome {
 }
 
 impl Outcome {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Ideal => "ideal",
             Self::Abstained => "abstained",
@@ -733,6 +740,68 @@ pub(crate) fn ratio(numerator: usize, denominator: usize) -> Ratio {
     }
 }
 
+/// Evidence from the same candidate-current findings as the verdict. Retain
+/// empty sets so cases can require the absence of a named limitation.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ObservedEvidence {
+    static_limit_kinds: BTreeSet<String>,
+    missing_discriminators: BTreeSet<String>,
+}
+
+fn observed_evidence(anchored: &[&Value]) -> ObservedEvidence {
+    ObservedEvidence {
+        static_limit_kinds: anchored
+            .iter()
+            .filter_map(|finding| finding.get("static_limit_kind")?.as_str())
+            .map(str::to_owned)
+            .collect(),
+        missing_discriminators: anchored
+            .iter()
+            .filter_map(|finding| {
+                finding
+                    .pointer("/activation/missing_discriminators")?
+                    .as_array()
+            })
+            .flatten()
+            .filter_map(|item| item.get("value")?.as_str())
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
+/// Keep each summary paired with the reach state and count it describes.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ObservedReach {
+    state: String,
+    summary: String,
+    related_tests_total: u64,
+}
+
+fn observed_reach(anchored: &[&Value]) -> Result<BTreeSet<ObservedReach>, String> {
+    anchored
+        .iter()
+        .map(|finding| {
+            let read = |path| {
+                finding
+                    .pointer(path)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("anchored finding lacks reach evidence at {path}"))
+            };
+            Ok(ObservedReach {
+                state: read("/ripr/reach/state")?,
+                summary: read("/ripr/reach/summary")?,
+                related_tests_total: finding
+                    .get("related_tests_total")
+                    .and_then(Value::as_u64)
+                    .ok_or("anchored finding lacks related_tests_total")?,
+            })
+        })
+        .collect()
+}
+
 /// One scored case. The committed expected state is these rows alone: each
 /// carries its own contradiction counts, so the corpus summary is a function
 /// of the rows (`summarize`) and no shared summary file is committed.
@@ -756,6 +825,14 @@ pub(crate) struct CaseRow {
     /// against the full pinned checkout before accepting the new verdict.
     pub(crate) changed_since_labeling: bool,
     pub(crate) observed_classifications: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_evidence: Option<ObservedEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_reach: Option<BTreeSet<ObservedReach>>,
+    /// Sorted unique machine-readable stop reasons on the anchored findings
+    /// (RIPR-SPEC-0411). An explicit empty array means the anchored findings
+    /// carried no stop reasons; it is not missing metadata.
+    pub(crate) stop_reasons: Vec<String>,
     pub(crate) outcome: Outcome,
     /// The tests catch the change, every spec example the case cites requires
     /// an abstention and the case accepts `limited`: its spec withholds the
@@ -807,6 +884,11 @@ pub(crate) struct Report {
     /// example. Same denominator as `abstention_rate`, so the
     /// abstention-expected share is the difference (RIPR-SPEC-0219).
     pub(crate) avoidable_abstention_rate: Ratio,
+    /// Discriminated rows whose outcome is an abstention: tests catch the
+    /// change, but ripr gives no specific verdict. The denominator is the
+    /// discriminated-truth rows, independently of the all-case abstention rate
+    /// (#9619).
+    pub(crate) missed_credit_rate: Ratio,
     pub(crate) contradiction_rate: Ratio,
     pub(crate) contradictions_by_code: BTreeMap<String, usize>,
     /// Abstained rows again, by what the abstention missed (`gap_missed` or
@@ -856,6 +938,8 @@ pub(crate) struct OriginRates {
     /// example. Same denominator as `abstention_rate`, so the
     /// abstention-expected share is the difference (RIPR-SPEC-0219).
     pub(crate) avoidable_abstention_rate: Ratio,
+    /// [`Report::missed_credit_rate`] for this origin's rows only.
+    pub(crate) missed_credit_rate: Ratio,
     /// [`Report::abstention_by_cause`] for this origin's rows only.
     pub(crate) abstention_by_cause: BTreeMap<String, usize>,
 }
@@ -865,6 +949,16 @@ fn avoidable_abstentions<R: std::borrow::Borrow<CaseRow>>(rows: &[R]) -> usize {
     rows.iter()
         .map(std::borrow::Borrow::borrow)
         .filter(|row| row.outcome == Outcome::Abstained && !row.abstention_expected)
+        .count()
+}
+
+/// Discriminated rows whose acceptable-but-not-ideal outcome hid credit the
+/// tests earned. This is not a false-verdict count and never recategorizes the
+/// abstention as a wrong outcome.
+fn missed_credit<R: std::borrow::Borrow<CaseRow>>(rows: &[R]) -> usize {
+    rows.iter()
+        .map(std::borrow::Borrow::borrow)
+        .filter(|row| row.truth == TruthState::Discriminated && row.outcome == Outcome::Abstained)
         .count()
 }
 
@@ -918,6 +1012,7 @@ fn origin_rates(rows: &[&CaseRow]) -> OriginRates {
         ideal_rate: ratio(count(Outcome::Ideal), rows.len()),
         abstention_rate: ratio(count(Outcome::Abstained), rows.len()),
         avoidable_abstention_rate: ratio(avoidable_abstentions(rows), rows.len()),
+        missed_credit_rate: ratio(missed_credit(rows), discriminated),
         abstention_by_cause: abstention_by_cause(rows),
     }
 }
@@ -949,6 +1044,20 @@ pub(crate) fn case_row(
         .collect();
     classes.sort();
     classes.dedup();
+    let mut stop_reasons: Vec<String> = anchored
+        .iter()
+        .flat_map(|finding| {
+            finding
+                .get("stop_reasons")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+        })
+        .map(str::to_string)
+        .collect();
+    stop_reasons.sort();
+    stop_reasons.dedup();
     let mut contradictions = BTreeSet::new();
     let mut scored = 0;
     let mut contradicted = 0;
@@ -994,6 +1103,13 @@ pub(crate) fn case_row(
         changed_since_labeling: observed != case.labeling_observation.full_checkout_verdict
             || classes != case.labeling_observation.full_checkout_classifications,
         observed_classifications: classes,
+        observed_evidence: case.record_evidence.then(|| observed_evidence(&anchored)),
+        observed_reach: case
+            .record_reach
+            .then(|| observed_reach(&anchored))
+            .transpose()
+            .map_err(|err| format!("case {}: {err}", case.case_id))?,
+        stop_reasons,
         outcome: score(case.truth.state, observed),
         abstention_expected: abstention_expected(case, reject_examples),
         contradictions: contradictions.into_iter().collect(),
@@ -1164,6 +1280,7 @@ pub(crate) fn summarize(spec: String, non_claims: Vec<String>, rows: Vec<CaseRow
         ideal_rate: ratio(count(Outcome::Ideal), rows.len()),
         abstention_rate: ratio(count(Outcome::Abstained), rows.len()),
         avoidable_abstention_rate: ratio(avoidable_abstentions(&rows), rows.len()),
+        missed_credit_rate: ratio(missed_credit(&rows), discriminated),
         contradiction_rate: ratio(findings_contradicted, findings_scored),
         contradictions_by_code: by_code,
         abstention_by_cause: abstention_by_cause(&rows),
@@ -1240,6 +1357,8 @@ pub(crate) fn expected_report(dir: &Path) -> Result<Report, String> {
             || row.ideal_verdict != case.expected.ideal_verdict
             || row.ideal_verdict != case.truth.state.ideal()
             || row.packet_provenance != case.perl_facts.as_ref().map(|facts| facts.provenance)
+            || row.observed_evidence.is_some() != case.record_evidence
+            || row.observed_reach.is_some() != case.record_reach
             || row.outcome != score(case.truth.state, row.observed_verdict)
             || row.abstention_expected != abstention_expected(case, &reject_examples)
         {
@@ -1295,6 +1414,10 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
             "Avoidable abstentions (abstained, not asked for by a spec example)",
             &report.avoidable_abstention_rate,
         ),
+        (
+            "Missed credit (discriminated rows that abstain)",
+            &report.missed_credit_rate,
+        ),
         ("Findings with a contradiction", &report.contradiction_rate),
     ] {
         out.push_str(&format!(
@@ -1338,12 +1461,12 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
         out.push_str(
             "\nBy subject origin. Authored cases are written to fill cells the upstream cases leave empty, so only the upstream rates describe real-world tests.\n\n",
         );
-        out.push_str("| Origin | Cases | False verdicts | False actionable | False exposed | False silent | Ideal | Abstained |\n");
-        out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
+        out.push_str("| Origin | Cases | False verdicts | False actionable | False exposed | False silent | Ideal | Abstained | Missed credit |\n");
+        out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
         for (origin, rates) in &report.by_origin {
             let cell = |r: &Ratio| format!("{}/{}", r.numerator, r.denominator);
             out.push_str(&format!(
-                "| {origin} | {} | {} | {} | {} | {} | {} | {} |\n",
+                "| {origin} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 rates.cases_total,
                 cell(&rates.false_verdict_rate),
                 cell(&rates.false_actionable_rate),
@@ -1351,6 +1474,7 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
                 cell(&rates.false_silent_rate),
                 cell(&rates.ideal_rate),
                 cell(&rates.abstention_rate),
+                cell(&rates.missed_credit_rate),
             ));
         }
     }
@@ -1358,12 +1482,12 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
         out.push_str(
             "\nBy fact-packet provenance. An edited packet changes named producer facts to reach a shape a spec defines that the producer does not emit today, so only the producer rates describe what a Perl user gets now.\n\n",
         );
-        out.push_str("| Packet | Cases | False verdicts | False actionable | False exposed | False silent | Ideal | Abstained |\n");
-        out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
+        out.push_str("| Packet | Cases | False verdicts | False actionable | False exposed | False silent | Ideal | Abstained | Missed credit |\n");
+        out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
         for (provenance, rates) in &report.by_packet_provenance {
             let cell = |r: &Ratio| format!("{}/{}", r.numerator, r.denominator);
             out.push_str(&format!(
-                "| {provenance} | {} | {} | {} | {} | {} | {} | {} |\n",
+                "| {provenance} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 rates.cases_total,
                 cell(&rates.false_verdict_rate),
                 cell(&rates.false_actionable_rate),
@@ -1371,6 +1495,7 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
                 cell(&rates.false_silent_rate),
                 cell(&rates.ideal_rate),
                 cell(&rates.abstention_rate),
+                cell(&rates.missed_credit_rate),
             ));
         }
     }
@@ -3327,7 +3452,7 @@ fn refuse_expected_out(out: &Path, expected_dir: &Path, language: &str) -> Resul
 /// --out fixtures/rust-verdict-corpus/expected` would otherwise pass the
 /// selected guard and let `write_report` pollute the sibling's blessed
 /// state, failing the next run on files only `bless` should write.
-fn refuse_any_expected_out(out: &Path, dir: &Path) -> Result<(), String> {
+pub(super) fn refuse_any_expected_out(out: &Path, dir: &Path) -> Result<(), String> {
     // The selected corpus is always guarded, even when sibling discovery
     // fails or this corpus lives outside a fixtures tree.
     refuse_expected_out(out, &dir.join("expected"), &corpus_language(dir)?)?;
@@ -4117,6 +4242,11 @@ pub(crate) fn parse_corpus_args(args: &[String]) -> Result<CorpusArgs, String> {
 }
 
 pub(crate) fn verdict_corpus(args: &[String]) -> Result<(), String> {
+    if let Some((sub, rest)) = args.split_first()
+        && sub == "inventory"
+    {
+        return super::semantic_inventory::run(rest);
+    }
     if args.first().map(String::as_str) == Some("relabel") {
         return super::verdict_corpus_relabel::relabel(&args[1..]);
     }

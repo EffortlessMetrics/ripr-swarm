@@ -1,3 +1,0 @@
-<!-- section: Fixed -->
-- `zero status`, `baseline create|diff|update`, `pr-ledger record` and `plus` now accept `--root`, resolve the workspace root the way `check` does, and write default and relative output artifacts under it instead of the current directory; the `plus` regeneration hints name that root (#18180).
-- Default and relative outputs of those commands are judged against the resolved root before writing, so a committed `.ripr` or `target` link under it is refused; the `baseline create` overwrite retry repeats a typed `--root`, and `pr-ledger record --out-jsonl` collisions are judged on the anchored destinations (#18180).

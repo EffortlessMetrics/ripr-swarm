@@ -308,6 +308,7 @@ fn empty_environment() -> DoctorEnvironment {
                 cache_dir: "target/ripr/cache".to_string(),
                 relocated_by_env: false,
                 size_bytes: 0,
+                size_partial: false,
                 size_display: "0 B".to_string(),
                 artifact_ignore: output::doctor::DoctorArtifactIgnore::Ignored,
                 artifact_tracking: output::doctor::DoctorArtifactTracking::Untracked,
@@ -317,6 +318,8 @@ fn empty_environment() -> DoctorEnvironment {
             segments: Vec::new(),
         },
         preview_enablement: None,
+        unanalyzed_partial: false,
+        cache_partial: false,
     }
 }
 
@@ -863,6 +866,7 @@ fn cargo_toml_failure_suppresses_check() {
 fn perl_preview_with_exporter_on_path(on_path: bool) -> output::doctor::DoctorPerlPreview {
     output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: true,
@@ -946,6 +950,7 @@ fn compact_discloses_ignored_perl_executable() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -999,6 +1004,7 @@ fn compact_perl_executable_disclosure_cannot_forge_lines() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -1300,6 +1306,7 @@ fn compact_ordinary_path_with_enablement_tip_fits_one_screen() {
     environment.facts.unanalyzed_source_languages = vec![unanalyzed_entry("Go", 3)];
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -2172,6 +2179,151 @@ fn first_check_note_without_tracked_artifacts_has_no_untrack_clause() -> Result<
     Ok(())
 }
 
+fn init_artifact_ignore_repo(root: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let empty_excludes = root.join("empty-excludes");
+    std::fs::write(&empty_excludes, "").map_err(|error| error.to_string())?;
+    for args in [
+        ["init", "-q"].as_slice(),
+        [
+            "config",
+            "core.excludesFile",
+            empty_excludes.to_str().ok_or("non-utf8 excludes path")?,
+        ]
+        .as_slice(),
+        ["config", "user.email", "ripr@example.invalid"].as_slice(),
+        ["config", "user.name", "ripr tests"].as_slice(),
+    ] {
+        crate::git::run_git(root, args).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// #12100: relocated in-repository cache bases join the first-`check` ignore
+/// verdict; Cargo projects stay silent for the default tree before the first
+/// write while still warning on relocated bases; bases outside the repo stay
+/// out of scope.
+#[test]
+fn first_check_ignore_verdict_covers_relocated_cache_and_cargo_silence() -> Result<(), String> {
+    use output::doctor::DoctorArtifactIgnore;
+
+    let root = unique_command_test_dir("first-check-relocated-verdict");
+    init_artifact_ignore_repo(&root)?;
+    let relocated_roots = analysis::ripr_artifact_roots(&root, &root.join(".ripr-cache"), None);
+    let DoctorArtifactIgnore::Unignored { warning } =
+        artifact_ignore_verdict(&root, &relocated_roots)
+    else {
+        return Err("expected a pre-emptive warning for relocated layers".to_string());
+    };
+    assert!(warning.contains("will write artifacts under"), "{warning}");
+    assert!(warning.contains(".ripr-cache"), "{warning}");
+    assert!(
+        !warning.contains("/target/ripr/"),
+        "default root must not be named in the pre-emptive warning: {warning}"
+    );
+    let advice_lines = warning
+        .split_once("Add these lines to .gitignore:\n")
+        .map(|(_, lines)| lines.to_string())
+        .or_else(|| {
+            warning
+                .split_once("Add this line to .gitignore: ")
+                .map(|(_, line)| line.to_string())
+        })
+        .ok_or("missing gitignore advice")?;
+    assert!(
+        !advice_lines.contains(", /"),
+        "comma-joined patterns are not pasteable: {advice_lines}"
+    );
+    assert!(
+        advice_lines.contains(".ripr-cache"),
+        "entries must name only relocated roots: {advice_lines}"
+    );
+    assert!(
+        !advice_lines.contains("/target/ripr/"),
+        "entries must not name the default root: {advice_lines}"
+    );
+
+    std::fs::write(root.join(".gitignore"), "/.ripr-cache/\n")
+        .map_err(|error| error.to_string())?;
+    assert_eq!(
+        artifact_ignore_verdict(&root, &relocated_roots),
+        DoctorArtifactIgnore::Ignored
+    );
+
+    let outside = std::env::temp_dir().join(format!(
+        "ripr-first-check-outside-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let outside_roots = analysis::ripr_artifact_roots(&root, &outside, None);
+    assert_eq!(outside_roots, vec![PathBuf::from("target").join("ripr")]);
+    assert_eq!(
+        artifact_ignore_verdict(&root, &outside_roots),
+        DoctorArtifactIgnore::NoArtifacts
+    );
+
+    let cargo_root = unique_command_test_dir("first-check-cargo-silent");
+    init_artifact_ignore_repo(&cargo_root)?;
+    std::fs::write(
+        cargo_root.join("Cargo.toml"),
+        "[package]\nname = \"x\"\nversion = \"0.0.0\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let cargo_roots =
+        analysis::ripr_artifact_roots(&cargo_root, &cargo_root.join("target/ripr/cache"), None);
+    assert_eq!(
+        artifact_ignore_verdict(&cargo_root, &cargo_roots),
+        DoctorArtifactIgnore::NoArtifacts
+    );
+
+    let cargo_reloc = unique_command_test_dir("first-check-cargo-relocated");
+    init_artifact_ignore_repo(&cargo_reloc)?;
+    std::fs::write(
+        cargo_reloc.join("Cargo.toml"),
+        "[package]\nname = \"y\"\nversion = \"0.0.0\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let cargo_reloc_roots =
+        analysis::ripr_artifact_roots(&cargo_reloc, &cargo_reloc.join(".ripr-cache"), None);
+    let DoctorArtifactIgnore::Unignored { warning } =
+        artifact_ignore_verdict(&cargo_reloc, &cargo_reloc_roots)
+    else {
+        return Err("cargo project must still warn on relocated bases".to_string());
+    };
+    assert!(
+        warning.contains(".ripr-cache"),
+        "relocated entries must be named: {warning}"
+    );
+    assert!(
+        !warning.contains("/target/ripr/"),
+        "cargo first-run silence for default root: {warning}"
+    );
+
+    let both = unique_command_test_dir("first-check-covered-default");
+    init_artifact_ignore_repo(&both)?;
+    std::fs::write(both.join(".gitignore"), "/target/ripr/\n")
+        .map_err(|error| error.to_string())?;
+    let both_roots = analysis::ripr_artifact_roots(&both, &both.join(".ripr-cache"), None);
+    let DoctorArtifactIgnore::Unignored { warning } = artifact_ignore_verdict(&both, &both_roots)
+    else {
+        return Err("relocated roots must still warn when default is covered".to_string());
+    };
+    assert!(warning.contains(".ripr-cache"), "{warning}");
+    assert!(
+        !warning.contains("/target/ripr/"),
+        "covered default must not reappear in the note: {warning}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&cargo_root);
+    let _ = std::fs::remove_dir_all(&cargo_reloc);
+    let _ = std::fs::remove_dir_all(&both);
+    Ok(())
+}
+
 /// #12432 control matrix for the clause builder itself: only a positive
 /// `Tracked` probe adds the cure; `Untracked` and `NotChecked` keep the
 /// entry advice without claiming a fact the probe did not establish.
@@ -2185,7 +2337,7 @@ fn note_cure_clause_follows_the_tracking_verdict() -> Result<(), String> {
             Path::new("."),
         ),
         format!(
-            "{warning} These files are already tracked by git, so adding the line alone \
+            "{warning}\n\nThese files are already tracked by git, so adding the line alone \
                  will not remove them; untrack them with: git --literal-pathspecs rm \
                  --cached -r -- target"
         )
@@ -2256,8 +2408,7 @@ fn preemptive_artifact_ignore_needs_no_chore_for_the_self_ignoring_default_root(
         DoctorArtifactIgnore::Ignored
     );
     std::fs::remove_dir_all(root.join("target")).map_err(|error| error.to_string())?;
-    // A Cargo project keeps the historical first-run silence: Rust
-    // behavior is unchanged.
+    // A Cargo project keeps first-run silence for the default tree only.
     std::fs::write(
         root.join("Cargo.toml"),
         "[package]\nname = \"x\"\nversion = \"0.0.0\"\n",
@@ -2267,21 +2418,79 @@ fn preemptive_artifact_ignore_needs_no_chore_for_the_self_ignoring_default_root(
         preemptive_artifact_ignore(&root, &default_artifact_roots(&root)),
         DoctorArtifactIgnore::NoArtifacts
     );
+    // Relocated bases still warn inside a Cargo project (#12100).
+    let cargo_relocated = analysis::ripr_artifact_roots(&root, &root.join(".ripr-cache"), None);
+    match preemptive_artifact_ignore(&root, &cargo_relocated) {
+        DoctorArtifactIgnore::Unignored { warning } => {
+            assert!(warning.contains("will write artifacts under"), "{warning}");
+            assert!(warning.contains(".ripr-cache"), "{warning}");
+            assert!(!warning.contains("/target/ripr/"), "{warning}");
+            assert!(
+                warning.contains("Add these lines to .gitignore:"),
+                "multiple relocated layers need line-per-pattern advice: {warning}"
+            );
+        }
+        other => return Err(format!("expected Unignored, got {other:?}")),
+    }
     // A relocated in-repository base is not self-ignoring, so the
     // pre-emptive arm still warns for it, naming only that root.
     std::fs::remove_file(root.join("Cargo.toml")).map_err(|error| error.to_string())?;
     let relocated = analysis::ripr_artifact_roots(&root, &root.join(".ripr-cache"), None);
-    match preemptive_artifact_ignore(&root, &relocated) {
-        DoctorArtifactIgnore::Unignored { warning } => {
-            assert!(warning.contains("will write artifacts under"), "{warning}");
-            assert!(warning.contains("/.ripr-cache/"), "{warning}");
-            assert!(!warning.contains("/target/ripr/"), "{warning}");
-        }
+    let warned = match preemptive_artifact_ignore(&root, &relocated) {
+        DoctorArtifactIgnore::Unignored { warning } => warning,
         other => return Err(format!("expected Unignored, got {other:?}")),
+    };
+    assert!(warned.contains("will write artifacts under"), "{warned}");
+    assert!(warned.contains("/.ripr-cache/"), "{warned}");
+    assert!(!warned.contains("/target/ripr/"), "{warned}");
+    assert!(
+        warned.contains("Add these lines to .gitignore:"),
+        "{warned}"
+    );
+    let paste = warned
+        .split_once("Add these lines to .gitignore:\n")
+        .ok_or("missing multi-line advice")?
+        .1;
+    assert!(
+        !paste.contains(", /"),
+        "comma-joined patterns are not pasteable: {paste}"
+    );
+    let lines: Vec<String> = paste
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    assert!(
+        lines.len() > 1,
+        "relocated cache layers must each get a line: {paste}"
+    );
+    let mut gitignore = String::new();
+    for line in &lines {
+        gitignore.push_str(line);
+        gitignore.push('\n');
+    }
+    std::fs::write(root.join(".gitignore"), gitignore).map_err(|error| error.to_string())?;
+    for line in &lines {
+        let relative = line.trim_start_matches('/').trim_end_matches('/');
+        let probe_path = root.join(relative).join(".gitkeep");
+        std::fs::create_dir_all(probe_path.parent().ok_or("missing parent")?)
+            .map_err(|error| error.to_string())?;
+        std::fs::write(&probe_path, "").map_err(|error| error.to_string())?;
+        let probe = format!("{relative}/.gitkeep");
+        let check = crate::git::run_git_output_with_deadline(
+            &root,
+            &["check-ignore", "--no-index", "-q", "--", probe.as_str()],
+            Some(std::time::Duration::from_secs(5)),
+        )
+        .map_err(|error| error.to_string())?;
+        assert_eq!(
+            check.status.code(),
+            Some(0),
+            "advised line {line} must ignore {relative}: {check:?}"
+        );
     }
     // A covering entry silences it.
-    std::fs::write(root.join(".gitignore"), "/.ripr-cache/\n")
-        .map_err(|error| error.to_string())?;
+    // (already written from the pasteable advice above)
     assert_eq!(
         preemptive_artifact_ignore(&root, &relocated),
         DoctorArtifactIgnore::Ignored
@@ -2837,7 +3046,7 @@ fn generated_workflow_advisory_reads_only_a_bounded_regular_file() -> Result<(),
     Ok(())
 }
 
-/// The exact `[env]` shape ripr's own `.cargo/config.toml` ships.
+/// Historical forced redirect; other workspaces may still use this shape.
 const REPO_SHAPED_CARGO_CONFIG: &str = "[env]\n\
         TEMP = { value = \"target\", relative = true, force = true }\n\
         TMP = { value = \"target\", relative = true, force = true }\n\
@@ -2845,7 +3054,7 @@ const REPO_SHAPED_CARGO_CONFIG: &str = "[env]\n\
 
 #[test]
 fn linker_temp_redirect_parses_only_relative_table_entries() {
-    // The repo shape: three variables, one distinct directory, all forced.
+    // The historical shape: three variables, one distinct directory, all forced.
     let redirect = linker_temp_redirect(REPO_SHAPED_CARGO_CONFIG);
     assert!(
         redirect.as_ref().is_some_and(|redirect| {
@@ -2853,7 +3062,7 @@ fn linker_temp_redirect_parses_only_relative_table_entries() {
                 && redirect.dirs == ["target"]
                 && redirect.all_forced
         }),
-        "ripr's own [env] shape must parse as a redirect: {redirect:?}"
+        "the forced [env] shape must parse as a redirect: {redirect:?}"
     );
 
     // Plain-string entries (never tables, so never `relative`) do not
@@ -2984,7 +3193,7 @@ fn linker_temp_redirect_advisory_names_the_missing_dir_and_repair() -> Result<()
         "a root with spaces must get a quoted repair argument: {spaced}"
     );
     assert!(
-        absent.contains("exported TEMP/TMP cannot override it (force = true)"),
+        absent.contains("exported TEMP/TMP/TMPDIR cannot override these entries (force = true)"),
         "{absent}"
     );
     assert_eq!(present, None);
@@ -3127,6 +3336,198 @@ fn mcp_config_verdict_accepts_what_init_writes_and_names_each_problem() -> Resul
 }
 
 #[test]
+fn linker_temp_advisory_uses_effective_environment_overrides() -> Result<(), String> {
+    let root = unique_command_test_dir("linker-temp-environment");
+    std::fs::create_dir_all(root.join(".cargo")).map_err(|err| format!("create .cargo: {err}"))?;
+    let fallback = REPO_SHAPED_CARGO_CONFIG.replace("force = true", "force = false");
+    let cwd = std::env::current_dir().map_err(|err| format!("read cwd: {err}"))?;
+    let default_root =
+        linker_temp_redirect_with_env(&fallback, Path::new("."), |_| Some(cwd.join("target")));
+    std::fs::write(root.join(".cargo/config.toml"), &fallback)
+        .map_err(|err| format!("write config: {err}"))?;
+    let absent = linker_temp_redirect_advisory_with_env(&root, |_| None);
+    let same_path = linker_temp_redirect_advisory_with_env(&root, |_| Some(root.join("target")));
+    let overridden =
+        linker_temp_redirect_advisory_with_env(&root, |_| Some(root.join("managed-temp")));
+    let partial = linker_temp_redirect_advisory_with_env(&root, |name| {
+        (name == "TMPDIR").then(|| root.join("managed-temp"))
+    });
+    let tmpdir_only = linker_temp_redirect_advisory_with_env(&root, |name| {
+        (name != "TMPDIR").then(|| root.join("managed-temp"))
+    });
+    std::fs::write(
+        root.join(".cargo/config.toml"),
+        "[env]\nTEMP = { value = \"target\", relative = true, force = true }\n\
+         TMP = { value = \"unused\", relative = true, force = false }\n",
+    )
+    .map_err(|err| format!("write mixed config: {err}"))?;
+    let forced = linker_temp_redirect_advisory_with_env(&root, |_| Some(root.join("managed-temp")));
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+
+    assert!(
+        absent
+            .as_deref()
+            .is_some_and(|text| text.contains("(TEMP, TMP, TMPDIR)")),
+        "missing fallback must remain actionable: {absent:?}"
+    );
+    assert_eq!(
+        same_path, absent,
+        "the same selected missing path still needs repair"
+    );
+    assert_eq!(
+        default_root,
+        linker_temp_redirect(&fallback),
+        "the default relative root must recognize the same absolute temp path"
+    );
+    assert_eq!(overridden, None, "caller-owned temp never selects target/");
+    assert!(
+        partial
+            .as_deref()
+            .is_some_and(|text| text.contains("(TEMP, TMP)") && text.contains("LNK1104")),
+        "only absent variables select the fallback: {partial:?}"
+    );
+    assert!(
+        tmpdir_only.as_deref().is_some_and(|text| {
+            text.contains("(TMPDIR)")
+                && text.contains("exported TMPDIR values override")
+                && !text.contains("MSVC")
+                && !text.contains("LNK1104")
+        }),
+        "a TMPDIR-only fallback does not select the MSVC linker's TMP path: {tmpdir_only:?}"
+    );
+    assert!(
+        forced.as_deref().is_some_and(|text| {
+            text.contains("(TEMP)") && text.contains("force = true") && !text.contains("unused")
+        }),
+        "a forced entry still wins over the environment: {forced:?}"
+    );
+    Ok(())
+}
+
+/// The local workspace compiler runs at the workspace root, so an inherited
+/// relative temp path selects a directory under `--root`, not under the
+/// directory doctor was invoked from (#13964, review 5830592377).
+#[test]
+fn linker_temp_advisory_resolves_inherited_paths_from_the_workspace() -> Result<(), String> {
+    let root = unique_command_test_dir("linker-temp-workspace-base");
+    std::fs::create_dir_all(root.join(".cargo")).map_err(|err| format!("create .cargo: {err}"))?;
+    std::fs::create_dir_all(root.join("child")).map_err(|err| format!("create child: {err}"))?;
+    std::fs::write(
+        root.join(".cargo/config.toml"),
+        "[env]\nTMP = { value = \"target\", relative = true, force = false }\n",
+    )
+    .map_err(|err| format!("write config: {err}"))?;
+    let cwd = std::env::current_dir().map_err(|err| format!("read cwd: {err}"))?;
+    assert_ne!(
+        cwd, root,
+        "the control needs a caller outside the workspace"
+    );
+    let advisory = |tmp: PathBuf| {
+        linker_temp_redirect_advisory_with_env(&root, |name| (name == "TMP").then(|| tmp.clone()))
+    };
+    let selecting = [
+        "target",
+        "./target",
+        "target/",
+        "target/.",
+        "child/../target",
+    ]
+    .map(|spelling| (spelling, advisory(PathBuf::from(spelling))));
+    let elsewhere = [
+        PathBuf::from("other"),
+        PathBuf::from("child/../other"),
+        PathBuf::from("missing/../target"),
+        PathBuf::from(""),
+        cwd.join("target"),
+    ]
+    .map(|path| (path.clone(), advisory(path)));
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+
+    for (spelling, text) in selecting {
+        assert!(
+            text.as_deref()
+                .is_some_and(|text| text.contains("(TMP)") && text.contains("LNK1104")),
+            "inherited TMP={spelling} selects the missing workspace target: {text:?}"
+        );
+    }
+    for (path, text) in elsewhere {
+        assert_eq!(
+            text,
+            None,
+            "inherited TMP={} does not select the workspace target",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// A link into the workspace names the same directory as the fallback.
+#[cfg(unix)]
+#[test]
+fn linker_temp_advisory_follows_a_link_into_the_workspace() -> Result<(), String> {
+    let base = unique_command_test_dir("linker-temp-workspace-alias");
+    let root = base.join("package");
+    std::fs::create_dir_all(root.join(".cargo")).map_err(|err| format!("create .cargo: {err}"))?;
+    std::fs::write(
+        root.join(".cargo/config.toml"),
+        "[env]\nTMP = { value = \"target\", relative = true, force = false }\n",
+    )
+    .map_err(|err| format!("write config: {err}"))?;
+    std::os::unix::fs::symlink(&root, base.join("package alias"))
+        .map_err(|err| format!("link alias: {err}"))?;
+    let advisory = |tmp: PathBuf| {
+        linker_temp_redirect_advisory_with_env(&root, |name| (name == "TMP").then(|| tmp.clone()))
+    };
+    let relative = advisory(PathBuf::from("../package alias/target"));
+    let absolute = advisory(base.join("package alias/target"));
+    let sibling = advisory(base.join("target"));
+    std::fs::remove_dir_all(&base).map_err(|err| format!("remove base: {err}"))?;
+
+    for text in [relative, absolute] {
+        assert!(
+            text.as_deref().is_some_and(|text| text.contains("(TMP)")),
+            "an alias of the workspace selects its missing target: {text:?}"
+        );
+    }
+    assert_eq!(sibling, None, "a sibling target is a different directory");
+    Ok(())
+}
+
+#[test]
+fn linker_temp_advisory_attributes_msvc_only_to_the_missing_tmp_path() -> Result<(), String> {
+    let root = unique_command_test_dir("linker-temp-attribution");
+    std::fs::create_dir_all(root.join(".cargo")).map_err(|err| format!("create .cargo: {err}"))?;
+    std::fs::write(
+        root.join(".cargo/config.toml"),
+        "[env]\nTMP = { value = \"linker-temp\", relative = true }\n\
+         TMPDIR = { value = \"other-temp\", relative = true }\n",
+    )
+    .map_err(|err| format!("write config: {err}"))?;
+    std::fs::create_dir(root.join("linker-temp"))
+        .map_err(|err| format!("create linker temp: {err}"))?;
+    let present_tmp = linker_temp_redirect_advisory_with_env(&root, |_| None)
+        .ok_or("the missing TMPDIR path must remain actionable")?;
+    assert!(present_tmp.contains("other-temp/"), "{present_tmp}");
+    assert!(!present_tmp.contains("LNK1104"), "{present_tmp}");
+    std::fs::remove_dir(root.join("linker-temp"))
+        .map_err(|err| format!("remove linker temp: {err}"))?;
+    let absent_tmp = linker_temp_redirect_advisory_with_env(&root, |_| None)
+        .ok_or("the missing TMP path must remain actionable")?;
+    let linker_path = output::path::human_path(&root.join("linker-temp"));
+    let other_path = output::path::human_path(&root.join("other-temp"));
+    assert!(
+        absent_tmp.contains(&format!("LNK1104 naming {linker_path}/lnk*.tmp")),
+        "{absent_tmp}"
+    );
+    assert!(
+        !absent_tmp.contains(&format!("LNK1104 naming {other_path}/lnk*.tmp")),
+        "{absent_tmp}"
+    );
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
 fn linker_temp_redirect_advisory_pluralizes_multiple_absent_dirs() -> Result<(), String> {
     // Two variables redirected into two distinct absent directories:
     // the evidence must read as plural and the repair must name every
@@ -3145,7 +3546,7 @@ fn linker_temp_redirect_advisory_pluralizes_multiple_absent_dirs() -> Result<(),
     std::fs::create_dir_all(root.join(".cargo")).map_err(|err| format!("create .cargo: {err}"))?;
     std::fs::write(root.join(".cargo/config.toml"), config_text)
         .map_err(|err| format!("write config: {err}"))?;
-    let advisory = linker_temp_redirect_advisory(&root).unwrap_or_default();
+    let advisory = linker_temp_redirect_advisory_with_env(&root, |_| None).unwrap_or_default();
     // Compute both rooted-repair expectations before the tree is removed.
     let target_arg =
         crate::agent::loop_commands::shell_arg(&output::path::human_path(&root.join("target")));
@@ -3554,6 +3955,74 @@ fn perl_framework_ignores_the_order_test_files_are_listed() -> Result<(), String
     Ok(())
 }
 
+/// Plant a FIFO at `path` and prove it is one, so a test cannot pass on a
+/// fixture that silently fell back to a regular file or nothing.
+#[cfg(unix)]
+fn plant_fifo(path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::FileTypeExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("mkdir: {err}"))?;
+    }
+    nix::unistd::mkfifo(path, nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|err| format!("mkfifo {} failed: {err}", path.display()))?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_fifo() => Ok(()),
+        other => Err(format!("{} is not a FIFO: {other:?}", path.display())),
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn perl_detect_perl_framework_skips_fifo_at_t_dot_t() -> Result<(), String> {
+    // #18897: a FIFO at `t/*.t` blocked `read_to_string` forever in doctor.
+    let more = "use Test::More;\nok(1);\ndone_testing;\n";
+    let root = unique_command_test_dir("perl-framework-fifo-t");
+    std::fs::create_dir_all(root.join("lib/Acme")).map_err(|err| format!("mkdir: {err}"))?;
+    std::fs::write(root.join("lib/Acme/Calc.pm"), "package Acme::Calc;\n1;\n")
+        .map_err(|err| format!("write Calc.pm: {err}"))?;
+    std::fs::create_dir_all(root.join("t")).map_err(|err| format!("mkdir: {err}"))?;
+    plant_fifo(&root.join("t/x.t"))?;
+    std::fs::write(root.join("t/real.t"), more).map_err(|err| format!("write real.t: {err}"))?;
+    assert_eq!(detect_perl_framework(&root), "Test::More");
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn perl_detect_perl_frameworks_skips_fifo_in_t_and_t2() -> Result<(), String> {
+    // #18897: FIFOs at `t/*.t` and `t2/*.t` must not block framework detection.
+    let root = unique_command_test_dir("perl-frameworks-fifo");
+    std::fs::create_dir_all(root.join("lib/Acme")).map_err(|err| format!("mkdir: {err}"))?;
+    std::fs::write(root.join("lib/Acme/Calc.pm"), "package Acme::Calc;\n1;\n")
+        .map_err(|err| format!("write Calc.pm: {err}"))?;
+    for dir in ["t", "t2"] {
+        std::fs::create_dir_all(root.join(dir)).map_err(|err| format!("mkdir {dir}: {err}"))?;
+        plant_fifo(&root.join(dir).join("x.t"))?;
+    }
+    std::fs::write(
+        root.join("t/real.t"),
+        "use Test::More;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|err| format!("write t/real.t: {err}"))?;
+    std::fs::write(
+        root.join("t2/other.t"),
+        "use Test2::V0;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|err| format!("write t2/other.t: {err}"))?;
+    let frameworks = detect_perl_frameworks(&root);
+    assert!(
+        frameworks.contains(&"Test::More"),
+        "expected Test::More in {frameworks:?}"
+    );
+    assert!(
+        frameworks.contains(&"Test2::V0"),
+        "expected Test2::V0 in {frameworks:?}"
+    );
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
 #[test]
 #[cfg(unix)]
 fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
@@ -3586,6 +4055,64 @@ fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
     assert!(perl_project_detected(&root));
     assert_eq!(count_perl_files(&root).pm, 1);
     assert_eq!(dir_size_bytes(&root), size_before + 3);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn cache_size_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("cache-size-budget");
+    std::fs::create_dir_all(root.join("sub")).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("f{index}.bin")), "x")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let (complete, complete_partial) = dir_size_bytes_bounded(&root, 100);
+    assert_eq!(complete, 6);
+    assert!(!complete_partial);
+    let (capped, capped_partial) = dir_size_bytes_bounded(&root, 3);
+    assert!(capped_partial);
+    assert!(capped <= 3);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn unanalyzed_scan_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("unanalyzed-budget");
+    std::fs::create_dir_all(&root).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("M{index}.go")), "package main\n")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let (complete, complete_partial) =
+        crate::analysis::workspace_unanalyzed_source_languages_bounded(&root, 100);
+    assert!(!complete_partial, "{complete:?}");
+    assert!(
+        complete.iter().map(|(_, n)| n).sum::<usize>() == 6,
+        "{complete:?}"
+    );
+    let (_, capped_partial) =
+        crate::analysis::workspace_unanalyzed_source_languages_bounded(&root, 3);
+    assert!(capped_partial);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn perl_file_count_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("perl-budget");
+    std::fs::create_dir_all(&root).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("M{index}.pm")), "1;\n")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let complete = count_perl_files_with_budget(&root, 100);
+    assert_eq!(complete.pm, 6);
+    assert!(!complete.partial);
+    let capped = count_perl_files_with_budget(&root, 3);
+    assert!(capped.partial);
+    assert!(capped.pm <= 3);
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     Ok(())
 }
@@ -3791,6 +4318,7 @@ fn compact_screen_discloses_refused_perl_exporter() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -4635,7 +5163,15 @@ fn doctor_rejects_positional_arguments_by_naming_the_condition() {
 /// The report must not run against a path named after a flag.
 #[test]
 fn doctor_reports_a_missing_root_value_when_a_known_flag_follows() {
-    for flag in ["--json", "--timings", "--profile", "--root", "--help", "-h"] {
+    for flag in [
+        "--json",
+        "--timings",
+        "--quiet",
+        "--profile",
+        "--root",
+        "--help",
+        "-h",
+    ] {
         assert_eq!(
             doctor(&args(&["--root", flag])),
             Err(CommandError::Failure(
@@ -4904,14 +5440,15 @@ fn doctor_json_and_tool_failures_return_errors() -> Result<(), String> {
         .map_err(|err| format!("write invalid config: {err}"))?;
     // #5102: the JSON report was rendered, so failed checks are a
     // Decision (3), not could-not-complete (2).
+    let mut progress = ProgressRun::new(None, AnalysisProgressScope::Repo);
     assert_eq!(
         doctor_json(
             &dir,
             output::doctor::DoctorProfile::Analysis,
-            &detect_languages(&dir),
+            &DoctorLanguageScan::new(&dir),
             std::time::Instant::now(),
-            std::time::Duration::ZERO,
             false,
+            &mut progress,
         ),
         Err(CommandError::Decision("doctor found issues".to_string()))
     );
@@ -5029,16 +5566,17 @@ fn doctor_has_no_typescript_tip_after_init_for_typescript_under_web() -> Result<
 /// A mixed repository keeps its crate under `backend/`: the root has no
 /// Rust marker, `ripr check` analyzes the Rust all the same, and the list
 /// the tip prints must keep `rust`. The control drops the crate.
-#[cfg(feature = "lang-python")]
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn doctor_tip_keeps_rust_for_a_crate_nested_below_the_root() -> Result<(), String> {
     let dir = unique_command_test_dir("suggest-keeps-nested-rust");
     std::fs::create_dir_all(dir.join("backend/src")).map_err(|err| format!("create dir: {err}"))?;
-    std::fs::create_dir_all(dir.join("scripts")).map_err(|err| format!("create dir: {err}"))?;
+    std::fs::create_dir_all(dir.join("web")).map_err(|err| format!("create dir: {err}"))?;
     for (path, text) in [
         ("backend/Cargo.toml", "[package]\nname = \"backend\"\n"),
         ("backend/src/lib.rs", "pub fn f() {}\n"),
-        ("scripts/pyproject.toml", "[project]\nname = \"tools\"\n"),
+        ("package.json", "{}\n"),
+        ("web/pricing.ts", "export const p = 1;\n"),
     ] {
         std::fs::write(dir.join(path), text).map_err(|err| format!("write {path}: {err}"))?;
     }
@@ -5049,13 +5587,47 @@ fn doctor_tip_keeps_rust_for_a_crate_nested_below_the_root() -> Result<(), Strin
     assert!(
         nested
             .iter()
-            .any(|line| line.contains("`enabled = [\"rust\", \"python\"]`")),
+            .any(|line| line.contains("`enabled = [\"rust\", \"typescript\"]`")),
         "{nested:?}"
     );
     assert!(
         control
             .iter()
-            .any(|line| line.contains("`enabled = [\"python\"]`")),
+            .any(|line| line.contains("`enabled = [\"typescript\"]`")),
+        "{control:?}"
+    );
+    Ok(())
+}
+
+/// #20828: Python packages below a root no other language claims are on
+/// without a `ripr.toml`, beside a nested crate too, so doctor asks for no
+/// edit. The control's config leaves Python out and gets the tip.
+#[cfg(feature = "lang-python")]
+#[test]
+fn doctor_has_no_tip_for_python_packages_that_are_already_on() -> Result<(), String> {
+    let dir = unique_command_test_dir("nested-python-on");
+    std::fs::create_dir_all(dir.join("backend/src")).map_err(|err| format!("create dir: {err}"))?;
+    std::fs::create_dir_all(dir.join("scripts")).map_err(|err| format!("create dir: {err}"))?;
+    for (path, text) in [
+        ("backend/Cargo.toml", "[package]\nname = \"backend\"\n"),
+        ("backend/src/lib.rs", "pub fn f() {}\n"),
+        ("scripts/pyproject.toml", "[project]\nname = \"tools\"\n"),
+    ] {
+        std::fs::write(dir.join(path), text).map_err(|err| format!("write {path}: {err}"))?;
+    }
+    let on = test_enablement_suggestions(&dir);
+    std::fs::write(
+        dir.join(crate::config::CONFIG_FILE_NAME),
+        "[languages]\nenabled = [\"rust\"]\n",
+    )
+    .map_err(|err| format!("write config: {err}"))?;
+    let control = test_enablement_suggestions(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(on.is_empty(), "{on:?}");
+    assert!(
+        control
+            .iter()
+            .any(|line| line.contains("`enabled = [\"rust\", \"python\"]`")),
         "{control:?}"
     );
     Ok(())
@@ -5702,6 +6274,143 @@ fn refused_output_location_replaces_the_cache_lines_with_a_failure() {
     );
 }
 
+/// #16387: `--quiet` is accepted alongside `--json` and alone, matching `pilot`.
+/// Acceptance means the flag parses and doctor runs; a findings decision
+/// (exit 3) on the scratch root is a completed run, not a refusal (#17168
+/// review: do not depend on the checkout's own health).
+#[test]
+fn doctor_quiet_flag_is_accepted_with_and_without_json() -> Result<(), String> {
+    let dir = unique_command_test_dir("doctor-quiet-flag");
+    std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
+    let root_arg = dir.to_string_lossy().into_owned();
+    let accepted = |result: Result<(), CommandError>| match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.message() == "doctor found issues" => Ok(()),
+        Err(error) => Err(error.message().to_string()),
+    };
+    let human = accepted(doctor(&args(&["--quiet", "--root", &root_arg])));
+    let json = accepted(doctor(&args(&["--json", "--quiet", "--root", &root_arg])));
+    let _ = std::fs::remove_dir_all(&dir);
+    human?;
+    json
+}
+
+/// #16387: when language detection hits its entry budget, both the human
+/// screen and the JSON report disclose "language detection partial" as an
+/// advisory without failing the report.
+#[test]
+fn doctor_partial_language_detection_discloses_in_human_and_json() -> Result<(), String> {
+    let complete = LanguageDetectionOutcome {
+        languages: vec![LanguageId::Rust],
+        partial: false,
+        entries_visited: 12,
+        entry_budget: 25_000,
+    };
+    assert!(language_detection_partial_advisory(&complete).is_none());
+
+    let partial = LanguageDetectionOutcome {
+        languages: vec![LanguageId::Rust],
+        partial: true,
+        entries_visited: 25_000,
+        entry_budget: 25_000,
+    };
+    let advisory = language_detection_partial_advisory(&partial)
+        .ok_or("partial outcome must emit an advisory")?;
+    assert!(
+        advisory.contains("language detection partial"),
+        "advisory must name partial disclosure: {advisory}"
+    );
+
+    let mut report = passing_report();
+    report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
+    assert_eq!(report.status, output::doctor::DoctorStatus::Pass);
+
+    let human = render_screen(&report, &empty_environment(), false, true).join("\n");
+    assert!(
+        human.contains("~ language detection partial:"),
+        "human screen must render partial disclosure advisory: {human}"
+    );
+
+    let json = report.render_json_stable()?;
+    assert!(
+        json.contains("language detection partial"),
+        "JSON report must carry partial disclosure advisory: {json}"
+    );
+    Ok(())
+}
+
+/// #17168 review: a capped unanalyzed-source walk makes its counts lower
+/// bounds. Both human screens must say so, distinctly from the
+/// language-marker advisory, and a complete walk adds no such line.
+#[test]
+fn human_screens_disclose_a_partial_unanalyzed_source_scan() -> Result<(), String> {
+    let mut environment = empty_environment();
+    environment.unanalyzed_partial = true;
+    let advisories = bounded_scan_advisories(&environment);
+    let (name, advisory) = advisories
+        .iter()
+        .find(|(name, _)| *name == UNANALYZED_SCAN_PARTIAL_CHECK)
+        .ok_or("a partial unanalyzed scan must emit its advisory")?;
+    let mut report = passing_report();
+    report.add_advisory_check(name, advisory.clone());
+    for verbose in [false, true] {
+        let human = render_screen(&report, &environment, verbose, true).join("\n");
+        assert!(
+            human.contains("~ unanalyzed-source scan partial:"),
+            "verbose={verbose}: the counts must be marked as lower bounds: {human}"
+        );
+        assert!(
+            !human.contains("language detection partial"),
+            "verbose={verbose}: the two partial scans stay distinct: {human}"
+        );
+    }
+
+    let complete = empty_environment();
+    assert!(bounded_scan_advisories(&complete).is_empty());
+    let human = render_screen(&passing_report(), &complete, false, true).join("\n");
+    assert!(!human.contains("unanalyzed-source scan partial"), "{human}");
+    Ok(())
+}
+
+/// #16387: a cancelled token interrupts `doctor` promptly with `Interrupted`
+/// (exit code 130) instead of running through the rest of the workspace walk.
+#[test]
+fn doctor_aborts_promptly_when_cancellation_token_is_cancelled() -> Result<(), String> {
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+
+    let token = AnalysisCancellationToken::new();
+    token.cancel(AnalysisAbortKind::Cancelled);
+    let result = with_token(&token, || doctor(&args(&["--quiet", "--root", "."])));
+    match result {
+        Err(CommandError::Interrupted(message)) => {
+            assert!(
+                message.contains("doctor interrupted"),
+                "unexpected message: {message}"
+            );
+            Ok(())
+        }
+        other => Err(format!("expected CommandError::Interrupted, got {other:?}")),
+    }
+}
+
+/// #16387: `doctor` progress suppression follows the shared `pilot` policy:
+/// `--quiet` silences progress, and non-quiet human runs wire the stderr sink.
+#[test]
+fn doctor_progress_sink_honors_quiet_flag() {
+    assert!(
+        doctor_progress_sink(true, false).is_none(),
+        "--quiet must suppress human progress sink"
+    );
+    assert!(
+        doctor_progress_sink(true, true).is_none(),
+        "--quiet must suppress json progress sink"
+    );
+}
+
+/// A manifest with something to install: a package that declares no
+/// dependency has nothing to install and reads as passing (#20301).
+const DECLARED_DEV_DEPENDENCY: &str = r#"{"devDependencies":{"vitest":"^2.0.0"}}"#;
+
 /// A TypeScript package root without installed dependencies cannot run the
 /// printed `npx --no-install <runner>` verify command, so doctor names the
 /// missing node_modules with the lockfile's install command, on the compact
@@ -5718,7 +6427,7 @@ fn node_modules_probe_names_missing_dependencies_with_the_install_command() -> R
         // Its own repository top, so a node_modules in the checkout that
         // holds the test directory is never inherited.
         std::fs::create_dir_all(root.join(".git")).map_err(|err| format!("create root: {err}"))?;
-        std::fs::write(root.join("package.json"), "{}")
+        std::fs::write(root.join("package.json"), DECLARED_DEV_DEPENDENCY)
             .map_err(|err| format!("write pkg: {err}"))?;
         if let Some(lockfile) = lockfile {
             std::fs::write(root.join(lockfile), "").map_err(|err| format!("write lock: {err}"))?;
@@ -5784,7 +6493,8 @@ fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result
     let member = repo.join("packages/app");
     std::fs::create_dir_all(&member).map_err(|err| format!("create member: {err}"))?;
     std::fs::create_dir_all(repo.join(".git")).map_err(|err| format!("create .git: {err}"))?;
-    std::fs::write(member.join("package.json"), "{}").map_err(|err| format!("write: {err}"))?;
+    std::fs::write(member.join("package.json"), DECLARED_DEV_DEPENDENCY)
+        .map_err(|err| format!("write: {err}"))?;
     // Above the repository top: never counts.
     std::fs::create_dir_all(outer.join("node_modules"))
         .map_err(|err| format!("create outer node_modules: {err}"))?;
@@ -5799,7 +6509,8 @@ fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result
     // The repository top itself has no parent to inherit from.
     std::fs::remove_dir_all(repo.join("node_modules"))
         .map_err(|err| format!("remove hoisted node_modules: {err}"))?;
-    std::fs::write(repo.join("package.json"), "{}").map_err(|err| format!("write: {err}"))?;
+    std::fs::write(repo.join("package.json"), DECLARED_DEV_DEPENDENCY)
+        .map_err(|err| format!("write: {err}"))?;
     let (status, _) = node_modules_runtime_probe(&repo);
     assert_eq!(status, output::doctor::DoctorStatus::Fail);
 
@@ -5809,5 +6520,53 @@ fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result
     assert!(evidence.contains("Plug'n'Play"), "{evidence}");
 
     std::fs::remove_dir_all(&outer).map_err(|err| format!("remove: {err}"))?;
+    Ok(())
+}
+
+/// The writability probe creates a file, so a linked cache folder is reported
+/// before it: the producers refuse that link too.
+#[cfg(unix)]
+#[test]
+fn a_cache_folder_linked_out_of_the_repository_is_reported_unprobed() -> Result<(), String> {
+    let base = std::env::temp_dir().join(format!("ripr-doctor-cache-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("repo");
+    let outside = base.join("outside");
+    let cache = root.join("target/ripr/cache");
+    std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let clean = default_cache_link_reason(&root, false);
+    let (layer, _) = analysis::seam_cache::production_entry_dirs(&cache).remove(0);
+    let parent = layer.parent().ok_or("the layer needs a parent")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink(&outside, &layer).map_err(|e| e.to_string())?;
+    let linked = default_cache_link_reason(&root, false);
+    let relocated = default_cache_link_reason(&root, true);
+    // One level down: a sharded store writes in every per-key folder.
+    let (sharded, _) = analysis::seam_cache::production_entry_dirs(&cache)
+        .into_iter()
+        .find(|(dir, makes_subdirs)| *makes_subdirs && !dir.starts_with(&layer))
+        .ok_or("a sharded store is expected")?;
+    std::fs::remove_file(&layer).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(sharded.join("real-key")).map_err(|e| e.to_string())?;
+    let real_key = default_cache_link_reason(&root, false);
+    std::os::unix::fs::symlink(&outside, sharded.join("key")).map_err(|e| e.to_string())?;
+    let linked_key = default_cache_link_reason(&root, false);
+    std::fs::remove_dir_all(&base).map_err(|e| e.to_string())?;
+    assert_eq!(clean, None);
+    assert!(
+        linked
+            .as_deref()
+            .is_some_and(|reason| reason.contains("outside")),
+        "{linked:?}"
+    );
+    assert_eq!(relocated, None);
+    assert_eq!(real_key, None);
+    assert!(
+        linked_key
+            .as_deref()
+            .is_some_and(|reason| reason.contains("outside")),
+        "{linked_key:?}"
+    );
     Ok(())
 }

@@ -30,6 +30,7 @@ fn method(source: &str) -> TypeScriptOwner {
         exported_as_default: false,
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         imports: Default::default(),
         method_kind: TypeScriptMethodKind::Ordinary,

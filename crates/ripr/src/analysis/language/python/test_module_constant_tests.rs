@@ -65,6 +65,12 @@ fn a_module_constant_places_the_boundary_input() -> Result<(), String> {
         class_of(&module("TH = 50", "    assert tier(score=TH) == \"basic\""))?,
         ExposureClass::Exposed
     );
+    // A constant bound to closed integer arithmetic is the value it computes
+    // (#17965).
+    assert_eq!(
+        class_of(&module("TH = 25 * 2", CALL))?,
+        ExposureClass::Exposed
+    );
     // The constant may sit after the tests that read it: it is bound by the
     // time they run.
     assert_eq!(
@@ -78,6 +84,10 @@ fn a_module_constant_places_the_boundary_input() -> Result<(), String> {
 fn a_constant_that_is_not_the_boundary_value_does_not_credit() -> Result<(), String> {
     assert_eq!(
         class_of(&module("TH = 49", CALL))?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        class_of(&module("TH = 7 * 7", CALL))?,
         ExposureClass::WeaklyExposed
     );
     Ok(())
@@ -94,7 +104,10 @@ fn every_other_way_the_constant_can_differ_never_reads_exposed() -> Result<(), S
         ("TH = 50\nimport os as TH", CALL),
         // Not one top-level literal assignment.
         ("if True:\n    TH = 50", CALL),
-        ("TH = 25 * 2", CALL),
+        // Closed integer arithmetic (`25 * 2`) is read since #17965; a
+        // floor division and arithmetic over a name still are not.
+        ("TH = 100 // 2", CALL),
+        ("HALF = 25\nTH = HALF * 2", CALL),
         ("TH = int('50')", CALL),
         ("from limits import TH", CALL),
         // Another function can rebind it before this test runs.

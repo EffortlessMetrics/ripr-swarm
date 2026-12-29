@@ -30,11 +30,11 @@ use super::syntax::fn_signature::{
 };
 use super::syntax::{
     GovernedCfgTestModule, governed_cfg_test_modules, has_test_attribute,
-    owner_gated_by_parent_mod_declarations, parse_clean_source_file,
+    owner_gated_by_parent_mod_declarations, parse_clean_expression, parse_clean_source_file,
 };
 use super::test_grip_evidence::TestKind;
-use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast::{self, HasName, HasVisibility};
+use ra_ap_syntax::{AstNode, SyntaxKind};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -128,6 +128,9 @@ pub(crate) struct RustTestStub {
     /// #8361: the inputs copied from an existing test's call
     /// (`amount = 10_000, as in the existing test ...`).
     pub(crate) input_setup: Option<String>,
+    /// #21814: the old condition the caller named, when naming it changed the
+    /// suggested inputs. `None` when the stub reads the same without it.
+    pub(crate) replaced_condition: Option<String>,
 }
 
 /// Next step after a proposed return-value assertion cannot distinguish the operators.
@@ -138,6 +141,11 @@ pub(crate) const SAME_BOUNDARY_OUTPUT_GUIDANCE: &str = "Inspect the intended beh
 pub(crate) enum TestStubRefusal {
     NotAGap,
     SameBoundaryOutput,
+    /// #21814: inputs where the old and changed conditions differ exist, but
+    /// the owner returns the same value for each one ripr tried.
+    SameOldOutput,
+    /// #21814: the old and changed conditions agree for every input.
+    SameCondition,
     CrossLanguage,
     NotRustSource,
     ObserverRequired,
@@ -161,10 +169,19 @@ pub(crate) enum TestStubRefusal {
 }
 
 impl TestStubRefusal {
+    /// The changed comparison itself is why no input helps.
+    pub(crate) const INDISTINGUISHABLE: [Self; 3] = [
+        Self::SameBoundaryOutput,
+        Self::SameOldOutput,
+        Self::SameCondition,
+    ];
+
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::NotAGap => "not_a_gap",
             Self::SameBoundaryOutput => "same_boundary_output",
+            Self::SameOldOutput => "same_old_output",
+            Self::SameCondition => "same_condition",
             Self::CrossLanguage => "cross_language_target",
             Self::NotRustSource => "not_rust_source",
             Self::ObserverRequired => "observer_required",
@@ -193,6 +210,12 @@ impl TestStubRefusal {
             Self::NotAGap => "the seam is not a reported gap",
             Self::SameBoundaryOutput => {
                 "the proposed boundary input returns the same value with both comparison operators, so asserting on that return value cannot distinguish them"
+            }
+            Self::SameOldOutput => {
+                "the function returns the same value with the old and the new condition for every input ripr tried, so none of them tells the two apart"
+            }
+            Self::SameCondition => {
+                "the condition selected here gives the same answer as the old one for every input, so no test of it can tell the two apart"
             }
             Self::CrossLanguage => "the test target is in another language",
             Self::NotRustSource => "the owner is not a Rust source file",
@@ -243,15 +266,19 @@ impl TestStubRefusal {
 }
 
 /// Stub for one classified seam given the current text of its file.
+///
+/// `was` is the condition the seam's comparison replaced, when the caller
+/// knows it (#21814); see [`rust_test_stub_replacing`].
 pub(crate) fn rust_test_stub_for_classified_seam(
     root: &Path,
     entry: &ClassifiedSeam,
     source: &str,
+    was: Option<&str>,
 ) -> Result<RustTestStub, TestStubRefusal> {
     if !entry.class.is_headline_eligible() {
         return Err(TestStubRefusal::NotAGap);
     }
-    rust_test_stub_for_selected_classified_seam(root, entry, source)
+    rust_test_stub_for_selected_classified_seam(root, entry, source, was)
 }
 
 /// Placement for a successfully selected explicit scaffold, including a seam
@@ -261,6 +288,7 @@ pub(crate) fn rust_test_stub_for_selected_classified_seam(
     root: &Path,
     entry: &ClassifiedSeam,
     source: &str,
+    was: Option<&str>,
 ) -> Result<RustTestStub, TestStubRefusal> {
     if cross_language_test_target_unresolved(entry) {
         return Err(TestStubRefusal::CrossLanguage);
@@ -295,7 +323,7 @@ pub(crate) fn rust_test_stub_for_selected_classified_seam(
         }
         _ => None,
     };
-    rust_test_stub_for_target(&entry.seam, target, source, Some(root))
+    rust_test_stub_for_target(&entry.seam, target, source, Some(root), was)
 }
 
 /// An integration test file a stub is routed to instead of the owner file.
@@ -320,11 +348,25 @@ pub(crate) fn rust_test_stub(
     source: &str,
     package_root: Option<&Path>,
 ) -> Result<RustTestStub, TestStubRefusal> {
+    rust_test_stub_replacing(seam, integration, source, package_root, None)
+}
+
+/// [`rust_test_stub`] for a comparison that replaced the condition `was`:
+/// `false` for an added guard or `||` operand, `true` for an added `&&`
+/// operand. The inputs are chosen where the two conditions differ (#21814).
+pub(crate) fn rust_test_stub_replacing(
+    seam: &RepoSeam,
+    integration: Option<&NewTestTargetProposal>,
+    source: &str,
+    package_root: Option<&Path>,
+    was: Option<&str>,
+) -> Result<RustTestStub, TestStubRefusal> {
     rust_test_stub_for_target(
         seam,
         integration.map(IntegrationTarget::New),
         source,
         package_root,
+        was,
     )
 }
 
@@ -333,6 +375,7 @@ fn rust_test_stub_for_target(
     integration: Option<IntegrationTarget<'_>>,
     source: &str,
     package_root: Option<&Path>,
+    was: Option<&str>,
 ) -> Result<RustTestStub, TestStubRefusal> {
     if seam.file().extension().and_then(|ext| ext.to_str()) != Some("rs") {
         return Err(TestStubRefusal::NotRustSource);
@@ -471,7 +514,76 @@ fn rust_test_stub_for_target(
     } else {
         PathScope::ChildModule
     };
-    let body = stub_body(seam, &signature, &scope_import, source, path_scope, &scope)?;
+    let body_for = |inputs: SeamInputs<'_>| {
+        stub_body(
+            seam,
+            &signature,
+            &scope_import,
+            source,
+            path_scope,
+            &scope,
+            inputs,
+        )
+    };
+    let mut replaced_condition = None;
+    let body = match was.and_then(|was| {
+        separating::compare(seam, &signature, source, was).map(|compared| (was, compared))
+    }) {
+        None => body_for(SeamInputs::Boundary { replaces: false })?,
+        Some((_, separating::Comparison::Same)) => return Err(TestStubRefusal::SameCondition),
+        Some((was, separating::Comparison::Differ(choices))) => {
+            // The first input whose result differs, or is not known. A choice
+            // the stub cannot use for another reason ends the search there.
+            let operator_only =
+                choices.iter().all(Option::is_none) && !matches!(was.trim(), "true" | "false");
+            let mut chosen = Err(if operator_only {
+                TestStubRefusal::SameBoundaryOutput
+            } else {
+                TestStubRefusal::SameOldOutput
+            });
+            // Two inputs are tried at a few values only, so none of them
+            // passing the other operands proves nothing.
+            let mut pair_decided = false;
+            for choice in &choices {
+                let chosen_inputs = match choice {
+                    Some(separation) => separation.inputs.clone(),
+                    None => Some(boundary_inputs(seam, &signature))
+                        .filter(|inputs| !inputs.is_empty())
+                        .unwrap_or_else(|| length_inputs::length_inputs(seam, &signature, source)),
+                };
+                let stated;
+                let inputs = match siblings(seam, &signature, source, &chosen_inputs) {
+                    Siblings::Decide => {
+                        pair_decided |= chosen_inputs.len() > 1;
+                        continue;
+                    }
+                    Siblings::Unread => {
+                        stated = separating::stated(seam, was);
+                        SeamInputs::Separate(&stated)
+                    }
+                    Siblings::Leave => match choice {
+                        Some(separation) => SeamInputs::Separate(separation),
+                        None => SeamInputs::Boundary { replaces: true },
+                    },
+                };
+                let needs_was = matches!(inputs, SeamInputs::Separate(_));
+                match body_for(inputs) {
+                    Err(TestStubRefusal::SameBoundaryOutput) => {}
+                    outcome => {
+                        replaced_condition = needs_was.then(|| was.to_string());
+                        chosen = outcome;
+                        break;
+                    }
+                }
+            }
+            if chosen.is_err() && pair_decided {
+                let stated = separating::stated(seam, was);
+                chosen = body_for(SeamInputs::Separate(&stated));
+                replaced_condition = Some(was.to_string());
+            }
+            chosen?
+        }
+    };
     // #8891: a second run for the same seam recomputes byte-identical text.
     // When the name collision is that earlier stub, the CLI reports "already
     // written" instead of suffixing a `_2` duplicate; a different test that
@@ -571,6 +683,7 @@ fn rust_test_stub_for_target(
         derived_inputs: body.derived_inputs,
         receiver_setup: body.receiver_setup,
         input_setup: body.input_setup,
+        replaced_condition,
     })
 }
 
@@ -616,12 +729,17 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
         return false;
     };
     let expected = normalize_test_fn_text(rendered);
-    // A previous ripr wrote the pre-change prompt for this same test.
-    // Match that complete rendering too so --write preserves an existing stub.
-    let previous = expected.contains(PREDICATE_CHANGE_HINT).then(|| {
-        // Every prompt in the stub: one per mutable output.
-        expected.replace(PREDICATE_CHANGE_HINT, " before the predicate change")
-    });
+    // A previous ripr wrote an earlier prompt for this same test. Match
+    // those complete renderings too so --write preserves an existing stub.
+    let previous: Vec<String> = if expected.contains(PREDICATE_CHANGE_HINT) {
+        PREVIOUS_PREDICATE_CHANGE_HINTS
+            .iter()
+            // Every prompt in the stub: one per mutable output.
+            .map(|hint| expected.replace(PREDICATE_CHANGE_HINT, hint))
+            .collect()
+    } else {
+        Vec::new()
+    };
     parse
         .tree()
         .syntax()
@@ -640,7 +758,7 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
                 return false;
             }
             let actual = normalize_test_fn_text(&function.syntax().text().to_string());
-            actual == expected || previous.as_ref() == Some(&actual)
+            actual == expected || previous.contains(&actual)
         })
 }
 
@@ -852,6 +970,16 @@ fn pick_test_module<'m>(
     })
 }
 
+/// Which values a predicate's inputs take.
+#[derive(Clone, Copy)]
+enum SeamInputs<'a> {
+    /// The changed comparison's own boundary. `replaces` says that it tells
+    /// the change from a known old condition, so the results are compared.
+    Boundary { replaces: bool },
+    /// #21814: values off the boundary where the old condition differs.
+    Separate(&'a Separation),
+}
+
 struct StubBody {
     lines: Vec<String>,
     fill_ins: Vec<String>,
@@ -877,7 +1005,13 @@ fn stub_body(
     source: &str,
     path_scope: PathScope<'_>,
     scope: &StubScope<'_>,
+    inputs: SeamInputs<'_>,
 ) -> Result<StubBody, TestStubRefusal> {
+    let separation = match inputs {
+        SeamInputs::Separate(separation) => Some(separation),
+        SeamInputs::Boundary { .. } => None,
+    };
+    let condition = separation.map(|separation| &separation.condition);
     // `Self` is substituted with the impl type as the owner spells it, and
     // each completed type is respelled for the test once; respelling the
     // impl type first would rebase it twice (`self::S` -> `super::super::S`).
@@ -965,21 +1099,33 @@ fn stub_body(
     // `(binding, value)` for each input written as a concrete value.
     let mut written_inputs: Vec<(String, String)> = Vec::new();
     let mut receiver_setup = None;
-    let mut boundary = boundary_inputs(seam, signature);
+    // #21814: values where the old condition and the changed one differ, when
+    // the caller named the old one and the boundary does not separate them.
+    let mut boundary = match separation {
+        Some(separation) => separation.inputs.clone(),
+        None => boundary_inputs(seam, signature),
+    };
+    // #20286: a boundary input is the parameter's value only where the
+    // compared name still holds it. A `let amount = amount * 2;`, a `mut`
+    // parameter or an assignment before the comparison moves the boundary
+    // away from the value written here, and a constant the owner declares
+    // in its own body is a name no test can spell.
+    boundary
+        .retain(|(binding, value)| boundary_names_hold(source, seam.byte_offset(), binding, value));
     if matches!(path_scope, PathScope::Integration(_)) {
         // A `tests/` file sees crate-root `pub const` items through
         // `use crate_name::*;`. Private, `pub(crate)`, nested-module, and
         // cfg-gated constants stay fill-ins; numeric literals always remain.
         boundary.retain(|(_, value)| {
-            let ident = value.trim_start_matches('-');
-            ident.starts_with(|c: char| c.is_ascii_digit())
+            let ident = value_name(value);
+            ident.starts_with(|c: char| c.is_ascii_digit() || c == '"')
                 || crate_public_const_declared(source, ident)
         });
     }
 
     // #8361: a boundary on a `&str` parameter's length writes a string of
     // exactly that length (a literal, so it holds in either test scope).
-    if boundary.is_empty() {
+    if boundary.is_empty() && separation.is_none() {
         boundary = length_inputs::length_inputs(seam, signature, source);
     }
 
@@ -1001,7 +1147,7 @@ fn stub_body(
     // discriminated when the receiver sits on it; a constructed default
     // (`len == 0`) passes under both comparisons.
     let state_note = if arm_state.is_empty() {
-        receiver_boundary_state(seam, signature, subject)
+        receiver_boundary_state(seam, signature, subject, condition)
             .map(|state| format!("; for this case, set it so {state}"))
     } else {
         Some(format!(
@@ -1014,9 +1160,10 @@ fn stub_body(
     // below reads exactly what this one call pushed.
     let pushed = pushed_buffer_parameter(seam, signature, source);
 
-    // #8361: a boundary stub on a free function copies the parameters the
-    // comparison does not read from an existing test's literal call, so the
-    // stub runs on one concrete case.
+    // #8361: a boundary stub on a free function or an inherent method or
+    // associated function copies the parameters the comparison does not read
+    // from an existing test's literal call, so the stub runs on one concrete
+    // case.
     let bindings: Vec<String> = signature
         .params
         .iter()
@@ -1030,9 +1177,8 @@ fn stub_body(
         .collect();
     let reused = (seam.kind() == SeamKind::PredicateBoundary
         && !boundary.is_empty()
-        && signature.receiver.is_none()
-        && self_type.is_none()
-        && qualified_self.is_none()
+        // A copied argument can make both versions return the same.
+        && matches!(inputs, SeamInputs::Boundary { replaces: false })
         && matches!(path_scope, PathScope::ChildModule))
     .then(|| {
         let open: Vec<String> = bindings
@@ -1078,7 +1224,10 @@ fn stub_body(
             // #8361: a constructor the impl declares (and, preferably, an
             // existing test already calls with literals) builds the
             // receiver; only the inline test module sees private items.
-            let construction = matches!(path_scope, PathScope::ChildModule)
+            // Its state may decide another part of a compared condition.
+            let decides = !matches!(inputs, SeamInputs::Boundary { replaces: false })
+                && logical_extent(seam, source).is_some_and(|(is_part, _)| is_part);
+            let construction = (matches!(path_scope, PathScope::ChildModule) && !decides)
                 .then(|| {
                     receiver::receiver_construction(
                         source,
@@ -1156,7 +1305,10 @@ fn stub_body(
         }
         let label = format!(
             "ripr: write the exact text `{rendered}` should produce{}",
-            after_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
+            after_predicate_change(
+                seam,
+                discriminator_hint(seam, &[subject.to_string()], condition)
+            )
         );
         lines.push(format!(
             "let expected: &str = todo!(\"{}\");",
@@ -1233,7 +1385,10 @@ fn stub_body(
                 written_inputs.push((binding.clone(), value.to_string()));
             }
             (None, None) => {
-                let label = format!("ripr: choose `{binding}`{}", input_hint(seam, &binding));
+                let label = format!(
+                    "ripr: choose `{binding}`{}",
+                    input_hint(source, seam, &binding, condition)
+                );
                 lines.push(format!(
                     "{keyword} {binding}: {binding_ty} = todo!(\"{}\");",
                     escape(&label)
@@ -1343,12 +1498,17 @@ fn stub_body(
             // value is never written as `expected`: the change may be the bug.
             let value_hint = matches!(traits, ValueTraits::PartialEqAndDebug)
                 .then(|| {
-                    expected_value::expected_value(
+                    expected_value(
                         seam,
                         signature,
                         source,
                         &written_inputs,
                         matches!(path_scope, PathScope::ChildModule),
+                        match inputs {
+                            SeamInputs::Boundary { replaces: false } => Replaced::Unknown,
+                            SeamInputs::Boundary { replaces: true } => Replaced::AtBoundary,
+                            SeamInputs::Separate(separation) => Replaced::By(&separation.old),
+                        },
                     )
                 })
                 .flatten();
@@ -1371,7 +1531,7 @@ fn stub_body(
                 // returns, so the changed code is not quoted twice.
                 chosen_inputs_text(&input_names)
             } else {
-                discriminator_hint(seam, &input_names)
+                discriminator_hint(seam, &input_names, condition)
             };
             let hint = after_predicate_change(seam, hint);
             let label = match traits {
@@ -1389,7 +1549,7 @@ fn stub_body(
                 Some(hint) => {
                     let neighbor = hint
                         .neighbor
-                        .map(|(op, value)| format!("; with `{op}` it returns {value}"))
+                        .map(|(instead, value)| format!("; {instead} it returns {value}"))
                         .unwrap_or_default();
                     format!(
                         "{label} (the changed code returns {}{neighbor}; keep the intended one)",
@@ -1439,7 +1599,7 @@ fn stub_body(
             targets.push((binding, ty));
         }
         let hint = if derived_inputs.is_empty() {
-            discriminator_hint(seam, &input_names)
+            discriminator_hint(seam, &input_names, condition)
         } else {
             format!(" for {}", inputs_text(&written_inputs))
         };
@@ -1456,7 +1616,12 @@ fn stub_body(
                     signature.name
                 )
             };
-            match value_traits(&ty, source) {
+            // An unsized `&mut [T]` or `&mut str` target is bound as an owned
+            // `Vec<T>` or `String` above; a bare `let expected: [T]` does not
+            // compile, so the expected value takes the same owned type. The
+            // element type decides whether it can be compared.
+            let (ty, compared) = owned_expected_type(&ty);
+            match value_traits(&compared, source) {
                 ValueTraits::PartialEqAndDebug => {
                     lines.push(format!(
                         "let expected_{binding}: {ty} = todo!(\"{}\");",
@@ -1614,6 +1779,142 @@ fn boundary_inputs(seam: &RepoSeam, signature: &OwnerSignature) -> Vec<(String, 
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// The node's tokens with one space between them, without comments.
+fn spaced_tokens(node: &ra_ap_syntax::SyntaxNode) -> String {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            !matches!(
+                token.kind(),
+                ra_ap_syntax::SyntaxKind::WHITESPACE | ra_ap_syntax::SyntaxKind::COMMENT
+            )
+        })
+        .map(|token| token.text().to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The constant or literal a written value starts with: `10` for `-10`,
+/// `LIMIT` for `LIMIT + 1`.
+fn value_name(value: &str) -> &str {
+    let value = value.trim_start_matches('-');
+    value.split_once(' ').map_or(value, |(name, _)| name)
+}
+
+/// Whether `binding` is still the owner's parameter where the comparison at
+/// `offset` reads it (no `mut`, rebinding, assignment or local item of the
+/// name before it), and `value`, when it names something rather than being
+/// a literal, is not an item or binding of the owner's own body. Fails
+/// closed when the source does not parse or no `fn` holds the offset.
+fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) -> bool {
+    let Some(parse) = parse_clean_source_file(source) else {
+        return false;
+    };
+    let Ok(at) = ra_ap_syntax::TextSize::try_from(offset) else {
+        return false;
+    };
+    let Some(owner) = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.syntax().text_range().contains(at))
+        .max_by_key(|function| function.syntax().text_range().start())
+    else {
+        return false;
+    };
+    let value = value_name(value);
+    // A quoted value is the string a length boundary picks.
+    let literal = value.starts_with(|c: char| c.is_ascii_digit() || c == '"');
+    let file = parse.tree();
+    // A standard macro (`debug_assert!(rate > 0)`) that this file does not
+    // redefine or import, with no assignment, `let` or `mut` among its
+    // tokens, cannot rebind or assign the name, so it does not count.
+    let harmless_macro = |node: &ra_ap_syntax::SyntaxNode| {
+        let Some(call) = ast::MacroCall::cast(node.clone()) else {
+            return false;
+        };
+        let Some(called) = call
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| {
+                path.segment()
+                    .and_then(|segment| segment.name_ref())
+                    .map(|name| match_inputs::unraw(name.text()).to_string())
+            })
+        else {
+            return false;
+        };
+        if !reused_inputs::STANDARD_MACROS.contains(&called.as_str()) {
+            return false;
+        }
+        let replaced = file.syntax().descendants().any(|item| {
+            let named = |name: Option<String>| {
+                name.is_some_and(|name| match_inputs::unraw(&name) == called)
+            };
+            if matches!(item.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
+                return named(
+                    item.children()
+                        .find_map(ast::Name::cast)
+                        .map(|n| n.text().to_string()),
+                );
+            }
+            if let Some(rename) = ast::Rename::cast(item.clone()) {
+                return named(rename.name().map(|n| n.text().to_string()));
+            }
+            ast::UseTree::cast(item).is_some_and(|tree| {
+                named(
+                    tree.path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .map(|n| n.text().to_string()),
+                )
+            })
+        });
+        let writes = call.token_tree().is_some_and(|tree| {
+            tree.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .any(|token| {
+                    matches!(
+                        token.kind(),
+                        SyntaxKind::EQ
+                            | SyntaxKind::PLUSEQ
+                            | SyntaxKind::MINUSEQ
+                            | SyntaxKind::STAREQ
+                            | SyntaxKind::SLASHEQ
+                            | SyntaxKind::PERCENTEQ
+                            | SyntaxKind::AMPEQ
+                            | SyntaxKind::PIPEEQ
+                            | SyntaxKind::CARETEQ
+                            | SyntaxKind::SHLEQ
+                            | SyntaxKind::SHREQ
+                            | SyntaxKind::LET_KW
+                            | SyntaxKind::MUT_KW
+                    )
+                })
+        });
+        !replaced && !writes
+    };
+    let stable = |name: &str| {
+        // A `mut` parameter or a body-level item of the name (offset 0
+        // skips the shared helper's own scan), then a rebinding, assignment
+        // or macro naming it that ends before the comparison. An assignment
+        // that holds the comparison (`hit[usize::from(rate >= 10_000)] =
+        // ..`) reads the parameter first, so it does not count.
+        !match_inputs::unstable_before_offset(&owner, name, ra_ap_syntax::TextSize::from(0))
+            && !owner.body().is_some_and(|body| {
+                body.syntax()
+                    .descendants()
+                    .filter(|node| node.text_range().end() <= at)
+                    .any(|node| {
+                        match_inputs::binds_or_assigns(&node, name) && !harmless_macro(&node)
+                    })
+            })
+    };
+    stable(binding) && (literal || stable(value))
 }
 
 /// True when `name` is a crate-root `pub const` in `source`. Nested-module,
@@ -2012,6 +2313,26 @@ fn owned_mut_binding(inner: &str, binding: &str) -> (String, String) {
     (inner.to_string(), format!("&mut {binding}"))
 }
 
+/// The type of the expected value for a `&mut <inner>` target, and the type
+/// whose traits decide whether it can be asserted with `assert_eq!`. A slice
+/// or `str` target is held in the owned stand-in [`owned_mut_binding`] binds
+/// (`Vec<T>`, `String`), which compares as its element type or `str` does;
+/// any other target keeps its own type.
+fn owned_expected_type(inner: &str) -> (String, String) {
+    if let Some(element) = inner
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .filter(|element| !is_array_length_suffix(element))
+    {
+        let element = element.trim();
+        return (format!("std::vec::Vec<{element}>"), element.to_string());
+    }
+    if inner == "str" {
+        return ("std::string::String".to_string(), inner.to_string());
+    }
+    (inner.to_string(), inner.to_string())
+}
+
 /// True when the text between the outer brackets of `[..]` is `T; N`, a
 /// sized array, rather than a slice element that merely contains an array
 /// (`[u8; 4]` inside `[[u8; 4]]`): a `;` at bracket depth zero.
@@ -2073,12 +2394,22 @@ fn variant_pattern(variant: &str, self_type: Option<&str>, scope: PathScope<'_>)
     Some(format!("{path} {{ .. }}"))
 }
 
-fn input_hint(seam: &RepoSeam, binding: &str) -> String {
+fn input_hint(
+    source: &str,
+    seam: &RepoSeam,
+    binding: &str,
+    condition: Option<&Condition>,
+) -> String {
     match seam.required_discriminator() {
         RequiredDiscriminator::BoundaryValue { description }
-            if description.contains(binding) && !description.trim().is_empty() =>
+            if boundary_reads::reads_parameter(
+                source,
+                seam.byte_offset(),
+                description,
+                binding,
+            ) =>
         {
-            match relational_boundary(seam).or_else(|| logical_split(seam)) {
+            match boundary_condition(seam, condition) {
                 Some(boundary) => format!(" so that {boundary}"),
                 None => format!(" so that {}", one_line(description)),
             }
@@ -2165,6 +2496,15 @@ pub(crate) fn proof_obligation_for(seam: &RepoSeam) -> Option<ProofObligation> {
     })
 }
 
+/// What a predicate's inputs must satisfy: the condition that tells the
+/// change from the old code when that is known (#21814), else the boundary.
+fn boundary_condition(seam: &RepoSeam, condition: Option<&Condition>) -> Option<String> {
+    condition
+        .map(Condition::text)
+        .or_else(|| relational_boundary(seam))
+        .or_else(|| logical_split(seam))
+}
+
 /// The input condition that tells a relational boundary from its neighbor.
 /// `a > b` and `a >= b` (or `<`, `<=`) differ only where the operands are
 /// equal, so a test that picks inputs satisfying the changed comparison
@@ -2194,19 +2534,29 @@ fn receiver_boundary_state(
     seam: &RepoSeam,
     signature: &OwnerSignature,
     subject: &str,
+    condition: Option<&Condition>,
 ) -> Option<String> {
     if seam.kind() != SeamKind::PredicateBoundary {
         return None;
     }
-    let comparison = single_comparison(seam.expression())?;
-    if !matches!(comparison.op.as_str(), "<" | "<=" | ">" | ">=") {
-        return None;
-    }
-    let state = format!(
-        "{} == {}",
-        one_line(comparison.lhs.trim()),
-        one_line(comparison.rhs.trim())
-    );
+    let (state, rest) = match condition {
+        Some(condition) => {
+            let (code, rest) = condition.code()?;
+            (code.to_string(), rest)
+        }
+        None => {
+            let comparison = single_comparison(seam.expression())?;
+            if !matches!(comparison.op.as_str(), "<" | "<=" | ">" | ">=") {
+                return None;
+            }
+            let state = format!(
+                "{} == {}",
+                one_line(comparison.lhs.trim()),
+                one_line(comparison.rhs.trim())
+            );
+            (state, String::new())
+        }
+    };
     // A parameter is read only by an unqualified mention: `self.len` names a
     // field, not a `len` parameter.
     let reads_parameter = signature
@@ -2236,7 +2586,7 @@ fn receiver_boundary_state(
     for at in receiver_reads.into_iter().rev() {
         respelled.replace_range(at..at + "self".len(), subject);
     }
-    Some(format!("`{respelled}`"))
+    Some(format!("`{respelled}`{rest}"))
 }
 
 /// Byte offsets where `word` occurs in `text` as a whole identifier (the
@@ -2289,15 +2639,25 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
     }
 }
 
+/// What earlier versions ended a predicate-boundary prompt with. A stub
+/// written with one of them is the same test, so `--write` keeps it instead
+/// of adding a `_2` beside it.
+const PREVIOUS_PREDICATE_CHANGE_HINTS: [&str; 2] = [
+    " before the predicate change",
+    " after the predicate change (what the changed code returns now)",
+];
+
 /// The value contract a predicate-boundary prompt ends with.
-const PREDICATE_CHANGE_HINT: &str =
-    " after the predicate change (what the changed code returns now)";
+const PREDICATE_CHANGE_HINT: &str = " after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)";
 
 /// A predicate change alters which branch the written inputs reach, so the
-/// label names which side to pin: what the changed code returns now, the
+/// label names which side to pin: what the change is meant to return, the
 /// same rule as the repair card and the `ripr init --agents` block (#17726).
-/// Either side discriminates the change at the boundary input, but only the
-/// current value passes against the working tree the loop verifies.
+/// Either side discriminates the change at the boundary input, and only the
+/// current value passes against the working tree the loop verifies. The
+/// change itself may be the bug (#20247), so the label never asks for
+/// whatever the code returns: where the code returns something else, the
+/// label says to report it instead of asserting it.
 fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
     if seam.kind() == SeamKind::PredicateBoundary {
         format!("{hint}{PREDICATE_CHANGE_HINT}")
@@ -2312,10 +2672,10 @@ fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
 /// inputs the test chooses and quotes the change after them: "should return
 /// when 43" or "should return when self.items.sum() >= self.limit" does not
 /// read as a sentence and suggests a condition the change does not state.
-fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
+fn discriminator_hint(seam: &RepoSeam, inputs: &[String], condition: Option<&Condition>) -> String {
     match seam.required_discriminator() {
         RequiredDiscriminator::BoundaryValue { description } if !description.trim().is_empty() => {
-            match relational_boundary(seam).or_else(|| logical_split(seam)) {
+            match boundary_condition(seam, condition) {
                 Some(boundary) => format!(" when {boundary}"),
                 None => format!(" when {}", one_line(description)),
             }
@@ -2672,7 +3032,10 @@ fn full_use_path(tree: &ast::UseTree) -> String {
     full.trim_start_matches("::").to_string()
 }
 
-fn name_suffix(kind: SeamKind) -> &'static str {
+/// The ending of a generated test name for a probe kind. The one table:
+/// `ripr agent stub` and the repair packet's `recommended_test.name` both
+/// read it, so the two cannot name the same gap differently (#19136).
+pub(crate) fn name_suffix(kind: SeamKind) -> &'static str {
     match kind {
         SeamKind::PredicateBoundary => "boundary_test",
         SeamKind::ErrorVariant => "exact_error_variant",
@@ -2766,14 +3129,25 @@ fn escape(text: &str) -> String {
         .replace('}', "}}")
 }
 
+mod boundary_reads;
 mod expected_value;
 pub(in crate::analysis) use expected_value::condition_value;
+use expected_value::{Replaced, Siblings, expected_value, logical_extent, siblings};
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;
+mod old_condition;
+pub(crate) use old_condition::{ConditionChange, OldSide, old_side};
 mod receiver;
 mod reused_inputs;
+mod separating;
+use separating::{Condition, Separation};
+pub(crate) use separating::{is_condition, was_scope};
 
+#[cfg(test)]
+mod old_condition_tests;
+#[cfg(test)]
+mod separating_tests;
 #[cfg(test)]
 mod tests;
 

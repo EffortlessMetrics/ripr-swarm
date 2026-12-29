@@ -394,6 +394,16 @@ merely because its full hosted matrix cannot run locally.
 
 ### Local proof versus hosted merge proof
 
+Before a candidate's first build, use the process-local build environment in
+[focused local iteration](docs/TESTING.md#focused-local-iteration): one stable
+private Cargo target, a prepared owned temp directory, non-incremental mode for
+disposable or sccache-backed builds, and host-budgeted compiler concurrency.
+Reuse that target through focused proof; do not create another for each command
+or phase. Inspect independent intermediate-directory overrides and keep nested
+private builds isolated. At closeout, release only the owned build output after
+its consumers end and required witnesses are retained; preserve `target/ripr`
+evidence. The existing bounded-storage procedure remains the admission authority.
+
 Use focused tests, a narrow compile, `cargo xtask check-fast` and
 `cargo xtask precommit` for candidate shaping. Read the emitted reports and
 independently verify `check-fast`'s base/diff selector; zero selected paths after
@@ -528,7 +538,8 @@ Large-repo scans are build-heavy. Prefer `ripr check --format repo-badge-json`, 
 an explicit gap ledger or `repo-exposure-summary-report` for ordinary counts,
 badges and packet queues. Full `ripr check --format repo-exposure-json` is for intentional refresh,
 not ordinary interactive routing. Run at most one no-ledger full scan at a time;
-only intentional refreshes set `RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS`. Remove
+only intentional full-repo refreshes should raise `RIPR_REPO_SEAM_CACHE_LIMIT`
+when a larger store is required. Remove
 ad-hoc large JSON after inspection without deleting retained evidence.
 
 For extension changes, `precommit` is not npm proof:

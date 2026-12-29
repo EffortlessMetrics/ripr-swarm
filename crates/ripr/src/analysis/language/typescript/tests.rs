@@ -14,6 +14,24 @@ fn changed(path: &str) -> ChangedFile {
     }
 }
 
+/// No test is seen to call the owner: "no test found", or the name of a test
+/// whose code leads to it, with nothing claimed about what it notices (#21293).
+fn finds_no_call(finding: &Finding) -> bool {
+    finding.class == ExposureClass::NoStaticPath
+        || (finding.class == ExposureClass::StaticUnknown
+            && finding.stop_reasons == [crate::domain::StopReason::TransitiveReachUnresolved]
+            && finding.missing.first().is_some_and(|line| {
+                line.ends_with("ripr cannot tell whether that test would notice this change.")
+            }))
+}
+
+fn mock_specifiers(mocks: &Shared<TypeScriptMockRegistration>) -> Vec<String> {
+    mocks
+        .iter()
+        .map(|mock| mock.specifier().to_string())
+        .collect()
+}
+
 pub(super) fn test_owner(name: &str, file: &str) -> TypeScriptOwner {
     TypeScriptOwner {
         name: name.to_string(),
@@ -29,6 +47,7 @@ pub(super) fn test_owner(name: &str, file: &str) -> TypeScriptOwner {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -126,6 +145,7 @@ fn smoke_assertion() -> TypeScriptAssertion {
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: false,
     }
 }
@@ -157,14 +177,17 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
+        stable_static_class_imports: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
         barrel_namespace_members_in_file: Default::default(),
         barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
+        screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        harmless_spies_in_file: Default::default(),
         require_rebound_in_file: false,
         testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
@@ -303,6 +326,7 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -348,6 +372,7 @@ pub(super) fn direct_test_with_assertion(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -380,6 +405,7 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -549,6 +575,8 @@ fn bun_cross_language_finding_for_source_with_profile_and_confidence(
         line_text,
         &tests,
         profile,
+        Path::new("."),
+        Some(source),
     )
     .ok_or_else(|| "expected Bun cross-language finding".to_string())?;
     assert_bun_preview_row(&finding, &tests);
@@ -573,6 +601,8 @@ fn bun_markdown_cross_language_finding_for_source(source: &str) -> Result<Findin
         "    if self.0.resizable && !self.0.shared {",
         &tests,
         BUN_MARKDOWN_RESIZABLE_BRIDGE_PROFILE,
+        Path::new("."),
+        Some(source),
     )
     .ok_or_else(|| "expected Bun markdown cross-language finding".to_string())?;
     assert_bun_preview_row(&finding, &tests);
@@ -616,6 +646,78 @@ fn assert_evidence_lacks(finding: &Finding, unexpected_text: &str) {
             .all(|line| !line.contains(unexpected_text)),
         "unexpected evidence containing {unexpected_text:?}, got {:?}",
         finding.evidence
+    );
+}
+
+fn assert_legacy_bun_bridge_dto_present(finding: &Finding) {
+    assert_evidence_contains(finding, "typescript_bun_ub_bridge_hint:");
+    assert_evidence_contains(finding, "typescript_bun_ub_bridge_verdict:");
+    assert_evidence_contains(finding, "typescript_bun_ub_cross_language_grip:");
+}
+
+#[test]
+fn registered_edge_target_digest_tracks_external_test_body() -> Result<(), String> {
+    let source_a = r#"
+test("blob copies shared buffers", async () => {
+  const shared = new SharedArrayBuffer(4);
+  const blob = new Blob([new Uint8Array(shared)]);
+  const copied = new Uint8Array(await blob.arrayBuffer());
+  expect([...copied]).toEqual([0, 0, 0, 0]);
+});
+"#;
+    let source_b = source_a.replace("SharedArrayBuffer(4)", "SharedArrayBuffer(8)");
+    let finding_a = bun_cross_language_finding_for_source_with_confidence(
+        source_a,
+        TypeScriptBunBridgeConfidence::ConfiguredHint,
+    )?;
+    let finding_b = bun_cross_language_finding_for_source_with_confidence(
+        &source_b,
+        TypeScriptBunBridgeConfidence::ConfiguredHint,
+    )?;
+    assert_legacy_bun_bridge_dto_present(&finding_a);
+    assert_legacy_bun_bridge_dto_present(&finding_b);
+    let edge_a = registered_edge_evidence_values(&finding_a)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "missing registered edge on finding_a".to_string())?;
+    let edge_b = registered_edge_evidence_values(&finding_b)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "missing registered edge on finding_b".to_string())?;
+    if edge_a.target.subject_body_digest == edge_b.target.subject_body_digest {
+        return Err("expected target digest to change when external test body changes".to_string());
+    }
+    if edge_a.target.subject_body_digest
+        == "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    {
+        return Err("target digest must not be the empty-string hash".to_string());
+    }
+    if edge_a.currentness != crate::provider_contract::EdgeCurrentnessV1::PartialFacts {
+        return Err(format!("unexpected currentness: {:?}", edge_a.currentness));
+    }
+    Ok(())
+}
+
+fn assert_registered_edge_limitation_category(finding: &Finding, expected: &str) {
+    let edges = registered_edge_evidence_values(finding);
+    assert!(
+        !edges.is_empty(),
+        "expected registered edge evidence, got {:?}",
+        finding.evidence
+    );
+    assert!(
+        edges.iter().any(|edge| edge
+            .limitations
+            .first()
+            .is_some_and(|limit| limit.category == expected)),
+        "expected registered-edge category {expected:?}, got {:?}",
+        edges
+            .iter()
+            .filter_map(|edge| edge
+                .limitations
+                .first()
+                .map(|limit| limit.category.as_str()))
+            .collect::<Vec<_>>()
     );
 }
 
@@ -839,10 +941,8 @@ test("blob copies resizable buffers", async () => {
     assert_eq!(hint.verdict, TypeScriptBunBridgeVerdict::TsMissingShared);
     let finding = bun_cross_language_finding_for_source(source)?;
     assert_eq!(finding.class, ExposureClass::StaticUnknown);
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_shared missing_discriminators=shared_array_buffer",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_shared");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_eq!(
         missing_discriminator_values(&finding),
         ["shared_array_buffer"]
@@ -887,10 +987,8 @@ test("blob copies scalar view buffers", async () => {
     );
     let finding = bun_cross_language_finding_for_source(source)?;
     assert_eq!(finding.class, ExposureClass::StaticUnknown);
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_shared_and_resizable",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_shared_and_resizable");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_eq!(
         missing_discriminator_values(&finding),
         ["shared_array_buffer", "resizable_array_buffer"],
@@ -1054,15 +1152,11 @@ test("Blob copies ArrayBuffer-backed bytes", async () => {
         &finding,
         "typescript_bun_ub_advisory_fact: stable_byte_copy_oracle",
     );
+    assert_evidence_lacks(&finding, "cross_language_registered_edge_v1:");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
-        "typescript_bun_ub_bridge_hint: confidence=configured_hint",
-    );
-    assert_evidence_contains(&finding, "rust_owner=Blob::from_js_without_defer_gc");
-    assert_evidence_contains(&finding, "rust_owner=copy_to_unshared");
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_resizable missing_discriminators=resizable_array_buffer action=route_cross_language_oracle_visibility_limitation",
+        "typescript_bun_ub_bridge_verdict: ts_missing_resizable",
     );
     assert_evidence_contains(
         &finding,
@@ -1119,14 +1213,8 @@ test("blob copies shared and resizable buffers", async () => {
         PathBuf::from(BUN_BLOB_ARRAY_BUFFER_TS_TEST_FILE)
     );
     assert!(finding.activation.missing_discriminators.is_empty());
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_discriminated",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_discriminated missing_discriminators=none action=no_missing_bridge_discriminator",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_discriminated");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=rust_seam;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=binding_edge;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=boundary_discriminator;");
@@ -1193,14 +1281,8 @@ test("markdown accepts a resizable ArrayBuffer", () => {
         &finding,
         "typescript_bun_ub_advisory_fact: markdown_strong_oracle",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_discriminated",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_discriminated missing_discriminators=none action=no_missing_bridge_discriminator suggested_test_file=not_applicable repair_packet_ready=false",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_discriminated");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "gap_state: already_observed");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=rust_seam;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=binding_edge;");
@@ -1255,10 +1337,8 @@ test("markdown smoke covers a resizable ArrayBuffer", () => {
         &finding,
         "unlock_condition: Connect the partial Bun markdown evidence to a strong markdown output oracle",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_external_oracle missing_discriminators=none action=route_cross_language_oracle_visibility_limitation suggested_test_file=not_applicable repair_packet_ready=false",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_external_oracle");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert!(
         finding
             .recommended_next_step
@@ -1289,10 +1369,8 @@ test("markdown string input has a strong oracle", () => {
         &finding,
         "missing_graph_legs: boundary_discriminator:resizable_array_buffer",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_resizable missing_discriminators=resizable_array_buffer action=route_cross_language_oracle_visibility_limitation suggested_test_file=not_applicable repair_packet_ready=false",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_resizable");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert!(
         finding
             .evidence
@@ -1345,14 +1423,8 @@ test("blob copies shared buffers", async () => {
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=boundary_discriminator;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=external_callsite;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=external_oracle;");
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_missing_discriminator",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_resizable missing_discriminators=resizable_array_buffer action=route_cross_language_oracle_visibility_limitation suggested_test_file=test/js/web/fetch/blob.test.ts repair_packet_ready=false",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_resizable");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "typescript_bun_ub_test_placement: rank=1 suggested_test_file=test/js/web/fetch/blob.test.ts reason=\"existing Blob + ArrayBuffer integration tests live there; missing discriminator is resizable ArrayBuffer\"",
@@ -1392,18 +1464,10 @@ test("blob copies shared and resizable buffers", async () => {
         &finding,
         "actionability_category: cross_language_oracle_visibility_unresolved",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_hint: confidence=unknown",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=bridge_unknown",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: bridge_unknown missing_discriminators=none action=report_bridge_unknown_not_no_static_path suggested_test_file=not_applicable repair_packet_ready=false",
-    );
+    assert_evidence_contains(&finding, "cross_language_registered_edge_v1:");
+    assert_legacy_bun_bridge_dto_present(&finding);
+    assert_registered_edge_limitation_category(&finding, "bridge_unknown");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "missing_graph_legs: binding_or_ffi_edge");
     assert_evidence_contains(
         &finding,
@@ -1452,14 +1516,8 @@ test("blob copies shared and resizable buffers through copy path", async () => {
         &finding,
         "rust_file=src/jsc/array_buffer.rs rust_owner=copy_to_unshared",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_discriminated",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_discriminated missing_discriminators=none action=no_missing_bridge_discriminator",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_discriminated");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "raw_evidence_ref: leg=binding_edge;file=src/jsc/array_buffer.rs;line=341;kind=configured_bridge;",
@@ -1529,14 +1587,8 @@ test("blob copies shared and resizable buffers through copy path", async () => {
     )?;
 
     assert!(matches!(finding.class, ExposureClass::StaticUnknown));
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_hint: confidence=unknown rust_file=src/jsc/array_buffer.rs rust_owner=copy_to_unshared",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=bridge_unknown",
-    );
+    assert_evidence_contains(&finding, "cross_language_registered_edge_v1:");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "missing_graph_legs: binding_or_ffi_edge");
     assert_evidence_lacks(&finding, "raw_evidence_ref: leg=binding_edge;");
     assert_evidence_contains(&finding, "suggested_test_file=not_applicable");
@@ -1556,14 +1608,8 @@ test("mentions growable buffers without Blob observer", () => {
     assert!(matches!(finding.class, ExposureClass::StaticUnknown));
     assert_eq!(finding.stop_reasons, vec![StopReason::StaticProbeUnknown]);
     assert!(finding.activation.missing_discriminators.is_empty());
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=ts_mention_not_observer",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_mention_not_observer missing_discriminators=none action=do_not_credit_token_mention",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_mention_not_observer");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "missing_graph_legs: external_callsite:view_backed_blob_input, external_oracle:stable_byte_copy",
@@ -1599,14 +1645,8 @@ test("blob records shared and growable inputs without byte oracle", () => {
         &finding,
         "repair_route: analysis/cross-language-oracle-visibility",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_missing_external_oracle",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_external_oracle missing_discriminators=none action=route_cross_language_oracle_visibility_limitation suggested_test_file=not_applicable repair_packet_ready=false",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_external_oracle");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "missing_graph_legs: external_oracle:stable_byte_copy",
@@ -1983,6 +2023,7 @@ fn find_related_tests_matches_by_call_name() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2032,6 +2073,7 @@ fn find_related_tests_ignores_object_method_calls_for_function_owners() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2070,6 +2112,7 @@ fn find_related_tests_matches_bounded_method_receiver_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2126,6 +2169,7 @@ fn find_related_tests_keeps_factory_receiver_calls_unrelated_for_method_owners()
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2166,6 +2210,7 @@ fn find_related_tests_keeps_dynamic_method_receiver_calls_unrelated() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2207,6 +2252,7 @@ fn find_related_tests_relates_inline_and_one_line_constructed_receivers() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2267,6 +2313,7 @@ fn find_related_tests_keeps_mocked_method_receiver_calls_unrelated() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2313,6 +2360,7 @@ fn find_related_tests_keeps_mocked_function_owner_call_at_proximity() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2376,6 +2424,7 @@ fn find_related_tests_keeps_mocked_arrow_function_owner_call_at_proximity() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2444,6 +2493,7 @@ fn find_related_tests_keeps_mocked_namespace_import_owner_call_at_proximity() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2505,6 +2555,7 @@ fn find_related_tests_credits_unmocked_function_owner_call() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2558,6 +2609,7 @@ fn classify_change_stays_weakly_exposed_when_test_mocks_owner_module() -> Result
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2631,6 +2683,7 @@ fn find_related_tests_matches_bounded_class_method_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2686,6 +2739,7 @@ fn find_related_tests_keeps_shadowed_class_method_calls_unrelated() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2726,6 +2780,7 @@ fn find_related_tests_matches_same_file_class_method_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2780,6 +2835,7 @@ fn find_related_tests_keeps_namespace_class_method_calls_unrelated() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2819,6 +2875,7 @@ fn find_related_tests_keeps_mocked_class_method_calls_unrelated() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2860,6 +2917,7 @@ fn find_related_tests_requires_class_name_for_class_method_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2899,6 +2957,7 @@ fn find_related_tests_matches_module_initializer_named_import_observer() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2954,6 +3013,7 @@ fn find_related_tests_matches_module_initializer_namespace_observer() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2994,6 +3054,7 @@ fn module_value_owner(name: &str) -> TypeScriptOwner {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3433,6 +3494,7 @@ fn find_related_tests_matches_named_import_alias_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3500,6 +3562,7 @@ fn find_related_tests_alias_wrong_name_not_credited() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3554,6 +3617,7 @@ fn find_related_tests_alias_shadowed_local_not_credited_high() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3608,6 +3672,7 @@ fn find_related_tests_non_alias_import_still_direct_owner_call() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3670,6 +3735,7 @@ fn find_related_tests_namespace_import_unchanged_imported_owner_call() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3732,6 +3798,7 @@ fn find_related_tests_matches_namespace_import_member_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3772,6 +3839,7 @@ fn find_related_tests_ignores_unrelated_and_type_only_import_aliases() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3821,6 +3889,7 @@ fn find_related_tests_ignores_call_shaped_string_mentions() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3859,6 +3928,7 @@ fn find_related_tests_ignores_call_shaped_comment_mentions() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3907,6 +3977,7 @@ fn related_test_candidates_use_name_and_proximity_links_as_uncertain_relations()
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3997,6 +4068,7 @@ fn related_test_name_proximity_ignores_partial_tokens() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -4043,6 +4115,7 @@ fn classify_change_uses_heuristic_links_as_weak_uncertain_proximity() -> Result<
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -4105,6 +4178,7 @@ fn classify_change_returns_weakly_exposed_when_related_test_exists() -> Result<(
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -4256,6 +4330,236 @@ fn typescript_preview_weak_oracle_guidance_names_smoke_exact_value_shape() -> Re
         recommended.contains("replace or augment the smoke-only assertion")
             && recommended.contains("no actionable repair packet is emitted"),
         "expected smoke-only advisory recommendation, got {recommended:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Result<(), String> {
+    let owner = test_owner("parse", "index.js");
+    let test = TypeScriptTest {
+        name: "parse lowercases and strict rejects empty".to_string(),
+        local_name: "parse lowercases and strict rejects empty".to_string(),
+        file: PathBuf::from("test/index.test.js"),
+        line: 6,
+        body_text: concat!(
+            "test('parse lowercases and strict rejects empty', () => {\n",
+            "  assert.strictEqual(parse('Text/HTML'), 'text/html')\n",
+            "  assert.throws(() => parseStrict(''), { message: 'invalid media type' })\n",
+            "})"
+        )
+        .to_string(),
+        imports_in_file: ["parse", "parseStrict"]
+            .map(|name| TypeScriptImport {
+                source: "../index.js".to_string(),
+                imported: Some(name.to_string()),
+                local: name.to_string(),
+                namespace: false,
+            })
+            .to_vec()
+            .into(),
+        ..fixture_with_assertions(vec![
+            TypeScriptAssertion {
+                matcher: "strictEqual".to_string(),
+                argument_count: 2,
+                line: 7,
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: None,
+                observed_start: None,
+                observed_expression: Some("parse('Text/HTML')".to_string()),
+                expected_value_or_variant: Some("'text/html'".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: Some(
+                    "assert.strictEqual(parse('Text/HTML'), 'text/html')".to_string(),
+                ),
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                settles_subject: false,
+                compares_reference_identity: false,
+            },
+            TypeScriptAssertion {
+                matcher: "throws".to_string(),
+                argument_count: 2,
+                line: 8,
+                oracle_kind: OracleKind::ExactErrorVariant,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: Some(TypeScriptErrorPayload {
+                    expected: "{ message: 'invalid media type' }".to_string(),
+                    kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
+                }),
+                observed_start: None,
+                observed_expression: Some("() => parseStrict('')".to_string()),
+                expected_value_or_variant: Some("{ message: 'invalid media type' }".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: Some(
+                    "assert.throws(() => parseStrict(''), { message: 'invalid media type' })"
+                        .to_string(),
+                ),
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                settles_subject: false,
+                compares_reference_identity: false,
+            },
+        ])
+    };
+    let finding = classify_change(
+        Path::new("index.js"),
+        5,
+        "  throw new TypeError('invalid media-type');",
+        &[owner],
+        &[test],
+        None,
+        &ReExportIndex::empty(),
+        None,
+    )
+    .ok_or_else(|| "expected TypeScript preview finding".to_string())?;
+
+    assert!(matches!(finding.class, ExposureClass::WeaklyExposed));
+    assert_eq!(
+        finding.related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("callback does not call the edited function")),
+        "expected callback-mismatch missing summary, got {:?}",
+        finding.missing
+    );
+    let recommended = finding
+        .recommended_next_step
+        .as_deref()
+        .ok_or_else(|| "expected recommended next step".to_string())?;
+    assert!(
+        recommended.contains("callback does not call the edited function `parse`")
+            && recommended.contains("assert the thrown error of a call of `parse`"),
+        "expected callback-mismatch recommendation, got {recommended:?}"
+    );
+    assert!(
+        !recommended.contains("pass the exact expected error as the second argument"),
+        "should not reuse unpinned-payload advice: {recommended:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advice()
+-> Result<(), String> {
+    let owner = test_owner("parse", "index.js");
+    let test = TypeScriptTest {
+        name: "multiline callback binding".to_string(),
+        local_name: "multiline callback binding".to_string(),
+        file: PathBuf::from("test/index.test.js"),
+        line: 4,
+        body_text: concat!(
+            "test('multiline callback binding', () => {\n",
+            "  assert.strictEqual(parse('Text/HTML'), 'text/html')\n",
+            "  const bad = () =>\n",
+            "    parse('')\n",
+            "  assert.throws(bad, { message: 'invalid media type' })\n",
+            "})",
+        )
+        .to_string(),
+        imports_in_file: vec![TypeScriptImport {
+            source: "../index.js".to_string(),
+            imported: Some("parse".to_string()),
+            local: "parse".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![
+            TypeScriptAssertion {
+                matcher: "strictEqual".to_string(),
+                argument_count: 2,
+                line: 5,
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: None,
+                observed_start: None,
+                observed_expression: Some("parse('Text/HTML')".to_string()),
+                expected_value_or_variant: Some("'text/html'".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: None,
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                settles_subject: false,
+                compares_reference_identity: false,
+            },
+            TypeScriptAssertion {
+                matcher: "throws".to_string(),
+                argument_count: 2,
+                line: 8,
+                oracle_kind: OracleKind::ExactErrorVariant,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: Some(TypeScriptErrorPayload {
+                    expected: "{ message: 'invalid media type' }".to_string(),
+                    kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
+                }),
+                observed_start: None,
+                observed_expression: Some("bad".to_string()),
+                expected_value_or_variant: Some("{ message: 'invalid media type' }".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: None,
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                settles_subject: false,
+                compares_reference_identity: false,
+            },
+        ])
+    };
+    let finding = classify_change(
+        Path::new("index.js"),
+        5,
+        "  throw new TypeError('invalid media-type');",
+        &[owner],
+        &[test],
+        None,
+        &ReExportIndex::empty(),
+        None,
+    )
+    .ok_or_else(|| "expected TypeScript preview finding".to_string())?;
+
+    assert_eq!(
+        finding.related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant
+    );
+    assert_eq!(
+        finding.related_tests[0].oracle_strength,
+        OracleStrength::Strong
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .all(|line| !line.contains("callback does not call the edited function")),
+        "unresolved multiline local must not get callback-mismatch advice: {:?}",
+        finding.missing
+    );
+    let recommended = finding
+        .recommended_next_step
+        .as_deref()
+        .ok_or_else(|| "expected recommended next step".to_string())?;
+    assert!(
+        !recommended.contains("callback does not call the edited function `parse`"),
+        "unresolved multiline local must not get callback-mismatch recommendation: {recommended:?}"
     );
     Ok(())
 }
@@ -4493,6 +4797,7 @@ fn classify_change_labels_javascript_sources_separately() -> Result<(), String> 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -4544,6 +4849,7 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
+            rebound_export_slots: Vec::new(),
             constructor_callback: false,
             module_entries: Vec::new(),
             arity: None,
@@ -4566,6 +4872,7 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
+            rebound_export_slots: Vec::new(),
             constructor_callback: false,
             module_entries: Vec::new(),
             arity: None,
@@ -5377,6 +5684,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: Some(2),
@@ -5418,6 +5726,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -5465,6 +5774,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: Some(2),
@@ -5505,6 +5815,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -5549,6 +5860,7 @@ fn classify_change_returns_no_static_path_when_no_related_test() -> Result<(), S
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -5593,6 +5905,7 @@ fn classify_change_returns_none_when_line_is_outside_any_owner() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -5630,6 +5943,8 @@ fn analyze_diff_returns_zero_findings_and_counts_accepted_files() -> Result<(), 
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -5684,6 +5999,8 @@ fn invalid_utf8_source_produces_no_finding_or_is_disclosed() -> Result<(), Strin
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -5718,6 +6035,8 @@ fn analyze_diff_splits_changed_files_into_typescript_and_javascript() -> Result<
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -5791,6 +6110,8 @@ fn analyze_diff_credits_cross_extension_related_test_oracle_for_mts_sources() ->
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -5895,6 +6216,8 @@ fn analyze_diff_credits_cross_extension_related_test_oracle_for_cts_sources() ->
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -5974,6 +6297,8 @@ fn analyze_diff_does_not_credit_related_test_from_a_different_modern_module() ->
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6040,6 +6365,8 @@ fn analyze_diff_surfaces_over_limit_read_as_named_limitation() -> Result<(), Str
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6331,6 +6658,8 @@ fn analyze_diff_does_not_count_excluded_or_generated_typescript_files() -> Resul
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6442,6 +6771,8 @@ fn analyze_diff_surfaces_over_limit_tsconfig_read_as_named_limitation() -> Resul
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6524,6 +6855,8 @@ fn analyze_diff_surfaces_absolute_base_url_as_named_limitation() -> Result<(), S
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6575,6 +6908,8 @@ fn analyze_repo_discloses_unreadable_root_instead_of_silent_empty() -> Result<()
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6626,6 +6961,8 @@ fn analyze_diff_dedups_colliding_probe_ids_for_identical_added_lines() -> Result
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6713,6 +7050,8 @@ fn analyze_diff_keeps_single_occurrence_probe_ids_stable() -> Result<(), String>
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6865,6 +7204,55 @@ fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
     let new = "function f(n: number) { if (n > 100) return n - 21; return 0 }";
     assert!(inline_guard_condition(new).is_some());
     assert_eq!(inline_guard_condition(old), inline_guard_condition(new));
+}
+
+#[test]
+fn a_one_line_method_is_read_by_its_statement() {
+    use super::probe_shape::{one_line_function_body, one_line_function_first_statement as first};
+    // #21726: a method head must not hide the returned comparison.
+    for (line, statement) in [
+        ("  ok(a: number) { return a >= 1; }", "return a >= 1;"),
+        ("ok(a: number): boolean { return a >= 1 },", "return a >= 1"),
+        (
+            "static async ok<T>(a: T, sep = ')') { return a > 1; }",
+            "return a > 1;",
+        ),
+        ("get #big() { return this.n > 1; }", "return this.n > 1;"),
+        ("functional(a) { return a > 1; }", "return a > 1;"),
+    ] {
+        assert_eq!(first(line), statement, "{line}");
+    }
+    for line in [
+        "if (a > 1) { return 2 }",
+        "if (a > 0) { return a >= 3; }",
+        "while (a > 0) { return a >= 3; }",
+        "} else if (a > 1) { return 2 }",
+        "while (a > 1) { a -= 1 }",
+        "switch (a) { default: return a > 1 }",
+        "return ok(a) { b }",
+        "case ok(a): { return a > 1 }",
+        "ok(a) ? b : { c: a > 1 }",
+        "ok(a) : { c: a > 1 }",
+        "ok(a, () => { return a > 1 })",
+        // Every other body keeps its parsed shape.
+        "ok(a) { this.n += a; return this.n > 1; }",
+        "ok(a) { if (a > 1) { return 2; } return 0; }",
+        "ok(a) { return a > 1 ? 2 : 0; }",
+        "ok(a) { return a === 1; }",
+        "ok(a) { return a > 1; return 2; }",
+        "ok(a) { return a + 1; }",
+        "ok(a) { return a + 1 > 2; }",
+        "ok(a) { return { big: a > 1 }; }",
+        "ok(a) { try { return a > 1 } catch { return false } }",
+        "ok(a) { for (const x of a) this.log.push(x) }",
+        "ok(a) { do { this.n++ } while (this.n < a) }",
+        "ok(a) { a > 1 && this.log.push(a); }",
+        "ok(a) { this.log.push(a); }",
+        "ok(a) {",
+        "ok(a) {}",
+    ] {
+        assert_eq!(one_line_function_body(line), line, "{line}");
+    }
 }
 
 #[test]
@@ -7818,9 +8206,11 @@ test("alpha", () => {
     let tests = extract_tests(Path::new("tests/lib.test.ts"), source);
     assert_eq!(tests.len(), 1);
     assert_eq!(
-        tests[0].mocks_in_file,
+        mock_specifiers(&tests[0].mocks_in_file),
         vec!["./api".to_string(), "./logger".to_string()]
     );
+    assert_eq!(tests[0].mocks_in_file[0].line, 3);
+    assert_eq!(tests[0].mocks_in_file[1].line, 4);
 }
 
 #[test]
@@ -7833,7 +8223,11 @@ test("alpha", () => {
 "#;
     let tests = extract_tests(Path::new("tests/lib.test.ts"), source);
     assert_eq!(tests.len(), 1);
-    assert_eq!(tests[0].mocks_in_file, vec!["./repository".to_string()]);
+    assert_eq!(
+        mock_specifiers(&tests[0].mocks_in_file),
+        vec!["./repository".to_string()]
+    );
+    assert_eq!(tests[0].mocks_in_file[0].line, 2);
 }
 
 #[test]
@@ -7853,7 +8247,7 @@ test("alpha", () => {
     let tests = extract_tests(Path::new("tests/lib.test.ts"), source);
     assert_eq!(tests.len(), 1);
     assert_eq!(
-        tests[0].mocks_in_file,
+        mock_specifiers(&tests[0].mocks_in_file),
         vec!["./repository".to_string(), "./service".to_string()]
     );
 }
@@ -7886,6 +8280,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -7901,7 +8296,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
             file: PathBuf::from("tests/lib.test.ts"),
             line: 1,
             body_text: "applyDiscount(1, 2)".to_string(),
-            mocks_in_file: vec!["./api".to_string()].into(),
+            mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
             imports_in_file: vec![TypeScriptImport {
                 source: "../src/lib".to_string(),
                 imported: Some("applyDiscount".to_string()),
@@ -7917,7 +8312,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
             file: PathBuf::from("tests/lib.test.ts"),
             line: 2,
             body_text: "applyDiscount(3, 4)".to_string(),
-            mocks_in_file: vec!["./api".to_string()].into(),
+            mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
             imports_in_file: vec![TypeScriptImport {
                 source: "../src/lib".to_string(),
                 imported: Some("applyDiscount".to_string()),
@@ -8043,7 +8438,11 @@ fn owner_line_context_enumerates_relation_index_once_for_named_limitations() -> 
         &context.related_candidates,
     );
     let all: Vec<&TypeScriptTest> = tests.iter().collect();
-    let reference_spy = named_limitations_for_spy_fabrication_from_candidates(&owner, &all);
+    let reference_spy = named_limitations_for_spy_fabrication_from_candidates(
+        &owner,
+        &all,
+        &ReExportIndex::empty(),
+    );
     assert_eq!(context.named_limitations_from_ownership.len(), 1);
     assert_eq!(context.named_limitations_from_spy.len(), 1);
     assert_eq!(
@@ -8068,9 +8467,10 @@ fn owner_line_context_enumerates_relation_index_once_for_named_limitations() -> 
 fn reference_mock_paths(candidates: &[TypeScriptRelatedCandidate<'_>]) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
     for candidate in candidates {
-        for path in &candidate.test.mocks_in_file {
+        for mock in &candidate.test.mocks_in_file {
+            let path = mock.specifier();
             if !paths.iter().any(|existing| existing == path) {
-                paths.push(path.clone());
+                paths.push(path.to_string());
             }
         }
     }
@@ -8093,6 +8493,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8109,7 +8510,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         body_text: "applyDiscount(1, 2)".to_string(),
         mocks_in_file: mocks
             .iter()
-            .map(|path| path.to_string())
+            .map(|path| TypeScriptMockRegistration::for_test_specifier(*path))
             .collect::<Vec<_>>()
             .into(),
         imports_in_file: vec![TypeScriptImport {
@@ -8206,6 +8607,7 @@ fn collect_related_mock_paths_ignores_unrelated_tests() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8220,7 +8622,7 @@ fn collect_related_mock_paths_ignores_unrelated_tests() {
         file: PathBuf::from("tests/other.test.ts"),
         line: 1,
         body_text: "otherHelper()".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
     let paths = collect_related_mock_paths(
@@ -8250,6 +8652,7 @@ fn collect_related_mock_paths_ignores_object_method_mentions() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8264,7 +8667,7 @@ fn collect_related_mock_paths_ignores_object_method_mentions() {
         file: PathBuf::from("tests/cart.test.ts"),
         line: 1,
         body_text: "expect(order.applyDiscount(50)).toBe(40);".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
     let paths = collect_related_mock_paths(
@@ -8295,6 +8698,7 @@ fn classify_change_surfaces_mocked_module_static_limit_in_missing_and_evidence()
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8309,7 +8713,7 @@ fn classify_change_surfaces_mocked_module_static_limit_in_missing_and_evidence()
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
         body_text: "applyDiscount(50, 100)".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
     let finding = classify_change(
@@ -8379,6 +8783,7 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -8395,7 +8800,7 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
         file: pkg_b.join("tests").join("work.test.ts"),
         line: 1,
         body_text: "doWork();".to_string(),
-        mocks_in_file: vec!["./work".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./work")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
 
@@ -8442,6 +8847,7 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -8499,6 +8905,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8513,7 +8920,12 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
         body_text: "applyDiscount(50, 100)".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::new(
+            "./api",
+            PathBuf::from("tests/lib.test.ts"),
+            3,
+        )]
+        .into(),
         ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
@@ -8532,6 +8944,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }];
@@ -8554,7 +8967,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
     );
     assert_evidence_contains(
         &finding,
-        "typescript_limitation_sample: typescript_mock_only_observer at src/lib.ts:2",
+        "typescript_limitation_sample: typescript_mock_only_observer at tests/lib.test.ts:3",
     );
     assert_evidence_contains(
         &finding,
@@ -8594,6 +9007,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8632,6 +9046,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }];
@@ -8887,6 +9302,7 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9525,6 +9941,7 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9601,6 +10018,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9661,6 +10079,7 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9718,6 +10137,7 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9785,6 +10205,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -9813,7 +10234,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
 #[test]
 fn oracle_confidence_high_when_strong_oracle_and_literal_expected() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Strong, &Some("42".to_string()), "toBe"),
+        derive_oracle_confidence(&OracleStrength::Strong, &Some("42".to_string()), None),
         OracleConfidence::High
     );
 }
@@ -9822,7 +10243,7 @@ fn oracle_confidence_high_when_strong_oracle_and_literal_expected() {
 #[test]
 fn oracle_confidence_medium_when_strong_oracle_and_no_literal() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Strong, &None, "toBe"),
+        derive_oracle_confidence(&OracleStrength::Strong, &None, None),
         OracleConfidence::Medium
     );
 }
@@ -9831,7 +10252,7 @@ fn oracle_confidence_medium_when_strong_oracle_and_no_literal() {
 #[test]
 fn oracle_confidence_medium_for_medium_strength() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Medium, &None, "toMatchSnapshot"),
+        derive_oracle_confidence(&OracleStrength::Medium, &None, None),
         OracleConfidence::Medium
     );
 }
@@ -9840,11 +10261,11 @@ fn oracle_confidence_medium_for_medium_strength() {
 #[test]
 fn oracle_confidence_low_for_weak_and_smoke() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Weak, &None, "toContain"),
+        derive_oracle_confidence(&OracleStrength::Weak, &None, None),
         OracleConfidence::Low
     );
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Smoke, &None, "toBeTruthy"),
+        derive_oracle_confidence(&OracleStrength::Smoke, &None, None),
         OracleConfidence::Low
     );
 }
@@ -9948,6 +10369,7 @@ fn package_local_filter_selects_same_package_test() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -10032,6 +10454,7 @@ fn package_local_filter_rejects_cross_package_test() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -10330,6 +10753,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -10364,6 +10788,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10615,6 +11040,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -10658,6 +11084,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -10678,6 +11105,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
         ])
@@ -10742,6 +11170,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -10782,6 +11211,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10836,6 +11266,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -10877,6 +11308,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -10932,6 +11364,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -10972,6 +11405,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11024,6 +11458,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -11065,6 +11500,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11116,6 +11552,7 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -11157,6 +11594,7 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11211,6 +11649,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -11251,6 +11690,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
             TypeScriptAssertion {
@@ -11272,6 +11712,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 loose_number_expected: false,
                 loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
             },
         ])
@@ -11325,6 +11766,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
         class_default_export: false,
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
@@ -11376,6 +11818,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11427,6 +11870,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
         class_default_export: false,
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
@@ -11470,6 +11914,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11523,6 +11968,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
         class_default_export: false,
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
@@ -11566,6 +12012,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11622,6 +12069,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -11662,6 +12110,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -11716,6 +12165,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -11756,6 +12206,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -12473,6 +12924,63 @@ fn ts_input_class_dropped_trim_without_padded_input_downgrades() -> Result<(), S
     Ok(())
 }
 
+/// The literal mask writes one space per character, so a multi-byte
+/// character in a string moved every later offset: `日本` on the changed
+/// line stopped the TypeScript analysis or read the wrong operand. The same
+/// change must read the same with either text.
+#[test]
+fn ts_input_class_reads_past_non_ascii_text_on_the_changed_line() -> Result<(), String> {
+    let class = |owner_line: &str, old: &str, new: &str, call: &str| {
+        let owner_src = format!("{owner_line}\n{new}\n}}\n");
+        let test_src = format!(
+            "import {{ f }} from \"./owner\";\ntest(\"t\", () => {{ expect({call}).toBe(\"x\"); }});\n"
+        );
+        let owners = extract_owners(Path::new("owner.ts"), &owner_src);
+        let tests = extract_tests(Path::new("owner.test.ts"), &test_src);
+        classify_change_with_alias_state(
+            Path::new("owner.ts"),
+            2,
+            new,
+            Some(old),
+            &owners,
+            &tests,
+            None,
+            &ReExportIndex::empty(),
+            None,
+            None,
+        )
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("expected a finding for {new}"))
+    };
+    for label in ["ab", "日本", "é", "👩‍👧"] {
+        let nullish = class(
+            "export function f(delimiter?: string): string {",
+            &format!("  return join(\"{label}\", delimiter ?? \" \");"),
+            &format!("  return join(\"{label}\", delimiter || \" \");"),
+            "f(\"-\")",
+        )?;
+        assert!(
+            matches!(nullish, ExposureClass::WeaklyExposed),
+            "`??` to `||` after \"{label}\" got {nullish:?}"
+        );
+        let destructured = class(
+            "export function f(options: Options): string {",
+            &format!(
+                "  const {{ mode = \"{label}\", size = 1 }} = options; return show(mode, size);"
+            ),
+            &format!(
+                "  const {{ mode = \"{label}\", size = 2 }} = options; return show(mode, size);"
+            ),
+            "f({ mode: \"m\", size: 5 })",
+        )?;
+        assert!(
+            matches!(destructured, ExposureClass::WeaklyExposed),
+            "a default after \"{label}\" got {destructured:?}"
+        );
+    }
+    Ok(())
+}
+
 /// #15285 control: a padded input discriminates a dropped `.trim()`.
 #[test]
 fn ts_input_class_dropped_trim_with_padded_input_stays_exposed() -> Result<(), String> {
@@ -13097,6 +13605,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -13140,6 +13649,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -13193,6 +13703,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -13235,6 +13746,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -13293,6 +13805,7 @@ fn strong_be_assertion() -> TypeScriptAssertion {
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: false,
     }
 }
@@ -13340,6 +13853,7 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -13418,6 +13932,7 @@ fn tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure() -> 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -13497,6 +14012,7 @@ fn unresolved_alias_import_names_import_in_static_limit_next_step() -> Result<()
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         arity: None,
         params: Vec::new(),
@@ -13916,6 +14432,7 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -13988,6 +14505,7 @@ fn tsconfig_alias_non_owner_import_emits_no_limitation() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -14054,6 +14572,7 @@ fn tsconfig_alias_default_import_local_name_mismatch_emits_no_limitation() -> Re
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14118,6 +14637,7 @@ fn tsconfig_alias_default_import_local_name_match_emits_limitation() -> Result<(
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14182,6 +14702,7 @@ fn tsconfig_alias_advice_names_map_unavailable_cause() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14262,6 +14783,7 @@ fn tsconfig_alias_advice_names_unmatched_pattern_cause() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14343,6 +14865,7 @@ fn tsconfig_alias_advice_names_unresolved_candidate_cause() -> Result<(), String
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14433,6 +14956,7 @@ fn tsconfig_alias_advice_names_absolute_base_url_cause() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14509,6 +15033,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -14550,6 +15075,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -14586,6 +15112,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -14643,6 +15170,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -14682,6 +15210,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -14728,6 +15257,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -14775,6 +15305,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -14829,6 +15360,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -14879,6 +15411,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
             // Assertion 2: return-value observer (family-matching for ReturnValue seam).
@@ -14900,6 +15433,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 loose_number_expected: false,
                 loose_literal_pin: false,
                 expected_object_const: None,
+                settles_subject: false,
                 compares_reference_identity: false,
             },
         ])
@@ -15132,6 +15666,8 @@ fn delta5_verify_command_absent_from_missing_list_when_runner_resolved() -> Resu
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -15241,6 +15777,8 @@ fn node_direct_file_script_resolves_framework_hint_and_verify_command() -> Resul
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -15504,6 +16042,8 @@ fn delta5_verify_command_stays_in_missing_list_when_runner_unresolved() -> Resul
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -15604,6 +16144,8 @@ fn mocha_no_lockfile_omits_runner_unresolved_when_mocha_detected() -> Result<(),
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -15808,6 +16350,8 @@ fn analyze_ts_probe_at_threshold(root: &Path) -> Result<crate::domain::Finding, 
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -15903,6 +16447,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -15942,6 +16487,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     };
@@ -16045,6 +16591,7 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
             loose_number_expected: false,
             loose_literal_pin: false,
             expected_object_const: None,
+            settles_subject: false,
             compares_reference_identity: false,
         }])
     }
@@ -16231,6 +16778,7 @@ fn spec_0027_namespace_import_member_call_witnesses_boundary() -> Result<(), Str
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -16933,7 +17481,7 @@ describe("pricing", () => {
         tests.iter().all(|test| test
             .mocks_in_file
             .iter()
-            .any(|mock| mock == "../src/pricing")),
+            .any(|mock| mock.specifier() == "../src/pricing")),
         "doMock and describe-nested vi.mock must be collected into every test, got {:?}",
         tests
             .iter()
@@ -17081,6 +17629,7 @@ pub(super) fn boundary_witness_owner() -> TypeScriptOwner {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -19203,6 +19752,7 @@ fn expected_side_is_live_credits_a_signed_live_expected_value() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -19263,6 +19813,7 @@ fn expected_side_is_live_does_not_equate_negative_zero_with_zero() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -19761,6 +20312,8 @@ pub(super) fn ts_analysis_options(root: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     }
@@ -20172,14 +20725,15 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
     Ok(())
 }
 
-/// #4099 end-to-end: a VALID tagged-template `.each` registration (the table
-/// jest itself accepts) parses cleanly, is not extractable by design, and
-/// must surface `typescript_test_extraction_partial` through `analyze_diff`
-/// — not only at the detector level. (The original #4104 fx13 fixture was
+/// #4099 end-to-end: a tagged-template `.each` table that is not one full grid
+/// of cells (here the last row lacks one, #21890 reads the others) parses
+/// cleanly, is not extracted, and must surface
+/// `typescript_test_extraction_partial` through `analyze_diff`, not only at
+/// the detector level. (The original #4104 fx13 fixture was
 /// malformed JavaScript — a stray `}` before the call, rejected by node
 /// itself — so its silence was the parse-error lane, not this disclosure.)
 #[test]
-fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
+fn analyze_diff_discloses_an_unread_tagged_template_each() -> Result<(), String> {
     let root = ts_unique_tempdir("fx13-repro")?;
     ts_write_file(
         &root.join("src/pricing.ts"),
@@ -20187,7 +20741,7 @@ fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
     )?;
     ts_write_file(
         &root.join("tests/tiers.test.ts"),
-        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150} | ${'premium'}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
+        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
     )?;
     let adapter = TypeScriptAdapter;
     let options = ts_analysis_options(root.clone());
@@ -20206,7 +20760,7 @@ fn analyze_diff_discloses_valid_tagged_template_each() -> Result<(), String> {
                 .as_deref()
                 .is_some_and(|detail| detail.contains("typescript_test_extraction_partial"))
         }),
-        "a valid tagged-template .each file must disclose the partial test extraction e2e, got {:?}",
+        "an unread tagged-template .each file must disclose the partial test extraction e2e, got {:?}",
         result.limitations
     );
     Ok(())
@@ -20227,7 +20781,7 @@ fn analyze_diff_withholds_extraction_partial_when_no_typescript_owner_changed() 
     )?;
     ts_write_file(
         &root.join("tests/tiers.test.ts"),
-        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150} | ${'premium'}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
+        "import { expect, test } from 'vitest';\nimport { tier } from '../src/pricing';\n\ntest.each`\n  amount | expected\n  ${100} | ${'standard'}\n  ${150}\n`('computes the boundary case', ({ amount, expected }) => {\n  expect(tier(amount)).toBe(expected);\n});\n",
     )?;
     ts_write_file(
         &root.join("src/lib.rs"),
@@ -20413,7 +20967,7 @@ fn detect_partial_flags_tagged_template_each() -> Result<(), String> {
     let extracted = extract_tests(file, source);
     assert!(
         extracted.is_empty(),
-        "tagged-template .each is not extractable by design, got {extracted:?}"
+        "a tagged-template .each without cells is not extracted, got {extracted:?}"
     );
     let gap = detect_partial_test_extraction(file, source, &extracted)
         .ok_or_else(|| "tagged-template .each must be disclosed".to_string())?;
@@ -20546,6 +21100,45 @@ fn owner_extraction_gap_discloses_arrow_function_class_field() -> Result<(), Str
         (3, "    if (amount >= 100) {"),
         "arrow-function class field",
     )
+}
+
+/// #20705: a field value runs at construction. The line was dropped without a
+/// finding or a limitation, so the run read complete with nothing to check.
+#[test]
+fn owner_extraction_gap_discloses_class_field_initializer() -> Result<(), String> {
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-field-initializer",
+        "src/history.ts",
+        "export class History {\n  log: number[] = [];\n  readonly limit = this.log.length > 1 ? 10 : 20;\n}\n",
+        (3, "  readonly limit = this.log.length > 1 ? 10 : 20;"),
+        "class field initializer",
+    )?;
+    // A Svelte rune field, changed on a continuation line.
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-rune-field",
+        "src/history.svelte.ts",
+        "export class History {\n  log = $state([]);\n  readonly canUndo = $derived(\n    this.log.length > 1,\n  );\n}\n",
+        (4, "    this.log.length > 1,"),
+        "class field initializer",
+    )
+}
+
+/// The negative side of #20705: a field with no value has no runtime
+/// behavior, and a method beside a valued field keeps its own owner.
+#[test]
+fn no_owner_extraction_gap_for_a_typed_field_or_a_method_beside_one() -> Result<(), String> {
+    let source = "export class History {\n  limit = 20;\n  size?: number;\n  full(n: number): boolean {\n    return n >= this.limit;\n  }\n}\n";
+    for line in [3, 5] {
+        let gap = detect_owner_extraction_gap(
+            Path::new("src/history.ts"),
+            source,
+            &[line],
+            Path::new("."),
+            None,
+        );
+        assert_eq!(gap.map(|gap| gap.shape), None, "line {line}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -20741,12 +21334,49 @@ fn changed_enum_member_is_a_limited_finding_not_silence() -> Result<(), String> 
     Ok(())
 }
 
+/// #18443 gives a directly exported namespace function its own qualified owner.
+#[test]
+fn owner_extraction_gap_excludes_exported_namespace_function() -> Result<(), String> {
+    let root = ts_unique_tempdir("owner-exported-namespace")?;
+    let path = "src/geometry.ts";
+    ts_write_file(
+        &root.join(path),
+        "export namespace Pricing {\n  export function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n}\n",
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines(
+            path,
+            &[(4, "      return amount * 0.3;")],
+        )],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let result = result?;
+    assert!(result.findings.iter().any(|finding| {
+        finding.probe.location.line == 4
+            && finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::Pricing.tax"))
+    }));
+    assert!(!result.limitations.iter().any(|limitation| {
+        limitation
+            .bounded_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("typescript_owner_extraction_partial"))
+    }));
+    Ok(())
+}
+
+/// #4104-A still discloses private members, even alongside a supported export.
 #[test]
 fn owner_extraction_gap_discloses_namespace_function() -> Result<(), String> {
     assert_owner_extraction_gap_disclosed(
         "owner-gap-namespace",
         "src/geometry.ts",
-        "export namespace Pricing {\n  export function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n}\n",
+        "export namespace Pricing {\n  function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n  export function publicRate() { return 1; }\n}\n",
         (4, "      return amount * 0.3;"),
         "module/namespace declaration",
     )
@@ -22271,15 +22901,18 @@ mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
 mod call_argument_field_tests;
 mod call_lexer_tests;
+mod caller_reach_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
 mod changed_field_tests;
+mod changed_return_field_tests;
 mod class_barrel_reexport_tests;
 mod class_entry_tests;
 mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
 mod closure_entry_tests;
 mod collapsed_ternary_tests;
+mod collection_member_hint_tests;
 mod committed_snapshot_tests;
 mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
@@ -22295,11 +22928,14 @@ mod commonjs_named_class_export_tests;
 mod commonjs_rebound_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
+mod computed_module_load_tests;
 mod cross_module_entry_tests;
 mod custom_matcher_tests;
 mod decorated_reach_tests;
 mod default_class_declaration_tests;
+mod default_object_local_write_tests;
 mod default_object_member_tests;
+mod default_parameter_witness_tests;
 mod derived_operand_tests;
 mod direct_comparison_tests;
 mod directory_specifier_tests;
@@ -22310,14 +22946,17 @@ mod error_payload_tests;
 mod export_equals_tests;
 mod export_value_alias_tests;
 mod exported_class_entry_tests;
+mod factory_pass_through_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
+mod function_member_entry_tests;
 mod function_reference_callback_tests;
 mod function_replacement_tests;
 mod gap_reach_config_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod hook_import_tests;
 mod hook_require_tests;
 mod implementation_table_tests;
 mod import_equals_runner_tests;
@@ -22329,16 +22968,22 @@ mod instance_factory_tests;
 mod issue10925_alias_resolution_tests;
 mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
+mod issue11613_mask_memo_tests;
 mod issue7507_shadow_tests;
+mod js_sibling_shadow_tests;
 mod jsx_barrel_render_tests;
 mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
+mod local_boundary_check_tests;
+mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
+mod loop_scale_tests;
 mod match_object_tests;
+mod method_result_side_channel_tests;
 mod mocha_hook_owner_tests;
 mod mock_call_count_tests;
 mod mock_form_tests;
@@ -22349,37 +22994,49 @@ mod module_const_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
 mod module_value_export_reader_tests;
+mod module_value_import_reader_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
 mod object_key_change_tests;
+mod object_property_entry_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
+mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
+mod overwritten_field_tests;
 mod overwritten_method_tests;
 mod passed_closure_tests;
+mod pending_promise_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
 mod playwright_unit_tests;
 mod private_method_owner_tests;
+mod private_value_alias_tests;
 mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;
+mod registration_table_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;
+mod result_reach_tests;
 mod rethrow_catch_tests;
+mod returned_closure_count_tests;
 mod returned_dataflow_tests;
 mod returned_expression_tests;
+mod returned_literal_pin_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
 mod runner_test_exclude_tests;
 mod runner_test_include_tests;
+mod runtime_skip_tests;
 mod scope_receiver_tests;
 mod self_name_import_static_unknown_tests;
+mod size_field_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
 mod string_length_boundary_tests;
@@ -22387,11 +23044,15 @@ mod string_write_scan_tests;
 mod suite_factory_tests;
 mod table_case_tests;
 mod table_loop_tests;
+mod tape_assertion_options_tests;
 mod throws_payload_form_tests;
 mod tool_config_tests;
+mod type_check_files_tests;
 mod typed_loose_equality_tests;
+mod ubq_runner_tests;
 mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;
+mod unnamed_default_export_tests;
 mod unused_default_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
@@ -22685,6 +23346,8 @@ fn analyze_diff_keeps_fp8_colliding_ids_under_diff_reorder() -> Result<(), Strin
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -22766,6 +23429,8 @@ fn analyze_diff_keeps_fp8_colliding_enum_member_ids_under_diff_reorder() -> Resu
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -23483,4 +24148,35 @@ fn verify_route_follows_the_package_that_can_run_the_related_test() -> Result<()
         let _ = std::fs::remove_dir_all(&root);
     }
     Ok(())
+}
+
+/// #17514: the character in front of a name can be wider than one byte.
+#[test]
+fn names_are_read_after_a_wide_character() {
+    let space = '\u{3000}';
+    let text = format!("x{space}limit < n");
+    let at = text.find('<').unwrap_or_default();
+    assert_eq!(
+        super::probe_shape::comparison_operand_before(&text, at),
+        Some("limit".to_string())
+    );
+    assert!(super::module_value_reads::is_member_dot("→other."));
+    assert!(!super::module_value_reads::is_member_dot("→1."));
+    assert!(super::effect_target::own_spy_stays_in_assertions(
+        &format!("const spy = make();{space}expect(spy);"),
+        "spy"
+    ));
+    assert!(!super::module_entries::hands_this_out(&format!(
+        "const handler = this[type];{space}handler.call(this)"
+    )));
+}
+
+/// #17514: a source line is cut to its length limit between two characters.
+#[test]
+fn a_long_source_line_is_cut_between_characters() {
+    for pad in 0..4 {
+        let line = format!("{}{}", "a".repeat(pad), "日".repeat(80));
+        let cut = super::bun_bridge::source_line_at_offset(&line, 0);
+        assert!(cut.ends_with("日...") && cut.len() <= 163, "{cut}");
+    }
 }

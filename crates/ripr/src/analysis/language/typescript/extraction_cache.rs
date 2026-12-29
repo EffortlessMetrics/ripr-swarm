@@ -396,14 +396,20 @@ fn shared_bytes(tests: &[super::types::TypeScriptTest]) -> usize {
     let mut seen = HashSet::new();
     let mut total = 0usize;
     for test in tests {
-        for list in [
+        total = total.saturating_add(elements(
             &test.mocks_in_file,
+            &mut seen,
+            std::mem::size_of::<super::types::TypeScriptMockRegistration>(),
+        ));
+        for list in [
             &test.type_only_import_locals,
             &test.unstable_member_roots_in_file,
+            &test.stable_static_class_imports,
             &test.identity_helpers_in_file,
             &test.written_locals_in_file,
             &test.member_replacements_in_file,
             &test.function_replacements_in_file,
+            &test.harmless_spies_in_file,
             &test.dynamic_load_specifiers_in_file,
         ] {
             total = total.saturating_add(elements(list, &mut seen, std::mem::size_of::<String>()));

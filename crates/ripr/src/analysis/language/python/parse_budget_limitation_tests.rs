@@ -36,6 +36,9 @@ fn fixture_refusal_survives_long_repository_relative_path() -> Result<(), String
         foreign_lexes: None,
         star_facts: None,
         derived_bindings: None,
+        exported_mixin_tests: Vec::new(),
+        overriding_mixins: Vec::new(),
+        imported_mixin_uses: Vec::new(),
         route_apps: Default::default(),
         generated_machines: Vec::new(),
     };

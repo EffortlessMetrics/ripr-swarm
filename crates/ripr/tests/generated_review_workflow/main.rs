@@ -893,11 +893,12 @@ fn doctor_packet_refresh_and_first_check_preserve_physical_root_identity()
                 .lines()
                 .find_map(|line| line.strip_prefix("- Recommended first command: "))
                 .ok_or("doctor emitted no recommended check")?;
-            // The fixture's only remote branch is `origin/trunk`, so no
-            // default base resolves and the check names an explicit one.
+            // The fixture's branches are `trunk` and `origin/trunk`, so no
+            // default base resolves and the check names `trunk`, the branch
+            // `ripr check`'s own refusal offers.
             assert_eq!(
                 recommended,
-                format!("ripr check --root '{}' --base REF", selected.display())
+                format!("ripr check --root '{}' --base trunk", selected.display())
             );
             let after = paths.iter().map(fs::read).collect::<Result<Vec<_>, _>>()?;
             assert_eq!(
@@ -1054,7 +1055,7 @@ fn doctor_packet_refresh_uses_lossless_alias_for_non_utf8_physical_root()
         );
         assert_eq!(
             check,
-            format!("ripr check --root '{}' --base REF", absolute.display())
+            format!("ripr check --root '{}' --base trunk", absolute.display())
         );
         assert!(!refresh.contains('\u{fffd}') && !check.contains('\u{fffd}'));
     }
@@ -2040,13 +2041,13 @@ fn explain_failed_sarif_upload_condition_follows_the_upload_outcomes() -> Result
     Ok(())
 }
 
-#[cfg(unix)]
-mod replay {
-    use std::collections::BTreeMap;
+/// The pull-request fixture repository, on every platform: a test that only
+/// needs `git` and `ripr` runs on Windows too. `replay` adds the Bash half.
+mod pr_fixture {
     use std::error::Error;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Output, Stdio};
+    use std::process::{Command, Stdio};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     type TestResult<T> = Result<T, Box<dyn Error>>;
@@ -2075,36 +2076,6 @@ fn far_above_threshold_discounts() {
 }
 ";
 
-    /// Phrases that mark a printed command as a step for after the test edit
-    /// or the repair, rather than one to run on the checkout as it is.
-    const AFTER_EDIT_MARKERS: &[&str] = &[
-        "after the test edit",
-        "after the focused test edit",
-        "after adding one focused test",
-        "after verify",
-        "without a repair attempt",
-        "after the repair's after phase",
-    ];
-
-    #[derive(Debug, Default)]
-    pub(super) struct Step {
-        pub(super) name: String,
-        pub(super) condition: Option<String>,
-        pub(super) run: Option<String>,
-        env: Vec<(String, String)>,
-    }
-
-    pub(super) struct StepRun {
-        pub(super) name: String,
-        pub(super) exit_code: Option<i32>,
-        pub(super) output: String,
-    }
-
-    pub(super) struct PrintedCommand {
-        pub(super) text: String,
-        pub(super) after_edit: bool,
-    }
-
     pub(super) fn tool_available(tool: &str) -> bool {
         Command::new(tool)
             .arg("--version")
@@ -2129,15 +2100,30 @@ fn far_above_threshold_discounts() {
     /// the tests never exercise at the boundary: a repair-ready gap. The PR
     /// targets `trunk`, not `main`, so a step that falls back to a
     /// hardcoded `origin/main` fails here instead of passing by accident.
+    #[cfg(unix)]
     pub(super) fn write_pr_fixture(root: &Path) -> TestResult<()> {
+        write_pr_fixture_with(root, "", "")
+    }
+
+    /// [`write_pr_fixture`] with extra source and tests already in the base
+    /// commit, so the pull request does not change them.
+    pub(super) fn write_pr_fixture_with(
+        root: &Path,
+        more_lib: &str,
+        more_tests: &str,
+    ) -> TestResult<()> {
+        let lib = format!("{LIB_BASE}{more_lib}");
         fs::create_dir_all(root.join("src"))?;
         fs::create_dir_all(root.join("tests"))?;
         fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"pricing\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n",
         )?;
-        fs::write(root.join("src/lib.rs"), LIB_BASE)?;
-        fs::write(root.join("tests/pricing.rs"), TESTS)?;
+        fs::write(root.join("src/lib.rs"), &lib)?;
+        fs::write(
+            root.join("tests/pricing.rs"),
+            format!("{TESTS}{more_tests}"),
+        )?;
         // Printed repair commands require the adopter's whole Cargo build
         // directory to be effectively ignored before the transaction starts.
         fs::write(root.join(".gitignore"), "/target/\n")?;
@@ -2148,7 +2134,7 @@ fn far_above_threshold_discounts() {
         git(root, &["checkout", "-q", "-b", "feature"])?;
         fs::write(
             root.join("src/lib.rs"),
-            LIB_BASE.replace(
+            lib.replace(
                 "amount > DISCOUNT_THRESHOLD",
                 "amount >= DISCOUNT_THRESHOLD",
             ),
@@ -2185,6 +2171,49 @@ fn far_above_threshold_discounts() {
             )
             .into())
         }
+    }
+}
+
+#[cfg(unix)]
+mod replay {
+    use std::collections::BTreeMap;
+    use std::error::Error;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output, Stdio};
+
+    pub(super) use super::pr_fixture::{git, tool_available, unique_temp_dir, write_pr_fixture};
+
+    type TestResult<T> = Result<T, Box<dyn Error>>;
+
+    /// Phrases that mark a printed command as a step for after the test edit
+    /// or the repair, rather than one to run on the checkout as it is.
+    const AFTER_EDIT_MARKERS: &[&str] = &[
+        "after the test edit",
+        "after the focused test edit",
+        "after adding one focused test",
+        "after verify",
+        "without a repair attempt",
+        "after the repair's after phase",
+    ];
+
+    #[derive(Debug, Default)]
+    pub(super) struct Step {
+        pub(super) name: String,
+        pub(super) condition: Option<String>,
+        pub(super) run: Option<String>,
+        env: Vec<(String, String)>,
+    }
+
+    pub(super) struct StepRun {
+        pub(super) name: String,
+        pub(super) exit_code: Option<i32>,
+        pub(super) output: String,
+    }
+
+    pub(super) struct PrintedCommand {
+        pub(super) text: String,
+        pub(super) after_edit: bool,
     }
 
     pub(super) fn ripr(dir: &Path, args: &[&str]) -> TestResult<Output> {
@@ -3627,6 +3656,331 @@ fn generated_update_only_plan_sends_no_count_only_review() -> Result<(), Box<dyn
         .map(|request| (request.method.as_str(), request.endpoint.as_str()))
         .collect();
     assert_eq!(calls, vec![("PATCH", "pulls/comments/9")], "{requests:?}");
+    Ok(())
+}
+
+/// #17596, seen on scratch PR #17581: the comment asked for a boundary test,
+/// push 2 added it, and the comment stayed on the PR unchanged. The loop runs
+/// the three commands the generated workflow runs on every push, with the
+/// comment GitHub would hold after each one.
+#[test]
+fn a_fixed_gap_rewrites_its_inline_comment_once_and_a_returning_gap_restores_it()
+-> Result<(), Box<dyn Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-fixed-gap-comment-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(root.join("target/ripr/review"))?;
+    let ran = fixed_gap_comment_loop(&root);
+    let _ = fs::remove_dir_all(&root);
+    ran
+}
+
+fn fixed_gap_comment_loop(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    let key = "ripr:9c577a49308bc7b2:src/lib.rs:16";
+    // The scope a complete diff-scoped `review-comments` run discloses.
+    let scope = serde_json::json!({
+        "scope": "diff_scoped_changed_files", "cap_omitted_seams": 0, "omitted_by_policy": 0,
+        "changed_files": ["src/lib.rs"], "changed_production_files": ["src/lib.rs"]
+    });
+    let reported = serde_json::json!({"analysis_scope": scope, "comments": [{
+        "id": "g", "gap_state": "actionable", "dedupe_key": key,
+        "missing_discriminator": "200 (equality boundary)",
+        "placement": {"path": "src/lib.rs", "line": 16, "side": "RIGHT"}
+    }], "summary_only": [], "suppressed": []});
+    let fixed = serde_json::json!({
+        "analysis_scope": scope, "comments": [], "summary_only": [], "suppressed": []
+    });
+    let incomplete = serde_json::json!({
+        "analysis_scope": scope, "status": "incomplete",
+        "comments": [], "summary_only": [], "suppressed": []
+    });
+    // Another gap fell out of the document under the cap: this one might have too.
+    let mut capped_scope = scope.clone();
+    capped_scope["cap_omitted_seams"] = serde_json::json!(1);
+    let capped = serde_json::json!({
+        "analysis_scope": capped_scope, "comments": [], "summary_only": [], "suppressed": []
+    });
+    // One push: write the guidance, then run the workflow's three commands.
+    let push = |guidance: &serde_json::Value,
+                held: Option<&str>|
+     -> Result<Vec<PublishRequest>, Box<dyn Error>> {
+        fs::write(
+            root.join("target/ripr/review/comments.json"),
+            guidance.to_string(),
+        )?;
+        comment_push(root, held.map(|body| ("src/lib.rs", 16, body)))
+    };
+    let calls = |requests: &[PublishRequest]| -> Vec<(String, String)> {
+        requests
+            .iter()
+            .map(|request| (request.method.clone(), request.endpoint.clone()))
+            .collect()
+    };
+    let patch = || ("PATCH".to_string(), "pulls/comments/4847205137".to_string());
+
+    // Push 1: the gap is reported and its card is posted in a review.
+    let first = push(&reported, None)?;
+    assert_eq!(
+        calls(&first),
+        [("POST".to_string(), "pulls/42/reviews".to_string())]
+    );
+    let card = first[0].payload["comments"][0]["body"]
+        .as_str()
+        .ok_or("the review carries no comment body")?
+        .to_string();
+    assert!(
+        card.contains("**ripr: missing boundary assertion**"),
+        "{card}"
+    );
+
+    // An incomplete analysis lists nothing either; the comment is untouched.
+    assert_eq!(calls(&push(&incomplete, Some(&card))?), []);
+    assert_eq!(calls(&push(&capped, Some(&card))?), []);
+
+    // Push 2: the test was added. The same comment is rewritten to one line.
+    let second = push(&fixed, Some(&card))?;
+    assert_eq!(calls(&second), [patch()]);
+    let resolved = second[0].payload["body"]
+        .as_str()
+        .ok_or("the PATCH carries no body")?
+        .to_string();
+    assert_eq!(
+        resolved,
+        format!(
+            "~~**ripr: missing boundary assertion**~~ No longer reported. Checked at commit `0123abc`.\n\n<!-- ripr:dedupe={key} presentation=resolved-v1 -->"
+        )
+    );
+
+    // Push 3: nothing changed, so nothing is sent.
+    assert_eq!(calls(&push(&fixed, Some(&resolved))?), []);
+
+    // Push 4: the test was removed again. The comment gets its card back.
+    let fourth = push(&reported, Some(&resolved))?;
+    assert_eq!(calls(&fourth), [patch()]);
+    assert_eq!(fourth[0].payload["body"], card.as_str());
+    Ok(())
+}
+
+/// What the generated workflow runs for inline comments on one push, over
+/// the `target/ripr/review/comments.json` already in `root`: capture the
+/// comment GitHub holds (`held`: path, line, body), plan, write the requests.
+fn comment_push(
+    root: &std::path::Path,
+    held: Option<(&str, u64, &str)>,
+) -> Result<Vec<PublishRequest>, Box<dyn Error>> {
+    let review = root.join("target/ripr/review");
+    let comments = held.map_or_else(Vec::new, |(path, line, body)| {
+        vec![serde_json::json!({
+            "id": 4847205137u64,
+            "user": {"login": "github-actions[bot]", "type": "Bot"},
+            "path": path, "line": line, "position": 3, "side": "RIGHT",
+            "body": body
+        })]
+    });
+    fs::write(
+        review.join("pages.json"),
+        serde_json::json!([comments]).to_string(),
+    )?;
+    for args in [
+        &[
+            "pr-comments",
+            "existing",
+            "--root",
+            ".",
+            "--raw",
+            "target/ripr/review/pages.json",
+        ][..],
+        &[
+            "pr-comments",
+            "plan",
+            "--root",
+            ".",
+            "--pr-guidance",
+            "target/ripr/review/comments.json",
+            "--existing-comments",
+            "target/ripr/review/existing-comments.json",
+            "--mode",
+            "inline",
+            "--event-name",
+            "pull_request",
+            "--pull-request",
+            "42",
+            "--head-repo",
+            "o/r",
+            "--base-repo",
+            "o/r",
+            "--out",
+            "target/ripr/review/comment-publish-plan.json",
+            "--out-md",
+            "target/ripr/review/comment-publish-plan.md",
+            "--token-available",
+            "--write-permission",
+        ][..],
+    ] {
+        let output = run_ripr_in(root, args)?;
+        if !output.status.success() {
+            return Err(format!(
+                "ripr {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+    }
+    let plan: serde_json::Value = serde_json::from_str(&fs::read_to_string(
+        review.join("comment-publish-plan.json"),
+    )?)?;
+    Ok(run_pr_comments_requests(root, &plan)?.0)
+}
+
+/// #17596 with nothing written by hand: the guidance on both pushes comes
+/// from `ripr review-comments` on a real two-commit pull request. The loop
+/// above uses hand-written guidance, which cannot show that the document a
+/// real run writes once the test is added lets the comment be rewritten. It
+/// does not carry zero policy omissions: the fixed seam is itself counted
+/// there.
+#[test]
+fn a_real_run_rewrites_the_inline_comment_once_the_boundary_test_is_added()
+-> Result<(), Box<dyn Error>> {
+    if !pr_fixture::tool_available("git") {
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err("`git` is not on PATH under GitHub Actions".into());
+        }
+        eprintln!("SKIPPED a_real_run_rewrites_the_inline_comment: `git` is not on PATH");
+        return Ok(());
+    }
+    let base = pr_fixture::unique_temp_dir("fixed-gap-real")?;
+    let ran = real_fixed_gap_run(&base.join("repo"), None);
+    let _ = fs::remove_dir_all(&base);
+    ran
+}
+
+/// #20321: a function the pull request never touched has a value no test
+/// reaches (`7`), which ripr cannot judge. It sits in the same changed file,
+/// so the run counts it in `static_limited_omitted_seams`, and that count
+/// alone kept the answered comment open.
+#[test]
+fn a_real_run_rewrites_the_inline_comment_beside_an_unjudged_unchanged_function()
+-> Result<(), Box<dyn Error>> {
+    if !pr_fixture::tool_available("git") {
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err("`git` is not on PATH under GitHub Actions".into());
+        }
+        eprintln!("SKIPPED a_real_run_rewrites_beside_unjudged: `git` is not on PATH");
+        return Ok(());
+    }
+    let base = pr_fixture::unique_temp_dir("fixed-gap-unjudged")?;
+    let ran = real_fixed_gap_run(
+        &base.join("repo"),
+        Some((
+            "\npub fn shipping(total: u32) -> u32 {\n    if total > 50 {\n        0\n    } else {\n        7\n    }\n}\n",
+            "\nuse pricing::shipping;\n\n#[test]\nfn shipping_big() {\n    assert_eq!(shipping(80), 0);\n}\n",
+        )),
+    );
+    let _ = fs::remove_dir_all(&base);
+    ran
+}
+
+fn real_fixed_gap_run(
+    root: &std::path::Path,
+    unjudged: Option<(&str, &str)>,
+) -> Result<(), Box<dyn Error>> {
+    let (more_lib, more_tests) = unjudged.unwrap_or_default();
+    pr_fixture::write_pr_fixture_with(root, more_lib, more_tests)?;
+    let review = |root: &std::path::Path| -> Result<serde_json::Value, Box<dyn Error>> {
+        fs::create_dir_all(root.join("target/ripr/review"))?;
+        let output = run_ripr_in(
+            root,
+            &[
+                "review-comments",
+                "--root",
+                ".",
+                "--base",
+                "origin/trunk",
+                "--head",
+                "HEAD",
+                "--out",
+                "target/ripr/review/comments.json",
+            ],
+        )?;
+        if !output.status.success() {
+            return Err(format!(
+                "ripr review-comments failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+        Ok(serde_json::from_str(&fs::read_to_string(
+            root.join("target/ripr/review/comments.json"),
+        )?)?)
+    };
+
+    // Push 1: the boundary gap is reported and posted.
+    let first_guidance = review(root)?;
+    let first = comment_push(root, None)?;
+    assert_eq!(first.len(), 1, "{first_guidance}");
+    assert_eq!(first[0].endpoint, "pulls/42/reviews");
+    let posted = &first[0].payload["comments"][0];
+    let path = posted["path"]
+        .as_str()
+        .ok_or("posted comment has no path")?;
+    let line = posted["line"]
+        .as_u64()
+        .ok_or("posted comment has no line")?;
+    let card = posted["body"]
+        .as_str()
+        .ok_or("posted comment has no body")?;
+    assert_eq!(path, "src/lib.rs");
+
+    // Push 2: the author adds the boundary test the comment asked for.
+    let tests = fs::read_to_string(root.join("tests/pricing.rs"))?;
+    fs::write(
+        root.join("tests/pricing.rs"),
+        format!(
+            "{tests}\n#[test]\nfn at_threshold_discounts() {{\n    assert_eq!(discounted_total(10_000), 9_000);\n}}\n"
+        ),
+    )?;
+    pr_fixture::git(root, &["commit", "-q", "-a", "-m", "test the threshold"])?;
+    let second_guidance = review(root)?;
+    // Precondition: the real run no longer lists the gap.
+    assert_eq!(
+        second_guidance["comments"],
+        serde_json::json!([]),
+        "{second_guidance}"
+    );
+    // The fixed seam is judged, found not actionable and counted as a policy
+    // omission. This is the state a rule that refused every policy omission
+    // would never rewrite the comment on.
+    assert!(
+        second_guidance["analysis_scope"]["omitted_by_policy"]
+            .as_u64()
+            .is_some_and(|omitted| omitted > 0),
+        "{second_guidance}"
+    );
+    // Precondition for the unjudged case: the count is there to refuse on.
+    assert_eq!(
+        second_guidance["analysis_scope"]["static_limited_omitted_seams"].is_u64(),
+        unjudged.is_some(),
+        "{second_guidance}"
+    );
+    let second = comment_push(root, Some((path, line, card)))?;
+    assert_eq!(second.len(), 1, "{second_guidance}");
+    assert_eq!(second[0].method, "PATCH");
+    assert_eq!(second[0].endpoint, "pulls/comments/4847205137");
+    let resolved = second[0].payload["body"]
+        .as_str()
+        .ok_or("the PATCH carries no body")?;
+    assert!(
+        resolved.starts_with(
+            "~~**ripr: missing boundary assertion**~~ No longer reported. Checked at commit `0123abc`."
+        ),
+        "{resolved}"
+    );
+
+    // Push 3: nothing changed, so nothing is sent.
+    let third = comment_push(root, Some((path, line, resolved)))?;
+    assert!(third.is_empty(), "{third:?}");
     Ok(())
 }
 
@@ -6258,3 +6612,6 @@ fn a_manual_run_summary_says_there_is_no_pull_request() -> Result<(), Box<dyn Er
 
 #[cfg(all(unix, feature = "lang-python"))]
 mod python_summary;
+
+#[cfg(all(unix, feature = "lang-typescript"))]
+mod typescript_summary;

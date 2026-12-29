@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- TypeScript/JavaScript preview: the added-alternative rule (#17417) now counts inputs that reach the added alternative through an earlier step it can read exactly. A test that passes `"B"` to `["a", "b"].includes(s.toLowerCase())`, or `"a&b"` to an appended `.replace(/;/g, "")` after `.replace(/&/g, "&amp;")`, keeps `exposed`. A test whose inputs cannot reach the addition, or reach it only through a step the rule cannot read exactly (a function or `$` replacement, an unreadable pattern), still reads `weakly_exposed` (#17589).

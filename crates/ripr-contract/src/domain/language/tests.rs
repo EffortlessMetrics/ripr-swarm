@@ -27,9 +27,12 @@ fn wrapper_error_binding_gloss_has_no_whitespace_runs() {
     let gloss = StaticLimitKind::WrapperErrorBindingUnresolved.describe();
     assert!(!gloss.contains("  "), "{gloss}");
     assert!(
-        gloss.contains("boxed wrapper (`map_err(Into::into)`), so"),
+        gloss.contains("`map_err(Into::into)` or a `map_err` closure), so"),
         "{gloss}"
     );
+    // #20280: the converter may build a named variant directly, so the
+    // gloss names no boxing.
+    assert!(!gloss.contains("boxed"), "{gloss}");
 }
 
 #[test]
@@ -453,58 +456,20 @@ fn static_limit_kind_wire_strings_are_stable() {
         StaticLimitKind::TestActivationUnresolved.as_str(),
         "test_activation_unresolved"
     );
+    assert_eq!(
+        StaticLimitKind::RustComputedArmInput.as_str(),
+        "rust_computed_arm_input"
+    );
 }
 
 #[test]
 fn static_limit_kind_describe_is_present_and_distinct() {
-    let kinds = [
-        StaticLimitKind::DynamicDispatch,
-        StaticLimitKind::Metaprogramming,
-        StaticLimitKind::MissingImportGraph,
-        StaticLimitKind::DecoratorIndirection,
-        StaticLimitKind::MockedModule,
-        StaticLimitKind::OpaqueCustomAssertionHelper,
-        StaticLimitKind::PropertyBasedTest,
-        StaticLimitKind::UnresolvedPytestFixture,
-        StaticLimitKind::UnsupportedSyntax,
-        StaticLimitKind::CrossLanguageOracleVisibilityUnresolved,
-        StaticLimitKind::RustTransitiveReachUnresolved,
-        StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
-        StaticLimitKind::RustTraitDispatchUnresolved,
-        StaticLimitKind::RustMacroReachUnresolved,
-        StaticLimitKind::RustMacroWrappedTestCallUnresolved,
-        StaticLimitKind::RustMacroWrappedAssertionUnresolved,
-        StaticLimitKind::RustValuePropagationUnresolved,
-        StaticLimitKind::RustFieldMatchSelectorUnresolved,
-        StaticLimitKind::RustSubprocessBinaryReachUnresolved,
-        StaticLimitKind::WrapperErrorBindingUnresolved,
-        StaticLimitKind::PythonTransitiveReachUnresolved,
-        StaticLimitKind::RustAssertionContextUnresolved,
-        StaticLimitKind::RustLogCaptureUnresolved,
-        StaticLimitKind::RustPanicOutcomeUnresolved,
-        StaticLimitKind::RustDebugAssertionProfileUnresolved,
-        StaticLimitKind::RustCallFactBudget,
-        StaticLimitKind::RustFrameworkOracleUnresolved,
-        StaticLimitKind::RustPinnedShapeUnresolved,
-        StaticLimitKind::RustImplicitCallUnresolved,
-        StaticLimitKind::RustIndirectOwnerCallUnresolved,
-        StaticLimitKind::RustCallerLoopSelectorUnresolved,
-        StaticLimitKind::ProofHarnessNotEvaluated,
-        StaticLimitKind::RustInherentReceiverUnestablished,
-        StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated,
-        StaticLimitKind::TypescriptWorkspaceReadLimited,
-        StaticLimitKind::RustFutureNeverPolled,
-        StaticLimitKind::ActivationBoundaryInputUnresolved,
-        StaticLimitKind::RustGatedDoctestUnread,
-        StaticLimitKind::RustUnownedLiteralReaderUnresolved,
-        StaticLimitKind::TestActivationUnresolved,
-    ];
     // Every variant has a non-empty, distinct explanation. Conservative
     // static-language vocabulary is enforced repo-wide by
     // `cargo xtask check-static-language` (which scans this prose too), so it
     // is not re-checked here with literal forbidden terms.
     let mut seen = std::collections::HashSet::new();
-    for kind in kinds {
+    for kind in StaticLimitKind::ALL {
         let described = kind.describe();
         assert!(described.len() > 20, "describe too short for {kind:?}");
         assert!(

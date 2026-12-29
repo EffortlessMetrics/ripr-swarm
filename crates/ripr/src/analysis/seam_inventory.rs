@@ -28,8 +28,6 @@ use super::rust_index::{self, ProbeShapeFact, ProbeShapeKind, RustIndex};
 use super::seam_cache::CLASSIFIED_SEAM_CACHE_STORE_LIMIT;
 #[cfg(test)]
 use super::seam_cache::RepoSeamCountCache;
-#[cfg(test)]
-use super::seam_cache::compact_classified_seam_cache_store_limit;
 use super::seam_cache::{
     CLASSIFIED_SEAM_STORE_FAILURE_PATH, CORPUS_FINGERPRINT_STORE_FAILURE_PATH, CacheLoad,
     CachedSeamLimitInfo, CorpusFingerprintLookup, FileFactCacheStats, FileFactStoreError,
@@ -90,6 +88,10 @@ pub(crate) const DEFAULT_PILOT_SEAM_BUDGET: usize = 2_000;
 
 /// Default inventory cap while a pilot run is active; `0` means no pilot run.
 static PILOT_INVENTORY_DEFAULT: AtomicUsize = AtomicUsize::new(0);
+
+/// While true, canonical snapshot materialization bypasses the pilot inventory
+/// cap, repo-exposure seam cap, and pilot seam budget (#18668).
+static CANONICAL_SNAPSHOT_UNBOUNDED: AtomicBool = AtomicBool::new(false);
 
 /// Scopes the built-in inventory cap of one `ripr pilot` run to the pilot
 /// artifact budget (#10726). Pilot ranks and writes at most
@@ -181,6 +183,44 @@ impl Drop for PilotInventoryDefault {
     }
 }
 
+/// Unbounded seam limits for `ripr pilot` snapshot materialization used by
+/// `ripr pr-evidence --canonical-delta` (#18668). Matches
+/// `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0` and `RIPR_PILOT_SEAM_BUDGET=0` without
+/// inheriting the interactive pilot defaults or an explicit operator budget.
+#[must_use = "canonical snapshot unbounded seam limits last only while the guard is held"]
+pub(crate) struct PilotCanonicalSnapshotSeamLimits {
+    previous_inventory_default: usize,
+    _exclusive: std::sync::MutexGuard<'static, ()>,
+}
+
+impl PilotCanonicalSnapshotSeamLimits {
+    pub(crate) fn enter() -> Result<Self, String> {
+        let exclusive = PILOT_CAP_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Validate configured limits before the inventory walk, same as pilot.
+        let _ = pilot_seam_budget()?;
+        let _ = seam_limit_from_env(
+            REPO_EXPOSURE_SEAM_LIMIT_ENV,
+            DEFAULT_REPO_EXPOSURE_SEAM_LIMIT,
+            std::env::var(REPO_EXPOSURE_SEAM_LIMIT_ENV),
+        )?;
+        let previous_inventory_default = PILOT_INVENTORY_DEFAULT.swap(0, Ordering::Relaxed);
+        CANONICAL_SNAPSHOT_UNBOUNDED.store(true, Ordering::SeqCst);
+        Ok(Self {
+            previous_inventory_default,
+            _exclusive: exclusive,
+        })
+    }
+}
+
+impl Drop for PilotCanonicalSnapshotSeamLimits {
+    fn drop(&mut self) {
+        CANONICAL_SNAPSHOT_UNBOUNDED.store(false, Ordering::SeqCst);
+        PILOT_INVENTORY_DEFAULT.store(self.previous_inventory_default, Ordering::Relaxed);
+    }
+}
+
 /// Walk production Rust files at `root` and emit the raw seam inventory.
 /// Used by the `repo-seams-*` formats; the classified inventory used by
 /// `repo-exposure-*` formats lives in [`inventory_classified_seams_at`].
@@ -266,12 +306,8 @@ impl From<&SeamLimitInfo> for CachedSeamLimitInfo {
     }
 }
 
-pub(crate) fn seam_facts_cache_miss_message(compact: bool) -> &'static str {
-    if compact {
-        "ripr: no usable compact cache entry for this workspace state; running the full compact classified walk"
-    } else {
-        "ripr: no usable cache entry for this workspace state; running the full classified walk"
-    }
+pub(crate) fn seam_facts_cache_miss_message() -> &'static str {
+    "ripr: no usable cache entry for this workspace state; running the full classified walk"
 }
 
 /// Set once by an invocation that already announced the full-repo audit path
@@ -284,9 +320,9 @@ pub(crate) fn announce_seam_facts_cache_misses() {
     ANNOUNCE_CACHE_MISS.store(true, Ordering::Relaxed);
 }
 
-fn disclose_seam_facts_cache_miss(compact: bool) {
+fn disclose_seam_facts_cache_miss() {
     if ANNOUNCE_CACHE_MISS.load(Ordering::Relaxed) {
-        eprintln!("{}", seam_facts_cache_miss_message(compact));
+        eprintln!("{}", seam_facts_cache_miss_message());
     }
 }
 
@@ -294,7 +330,6 @@ fn disclose_seam_facts_cache_miss(compact: bool) {
 /// the current schema and key. Such an entry is a transient fault, not the
 /// answer for its inputs, so a loaded entry carrying the stand-in is a miss and
 /// the walk recomputes (and overwrites it). Only the full classified family
-/// needs this: the compact family derives evidence without an `EvidencePass`.
 /// Evidence withdrawn because the tree moved during the pass (#4292) is the
 /// same kind of one-run fact, so an entry holding it is a miss too.
 fn reject_stand_in_entry(
@@ -319,6 +354,40 @@ fn reject_stand_in_entry(
         }
         other => other,
     }
+}
+
+/// #20863: the claim that nothing calls a function also rests on files that
+/// discovery skips, and no cache key covers those. An entry whose claim such a
+/// file now contradicts is a miss, and the walk recomputes it.
+fn reject_outdated_uncalled_claim(
+    root: &Path,
+    load: CacheLoad<(
+        Vec<ClassifiedSeam>,
+        Option<CachedSeamLimitInfo>,
+        Vec<PathBuf>,
+    )>,
+) -> CacheLoad<(
+    Vec<ClassifiedSeam>,
+    Option<CachedSeamLimitInfo>,
+    Vec<PathBuf>,
+)> {
+    match load {
+        CacheLoad::Hit((seams, ..)) if uncalled_claim_is_outdated(root, &seams) => CacheLoad::Miss,
+        other => other,
+    }
+}
+
+/// Whether a stored seam says that nothing calls its function while a file
+/// discovery skips names that function. The files are read only when a seam
+/// makes the claim.
+fn uncalled_claim_is_outdated(root: &Path, seams: &[ClassifiedSeam]) -> bool {
+    let owners: std::collections::BTreeSet<(&str, &Path)> = seams
+        .iter()
+        .filter(|seam| seam.evidence.owner_is_uncalled_value())
+        .map(|seam| (seam.seam.owner(), seam.seam.file()))
+        .collect();
+    let owners: Vec<(&str, &Path)> = owners.into_iter().collect();
+    super::classify::skipped_source_names_any(&owners, root)
 }
 
 /// Walk production Rust files at `root` and emit per-seam evidence and
@@ -366,6 +435,10 @@ pub(crate) struct ClassifiedSeamsReport {
     /// Rust files a parse limit declined (#9308). Their seams are
     /// under-credited, so a consumer must not read the run as complete.
     pub(crate) declined_rust_files: Vec<rust_index::DeclinedRustFile>,
+    /// Every Rust file read by the lexical fallback: the declined files and
+    /// the files with a syntax error. They emit no seams, so a zero count over
+    /// them is not a clean result (#20380).
+    pub(crate) lexical_fallback_files: Vec<PathBuf>,
     /// The evidence pass's own limitations (#13340): the one pass-wide
     /// `producer_failure` when its shared-table warm panicked and every seam
     /// carries the opaque stand-in. Empty for a healthy walk and for a cached
@@ -399,6 +472,13 @@ fn refuse_failed_evidence(
             // render; only the unnamed walk failure is pass-wide.
             match limitation.path.as_deref() {
                 Some(path) => format!("unreadable path `{path}`"),
+                // A changed input (#20747) is retried, and its detail names
+                // the file; a failed warm has no known cause file.
+                None if limitation.recovery.kind
+                    == crate::analysis_outcome::AnalysisRecoveryKind::Retry =>
+                {
+                    "pass-wide".to_owned()
+                }
                 None => "pass-wide, no single file is the cause".to_owned(),
             },
             limitation
@@ -571,6 +651,14 @@ fn inventory_classified_seams_report_collect(
     // Refuse an invalid seam-limit override (#4529) before the cache lookup
     // and the index build, not after the work it was meant to bound.
     let limit_and_source = repo_exposure_seam_limit()?;
+    // Only pilot supplies changed paths here. Other inventory clients have no
+    // cold-file admission limit, including the independent diff-scoped check.
+    let cold_file_limit = if changed_paths.is_some() {
+        const CONTROL: &str = "RIPR_PILOT_MAX_COLD_FILES";
+        super::language::positive_limit_from_env(CONTROL, usize::MAX, std::env::var(CONTROL))?
+    } else {
+        usize::MAX
+    };
     let repair_ceiling = repair_ceiling.filter(|ceiling| {
         matches!(&limit_and_source, Some((limit, SeamLimitSource::Default)) if limit < ceiling)
     });
@@ -584,7 +672,10 @@ fn inventory_classified_seams_report_collect(
     };
     let load = |key: &RepoSeamCacheKey| -> Result<_, String> {
         let started = Instant::now();
-        let ordinary = reject_stand_in_entry(cache.load_classified_seams_with_fallback(key)?);
+        let ordinary = reject_outdated_uncalled_claim(
+            root,
+            reject_stand_in_entry(cache.load_classified_seams_with_fallback(key)?),
+        );
         if let Some(ceiling) = repair_ceiling {
             match &ordinary {
                 CacheLoad::Miss => {}
@@ -602,8 +693,10 @@ fn inventory_classified_seams_report_collect(
                 _ => return Ok((None, ordinary)),
             }
             let widened = repair_key(key, ceiling);
-            let loaded =
-                reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened)?);
+            let loaded = reject_outdated_uncalled_claim(
+                root,
+                reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened)?),
+            );
             return Ok((Some(widened), loaded));
         }
         Ok((None, ordinary))
@@ -681,6 +774,7 @@ fn inventory_classified_seams_report_collect(
                         root,
                         &lexical_fallback_files,
                     ),
+                    lexical_fallback_files,
                     evidence_limitations: unreadable_limitations,
                 });
             }
@@ -721,7 +815,12 @@ fn inventory_classified_seams_report_collect(
     // classified-cache hit would otherwise pay a full index build
     // instead of only the hashing read, so keep the legacy order
     // there: hash collect -> cache load below -> build only on miss.
-    let fingerprint_miss_gated = fingerprint_miss_key.is_some();
+    // Above the cold-build budget, hash the selected inputs and try their
+    // exact classified result before refusing. Never enter the fused index
+    // build just to discover that the current bytes fit an existing key.
+    let selected_files = rust_files.len();
+    let fingerprint_miss_gated =
+        fingerprint_miss_key.is_some() && selected_files <= cold_file_limit;
     let (state, prebuilt_index) = if fingerprint_miss_gated {
         let mut state = workspace_state_from_paths(root, inputs, rust_files);
         let build_started = Instant::now();
@@ -780,7 +879,7 @@ fn inventory_classified_seams_report_collect(
     // gets its authoritative load.
     if fingerprint_miss_key.as_ref() == Some(&key) {
         trace_latency_phase("cache_load", "miss", cache_started.elapsed());
-        disclose_seam_facts_cache_miss(false);
+        disclose_seam_facts_cache_miss();
     } else {
         // The content-hash path (always used on Windows) must apply the
         // same ordinary-versus-widened selection and trust checks.
@@ -809,12 +908,13 @@ fn inventory_classified_seams_report_collect(
                         root,
                         &lexical_fallback_files,
                     ),
+                    lexical_fallback_files,
                     evidence_limitations: unreadable_limitations,
                 });
             }
             CacheLoad::Miss => {
                 trace_latency_phase("cache_load", "miss", cache_started.elapsed());
-                disclose_seam_facts_cache_miss(false);
+                disclose_seam_facts_cache_miss();
             }
             CacheLoad::CorruptIgnored { reason } => {
                 trace_latency_phase("cache_load", "corrupt_ignored", cache_started.elapsed());
@@ -827,6 +927,11 @@ fn inventory_classified_seams_report_collect(
                 }
             }
         }
+    }
+    if selected_files > cold_file_limit {
+        return Err(format!(
+            "pilot_cold_inventory_refused: {selected_files} selected Rust files exceed the cold inventory limit of {cold_file_limit}; no usable classified cache entry. Unset RIPR_PILOT_MAX_COLD_FILES to attempt the full inventory."
+        ));
     }
     // Legacy (non-gated) path: the cache load above missed, so only
     // now pay the index build; `build_index` refuses a corpus that
@@ -952,6 +1057,7 @@ fn inventory_classified_seams_report_collect(
         skipped_generated,
         naming_only_skips,
         declined_rust_files: rust_index::declined_rust_files_at(root, &lexical_fallback_files),
+        lexical_fallback_files,
         evidence_limitations: evidence_limitations
             .into_iter()
             .chain(unreadable_limitations)
@@ -1331,199 +1437,6 @@ pub(crate) fn inventory_seam_grip_class_counts_at_with_config(
     Ok(counts)
 }
 
-/// Walk production Rust files at `root` and return compact classified seams.
-///
-/// Public badge projection needs canonical gap grouping and actionability, but
-/// not the full related-test/evidence payload carried by repo exposure. This
-/// mirrors the compact repo-badge count path while retaining the seam records
-/// needed to deduplicate canonical repair items.
-///
-/// Test-only since #18294: every production format, the repo-exposure summary
-/// included, reads the complete classified report.
-#[cfg(test)]
-pub(crate) fn inventory_compact_classified_seams_at_with_config(
-    root: &Path,
-    config: &RiprConfig,
-) -> Result<Vec<ClassifiedSeam>, String> {
-    let total_started = Instant::now();
-    let store_limit = compact_classified_seam_cache_store_limit()?;
-    let cache = RepoSeamFactCache::at_compact_classified(root);
-    let corpus = scan_corpus_fingerprint(root, config)?;
-    let rust_files = corpus.analyzable;
-    let fingerprint = corpus.fingerprint;
-    let inputs = workspace_key_inputs(root, config);
-
-    // Stat-only fast path (issue #2108): rebuild the byte-identical cache
-    // key from the corpus fingerprint store when the signature is unchanged.
-    let mut fingerprint_miss_key: Option<RepoSeamCacheKey> = None;
-    if let Some(key) = fingerprint_cached_workspace_key(root, &inputs, fingerprint.as_deref()) {
-        let cache_started = Instant::now();
-        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)?) {
-            CacheLoad::Hit((cached, _limit_info, lexical_fallback_files)) => {
-                trace_latency_phase("compact_cache_load", "hit", cache_started.elapsed());
-                trace_latency_phase("total", "compact_cache_hit", total_started.elapsed());
-                if let Some(disclosure) =
-                    rust_index::lexical_fallback_disclosure_at(root, &lexical_fallback_files)
-                {
-                    eprintln!("{disclosure}");
-                }
-                return Ok(cached);
-            }
-            CacheLoad::Miss => {
-                trace_latency_phase("compact_cache_load", "miss", cache_started.elapsed());
-                // Disclosed once at the authoritative load below (#12505).
-                fingerprint_miss_key = Some(key);
-            }
-            CacheLoad::CorruptIgnored { reason } => {
-                trace_latency_phase(
-                    "compact_cache_load",
-                    "corrupt_ignored",
-                    cache_started.elapsed(),
-                );
-                if claim_base_untrusted_reason_emission(&reason) {
-                    eprintln!("ripr: compact repo seam cache entry ignored ({reason})");
-                }
-                fingerprint_miss_key = Some(key);
-            }
-        }
-    }
-
-    // Single-pass build (#8643) only when the fingerprint path above
-    // already proved this exact key misses, as in the full classified
-    // path. With no fingerprint-derived key (always on Windows), keep
-    // the legacy order: hash collect -> cache load -> build on miss,
-    // so a warm compact hit pays only the hashing read.
-    let (state, prebuilt_index) = if fingerprint_miss_key.is_some() {
-        let mut state = workspace_state_from_paths(root, inputs, rust_files);
-        let build_started = Instant::now();
-        let cached_index = state.build_index_single_pass(config)?;
-        (state, Some((cached_index, build_started.elapsed())))
-    } else {
-        let state = collect_workspace_state_from_files(root, inputs, rust_files)?;
-        (state, None)
-    };
-    let key = state.cache_key();
-    // The compact (badge) path has no receipt channel yet; its store failures
-    // keep the ordinary stderr sentence.
-    store_corpus_fingerprint_mapping(
-        &state,
-        fingerprint,
-        &key,
-        &mut FileFactCacheStats::zero_work(),
-    )?;
-    let cache_started = Instant::now();
-    if fingerprint_miss_key.as_ref() == Some(&key) {
-        // The fingerprint load already missed under this exact key.
-        trace_latency_phase("compact_cache_load", "miss", cache_started.elapsed());
-        disclose_seam_facts_cache_miss(true);
-    } else {
-        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)?) {
-            CacheLoad::Hit((cached, _limit_info, lexical_fallback_files)) => {
-                trace_latency_phase("compact_cache_load", "hit", cache_started.elapsed());
-                trace_latency_phase("total", "compact_cache_hit", total_started.elapsed());
-                if let Some(disclosure) =
-                    rust_index::lexical_fallback_disclosure_at(root, &lexical_fallback_files)
-                {
-                    eprintln!("{disclosure}");
-                }
-                return Ok(cached);
-            }
-            CacheLoad::Miss => {
-                trace_latency_phase("compact_cache_load", "miss", cache_started.elapsed());
-                disclose_seam_facts_cache_miss(true);
-            }
-            CacheLoad::CorruptIgnored { reason } => {
-                trace_latency_phase(
-                    "compact_cache_load",
-                    "corrupt_ignored",
-                    cache_started.elapsed(),
-                );
-                if claim_base_untrusted_reason_emission(&reason) {
-                    eprintln!("ripr: compact repo seam cache entry ignored ({reason})");
-                }
-            }
-        }
-    }
-
-    let (cached_index, index_build) = match prebuilt_index {
-        Some(built) => built,
-        None => build_index_timed(&state, config)?,
-    };
-    let (classified, lexical_fallback_files) =
-        inventory_compact_classified_seams_from_state_with_config(
-            &state,
-            cached_index,
-            index_build,
-            config,
-        )?;
-    let store_started = Instant::now();
-    trace_latency_phase(
-        "compact_cache_store",
-        &format!(
-            "start_classified_{}_limit_{}",
-            classified.len(),
-            store_limit
-        ),
-        Duration::ZERO,
-    );
-    let store_status = match cache.store_compact_classified_seams_with_limit_and_fallback(
-        &key,
-        &classified,
-        &lexical_fallback_files,
-        store_limit,
-    ) {
-        Ok(status) => {
-            if let Some(advisory) = &status.advisory {
-                eprintln!("ripr: {advisory}");
-            }
-            status.label
-        }
-        Err(reason) => {
-            eprintln!("ripr: compact repo seam cache store ignored ({reason})");
-            cache_store_status_label(&reason)
-        }
-    };
-    trace_latency_phase(
-        "compact_cache_store",
-        &store_status,
-        store_started.elapsed(),
-    );
-    trace_latency_phase("total", "compact_computed", total_started.elapsed());
-    Ok(classified)
-}
-
-#[cfg(test)]
-fn inventory_seam_grip_class_counts_uncached_with_config(
-    root: &Path,
-    config: &RiprConfig,
-) -> Result<SeamGripClassCounts, String> {
-    let rust_files = discover_analyzable_rust_corpus(root, config)?.analyzable;
-    // Producer-owned source role (#3283).
-    let context = production_role_context(root, config, rust_files.iter().map(PathBuf::as_path));
-    let production_files: Vec<PathBuf> = rust_files
-        .iter()
-        .filter(|p| workspace::seeds_repo_seams(p, &context))
-        .cloned()
-        .collect();
-
-    let mut index = rust_index::build_index_with_test_harnesses(
-        root,
-        &rust_files,
-        harness_registrations(config),
-    )?;
-    rust_index::apply_oracle_policy(&mut index, config.oracles());
-    let seams = inventory_seams_from_index_checked(&production_files, &index)?;
-    let mut counts = SeamGripClassCounts::new(seams.len());
-    let context = test_grip_evidence::CompactGripContext::new(&index);
-    for seam in &seams {
-        let evidence = test_grip_evidence::compact_evidence_for_seam(seam, &context);
-        cancellation::checkpoint()?;
-        let class = seam_classification::classify_seam(seam, &evidence);
-        counts.increment(class);
-    }
-    Ok(counts)
-}
-
 /// Build the index on the legacy two-pass order and measure the build, so
 /// the `file_fact_cache` phase reports the real duration.
 fn build_index_timed(
@@ -1533,78 +1446,6 @@ fn build_index_timed(
     let build_started = Instant::now();
     let cached = state.build_index(config)?;
     Ok((cached, build_started.elapsed()))
-}
-
-#[cfg(test)]
-fn inventory_compact_classified_seams_from_state_with_config(
-    state: &OwnedWorkspaceState,
-    mut cached: super::facts::CachedRustIndex,
-    index_build: Duration,
-    config: &RiprConfig,
-) -> Result<(Vec<ClassifiedSeam>, Vec<PathBuf>), String> {
-    let production_files = production_files_from_state_with_role(state, config);
-    trace_latency_phase(
-        "file_fact_cache",
-        &format!(
-            "start_files_{}_production_{}",
-            state.files.len(),
-            production_files.len()
-        ),
-        Duration::ZERO,
-    );
-    cancellation::checkpoint()?;
-    trace_latency_phase(
-        "file_fact_cache",
-        &cached.file_fact_cache.status_label(),
-        index_build,
-    );
-    rust_index::apply_oracle_policy(&mut cached.index, config.oracles());
-    let lexical_fallback_files = rust_index::lexical_fallback_files(&cached.index);
-    let seams = inventory_seams_from_index_checked(&production_files, &cached.index)?;
-    let classified = compact_classified_seams_from_seams(&seams, &cached.index)?;
-    Ok((classified, lexical_fallback_files))
-}
-
-/// Classify `seams` with the compact evidence projection against `index`.
-///
-/// The per-seam projection of the compact cold walk. Test-only since #19043:
-/// the classified cold walk no longer derives the compact family, and the
-/// compact reader has been test-only since #18294.
-#[cfg(test)]
-fn compact_classified_seams_from_seams<'a>(
-    seams: impl IntoIterator<Item = &'a RepoSeam>,
-    index: &RustIndex,
-) -> Result<Vec<ClassifiedSeam>, String> {
-    use rayon::prelude::*;
-
-    let seams: Vec<&RepoSeam> = seams.into_iter().collect();
-    let context = test_grip_evidence::CompactGripContext::new(index);
-    // Seams are independent and the context's memos are keyed, so the walk
-    // runs on the rayon pool the classified evidence pass already uses. An
-    // indexed parallel collect keeps input order, so the records are the
-    // serial loop's records. Workers do not inherit this thread's
-    // cancellation token or committed-source overlay; each seam re-enters
-    // both, and one interrupted seam fails the whole walk as before.
-    let token = cancellation::current_token();
-    let overlay = super::committed_source::current_overlay();
-    seams
-        .par_iter()
-        .map_init(super::syntax::run_memo::enter, |_scope, &seam| {
-            cancellation::with_optional_token(token.as_ref(), || {
-                super::committed_source::with_overlay(overlay.clone(), || {
-                    cancellation::checkpoint()?;
-                    let evidence = test_grip_evidence::compact_evidence_for_seam(seam, &context);
-                    cancellation::checkpoint()?;
-                    let class = seam_classification::classify_seam(seam, &evidence);
-                    Ok(ClassifiedSeam {
-                        evidence,
-                        seam: seam.clone(),
-                        class,
-                    })
-                })
-            })
-        })
-        .collect()
 }
 
 /// Classified seams, the seam-limit fact, lexical-fallback files, and the
@@ -1793,6 +1634,62 @@ pub(crate) struct PreparedDiffScopedClassifiedWorkspace {
     pub(crate) total_rust_files: usize,
     pub(crate) total_production_files: usize,
     production_files: Vec<PathBuf>,
+}
+
+impl PreparedDiffScopedClassifiedWorkspace {
+    /// A file widens the inventory. Credit for an explicitly owned record
+    /// still needs the named symbol or a production caller of that symbol.
+    pub(crate) fn gap_owner_filter<'a>(
+        &'a self,
+        file: &'a Path,
+        owner: Option<&'a str>,
+    ) -> impl Fn(&RepoSeam) -> bool + 'a {
+        let index = &self.cached.index;
+        let calls = super::classify::TargetedCallSyntax::new(index);
+        let owner = owner.map(|name| name.replace('\\', "/"));
+        let anchored = owner.as_deref().and_then(|name| {
+            let facts = rust_index::find_file_facts(index, file)?;
+            let mut matches = facts.functions.iter().filter(|f| {
+                f.id.0.replace('\\', "/") == name
+                    || f.name == name
+                    || name.strip_prefix("crate::").is_some_and(|path| {
+                        path.rsplit("::").next() == Some(f.name.as_str())
+                            && super::classify::root_library_item_module_path(index, f).is_some_and(
+                                |mut module| {
+                                    module.push(f.name.clone());
+                                    module.join("::") == path
+                                },
+                            )
+                    })
+            });
+            let first = matches.next()?;
+            matches.next().is_none().then_some(first)
+        });
+        move |seam| {
+            let Some(name) = owner.as_deref() else {
+                return true;
+            };
+            if seam.owner() == name && inventory_scope_key(seam.file()) == inventory_scope_key(file)
+            {
+                return true;
+            }
+            let Some(anchored) = anchored else {
+                return false;
+            };
+            if seam.owner() == anchored.id.0.replace('\\', "/") {
+                return true;
+            }
+            rust_index::find_file_facts(index, seam.file()).is_some_and(|facts| {
+                facts.functions.iter().any(|caller| {
+                    caller.id.0.replace('\\', "/") == seam.owner()
+                        && caller.calls.iter().any(|call| call.name == anchored.name)
+                        && super::classify::gap_caller_reaches_owner(
+                            index, anchored, caller, &calls,
+                        )
+                })
+            })
+        }
+    }
 }
 
 /// Whether scope-local inventory results include the shared preparation's
@@ -3426,11 +3323,11 @@ fn classify_evidence_windows(
             .set(progress.pending.get().saturating_sub(window.len()));
         progress.evaluated.set(evaluated);
         trace_latency_phase(
-            "review_evidence_window",
-            &format!(
-                "evaluated_{evaluated}_window_{}_retained_{}",
+            super::latency_phase_status::REVIEW_EVIDENCE_WINDOW_PHASE,
+            &super::latency_phase_status::review_evidence_window_evaluated_status(
+                evaluated,
                 window.len(),
-                consumer.retained_payloads()
+                consumer.retained_payloads(),
             ),
             Duration::ZERO,
         );
@@ -3517,8 +3414,12 @@ thread_local! {
 /// and build mode equal the stored one, so it evaluates against the same
 /// immutable index it would have built; the shared index's own memos are
 /// pure in their keys, as in the multi-scope rerun (#3862). The preparation
-/// is dropped when `body` returns. A nested call joins the open scope.
+/// is dropped when `body` returns. A nested call joins the open scope. The
+/// indexes the lookups build overlap, so their per-source syntax products are
+/// kept for the pass too (#20592).
 pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T {
+    // The lookups also ask Git about the same cache folder (#21212).
+    let body = || crate::analysis::seam_cache::with_one_answer_per_cache_base(body);
     struct Close;
     impl Drop for Close {
         fn drop(&mut self) {
@@ -3536,6 +3437,7 @@ pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T
     // `then`, not `then_some`: an eagerly built guard for a nested call would
     // be dropped at once and clear the outer scope's preparation.
     let _close = opened.then(|| Close);
+    let _syntax_memo = crate::analysis::syntax::run_memo::enter();
     body()
 }
 
@@ -3661,9 +3563,15 @@ pub(crate) fn evaluate_diff_scoped_classified_seams_from_prepared<'a>(
         .filter(|path| production_file_set.contains(path))
         .collect::<BTreeSet<_>>();
     cancellation::checkpoint()?;
-    let repo_seam_limit = with_repo_seam_limit
-        .then(|| repo_seam_limit_from_index(production_files, &cached.index))
-        .transpose()?;
+    // The limit walk's grip context is for this same index, so the scoped
+    // walk's field admission and the evidence pass below read it instead of
+    // each building their own (#20591).
+    let (repo_seam_limit, limit_walk_context) = if with_repo_seam_limit {
+        let (limit, context) = repo_seam_limit_from_index(production_files, &cached.index)?;
+        (Some(limit), context)
+    } else {
+        (None, None)
+    };
     let caller_file_set = immediate_caller_file_set(
         &cached.index,
         &production_file_set,
@@ -3696,8 +3604,11 @@ pub(crate) fn evaluate_diff_scoped_classified_seams_from_prepared<'a>(
         .collect::<Vec<_>>();
     cancellation::checkpoint()?;
     let seams_started = Instant::now();
-    let (seams, shared_context) =
-        inventory_seams_from_index_checked_with_context(&scoped_production_files, &cached.index)?;
+    let (seams, shared_context) = inventory_seams_from_index_checked_with_seed_context(
+        &scoped_production_files,
+        &cached.index,
+        limit_walk_context,
+    )?;
     trace_latency_phase(
         "inventory_seams",
         "review_scope_ok",
@@ -3845,6 +3756,7 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
     };
     if let (Some(identity), Some(key)) = (reuse_identity, workspace_cache_key.as_ref())
         && let Some(mut reused) = bound_inventory_reuse::lookup(key, identity)
+        && !uncalled_claim_is_outdated(root, &reused.classified)
     {
         trace_latency_phase(
             "diff_scoped_inventory",
@@ -3871,6 +3783,7 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
     if let (Some(identity), Some(key)) = (reuse_identity, workspace_cache_key.as_ref())
         && let Some(cache) = persisted_cache.as_ref()
         && let Some(mut persisted) = persisted_bound_inventory::lookup(cache, key, identity)
+        && !uncalled_claim_is_outdated(root, &persisted.classified)
     {
         trace_latency_phase(
             "diff_scoped_inventory",
@@ -3969,22 +3882,37 @@ pub(crate) mod diff_scoped_preparation_probe;
 #[path = "seam_inventory/evaluation_probe_tests.rs"]
 pub(crate) mod evaluation_probe;
 
+/// The seam-limit fact of one index: the cut, if any, or the invalid
+/// override's message.
+type SeamLimitFact = Result<Option<SeamLimitInfo>, String>;
+
 /// The repo-wide seam-limit fact without evidence or classification: the
 /// same bounded seam walk and `limit_info` rule the full classified inventory
 /// applies (`inventory_classified_seams_from_state_with_config`), over the
 /// already-built index. An invalid override is `Err`, as there.
-fn repo_seam_limit_from_index(
+///
+/// Also returns the grip context the walk's field admission built, when it
+/// built one, so the caller's scoped walk and evidence pass over the same
+/// index reuse it instead of building it again (#20591).
+fn repo_seam_limit_from_index<'index>(
     production_files: &[PathBuf],
-    index: &RustIndex,
-) -> Result<Result<Option<SeamLimitInfo>, String>, String> {
+    index: &'index RustIndex,
+) -> Result<
+    (
+        SeamLimitFact,
+        Option<test_grip_evidence::CompactGripContext<'index>>,
+    ),
+    String,
+> {
     let limit_and_source = match repo_exposure_seam_limit() {
         Ok(limit) => limit,
-        Err(error) => return Ok(Err(error)),
+        Err(error) => return Ok((Err(error), None)),
     };
     let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
-    let bounded = inventory_seams_from_index_bounded(production_files, index, limit)?;
+    let (bounded, walk_context) =
+        inventory_seams_from_index_bounded_with_context(production_files, index, limit)?;
     let every_file_admitted = rust_index::declined_rust_files(index).is_empty();
-    Ok(Ok(limit_and_source.and_then(|(limit, source)| {
+    let limit_fact = limit_and_source.and_then(|(limit, source)| {
         // The consumer of this fact judges completeness the way `ripr repair`
         // does: a built-in default cut of a repository within the repair
         // ceiling is lifted to the exact total when every file was admitted
@@ -4001,7 +3929,8 @@ fn repo_seam_limit_from_index(
             total: bounded.total_unique,
             source,
         })
-    })))
+    });
+    Ok((Ok(limit_fact), walk_context))
 }
 
 /// Classify the scoped seams, first stage only when `stages` accepts it.
@@ -4241,6 +4170,9 @@ fn normalize_scope_key_bytes(bytes: &[u8]) -> Vec<u8> {
 /// - Anything else → `Err` naming the variable (#4529). Only an explicit `0`
 ///   removes the cap, so a typo never turns the memory guard off.
 pub(crate) fn repo_exposure_seam_limit() -> Result<Option<(usize, SeamLimitSource)>, String> {
+    if CANONICAL_SNAPSHOT_UNBOUNDED.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     let pilot_default = PILOT_INVENTORY_DEFAULT.load(Ordering::Relaxed);
     seam_limit_from_env(
         REPO_EXPOSURE_SEAM_LIMIT_ENV,
@@ -4384,6 +4316,9 @@ pub(crate) fn apply_pilot_seam_budget_inner(
 /// - Env var = N > 0 → `Some((N, Configured))`.
 /// - Anything else → `Err` naming the variable (#4529).
 pub(crate) fn pilot_seam_budget() -> Result<Option<(usize, SeamLimitSource)>, String> {
+    if CANONICAL_SNAPSHOT_UNBOUNDED.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     seam_limit_from_env(
         PILOT_SEAM_BUDGET_ENV,
         DEFAULT_PILOT_SEAM_BUDGET,
@@ -4968,11 +4903,29 @@ pub(crate) fn inventory_seams_from_index_checked_with_context<'index>(
     ),
     String,
 > {
+    inventory_seams_from_index_checked_with_seed_context(production_files, index, None)
+}
+
+/// [`inventory_seams_from_index_checked_with_context`] over `seed_context`,
+/// a grip context an earlier walk of this same `index` already built: field
+/// admission reads it instead of building its own, and it is returned for
+/// the evidence pass whether or not admission needed it (#20591).
+fn inventory_seams_from_index_checked_with_seed_context<'index>(
+    production_files: &[PathBuf],
+    index: &'index RustIndex,
+    seed_context: Option<test_grip_evidence::CompactGripContext<'index>>,
+) -> Result<
+    (
+        Vec<RepoSeam>,
+        Option<test_grip_evidence::CompactGripContext<'index>>,
+    ),
+    String,
+> {
     if let Some(disclosure) = rust_index::lexical_fallback_disclosure(index) {
         eprintln!("{disclosure}");
     }
     rust_index::eprint_index_limit_disclosures(index);
-    seams_from_index_files_with_context(production_files, index)
+    seams_from_index_files_with_seed_context(production_files, index, seed_context)
 }
 
 /// [`inventory_seams_from_index_checked`] for tests, which are never
@@ -5010,6 +4963,9 @@ impl FileSeamIndex {
         )?;
         let mut index = cached.index;
         rust_index::apply_oracle_policy(&mut index, config.oracles());
+        // A few files cannot show that nothing in the workspace calls a
+        // function; a caller that knows says so per lookup (#20755).
+        index.uncalled_owner_vouch = Some(false);
         Ok(Self {
             index,
             files: files.iter().cloned().collect(),
@@ -5201,6 +5157,7 @@ pub(crate) fn classify_seams_in_file_with_shared_index(
         file,
         evidence_files,
         seam_index,
+        false,
         &|seams| vec![true; seams.len()],
     )
     .map(|(classified, _)| classified)
@@ -5213,12 +5170,16 @@ pub(crate) type SeamSelection<'a> = dyn Fn(&[RepoSeam]) -> Vec<bool> + 'a;
 /// [`classify_seams_in_file_with_shared_index`] that classifies only the
 /// seams `select` keeps (see [`FileSeamIndex::classify_in_file_where`])
 /// and also returns the number of seams in the file.
+/// `owner_unreferenced_in_workspace` is the caller's workspace-wide reading
+/// for the finding it asks about: this index holds a few files and cannot
+/// show that nothing calls a function (#20755).
 pub(crate) fn classify_seams_in_file_with_shared_index_where(
     root: &Path,
     config: &RiprConfig,
     file: &Path,
     evidence_files: &[PathBuf],
     seam_index: &mut Option<FileSeamIndex>,
+    owner_unreferenced_in_workspace: bool,
     select: &SeamSelection<'_>,
 ) -> Result<(Vec<ClassifiedSeam>, usize), String> {
     let context = production_role_context(root, config, std::iter::once(file));
@@ -5231,10 +5192,12 @@ pub(crate) fn classify_seams_in_file_with_shared_index_where(
             files.push(evidence_file.clone());
         }
     }
-    if let Some(index) = seam_index.as_ref().filter(|index| index.covers(&files)) {
+    if let Some(index) = seam_index.as_mut().filter(|index| index.covers(&files)) {
+        index.index.uncalled_owner_vouch = Some(owner_unreferenced_in_workspace);
         return index.classify_in_file_where(file, select);
     }
-    let built = FileSeamIndex::build(root, config, &files)?;
+    let mut built = FileSeamIndex::build(root, config, &files)?;
+    built.index.uncalled_owner_vouch = Some(owner_unreferenced_in_workspace);
     let classified = built.classify_in_file_where(file, select)?;
     *seam_index = Some(built);
     Ok(classified)
@@ -5257,8 +5220,22 @@ fn seams_from_index_files_with_context<'index>(
     ),
     String,
 > {
+    seams_from_index_files_with_seed_context(production_files, index, None)
+}
+
+fn seams_from_index_files_with_seed_context<'index>(
+    production_files: &[PathBuf],
+    index: &'index RustIndex,
+    seed_context: Option<test_grip_evidence::CompactGripContext<'index>>,
+) -> Result<
+    (
+        Vec<RepoSeam>,
+        Option<test_grip_evidence::CompactGripContext<'index>>,
+    ),
+    String,
+> {
     let mut seams: Vec<RepoSeam> = Vec::new();
-    let admission = FieldSeamAdmission::new(index);
+    let admission = FieldSeamAdmission::with_seed_context(index, seed_context);
 
     // Iterate `production_files` in caller-given order, but the final
     // sort below makes the output independent of that order anyway.
@@ -5519,6 +5496,9 @@ pub(crate) struct BoundedSeamInventory {
 /// disclosures and the same seam construction, but retains at most K seam
 /// objects instead of materializing the full vector before truncation.
 /// With `limit: None` the retained set equals the legacy output exactly.
+/// Production callers take the walk's grip context too
+/// ([`inventory_seams_from_index_bounded_with_context`]).
+#[cfg(test)]
 pub(crate) fn inventory_seams_from_index_bounded(
     production_files: &[PathBuf],
     index: &RustIndex,
@@ -5527,7 +5507,7 @@ pub(crate) fn inventory_seams_from_index_bounded(
     Ok(inventory_seams_from_index_bounded_with_context(production_files, index, limit)?.0)
 }
 
-/// [`inventory_seams_from_index_bounded`] plus the field admission's grip
+/// `inventory_seams_from_index_bounded` plus the field admission's grip
 /// context when admission built one (Wave F2a; see
 /// [`inventory_seams_from_index_checked_with_context`]).
 pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
@@ -5647,7 +5627,8 @@ struct FieldSeamAdmission<'a> {
     /// test, so a field no such assertion names is never graded and costs no
     /// evidence pass.
     read_names: std::cell::OnceCell<std::collections::BTreeSet<String>>,
-    /// The grip context for the exact start check, built on first need.
+    /// The grip context for the exact start check: the seed an earlier walk
+    /// of this index handed over, else built on first need.
     context: std::cell::OnceCell<test_grip_evidence::CompactGripContext<'a>>,
     /// One parse of each file's struct declarations.
     tables: std::cell::RefCell<BTreeMap<PathBuf, Option<crate::analysis::classify::FieldTable>>>,
@@ -5655,15 +5636,27 @@ struct FieldSeamAdmission<'a> {
 
 impl<'a> FieldSeamAdmission<'a> {
     fn new(index: &'a RustIndex) -> Self {
+        Self::with_seed_context(index, None)
+    }
+
+    /// Admission over `seed_context` when an earlier walk of this same
+    /// `index` already built a grip context, else one built on first need.
+    fn with_seed_context(
+        index: &'a RustIndex,
+        seed_context: Option<test_grip_evidence::CompactGripContext<'a>>,
+    ) -> Self {
         Self {
             index,
             read_names: std::cell::OnceCell::new(),
-            context: std::cell::OnceCell::new(),
+            context: seed_context
+                .map(std::cell::OnceCell::from)
+                .unwrap_or_default(),
             tables: std::cell::RefCell::new(BTreeMap::new()),
         }
     }
 
-    /// The grip context admission built on first need, if any, for reuse by
+    /// The grip context admission holds (its seed, or the one it built on
+    /// first need), if any, for reuse by
     /// the evidence pass over the admitted seams (Wave F2a).
     fn into_shared_context(self) -> Option<test_grip_evidence::CompactGripContext<'a>> {
         self.context.into_inner()

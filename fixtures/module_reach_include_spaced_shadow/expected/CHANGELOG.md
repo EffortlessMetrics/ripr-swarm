@@ -269,3 +269,25 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — module_reach_include_spaced_shadow (22)
+
+Reason:
+RIPR-SPEC-0122: the no-path Note gives the analyzer-limitation route the findings' next step names instead of adding co-located tests (#17336); human text only
+
+Command:
+`cargo xtask goldens bless module_reach_include_spaced_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — module_reach_include_spaced_shadow (23)
+
+Reason:
+RIPR-SPEC-0122: the no-path Note tail says tests through the public API cannot close ripr's tracing limitation, matching #17919's next step
+
+Command:
+`cargo xtask goldens bless module_reach_include_spaced_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

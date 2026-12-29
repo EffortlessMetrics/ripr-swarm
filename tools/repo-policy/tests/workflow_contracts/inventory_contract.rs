@@ -36,6 +36,7 @@ const CONTROLS: &[&str] = &[
 // Added after the frozen consolidation baseline; never attribute new cases to it.
 const ADDED_WORKFLOW_CASES: &[&str] = &[
     "workflow_contracts::workflow_action_pins::compiler_setups_use_the_build_pin_or_a_named_exception",
+    "workflow_contracts::workflow_action_pins::pin_contract_rejects_raw_rustup_compiler_setup",
 ];
 
 const RETIRED_CACHE: &[&str] = &[
@@ -52,10 +53,14 @@ const CURRENT_CACHE: &[&str] = &[
     "current_source_restores_opportunistically_and_recomputes_required_proof",
     "ordinary_warmer_cannot_return",
     "neither_gate_nor_shard_can_broaden_write_authority",
+    "evidence_reader_cannot_save_or_leave_the_gates_domain",
     "missing_changed_or_duplicate_cache_domains_refuse",
     "hit_or_miss_never_substitutes_for_compilation_or_tests",
     "supervised_test_selection_remains_mandatory",
     "absent_proof_or_rebound_caller_is_not_cache_continuity",
+    // #13964: the reusable gate disables incremental compilation on every route.
+    "reusable_gate_disables_incremental_compilation_for_every_route",
+    "incremental_setting_must_apply_to_the_reusable_job",
 ];
 
 const RETIRED_RUNNER: &[&str] = &[

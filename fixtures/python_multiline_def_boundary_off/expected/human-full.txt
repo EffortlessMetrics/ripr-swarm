@@ -58,7 +58,8 @@ Repair placement
   suggested file: tests/test_t.py
   suggested test: test_expired
   pytest node: tests/test_t.py::test_expired
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_multiline_def_boundary_off/input && python -m pytest tests/test_t.py::test_expired) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_multiline_def_boundary_off/input && python -m pytest tests/test_t.py::test_expired)
+  verify confidence: high
 
 Next step
   Inspect the related test inputs to `expired` and run the focused test to check whether it distinguishes this boundary change

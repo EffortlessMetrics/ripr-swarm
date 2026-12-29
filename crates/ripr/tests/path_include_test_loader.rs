@@ -12,7 +12,9 @@
 //!
 //! The control rows pin the class main gives them (measured on the unfixed
 //! tree, which is `infection_unknown` for every unbuilt `#[path]` loader):
-//! no row may become more credited than main.
+//! no row may become more credited than main. One row reads lower since
+//! #19984: loader text in a comment or a string loads nothing, so that file
+//! reads `no_static_path`.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
@@ -253,6 +255,9 @@ fn a_loader_nothing_builds_stays_uncredited() -> Result<(), String> {
         ExposureClass::NoStaticPath,
     )?;
     // An explicit table of the loader's name replaces the discovered target.
+    // Cargo builds neither the shadowed `tests/other.rs` nor the file only
+    // it loads, so both leave the index and nothing reaches the owner
+    // (#19642); before that the unbuilt root kept the file related.
     control(
         "shadowed by an explicit target",
         &manifest("\n[[test]]\nname = \"other\"\npath = \"elsewhere/main.rs\"\n"),
@@ -261,7 +266,7 @@ fn a_loader_nothing_builds_stays_uncredited() -> Result<(), String> {
             ("tests/sub/gate.rs", CHECK),
             ("elsewhere/main.rs", "#[test]\nfn t() {}\n"),
         ],
-        ExposureClass::InfectionUnknown,
+        ExposureClass::NoStaticPath,
     )?;
     // `harness = false` runs no libtest tests.
     control(
@@ -557,7 +562,9 @@ fn an_unmodeled_or_doubled_loader_stays_uncredited() -> Result<(), String> {
             ),
             ("tests/sub/gate.rs", CHECK),
         ],
-        ExposureClass::InfectionUnknown,
+        // Text in a comment or a string loads nothing, so no built target
+        // reaches the file (#19984).
+        ExposureClass::NoStaticPath,
     )?;
     control(
         "multi-file target root",

@@ -78,6 +78,11 @@ fn dead_context_assertions_never_credit_and_live_ones_keep_credit() -> Result<()
                     "exit_renamed_module",
                     "loop_break",
                     "labeled_break",
+                    "exit_tuple",
+                    "exit_call_argument",
+                    "exit_method_argument",
+                    "panic_struct_field",
+                    "exit_closure",
                 ] {
                     let body = match context {
                         "direct" => assertion.clone(),
@@ -117,6 +122,24 @@ fn dead_context_assertions_never_credit_and_live_ones_keep_credit() -> Result<()
                         "loop_break" => format!("loop {{ break; }}\n{assertion}"),
                         "labeled_break" => {
                             format!("'outer: loop {{ loop {{ break 'outer; }} }}\n{assertion}")
+                        }
+                        // #19988: an exit or panic in an operand that runs
+                        // whenever its statement does ends the run as well.
+                        "exit_tuple" => {
+                            format!("let _s = (1, std::process::exit(0));\n{assertion}")
+                        }
+                        "exit_call_argument" => {
+                            format!("fn g(_x: u8) {{}}\ng(std::process::exit(0));\n{assertion}")
+                        }
+                        "exit_method_argument" => {
+                            format!("let _m = 1u32.max(std::process::exit(0));\n{assertion}")
+                        }
+                        "panic_struct_field" => format!(
+                            "struct S {{ a: u8 }}\nlet _s = S {{ a: panic!(\"x\") }};\n{assertion}"
+                        ),
+                        // Live control: a closure that would exit is never called.
+                        "exit_closure" => {
+                            format!("let _f = || std::process::exit(0);\n{assertion}")
                         }
                         _ => return Err("unknown context".into()),
                     };
@@ -209,8 +232,10 @@ fn dead_context_assertions_never_credit_and_live_ones_keep_credit() -> Result<()
                             )
                         })
                         .collect::<Vec<_>>();
-                    let live =
-                        matches!(context, "direct" | "mixed" | "loop_break" | "labeled_break");
+                    let live = matches!(
+                        context,
+                        "direct" | "mixed" | "loop_break" | "labeled_break" | "exit_closure"
+                    );
                     if !live {
                         for family in &families {
                             assert!(
@@ -238,7 +263,7 @@ fn dead_context_assertions_never_credit_and_live_ones_keep_credit() -> Result<()
         }
     }
     for (key, classes) in &outcomes {
-        for live_suffix in ["_mixed", "_loop_break", "_labeled_break"] {
+        for live_suffix in ["_mixed", "_loop_break", "_labeled_break", "_exit_closure"] {
             if let Some(prefix) = key.strip_suffix(live_suffix) {
                 assert_eq!(
                     outcomes.get(&format!("{prefix}_direct")),
@@ -248,7 +273,7 @@ fn dead_context_assertions_never_credit_and_live_ones_keep_credit() -> Result<()
             }
         }
     }
-    assert_eq!(count, 480);
+    assert_eq!(count, 600);
     Ok(())
 }
 

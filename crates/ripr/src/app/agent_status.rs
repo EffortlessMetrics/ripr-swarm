@@ -31,6 +31,7 @@ use crate::output::agent_receipt::AgentReceiptReading;
 use crate::output::markdown::{
     PowershellForm, agent_status_shell_disclosure, command_shell_disclosure, powershell_form,
 };
+use crate::output::pilot::RustNotAnalyzed;
 use serde_json::Value;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -564,26 +565,31 @@ enum WorkflowReceiptRead {
     Parsed(Value),
 }
 
+fn read_repository_status_text(root: &Path, relative: &str) -> Option<String> {
+    crate::bounded_input::read_repository_artifact(root.join(relative)).ok()
+}
+
+fn read_pilot_summary_text(root: &Path) -> Option<String> {
+    read_repository_status_text(root, PILOT_SUMMARY_ARTIFACT)
+}
+
 /// The workflow receipt, when it exists and parses. Status reads it only to
 /// match it against a finished attempt's after verdict.
 fn read_workflow_receipt(root: &Path) -> WorkflowReceiptRead {
-    let text = match std::fs::read_to_string(root.join(WORKFLOW_AGENT_RECEIPT_ARTIFACT)) {
-        Ok(text) => text,
-        Err(error) => {
-            return if error.kind() == std::io::ErrorKind::NotFound {
-                WorkflowReceiptRead::Missing
-            } else {
-                // The file exists but cannot be read (permissions, race with
-                // a rewrite, ...): that is an unreadable receipt, never a
-                // missing one — reporting it as Missing would claim the
-                // receipt was never issued.
-                WorkflowReceiptRead::Unreadable
-            };
+    match crate::bounded_input::read_repository_artifact(root.join(WORKFLOW_AGENT_RECEIPT_ARTIFACT))
+    {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(value) => WorkflowReceiptRead::Parsed(value),
+            Err(_) => WorkflowReceiptRead::Unreadable,
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => WorkflowReceiptRead::Missing,
+        Err(_) => {
+            // The file exists but cannot be read (permissions, race with
+            // a rewrite, a non-regular planted path, ...): that is an
+            // unreadable receipt, never a missing one — reporting it as
+            // Missing would claim the receipt was never issued.
+            WorkflowReceiptRead::Unreadable
         }
-    };
-    match serde_json::from_str(&text) {
-        Ok(value) => WorkflowReceiptRead::Parsed(value),
-        Err(_) => WorkflowReceiptRead::Unreadable,
     }
 }
 
@@ -666,7 +672,9 @@ fn legacy_workflow_attempt_receipt(
     // document must exist and the receipt's verdict must bind to it through
     // the shared evidence authority (#5256). Anything else is unavailable —
     // status reports `unconfirmed` with the reason instead of `finished`.
-    let verify_bytes = match std::fs::read(root.join(WORKFLOW_AGENT_VERIFY_ARTIFACT)) {
+    let verify_bytes = match crate::bounded_input::read_repository_file_bytes(
+        root.join(WORKFLOW_AGENT_VERIFY_ARTIFACT),
+    ) {
         Ok(bytes) => bytes,
         Err(_) => {
             return AgentStatusAttemptReceipt::Unavailable {
@@ -1657,7 +1665,7 @@ pub(crate) fn pilot_select_command(root: &str) -> String {
 /// pilot's own gate refused it, so status does not offer it as runnable
 /// ([`pilot_withheld_repair_start`] names why instead).
 fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
-    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let text = read_pilot_summary_text(root)?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     let command = summary
         .pointer("/next/repair_command")
@@ -1693,7 +1701,7 @@ fn pilot_repair_command(root: &Path) -> Option<PilotRepairStart> {
 /// `no_known_block` and `not_observed`, whose start stays in
 /// `next.repair_command`.
 fn pilot_withheld_repair_start(root: &Path, root_display: &str) -> Option<AgentStatusWarning> {
-    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let text = read_pilot_summary_text(root)?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     if !summary
         .pointer("/next/repair_command")
@@ -1776,7 +1784,7 @@ struct PilotRepairStart {
 /// user back to pilot then only ranks the same seam again (#4216 row 3).
 /// A missing, unreadable, timed-out, or non-null summary is not this fact.
 fn pilot_found_no_repair_target(root: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)) else {
+    let Some(text) = read_pilot_summary_text(root) else {
         return false;
     };
     let Ok(summary) = serde_json::from_str::<Value>(&text) else {
@@ -1792,6 +1800,40 @@ fn pilot_found_no_repair_target(root: &Path) -> bool {
             .is_some_and(Value::is_null)
 }
 
+/// Why the last `ripr pilot` run analyzed no code, when it recorded that
+/// (#20253). The wording is pilot's own.
+fn pilot_analyzed_nothing(root: &Path) -> Option<RustNotAnalyzed> {
+    let summary: Value = serde_json::from_str(&read_pilot_summary_text(root)?).ok()?;
+    let scope = summary.pointer("/analysis_scope")?;
+    if scope.get("limited_scope").and_then(Value::as_str) != Some("no_source_analyzed") {
+        return None;
+    }
+    let count = |name: &str| {
+        scope
+            .get(name)
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or_default()
+    };
+    Some(RustNotAnalyzed {
+        rust_file_count: count("rust_file_count"),
+        generated_file_count: count("generated_file_count"),
+        skipped_by_name_only: scope
+            .get("skipped_by_name_only")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
+        generated_files: scope
+            .get("generated_files")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .take(3)
+            .map(str::to_string)
+            .collect(),
+    })
+}
+
 /// Pilot's recorded corrected-root recovery when its selected scope was
 /// incomplete. `Some(None)` means the summary is honestly incomplete but has
 /// no currently verified ancestor-root fact; status must still not loop the
@@ -1799,7 +1841,7 @@ fn pilot_found_no_repair_target(root: &Path) -> bool {
 /// root must still be an absolute Cargo ancestor within this Git work tree,
 /// then the shared quoting owner reconstructs the command.
 fn pilot_incomplete_scope_recovery(root: &Path) -> Option<Option<String>> {
-    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let text = read_pilot_summary_text(root)?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     if summary.pointer("/analysis_status").and_then(Value::as_str) != Some("incomplete") {
         return None;
@@ -1854,7 +1896,7 @@ struct PilotPythonCard {
 }
 
 fn pilot_python_repair_card_ready(root: &Path) -> Option<PilotPythonCard> {
-    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let text = read_pilot_summary_text(root)?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     let complete = summary.pointer("/status").and_then(Value::as_str) == Some("complete");
     let no_seams = summary
@@ -1946,7 +1988,7 @@ struct PilotRustExclusion {
 }
 
 fn pilot_rust_excluded_from_scope(root: &Path) -> Option<PilotRustExclusion> {
-    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let text = read_pilot_summary_text(root)?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     let complete = summary.pointer("/status").and_then(Value::as_str) == Some("complete");
     let no_seams = summary
@@ -1985,7 +2027,7 @@ fn pilot_rust_excluded_message(excluded: &PilotRustExclusion) -> String {
 /// A missing, unreadable, timed-out, seam-ranking or zero-withheld summary
 /// is not this fact.
 fn pilot_withheld_every_seam(root: &Path) -> Option<u64> {
-    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let text = read_pilot_summary_text(root)?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     let complete = summary.pointer("/status").and_then(Value::as_str) == Some("complete");
     let no_seams = summary
@@ -2022,7 +2064,7 @@ struct PilotDeclinedOnly {
 /// ranks and offers nothing then, so a rerun changes nothing until read
 /// access is restored. Not a failed evidence pass and not transient.
 fn pilot_unreadable_paths(root: &Path) -> Option<(usize, Vec<String>)> {
-    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let text = read_pilot_summary_text(root)?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     let complete = summary.pointer("/status").and_then(Value::as_str) == Some("complete");
     let no_seams = summary
@@ -2073,7 +2115,7 @@ fn pilot_unreadable_paths_message(total: usize, paths: &[String]) -> String {
 }
 
 fn pilot_declined_only(root: &Path) -> Option<PilotDeclinedOnly> {
-    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let text = read_pilot_summary_text(root)?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     let complete = summary.pointer("/status").and_then(Value::as_str) == Some("complete");
     let no_seams = summary
@@ -2173,7 +2215,7 @@ struct PilotRepoExposureLimits {
 /// `None` when the report is missing, unreadable or has no `run_status`:
 /// status cannot tell what limited the run.
 fn pilot_repo_exposure_limits(root: &Path) -> Option<PilotRepoExposureLimits> {
-    let text = std::fs::read_to_string(root.join(PILOT_REPO_EXPOSURE_ARTIFACT)).ok()?;
+    let text = read_repository_status_text(root, PILOT_REPO_EXPOSURE_ARTIFACT)?;
     let report = serde_json::from_str::<Value>(&text).ok()?;
     let run_status = report.pointer("/run_status").and_then(Value::as_str)?;
     let entries = report.pointer("/limitations").and_then(Value::as_array);
@@ -2283,7 +2325,7 @@ struct PilotCheckRoutes {
 /// unreadable, timed-out, seam-ranking, repair-card-bearing,
 /// analysis-unavailable, or command-less summary is not this fact.
 fn pilot_routed_changed_code_to_check(root: &Path) -> Option<PilotCheckRoutes> {
-    let text = std::fs::read_to_string(root.join(PILOT_SUMMARY_ARTIFACT)).ok()?;
+    let text = read_pilot_summary_text(root)?;
     let summary = serde_json::from_str::<Value>(&text).ok()?;
     let complete = summary.pointer("/status").and_then(Value::as_str) == Some("complete");
     let no_seams = summary
@@ -2514,6 +2556,31 @@ fn legacy_next_command(
         }
         if let Some(withheld) = pilot_withheld_repair_start(root, root_display) {
             warnings.push(withheld);
+            return None;
+        }
+        if let Some(not_analyzed) = pilot_analyzed_nothing(root) {
+            warnings.push(AgentStatusWarning {
+                kind: "pilot_found_no_code_to_analyze".to_string(),
+                artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+                message: format!(
+                    "the last `ripr pilot` run: {} {} To rerun: `{}`",
+                    not_analyzed.markdown_verdict(),
+                    not_analyzed.next_step(),
+                    pilot_select_command(root_display)
+                ),
+            });
+            // Pilot's other-language routes still apply.
+            if let Some(routes) = pilot_routed_changed_code_to_check(root) {
+                warnings.push(AgentStatusWarning {
+                    kind: "pilot_routed_to_check_no_repair_target".to_string(),
+                    artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+                    message: pilot_routed_to_check_message(
+                        &routes,
+                        root_display,
+                        pilot_routed_gap_start(root, root_display, &routes).as_ref(),
+                    ),
+                });
+            }
             return None;
         }
         if let Some(recovery) = pilot_incomplete_scope_recovery(root) {
@@ -4270,7 +4337,7 @@ fn read_json_artifact(
     artifact: &AgentStatusArtifact,
     warnings: &mut Vec<AgentStatusWarning>,
 ) -> Option<Value> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match crate::bounded_input::read_repository_artifact(path) {
         Ok(text) => text,
         Err(err) => {
             warnings.push(AgentStatusWarning {

@@ -94,11 +94,19 @@ pub(super) fn esm_test_receivers(
     if uses.opaque
         || other_tap_import
         || (uses.registrations > 1 && !uses.callbacks_confined)
-        || super::tests_extract::extract_mocks_from_statements(&program.body, imports)
-            .iter()
-            .any(|mock| {
-                mock == "tap" || mock.starts_with("tap/") || mock == UNRESOLVED_MOCK_SPECIFIER
-            })
+        || super::tests_extract::extract_mocks_from_statements(
+            &program.body,
+            imports,
+            "",
+            Path::new("tap.test.js"),
+        )
+        .iter()
+        .any(|mock| {
+            let specifier = mock.specifier();
+            specifier == "tap"
+                || specifier.starts_with("tap/")
+                || specifier == UNRESOLVED_MOCK_SPECIFIER
+        })
     {
         names.clear();
     }
@@ -218,7 +226,7 @@ impl RegistrationArguments {
     }
 }
 
-/// Inline callbacks with an untouched context, two-argument equality calls,
+/// Inline callbacks with an untouched context, bounded equality or throw checks,
 /// and either a returned async lifetime or one final synchronous `t.end()`.
 /// Everything else keeps its test relation but receives no oracle credit.
 pub(super) fn callback_has_assertion_authority(
@@ -348,13 +356,17 @@ impl<'a> Visit<'a> for ContextCalls<'_> {
             self.supported &= !call.optional
                 && !member.optional
                 && match method {
-                    "equal" | "strictEqual" => {
+                    "equal" | "strictEqual" | "same" => {
                         call.arguments.len() == 2
                             && call
                                 .arguments
                                 .iter()
                                 .all(|arg| !matches!(arg, Argument::SpreadElement(_)))
                     }
+                    // Bare throws checks that a synchronous function throws.
+                    // Other arguments can be filters, messages or skip options.
+                    "throws" => matches!(call.arguments.as_slice(),
+                        [thrower] if super::oracle::inline_thrower_matches(thrower, false)),
                     "end" => call.arguments.is_empty(),
                     _ => false,
                 };

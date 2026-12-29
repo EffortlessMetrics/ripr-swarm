@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_assertion_helper_rebound_class (16)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_rebound_class --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_assertion_helper_rebound_class (1)
 
 Reason:
@@ -206,3 +217,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_assertion_helper_rebound_class (18)
+
+Reason:
+RIPR-SPEC-0238: a class name the test module rebinds (Stats = Other, mod = SimpleNamespace(...)) no longer supplies a bound receiver, so no repair placement names the foreign test (#18806 review)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_rebound_class --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

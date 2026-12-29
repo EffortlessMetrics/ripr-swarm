@@ -122,8 +122,11 @@ pub(super) fn exact_message_payload_credits(text: &str, facts: &ErrorChangeFacts
             return false;
         }
         // `node:assert` and AVA compare the message with strict equality.
-        return facts.separates(|candidate| candidate == pinned.message)
-            || facts.separates_shape(&pinned.message);
+        // Another site of the owner that may throw the pinned message lets
+        // the test pass on both versions without reaching this one (#18868).
+        return (facts.separates(|candidate| candidate == pinned.message)
+            || facts.separates_shape(&pinned.message))
+            && !facts.another_site_may_throw(&pinned.message);
     }
     // A change before the throw site (`if (a) throw ...` to `if (b) throw
     // ...`) keeps the existing reading. A built-in class swap (#17989) never

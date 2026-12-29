@@ -279,6 +279,36 @@ fn builder_pattern_matches_exactly_the_former_string_predicate() {
     assert_eq!(super::BuilderPattern::of("amount(100)"), None);
 }
 
+/// #20534: `builder` and `with_` count only as whole names, so a longer
+/// identifier that merely contains one is not read as a builder line.
+#[test]
+fn builder_pattern_matches_whole_names() {
+    for (line, expected) in [
+        (
+            "order_builder.total(5)",
+            Some(super::BuilderPattern::BuilderCall),
+        ),
+        (
+            "let b = builders::order().build();",
+            Some(super::BuilderPattern::BuilderCall),
+        ),
+        (
+            "Config::default().with_retries(3)",
+            Some(super::BuilderPattern::WithSetter),
+        ),
+        ("rebuilder.run(1)", None),
+        ("x.forthwith_send(1)", None),
+        ("report.starts_with_prefix(2)", None),
+        // Still read as a setter: one line cannot say whose method it is.
+        (
+            "ledger.amount(100)",
+            Some(super::BuilderPattern::NamedSetter),
+        ),
+    ] {
+        assert_eq!(super::BuilderPattern::of(line), expected, "{line}");
+    }
+}
+
 #[test]
 fn a_constant_the_file_imports_is_not_read_from_a_same_named_declaration() {
     let source = "mod a { pub const KB: u64 = 1000; }\nmod b {\n    use external::KB;\n}\n";
@@ -935,16 +965,25 @@ fn boolean_extraction_requires_identifier_boundaries() {
 }
 
 // #3295 review N4: a local that re-binds a parameter name wins over
-// the raw call argument.
+// the raw call argument. The owner is `score`, the function the test calls
+// (`function` names its summary `score`, #20013).
 #[test]
 fn shadowing_local_wins_over_the_parameter_argument() -> Result<(), String> {
     let owner = function(
-        "pub fn split_after(input: &str) -> bool {
+        "pub fn score(input: &str) -> bool {
     let input = input.strip_prefix(\"x\").map_or(\"none\", |s| s);
     input == \"y\"
 }",
     );
+    assert_eq!(
+        owner.name, "score",
+        "premise: the owner is the called function"
+    );
     let test = test_with_call("boundary", "score(\"xy\");");
+    assert!(
+        test.calls.iter().any(|call| call.name == owner.name),
+        "premise: the test calls the owner"
+    );
     let mut probe = probe(ProbeFamily::Predicate, "input == \"y\"");
     probe.location = SourceLocation::new("src/lib.rs", 3, 1);
 
@@ -6805,6 +6844,58 @@ fn rebound_answers_are_reused_per_requested_name_set() {
 }
 
 #[test]
+fn a_repeat_check_reads_only_the_edited_file_for_rebound_macros() -> Result<(), String> {
+    // #11613: a check after a one-line edit parsed every file that may bind
+    // an assertion macro, once per name set asked. Each check has its own
+    // index, so only the stored scans can spare the unchanged files.
+    use crate::analysis::syntax::take_binding_free_index_count;
+    let root = std::env::temp_dir().join(format!(
+        "ripr-rebound-reuse-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let check = |files: &[&str]| {
+        let mut index = crate::analysis::rust_index::RustIndex::default();
+        index.drop_in_manifests = crate::analysis::facts::drop_in::DropInManifests::new(&root);
+        for (number, source) in files.iter().enumerate() {
+            let path = PathBuf::from(format!("src/file{number}.rs"));
+            index.insert_file_only(
+                path.clone(),
+                crate::analysis::facts::FileFacts {
+                    path,
+                    source: (*source).into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let _ = take_binding_free_index_count();
+        let rebound = macro_names_rebound(&index, &["assert", "assert_eq"]);
+        (rebound, take_binding_free_index_count())
+    };
+    let wrapper = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(1 == 1); }\n";
+    let other = "macro_rules! same { ($e:expr) => { assert_eq!($e, 1) }; }\n#[test]\nfn u() { same!(1); }\n";
+    let edited = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(2 == 2); }\n";
+    let rebinds = "macro_rules! assert { ($e:expr) => {}; }\n";
+    let first = check(&[wrapper, other]);
+    let repeat = check(&[wrapper, other]);
+    let after_edit = check(&[edited, other]);
+    let after_rebind = check(&[wrapper, rebinds]);
+    let rebind_again = check(&[wrapper, rebinds]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(first, (false, 2));
+    assert_eq!(repeat, (false, 0));
+    assert_eq!(after_edit, (false, 1));
+    // The stored answers still tell a file that rebinds the name.
+    assert_eq!(after_rebind, (true, 1));
+    assert_eq!(rebind_again, (true, 0));
+    Ok(())
+}
+
+#[test]
 fn rebound_memo_keeps_binding_detection_behavior() {
     // #10977: the memoized answer reports the same binding a fresh
     // scan would: a `macro_rules!` rebinding the name is rebound,
@@ -6840,4 +6931,73 @@ fn rebound_memo_keeps_binding_detection_behavior() {
     assert_eq!(index.call_identity_memos.rebound_scan_count(), 1);
     assert!(!macro_names_rebound(&index, &["assert"]));
     assert_eq!(index.call_identity_memos.rebound_scan_count(), 1);
+}
+
+#[test]
+fn single_comparison_reads_one_operator_and_its_operands() {
+    // #18641: the operator-edit reader takes exactly one comparison; a
+    // chain, a shift, an arrow or a second comparison is not one.
+    assert_eq!(
+        single_comparison("left <= right"),
+        Some(("<=", "left".to_string(), "right".to_string()))
+    );
+    assert_eq!(
+        single_comparison("x == 10"),
+        Some(("==", "x".to_string(), "10".to_string()))
+    );
+    assert_eq!(single_comparison("a < b && b < c"), None);
+    assert_eq!(single_comparison("a == b || a == c"), None);
+    assert_eq!(single_comparison("a << 2 == b"), None);
+    assert_eq!(single_comparison("a < b < c"), None);
+    assert_eq!(single_comparison("left + right"), None);
+}
+
+#[test]
+fn operator_edit_rows_at_equality_needs_a_row_off_equality() {
+    // #18641: `left == right` to `left <= right` differs only where
+    // `left < right`. Inputs at equality leave it unseparated; one row off
+    // equality separates; a path-qualified call is not read as a row.
+    let owner = function("pub fn score(left: u32, right: u32) -> bool {\n    left <= right\n}");
+    let mut view = probe(ProbeFamily::Predicate, "left <= right");
+    view.before = Some("left == right".to_string());
+    let read = |calls: &[(usize, &str)]| {
+        let body = calls
+            .iter()
+            .map(|(_, text)| format!("    assert!({text});"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let test = test_with_body_calls(&format!("fn t() {{\n{body}\n}}"), calls);
+        operator_edit_rows_at_equality(&view, &owner, &[&test])
+    };
+    assert_eq!(
+        read(&[(11, "score(2, 2)"), (12, "score(7, 7)")]),
+        Some(OperatorEditRows::Unseparated)
+    );
+    assert!(matches!(
+        read(&[(11, "score(2, 2)"), (12, "score(1, 2)")]),
+        Some(OperatorEditRows::Separates(_))
+    ));
+    assert_eq!(read(&[(11, "mylib::score(1, 2)")]), None);
+    // `<` to `<=` disagrees at equality, so this reader has nothing to say.
+    let mut strict = view.clone();
+    strict.before = Some("left < right".to_string());
+    let test = test_with_body_calls(
+        "fn t() {\n    assert!(score(2, 2));\n}",
+        &[(11, "score(2, 2)")],
+    );
+    assert_eq!(
+        operator_edit_rows_at_equality(&strict, &owner, &[&test]),
+        None
+    );
+}
+
+#[test]
+fn a_tuple_field_index_is_not_a_visible_operand() {
+    // #20424
+    for projection in ["p.1", "self.0", "pair().1", "rows[0].1", "p.0.1", "(p).0"] {
+        assert!(visible_operand(projection, None).is_none(), "{projection}");
+    }
+    for literal in ["10", "1.0", "-1.5"] {
+        assert!(visible_operand(literal, None).is_some(), "{literal}");
+    }
 }

@@ -1,7 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::helper_transfer"))]
 use super::*;
 use crate::analysis::rust_index::summarize_file;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn index_of(files: &[(&str, &str)]) -> RustIndex {
     let mut index = RustIndex::default();
@@ -199,11 +199,20 @@ fn super_and_nested_qualifiers_resolve_and_odd_segments_decline() {
 #[test]
 fn items_outside_the_root_library_never_bind() {
     let source = lib("eval::matches_req(&self.0, v)", "");
-    // A workspace member's library.
-    assert_eq!(
+    // A workspace member's own library binds on the same terms (#20001).
+    assert!(
         hop_names(&[
             ("crates/m/src/lib.rs", &source),
             ("crates/m/src/eval.rs", EVAL),
+        ])
+        .is_some()
+    );
+    // A callee in a different member's library never binds.
+    assert_eq!(
+        hop_names(&[
+            ("crates/m/src/lib.rs", &source),
+            ("crates/n/src/lib.rs", "mod eval;\n"),
+            ("crates/n/src/eval.rs", EVAL),
         ]),
         None
     );

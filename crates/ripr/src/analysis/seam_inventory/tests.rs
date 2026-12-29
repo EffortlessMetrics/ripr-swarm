@@ -11,169 +11,12 @@ mod shared_origin;
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 
-/// The compact walk runs on the rayon pool. Its records must be the
-/// serial per-seam projection's records, in input order, so the compact
-/// cache family and summary-json are unchanged by the schedule.
 #[test]
-fn parallel_compact_classification_matches_the_serial_projection() -> Result<(), String> {
-    let mut production = Vec::new();
-    let mut files: Vec<(PathBuf, String)> = Vec::new();
-    for file in 0..12 {
-        let mut source = String::new();
-        let mut tests = String::new();
-        for item in 0..8 {
-            let name = format!("value_{file}_{item}");
-            source.push_str(&format!(
-                "pub fn {name}(input: i32) -> i32 {{ if input > {item} {{ input + {file} }} else {{ {item} }} }}\n"
-            ));
-            // Every other owner gets an exact-value test, so the walk
-            // yields more than one class and a reordering is visible.
-            if item % 2 == 0 {
-                tests.push_str(&format!(
-                    "#[test] fn reads_{name}() {{ assert_eq!({name}(100), {}); }}\n",
-                    100 + file
-                ));
-            }
-        }
-        let path = PathBuf::from(format!("src/unit_{file}.rs"));
-        production.push(path.clone());
-        files.push((path, source));
-        files.push((PathBuf::from(format!("tests/unit_{file}.rs")), tests));
-    }
-    let borrowed: Vec<(PathBuf, &str)> = files
-        .iter()
-        .map(|(path, source)| (path.clone(), source.as_str()))
-        .collect();
-    // `index_from_files` registers functions only; the related tests come
-    // from the same summaries.
-    let mut index = index_from_files(&borrowed)?;
-    let adapter = RaRustSyntaxAdapter;
-    for (path, source) in &borrowed {
-        index.extend_tests(adapter.summarize_file(path, source)?.tests.iter().cloned());
-    }
-    let seams = inventory_seams_from_index(&production, &index);
+fn seam_facts_cache_miss_messages_name_the_full_classified_walk() {
     assert!(
-        seams.len() >= 48,
-        "fixture must give every pool worker several seams, found {}",
-        seams.len()
-    );
-
-    let context = test_grip_evidence::CompactGripContext::new(&index);
-    let serial: Vec<ClassifiedSeam> = seams
-        .iter()
-        .map(|seam| {
-            let evidence = test_grip_evidence::compact_evidence_for_seam(seam, &context);
-            let class = seam_classification::classify_seam(seam, &evidence);
-            ClassifiedSeam {
-                evidence,
-                seam: seam.clone(),
-                class,
-            }
-        })
-        .collect();
-    let classes: BTreeSet<String> = serial
-        .iter()
-        .map(|entry| format!("{:?}", entry.class))
-        .collect();
-    assert!(
-        classes.len() > 1,
-        "fixture must classify into more than one class, found {classes:?}"
-    );
-
-    let render = |records: &[ClassifiedSeam]| {
-        serde_json::to_string(records).map_err(|error| error.to_string())
-    };
-    let expected = render(&serial)?;
-    for _ in 0..4 {
-        let parallel = compact_classified_seams_from_seams(&seams, &index)?;
-        let ids: Vec<&str> = parallel
-            .iter()
-            .map(|entry| entry.seam.id().as_str())
-            .collect();
-        let input_ids: Vec<&str> = seams.iter().map(|seam| seam.id().as_str()).collect();
-        assert_eq!(ids, input_ids, "records must keep input order");
-        assert_eq!(render(&parallel)?, expected);
-    }
-    Ok(())
-}
-
-#[test]
-fn compact_classification_refuses_deadline_before_publication() -> Result<(), String> {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    let path = PathBuf::from("src/value.rs");
-    let index = index_from_files(&[
-        (path.clone(), "pub fn value() -> i32 { 1 }"),
-        (
-            PathBuf::from("tests/value.rs"),
-            "#[test] fn reads_value() { assert_eq!(value(), 1); }",
-        ),
-    ])?;
-    let seams = inventory_seams_from_index(&[path], &index);
-    assert_eq!(seams.len(), 1);
-    let started = std::time::Instant::now();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let clock = Arc::clone(&calls);
-    let live = cancellation::AnalysisCancellationToken::with_budget(
-        started,
-        Duration::from_secs(1),
-        Arc::new(move || {
-            clock.fetch_add(1, Ordering::SeqCst);
-            started
-        }),
-    );
-    let complete = cancellation::with_token(&live, || {
-        compact_classified_seams_from_seams(&seams, &index)
-    })?;
-    assert_eq!(complete.len(), 1);
-    let consultations = calls.load(Ordering::SeqCst);
-    assert!(
-        consultations > 2,
-        "must enter the relation walk before the publication guard"
-    );
-    let clock = Arc::new(AtomicUsize::new(0));
-    let observations = Arc::clone(&clock);
-    // The last live consultation is the post-computation guard. Expire
-    // one consultation earlier, inside the compact computation, so the
-    // guard must reject an already-interrupted result.
-    let deadline = cancellation::AnalysisCancellationToken::with_budget(
-        started,
-        Duration::from_secs(1),
-        Arc::new(move || {
-            if observations.fetch_add(1, Ordering::SeqCst) >= consultations - 2 {
-                started + Duration::from_secs(1)
-            } else {
-                started
-            }
-        }),
-    );
-    let result = cancellation::with_token(&deadline, || {
-        compact_classified_seams_from_seams(&seams, &index)
-    });
-    assert!(
-        result.is_err(),
-        "interrupted compact evidence must not become classified output"
-    );
-    assert_eq!(
-        deadline.observed_abort(),
-        Some(cancellation::AnalysisAbortKind::DeadlineExceeded)
-    );
-    Ok(())
-}
-
-#[test]
-fn seam_facts_cache_miss_messages_name_each_family_walk() {
-    assert!(
-        seam_facts_cache_miss_message(false).contains("full classified walk"),
+        seam_facts_cache_miss_message().contains("full classified walk"),
         "{}",
-        seam_facts_cache_miss_message(false)
-    );
-    assert!(
-        seam_facts_cache_miss_message(true).contains("compact classified walk"),
-        "{}",
-        seam_facts_cache_miss_message(true)
+        seam_facts_cache_miss_message()
     );
 }
 
@@ -2408,14 +2251,6 @@ fn count_cache_dir_under(root: &Path) -> PathBuf {
         .join(crate::analysis::seam_cache::COUNT_CACHE_SCHEMA_VERSION)
 }
 
-fn compact_cache_dir_under(root: &Path) -> PathBuf {
-    root.join("target")
-        .join("ripr")
-        .join("cache")
-        .join("repo-compact-classified-seams")
-        .join(super::super::seam_cache::COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION)
-}
-
 fn list_cache_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
     let dir = cache_dir_under(root);
     list_entries(&dir)
@@ -2423,11 +2258,6 @@ fn list_cache_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
 
 fn list_count_cache_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
     let dir = count_cache_dir_under(root);
-    list_entries(&dir)
-}
-
-fn list_compact_cache_entries(root: &Path) -> Result<Vec<PathBuf>, String> {
-    let dir = compact_cache_dir_under(root);
     list_entries(&dir)
 }
 
@@ -2542,7 +2372,7 @@ mod tests {
 }
 
 #[test]
-fn effective_snapshot_policy_invalidates_full_and_compact_caches() -> Result<(), String> {
+fn effective_snapshot_policy_invalidates_full_caches() -> Result<(), String> {
     // The cold/warm comparison reads the effective seam limit twice; hold
     // the cap mutators so a concurrent pilot or repair test cannot move
     // it between the reads (#12421).
@@ -2594,8 +2424,7 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
         assert_eq!(medium.source_text, weak.source_text);
         let check = |seams: &[ClassifiedSeam],
                      strength: OracleStrength,
-                     class: SeamGripClass,
-                     full: bool|
+                     class: SeamGripClass|
          -> Result<(), String> {
             assert_eq!(
                 seams.len(),
@@ -2607,21 +2436,14 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
                 .find(|entry| entry.seam.kind() == SeamKind::ReturnValue)
                 .ok_or("missing return-value seam")?;
             assert_eq!(returned.class, class);
-            if full {
-                let related = returned
-                    .evidence
-                    .related_tests
-                    .iter()
-                    .find(|test| test.test_name.ends_with("snapshots_discount"))
-                    .ok_or("missing exact snapshot related test")?;
-                assert_eq!(related.oracle_kind, OracleKind::Snapshot);
-                assert_eq!(related.oracle_strength, strength);
-            } else {
-                assert!(
-                    returned.evidence.related_tests.is_empty(),
-                    "compact facts omit related-test payloads"
-                );
-            }
+            let related = returned
+                .evidence
+                .related_tests
+                .iter()
+                .find(|test| test.test_name.ends_with("snapshots_discount"))
+                .ok_or("missing exact snapshot related test")?;
+            assert_eq!(related.oracle_kind, OracleKind::Snapshot);
+            assert_eq!(related.oracle_strength, strength);
             let strong = seams
                 .iter()
                 .filter(|entry| entry.class == SeamGripClass::StronglyGripped)
@@ -2645,37 +2467,23 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
             &cold.classified,
             OracleStrength::Medium,
             SeamGripClass::StronglyGripped,
-            true,
         )?;
         let counts = inventory_seam_grip_class_counts_at_with_config(&root, &medium)?;
         assert_eq!(counts.analyzed_seams(), 2);
         assert_eq!(counts.count_for(SeamGripClass::StronglyGripped), 1);
         assert_eq!(counts.count_for(SeamGripClass::WeaklyGripped), 1);
-        let compact_cold = inventory_compact_classified_seams_at_with_config(&root, &medium)?;
-        check(
-            &compact_cold,
-            OracleStrength::Medium,
-            SeamGripClass::StronglyGripped,
-            false,
-        )?;
         let unchanged = inventory_classified_seams_report_at_with_config(&root, &medium)?;
         assert_eq!(
             serde_json::to_value(&cold.classified).map_err(|e| e.to_string())?,
             serde_json::to_value(&unchanged.classified).map_err(|e| e.to_string())?
         );
         let fresh = inventory_classified_seams_uncached_with_config(&root, &weak)?;
-        check(
-            &fresh,
-            OracleStrength::Weak,
-            SeamGripClass::WeaklyGripped,
-            true,
-        )?;
+        check(&fresh, OracleStrength::Weak, SeamGripClass::WeaklyGripped)?;
         let warm = inventory_classified_seams_report_at_with_config(&root, &weak)?;
         check(
             &warm.classified,
             OracleStrength::Weak,
             SeamGripClass::WeaklyGripped,
-            true,
         )?;
         assert_eq!(
             serde_json::to_value(&warm.classified).map_err(|e| e.to_string())?,
@@ -2685,29 +2493,13 @@ pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }
         assert_eq!(counts.analyzed_seams(), 2);
         assert_eq!(counts.count_for(SeamGripClass::StronglyGripped), 0);
         assert_eq!(counts.count_for(SeamGripClass::WeaklyGripped), 2);
-        let compact_warm = inventory_compact_classified_seams_at_with_config(&root, &weak)?;
-        check(
-            &compact_warm,
-            OracleStrength::Weak,
-            SeamGripClass::WeaklyGripped,
-            false,
-        )?;
         let reverse = inventory_classified_seams_report_at_with_config(&root, &medium)?;
         check(
             &reverse.classified,
             OracleStrength::Medium,
             SeamGripClass::StronglyGripped,
-            true,
-        )?;
-        let compact_reverse = inventory_compact_classified_seams_at_with_config(&root, &medium)?;
-        check(
-            &compact_reverse,
-            OracleStrength::Medium,
-            SeamGripClass::StronglyGripped,
-            false,
         )?;
         assert_eq!(list_cache_entries(&root)?.len(), 2);
-        assert_eq!(list_compact_cache_entries(&root)?.len(), 2);
         let baseline_key = workspace_cache_key_at_with_config(&root, &medium)?;
         for policy in 0..3 {
             let mut changed = medium.clone();
@@ -2867,6 +2659,9 @@ fn streaming_collect_matches_legacy_hash_key_and_order() -> Result<(), String> {
 /// reads of its own.
 #[test]
 fn single_pass_build_matches_legacy_hash_key_and_order() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = hold_seam_limit_mutators();
     let root = make_tempdir("single-pass-oracle")?;
     let loaded = streaming_probe_fixture(&root)?;
     let config = RiprConfig::default();
@@ -2983,7 +2778,7 @@ fn reuse_treats_unchanged_bom_and_lossy_files_as_current() -> Result<(), String>
         (PathBuf::from("src/lib.rs"), bom),
         (PathBuf::from("src/b.rs"), lossy),
     ];
-    let core = rust_index::build_analysis_index_from_loaded_files(&root, &files, &[])?;
+    let core = rust_index::build_extensible_analysis_index_from_loaded_files(&root, &files, &[])?;
     let before = core.file_fact_cache.hits + core.file_fact_cache.misses;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core, &root, &files, &[])?;
     let after = reused.file_fact_cache.hits + reused.file_fact_cache.misses;
@@ -3033,9 +2828,11 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     let core_files = loaded(&["src/lib.rs", "src/other.rs"]);
     let all_files = loaded(&["src/lib.rs", "src/other.rs", "tests/it.rs"]);
 
-    let core = rust_index::build_analysis_index_from_loaded_files(&root, &core_files, &[])?;
+    let core =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core_files, &[])?;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core, &root, &all_files, &[])?;
-    let fresh = rust_index::build_analysis_index_from_loaded_files(&root, &all_files, &[])?;
+    let fresh =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &all_files, &[])?;
 
     // Full facts, not name lists: calls and assertions are where
     // helper credit and stale flat memberships would inflate or
@@ -3096,7 +2893,8 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     // Dropped file: a core file absent from the main list must
     // disappear from the flat test/function views, not survive as
     // related-test evidence.
-    let dropped_core = rust_index::build_analysis_index_from_loaded_files(&root, &all_files, &[])?;
+    let dropped_core =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &all_files, &[])?;
     let dropped_target = loaded(&["src/lib.rs", "src/other.rs"]);
     let dropped_reused = rust_index::reuse_cached_index_with_loaded_files(
         dropped_core,
@@ -3105,7 +2903,7 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
         &[],
     )?;
     let dropped_fresh =
-        rust_index::build_analysis_index_from_loaded_files(&root, &dropped_target, &[])?;
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &dropped_target, &[])?;
     if facts_of(&dropped_reused.index) != facts_of(&dropped_fresh.index) {
         return Err("dropped-file reuse must carry the fresh build's full facts".into());
     }
@@ -3125,7 +2923,8 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     // Changed file: the main list carries new bytes for a core file;
     // its old facts must be replaced, not duplicated next to the new
     // ones in the flat views.
-    let changed_core = rust_index::build_analysis_index_from_loaded_files(&root, &core_files, &[])?;
+    let changed_core =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core_files, &[])?;
     let changed_lib_text = std::fs::read_to_string(root.join("src/lib.rs"))
         .map_err(|err| err.to_string())?
         .replace("total >= 100", "total >= 90");
@@ -3146,7 +2945,7 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     let changed_reused =
         rust_index::reuse_cached_index_with_loaded_files(changed_core, &root, &changed_files, &[])?;
     let changed_fresh =
-        rust_index::build_analysis_index_from_loaded_files(&root, &changed_files, &[])?;
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &changed_files, &[])?;
     if facts_of(&changed_reused.index) != facts_of(&changed_fresh.index) {
         return Err("changed-file reuse must carry the fresh build's full facts".into());
     }
@@ -3183,9 +2982,10 @@ fn reuse_equals_fresh(
     core: &[(PathBuf, Vec<u8>)],
     target: &[(PathBuf, Vec<u8>)],
 ) -> Result<(RustIndex, RustIndex), String> {
-    let core_index = rust_index::build_analysis_index_from_loaded_files(root, core, &[])?;
+    let core_index =
+        rust_index::build_extensible_analysis_index_from_loaded_files(root, core, &[])?;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core_index, root, target, &[])?;
-    let fresh = rust_index::build_analysis_index_from_loaded_files(root, target, &[])?;
+    let fresh = rust_index::build_extensible_analysis_index_from_loaded_files(root, target, &[])?;
     let reused_json = serde_json::to_string(&reused.index).map_err(|err| err.to_string())?;
     let fresh_json = serde_json::to_string(&fresh.index).map_err(|err| err.to_string())?;
     if reused_json != fresh_json {
@@ -3259,7 +3059,8 @@ fn reuse_of_changed_file_removing_include_matches_fresh() -> Result<(), String> 
     ];
     let root = reuse_fixture_root("reuse-include-remove", &before)?;
     let core = bytes_of(&before);
-    let core_index = rust_index::build_analysis_index_from_loaded_files(&root, &core, &[])?;
+    let core_index =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core, &[])?;
     if core_index.index.include_parents.is_empty() {
         let _ = std::fs::remove_dir_all(&root);
         return Err("fixture must produce an include parent".into());
@@ -3289,7 +3090,8 @@ fn reuse_with_added_unknown_path_target_matches_fresh() -> Result<(), String> {
     let target_src = [core_src[0], core_src[1], extra];
     let root = reuse_fixture_root("reuse-unknown-path", &core_src)?;
     let core = bytes_of(&core_src);
-    let core_index = rust_index::build_analysis_index_from_loaded_files(&root, &core, &[])?;
+    let core_index =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core, &[])?;
     let orphan = PathBuf::from("src/orphan.rs");
     let outside = |index: &RustIndex| {
         index
@@ -3337,7 +3139,8 @@ fn reuse_reviving_cargo_test_skipped_tests_matches_fresh() -> Result<(), String>
             "[package]\nname = \"reusefix\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n[lib]\ntest = false\n",
         )?;
         let core = bytes_of(&core_src);
-        let core_index = rust_index::build_analysis_index_from_loaded_files(&root, &core, &[])?;
+        let core_index =
+            rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core, &[])?;
         let premise = (
             util_tests(&core_index.index),
             core_index
@@ -3349,7 +3152,8 @@ fn reuse_reviving_cargo_test_skipped_tests_matches_fresh() -> Result<(), String>
         let target = bytes_of(&target_src);
         let reused =
             rust_index::reuse_cached_index_with_loaded_files(core_index, &root, &target, &[])?;
-        let fresh = rust_index::build_analysis_index_from_loaded_files(&root, &target, &[])?;
+        let fresh =
+            rust_index::build_extensible_analysis_index_from_loaded_files(&root, &target, &[])?;
         let reused_json = serde_json::to_string(&reused.index).map_err(|err| err.to_string())?;
         let fresh_json = serde_json::to_string(&fresh.index).map_err(|err| err.to_string())?;
         if reused_json != fresh_json {
@@ -3619,7 +3423,8 @@ fn same_run_reuse_extends_past_stable_includes_and_matches_fresh() -> Result<(),
                 .copied()
                 .collect::<Vec<_>>();
             let target = bytes_of(&target_src);
-            let core_index = rust_index::build_analysis_index_from_loaded_files(root, &core, &[])?;
+            let core_index =
+                rust_index::build_extensible_analysis_index_from_loaded_files(root, &core, &[])?;
             if core_index.index.include_parents.is_empty() {
                 return Err(format!("{label}: the core must resolve an include parent"));
             }
@@ -3646,7 +3451,8 @@ fn same_run_reuse_extends_past_stable_includes_and_matches_fresh() -> Result<(),
             {
                 return Err(format!("{label}: every added file must be indexed"));
             }
-            let fresh = rust_index::build_analysis_index_from_loaded_files(root, &target, &[])?;
+            let fresh =
+                rust_index::build_extensible_analysis_index_from_loaded_files(root, &target, &[])?;
             let reused_json =
                 serde_json::to_string(&reused.index).map_err(|err| err.to_string())?;
             let fresh_json = serde_json::to_string(&fresh.index).map_err(|err| err.to_string())?;
@@ -3681,7 +3487,7 @@ fn reuse_treats_bom_only_changed_file_as_current() -> Result<(), String> {
     let mut with_bom = b"\xEF\xBB\xBF".to_vec();
     with_bom.extend_from_slice(text.as_bytes());
     let bom = vec![(PathBuf::from("src/lib.rs"), with_bom)];
-    let core = rust_index::build_analysis_index_from_loaded_files(&root, &plain, &[])?;
+    let core = rust_index::build_extensible_analysis_index_from_loaded_files(&root, &plain, &[])?;
     let before = core.file_fact_cache.hits + core.file_fact_cache.misses;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core, &root, &bom, &[])?;
     let after = reused.file_fact_cache.hits + reused.file_fact_cache.misses;
@@ -3749,6 +3555,7 @@ fn filtered_in_file_classification_matches_the_whole_file_for_kept_seams() -> Re
         &lib,
         &evidence,
         &mut None,
+        false,
         &|seams| {
             seams
                 .iter()
@@ -4222,8 +4029,9 @@ fn check_shaped_sequence_builds_one_workspace_and_one_route_index() -> Result<()
     let core_files = loaded(&["src/lib.rs"]);
     let all_files = loaded(&["src/lib.rs", "tests/it.rs"]);
 
-    let (core, workspace_builds) =
-        observe(|| rust_index::build_analysis_index_from_loaded_files(&root, &core_files, &[]));
+    let (core, workspace_builds) = observe(|| {
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core_files, &[])
+    });
     let core = core?;
     if workspace_builds != 1 {
         return Err(format!(
@@ -4313,7 +4121,6 @@ fn streaming_index_build_holds_at_most_one_batch_of_raw_source() -> Result<(), S
 fn run_inventory_path(path: &str, root: &Path, config: &RiprConfig) -> Result<(), String> {
     match path {
         "full" => inventory_classified_seams_report_at_with_config(root, config).map(drop),
-        "compact" => inventory_compact_classified_seams_at_with_config(root, config).map(drop),
         "counts" => inventory_seam_grip_class_counts_at_with_config(root, config).map(drop),
         "review" => inventory_diff_scoped_classified_seams_at_with_config(
             root,
@@ -4341,11 +4148,6 @@ fn stored_inventory_entry(path: &str, root: &Path, key: &RepoSeamCacheKey) -> Re
             RepoSeamFactCache::at(root).load_classified_seams_with_fallback(key)?,
             CacheLoad::Hit(_)
         ),
-        "compact" => matches!(
-            RepoSeamFactCache::at_compact_classified(root)
-                .load_classified_seams_with_fallback(key)?,
-            CacheLoad::Hit(_)
-        ),
         "counts" => matches!(
             RepoSeamCountCache::at(root).load_counts(key),
             CacheLoad::Hit(_)
@@ -4367,7 +4169,7 @@ fn a_source_edited_between_hash_and_index_reads_is_refused_and_never_cached() ->
     const ORIGINAL: &str = "pub fn check(value: i32) -> bool { value > 0 }\n";
     const EDITED: &str = "pub fn check(value: i32) -> bool { value >= 10 }\n";
     let config = RiprConfig::default();
-    for path in ["full", "compact", "counts"] {
+    for path in ["full", "counts"] {
         let root = make_tempdir(&format!("stream-moved-{path}"))?;
         let lib = root.join("src/lib.rs");
         write_file(
@@ -4426,9 +4228,9 @@ fn a_source_edited_between_hash_and_index_reads_is_refused_and_never_cached() ->
 fn file_fact_cache_phase_reports_the_measured_index_build() -> Result<(), String> {
     let _seam_limit_mutators = hold_seam_limit_mutators();
     let config = RiprConfig::default();
-    let mut orders = vec![("full", false), ("compact", false)];
+    let mut orders = vec![("full", false)];
     if cfg!(unix) {
-        orders.extend([("full", true), ("compact", true)]);
+        orders.push(("full", true));
     }
     for (path, gated) in orders {
         let root = make_tempdir(&format!("phase-build-{path}-{gated}"))?;
@@ -4489,7 +4291,7 @@ fn single_pass_inventory_paths_store_under_the_parsed_bytes_key() -> Result<(), 
     const ORIGINAL: &str = "pub fn check(value: i32) -> bool { value > 0 }\n";
     const EDITED: &str = "pub fn check(value: i32) -> bool { value >= 10 }\n";
     let config = RiprConfig::default();
-    for path in ["full", "compact", "counts"] {
+    for path in ["full", "counts"] {
         let root = make_tempdir(&format!("single-pass-store-{path}"))?;
         let lib = root.join("src/lib.rs");
         write_file(
@@ -4566,7 +4368,8 @@ fn single_pass_inventory_entry_points_skip_hash_pass_reads() -> Result<(), Strin
         let _ = std::fs::remove_dir_all(&root);
     }
     #[cfg(unix)]
-    for path in ["full", "compact"] {
+    {
+        let path = "full";
         let root = make_tempdir(&format!("hash-pass-skip-gated-{path}"))?;
         write_file(
             &root.join("Cargo.toml"),
@@ -4926,23 +4729,22 @@ fn compact_seam_class_counts_match_full_classification_for_small_workspace() -> 
     )?;
 
     let full = inventory_classified_seams_uncached_with_config(&root, &RiprConfig::default())?;
-    let compact =
-        inventory_seam_grip_class_counts_uncached_with_config(&root, &RiprConfig::default())?;
-    if compact.analyzed_seams() != full.len() {
+    let counts = inventory_seam_grip_class_counts_at_with_config(&root, &RiprConfig::default())?;
+    if counts.analyzed_seams() != full.len() {
         return Err(format!(
-            "compact analyzed count {} did not match full classified count {}",
-            compact.analyzed_seams(),
+            "grip-class analyzed count {} did not match full classified count {}",
+            counts.analyzed_seams(),
             full.len()
         ));
     }
     for class in super::super::seams::SeamGripClass::ALL {
         let full_count = full.iter().filter(|entry| entry.class == class).count();
-        let compact_count = compact.count_for(class);
-        if compact_count != full_count {
+        let grip_count = counts.count_for(class);
+        if grip_count != full_count {
             return Err(format!(
-                "compact count for {} was {}, full count was {}",
+                "grip-class count for {} was {}, full count was {}",
                 class.as_str(),
-                compact_count,
+                grip_count,
                 full_count
             ));
         }
@@ -5051,159 +4853,52 @@ fn given_count_cache_store_fails_when_badge_count_runs_then_analysis_result_is_s
 }
 
 #[test]
-fn given_cached_compact_classified_seams_when_badge_projection_runs_then_cached_seams_are_returned()
--> Result<(), String> {
+fn integrity_invalid_classified_payload_recomputes_full_consumers() -> Result<(), String> {
     let _seam_limit_mutators = hold_seam_limit_mutators();
-    let root = make_tempdir("compact-classified-cache")?;
+    let root = make_tempdir("integrity-consumer")?;
     write_file(
         &root.join("src/foo.rs"),
-        "pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }\n",
+        "pub fn discount(amount: i32) -> bool { amount >= 5 }\n",
     )?;
-
-    let cold = inventory_compact_classified_seams_at_with_config(&root, &RiprConfig::default())?;
+    let cold = inventory_classified_seams_at(&root)?;
     if cold.is_empty() {
-        return Err("cold compact path should classify at least one seam".into());
+        return Err("consumer fixture must contain classified seams".to_owned());
     }
-
-    let entries = list_compact_cache_entries(&root)?;
+    let entries = list_cache_entries(&root)?;
     if entries.len() != 1 {
-        return Err(format!(
-            "expected exactly 1 compact classified cache entry, got {}",
-            entries.len()
-        ));
+        return Err("expected one actual writer entry".to_owned());
     }
-    // Seed a valid alternate payload through the actual writer. Integrity is not authenticity:
-    // an authorized writer can recompute a checksum; this remains an observable cache-hit control.
-    let state = collect_workspace_state(&root, &RiprConfig::default())?;
-    let key = state.cache_key();
-    let cache = RepoSeamFactCache::at_compact_classified(&root);
-    cache.store_classified_seams_with_limit(&key, &[], None, 10)?;
-
-    let warm = inventory_compact_classified_seams_at_with_config(&root, &RiprConfig::default())?;
-    if !warm.is_empty() {
-        return Err(format!(
-            "warm compact path should return cached (empty) seams, got {} seams",
-            warm.len()
-        ));
+    let path = entries.first().ok_or("missing seeded entry")?;
+    let original = std::fs::read(path).map_err(|err| err.to_string())?;
+    let mut edited: serde_json::Value =
+        serde_json::from_slice(&original).map_err(|err| err.to_string())?;
+    let seams = edited
+        .get_mut("classified_seams")
+        .and_then(|body| body.get_mut("seams"))
+        .and_then(|value| value.as_array_mut())
+        .ok_or("missing seams")?;
+    let summary = seams
+        .first_mut()
+        .and_then(|seam| seam.get_mut("evidence"))
+        .and_then(|evidence| evidence.get_mut("reach"))
+        .and_then(|reach| reach.get_mut("summary"))
+        .ok_or("missing observed summary")?;
+    *summary = serde_json::Value::String("fabricated evidence".to_owned());
+    std::fs::write(
+        path,
+        serde_json::to_vec(&edited).map_err(|err| err.to_string())?,
+    )
+    .map_err(|err| err.to_string())?;
+    let recovered = inventory_classified_seams_at(&root)?;
+    let expected = serde_json::to_vec(&cold).map_err(|err| err.to_string())?;
+    if serde_json::to_vec(&recovered).map_err(|err| err.to_string())? != expected {
+        return Err("integrity recovery must preserve every cold evidence field".to_owned());
     }
-
+    let warm = inventory_classified_seams_at(&root)?;
+    if serde_json::to_vec(&warm).map_err(|err| err.to_string())? != expected {
+        return Err("corrected entry must warm-hit original evidence".to_owned());
+    }
     let _ = std::fs::remove_dir_all(&root);
-    Ok(())
-}
-
-#[test]
-fn given_corrupt_compact_classified_cache_entry_when_badge_projection_runs_then_uncached_path_computes_without_failure()
--> Result<(), String> {
-    let _seam_limit_mutators = hold_seam_limit_mutators();
-    let root = make_tempdir("compact-classified-cache-corrupt")?;
-    write_file(
-        &root.join("src/foo.rs"),
-        "pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }\n",
-    )?;
-
-    let state = collect_workspace_state(&root, &RiprConfig::default())?;
-    let key = state.cache_key();
-    let dir = compact_cache_dir_under(&root);
-    std::fs::create_dir_all(&dir).map_err(|err| format!("mkdir {}: {err}", dir.display()))?;
-    let entry = dir.join(key.filename());
-    std::fs::write(&entry, b"{not valid json")
-        .map_err(|err| format!("write corrupt compact entry: {err}"))?;
-
-    let result = inventory_compact_classified_seams_at_with_config(&root, &RiprConfig::default())?;
-    if result.is_empty() {
-        return Err("compact path should compute real seams when cache is corrupt".into());
-    }
-
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
-}
-
-#[test]
-fn given_compact_classified_cache_store_fails_when_badge_projection_runs_then_analysis_result_is_still_returned()
--> Result<(), String> {
-    let _seam_limit_mutators = hold_seam_limit_mutators();
-    let root = make_tempdir("compact-classified-cache-storefail")?;
-    write_file(
-        &root.join("src/foo.rs"),
-        "pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }\n",
-    )?;
-
-    let state = collect_workspace_state(&root, &RiprConfig::default())?;
-    let key = state.cache_key();
-    let dir = compact_cache_dir_under(&root);
-    std::fs::create_dir_all(dir.join(key.filename()))
-        .map_err(|err| format!("mkdir compact conflict path: {err}"))?;
-
-    let result = inventory_compact_classified_seams_at_with_config(&root, &RiprConfig::default())?;
-    if result.is_empty() {
-        return Err("compact path should return real seams even when cache write fails".into());
-    }
-
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
-}
-
-#[test]
-fn integrity_invalid_classified_payload_recomputes_full_and_compact_consumers() -> Result<(), String>
-{
-    let _seam_limit_mutators = hold_seam_limit_mutators();
-    for compact in [false, true] {
-        let root = make_tempdir("integrity-consumer")?;
-        write_file(
-            &root.join("src/foo.rs"),
-            "pub fn discount(amount: i32) -> bool { amount >= 5 }\n",
-        )?;
-        let read = || {
-            if compact {
-                inventory_compact_classified_seams_at_with_config(&root, &RiprConfig::default())
-            } else {
-                inventory_classified_seams_at(&root)
-            }
-        };
-        let cold = read()?;
-        if cold.is_empty() {
-            return Err("consumer fixture must contain classified seams".to_owned());
-        }
-        let entries = if compact {
-            list_compact_cache_entries(&root)?
-        } else {
-            list_cache_entries(&root)?
-        };
-        if entries.len() != 1 {
-            return Err("expected one actual writer entry".to_owned());
-        }
-        let path = entries.first().ok_or("missing seeded entry")?;
-        let original = std::fs::read(path).map_err(|err| err.to_string())?;
-        let mut edited: serde_json::Value =
-            serde_json::from_slice(&original).map_err(|err| err.to_string())?;
-        let seams = edited
-            .get_mut("classified_seams")
-            .and_then(|body| body.get_mut("seams"))
-            .and_then(|value| value.as_array_mut())
-            .ok_or("missing seams")?;
-        let summary = seams
-            .first_mut()
-            .and_then(|seam| seam.get_mut("evidence"))
-            .and_then(|evidence| evidence.get_mut("reach"))
-            .and_then(|reach| reach.get_mut("summary"))
-            .ok_or("missing observed summary")?;
-        *summary = serde_json::Value::String("fabricated evidence".to_owned());
-        std::fs::write(
-            path,
-            serde_json::to_vec(&edited).map_err(|err| err.to_string())?,
-        )
-        .map_err(|err| err.to_string())?;
-        let recovered = read()?;
-        let expected = serde_json::to_vec(&cold).map_err(|err| err.to_string())?;
-        if serde_json::to_vec(&recovered).map_err(|err| err.to_string())? != expected {
-            return Err("integrity recovery must preserve every cold evidence field".to_owned());
-        }
-        let warm = read()?;
-        if serde_json::to_vec(&warm).map_err(|err| err.to_string())? != expected {
-            return Err("corrected entry must warm-hit original evidence".to_owned());
-        }
-        let _ = std::fs::remove_dir_all(&root);
-    }
     Ok(())
 }
 
@@ -5212,6 +4907,9 @@ fn integrity_invalid_classified_payload_recomputes_full_and_compact_consumers() 
 /// replay; a valid entry for the same key still hits.
 #[test]
 fn given_prefix_stand_in_entry_when_inventory_loads_then_it_is_a_miss() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = hold_seam_limit_mutators();
     let root = make_tempdir("prefix-stand-in-entry")?;
     write_file(
         &root.join("src/foo.rs"),
@@ -5531,7 +5229,7 @@ fn given_mtime_preserving_rewrite_when_inventory_reruns_then_ctime_invalidates_m
 }
 
 #[test]
-fn fallible_literal_full_and_compact_warm_caches_invalidate_changed_inputs() -> Result<(), String> {
+fn fallible_literal_full_warm_cache_invalidates_changed_inputs() -> Result<(), String> {
     // The stored distinct payload is served warm only under one effective
     // seam limit: a concurrent pilot or repair test moving the cap would
     // key the reader differently and force a cold pass (#12421).
@@ -5556,50 +5254,37 @@ fn fallible_literal_full_and_compact_warm_caches_invalidate_changed_inputs() -> 
             "environment gap, not a source regression: prepare canonical fixture dependencies first with `cargo xtask goldens prepare` (or cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml; same CARGO_HOME)"
         );
         let full = inventory_classified_seams_at(&root)?;
-        let compact = inventory_compact_classified_seams_at_with_config(&root, &config)?;
-        for inventory in [&full, &compact] {
-            let answer = inventory
-                .iter()
-                .filter(|s| s.seam.owner() == "src/lib.rs::answer")
-                .collect::<Vec<_>>();
-            assert_eq!(answer.len(), 1, "exact nonempty owner subject");
-            assert_eq!(answer[0].class, SeamGripClass::StronglyGripped);
-        }
+        let answer = full
+            .iter()
+            .filter(|s| s.seam.owner() == "src/lib.rs::answer")
+            .collect::<Vec<_>>();
+        assert_eq!(answer.len(), 1, "exact nonempty owner subject");
+        assert_eq!(answer[0].class, SeamGripClass::StronglyGripped);
         let key = workspace_cache_key_at_with_config(&root, &config)?;
         let full_cache = RepoSeamFactCache::at(&root);
-        let compact_cache = RepoSeamFactCache::at_compact_classified(&root);
-        for cache in [&full_cache, &compact_cache] {
-            assert!(matches!(
-                cache.load_classified_seams_with_fallback(&key)?,
-                CacheLoad::Hit(_)
-            ));
-            cache.store_classified_seams_with_limit(&key, &[], None, 10)?;
-        }
-        // A distinct writer payload demonstrates both actual warm readers
-        // serve the cached entry, rather than merely repeating a cold pass.
+        assert!(matches!(
+            full_cache.load_classified_seams_with_fallback(&key)?,
+            CacheLoad::Hit(_)
+        ));
+        full_cache.store_classified_seams_with_limit(&key, &[], None, 10)?;
+        // A distinct writer payload demonstrates the warm reader serves the
+        // cached entry, rather than merely repeating a cold pass.
         assert!(inventory_classified_seams_at(&root)?.is_empty());
-        assert!(inventory_compact_classified_seams_at_with_config(&root, &config)?.is_empty());
         // Repo grip uses its separate, existing oracle heuristic. Cache
         // currentness must be checked independently of that classification:
         // use a distinct cached class that no cold run here produces.
         let mut marked_full = full.clone();
-        let mut marked_compact = compact.clone();
-        for item in marked_full.iter_mut().chain(marked_compact.iter_mut()) {
+        for item in marked_full.iter_mut() {
             item.class = SeamGripClass::Intentional;
         }
         full_cache.store_classified_seams_with_limit(&key, &marked_full, None, 10)?;
-        compact_cache.store_classified_seams_with_limit(&key, &marked_compact, None, 10)?;
-        for inventory in [
-            inventory_classified_seams_at(&root)?,
-            inventory_compact_classified_seams_at_with_config(&root, &config)?,
-        ] {
-            assert!(
-                inventory
-                    .iter()
-                    .all(|s| s.class == SeamGripClass::Intentional)
-            );
-            assert_eq!(inventory.len(), 1, "actual marked warm entry");
-        }
+        let inventory = inventory_classified_seams_at(&root)?;
+        assert!(
+            inventory
+                .iter()
+                .all(|s| s.class == SeamGripClass::Intentional)
+        );
+        assert_eq!(inventory.len(), 1, "actual marked warm entry");
         if mutation == "replacement" {
             write_file(
                 &root.join(".cargo/config.toml"),
@@ -5611,21 +5296,17 @@ fn fallible_literal_full_and_compact_warm_caches_invalidate_changed_inputs() -> 
             write_file(&file, &source.replace("actual == 7", "actual == 8"))?;
         }
         assert_ne!(key, workspace_cache_key_at_with_config(&root, &config)?);
-        for inventory in [
-            inventory_classified_seams_at(&root)?,
-            inventory_compact_classified_seams_at_with_config(&root, &config)?,
-        ] {
-            let answer = inventory
-                .iter()
-                .filter(|s| s.seam.owner() == "src/lib.rs::answer")
-                .collect::<Vec<_>>();
-            assert_eq!(answer.len(), 1, "mutation still analyzed");
-            assert_ne!(
-                answer[0].class,
-                SeamGripClass::Intentional,
-                "{mutation}: stale marked cache entry"
-            );
-        }
+        let inventory = inventory_classified_seams_at(&root)?;
+        let answer = inventory
+            .iter()
+            .filter(|s| s.seam.owner() == "src/lib.rs::answer")
+            .collect::<Vec<_>>();
+        assert_eq!(answer.len(), 1, "mutation still analyzed");
+        assert_ne!(
+            answer[0].class,
+            SeamGripClass::Intentional,
+            "{mutation}: stale marked cache entry"
+        );
         std::fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -6718,6 +6399,89 @@ fn bound_seams_inventory_evaluates_only_seams_that_can_bind() -> Result<(), Stri
     Ok(())
 }
 
+/// [`bound_seams_layout`] plus a file whose private field write is read
+/// weakly by its own test, so field admission needs a grip context for it.
+fn bound_seams_layout_with_weakly_read_field(root: &Path) -> Result<(), String> {
+    bound_seams_layout(root)?;
+    write_file(
+        &root.join("src/lib.rs"),
+        "pub mod pricing;\npub mod checkout;\npub mod unrelated;\npub mod counter;\n",
+    )?;
+    write_file(
+        &root.join("src/counter.rs"),
+        "pub struct C {\n    count: u32,\n}\n\nimpl C {\n    pub fn new() -> Self {\n        C { count: 0 }\n    }\n\n    pub fn bump(&mut self) {\n        self.count = 2;\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn t() {\n        let mut c = C::new();\n        c.bump();\n        assert!(c.count > 0);\n    }\n}\n",
+    )
+}
+
+/// Grip contexts built while `work` ran on this thread: each build reports
+/// one `evidence_context_tests` start.
+fn grip_contexts_built<T>(work: impl FnOnce() -> T) -> (T, usize) {
+    let (result, phases) = crate::analysis::resource_cost::record_latency_phases(work);
+    let built = phases
+        .iter()
+        .filter(|phase| phase.phase == "evidence_context_tests" && phase.status == "start")
+        .count();
+    (result, built)
+}
+
+/// #20591: the bound inventory's repo-wide limit walk, its scoped walk and
+/// its evidence pass read one grip context for the one index, whichever of
+/// them first needs it, and the classified seams equal the unstaged path's.
+#[test]
+fn bound_seams_inventory_builds_one_grip_context() -> Result<(), String> {
+    let config = RiprConfig::default();
+    let render = |entries: Vec<&ClassifiedSeam>| {
+        serde_json::to_value(entries).map_err(|error| format!("serialize: {error}"))
+    };
+    // `pricing.rs`: only the limit walk's admission needs the context (the
+    // field write sits outside the scope). `counter.rs`: the scoped walk's
+    // admission needs it too.
+    for (changed_file, owner) in [
+        ("src/pricing.rs", "discounted_total"),
+        ("src/counter.rs", "bump"),
+    ] {
+        let root = make_tempdir("bound-seams-one-context")?;
+        bound_seams_layout_with_weakly_read_field(&root)?;
+        let changed = [PathBuf::from(changed_file)];
+        let owners = [owner.to_string()];
+        let (bound, built) = grip_contexts_built(|| {
+            inventory_diff_scoped_bound_seams_at_with_config(&root, &config, &changed, &owners)
+        });
+        let bound = bound?;
+        let full = inventory_diff_scoped_classified_seams_at_with_config(
+            &root, &config, &changed, &owners,
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(built, 1, "{changed_file}: one grip context per inventory");
+        assert!(
+            !bound.classified.is_empty(),
+            "{changed_file}: fixture must hold changed-file seams"
+        );
+        if changed_file == "src/counter.rs" {
+            assert!(
+                bound
+                    .classified
+                    .iter()
+                    .any(|entry| entry.seam.expression().starts_with("self.count")),
+                "the weakly read field write is admitted over the seeded context"
+            );
+        }
+        let full_changed = render(
+            full.classified
+                .iter()
+                .filter(|entry| entry.seam.file().ends_with(changed_file))
+                .collect(),
+        )?;
+        assert_eq!(
+            render(bound.classified.iter().collect())?,
+            full_changed,
+            "{changed_file}"
+        );
+    }
+    Ok(())
+}
+
 /// A file holding `functions` predicate seams, every one called by a test
 /// with a different oracle, so the seams do not all share one class.
 fn many_seams_layout(root: &Path, functions: usize) -> Result<(), String> {
@@ -7545,6 +7309,9 @@ fn assert_pass_wide_limitation(
 /// walk is a miss on load; a valid entry still replays.
 #[test]
 fn bound_seams_prefix_stand_in_persisted_entry_is_a_miss() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = hold_seam_limit_mutators();
     let root = make_tempdir("bound-seams-prefix-stand-in")?;
     bound_seams_layout(&root)?;
     let config = RiprConfig::default();
@@ -9232,6 +8999,14 @@ fn pilot_seam_budget_default_constant_is_smaller_than_repo_exposure_cap() {
 // drops, so the effective limit is stable while an analysis runs.
 
 #[test]
+fn canonical_snapshot_guard_disables_pilot_and_inventory_limits() -> Result<(), String> {
+    let _guard = PilotCanonicalSnapshotSeamLimits::enter()?;
+    assert_eq!(pilot_seam_budget()?, None);
+    assert_eq!(repo_exposure_seam_limit()?, None);
+    Ok(())
+}
+
+#[test]
 fn pilot_default_guard_excludes_concurrent_mutators_until_dropped() -> Result<(), String> {
     // Anchor the base value under the lock: while the mutator lock is
     // free the cap always equals the restored base, so this anchor is
@@ -9392,6 +9167,7 @@ fn apply_pilot_seam_budget_inner_truncates_when_above_limit() -> Result<(), Stri
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: SeamGripClass::Ungripped,
         }
@@ -9476,6 +9252,7 @@ fn apply_pilot_seam_budget_inner_returns_none_when_at_or_below_limit() {
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: SeamGripClass::Ungripped,
         }
@@ -9699,7 +9476,6 @@ pub struct Alpha;
 impl Alpha { pub fn new() -> Self { Self } }
 pub struct Beta;
 impl Beta { pub fn new() -> Self { Self } }
-use std::collections::BTreeMap;
 #[test] fn selected() {
     let previous = BTreeMap::<usize, usize>::new();
     let plan = diagnostic_refresh_plan();
@@ -9772,6 +9548,7 @@ pub fn diagnostic_refresh_plan() -> Plan {
         &format!(
             r#"
 use super::{module}::{{diagnostic_refresh_plan}};
+use std::collections::BTreeMap;
 #[test] fn selected() {{
     let plan = diagnostic_refresh_plan();
     assert!(plan.published_payload_bytes > 0);

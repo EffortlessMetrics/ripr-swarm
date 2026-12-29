@@ -17,7 +17,9 @@
 //! `assert!(g(2).is_err())` or `g(2).unwrap_err()`, or reads a binding bound
 //! from an owner call) gets the count the test has without the literal.
 
+mod constant_receipt;
 mod field_projection;
+pub(super) use constant_receipt::compares_constant_helper_receipt;
 pub(in crate::analysis) use field_projection::compares_fresh_field_projection;
 
 use crate::analysis::classifier::oracle_binds_sink_identity;
@@ -180,20 +182,22 @@ fn parse_operand(operand: &str) -> Option<ast::Expr> {
 /// Whether `assertion` is itself a top-level statement (or the tail
 /// expression) of `test`'s body, located at the assertion's own line.
 pub(super) fn is_unconditional_statement(test: &TestSummary, assertion: &OracleFact) -> bool {
+    unconditional_statement(test, assertion).is_some()
+}
+
+fn unconditional_statement(
+    test: &TestSummary,
+    assertion: &OracleFact,
+) -> Option<ra_ap_syntax::SyntaxNode> {
     let body = test.body.as_str();
-    let Some(parse) = parse_clean_source_file(body) else {
-        return false;
-    };
-    let Some(list) = parse
+    let parse = parse_clean_source_file(body)?;
+    let list = parse
         .tree()
         .syntax()
         .descendants()
-        .find_map(ast::Fn::cast)
-        .and_then(|function| function.body())
-        .and_then(|block| block.stmt_list())
-    else {
-        return false;
-    };
+        .find_map(ast::Fn::cast)?
+        .body()?
+        .stmt_list()?;
     let wanted = squash(&assertion.text);
     let at_assertion = |node: &ra_ap_syntax::SyntaxNode| {
         let start = usize::from(node.text_range().start());
@@ -201,12 +205,11 @@ pub(super) fn is_unconditional_statement(test: &TestSummary, assertion: &OracleF
         line.is_some_and(|line| test.start_line.saturating_add(line) == assertion.line)
             && squash(&node.text().to_string()) == wanted
     };
-    let top_level = list
+    let statement = list
         .statements()
-        .any(|statement| at_assertion(statement.syntax()))
-        || list
-            .tail_expr()
-            .is_some_and(|tail| at_assertion(tail.syntax()));
+        .map(|stmt| stmt.syntax().clone())
+        .chain(list.tail_expr().map(|expr| expr.syntax().clone()))
+        .find(at_assertion)?;
     // The fact records only a line and text, so any second macro call on the
     // same line with the same squashed text, nested (`if g(2) {
     // assert_eq!("a b", "ab"); } assert_eq!("ab", "ab");`, a closure body)
@@ -217,7 +220,7 @@ pub(super) fn is_unconditional_statement(test: &TestSummary, assertion: &OracleF
         .filter_map(ast::MacroCall::cast)
         .filter(|call| at_assertion(call.syntax()))
         .count();
-    top_level && twins <= 1
+    (twins <= 1).then_some(statement)
 }
 
 /// Whether `test` holds at least one assertion and every one is an

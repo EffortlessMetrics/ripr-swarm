@@ -446,6 +446,39 @@ fn a_glob_bound_rival_call_is_still_dropped_without_an_outer_import() -> Result<
     Ok(())
 }
 
+/// #19605 follow-up: a `macro_rules!` body rival withholds returned-binding credit.
+#[test]
+fn raw_owner_plain_call_and_macro_body_rival_match_plain_controls() -> Result<(), String> {
+    let score_lib = "pub fn helper(x: i64) -> i64 {\n    x / 9\n}\npub fn score(amount: i64) -> i64 {\n    let result = helper(amount * 8);\n    result\n}\n";
+    let score_test = "#[cfg(test)]\nmod t {\n    use super::*;\n    #[test]\n    fn t() {\n        assert_eq!(score(10), 10);\n    }\n}\n";
+    for rival in [
+        "",
+        "macro_rules! declare_rival { () => { pub fn score(_: i64) -> i64 { 0 } }; }\ndeclare_rival!();\n",
+        "macro_rules! declare_rival { () => { pub fn r#score(_: i64) -> i64 { 0 } }; }\ndeclare_rival!();\n",
+    ] {
+        let lib = format!("{score_lib}{rival}{score_test}");
+        let line = lib
+            .lines()
+            .position(|line| line.contains("amount * 8"))
+            .map(|at| at + 1)
+            .ok_or("score changed line")?;
+        let findings = findings_changed(&lib, None, line, "amount * 8", "amount * 9")?;
+        let control = rival.is_empty();
+        if control {
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].class, ExposureClass::Exposed);
+        } else {
+            assert!(
+                findings
+                    .iter()
+                    .all(|finding| finding.class != ExposureClass::Exposed),
+                "rival `{rival}`: {findings:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_rebound_crate_name_does_not_make_a_glob_prefix_the_owners_crate() -> Result<(), String> {
     // `globs` here is `other_dep`, so `b` comes from a foreign glob and the

@@ -49,21 +49,34 @@ impl OwnerReturnPin {
         {
             return false;
         }
-        let Some(declaring) = declaring_module(type_name, test_source, index, &test.file) else {
-            return false;
-        };
         let Some(scopes) = syntax.file_scopes(index, &test.file) else {
             return false;
         };
-        // The declaring module itself must not also import the name: under
-        // another cfg that import could be what a child's glob delivers.
-        let declaring_binds = scopes
-            .scopes
-            .iter()
-            .filter(|scope| scope.stack == declaring)
-            .any(|scope| !partition_name_uses(&scope.uses, type_name).0.is_empty());
-        !declaring_binds
-            && !scopes.test_sits_in_another_fn(test_source, test)
+        let declaring = match declaring_module(type_name, test_source, index, &test.file) {
+            // The declaring module itself must not also import the name: under
+            // another cfg that import could be what a child's glob delivers.
+            Some(declaring) => {
+                let declaring_binds = scopes
+                    .scopes
+                    .iter()
+                    .filter(|scope| scope.stack == declaring)
+                    .any(|scope| !partition_name_uses(&scope.uses, type_name).0.is_empty());
+                if declaring_binds {
+                    return false;
+                }
+                declaring
+            }
+            // #21297: the file's root takes the name from the ancestor module
+            // that declares it, so a child of the root reads the same type
+            // through its glob as it would beside the declaration.
+            None if parent_declared_type::ancestor_supplying_type(index, &test.file, type_name)
+                .is_some() =>
+            {
+                Vec::new()
+            }
+            None => return false,
+        };
+        !scopes.test_sits_in_another_fn(test_source, test)
             && scopes
                 .scope_of_test(test_source, test)
                 .is_some_and(|scope| {
@@ -156,12 +169,11 @@ fn declaring_module(
 /// Whether a test in `scope` reads the bare `type_name` as the type that
 /// the module `declaring` declares.
 fn scope_takes_type(scope: &ModuleScope, type_name: &str, declaring: &[String]) -> bool {
-    let mentions = |texts: &[String]| {
-        texts
-            .iter()
-            .any(|text| contains_as_whole_word(&mask_comments_and_strings(text), type_name))
-    };
-    if mentions(&scope.macro_args) || mentions(&scope.macro_defs) {
+    let mentions =
+        |text: &String| contains_as_whole_word(&mask_comments_and_strings(text), type_name);
+    if scope.macro_args.iter().any(|(_, text)| mentions(text))
+        || scope.macro_defs.iter().any(mentions)
+    {
         return false;
     }
     let (bindings, globs) = partition_name_uses(&scope.uses, type_name);

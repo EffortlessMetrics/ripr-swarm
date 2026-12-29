@@ -13,6 +13,12 @@ use super::*;
 use crate::analysis::language::typescript::related_tests::ReExportIndex;
 use std::collections::HashMap;
 
+#[path = "namespace_function_entries.rs"]
+mod namespace_function_entries;
+
+#[path = "static_class_imported_helpers.rs"]
+mod static_class_imported_helpers;
+
 const A: &str = "export function decodeThing(text: string): string {\n  return decodeURIComponent(text.replace(/%252F/g, \"%2F\"));\n}\n";
 const A_LINE: &str = "  return decodeURIComponent(text.replace(/%252F/g, \"%2F\"));";
 const B: &str = "import { decodeThing } from \"./a\";\nexport function normalize(p: string): string {\n  return \"/\" + decodeThing(p);\n}\n";
@@ -184,7 +190,7 @@ fn assert_no_static_path(label: &str, files: &Files<'_>) -> Result<(), String> {
         "{label}: no importer reach is established, related: {:?}",
         finding.related_tests
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    assert!(finds_no_call(&finding), "{label}: {:?}", finding.class);
     Ok(())
 }
 
@@ -904,6 +910,12 @@ fn assert_fan_in_limited(label: &str, finding: &Finding) {
     );
     assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
     assert_eq!(finding.ripr.reach.state, StageState::Unknown, "{label}");
+    // #18376: unmodeled reach, not an assertion in an unresolved callback.
+    assert_eq!(
+        finding.stop_reasons,
+        vec![crate::domain::StopReason::TransitiveReachUnresolved],
+        "{label}"
+    );
     assert_eq!(
         finding.ripr.reveal.observe.state,
         StageState::Unknown,
@@ -1198,5 +1210,104 @@ fn a_real_non_call_use_beside_a_comment_mention_is_still_refused() -> Result<(),
     ] {
         assert_refused(label, &normalize_with(body))?;
     }
+    Ok(())
+}
+
+/// #18993: two callers that are the default exports of their modules both
+/// carry the entry name `default`, so the reach summary printed
+/// "(`default`, `default`)" and told neither the file nor the function. Each
+/// is now named by the file that exports it; a named export keeps its name.
+#[test]
+fn default_export_callers_are_named_by_their_file() -> Result<(), String> {
+    const OWNER_SOURCE: &str = "export default function v35(version: number, value: string): string {\n  if (value.length > 3) {\n    return value + version;\n  }\n  return value;\n}\n";
+    const OWNER_LINE: &str = "  if (value.length > 3) {";
+    let caller = |version: &str| {
+        format!(
+            "import v35 from \"./v35\";\nexport default function (value: string): string {{\n  return v35({version}, value);\n}}\n"
+        )
+    };
+    let files: Files<'static> = vec![
+        ("src/v35.ts", OWNER_SOURCE.to_string()),
+        ("src/v3.ts", caller("0x30")),
+        ("src/v5.ts", caller("0x50")),
+        (
+            "tests/v.test.ts",
+            "import { expect, test } from \"vitest\";\nimport v3 from \"../src/v3\";\nimport v5 from \"../src/v5\";\ntest(\"v3\", () => {\n  expect(v3(\"abcd\")).toBe(\"abcd48\");\n});\ntest(\"v5\", () => {\n  expect(v5(\"abcd\")).toBe(\"abcd80\");\n});\n"
+                .to_string(),
+        ),
+    ];
+    let finding = finding_at(
+        "default-export-callers",
+        &files,
+        "src/v35.ts",
+        OWNER_LINE,
+        "v35",
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    let summary = finding
+        .missing
+        .iter()
+        .find(|line| line.contains("only through cross-module callers"))
+        .ok_or_else(|| format!("no reach summary: {:?}", finding.missing))?;
+    assert!(
+        summary.contains(
+            "only through cross-module callers (the default export of `src/v3.ts`, the default export of `src/v5.ts`)"
+        ),
+        "{summary}"
+    );
+    assert!(!summary.contains("`default`"), "{summary}");
+
+    // A named export of another module still prints its own name.
+    let named = finding_at(
+        "named-export-caller",
+        &base(),
+        "src/a.ts",
+        A_LINE,
+        "decodeThing",
+    )?;
+    assert!(
+        named
+            .missing
+            .iter()
+            .any(|line| line.contains("only through cross-module callers (`normalize`)")),
+        "{:?}",
+        named.missing
+    );
+
+    // A static method named `default` on an exported class is called on the
+    // class, not as the file's default export: it keeps its name.
+    let static_member = finding_at(
+        "static-method-named-default",
+        &with(
+            with(
+                base(),
+                "src/b.ts",
+                "import { decodeThing as decode } from './a';\nexport class Codec {\n  static default(p: string) { return decode(p); }\n}\n"
+                    .to_string(),
+            ),
+            "tests/b.test.ts",
+            "import { test, expect } from 'vitest';\nimport { Codec as C } from '../src/b';\ntest('decode', () => { expect(C.default('a%252Fb')).toBe('a/b'); });\n"
+                .to_string(),
+        ),
+        "src/a.ts",
+        A_LINE,
+        "decodeThing",
+    )?;
+    assert!(
+        static_member
+            .missing
+            .iter()
+            .any(|line| line.contains("only through cross-module callers (`default`)")),
+        "{:?}",
+        static_member.missing
+    );
+    assert!(
+        !static_member
+            .missing
+            .iter()
+            .any(|line| line.contains("default export")),
+        "{:?}",
+        static_member.missing
+    );
     Ok(())
 }

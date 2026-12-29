@@ -152,6 +152,8 @@ fn composite_action_accepts_the_template_inputs() {
         "no install-only input"
     );
     assert!(action.contains("\n  version:\n"), "no version input");
+    // #17925: the template's one-commit checkout relies on `fetch-base`.
+    assert!(action.contains("\n  fetch-base:\n"), "no fetch-base input");
     assert!(
         action.contains(
             "    - name: Run ripr check\n      id: check\n      if: inputs.install-only != 'true'\n"

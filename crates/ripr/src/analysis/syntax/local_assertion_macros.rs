@@ -261,7 +261,7 @@ fn transcribers(definition: &ast::MacroRules) -> Option<Vec<MacroArm>> {
 
 /// Whether `call` is a plain statement of `function`'s own body block, with
 /// no closure, branch, loop, nested block, attribute or nested item between.
-fn is_plain_statement_of(call: &SyntaxNode, function: &ast::Fn) -> bool {
+pub(super) fn is_plain_statement_of(call: &SyntaxNode, function: &ast::Fn) -> bool {
     let Some(body) = function.body() else {
         return false;
     };

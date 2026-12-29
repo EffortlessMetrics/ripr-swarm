@@ -5,6 +5,7 @@ use crate::analysis::test_grip_evidence::TestGripEvidence;
 use crate::domain::{
     Confidence, DiscriminatorShape, MissingDiscriminatorFact, StageEvidence, StageState,
 };
+use std::collections::BTreeMap;
 
 fn sample_seam() -> RepoSeam {
     RepoSeam::new(
@@ -46,6 +47,7 @@ fn evidence_with(
         missing_discriminators: missing,
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: std::collections::BTreeMap::new(),
     }
 }
 
@@ -443,6 +445,7 @@ fn classify_seams_pairs_evidence_by_seam_id_not_index() -> Result<(), String> {
         missing_discriminators: no_missing(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     let ungripped_evidence = TestGripEvidence {
         seam_id: ungripped_seam.id().clone(),
@@ -457,6 +460,7 @@ fn classify_seams_pairs_evidence_by_seam_id_not_index() -> Result<(), String> {
         missing_discriminators: no_missing(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
 
     // Seams in one order, evidence in the OPPOSITE order. With
@@ -509,6 +513,7 @@ fn classify_seams_skips_seams_without_matching_evidence() {
         missing_discriminators: no_missing(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
 
     let classified = classify_seams(std::slice::from_ref(&seam), &[evidence]);
@@ -544,6 +549,7 @@ fn classify_seams_uses_matching_evidence_when_orphan_evidence_is_present() {
         missing_discriminators: no_missing(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     let matching_evidence = evidence_with(
         StageState::Yes,

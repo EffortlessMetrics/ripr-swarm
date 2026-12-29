@@ -500,3 +500,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_repair_packet_boundary_parameter_constant_shaped (43)
+
+Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_parameter_constant_shaped --reason "..."`
+
+Updated:
+- `expected/check.json`

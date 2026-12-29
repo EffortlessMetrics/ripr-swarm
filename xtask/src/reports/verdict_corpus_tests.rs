@@ -102,6 +102,79 @@ fn anchored_findings_keep_only_candidate_current_findings_on_the_anchor() {
 }
 
 #[test]
+fn opted_in_rows_distinguish_named_limits_and_missing_discriminators() -> Result<(), String> {
+    let mut case = load_corpus(&python_corpus_dir())?
+        .cases
+        .into_iter()
+        .find(|case| case.case_id == "py-spec0201-ex02-same-class-name-from-other-module")
+        .ok_or("missing Python silent control")?;
+    case.anchor = anchor();
+    let project = |case: &Case, findings: Value| {
+        case_row(
+            case,
+            SubjectOrigin::Authored,
+            &json!({"findings": findings}),
+            None,
+            &BTreeSet::new(),
+        )
+        .map(|row| json!(row))
+    };
+    let silent = finding("no_static_path", 10, "candidate_current");
+    let mut named = silent.clone();
+    named["static_limit_kind"] = json!("python_transitive_reach_unresolved");
+    let mut stale = named.clone();
+    stale["source_currentness"] = json!("base_deleted");
+    let mut other = named.clone();
+    other["probe"]["line"] = json!(11);
+    let empty = project(&case, json!([silent, stale, other]))?;
+    let limited = project(&case, json!([named, named]))?;
+    assert_eq!(empty["observed_verdict"], limited["observed_verdict"]);
+    assert_eq!(
+        empty["observed_classifications"],
+        limited["observed_classifications"]
+    );
+    assert_eq!(empty["observed_evidence"]["static_limit_kinds"], json!([]));
+    assert_eq!(
+        limited["observed_evidence"]["static_limit_kinds"],
+        json!(["python_transitive_reach_unresolved"])
+    );
+
+    let mut route = finding("weakly_exposed", 10, "candidate_current");
+    route["activation"] = json!({"missing_discriminators": [
+        {"value": "response.status_code == 422"}, {"value": "body == 'expired'"}
+    ]});
+    let gap = project(&case, json!([route, route]))?;
+    assert_eq!(
+        gap["observed_evidence"]["missing_discriminators"],
+        json!(["body == 'expired'", "response.status_code == 422"])
+    );
+    case.record_evidence = false;
+    let legacy = project(&case, json!([route]))?;
+    assert!(legacy.get("observed_evidence").is_none());
+    Ok(())
+}
+
+#[test]
+fn reach_evidence_keeps_each_state_with_its_claim_and_count() -> Result<(), String> {
+    let mut limited = finding("static_unknown", 10, "candidate_current");
+    limited["ripr"]["reach"] = json!({"state": "unknown", "summary": "may be reached"});
+    limited["related_tests_total"] = json!(0);
+    let mut direct = finding("exposed", 10, "candidate_current");
+    direct["ripr"]["reach"]["summary"] = json!("one direct call");
+    let observations = observed_reach(&[&direct, &limited, &limited])?;
+    assert_eq!(observations.len(), 2);
+    direct["ripr"]["reach"]["summary"] = json!("may be reached");
+    limited["ripr"]["reach"]["summary"] = json!("one direct call");
+    assert_ne!(observations, observed_reach(&[&direct, &limited])?);
+    limited["ripr"]["reach"]["summary"] = Value::Null;
+    assert_eq!(
+        observed_reach(&[&limited]).err().as_deref(),
+        Some("anchored finding lacks reach evidence at /ripr/reach/summary")
+    );
+    Ok(())
+}
+
+#[test]
 fn declared_binding_reads_only_a_let_declaration() {
     assert_eq!(
         declared_binding("    let end = input.rfind(delim).map_or(0, |i| i);"),
@@ -901,6 +974,48 @@ fn checkout_module_path_oracle_is_described_as_same_file() -> Result<(), String>
 }
 
 #[test]
+fn case_row_carries_sorted_unique_stop_reasons_from_anchored_findings() -> Result<(), String> {
+    let dir = repo_corpus_dir();
+    let corpus = load_corpus(&dir)?;
+    let case = corpus
+        .cases
+        .iter()
+        .find(|case| case.case_id == "checkout-daily-limit-imported-const")
+        .ok_or("missing checkout module-path boundary case")?;
+    let file = &case.anchor.file;
+    let finding = |line, reasons: &[&str]| {
+        json!({
+            "probe": {"file": file, "line": line},
+            "source_currentness": "candidate_current",
+            "classification": "static_unknown",
+            "stop_reasons": reasons,
+            "evidence": [],
+        })
+    };
+    let check = json!({"findings": [
+        finding(case.anchor.line, &["transitive_reach_unresolved", "static_probe_unknown", "transitive_reach_unresolved"]),
+        finding(case.anchor.line, &["fixture_opaque"]),
+        finding(case.anchor.line + 1, &["proc_macro_opaque"]),
+    ]});
+    let row = case_row(
+        case,
+        SubjectOrigin::Authored,
+        &check,
+        None,
+        &BTreeSet::new(),
+    )?;
+    assert_eq!(
+        row.stop_reasons,
+        [
+            "fixture_opaque",
+            "static_probe_unknown",
+            "transitive_reach_unresolved"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn expected_report_rows_agree_with_corpus_labels() -> Result<(), String> {
     let dir = repo_corpus_dir();
     let corpus = load_corpus(&dir)?;
@@ -1616,6 +1731,11 @@ fn expected_report_rejects_rows_that_change_scoring_definition() -> Result<(), S
         ("anchor", json!("other.rs:99")),
         ("ideal_verdict", json!("gap")),
         ("packet_provenance", json!("producer")),
+        ("observed_reach", json!([])),
+        (
+            "observed_evidence",
+            json!({"static_limit_kinds": [], "missing_discriminators": []}),
+        ),
     ] {
         let mut changed = original.clone();
         changed[field] = value;
@@ -3191,7 +3311,7 @@ fn abstention_row(
         "behavior_family": "f", "test_shape": "t", "hard_case": false,
         "truth": truth, "ideal_verdict": ideal, "observed_verdict": observed,
         "followed_retarget": false, "changed_since_labeling": false,
-        "observed_classifications": class, "outcome": outcome,
+        "observed_classifications": class, "stop_reasons": [], "outcome": outcome,
         "contradictions": [], "findings_scored": 1, "findings_contradicted": 0,
         "contradiction_counts": {},
     }))
@@ -3461,6 +3581,59 @@ fn avoidable_abstention_rate_leaves_out_only_abstained_rows_a_spec_asks_for() ->
     // The flag is omitted when false, so unflagged committed rows keep their bytes.
     let unflagged = serde_json::to_string(&report.rows[1]).map_err(|err| err.to_string())?;
     assert!(!unflagged.contains("abstention_expected"), "{unflagged}");
+    Ok(())
+}
+
+#[test]
+fn missed_credit_counts_only_discriminated_abstentions() -> Result<(), String> {
+    let dir = repo_corpus_dir();
+    let read = |id: &str| -> Result<CaseRow, String> {
+        let path = dir.join(format!("expected/rows/{id}.json"));
+        let text = fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        serde_json::from_str(&text).map_err(|err| err.to_string())
+    };
+    let discriminated_abstained = read("spec-b-0163-computed-argument")?;
+    let discriminated_ideal = read("accounts-balance-add")?;
+    assert_eq!(discriminated_abstained.truth, TruthState::Discriminated);
+    assert_eq!(discriminated_abstained.outcome, Outcome::Abstained);
+    assert_eq!(discriminated_ideal.truth, TruthState::Discriminated);
+    let mut not_discriminated_abstained = discriminated_abstained.clone();
+    not_discriminated_abstained.case_id = "not-discriminated-abstained".to_string();
+    not_discriminated_abstained.truth = TruthState::NotDiscriminated;
+    let report = summarize(
+        String::new(),
+        Vec::new(),
+        vec![
+            discriminated_abstained,
+            discriminated_ideal,
+            not_discriminated_abstained,
+        ],
+    );
+    assert_eq!(
+        (
+            report.missed_credit_rate.numerator,
+            report.missed_credit_rate.denominator
+        ),
+        (1, 2),
+        "only the discriminated abstention counts, over discriminated rows alone"
+    );
+    assert_eq!(
+        (
+            report.abstention_rate.numerator,
+            report.abstention_rate.denominator
+        ),
+        (2, 3),
+        "the separate all-case abstention denominator is unchanged"
+    );
+    assert_eq!(
+        report
+            .by_origin
+            .get("authored")
+            .ok_or("authored origin rates missing")?
+            .missed_credit_rate
+            .numerator,
+        1
+    );
     Ok(())
 }
 

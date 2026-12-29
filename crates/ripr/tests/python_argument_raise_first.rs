@@ -6,8 +6,8 @@
 //! passes because `int("x")` raises before `check` runs, so an edit to a
 //! guard inside `check` is not observed: the test passes before and after.
 //! The finding must not read `exposed`. An assertion that matches one of the
-//! owner's own messages keeps its credit, with a literal argument and with a
-//! call argument alike.
+//! owner's own messages is not withheld by this rule; with a call argument
+//! the input is unread, so the boundary rule fails closed (#18095, #19864).
 //!
 //! Static evidence only: no case here claims a runtime mutation outcome.
 
@@ -182,13 +182,33 @@ fn a_message_the_owner_never_raises_is_not_credited_past_an_argument_call() -> R
 fn a_message_the_owner_raises_keeps_its_credit() -> Result<(), String> {
     // The pattern matches the changed guard's own message, so the argument
     // call does not decide where the error comes from.
+    let literal: &[&str] = &[
+        "with pytest.raises(ValueError, match=\"must not be negative\"):",
+        "    Config(retries=-5)",
+    ];
+    assert_eq!(
+        verdict(CLASS_OWNER, NEGATIVE, literal)?,
+        ("exposed".to_string(), false)
+    );
+    // #19864: a constructor input the rows cannot read (`int("-3")`) places
+    // nothing at the guard, so the finding fails closed as it does for a
+    // function owner (#18095). The raise-first rule still names nothing:
+    // the pattern matches the owner's own message.
     let through_call: &[&str] = &[
         "with pytest.raises(ValueError, match=\"must not be negative\"):",
         "    Config(retries=int(\"-3\"))",
     ];
     assert_eq!(
         verdict(CLASS_OWNER, NEGATIVE, through_call)?,
-        ("exposed".to_string(), false)
+        ("weakly_exposed".to_string(), false)
+    );
+    let function_call: &[&str] = &[
+        "with pytest.raises(ValueError, match=\"must not be negative\"):",
+        "    check(int(\"-3\"))",
+    ];
+    assert_eq!(
+        verdict(FUNCTION_OWNER, NEGATIVE, function_call)?,
+        ("weakly_exposed".to_string(), false)
     );
     Ok(())
 }

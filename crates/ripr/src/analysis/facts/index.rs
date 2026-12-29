@@ -109,6 +109,40 @@ fn validate<'a, T: 'a>(
     Ok(())
 }
 
+/// Test-only tally of `compute_verified_polling_helpers` runs for one index.
+#[cfg(test)]
+#[derive(Default)]
+struct PollingHelperDiscoveryScanCounter(std::sync::atomic::AtomicUsize);
+
+#[cfg(test)]
+impl Clone for PollingHelperDiscoveryScanCounter {
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicUsize::new(
+            self.0.load(std::sync::atomic::Ordering::Relaxed),
+        ))
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for PollingHelperDiscoveryScanCounter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PollingHelperDiscoveryScanCounter")
+            .field(&self.0.load(std::sync::atomic::Ordering::Relaxed))
+            .finish()
+    }
+}
+
+#[cfg(test)]
+impl PollingHelperDiscoveryScanCounter {
+    fn increment(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn take(&self) -> usize {
+        self.0.swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RustIndex {
     pub(super) files: BTreeMap<PathBuf, IndexedFileFacts>,
@@ -123,6 +157,9 @@ pub struct RustIndex {
     /// The identifier the root package's library is imported as (#8999);
     /// `None` when not established. Not serialized, like `macro_owned_crates`.
     pub(crate) root_library_name: Option<String>,
+    /// What a package-narrowed index leaves out (#21287); `None` when it
+    /// leaves out nothing or the caller did not say. Not serialized.
+    pub(crate) package_scope: Option<std::sync::Arc<super::PackageScope>>,
     /// `package_names` plus the crate names of workspace members that have
     /// at least one indexed file. Only the trusted-macro binding scan reads
     /// it: a glob import from such a crate brings in macros whose
@@ -157,12 +194,41 @@ pub struct RustIndex {
     /// composition pass; transient like `execution_module_parents`, and
     /// cleared on any membership change so a stale verdict cannot linger.
     pub(crate) cfg_kani_module_files: BTreeSet<PathBuf>,
+    /// #18314: some parsed out-of-line `mod name;` (default or literal
+    /// `#[path]`) names a child file the index does not hold (an unindexed
+    /// symlink or hidden-directory module, a missing file). Files that child
+    /// mounts get no module edge and would look orphaned. Set by the
+    /// composition pass; transient like `execution_module_parents`.
+    pub(crate) unresolved_module_declaration: bool,
     /// Files whose tests composition withheld because every execution root
     /// is a target `cargo test` does not run (#14962: `[lib] test = false`
     /// and kin, from cargo metadata). Transient like
     /// `cfg_kani_module_files`; the same-run extension reads it to refuse a
     /// merge that revives those tests (#12947).
     pub(crate) cargo_test_skipped_files: BTreeSet<PathBuf>,
+    /// Text of each literal `include!` fragment that is not an indexed Rust
+    /// file (#20044), keyed by its workspace-relative path. The fragment is
+    /// part of its includer's compilation unit, so name scans that read the
+    /// indexed sources (unseen-reach) must read this text too. Transient:
+    /// rebuilt by role composition, never serialized.
+    ///
+    /// It also holds each file that [`Self::external_docs_read`] stands for.
+    pub(crate) unindexed_fragment_sources: BTreeMap<PathBuf, String>,
+    /// `None` for an index that spans the workspace, which may decide from
+    /// its own sources that nothing names a function. `Some(..)` for an
+    /// index built from a few files (`FileSeamIndex`): its sources cannot
+    /// rule out a caller in another file, so the value is what the caller's
+    /// workspace-wide reading says about the one owner it asks about
+    /// (#20755). Transient, never serialized.
+    pub(crate) uncalled_owner_vouch: Option<bool>,
+    /// The root the composition pass ran against, for readers that must
+    /// look at files the index does not hold (#20863). `None` for an index
+    /// assembled without that pass.
+    pub(crate) workspace_root: Option<PathBuf>,
+    /// The text of the Rust files on disk that this index does not hold
+    /// ([`super::skipped_sources::skipped_rust_sources`]), read on first
+    /// use. `None` inside is doubt. Cleared on any membership change.
+    pub(crate) skipped_rust_sources: std::sync::OnceLock<Option<std::sync::Arc<[String]>>>,
     pub include_parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
     pub include_limitations: Vec<RustIncludeLimitation>,
     pub non_utf8_sources: BTreeSet<PathBuf>,
@@ -187,12 +253,23 @@ pub struct RustIndex {
     /// `assert_*snapshot` macros any workspace file defines, read on first
     /// use (#12720). Not serialized, like the listing.
     pub(crate) local_snapshot_macros: crate::analysis::rust_snapshot_files::LocalSnapshotMacrosCell,
+    /// Files whose external docs are all literal `include_str!` files whose
+    /// text is in [`Self::unindexed_fragment_sources`] (#21271), so the
+    /// unseen-reach scan reads that text instead of assuming that the docs
+    /// call every function. Transient, like the map it describes.
+    pub(crate) external_docs_read: BTreeSet<PathBuf>,
     /// Run-scoped blanket-impl proxy map, built once per index and reused by
     /// every withheld finding (#13041 review). A cloned index copies the
     /// populated map, and every method that changes the index's functions
     /// or files resets it alongside the call-identity memos, so a mutated
     /// index (or a mutated clone) rebuilds it from its own sources.
     pub(crate) blanket_proxy_call_names: std::sync::OnceLock<BTreeMap<String, Vec<String>>>,
+    /// Verified poll-to-completion helper names for async-owner pins (#10633).
+    /// Reset with `blanket_proxy_call_names` when function membership changes.
+    pub(crate) verified_polling_helpers_memo: std::sync::OnceLock<BTreeSet<String>>,
+    /// How often this index recomputed verified poll helpers (#10633 tests).
+    #[cfg(test)]
+    polling_helper_discovery_scans: PollingHelperDiscoveryScanCounter,
     /// The display name and synthetic source of each registered doc
     /// example test, keyed by (file, start line) (#6648). A doctest is its
     /// own crate: its scopes come from this text, not from the file that
@@ -202,6 +279,9 @@ pub struct RustIndex {
     /// fenced doc example from being registered (#14935). Rebuilt with the
     /// doctests on every registration pass.
     pub(super) refused_doctest_gate_atoms: BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
+    /// Named trybuild pass-selection limits (#6646). Rebuilt on every pass
+    /// registration; never serialized.
+    pub(crate) trybuild_pass_limitations: Vec<super::trybuild_pass::TrybuildPassLimitation>,
     pub(super) proptest_receipts:
         BTreeMap<(PathBuf, usize, String), super::proptest::ProptestReceipt>,
     /// Analysis-local failed verification, never part of raw FileFacts or a
@@ -623,6 +703,12 @@ impl RustIndex {
             order: Some(&self.function_order),
         }
     }
+    /// Read the doc examples of `other`, an index of the same files at another
+    /// time, as this index's own. Each is a crate of its own in `other`'s lines.
+    pub(crate) fn adopt_doctests_of(&mut self, other: &Self) {
+        self.doctest_sources = other.doctest_sources.clone();
+    }
+
     /// The synthetic source of `test` when it is a registered doc example
     /// (`facts::doctests`), else `None`. The source declares one `#[test]`
     /// function named [`super::DOCTEST_FUNCTION_NAME`] spanning the test's
@@ -677,10 +763,11 @@ impl RustIndex {
     /// equal names, coordinates and bodies never collapse two occurrences.
     pub fn insert_file(&mut self, path: PathBuf, facts: FileFacts, flat: bool) {
         self.execution_module_parents = None;
+        self.unresolved_module_declaration = false;
+        self.skipped_rust_sources = std::sync::OnceLock::new();
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         self.bump_membership_revision();
         let FileFacts {
             path: fact_path,
@@ -751,15 +838,13 @@ impl RustIndex {
     }
     #[cfg(test)]
     pub(crate) fn insert_file_only(&mut self, path: PathBuf, facts: FileFacts) {
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         self.insert_file(path, facts, false);
     }
     pub fn push_function(&mut self, fact: FunctionFact) {
         // Per-index memos (such as the function-name buckets) index function
         // order, so a new function invalidates them.
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         self.bump_membership_revision();
         let id = self.function_facts.allocate(fact);
         self.function_positions
@@ -782,9 +867,10 @@ impl RustIndex {
         let Some(removed) = self.files.remove(path) else {
             return false;
         };
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         self.execution_module_parents = None;
+        self.unresolved_module_declaration = false;
+        self.skipped_rust_sources = std::sync::OnceLock::new();
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
         // Purge the flat memberships too: `finalize` keeps every record a
@@ -1135,6 +1221,7 @@ impl RustIndex {
     }
     #[cfg(test)]
     pub(crate) fn function_at_mut(&mut self, position: usize) -> &mut FunctionFact {
+        self.clear_verified_polling_helpers_memo();
         self.bump_membership_revision();
         &mut self.function_facts[self.function_order[position]]
     }
@@ -1157,21 +1244,20 @@ impl RustIndex {
     }
     #[cfg(test)]
     pub fn file_data_mut(&mut self, path: &Path) -> Option<&mut FileData> {
+        self.clear_verified_polling_helpers_memo();
         self.bump_membership_revision();
         self.files.get_mut(path).map(|file| &mut file.data)
     }
     #[cfg(test)]
     pub fn extend_functions(&mut self, facts: impl IntoIterator<Item = FunctionFact>) {
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         for fact in facts {
             self.push_function(fact);
         }
     }
     #[cfg(test)]
     pub fn extend_tests(&mut self, facts: impl IntoIterator<Item = TestFact>) {
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         for fact in facts {
             self.push_test(fact);
         }
@@ -1186,7 +1272,7 @@ impl RustIndex {
         local_updates: impl IntoIterator<Item = (FactId<FunctionFact>, FunctionSourceRole)>,
     ) {
         // Per-index memos read function roles (the production-caller tables).
-        self.call_identity_memos.clear();
+        self.clear_function_derived_memos();
         self.bump_membership_revision();
         let count = self.function_facts.len();
         let mut flat_roles = vec![None; count];
@@ -1283,6 +1369,26 @@ impl RustIndex {
     fn bump_membership_revision(&mut self) {
         self.membership_revision = self.membership_revision.saturating_add(1);
     }
+    fn clear_function_derived_memos(&mut self) {
+        self.call_identity_memos.clear();
+        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.verified_polling_helpers_memo = std::sync::OnceLock::new();
+    }
+    #[cfg(test)]
+    fn clear_verified_polling_helpers_memo(&mut self) {
+        self.verified_polling_helpers_memo = std::sync::OnceLock::new();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_polling_helper_discovery_scan(&self) {
+        self.polling_helper_discovery_scans.increment();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_polling_helper_discovery_scans(&self) -> usize {
+        self.polling_helper_discovery_scans.take()
+    }
+
     pub(crate) fn storage_identity(&self) -> (usize, usize, u64) {
         (
             self.test_facts.as_ptr() as usize,

@@ -28,6 +28,13 @@ on:
 permissions:
   contents: read
 
+env:
+  # Git waits forever on a connection that goes silent. One such fetch ended a
+  # merge group's admission and stopped every group behind it (#17438). Give up
+  # after 30 silent seconds; actions/checkout and our own fetches then retry.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
+
 jobs:
   rust-test-shard:
     name: Rust tests shard ${{ matrix.shard }} of 2
@@ -77,6 +84,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Use the integration-only link option staged by #19021 until a test
+      # profile owns stripping. Keep one setting from the first Cargo call
+      # through native enumeration, execution and the separate feature checks.
+      - name: Select link settings for the integration tests
+        run: |
+          python3 -I - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          with open("Cargo.toml", "rb") as manifest:
+              profile = tomllib.load(manifest).get("profile", {}).get("test", {})
+          overrides = ("CARGO_PROFILE_TEST_DEBUG", "CARGO_PROFILE_TEST_STRIP")
+          key = "RIPR_PACKED_TESTS_ROOT"
+          enabled = profile.get("debug") == 0 and "strip" not in profile and not any(k in os.environ for k in overrides)
+          if enabled or key in os.environ:
+              root = Path.cwd() / "crates/ripr" if enabled else ""
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
+                  print(f"{key}={root}", file=out)
+          PY
+
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0
@@ -89,7 +117,7 @@ jobs:
           toolchain: ${{ steps.rust_toolchain.outputs.name }}
 
       - name: Install CI tools
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: nextest@0.9.149
           # The pinned prebuilt archive only; never fall back to cargo-binstall.
@@ -130,11 +158,26 @@ jobs:
       # could not write its own log. Remove preinstalled SDKs no step here
       # uses (Android, .NET, Haskell, Swift, CodeQL). It only adds disk; every
       # build and test stays as it is, and a failed removal only warns.
-      - name: Free runner disk for the test build
+      #
+      # The removal runs beside the build instead of before it. It took 58 to
+      # 131 seconds of each shard in three merge-group runs on 2026-12-24
+      # while the build waited, and in those runs the slower shard and the
+      # gates job finished within 35 seconds of each other (#20606). The
+      # build starts from the image's 85 GB free and needs the extra space
+      # only once the test binaries link, minutes after the removal ends; the
+      # step after the build waits for the removal and prints the result, so
+      # a slow or failed removal is still reported.
+      - name: Free runner disk beside the test build
         run: |
           df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || echo "::warning::could not remove every unused preinstalled SDK (#19809)"
-          df -h /
+          state="$RUNNER_TEMP/ripr-free-disk"
+          mkdir -- "$state"
+          (
+            status=0
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || status=$?
+            printf '%s\n' "$status" > "$state/status.new"
+            mv -- "$state/status.new" "$state/status"
+          ) > "$state/log" 2>&1 < /dev/null &
 
       # Hosted shard losses ("runner received a shutdown signal", exit 143, or "lost
       # communication") happened inside the test-profile compile of
@@ -230,8 +273,51 @@ jobs:
             } > "$metrics/$phase.txt"; then echo "::warning::build phase metrics unavailable: $phase"; printf 'native_exit=%s\nmeasurement=unavailable\n' "$native_exit" > "$metrics/$phase.txt" || true; fi
             return "$native_exit"
           }
+          # The `ripr` lib test is one rustc that needs most of the runner's memory.
+          # Beside the 664 integration targets it took 21 to 28 minutes in swap;
+          # alone it takes 9 to 10. Compiled first, the whole build took 20:47 to
+          # 23:30 in three trials against 22:42 to 29:26 in five trials without
+          # this phase (#20418). The next command reuses this phase's units and
+          # still builds everything else, so the test selection is unchanged.
+          build_phase library-tests cargo test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics
           build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics
           build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics
+
+      # The background removal above normally ends within the build's first
+      # minutes. Wait for it here, up to 300 seconds, so the test step does not
+      # normally overlap it, and report what it did. Like the former foreground
+      # step, a failed or unfinished removal only warns (#19809).
+      - name: Confirm the runner disk removal finished
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: |
+          state="$RUNNER_TEMP/ripr-free-disk"
+          if [ ! -d "$state" ]; then
+            echo "The unused SDK removal never started in this job; nothing to wait for."
+            exit 0
+          fi
+          waited=0
+          while [ ! -f "$state/status" ] && [ "$waited" -lt 300 ]; do sleep 5; waited=$((waited + 5)); done
+          if [ ! -f "$state/status" ]; then
+            echo "::warning::unused preinstalled SDK removal did not finish within the build and 300 more seconds (#19809)"
+          elif [ "$(cat "$state/status")" != 0 ]; then
+            echo "::warning::could not remove every unused preinstalled SDK (#19809)"
+          fi
+          cat "$state/log" 2>/dev/null || true
+          df -h /
+
+      # #21160: test programs once came within about 9 GB of filling this disk.
+      # Print what they take and what is left, so growth shows in the log
+      # before a linker crash does. `check-workspace-shape` limits their number.
+      - name: Report the disk the test programs leave
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          # Cargo 1.100 keeps each program in target/debug/build/<package>/<hash>/out.
+          { find target/debug/build target/debug/deps -type f -perm -0100 -size +10M ! -name '*.so' -printf '%s\n' 2>/dev/null | awk '{ n++; s += $1 } END { printf "programs over 10 MB: %d, %.1f GiB\n", n, s / 1073741824 }'; } || true
+          free_gib="$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" || true
+          echo "free disk after the test build: ${free_gib:-unknown} GiB"
+          if [ "${free_gib:-99}" -lt 15 ]; then echo "::warning::only ${free_gib} GiB of disk is left after the test build (#21160)"; fi
 
       # Optional same-job help artifact; package/portable proof keeps normal Cargo.
       - name: Prepare the existing CLI for guide help
@@ -269,10 +355,11 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         env:
+          CAPTURE_LIBRARY_TESTS: ${{ steps.dependency-build.outputs.capture_library_tests }}
           CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_LIBRARY_TESTS" "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
           mkdir -p target/nextest/ci/build-metrics
           for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi
@@ -481,6 +568,49 @@ jobs:
           sparse-checkout: /tools/ci/shard-verifier-artifact.py
           sparse-checkout-cone-mode: false
 
+      - name: Classify shards never started after queue supersession
+        id: shards-never-started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          state=unknown
+          frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-shard-jobs.XXXXXX" 2>/dev/null) || frame=
+          if [ -n "$frame" ]; then
+            if timeout --kill-after=1s 10s gh api --hostname github.com \
+              "repos/$REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" > "$frame" 2>/dev/null; then
+              bytes=$(wc -c < "$frame" 2>/dev/null) || bytes=999999999
+              [ "$bytes" -le 1048576 ] && observed=$(jq -r '
+                def invalid_job:
+                  type != "object" or
+                  (.name | type) != "string" or
+                  (.steps | type) != "array" or
+                  any(.steps[]; type != "object" or (.name | type) != "string" or (has("conclusion") | not) or (.conclusion != null and (.conclusion | type) != "string"));
+                def guard_failed:
+                  any(.steps[]; ((.name | startswith("Check native queue group")) and .conclusion == "failure"));
+                def test_steps:
+                  [.steps[] | select(.name | startswith("Required Rust tests (shard"))];
+                if (.total_count | type) != "number" or
+                  (.jobs | type) != "array" or
+                  .total_count > (.jobs | length) or
+                  any(.jobs[]; invalid_job)
+                then "unknown"
+                else
+                  [.jobs[] | select(.name | test("Rust tests shard [12] of 2$"))] as $shards |
+                  if ($shards | length) != 2 then "unknown"
+                  elif all($shards[]; guard_failed and ((test_steps | length) == 0 or all(test_steps[]; .conclusion == "skipped"))) then "never_started"
+                  else "started_or_unproven" end
+                end
+              ' "$frame" 2>/dev/null) || observed=
+              [ -z "$observed" ] || state=$observed
+            fi
+            rm -f -- "$frame" 2>/dev/null || true
+          fi
+          printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
+          if [ "$state" = never_started ]; then
+            echo 'Both shard producers were withheld by the native queue supersession guard before the required test step; missing shard artifacts are not a shard-cover failure.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # No toolchain or cache here: the verifier is the xtask binary shard 1 built
       # from this same checkout, so this job never compiles anything.
       # A partial "re-run failed jobs" uploads fresh artifacts only for the
@@ -490,6 +620,7 @@ jobs:
       # verifying one (its run-context check binds the choice to this run,
       # checkout, and partition).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}
         with:
           pattern: ${{ inputs.artifact-name }}-nextest-shard-*
           path: shards
@@ -510,6 +641,7 @@ jobs:
       # files; a partial re-run is disclosed as `verified_attempts` in the
       # combined context.
       - name: Check the shards are a complete, disjoint, green cover
+        if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_PREFIX: ${{ inputs.artifact-name }}
@@ -532,7 +664,7 @@ jobs:
           cat target/nextest/ci/shards-summary.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload combined test results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.shards-never-started.outputs.state != 'never_started' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}-nextest-${{ github.run_attempt }}

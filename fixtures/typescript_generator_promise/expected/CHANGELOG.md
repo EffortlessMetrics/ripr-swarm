@@ -69,3 +69,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_generator_promise (7)
+
+Reason:
+RIPR-SPEC-0122: the no-repair-start line of a static_unknown TypeScript/JavaScript finding asks for the hand check its Next step names, not a new assertion (#19440)
+
+Command:
+`cargo xtask goldens bless typescript_generator_promise --reason "..."`
+
+Updated:
+- `expected/human.txt`

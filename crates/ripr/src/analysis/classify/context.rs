@@ -44,9 +44,15 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// Run-scoped #5830 caller-walk memo, shared across all probes;
     /// `None` (unit-test contexts) walks per probe.
     pub owner_caller_names: Option<&'a super::super::classifier::OwnerCallerNames>,
+    /// The production declarations the diff changes (#20854). `None`
+    /// (unit-test contexts) reads every expected side as unmoved.
+    pub moved_expectations: Option<&'a super::MovedExpectations>,
     /// Tests the diff adds or changes (#8387); ranking only. `None`
     /// (unit-test contexts) ranks nothing first.
     pub diff_touched: Option<&'a super::DiffTouchedTests>,
+    /// #18826: every changed file's line counts; `None` credits no Display
+    /// rendering.
+    pub changed_line_counts: Option<&'a super::ChangedLineCounts>,
     /// #9173: the probe sits in a root build script no package source mounts,
     /// so no package test can call it; only changes the `no_static_path`
     /// guidance text.
@@ -60,6 +66,16 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// RIPR-SPEC-0096: what evaluating a changed `let` returned unmodified
     /// showed; `None` when any part was unreadable.
     pub binding_return_flow: Option<super::BindingReturnFlow>,
+    /// Workspace root for optional admitted SCIP reference authority (#8116).
+    pub workspace_root: Option<&'a std::path::Path>,
+    /// When present, semantic reference edges may resolve ambiguous cross-package
+    /// bare calls to the changed owner (#8116).
+    pub scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
+    /// #5334: a test pins the whole text the changed line of a `Display`
+    /// `fmt` writes, on the error of a workspace function it calls.
+    pub display_text_flow: Option<super::DisplayTextFlow>,
+    /// #5334: the assertion that notices a changed `from_str` arm.
+    pub from_str_flow: Option<super::FromStrFlow>,
     /// #14852: the owner's whole-body constant tail replaced a different
     /// whole-body constant tail on the base side; `None` when any part of
     /// that reading failed.
@@ -94,16 +110,25 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// establishes. Gives the change a return-value sink and decides its
     /// infection; `None` keeps the ordinary reading.
     pub unary_tail: Option<super::UnaryTailChange>,
+    /// #20541: the constant the changed comparison names, when the diff also
+    /// moves its value.
+    pub moved_constant: Option<super::MovedConstant>,
     /// #14816: one `if` condition replaced by a literal `true`/`false`,
     /// with the base-side owner the diff establishes. Decides the
     /// predicate's infection by folding both versions; `None` keeps the
     /// ordinary reading.
     pub literal_condition: Option<super::LiteralConditionChange>,
+    /// #5305: the probe is an inserted text-test guard whose only statement
+    /// is an inserted `return Err(..);` that reads `exposed` on its own.
+    pub guarded_return_exposed: bool,
     /// The verified one-line baseline when all asserted inputs agree (#15272)
     /// or the two literal count ranges themselves are equal (#18534).
     pub owner_baseline: Option<super::OwnerBaseline>,
     #[cfg(feature = "lang-rust")]
     pub tier_flow: Option<super::TierFlow>,
+    /// #21357: the test that notices a changed match arm's value.
+    #[cfg(feature = "lang-rust")]
+    pub arm_value_flow: Option<super::ArmValueFlow>,
     /// #14387: the diff's old text of the probe's line when that line is the
     /// owner's only changed line (one replaced line, nothing else added or
     /// removed inside the owner). `None` when the diff is not at hand or
@@ -117,6 +142,10 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
+    /// #20375: the diff of the owner's file. `None` when it is not at hand.
+    pub owner_file_diff: Option<&'a crate::analysis::diff::ChangedFile>,
+    /// #20375: the files the diff changes. `None` when they are not at hand.
+    pub changed_files: Option<&'a super::ChangedRustFiles>,
     /// #19190: the owner's text before the diff up to the probe's line, rebuilt
     /// by putting each added line there back to the removed line it replaces;
     /// later lines keep their new text. `None` when the diff is not at hand,
@@ -124,6 +153,17 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// added line with no positional replacement or a removed line that
     /// replaces nothing, so its old text is not shown.
     pub owner_old_body: Option<String>,
+    /// #19572: no diff line after the probe's field line changed inside the
+    /// owner, so the rebuilt old owner's suffix matches the new one.
+    pub owner_suffix_unchanged: bool,
+    /// #19562: the owner's whole text before the diff, when the diff shows
+    /// all of it: every added line inside the owner replaces one removed line
+    /// (the diff's positional pairing) and no removed line inside it replaces
+    /// nothing. `None` when the diff is not at hand, the probe's line is the
+    /// owner's only change, or the old owner has a different shape. Unlike
+    /// `owner_old_body` it covers lines after the probe's line too, since the
+    /// bare-call closed reader reads guards and the tail.
+    pub owner_old_whole_body: Option<String>,
     pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
     /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
@@ -133,12 +173,30 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// have returned the pinned value too; no direct return completes. A new
     /// owner (nothing removed inside it) has no old return to agree with.
     pub bare_name_tail_unpaired: bool,
+    /// #21971: the whole body of an owner this diff adds, when it only reads
+    /// fields and the probe is that body.
+    pub added_field_read_tail: Option<super::FieldReadTail>,
+    /// #20644: the probe changes the owner's whole body, a tail alone
+    /// ([`super::whole_body_tail_lost_its_old_return`]), it is not a bare-name tail, and
+    /// the diff removes lines inside the owner without the tail line being
+    /// its only change. The tail's value is read from the new owner alone,
+    /// so a deleted early return or `let` may have made the old owner return
+    /// the same value; no direct return completes.
+    pub whole_body_tail_unpaired: bool,
     /// #15274 (#17301 review 7491260436): the diff removes lines inside the
     /// owner and the probe's line is not the owner's only change
     /// ([`Self::owner_sole_change`]). An error-variant pin reads only the
     /// new owner, so a removed arm or early return may have built the pinned
     /// error at the test's input too.
     pub owner_removes_unpaired: bool,
+    /// #20124 review: the owner file's source and every line the diff
+    /// removes from it hold only attributes that rewrite no function body
+    /// ([`super::attributes_inert`]), so a float literal the owner returns
+    /// is the value a call returns in both versions.
+    pub owner_file_attributes_inert: bool,
+    /// #21301: `exposed` would rest on a test that ripr linked to the owner by
+    /// a name alone, so the evidence says that it cannot tell.
+    pub credit_rests_on_a_name: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -164,14 +222,20 @@ impl<'a> ProbeContext<'a> {
             test_value_facts: None,
             refusal_memo: super::RefusalMemo::default(),
             owner_pin_syntax: None,
+            changed_line_counts: None,
             implicit_expansion: None,
             unseen_reach_names: None,
             owner_caller_names: None,
+            moved_expectations: None,
             diff_touched: None,
             unmounted_build_script: false,
             const_readers: Vec::new(),
             const_flow: None,
             binding_return_flow: None,
+            workspace_root: None,
+            scip_bindings: None,
+            display_text_flow: None,
+            from_str_flow: None,
             constant_tail_change: None,
             deleted_guard_agreement: None,
             owner_may_be_swapped: false,
@@ -179,18 +243,40 @@ impl<'a> ProbeContext<'a> {
             compile_time_guarded: false,
             in_compile_error: false,
             unary_tail: None,
+            moved_constant: None,
             literal_condition: None,
+            guarded_return_exposed: false,
             owner_baseline: None,
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
+            #[cfg(feature = "lang-rust")]
+            arm_value_flow: None,
             owner_sole_change: None,
             moved_threshold_probe: None,
             owner_file_changed_lines: None,
+            owner_file_diff: None,
+            changed_files: None,
             owner_old_body: None,
+            owner_suffix_unchanged: false,
+            owner_old_whole_body: None,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
+            added_field_read_tail: None,
+            whole_body_tail_unpaired: false,
             owner_removes_unpaired: false,
+            owner_file_attributes_inert: false,
+            credit_rests_on_a_name: false,
         }
+    }
+
+    pub(in crate::analysis) fn with_scip_authority(
+        mut self,
+        workspace_root: &'a std::path::Path,
+        scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
+    ) -> Self {
+        self.workspace_root = Some(workspace_root);
+        self.scip_bindings = scip_bindings;
+        self
     }
 
     /// The probe the activation stage reads the changed boundary from:
@@ -235,9 +321,21 @@ impl<'a> ProbeContext<'a> {
 
     pub(in crate::analysis) fn owner_may_be_reached_unseen(&self, owner: &FunctionSummary) -> bool {
         match self.unseen_reach_names {
-            Some(names) => names.may_reach_unseen(owner),
+            Some(names) => names.may_be_entered_unseen(owner, self.index),
             None => super::owner_may_be_reached_unseen(owner, self.index),
         }
+    }
+
+    /// The callers that alone lead to `owner` when no test can run any of
+    /// them, and the owner is not one no source names.
+    pub(in crate::analysis) fn uncalled_callers(
+        &self,
+        owner: &FunctionSummary,
+    ) -> Option<super::UncalledChain> {
+        let names = self.unseen_reach_names?;
+        names
+            .may_reach_unseen(owner)
+            .then(|| names.uncalled_chain(owner, self.index))?
     }
 
     pub(in crate::analysis) fn owner_runs_through_language_dispatch(
@@ -259,6 +357,15 @@ impl<'a> ProbeContext<'a> {
         self
     }
 
+    /// Share the run's moved production declarations (#20854).
+    pub(in crate::analysis) fn with_moved_expectations(
+        mut self,
+        moved: &'a super::MovedExpectations,
+    ) -> Self {
+        self.moved_expectations = Some(moved);
+        self
+    }
+
     /// Share the run's diff-touched test set so the finalized related-test
     /// list leads with tests the diff adds or changes (#8387).
     pub(in crate::analysis) fn with_diff_touched(
@@ -266,6 +373,15 @@ impl<'a> ProbeContext<'a> {
         diff_touched: &'a super::DiffTouchedTests,
     ) -> Self {
         self.diff_touched = Some(diff_touched);
+        self
+    }
+
+    /// Share the diff's per-file changed line counts (#18826).
+    pub(in crate::analysis) fn with_changed_line_counts(
+        mut self,
+        counts: Option<&'a super::ChangedLineCounts>,
+    ) -> Self {
+        self.changed_line_counts = counts;
         self
     }
 
@@ -306,48 +422,42 @@ impl<'a> ProbeContext<'a> {
         // #7985: a macro in the test file that may define an item of the
         // name rebinds it just as a foreign import does.
         memo.imports_foreign_callee_name(file, source, callee, &names)
-            || memo.macro_may_define_callee_name(file, source, callee)
+            || memo.macro_may_define_callee_name(
+                file,
+                source,
+                callee,
+                self.generated_owner_invocation(file, source, callee),
+            )
     }
 
-    /// Crate names whose imports bind the owner for a test in `file`: the
-    /// root manifest's `package_names`, plus the names under which the
-    /// test's crate imports the owner's workspace-member library, read from
-    /// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5).
+    /// The start of the owner-macro invocation in `file` that generates the
+    /// owner named `callee` (RIPR-SPEC-0197, #9478), so the #7985 gate does
+    /// not read the owner's own definition site as a rival definer. Only a
+    /// one-line owner in the same file can be generated; anything else, or
+    /// an invocation that is not the bounded owner-macro shape, reads `None`
+    /// and every macro still counts.
+    fn generated_owner_invocation(
+        &self,
+        file: &std::path::Path,
+        source: &str,
+        callee: &str,
+    ) -> Option<u32> {
+        let owner = self.owner_fn?;
+        if owner.name != callee || owner.file != file || owner.start_line != owner.end_line {
+            return None;
+        }
+        let memo = self
+            .file_use_statements
+            .unwrap_or(&self.index.call_identity_memos.file_use_statements);
+        memo.generated_owner_invocation(file, source, callee, owner.start_line)
+    }
+
     fn own_crate_names(
         &self,
         file: &std::path::Path,
         callee: &str,
     ) -> std::borrow::Cow<'_, std::collections::BTreeSet<String>> {
-        // The owner's crate root from module composition, so a `src/` module
-        // of a binary target is never taken for the library.
-        let owner_root = self.owner_fn.and_then(|owner| {
-            super::owner_pin::target_root(&owner.file, self.index, &Default::default())
-        });
-        let Some(owner_root) = owner_root else {
-            return if self.owner_fn.is_some() {
-                std::borrow::Cow::Owned(Default::default())
-            } else {
-                std::borrow::Cow::Borrowed(&self.index.package_names)
-            };
-        };
-        let member = self.index.member_crates.import_names(file, &owner_root);
-        // A `pub use` of a foreign item under the callee's name means the
-        // import may bind that item instead of the owner.
-        if member
-            .iter()
-            .all(|name| self.index.package_names.contains(name))
-            || self
-                .index
-                .member_crates
-                .may_export_foreign(&owner_root, callee, || {
-                    super::owner_pin::library_may_export_other(self.index, &owner_root, callee)
-                })
-        {
-            return std::borrow::Cow::Borrowed(&self.index.package_names);
-        }
-        let mut names = self.index.package_names.clone();
-        names.extend(member);
-        std::borrow::Cow::Owned(names)
+        owner_import_crate_names(self.index, self.owner_fn, file, callee)
     }
 
     /// Borrow just the `TestSummary` references for callers that don't need
@@ -355,6 +465,44 @@ impl<'a> ProbeContext<'a> {
     pub(in crate::analysis) fn related_test_summaries(&self) -> Vec<&TestSummary> {
         self.related_tests.iter().map(|(t, _)| *t).collect()
     }
+}
+
+/// Crate names whose imports bind the owner for a test in `file`: the
+/// root manifest's `package_names`, plus the names under which the
+/// test's crate imports the owner's workspace-member library, read from
+/// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5).
+pub(in crate::analysis) fn owner_import_crate_names<'i>(
+    index: &'i RustIndex,
+    owner_fn: Option<&FunctionSummary>,
+    file: &std::path::Path,
+    callee: &str,
+) -> std::borrow::Cow<'i, std::collections::BTreeSet<String>> {
+    // The owner's crate root from module composition, so a `src/` module
+    // of a binary target is never taken for the library.
+    let owner_root = owner_fn
+        .and_then(|owner| super::owner_pin::target_root(&owner.file, index, &Default::default()));
+    let Some(owner_root) = owner_root else {
+        return if owner_fn.is_some() {
+            std::borrow::Cow::Owned(Default::default())
+        } else {
+            std::borrow::Cow::Borrowed(&index.package_names)
+        };
+    };
+    let member = index.member_crates.import_names(file, &owner_root);
+    // A `pub use` of a foreign item under the callee's name means the
+    // import may bind that item instead of the owner.
+    if member.iter().all(|name| index.package_names.contains(name))
+        || index
+            .member_crates
+            .may_export_foreign(&owner_root, callee, || {
+                super::owner_pin::library_may_export_other(index, &owner_root, callee)
+            })
+    {
+        return std::borrow::Cow::Borrowed(&index.package_names);
+    }
+    let mut names = index.package_names.clone();
+    names.extend(member);
+    std::borrow::Cow::Owned(names)
 }
 
 #[cfg(test)]

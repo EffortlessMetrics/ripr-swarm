@@ -1,0 +1,16 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/oracle_disclosure_tests.rs::chai_type_checks_are_unsupported_matchers_instead_of_helpers",
+  "crates/ripr/src/analysis/language/typescript/tests/oracle_disclosure_tests.rs::awaited_wait_for_discloses_the_skipped_assertion",
+  "crates/ripr/src/analysis/language/typescript/tests/oracle_disclosure_tests.rs::similar_text_and_unrelated_callbacks_do_not_create_disclosures",
+  "crates/ripr/src/analysis/language/typescript/tests/oracle_disclosure_tests.rs::literal_errors_keep_their_own_expected_payload_and_have_high_confidence",
+  "crates/ripr/src/analysis/language/typescript/tests/oracle_disclosure_tests.rs::known_shadows_and_incomplete_matchers_do_not_claim_runner_semantics",
+  "crates/ripr/src/analysis/language/typescript/tests/oracle_disclosure_tests.rs::chai_literal_messages_get_high_confidence_without_promoting_classes",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle.rs",
+  "crates/ripr/src/analysis/language/typescript/static_limit.rs",
+  "crates/ripr/src/analysis/language/typescript/static_limit/omitted_assertion.rs",
+  "crates/ripr/src/analysis/language/typescript/assert_strict_equality.rs",
+]

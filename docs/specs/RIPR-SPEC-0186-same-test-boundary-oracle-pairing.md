@@ -20,6 +20,11 @@ Linked issues:
 - #6482 (an assertion borrowed from a test-local check helper pairs through
   the helper's call)
 - #7004 (post-`let` mutation voids a bound boundary name)
+- #20121 (a destructuring assignment, or `clone_from` on a `let mut` local,
+  voids it too)
+- #20144 (a written binding stays in scope; a block ends at its brace)
+- #20227 (a pattern `let`, a `for` or `if let` pattern and a closure
+  parameter hide the boundary binding of the same name)
 - #7042 item 4 (newline-split reassignment still voids)
 - #7042 items 1–3 (assertion-position liveness, whole-body comment mask,
   nested-block scope for voiding)
@@ -102,6 +107,11 @@ asserts both sides of the edge (`gate(10) == true`, `gate(9) == false`) keeps
 also pairs through an admitted oracle whose own owner call passes a literal
 that separates the old and new comparison (`assert!(!thr(101))`), since no
 `==` boundary exists there; the literal and the asserted call are one text.
+Otherwise a moved threshold pairs at its separating input, not at the new
+threshold, for the returned comparison as for the predicate (#19799): after
+`score >= 70` becomes `score >= 71`, `assert_eq!(ok(69), false)` and
+`assert_eq!(ok(71), true)` hold on both lines, so the `return_value` finding
+reads `weakly_exposed` beside its `predicate` twin.
 A test that names the owner exactly once, as `let got = gate(10);`, pairs
 through that call when every later read of `got` sits on the lines of one
 admitted owner pin (`assert_eq!(got, true)`, or a check helper's call
@@ -226,6 +236,93 @@ fail-closed, so a later exact assertion on the name does not pair (#7004).
 `let mut` alone does not void, and a mutation before the boundary `let`
 does not void the fresh binding. Re-`let` shadowing is unchanged.
 
+Two more writes void the binding (#20121). A destructuring assignment that
+names it does: the left side is a parenthesised or bracketed pattern of plain
+names and `_`, possibly nested (`(got, _) = (true, 0)`, `[got, _] = pair`). A
+`let` is a binding and not an assignment, and a left side with a call, an
+index, a field, a deref or a struct pattern is not read, since `table[got] =
+1` only reads the name. On a `let mut` binding, a statement that starts with
+`got.clone_from(..)` does too. Neither is read when its right side or argument
+mentions the binding (`(got, n) = (got.clone(), 1)`,
+`got.clone_from(&got.clone())`), since the value may be kept. Every other
+method call is read past, because most keep the value or derive from it
+(`got.sort()`, `got.pop()`, `got.validate()`) and without receiver resolution
+a wider reading costs discriminating tests their pairing. Both forms are read
+as the plain assignment is: by text, so a write to a same-named closure
+parameter, a write in code that never runs, and a write of a value that itself
+comes from the owner void the pairing as `got = ..` does. Another overwriting
+method (`got.clear()`, a test type's `got.reset()`), a field or index write,
+and a write that is not at the start of a statement or whose right side holds
+a brace are known limits. As for the earlier forms, a write after the
+assertion does not void it.
+Fixtures: `fixtures/rust_predicate_owner_value_masked_clone_from` and
+`fixtures/rust_predicate_owner_value_masked_tuple_assign`.
+
+Bindings the `let name = ..` reader does not see (#20227). A `let` with a
+pattern (`let (got, _n) = ..`), a `for` pattern, an `if let` or `while let`
+pattern and a closure parameter bind a name again without a plain `let`.
+While such a binding is in scope the boundary binding of the same name is
+hidden: an assertion there pairs with no boundary call through that name.
+
+The binding hides only when what it is given is literal data on the same
+line: numbers, `true`/`false`, `Some`/`None`/`Ok`/`Err`, a struct literal
+with its field labels and path, and nothing else (no call, method, macro,
+range or other name). `let (got, _n) = (true, 1);`, `for got in [true] {` and
+`let P { got } = P { got: true };` hide; `let (got, _n) = (over(10), 1);`,
+`for got in [got] {` and `let (got, _n) = (LIMIT, 1);` may carry the boundary
+result into the new binding and read as before. A closure parameter hides in
+two forms: the closure is bound by a plain `let` and every other mention of
+its name in the test is a call with literal-data arguments
+(`let f = |got: bool| ..; f(true);`), or it is passed to a method of literal
+data, whose method names are then allowed, with the statement on one line
+(`[true].iter().for_each(|got| ..)`).
+
+Scopes: a pattern `let` hides for the rest of its block; a `for`, `if let` or
+`while let` inside its body, which is the first `{` outside the brackets
+opened after the pattern; a closure parameter until the closure's body ends
+(the first `,` or `;` outside its brackets, the `<` of a turbofish or of the
+return type counted as one, or the bracket closing around it). A later plain
+`let` of the name is the binding in force again for as long as its own block
+lasts, and one that does not start its line returns the name to the earlier
+reading. The names are the binding identifiers of the parsed pattern: a
+field name (`P { got: y, .. }`), a path segment or a type is not one, and a
+pattern that does not parse hides nothing. The reading only hides: nothing
+it reads can pair an assertion that did not pair before. Known limits, read
+as before: a pattern, parameter list or value that spans lines, a `match`
+arm pattern, a nested function's parameters, a closure called in place or
+passed to a function, and a binding made inside the assertion's own text.
+
+Scope of a written binding (#20144). A write of any of these forms takes the
+boundary mark off the binding it lands on, the deepest same-named one in
+scope, and leaves that binding in scope: it keeps hiding an outer binding of
+the same name, so an assertion on a written inner local does not pair with the
+outer boundary call. A block ends at its closing brace, not at the end of the
+brace's line, so an inner local is gone before code that shares the closing
+line is read (`} else { got = true; }` writes the outer binding, and an
+assertion in a block opened by `} {` observes the outer one), and a block's
+last expression without a `;` is read inside it (`if c { got = 0 }`). The
+assertion's own line is read up to the assertion: blocks closed before it are
+closed, blocks closed after it are not (`assert_eq!(got, true); }` observes
+inside the block), writes in the assertion's own operands on that line are
+still read at the assertion's depth, as are those inside a block on the later
+lines of a wrapped assertion up to its closing bracket (#20227; not when one
+of those lines spells a `let`, `for`, `fn`, `match`, a closure, a macro call
+or a field write, since the write may land on a binding made there), and code after the assertion on its line is
+not read,
+whatever the assertion's form (#17059 read past it for a direct boolean read
+only). The assertion's place is settled when the first line of its text stands
+on the line as code exactly once, or ends the line for an assertion that
+continues below; when the text stands there more than once the assertion pairs
+with no local, and when it is not found braces after the line's first code
+character are not followed. A `let` that does not start its line is still not
+registered, so a one-line block's inner local is a known limit, as is a name
+bound by a pattern (`for got in ..`, a closure parameter), which is not tracked
+and so does not hide an outer binding: `|got: bool| assert_eq!(got, true)`
+beside a boundary local `got` pairs with it, also when a write of that local
+and the closure's call follow on the same line. An assertion on an inner
+boundary local after a value-preserving write (`got = got.clone();`) is not
+paired, where it used to pair through an outer same-named boundary binding.
+
 A name bound by the pattern of a `for` over a constant-row table (RIPR-SPEC-0197,
 #5328) is also a boundary input, one value per row: `for (amount, want) in
 [(99, 99), (100, 90)] { assert_eq!(gate(amount), want); }` pairs when some row
@@ -260,6 +357,52 @@ Rows that were read still count: when another call's read row sits on the
 boundary, that observed equality credits the boundary first. A non-predicate
 finding reached only through a helper chain whose entry call passes the
 budget reads infection unknown for the same reason.
+
+A plain `extern crate demo;` in the test file binds the crate `demo` names
+anyway, so `demo::f(8)` pairs as it does without the item (#20440). A rename
+(`extern crate other as demo;`) or an attribute such as `#[macro_use]` keeps
+it a binding that ripr does not read through. Proof: `crates/ripr/tests/extern_crate_own_library.rs`.
+
+An equality-boundary input credits a changed comparison only when the edit
+changes the comparison's result at equality. `left == right` edited to
+`left <= right` (or `<` to `!=`, `>=` to `==`, any two operators that both hold
+or both fail when the operands are equal) differs only off equality, so an
+input with `left == right` does not reach it (#18641). When both operands are
+parameters or integer literals and the edit keeps them, the owner-call input
+rows (literals, constant-row tables, rstest cases) decide it: a row on which
+the old and new comparison differ keeps the credit, and otherwise infection
+reads `infection_unknown`, naming both comparisons. A literal-input baseline
+that shows every asserted call agrees still reads weak. Operands computed
+from locals, a row ripr cannot read in full (a constant or call argument),
+swapped operands (`right >= left`), method owners and path-qualified calls
+(`mylib::same(1, 2)`) keep the existing reading; those shapes are not yet
+decided by rows. Two limits lean conservative: rstest cases the row reader
+drops (see above) are not counted, and a qualified call is not read as a row,
+so a separating input written that way leaves the reading `infection_unknown`
+rather than credited. Rows come only from direct calls of the owner, so a
+separating input that reaches it through a wrapper function is not counted
+either.
+
+One diff can move the constant a comparison names and change the comparison
+with it (`CAP` from 10 to 20 beside `n > CAP` to `n >= CAP`, #20541). The
+source on hand holds only the new value, so reading both versions with it
+misreads the old side. When the owner's file declares the constant on one line
+that the diff changes to another integer, the old comparison is evaluated with
+the old value and the new one with the new value, at every owner call of the
+related tests. If every call is read as integers and none separates the two,
+infection is unknown. When the two comparisons agree for every integer (`CAP`
+from 10 to 11), the edit is an equivalent rewrite and keeps its reading
+(#17309), as `n > 10` to `n >= 11` does. A call that separates them, a call that is not read
+(also when one `#[case(..)]` row of its test is not), a
+test that names the constant (it may feed the moved value to the owner), a test
+that names the owner without calling it (`any(over)`, `let f = over;`), an owner
+that uses the constant a second time (`n - CAP` in the branch), a
+constant in another file, a second declaration of the name in the owner's file,
+a constant declared in another module of the file or on another type than the
+owner's `Self`, a `use` in the owner's body and a receiver field keep the reading they had. The
+rule only withholds credit; the same edit written with number literals is a
+separate reading and does not change. Proof:
+`crates/ripr/tests/moved_constant_boundary_20541.rs`.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`
@@ -414,6 +557,8 @@ boundary credit.
 - `crates/ripr/src/analysis/classify/owner_pin/tests/helper_pins.rs::the_loan_maps_only_plain_parameters_and_lone_eager_calls`
 - `fixtures/split_test_boundary_oracle` (the `return_value` probe too, #16114)
 - `fixtures/returned_comparison_same_test_boundary_pin`
+- `fixtures/rust_moved_threshold_returned_comparison_at_new_bound` (#19799)
+- `fixtures/rust_moved_threshold_returned_comparison_separating_control` (#19799)
 - `crates/ripr/tests/return_value_contracts/returned_comparison_boundary.rs`
 - `crates/ripr/tests/assertion_contracts/check_helper_argument_pins.rs`
 - `fixtures/predicate_boundary_oracle_refused`
@@ -424,7 +569,7 @@ boundary credit.
 - `fixtures/predicate_pairing_newline_split_reassigned_binding`
 - `crates/ripr/tests/owner_pin_execution.rs::predicate_pairing_cannot_reuse_refused_boundary_equalities`
 - `crates/ripr/tests/helper_wrapper_reach.rs` (including `parameter_returning_helper_is_exposed_only_through_an_exact_forwarding_wrapper`)
-- `crates/ripr/src/analysis/classify/flow.rs::parameter_returning_tail_if_sinks_the_condition_only_when_whole_and_distinct`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::parameter_returning_tail_if_sinks_the_condition_only_when_whole_and_distinct`
 - `fixtures/rust_wrapper_boolean_return_discarded`
 - `fixtures/rust_wrapper_user_macro_guard`
 - `fixtures/rust_wrapper_closure_shadowed_callee`

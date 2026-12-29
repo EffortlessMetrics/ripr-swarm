@@ -108,7 +108,9 @@ fn visit_executable_sites(
     let Some(function) = syntax.children().find_map(ast::Fn::cast) else {
         return;
     };
-    let executable = |node: &SyntaxNode| node_executes_in(node, function.syntax());
+    let file_for_block_on = super::test_module_syntax(index, test);
+    let executable =
+        |node: &SyntaxNode| node_executes_in(node, function.syntax(), file_for_block_on.as_ref());
     for node in syntax.descendants().filter(executable) {
         visit(node.clone(), None);
         if let Some(call) = ast::MacroCall::cast(node) {

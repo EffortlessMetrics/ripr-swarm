@@ -1,4 +1,4 @@
-use super::{macro_generated_owner, macro_generated_owner_before};
+use super::{generated_owner_change, macro_generated_owner, macro_generated_owner_before};
 use std::path::Path;
 
 const SOURCE: &str = "macro_rules! def_add {\n    ($name:ident, $n:expr) => {\n        pub fn $name(x: u32) -> u32 {\n            x + $n\n        }\n    };\n}\n\ndef_add!(add_five, 2 + 3);\n";
@@ -56,4 +56,30 @@ fn a_line_that_is_not_an_expandable_invocation_has_no_generated_owner() {
         macro_generated_owner(Path::new("src/hostile.rs"), &exported, 10),
         None
     );
+}
+
+#[test]
+fn a_one_line_invocation_edit_changes_the_generated_tail() -> Result<(), String> {
+    let line = SOURCE.lines().count();
+    let change = generated_owner_change(
+        Path::new("src/lib.rs"),
+        SOURCE,
+        line,
+        "def_add!(add_five, 5);",
+    )
+    .ok_or("premise: the edit expands on both sides")?;
+    assert_eq!(change.owner.function.name, "add_five");
+    assert_eq!(
+        (change.before_tail.as_str(), change.tail.as_str()),
+        ("x + 5", "x + (2 + 3)")
+    );
+    Ok(())
+}
+
+#[test]
+fn an_edit_that_renames_the_owner_or_changes_nothing_has_no_change() {
+    let line = SOURCE.lines().count();
+    let path = Path::new("src/lib.rs");
+    assert!(generated_owner_change(path, SOURCE, line, "def_add!(add_six, 2 + 3);").is_none());
+    assert!(generated_owner_change(path, SOURCE, line, "def_add!(add_five, 2 + 3);").is_none());
 }

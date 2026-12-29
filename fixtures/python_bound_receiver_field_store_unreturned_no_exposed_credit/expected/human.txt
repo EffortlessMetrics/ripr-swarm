@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (static evidence names no concrete missing check), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: this Python preview finding has no repair card (static evidence names the missing check but not enough to build a card from it), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
   File: app/ledger.py:6
   Language: python
   Language status: preview
@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_ledger.py
   Suggested test: test_add_returns_the_amount
   Test node: tests/test_ledger.py::test_add_returns_the_amount
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_field_store_unreturned_no_exposed_credit/input && python -m pytest tests/test_ledger.py::test_add_returns_the_amount) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_field_store_unreturned_no_exposed_credit/input && python -m pytest tests/test_ledger.py::test_add_returns_the_amount)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `add`

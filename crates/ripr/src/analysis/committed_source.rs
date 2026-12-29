@@ -26,7 +26,7 @@ use crate::core_error::CoreError;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Upper bound on the bytes kept from one probe or blob invocation. A larger
@@ -61,6 +61,19 @@ pub(crate) struct CommittedSourceOverlay {
     /// refuses for them instead of crediting a working-tree entry `HEAD` does
     /// not hold.
     snapshot_inputs: BTreeSet<String>,
+    #[cfg(any(test, feature = "lang-typescript"))]
+    /// A runner config in an ancestor shared by all tests under this root
+    /// differs from HEAD. Its name is outside the overlay's source namespace.
+    parent_snapshot_config_changed: bool,
+    #[cfg(feature = "lang-typescript")]
+    /// The enclosing superproject's revision or runner configs could not be
+    /// verified. Only the snapshot runner-config walk reads this, so ordinary
+    /// submodule development does not disturb other manifest readers.
+    superproject_unverified: bool,
+    /// Root-relative paths of every regular file at `HEAD`, listed once on
+    /// first use (#20414). `None` inside the cell means the listing failed;
+    /// lookups then ask git about one path at a time.
+    head_regular_files: OnceLock<Option<HashSet<String>>>,
 }
 
 #[derive(Debug, Default)]
@@ -200,6 +213,10 @@ impl CommittedSourceOverlay {
             ignored: IgnoredPaths::default(),
             untracked: BTreeSet::new(),
             snapshot_inputs: BTreeSet::new(),
+            parent_snapshot_config_changed: false,
+            #[cfg(feature = "lang-typescript")]
+            superproject_unverified: false,
+            head_regular_files: OnceLock::new(),
             unsupported_head: BTreeSet::new(),
             entries: entries
                 .into_iter()
@@ -215,6 +232,24 @@ impl CommittedSourceOverlay {
         self
     }
 
+    /// Whether the unchanged path `key` is a regular file at `HEAD`, or
+    /// `None` when git cannot answer. Name-only layout walks ask this
+    /// for many paths, many times each, so the whole listing is read by one
+    /// git call and kept for the overlay's lifetime rather than one call per
+    /// question (#20414).
+    fn regular_file_at_head(&self, key: &str) -> Option<bool> {
+        match self
+            .head_regular_files
+            .get_or_init(|| regular_files_at_head(&self.root))
+        {
+            Some(files) => Some(files.contains(key)),
+            // The whole listing can fail where one path still answers (a
+            // damaged subtree elsewhere, an output over the cap), so a failed
+            // listing asks about this path alone, as before the listing.
+            None => regular_file_at_head_by_path(&self.root, key),
+        }
+    }
+
     fn serves(&self, root: &Path) -> bool {
         root == self.root || self.canonical_root.as_deref() == Some(root)
     }
@@ -228,6 +263,9 @@ impl CommittedSourceOverlay {
         // (absolute, or escaping the root) is not one this overlay vouches
         // for.
         let directory = if directory.components().next().is_none() {
+            if self.parent_snapshot_config_changed {
+                return true;
+            }
             String::new()
         } else {
             let Some(directory) = normalized_key(directory) else {
@@ -359,7 +397,8 @@ pub(crate) fn ignored_authority_file_is_absent(root: &Path, relative: &Path) -> 
 
 /// `true` when the installed overlay for `root` records a snapshot input
 /// (RIPR-SPEC-0258) in `directory` that differs from `HEAD`, or `directory`
-/// sits in an ignored directory. Without an overlay the working tree matches
+/// sits in an ignored directory. The root also checks its ancestor runner configs.
+/// Without an overlay the working tree matches
 /// `HEAD` for every such file, so this is `false`.
 #[cfg(any(test, feature = "lang-typescript"))]
 pub(crate) fn snapshot_inputs_differ_in(root: &Path, directory: &Path) -> bool {
@@ -367,6 +406,17 @@ pub(crate) fn snapshot_inputs_differ_in(root: &Path, directory: &Path) -> bool {
         slot.borrow()
             .as_ref()
             .is_some_and(|overlay| overlay.snapshot_inputs_differ_in(root, directory))
+    })
+}
+
+/// `true` when the installed overlay for `root` could not verify the
+/// superproject above a submodule checkout (RIPR-SPEC-0258).
+#[cfg(feature = "lang-typescript")]
+pub(crate) fn superproject_unverified(root: &Path) -> bool {
+    CURRENT_OVERLAY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|overlay| overlay.serves(root) && overlay.superproject_unverified)
     })
 }
 
@@ -486,15 +536,7 @@ pub(crate) fn tracked_files_matching(
     // another repository, and a `.git` entry that git does not accept as this
     // directory's own (a stub, a damaged one) would make it answer for a
     // parent. Either is "unknown", never "untracked".
-    if [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-    ]
-    .iter()
-    .any(|name| std::env::var_os(name).is_some())
-    {
+    if crate::git::inherited_repository_selector().is_some() {
         return None;
     }
     let canonical = root.canonicalize().ok()?;
@@ -554,7 +596,7 @@ pub(crate) fn head_regular_file_present(workspace_root: &Path, file: &Path) -> O
         if let Some(content) = overlay.entries.get(&key) {
             return Some(content.is_some());
         }
-        return regular_file_at_head_snapshot(workspace_root, relative);
+        return overlay.regular_file_at_head(&key);
     }
     match lookup(workspace_root, relative) {
         CommittedSourceRead::Committed(_) => Some(true),
@@ -572,18 +614,10 @@ fn worktree_regular_file_present(workspace_root: &Path, relative: &Path) -> Opti
     }
 }
 
-fn regular_file_at_head_snapshot(workspace_root: &Path, relative: &Path) -> Option<bool> {
-    let key = normalized_key(relative)?;
+fn regular_file_at_head_by_path(root: &Path, key: &str) -> Option<bool> {
     let listing = git_bytes(
-        workspace_root,
-        &[
-            "--literal-pathspecs",
-            "ls-tree",
-            "-z",
-            "HEAD",
-            "--",
-            key.as_str(),
-        ],
+        root,
+        &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", key],
         None,
     )
     .ok()?;
@@ -593,6 +627,22 @@ fn regular_file_at_head_snapshot(workspace_root: &Path, relative: &Path) -> Opti
         }
     }
     Some(false)
+}
+
+/// Paths of the regular files `HEAD` holds under `root`, relative to it. A
+/// path that is not UTF-8 is left out: no lookup key can name it, so it must
+/// not fail the answer for every other path.
+fn regular_files_at_head(root: &Path) -> Option<HashSet<String>> {
+    let listing = git_bytes(root, &["ls-tree", "-r", "-z", "HEAD"], None).ok()?;
+    Some(
+        listing
+            .split(|byte| *byte == 0)
+            .filter_map(|record| std::str::from_utf8(record).ok())
+            .filter_map(|record| record.split_once('\t'))
+            .filter(|(meta, _)| meta.split(' ').next().is_some_and(is_regular_file_mode))
+            .map(|(_, path)| path.to_string())
+            .collect(),
+    )
 }
 
 fn read_selected_bytes(
@@ -645,6 +695,9 @@ pub(crate) fn unsupported_head_object(root: &Path, relative: &Path) -> bool {
     })
 }
 
+#[cfg(feature = "lang-typescript")]
+mod snapshot_superproject;
+
 /// Probe `root` for paths that differ from `HEAD` (tracked edits and
 /// untracked adapter-routed files) and load their committed content. Returns
 /// `Ok(None)` when the tree matches `HEAD` for every such path.
@@ -659,39 +712,42 @@ pub(crate) fn probe(
     // `None` is the caller's "no deadline" (`--git-timeout 0`), as for the
     // diff loader; output stays bounded either way.
     let deadline = git_timeout;
-    let status = git_bytes(
-        root,
-        &[
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=all",
-            // Ignored files are listed too (an ignored directory as one
-            // `dir/` record): discovery does not apply `.gitignore`.
-            "--ignored=matching",
-            "--",
-            ".",
-        ],
-        deadline,
-    )?;
-    let records = parse_porcelain_z(&status)?;
-    if records.dirty.is_empty()
+    // A clean top-level checkout still takes only its usual status call.
+    let nested_prefix =
+        if !cfg!(any(test, feature = "lang-typescript")) || root.join(".git").exists() {
+            None
+        } else {
+            Some(repository_prefix(root, deadline)?)
+        };
+    let relative_root = nested_prefix.as_deref().unwrap_or("");
+    let records = status_records(root, relative_root, true, deadline)?;
+    #[cfg(feature = "lang-typescript")]
+    let superproject_unverified = snapshot_superproject::unverified(root, relative_root, deadline);
+    #[cfg(not(feature = "lang-typescript"))]
+    let superproject_unverified = false;
+    if !superproject_unverified
+        && records.dirty.is_empty()
         && records.ignored_files.is_empty()
         && records.ignored_directories.is_empty()
         && records.snapshot_inputs.is_empty()
     {
         return Ok(None);
     }
-    let prefix = String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], deadline)?)
-        .map_err(|_utf8_error| {
-            "committed-source probe: `git rev-parse --show-prefix` returned a non-UTF-8 prefix"
-                .to_string()
-        })?;
-    let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let prefix = match nested_prefix {
+        Some(prefix) => prefix,
+        None => repository_prefix(root, deadline)?,
+    };
+    let parent_snapshot_config_changed = records.snapshot_inputs.iter().any(|name| {
+        !name.starts_with(&prefix)
+            && !name.ends_with(".snap")
+            && Path::new(name)
+                .parent()
+                .is_some_and(|dir| Path::new(&prefix).starts_with(dir))
+    });
     let below_root = |paths: Vec<String>| {
         paths
             .into_iter()
-            .filter_map(|path| path.strip_prefix(prefix).map(str::to_string))
+            .filter_map(|path| path.strip_prefix(prefix.as_str()).map(str::to_string))
             .filter(|path| !path.is_empty())
             .collect::<BTreeSet<_>>()
     };
@@ -724,6 +780,8 @@ pub(crate) fn probe(
         && ignored.files.is_empty()
         && ignored.directories.is_empty()
         && snapshot_inputs.is_empty()
+        && !parent_snapshot_config_changed
+        && !superproject_unverified
     {
         return Ok(None);
     }
@@ -776,7 +834,72 @@ pub(crate) fn probe(
         ignored,
         untracked,
         snapshot_inputs,
+        #[cfg(any(test, feature = "lang-typescript"))]
+        parent_snapshot_config_changed,
+        #[cfg(feature = "lang-typescript")]
+        superproject_unverified,
+        head_regular_files: OnceLock::new(),
     }))
+}
+
+/// The deepest ancestor the TypeScript runner-config walk reads.
+pub(crate) const SNAPSHOT_PARENT_LIMIT: usize = 16;
+
+fn repository_prefix(root: &Path, deadline: Option<Duration>) -> Result<String, CoreError> {
+    let bytes = git_bytes(root, &["rev-parse", "--show-prefix"], deadline)?;
+    let prefix = String::from_utf8(bytes).map_err(|error| {
+        format!(
+            "committed-source probe: `git rev-parse --show-prefix` returned a non-UTF-8 prefix: {error}"
+        )
+    })?;
+    Ok(prefix.trim_end_matches(['\n', '\r']).to_owned())
+}
+
+/// A source probe already covers the local config names through ".".
+/// A superproject probe selects only config names, starting in this directory.
+fn status_records(
+    root: &Path,
+    prefix: &str,
+    include_sources: bool,
+    deadline: Option<Duration>,
+) -> Result<StatusRecords, CoreError> {
+    let parent_specs = parent_snapshot_pathspecs(prefix, !include_sources);
+    let mut args = Vec::new();
+    if !parent_specs.is_empty() {
+        // Our explicit glob pathspecs must work under GIT_LITERAL_PATHSPECS.
+        args.push("--no-literal-pathspecs");
+    }
+    args.extend([
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--",
+    ]);
+    if include_sources {
+        args.push(".");
+    }
+    args.extend(parent_specs.iter().map(String::as_str));
+    let status = git_bytes(root, &args, deadline)?;
+    Ok(parse_porcelain_z(&status)?)
+}
+
+/// Select immediate files, including deleted names absent from read_dir.
+/// The existing snapshot_input predicate decides which returned names count.
+fn parent_snapshot_pathspecs(prefix: &str, include_current: bool) -> Vec<String> {
+    let mut specs = Vec::new();
+    let depth = Path::new(prefix)
+        .components()
+        .count()
+        .min(SNAPSHOT_PARENT_LIMIT);
+    for distance in usize::from(!include_current)..=depth {
+        let parent = "../".repeat(distance);
+        specs.push(format!(":(literal){parent}package.json"));
+        specs.push(format!(":(glob){parent}*.config.*"));
+        specs.push(format!(":(glob){parent}vitest.workspace.*"));
+    }
+    specs
 }
 
 /// Untracked and gitignored files a language adapter routes, root-relative
@@ -939,8 +1062,12 @@ fn is_cargo_build_output(root: &Path, path: &str) -> bool {
 /// tests rebuild `playwright/.cache/` on every run, and `.next/`, `.nuxt/`,
 /// `.svelte-kit/`, `.turbo/`, `.parcel-cache/`, `.vite/` and `.angular/`
 /// hold framework bundles, so advising `git add -f` on them is wrong too.
+/// Report directories count anywhere as well (#20453): `lcov-report/`,
+/// `htmlcov/` and `.nyc_output/` hold the scripts a coverage tool writes. A
+/// `coverage/` or per-target `dist-<name>/` directory counts only at the
+/// root, like `dist`.
 fn is_vendored_dependency_path(path: &str) -> bool {
-    const ANYWHERE: [&str; 14] = [
+    const ANYWHERE: [&str; 17] = [
         "node_modules",
         ".venv",
         "venv",
@@ -955,10 +1082,15 @@ fn is_vendored_dependency_path(path: &str) -> bool {
         ".parcel-cache",
         ".vite",
         ".angular",
+        "lcov-report",
+        "htmlcov",
+        ".nyc_output",
     ];
     let mut components = path.split('/').filter(|part| !part.is_empty());
+    // `dist-tools.ts` is a file at the root, not an output directory.
     if let Some(first) = components.clone().next()
-        && (first == "dist" || first == "build")
+        && (matches!(first, "dist" | "build" | "coverage")
+            || (first.starts_with("dist-") && !first.contains('.')))
     {
         return true;
     }
@@ -1174,15 +1306,19 @@ fn cargo_authority_input(path: &[u8]) -> bool {
         return false;
     };
     let path = Path::new(path);
-    path.file_name()
-        .is_some_and(|name| name == "Cargo.toml" || name == ".cargo")
-        || (path
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == ".cargo")
-            && path
-                .file_name()
-                .is_some_and(|name| name == "config" || name == "config.toml"))
+    // The toolchain files select the compiler Cargo runs (#19134 row 6).
+    path.file_name().is_some_and(|name| {
+        name == "Cargo.toml"
+            || name == ".cargo"
+            || name == "rust-toolchain.toml"
+            || name == "rust-toolchain"
+    }) || (path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == ".cargo")
+        && path
+            .file_name()
+            .is_some_and(|name| name == "config" || name == "config.toml"))
 }
 
 /// A file the TypeScript committed-snapshot reading reads (a `.ts` or `.js`

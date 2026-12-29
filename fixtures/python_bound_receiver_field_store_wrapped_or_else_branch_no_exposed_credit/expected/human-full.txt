@@ -54,7 +54,8 @@ Repair placement
   suggested file: tests/test_ledger.py
   suggested test: test_add_returns_the_amount
   pytest node: tests/test_ledger.py::test_add_returns_the_amount
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input && python -m pytest tests/test_ledger.py::test_add_returns_the_amount) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input && python -m pytest tests/test_ledger.py::test_add_returns_the_amount)
+  verify confidence: high
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/diff.patch --mode fast probe:app_ledger.py:python_preview:f8c2bd46
@@ -92,16 +93,17 @@ Evidence
   - related test tests/test_ledger.py:10 test_take_returns_the_amount uses strong exact value oracle: assert ledger.take(3) == 3; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `take`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `take`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_take_returns_the_amount` (tests/test_ledger.py:10); if it still passes, check that a test runs `take`, and add an assertion that fails when the line is wrong
 
 Repair placement
   suggested file: tests/test_ledger.py
   suggested test: test_take_returns_the_amount
   pytest node: tests/test_ledger.py::test_take_returns_the_amount
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input && python -m pytest tests/test_ledger.py::test_take_returns_the_amount) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input && python -m pytest tests/test_ledger.py::test_take_returns_the_amount)
+  verify confidence: high
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/diff.patch --mode fast probe:app_ledger.py:python_preview:293922d0
   ripr context --root <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/diff.patch --mode fast --at probe:app_ledger.py:python_preview:293922d0
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

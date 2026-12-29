@@ -314,6 +314,9 @@ struct ConfigHiding {
     /// A nested package tsconfig that extends, references or sets `paths`
     /// remaps only files beneath its own directory (relative, `/`-separated).
     dirs: Vec<String>,
+    /// A runner config names a custom resolver, which can load any module for
+    /// any specifier.
+    resolver: bool,
 }
 
 impl ConfigHiding {
@@ -321,6 +324,7 @@ impl ConfigHiding {
         Self {
             everywhere: true,
             dirs: Vec::new(),
+            resolver: false,
         }
     }
 }
@@ -347,6 +351,12 @@ pub(super) fn import_may_be_remapped(
 pub(super) fn has_hidden_resolution(root: &Path, alias_map: Option<&TsAliasMap>) -> bool {
     let hiding = resolution_config_hides_imports(root, alias_map);
     hiding.everywhere || !hiding.dirs.is_empty()
+}
+
+/// [`has_hidden_resolution`], or a custom resolver in a runner config.
+pub(super) fn runner_may_remap(root: &Path, alias_map: Option<&TsAliasMap>) -> bool {
+    let hiding = resolution_config_hides_imports(root, alias_map);
+    hiding.everywhere || hiding.resolver || !hiding.dirs.is_empty()
 }
 
 /// Config that lets a bare or relative specifier resolve somewhere the import
@@ -400,6 +410,7 @@ fn resolution_config_hides_imports(root: &Path, alias_map: Option<&TsAliasMap>) 
             if ALWAYS.iter().any(|marker| text.contains(marker)) || mentions_alias_key(&text) {
                 return ConfigHiding::everywhere();
             }
+            hiding.resolver |= !is_ts_config && names_custom_resolver(&text);
             if is_ts_config {
                 // TypeScript decodes JSONC keys, including `\u` escapes. The
                 // alias loader does too, so a raw spelling check could hide a
@@ -605,8 +616,20 @@ fn mentions_alias_key(text: &str) -> bool {
     })
 }
 
+/// Whether `text` names Jest's `resolver` (a key or `--resolver`) or a Vite
+/// plugin's `resolveId`. A longer name such as `eslint-import-resolver-node`
+/// is a package.
+fn names_custom_resolver(text: &str) -> bool {
+    let joins = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '-');
+    text.contains("--resolver")
+        || text.contains("resolveId")
+        || text.match_indices("resolver").any(|(at, word)| {
+            !text[..at].ends_with(joins) && !text[at + word.len()..].starts_with(joins)
+        })
+}
+
 /// Build, transpile and test-runner configs that can alias module names.
-fn is_tool_config(name: &str) -> bool {
+pub(super) fn is_tool_config(name: &str) -> bool {
     [
         "babel.config",
         ".babelrc",
@@ -630,7 +653,7 @@ fn is_tool_config(name: &str) -> bool {
 
 /// `dir` joined with a relative `specifier`, with `.` and `..` resolved.
 /// `None` when the specifier climbs above the workspace root.
-fn join_normalized(dir: &str, specifier: &str) -> Option<String> {
+pub(super) fn join_normalized(dir: &str, specifier: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split('/').filter(|part| !part.is_empty()).collect();
     for part in specifier.split('/') {
         match part {

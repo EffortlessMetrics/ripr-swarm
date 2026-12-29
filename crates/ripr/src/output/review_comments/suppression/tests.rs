@@ -11,6 +11,7 @@ use crate::analysis::test_grip_evidence::TestGripEvidence;
 use crate::domain::{Confidence, StageEvidence, StageState};
 use crate::output::suppressions::{CheckSuppressionCandidate, SuppressionEntry};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -42,6 +43,7 @@ fn seam_at(owner: &str, line: usize) -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: SeamGripClass::WeaklyGripped,

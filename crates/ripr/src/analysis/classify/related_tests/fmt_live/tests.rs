@@ -338,3 +338,46 @@ fn a_called_closure_and_a_mentioned_nested_fn_stay_live() {
     let flags = dead_flags_of(body);
     assert!(flags.iter().all(|dead| !dead), "{flags:?}");
 }
+
+#[test]
+fn a_stringify_argument_is_dead() {
+    for body in [
+        "let _ = stringify!(m.to_string());",
+        "let _ = stringify![format!(\"{}\", m)];",
+        "let _ = stringify! { m.to_string() };",
+        "let _ = std::stringify!(m.to_string());",
+        "let _ = ::core::stringify!(m.to_string());",
+    ] {
+        assert!(
+            !live(body).contains("to_string") && !live(body).contains("format"),
+            "{body}"
+        );
+        assert_eq!(live(body).len(), body.len(), "{body}");
+    }
+    // Code beside the macro, and the macro name itself, stay live.
+    let out = live("let _ = (stringify!(a.to_string()), b.to_string());");
+    assert!(
+        !out.contains("a.to_string") && out.contains("b.to_string"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_stringify_from_another_path_or_in_a_string_stays_live() {
+    for body in [
+        "let _ = my::stringify!(m.to_string());",
+        "let _ = a::std::stringify!(m.to_string());",
+        "let _ = mystringify!(m.to_string());",
+        "let s = \"stringify!(\"; m.to_string();",
+    ] {
+        assert_eq!(live(body), body, "{body}");
+    }
+}
+
+#[test]
+fn a_changed_fmt_line_inside_stringify_is_dead() {
+    let body = "fn fmt() {\n    let _ = stringify!(\n        a()\n    );\n    b();\n}";
+    let flags = dead_flags_of(body);
+    assert_eq!(flags.get(2), Some(&true), "{flags:?}");
+    assert_eq!(flags.get(4), Some(&false), "{flags:?}");
+}

@@ -33,6 +33,12 @@ pub(super) struct ValidatedGapArtifactCommon {
     pub(super) related_paths: Vec<String>,
     pub(super) static_limit_kinds: Vec<String>,
     pub(super) has_text_static_limit: bool,
+    /// Root-relative directory the first verify command runs from for a
+    /// nested project (#18020); absent when it runs from the selected root.
+    pub(super) verify_cwd: Option<String>,
+    /// The repair kind of the gap `identities().first()` names, when the
+    /// report carries one per gap (#20523).
+    pub(super) repair_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -182,8 +188,16 @@ impl ValidatedGapArtifact {
         self.common().gap_state.as_deref()
     }
 
+    pub(super) fn repair_kind(&self) -> Option<&str> {
+        self.common().repair_kind.as_deref()
+    }
+
     pub(super) fn related_paths(&self) -> &[String] {
         &self.common().related_paths
+    }
+
+    pub(super) fn verify_cwd(&self) -> Option<&str> {
+        self.common().verify_cwd.as_deref()
     }
 
     pub(super) fn verify_commands(&self) -> &[String] {
@@ -801,6 +815,7 @@ fn validate_first_useful_action(
     Ok(PendingGapArtifact::FirstUsefulAction(
         ValidatedFirstUsefulActionArtifact {
             common: ValidatedGapArtifactCommon {
+                repair_kind: None,
                 root: report_root.map(ToOwned::to_owned),
                 language: language_from_value(artifact)?,
                 language_status: language_status_from_value(artifact)?,
@@ -811,6 +826,7 @@ fn validate_first_useful_action(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: verify_cwd_from_sources(&[selected, target, Some(artifact)]),
             },
             identity,
             verify_commands,
@@ -819,6 +835,21 @@ fn validate_first_useful_action(
             receipt_command_specs,
         },
     ))
+}
+
+/// The rows with the first one that offers a repair moved to the front. The
+/// editor's status reads the first identity, repair kind, file and commands
+/// of a report as one gap, but a row with nothing to repair carries no
+/// receipt command, so in file order those firsts could name different gaps
+/// (#20523). The other rows keep their order.
+fn offered_first(rows: &[Value], offers: impl Fn(&Value) -> bool) -> impl Iterator<Item = &Value> {
+    let lead = rows.iter().position(offers);
+    lead.and_then(|lead| rows.get(lead)).into_iter().chain(
+        rows.iter()
+            .enumerate()
+            .filter(move |(index, _)| Some(*index) != lead)
+            .map(|(_, row)| row),
+    )
 }
 
 fn validate_gap_decision_ledger(
@@ -842,7 +873,24 @@ fn validate_gap_decision_ledger(
     let mut language_status = None;
     let mut has_actionable_record = false;
     let mut no_action_records = 0usize;
-    for record in records {
+    let mut verify_cwd = None;
+    let mut repair_kind = None;
+    for record in offered_first(records, |record| {
+        record_is_actionable_for_editor(record)
+            && record
+                .get("receipt_command")
+                .and_then(Value::as_str)
+                .is_some()
+            && record
+                .get("verification_commands")
+                .and_then(Value::as_array)
+                .is_some_and(|commands| commands.iter().any(Value::is_string))
+    }) {
+        if identities.is_empty() {
+            repair_kind = path_value(Some(record), &["repair_route", "route_kind"])
+                .and_then(Value::as_str)
+                .and_then(non_empty);
+        }
         identities.push(
             identity_from_sources(&[Some(record)]).ok_or(GapArtifactRejection::MissingIdentity)?,
         );
@@ -874,6 +922,11 @@ fn validate_gap_decision_ledger(
             .get("verification_commands")
             .and_then(Value::as_array)
         {
+            // The top packet prints the first verify command, so it carries
+            // the cwd of the first record that contributes one (#18020).
+            if verify_cwd.is_none() && commands.iter().any(Value::is_string) {
+                verify_cwd = verify_cwd_from_sources(&[Some(record)]);
+            }
             verify_commands.extend(
                 commands
                     .iter()
@@ -902,6 +955,7 @@ fn validate_gap_decision_ledger(
     };
     Ok(PendingGapArtifact::GapDecisionLedger {
         common: ValidatedGapArtifactCommon {
+            repair_kind,
             root: report_root.map(ToOwned::to_owned),
             language,
             language_status,
@@ -909,6 +963,7 @@ fn validate_gap_decision_ledger(
             related_paths,
             static_limit_kinds: Vec::new(),
             has_text_static_limit: false,
+            verify_cwd,
         },
         identities,
         verify_commands,
@@ -946,8 +1001,26 @@ fn validate_actionable_gaps(
     let mut language_status = None;
     let mut has_actionable_packet = false;
     let mut no_action_packets = 0usize;
+    let mut verify_cwd = None;
 
-    for packet in packets {
+    let mut repair_kind = None;
+
+    for packet in offered_first(packets, |packet| {
+        packet_is_actionable(packet)
+            && packet
+                .get("verify_command")
+                .and_then(Value::as_str)
+                .is_some()
+            && packet
+                .get("receipt_command_or_path")
+                .and_then(Value::as_str)
+                .is_some_and(looks_like_command_payload)
+    }) {
+        if identities.is_empty() {
+            repair_kind = path_value(Some(packet), &["repair_kind"])
+                .and_then(Value::as_str)
+                .and_then(non_empty);
+        }
         let packet_language = language_from_actionable_packet(packet)?;
         let packet_language_status = language_status_from_actionable_packet(packet)?;
         validate_actionable_packet_languages(context, packet)?;
@@ -1014,6 +1087,9 @@ fn validate_actionable_gaps(
         related_paths.extend(actionable_packet_related_paths(packet));
         if let Some(command) = path_value(Some(packet), &["verify_command"]).and_then(Value::as_str)
         {
+            if verify_cwd.is_none() {
+                verify_cwd = verify_cwd_from_sources(&[Some(packet)]);
+            }
             verify_commands.push(command.to_string());
         }
         if let Some(receipt) = path_value(Some(packet), &["receipt_command_or_path"])
@@ -1053,6 +1129,7 @@ fn validate_actionable_gaps(
 
     Ok(PendingGapArtifact::ActionableGaps {
         common: ValidatedGapArtifactCommon {
+            repair_kind,
             root: report_root.map(ToOwned::to_owned),
             language,
             language_status,
@@ -1060,6 +1137,7 @@ fn validate_actionable_gaps(
             related_paths,
             static_limit_kinds: Vec::new(),
             has_text_static_limit: false,
+            verify_cwd,
         },
         identities,
         verify_commands,
@@ -1492,6 +1570,7 @@ fn validate_evidence_record(
     Ok(PendingGapArtifact::EvidenceRecord(
         ValidatedEvidenceRecordArtifact {
             common: ValidatedGapArtifactCommon {
+                repair_kind: None,
                 root: report_root.map(ToOwned::to_owned),
                 language: language_from_value(artifact)?,
                 language_status: language_status_from_value(artifact)?,
@@ -1501,6 +1580,7 @@ fn validate_evidence_record(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: verify_cwd_from_sources(&[canonical_item, Some(artifact)]),
             },
             identity,
             verify_commands,
@@ -1525,6 +1605,7 @@ fn validate_agent_receipt(
     Ok(PendingGapArtifact::AgentReceipt(
         ValidatedAgentReceiptArtifact {
             common: ValidatedGapArtifactCommon {
+                repair_kind: None,
                 root: report_root.map(ToOwned::to_owned),
                 language: language_from_value(artifact)?,
                 language_status: language_status_from_value(artifact)?,
@@ -1535,6 +1616,7 @@ fn validate_agent_receipt(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: None,
             },
             identity,
         },
@@ -1558,8 +1640,12 @@ fn command_specs_from_value(
 }
 
 /// Return only the typed routes already validated from the matched snapshot
-/// artifact. Request-side diagnostic data is never authoritative here.
-pub(super) fn command_specs_for_projection(artifact: &ValidatedGapArtifact) -> Option<Value> {
+/// artifact, with their displays bound to `root` (#4001). Request-side
+/// diagnostic data is never authoritative here.
+pub(super) fn command_specs_for_projection(
+    root: &Path,
+    artifact: &ValidatedGapArtifact,
+) -> Option<Value> {
     let verify = artifact.verify_command_specs();
     let receipt = artifact.receipt_command_specs();
     validate_typed_command_specs(verify, crate::domain::CommandRole::Verify).ok()?;
@@ -1567,10 +1653,40 @@ pub(super) fn command_specs_for_projection(artifact: &ValidatedGapArtifact) -> O
     if verify.is_empty() || receipt.is_empty() {
         return None;
     }
+    let verify = bound_command_specs(root, verify)?;
+    let receipt = bound_command_specs(root, receipt)?;
     Some(serde_json::json!({
-        "verify": command_spec_collection_value(verify),
-        "receipt": command_spec_collection_value(receipt),
+        "verify": command_spec_collection_value(&verify),
+        "receipt": command_spec_collection_value(&receipt),
     }))
+}
+
+/// Bind one recorded command to the selected root (#4001), or `None` when it
+/// is unsafe or names another root. The binder returns an unsafe payload
+/// unchanged, so safety is checked first.
+pub(super) fn bound_editor_command(root: &Path, command: &str) -> Option<String> {
+    editor_command_is_safe(root, command)
+        .then(|| bind_portable_command(root, command))
+        .flatten()
+}
+
+/// One typed route with its display bound to `root` (#4001). Only the display
+/// changes: the argv, working directory and expected writes stay portable, so
+/// relocated checkouts keep one route identity. `None` when the display cannot
+/// be bound, or the spec no longer validates once bound.
+pub(super) fn bound_command_spec(root: &Path, spec: &CommandSpec) -> Option<CommandSpec> {
+    let mut bound = spec.clone();
+    bound.display = bound_editor_command(root, &spec.display)?;
+    bound.validate().is_ok().then_some(bound)
+}
+
+/// Every route bound to `root`, or `None` when one of them cannot be: a
+/// partial set would read as the whole recorded route.
+pub(super) fn bound_command_specs(root: &Path, specs: &[CommandSpec]) -> Option<Vec<CommandSpec>> {
+    specs
+        .iter()
+        .map(|spec| bound_command_spec(root, spec))
+        .collect()
 }
 
 fn command_spec_collection_value(specs: &[CommandSpec]) -> Value {
@@ -1846,6 +1962,19 @@ fn string_values(values: &[Option<&Value>]) -> Vec<String> {
         .collect()
 }
 
+/// The nested-project directory a record's verify command runs from, in the
+/// spellings producers use: a top-level `verify_cwd` (gap ledger, seam
+/// packets), a repair card's `verify_cwd`, or a card's `verify.cwd` (#18020).
+fn verify_cwd_from_sources(sources: &[Option<&Value>]) -> Option<String> {
+    [
+        &["verify_cwd"][..],
+        &["repair_card", "verify_cwd"][..],
+        &["verify", "cwd"][..],
+    ]
+    .iter()
+    .find_map(|path| string_from_sources(sources, path))
+}
+
 fn string_from_sources(sources: &[Option<&Value>], path: &[&str]) -> Option<String> {
     sources
         .iter()
@@ -1901,7 +2030,14 @@ pub(super) fn command_payload_is_safe(root: &Path, command: &str) -> bool {
 /// (#8153).
 fn command_payload_is_safe_for(root: &Path, command: &str, windows: bool) -> bool {
     let trimmed = command.trim();
-    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+    // Control and invisible formatting characters act on the terminal the
+    // command is pasted into, or hide part of it from the reader; no producer
+    // writes one.
+    if trimmed.is_empty()
+        || trimmed.chars().any(|character| {
+            character == '\n' || crate::agent::loop_commands::needs_terminal_escape(character)
+        })
+    {
         return false;
     }
     let Some(trimmed) = strip_workspace_redirect_for(root, trimmed, windows) else {
@@ -1993,6 +2129,16 @@ pub(super) fn workspace_root_flag_for(root: &Path, windows: bool) -> Option<Stri
 /// the existing tokenizer so a Linux run can prove both hosts (#8153).
 fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Option<String> {
     let trimmed = command.trim();
+    // The `'\''` apostrophe escape is a bash quoting construct no Windows
+    // console reads either, and the token scan cannot follow it on any
+    // host, so a command carrying it is withheld rather than guessed at
+    // (#8509). Detect it on the raw spelling, ahead of the safety check:
+    // under Windows literal-`\` tokenization the idiom unbalances the quote
+    // walk (its closer reads as an opener), so the token scan cannot be
+    // the detector there.
+    if trimmed.contains("'\\''") {
+        return None;
+    }
     if !command_payload_is_safe_for(root, trimmed, windows) {
         return Some(command.to_string());
     }
@@ -2007,14 +2153,14 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
     // inside a quoted argument (a recorded `--verify-command '...'`) is data.
     // A whole token written `'.'` is the same root once the shell unquotes it.
     // The bash token scan does not decode `\` escapes (a producer's `'\''` for
-    // an apostrophe reopens a quote), so a body carrying one is not split: its
-    // `--root .` route, if any, is withheld rather than guessed at. The
-    // Windows console form treats `\` as a literal separator, so a plain
-    // separator backslash does not trigger this withhold there (#8153). The
-    // `'\''` apostrophe escape is a bash quoting construct no Windows console
-    // reads either, and the scan cannot follow it on any host, so a body
-    // carrying it is withheld on both (#8509).
-    if body.contains('\\') && (!windows || body.contains("'\\''")) {
+    // an apostrophe reopens a quote), so a bash body carrying one is not
+    // split here: its `--root .` route, if any, is withheld rather than
+    // guessed at. Windows bodies skip this branch and read the same
+    // literal-`\` tokens in the dot scan below (#8153); the `'\''`
+    // apostrophe escape is a bash quoting construct no Windows console
+    // reads either, and it is withheld up front on the raw spelling (#8509),
+    // so this branch needs no idiom clause.
+    if body.contains('\\') && !windows {
         // Literal forms catch producer `--root .` / simply quoted `.`. Mixed-quote
         // spellings such as `"--root"'' .` are not those substrings, so also
         // consult the same unquoted tokens `command_payload_is_safe` uses.
@@ -2479,6 +2625,12 @@ fn windows_console_words_allowing_quoted_operators(command: &str) -> Vec<String>
                 current.push('"');
                 let _ = chars.next();
             }
+            // This walk is Windows-only (see `command_tokens_for`): the
+            // console keeps an unquoted backslash literal, matching
+            // `shell_words_for(..., true)`, so a pasted native path stays
+            // one token. The `escaped` state survives only for parity with
+            // that parser's shape; no arm sets it on this host.
+            (None, '\\') => current.push(character),
             (_, '\\') => escaped = true,
             (Some(active), value) if value == active => quote = None,
             (Some(_), value) => current.push(value),
@@ -2543,7 +2695,7 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         [
             ".venv/bin/python" | "venv/bin/python",
             "-m",
-            "pytest",
+            "pytest" | "unittest",
             arguments @ ..,
         ] => Some(arguments),
         // TypeScript verify commands (RIPR-SPEC-0085). Package scripts first,
@@ -2557,11 +2709,19 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         | ["pnpm", "exec", binary @ ..]
         | ["bun", "run", binary @ ..]
         | ["yarn", binary @ ..] => match binary {
-            // The one option a producer emits: a single-file Jest run turns
-            // coverage off so a global threshold cannot fail it (#17346).
-            ["jest", "--coverage=false", arguments @ ..]
+            // The two options a producer emits: a single-file Jest run turns
+            // coverage off so a global threshold cannot fail it (#17346), and
+            // names a path Jest would misread as a pattern literally (#20657).
+            [
+                "jest",
+                "--coverage=false",
+                "--runTestsByPath",
+                arguments @ ..,
+            ]
+            | ["jest", "--coverage=false", arguments @ ..]
             | ["jest" | "ava" | "mocha", arguments @ ..]
-            | ["vitest", "run", arguments @ ..] => Some(arguments),
+            | ["vitest", "run", arguments @ ..]
+            | ["vp", "test", "run", arguments @ ..] => Some(arguments),
             _ => None,
         },
         _ => None,
@@ -2674,6 +2834,20 @@ fn known_static_limit_kind(kind: &str) -> bool {
         StaticLimitKind::RustGatedDoctestUnread,
         StaticLimitKind::RustUnownedLiteralReaderUnresolved,
         StaticLimitKind::TestActivationUnresolved,
+        StaticLimitKind::GoBuildContextUnresolved,
+        StaticLimitKind::GoModuleGraphUnresolved,
+        StaticLimitKind::GoInterfaceDispatch,
+        StaticLimitKind::GoFunctionValue,
+        StaticLimitKind::GoCgoBoundary,
+        StaticLimitKind::GoAssemblyOrLinkname,
+        StaticLimitKind::GoConcurrencyObserver,
+        StaticLimitKind::GoDynamicTableOrSubtest,
+        StaticLimitKind::GoTestmainGate,
+        StaticLimitKind::GoExcludedByContext,
+        StaticLimitKind::GoTransitiveHelperUnresolved,
+        StaticLimitKind::GoCustomCmpOptions,
+        StaticLimitKind::GoTestVariantAmbiguous,
+        StaticLimitKind::GoTestRunnerUnavailable,
     ]
     .iter()
     .any(|known| known.as_str() == kind)

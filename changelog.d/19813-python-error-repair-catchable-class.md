@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Python: when a changed raise is only weakly checked, the suggested test to strengthen is no longer one whose `pytest.raises` or `assertRaises` expects only builtin classes that cannot catch the raised builtin, such as `pytest.raises(IndexError)` around a changed `raise ValueError(...)`. The card names a test that can catch it, or gives no existing test to strengthen when none can (#19813).

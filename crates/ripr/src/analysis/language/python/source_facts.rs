@@ -1,10 +1,11 @@
 use super::admission::PythonAdmissionContext;
 use super::module_constants::{
-    module_literal_constants, module_object_bindings, with_module_rebinding,
+    module_constants_with_arithmetic, module_object_bindings, with_module_rebinding,
 };
 use super::owners_tests::{
-    TestImportContext, collect_imports_from_statements, collect_owners_from_statements,
-    collect_tests_from_statements, module_owner,
+    TestImportContext, collect_exported_mixin_tests, collect_imports_from_statements,
+    collect_owners_from_statements, collect_tests_from_statements, imported_mixin_uses,
+    module_owner,
 };
 use super::source_utils::{
     SourceText, is_test_file, line_for_range_end, line_for_range_start, text_for_range,
@@ -75,6 +76,19 @@ pub(super) struct PythonSourceFacts {
     /// again for them.
     #[serde(default)]
     pub(super) derived_bindings: Option<super::derived_expectation::FileBindings>,
+    /// A test file's uncollected top-level classes' `test*` members, read as
+    /// tests of that class for a consumer in a sibling module
+    /// (`imported_mixins.rs`, #17852). Never tests of this file on their own.
+    #[serde(default)]
+    pub(super) exported_mixin_tests: Vec<PythonTest>,
+    /// The classes of `exported_mixin_tests` that override what the runner
+    /// calls (`mixin_run_hooks.rs`).
+    #[serde(default)]
+    pub(super) overriding_mixins: Vec<String>,
+    /// A test file's `TestCase` classes whose first opaque base a `from`
+    /// import binds (`imported_mixins.rs`, #17852).
+    #[serde(default)]
+    pub(super) imported_mixin_uses: Vec<super::imported_mixins::PythonImportedMixinUse>,
     /// What this non-test module's own level proves about route
     /// applications: factories and router inclusions (`route_apps.rs`,
     /// #14144/#14145). Default for a test file or one that does not parse.
@@ -656,19 +670,25 @@ pub(super) fn source_facts_syntax_parse_error(
 /// [`extract_source_facts`] for a workspace file the foreign index will read:
 /// also lexes the source as written for that index (#10914).
 pub(super) fn extract_workspace_source_facts(file: &Path, source: &str) -> PythonSourceFacts {
-    let mut facts = extract_source_facts_with(file, source, true);
+    let mut facts = extract_source_facts_with(file, source, true, true);
     facts.foreign_lexes = Some(super::module_value::ForeignLexes::of(source));
     facts
 }
 
 pub(super) fn extract_source_facts(file: &Path, source: &str) -> PythonSourceFacts {
-    extract_source_facts_with(file, source, false)
+    extract_source_facts_with(file, source, false, true)
 }
 
 /// `workspace` also answers the star-export questions of the file's public
 /// owners from this parse, which the workspace re-export pass would otherwise
-/// parse the file again for.
-fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> PythonSourceFacts {
+/// parse the file again for. `inline` reads a test's calls of its file's own
+/// helpers as the helpers' statements; a source written that way is final.
+fn extract_source_facts_with(
+    file: &Path,
+    source: &str,
+    workspace: bool,
+    inline: bool,
+) -> PythonSourceFacts {
     let mut snapshot = PythonSourceFacts {
         file: file.to_path_buf(),
         language: DomainLanguageId::Python.as_str(),
@@ -676,7 +696,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         tests: Vec::new(),
         fixtures: Vec::new(),
         fixture_side_effects: super::fixtures::FixtureSideEffects::default(),
-        substitution_scope: super::fixture_substitution::SubstitutionScope::default(),
+        substitution_scope: super::fixture_substitution::SubstitutionScope::unparsed(),
         helper_module: super::helper_assertions::PythonHelperModule::default(),
         conftest_implicit_setup: false,
         conftest_declares_fixture_or_hook: false,
@@ -689,6 +709,9 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         star_facts: None,
         module_attribute_writes: Vec::new(),
         derived_bindings: None,
+        exported_mixin_tests: Vec::new(),
+        overriding_mixins: Vec::new(),
+        imported_mixin_uses: Vec::new(),
         route_apps: super::route_apps::RouteAppFacts::default(),
         generated_machines: Vec::new(),
     };
@@ -722,13 +745,54 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     // helper's asserts (#9636); extract from the rewritten source, which keeps
     // every line number. The foreign index reads the file as written, so the
     // assigned attributes stay those of the original source.
-    if is_test_file(file)
+    if inline
+        && is_test_file(file)
         && let Some(inlined) = super::helper_inline::inline_test_helpers(source, &module.body)
         // Defence in depth: a rewrite that fails to parse degrades to the
         // original source (unknown), never to a file with no tests.
-        && matches!(parse_module_result(file, &inlined), Ok(Mod::Module(_)))
+        && let Ok(Mod::Module(inlined_module)) = parse_module_result(file, &inlined)
     {
-        let mut rewritten = extract_source_facts(file, &inlined);
+        let mut rewritten = extract_source_facts_with(file, &inlined, false, false);
+        // A class of another file that inherits these tests may define their
+        // `self.` helper again.
+        let mixins: std::collections::BTreeSet<String> = rewritten
+            .exported_mixin_tests
+            .iter()
+            .filter_map(|test| test.qualified_name.split_once('.'))
+            .map(|(class, _)| class.to_string())
+            .collect();
+        if !mixins.is_empty() {
+            let kept = super::helper_inline::inline_outside(source, &module.body, &mixins);
+            let kept = kept.as_deref().unwrap_or(source);
+            if kept != inlined {
+                rewritten.exported_mixin_tests =
+                    extract_source_facts_with(file, kept, false, false).exported_mixin_tests;
+            }
+        }
+        // A test whose helper call was inlined no longer spells the helper;
+        // read the file as written so it keeps the helper reach (#19567).
+        for test in &mut rewritten.tests {
+            test.constant_rebinding.helper_reach_inlined = !test.constant_rebinding.implicit_reach;
+        }
+        super::admission::mark_helper_reach(source, &module.body, &mut rewritten.tests);
+        // The body of a helper read whole into its tests spells their calls again.
+        let read = super::helper_inline::helpers_read_whole(
+            (source, &module.body),
+            (&inlined, &inlined_module.body),
+        );
+        if !read.is_empty() {
+            let names = super::constant_arithmetic::names_outside_tests_and(
+                &inlined,
+                &inlined_module.body,
+                &read,
+            )
+            .map(std::sync::Arc::new);
+            let others = super::admission::module_helpers_but(&inlined_module.body, &read);
+            for test in &mut rewritten.tests {
+                test.constant_rebinding.names_outside_read_helpers = names.clone();
+                test.constant_rebinding.helper_reach_inlined |= !others;
+            }
+        }
         rewritten.assigned_attributes = snapshot.assigned_attributes;
         rewritten.module_attribute_writes = snapshot.module_attribute_writes;
         // The re-export pass reads the file as written.
@@ -740,8 +804,18 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 Some(&module.body),
                 &mut rewritten.tests,
             );
+            super::known_equality_helpers::prove_known_equality_helpers(
+                source,
+                Some(&module.body),
+                &mut rewritten.exported_mixin_tests,
+            );
+            // The names a helper's statements bind in a test are in the
+            // rewritten source alone.
             rewritten.derived_bindings =
-                Some(super::derived_expectation::FileBindings::read(&module.body));
+                Some(super::derived_expectation::FileBindings::read_inlined(
+                    &inlined_module.body,
+                    inlined,
+                ));
         }
         return rewritten;
     }
@@ -763,7 +837,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         module_range,
     );
 
-    let module_constants = module_literal_constants(source, &module.body);
+    let module_constants = module_constants_with_arithmetic(source, &module.body);
     collect_owners_from_statements(
         file,
         source,
@@ -774,10 +848,15 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &module_constants,
         &mut snapshot.owners,
     );
-    let module_objects = module_object_bindings(source, &module.body);
-    let module_rebound_names = super::module_constants::module_rebound_names(source, &module.body);
+    // One list each for the module, shared by every owner of it (#20855).
+    let module_objects = std::sync::Arc::new(module_object_bindings(source, &module.body));
+    let module_rebound_names = std::sync::Arc::new(super::module_constants::module_rebound_names(
+        source,
+        &module.body,
+    ));
     let import_time_called =
         super::related_tests::import_time_calls::import_time_called_functions(&module.body);
+    let callbacks = super::module_constants::literal_setattr_callbacks(source, &module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
@@ -785,6 +864,19 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
         owner.class_facts.import_time_called =
             owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
+        owner.class_facts.literal_setattr_callback =
+            owner.qualified_name == owner.name && callbacks.contains(&owner.name);
+    }
+    // #18358: a name dispatch is read only where `getattr` is the builtin.
+    if snapshot
+        .owners
+        .iter()
+        .any(|owner| !owner.same_class_dispatch.is_empty())
+        && !super::module_constants::ModuleBindingFacts::of(source, &module.body).unbound("getattr")
+    {
+        for owner in &mut snapshot.owners {
+            owner.same_class_dispatch.clear();
+        }
     }
     let value_tables: std::collections::HashMap<String, Vec<String>> =
         super::module_callees::module_value_tables(&module.body)
@@ -811,6 +903,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     let receiver_callees = super::receiver_attribute_calls::receiver_method_callees(
         &module.body,
         &module_rebound_names,
+        &imports,
     );
     if !receiver_callees.is_empty() {
         let mut names: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -837,6 +930,12 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             }
         }
     }
+    // The enclosing class's routes into a nested class's methods (#20581).
+    super::same_class_callees::nested_class::apply_nested_class_entries(
+        &module.body,
+        snapshot.assigned_attributes.as_deref().unwrap_or_default(),
+        &mut snapshot.owners,
+    );
     super::blueprint_prefix::apply_blueprint_prefixes(
         &module.body,
         &module_rebound_names,
@@ -857,6 +956,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         );
     }
     mark_rebound_decorators(source, &mut snapshot.owners);
+    super::decorator_guidance::mark_pydantic_validators(source, &module.body, &mut snapshot.owners);
     super::cli_subcommand::mark_cli_subcommands(
         source,
         &module.body,
@@ -867,32 +967,76 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         .owners
         .push(module_owner(file, source, module_range, &imports));
     let module_values = super::module_constants::module_stable_names(source, &module.body);
+    let admission = PythonAdmissionContext::of_module(&module.body, &imports, &dotted_dir(file))
+        .with_swallowing_wrappers(source, &module.body, &imports);
+    let module_import_context = TestImportContext {
+        body: &imports,
+        definition: &[],
+        module_values: &module_values,
+        standard_unittest_root: None,
+        almost_unittest_root: None,
+        subclassed: false,
+        async_case: false,
+        admission: &admission,
+    };
     collect_tests_from_statements(
         file,
         source,
         &module.body,
         None,
         false,
-        TestImportContext {
-            body: &imports,
-            definition: &[],
-            module_values: &module_values,
-            standard_unittest_root: None,
-            almost_unittest_root: None,
-            subclassed: false,
-            async_case: false,
-            admission: &PythonAdmissionContext::of_module(
-                &module.body,
-                &imports,
-                &dotted_dir(file),
-            )
-            .with_swallowing_wrappers(source, &module.body, &imports),
-        },
+        module_import_context,
         &mut snapshot.tests,
     );
+    super::owners_tests::apply_replaced_checks(source, &module.body, &mut snapshot.tests);
+    // A sibling module's class may inherit this module's mixins (#17852).
+    // Their tests take every module-level pass below with this module's own
+    // tests, then move to `exported_mixin_tests` at the end.
+    let own_tests = snapshot.tests.len();
+    let mut exported_names = Vec::new();
     if is_test_file(file) {
+        collect_exported_mixin_tests(
+            file,
+            source,
+            &module.body,
+            module_import_context,
+            &mut snapshot.tests,
+            &mut snapshot.overriding_mixins,
+        );
+        exported_names = snapshot.tests[own_tests..]
+            .iter()
+            .map(|test| test.qualified_name.clone())
+            .collect();
+        snapshot.imported_mixin_uses = imported_mixin_uses(
+            file,
+            source,
+            &module.body,
+            &module_values,
+            &super::test_activation::module_controls(
+                source,
+                &module.body,
+                &imports,
+                &module_values,
+                super::owners_tests::module_case_ids_unresolved(
+                    file,
+                    &module.body,
+                    super::parametrize::ParametrizeScope {
+                        imports: &[],
+                        module_values: &module_values,
+                        class_names: &[],
+                        class_opaque: false,
+                    },
+                ),
+            ),
+        );
         snapshot.generated_machines =
             super::generated_machine::collect_generated_machines(source, &module.body, &imports);
+    }
+    // After the exported mixin tests join: their bodies read this module too.
+    let module_classes =
+        std::sync::Arc::new(super::local_receivers::plain_module_classes(&module.body));
+    for test in &mut snapshot.tests {
+        test.module_classes = std::sync::Arc::clone(&module_classes);
     }
     snapshot.fixtures = super::fixtures::collect_fixture_defs(file, source, &module.body, &imports);
     snapshot.fixture_side_effects =
@@ -920,7 +1064,15 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                     }
                     _ => false,
                 })));
-    with_module_rebinding(source, &module.body, &module_constants, &mut snapshot.tests);
+    let module_approx_bands =
+        super::approx_behind_name::module_approx_band_constants(source, &module.body, &imports);
+    with_module_rebinding(
+        source,
+        &module.body,
+        &module_constants,
+        &module_approx_bands,
+        &mut snapshot.tests,
+    );
     super::test_activation::apply_module_controls(
         source,
         &module.body,
@@ -949,31 +1101,52 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     // without tests skips the whole-module passes (#19567 review).
     if !snapshot.tests.is_empty() {
         let setup_reach = super::admission::module_setup_reach(source, &module.body, &imports);
-        let implicit_reach =
-            setup_reach || super::admission::module_helper_heuristics(&module.body);
         let header_reach = super::admission::module_header_effects(source, &module.body, &imports);
         let outside_test_names =
             super::constant_arithmetic::names_outside_tests(source, &module.body)
                 .map(std::sync::Arc::new);
         let helper_names = std::sync::Arc::new(super::admission::module_helper_names(&module.body));
         let helpers_wired = super::admission::module_helpers_wired(source, &module.body);
+        let route_clients = std::sync::Arc::new(super::route_client::module_route_clients(
+            source,
+            &module.body,
+        ));
+        let import_parts =
+            std::sync::Arc::new(super::constant_arithmetic::import_parts(file, &module.body));
         for test in &mut snapshot.tests {
+            test.constant_rebinding.import_parts = import_parts.clone();
+            test.constant_rebinding.module_route_clients = route_clients.clone();
             test.constant_rebinding.helper_names = helper_names.clone();
             test.constant_rebinding.helpers_wired |= helpers_wired;
-            test.constant_rebinding.implicit_reach |= implicit_reach;
+            test.constant_rebinding.implicit_reach |= setup_reach;
             test.constant_rebinding.setup_reach |= setup_reach;
             test.constant_rebinding.header_reach |= header_reach;
             test.constant_rebinding.outside_test_names = outside_test_names.clone();
         }
+        super::value_helpers::attach_value_helpers(
+            file,
+            written,
+            &module.body,
+            &imports,
+            &mut snapshot.tests,
+        );
+        // The helper half of `implicit_reach` is per test (#19567).
+        super::admission::mark_helper_reach(source, &module.body, &mut snapshot.tests);
     }
     super::oracles::unittest_list::withhold_modified_oracles(&mut snapshot.tests);
-    super::value_helpers::attach_value_helpers(
-        file,
+    super::bound_receiver_guard::attach_replacing_helpers(
         written,
         &module.body,
-        &imports,
         &mut snapshot.tests,
     );
+    if !snapshot.tests.is_empty() {
+        super::bound_receiver_guard::attach_setup_replacements(
+            source,
+            &module.body,
+            &imports,
+            &mut snapshot.tests,
+        );
+    }
     collect_source_facts_from_statements(
         file,
         source,
@@ -1009,6 +1182,18 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 &super::reexports::star_export_names(&snapshot.owners),
             ));
         }
+    }
+    // Every pass above keeps the tests in place; were that ever to change,
+    // drop the exported tests rather than misfile one (fail closed).
+    let exported = snapshot
+        .tests
+        .split_off(own_tests.min(snapshot.tests.len()));
+    if exported
+        .iter()
+        .map(|test| &test.qualified_name)
+        .eq(exported_names.iter())
+    {
+        snapshot.exported_mixin_tests = exported;
     }
     snapshot
 }

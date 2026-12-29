@@ -77,6 +77,26 @@ fn function_edit_with(
 }
 
 #[test]
+fn an_explicit_tolerance_can_precede_the_expected_keyword() -> Result<(), String> {
+    for assertion in [
+        "band(10) == pytest.approx(rel=0.1, expected=30)",
+        "pytest.approx(abs=1, expected=30) == band(10)",
+    ] {
+        assert_eq!(function_edit("x * 3 + 0.5", assertion)?, GAP, "{assertion}");
+        assert_eq!(
+            function_edit("x * 3 + 4", assertion)?,
+            CREDIT,
+            "{assertion}"
+        );
+    }
+    // An equality expression is still a positional argument.
+    assert!(!super::static_limits::approx_call_has_band(
+        "band(10) == pytest.approx(rel == 30)"
+    ));
+    Ok(())
+}
+
+#[test]
 fn a_positional_band_is_read_in_pytests_parameter_order() -> Result<(), String> {
     // The second argument is `rel`, the third `abs`, the fourth `nan_ok`.
     for (assertion, absorbed) in [
@@ -121,6 +141,13 @@ fn only_pytests_own_approx_band_is_read() -> Result<(), String> {
         ))?,
         GAP
     );
+    assert_eq!(
+        edit(test(
+            "import pytest as pt\n",
+            "band(10) == pt.approx(30, 0.1)"
+        ))?,
+        GAP
+    );
     // A project helper named `approx` may read its second argument as an
     // absolute tolerance: `approx(30, 0.1)` is then a band of 0.1, not 3.
     for (head, assertion) in [
@@ -140,7 +167,6 @@ fn only_pytests_own_approx_band_is_read() -> Result<(), String> {
             "from pytest import approx\n\ndef approx(expected, tol):\n    return expected\n",
             "band(10) == approx(30, 0.1)",
         ),
-        ("import pytest as pt\n", "band(10) == pt.approx(30, 0.1)"),
         (
             "import helpers as pytest\n",
             "band(10) == pytest.approx(30, 0.1)",

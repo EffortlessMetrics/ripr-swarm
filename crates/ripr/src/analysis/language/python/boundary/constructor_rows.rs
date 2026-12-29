@@ -10,16 +10,18 @@
 //! `self.<name>` spelling the guard reads:
 //!
 //! - `__init__`: the method's own parameters; `self.p` is bound only when the
-//!   body's top level writes `self.p = p` and nothing else in the body writes
-//!   `self.p` or `p`.
+//!   body's top level writes `self.p = p` before anything reads `self.p`, and
+//!   nothing else in the body writes `self.p` or `p`. Another store that the
+//!   body never reads (`self.lock = Lock()`) leaves a check of plain names as
+//!   it is (#21868).
 //! - `__post_init__` of a `@dataclass` whose `__post_init__` takes only
 //!   `self`: the class body's annotated fields in order, with literal
 //!   defaults. Any field shape the reader does not model (`field(...)`,
 //!   `InitVar`, `ClassVar`, `KW_ONLY`, a dataclass option) gives no rows.
 //!
 //! No rows means the caller keeps its existing reading. Rows are given only
-//! when every strong related test is read whole: a body that stores another
-//! `self` attribute or rebinds an input, a call the reader cannot bind, an
+//! when every strong related test is read whole: a body that rebinds an input, or
+//! stores and reads another `self` attribute, a call the reader cannot bind, an
 //! argument it cannot evaluate (`Config(retries=int("-3"))`), or a test that
 //! may build the class another way (a factory, a subclass, the class passed
 //! as a value, a `self.` factory method) gives no rows, so the gate never
@@ -34,16 +36,23 @@ use super::{
     candidate_call_rows, owner_call_names,
 };
 use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names, nested_blocks};
+use crate::analysis::language::python::call_chain::signature_runs_code;
 use crate::analysis::language::python::module_constants::{
-    visit_exprs_in_statements, visit_statements, walk_expr,
+    mentions_identifier, visit_exprs_in_statements, visit_statements, walk_expr,
 };
+use crate::analysis::language::python::module_parse::parse_module_shared;
 use crate::analysis::language::python::related_tests::{
     import_source_module_matches_owner, python_text_hides_code,
 };
+use crate::analysis::language::python::sink_alignment::blank_quoted_strings;
 use crate::analysis::language::python::source_facts::parse_module_result;
+use crate::analysis::language::python::source_utils::text_for_range;
 use crate::analysis::language::python::{OwnerKind, PythonParameter};
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
+
+mod receiver_fields;
+pub(super) use receiver_fields::bind_receiver_fields;
 
 /// Rows read from constructor calls, or None when the owner is not a
 /// constructor dunder this module models or any strong related test is not
@@ -51,6 +60,7 @@ use std::collections::BTreeSet;
 pub(super) fn constructor_call_rows(
     owner: &PythonOwner,
     owner_source: &str,
+    changed: (&str, Option<&str>),
     constants: &[PythonModuleConstant],
     strong_candidates: &[&PythonRelatedCandidate<'_>],
 ) -> Option<Vec<CallRow>> {
@@ -63,7 +73,8 @@ pub(super) fn constructor_call_rows(
     }
     let lines: Vec<&str> = owner_source.lines().collect();
     let (parameters, aliases) = match owner.name.as_str() {
-        "__init__" => init_inputs(owner, owner_source, class)?,
+        "__init__" => init_inputs(owner, owner_source, class)
+            .or_else(|| plain_check_inputs(owner, owner_source, class, changed))?,
         "__post_init__" => dataclass_inputs(owner, owner_source, &lines, class)?,
         _ => return None,
     };
@@ -176,6 +187,184 @@ fn init_inputs(owner: &PythonOwner, owner_source: &str, class: &str) -> Option<C
     Some((parameters, aliases))
 }
 
+/// The inputs of an `__init__` that `init_inputs` refuses for a store nothing
+/// in the body reads (#21868): `self.lock = Lock()` beside a check of a
+/// parameter, or the store of the checked parameter itself after the check.
+/// None when the body reads any `self` attribute that is not a plain copy of a
+/// parameter, when a comparison in it is not by itself the test of a top-level
+/// `if` or `while`, when it returns or defines a function, or when either
+/// version of the changed line is not a plain check (`plain_check_fields`) or the old
+/// one reads a field the new one does not. A name
+/// from outside the method (`LIMIT`, `Cache.LIMIT`) is left to the rows, as in
+/// a plain function.
+fn plain_check_inputs(
+    owner: &PythonOwner,
+    owner_source: &str,
+    class: &str,
+    (line_text, old_line): (&str, Option<&str>),
+) -> Option<ConstructorInputs> {
+    let parameters: Vec<PythonParameter> = owner.parameters.iter().skip(1).cloned().collect();
+    let (body, stored) = method_stores(owner, owner_source, class)?;
+    if parameters
+        .iter()
+        .any(|parameter| stored.contains(&parameter.name))
+    {
+        return None;
+    }
+    let mut aliases = Vec::new();
+    let plain_store_of = |statement: &Stmt| -> Option<String> {
+        let (target, value) = match statement {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [target] => (target, assign.value.as_ref()),
+                _ => return None,
+            },
+            Stmt::AnnAssign(assign) => (assign.target.as_ref(), assign.value.as_deref()?),
+            _ => return None,
+        };
+        let attribute = self_attribute(target)?;
+        matches!(value, Expr::Name(value) if value.id.as_str() == attribute)
+            .then(|| attribute.to_string())
+    };
+    for parameter in &parameters {
+        let name = parameter.name.as_str();
+        let attribute = format!("self.{name}");
+        // Only a store that runs before every read of `self.p` gives the
+        // guard the argument; one that reads `self.p` first reads a class
+        // default instead (#18123 review).
+        let plain_store = body
+            .iter()
+            .position(|statement| plain_store_of(statement).as_deref() == Some(name))
+            .is_some_and(|at| {
+                let mut read_before = false;
+                visit_exprs_in_statements(&body[..at], &mut |expression| {
+                    read_before |= self_attribute(expression) == Some(name);
+                });
+                !read_before
+            });
+        if plain_store && stored.iter().filter(|target| **target == attribute).count() == 1 {
+            aliases.push((name.to_string(), attribute));
+        }
+    }
+    let aliased = |target: &String| aliases.iter().any(|(_, attribute)| attribute == target);
+    // `line_text` is the changed line alone. A stored flag may be read on
+    // another line of the same condition, or by an `if` around it, so a read
+    // of one anywhere in the body refuses, not only one on that line. The
+    // visitor skips a lambda's defaults, so a lambda with one refuses too.
+    let mut reads_other_store = false;
+    // Only a comparison that is by itself the whole test of a top-level `if`
+    // or `while` is credited. Anywhere else (`strict and ttl < 0`, `"a" if
+    // ttl < 0 else "b"`, a nested `if`) the call on the boundary may not run
+    // it, or the test may not look at what it decides, and the rules that
+    // withhold that for a plain function read no constructor calls.
+    let mut compared = 0usize;
+    let whole_tests = body
+        .iter()
+        .filter(|statement| {
+            matches!(
+                statement,
+                Stmt::If(ast::StmtIf { test, .. }) | Stmt::While(ast::StmtWhile { test, .. })
+                    if matches!(test.as_ref(), Expr::Compare(_))
+            )
+        })
+        .count();
+    // The old line is not in `body`, so it is read by itself: `strict and
+    // ttl < 0`, `not ttl == 0` or an `elif` may have become the plain check.
+    // The new line too: `ttl < 0):` may end a longer test.
+    // The scan of `body` vouches for the fields the new line reads, so the old
+    // line may read no other (`self.n == 1` after `self.n = abs(ttl)`).
+    let fields = plain_check_fields(line_text, &stored)?;
+    if let Some(old_line) = old_line
+        && !plain_check_fields(old_line, &stored)?.is_subset(&fields)
+    {
+        return None;
+    }
+    let mut call_may_miss_check = false;
+    visit_statements(&body, &mut |statement| {
+        // A `return` may take the call away first, and a nested function may
+        // store a field `method_stores` does not see.
+        call_may_miss_check |= matches!(
+            statement,
+            Stmt::Return(_) | Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_)
+        );
+        // The expression visitor skips what an `except` clause names.
+        let handlers = match statement {
+            Stmt::Try(statement) => &statement.handlers,
+            Stmt::TryStar(statement) => &statement.handlers,
+            _ => return,
+        };
+        for ast::ExceptHandler::ExceptHandler(handler) in handlers {
+            if let Some(kind) = handler.type_.as_deref() {
+                walk_expr(kind, &mut |expression| {
+                    compared += usize::from(matches!(expression, Expr::Compare(_)));
+                    reads_other_store |= self_attribute(expression).is_some();
+                });
+            }
+        }
+    });
+    visit_exprs_in_statements(&body, &mut |expression| {
+        compared += usize::from(matches!(expression, Expr::Compare(_)));
+        reads_other_store |= matches!(expression, Expr::Lambda(lambda)
+            if lambda.args.defaults().next().is_some()
+                || lambda.args.kwonlyargs.iter().any(|arg| arg.default.is_some()));
+        reads_other_store |= matches!(expression, Expr::Attribute(attribute)
+            if attribute.ctx != ExprContext::Store
+                && self_attribute(expression)
+                    .is_some_and(|name| !aliased(&format!("self.{name}"))));
+    });
+    if reads_other_store || call_may_miss_check || compared != whole_tests {
+        return None;
+    }
+    Some((parameters, aliases))
+}
+
+/// The `self` attributes `line` reads, when it is by itself an `if` or `while`
+/// header over one comparison of names, dotted names, literals and arithmetic
+/// on them; None for any other line. A call, a
+/// subscript, `in` and a local the body computes (one of `stored`) are not
+/// plain: a store before the check may have changed the input they read
+/// (`self.first = xs.pop()`, then `size = len(xs)`).
+fn plain_check_fields(line: &str, stored: &[String]) -> Option<BTreeSet<String>> {
+    fn plain(expression: &Expr, stored: &[String]) -> bool {
+        match expression {
+            Expr::Constant(_) => true,
+            Expr::Name(name) => stored.iter().all(|target| target != name.id.as_str()),
+            Expr::Attribute(attribute) => plain(&attribute.value, stored),
+            Expr::UnaryOp(unary) => {
+                !matches!(unary.op, ast::UnaryOp::Not) && plain(&unary.operand, stored)
+            }
+            Expr::BinOp(arithmetic) => {
+                plain(&arithmetic.left, stored) && plain(&arithmetic.right, stored)
+            }
+            _ => false,
+        }
+    }
+    let header = format!("{}\n    pass\n", line.trim());
+    let Ok(Mod::Module(module)) = parse_module_result(std::path::Path::new("check.py"), &header)
+    else {
+        return None;
+    };
+    let [Stmt::If(ast::StmtIf { test, .. }) | Stmt::While(ast::StmtWhile { test, .. })] =
+        module.body.as_slice()
+    else {
+        return None;
+    };
+    let Expr::Compare(compare) = test.as_ref() else {
+        return None;
+    };
+    let is_plain = matches!(
+        (compare.ops.as_slice(), compare.comparators.as_slice()),
+        ([operator], [right])
+            if !matches!(operator, ast::CmpOp::In | ast::CmpOp::NotIn)
+                && plain(&compare.left, stored)
+                && plain(right, stored)
+    );
+    let mut fields = BTreeSet::new();
+    walk_expr(test, &mut |expression| {
+        fields.extend(self_attribute(expression).map(str::to_string));
+    });
+    is_plain.then_some(fields)
+}
+
 /// The annotated fields of a plain `@dataclass` class body, as constructor
 /// parameters with their literal defaults, each aliased to `self.<field>`.
 fn dataclass_inputs(
@@ -272,11 +461,31 @@ fn dataclass_inputs(
     {
         return None;
     }
-    if parameters
-        .iter()
-        .any(|parameter| class_scope_bindings(&module, class, &parameter.name) != 1)
-    {
-        return None;
+    // A field bound more than once in the class scope keeps the parameter
+    // when every binding is a literal (`retries = 0` after the methods): a
+    // literal cannot take the field out of `__init__` or reorder it, only
+    // change its default. The default is then unknown, so a call that
+    // passes the field still binds it and a call that leaves it out stays
+    // unread (#19864 option 2). Any other rebinding (`field(...)`,
+    // unpacking, an assignment expression) abstains. Each field must be
+    // annotated once, or the positional order is not the one read.
+    for (at, parameter) in parameters.iter_mut().enumerate() {
+        if class_scope_bindings(&module, class, &parameter.name) == 1 {
+            continue;
+        }
+        // A second annotation (`retries: ClassVar[int] = 5`, possibly inside
+        // a class-level `if`) can take the field out of `__init__` (#19937
+        // review), so the field's own annotation must be its only one.
+        if !class_binds_only_literals(&module, class, &parameter.name)
+            || class_scope_annotations(&module, class, &parameter.name) != 1
+            || aliases
+                .iter()
+                .take(at)
+                .any(|(name, _)| *name == parameter.name)
+        {
+            return None;
+        }
+        parameter.default = None;
     }
     // The line reader must see the same fields, in the same order, as the
     // class body's annotated statements: `a: int; pad: int = 9` is two
@@ -428,6 +637,12 @@ fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
                 && import.names.iter().any(|alias| {
                     alias.name.as_str() == "dataclass" && alias.asname.is_none()
                 })
+                // #19745: every alias that binds `dataclass` must be that
+                // plain import; `field as dataclass` later in the same
+                // statement rebinds it.
+                && import.names.iter().all(|alias| {
+                    alias.asname.as_ref().is_none_or(|name| name.as_str() != "dataclass")
+                })
         )
     };
     let import_dataclasses = |statement: &Stmt| {
@@ -436,6 +651,11 @@ fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
             Stmt::Import(import) if import.names.iter().any(|alias| {
                 alias.name.as_str() == "dataclasses" && alias.asname.is_none()
             })
+                // #19745: `import dataclasses, local_wrappers as dataclasses`
+                // binds the name last to the local module.
+                && import.names.iter().all(|alias| {
+                    alias.asname.as_ref().is_none_or(|name| name.as_str() != "dataclasses")
+                })
         )
     };
     // The decorator's name must come from that import at module level, not
@@ -566,7 +786,7 @@ fn method_stores(
     {
         return None;
     }
-    let module = parse_module_result(&owner.file, owner_source).ok()?;
+    let module = parse_module_shared(&owner.file, owner_source).ok()?;
     // A `__new__` may return an object without running `__init__`, and a
     // dataclass's own `__init__` may not pass the fields on to
     // `__post_init__`: the call's arguments are then not the owner's inputs
@@ -587,9 +807,14 @@ fn method_stores(
     // change the value a store writes (`__setattr__` clamping `retries`,
     // #18123 review).
     let definition = class_definition(&module, class)?;
-    // Any explicit base abstains, `object` included: the module can rebind
-    // that name to a class with hooks (#18123 review).
-    if !definition.bases.is_empty()
+    // An explicit base abstains unless it is inert: `object` or a class of
+    // this module holding only plain methods, with no other mention of its
+    // name anywhere in the module (a rebinding, a patch or a hook would
+    // mention it) (#18123 review, #19864).
+    if !definition
+        .bases
+        .iter()
+        .all(|base| inert_base(&module, owner_source, class, base))
         || !definition.keywords.is_empty()
         || (owner.name == "__init__" && !definition.decorator_list.is_empty())
         // A class-level `match` can rebind a field through a capture
@@ -618,6 +843,13 @@ fn method_stores(
     }
     let mut stored = Vec::new();
     collect_stores(&body, &mut stored)?;
+    // `import defaults as self`, a nested `def self` or `class self`, or an
+    // `except ... as self` rebinds the receiver without an expression
+    // `self_escapes` can see: a later `self.<field>` then reads another
+    // object, not the value the call passed (#20167 item 3).
+    if stored.iter().any(|target| target == "self") {
+        return None;
+    }
     Some((body, stored))
 }
 
@@ -642,6 +874,109 @@ fn class_definition<'m>(module: &'m Mod, class: &str) -> Option<&'m ast::StmtCla
         (Some(definition), None) => Some(definition),
         _ => None,
     }
+}
+
+/// Whether a base of `class <class>` adds no behavior: `object`, or a
+/// top-level class of this module with no bases, keywords or decorators
+/// whose body holds only a docstring, `pass`, `...` and plain methods. A
+/// plain method is an undecorated `def` or `async def` whose name is not a
+/// dunder (so it is no hook, constructor or `__init_subclass__`), whose
+/// signature runs no code when the class body runs (no default, only bare
+/// name or string annotations), and whose name is spelled nowhere else in
+/// the source, so nothing in this module calls,
+/// reads or reassigns it (#19864 review: a base with helper methods kept
+/// the on-boundary constructor test from its credit). The source must
+/// mention the base's name only in class base lists (and, for a module
+/// class, its own header), so nothing rebinds, patches, deletes or imports
+/// it, and no `global` in a function can reach it. A string or comment that
+/// spells either name only makes the reader abstain (#19864).
+fn inert_base(module: &Mod, source: &str, class: &str, base: &Expr) -> bool {
+    let Expr::Name(base) = base else {
+        return false;
+    };
+    let name = base.id.as_str();
+    if name == class {
+        return false;
+    }
+    let Mod::Module(body) = module else {
+        return false;
+    };
+    let mut base_uses = 0usize;
+    visit_statements(&body.body, &mut |statement| {
+        if let Stmt::ClassDef(definition) = statement {
+            base_uses += definition
+                .bases
+                .iter()
+                .filter(|listed| matches!(listed, Expr::Name(listed) if listed.id.as_str() == name))
+                .count();
+        }
+    });
+    let own_header = if name == "object" {
+        0
+    } else {
+        let Some(definition) = class_definition(module, name) else {
+            return false;
+        };
+        // A default or a computed annotation runs while the base's body
+        // runs, so it could bind a hook such as `__new__` in the base's
+        // namespace (`allocator=(__new__ := ...)`) without spelling it as a
+        // method (#19895 review).
+        let plain_method = |name: &str,
+                            decorators: &[Expr],
+                            arguments: &ast::Arguments,
+                            returns: Option<&Expr>| {
+            decorators.is_empty()
+                && !(name.starts_with("__") && name.ends_with("__"))
+                && identifier_mentions(source, name) == 1
+                && !signature_runs_code(arguments, returns)
+        };
+        let inert_body = definition.body.iter().all(|statement| match statement {
+            Stmt::Pass(_) => true,
+            Stmt::Expr(expression) => matches!(
+                expression.value.as_ref(),
+                Expr::Constant(constant)
+                    if matches!(constant.value, ast::Constant::Str(_) | ast::Constant::Ellipsis)
+            ),
+            Stmt::FunctionDef(function) => plain_method(
+                function.name.as_str(),
+                &function.decorator_list,
+                &function.args,
+                function.returns.as_deref(),
+            ),
+            Stmt::AsyncFunctionDef(function) => plain_method(
+                function.name.as_str(),
+                &function.decorator_list,
+                &function.args,
+                function.returns.as_deref(),
+            ),
+            _ => false,
+        });
+        if !definition.bases.is_empty()
+            || !definition.keywords.is_empty()
+            || !definition.decorator_list.is_empty()
+            || !inert_body
+        {
+            return false;
+        }
+        1
+    };
+    identifier_mentions(source, name) == base_uses + own_header
+}
+
+/// How many times `name` appears in `text` as a whole identifier.
+fn identifier_mentions(text: &str, name: &str) -> usize {
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    text.match_indices(name)
+        .filter(|(start, _)| {
+            let end = start + name.len();
+            !text
+                .get(..*start)
+                .is_some_and(|before| before.chars().next_back().is_some_and(is_word))
+                && !text
+                    .get(end..)
+                    .is_some_and(|after| after.chars().next().is_some_and(is_word))
+        })
+        .count()
 }
 
 /// Whether the method body calls a method on `self`, or uses a `self.<attr>`
@@ -687,6 +1022,21 @@ fn class_binds_only_literals(module: &Mod, class: &str, name: &str) -> bool {
         };
         binds && !plain
     })
+}
+
+/// How many class-scope statements of `class <class>` annotate `name`,
+/// including those inside class-level compound statements (`if`, `try`).
+fn class_scope_annotations(module: &Mod, class: &str, name: &str) -> usize {
+    let annotations = std::cell::Cell::new(0usize);
+    class_body_binds(module, class, |statement| {
+        if matches!(statement, Stmt::AnnAssign(assign)
+            if matches!(assign.target.as_ref(), Expr::Name(target) if target.id.as_str() == name))
+        {
+            annotations.set(annotations.get() + 1);
+        }
+        false
+    });
+    annotations.get()
 }
 
 /// The body of the sole `def <method>` in the sole top-level `class <class>`.
@@ -1230,7 +1580,7 @@ pub(in crate::analysis::language::python) fn construction_runs_owner(
                     .is_some_and(|decorator| {
                         standard_dataclass_decorator(&module, decorator.trim())
                     })
-                && post_init_body_runs(definition)
+                && post_init_body_runs(definition, owner_source)
         }
         _ => false,
     }
@@ -1241,7 +1591,15 @@ pub(in crate::analysis::language::python) fn construction_runs_owner(
 /// `yield` or `yield from` anywhere in it. An `async def` or a generator
 /// returns a coroutine or generator unrun, so its raise never happens on
 /// construction. A `yield` in a nested scope withholds too (fail-closed).
-fn post_init_body_runs(definition: &ast::StmtClassDef) -> bool {
+///
+/// The class body must not name `__post_init__` anywhere else, and the
+/// `def` carries no decorator (#20167 item 2). A later
+/// `__post_init__ = lambda self: None`, a `del __post_init__`, a second
+/// `def` under an `if`, or a decorator rebinds the name the generated
+/// `__init__` looks up, so the body read here may never run. Any other
+/// mention outside quoted text and other methods' bodies withholds
+/// (fail-closed), including one a rebinding check would let pass.
+fn post_init_body_runs(definition: &ast::StmtClassDef, owner_source: &str) -> bool {
     let mut definitions = definition.body.iter().filter(|statement| match statement {
         Stmt::FunctionDef(function) => function.name.as_str() == "__post_init__",
         Stmt::AsyncFunctionDef(function) => function.name.as_str() == "__post_init__",
@@ -1250,11 +1608,82 @@ fn post_init_body_runs(definition: &ast::StmtClassDef) -> bool {
     let (Some(Stmt::FunctionDef(function)), None) = (definitions.next(), definitions.next()) else {
         return false;
     };
+    if !function.decorator_list.is_empty() {
+        return false;
+    }
+    // A sibling method's body runs only when called, and cannot rebind the
+    // class attribute, so `self.__post_init__()` there (re-validation) keeps
+    // the credit: only its decorators and signature run in the class body.
+    let named_elsewhere = definition.body.iter().any(|statement| {
+        let range = match statement {
+            Stmt::FunctionDef(other) if std::ptr::eq(other, function) => return false,
+            Stmt::FunctionDef(other) => method_header_range(
+                &other.decorator_list,
+                statement,
+                &other.args,
+                other.returns.as_deref(),
+            ),
+            Stmt::AsyncFunctionDef(other) => method_header_range(
+                &other.decorator_list,
+                statement,
+                &other.args,
+                other.returns.as_deref(),
+            ),
+            _ => statement.range(),
+        };
+        mentions_identifier(
+            &blank_quoted_strings(&text_for_range(owner_source, range)),
+            "__post_init__",
+        )
+    });
+    if named_elsewhere {
+        return false;
+    }
     let mut yields = false;
     visit_exprs_in_statements(&function.body, &mut |expression| {
         yields |= matches!(expression, Expr::Yield(_) | Expr::YieldFrom(_));
     });
     !yields
+}
+
+/// The source of a method's decorators and signature (parameters, their
+/// defaults and annotations, and the return annotation): the part that runs
+/// when the class body runs. A comment in the body is not part of it.
+fn method_header_range(
+    decorators: &[Expr],
+    statement: &Stmt,
+    args: &ast::Arguments,
+    returns: Option<&Expr>,
+) -> rustpython_parser::text_size::TextRange {
+    let start = decorators
+        .iter()
+        .map(|decorator| decorator.range().start())
+        .fold(statement.range().start(), std::cmp::min);
+    let parameters = args
+        .posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs);
+    let signature_exprs = parameters
+        .flat_map(|parameter| {
+            [
+                parameter.default.as_deref(),
+                parameter.def.annotation.as_deref(),
+            ]
+        })
+        .chain(
+            [args.vararg.as_deref(), args.kwarg.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(|parameter| parameter.annotation.as_deref()),
+        )
+        .chain([returns])
+        .flatten();
+    let end = signature_exprs
+        .chain(decorators)
+        .map(|expression| expression.range().end())
+        .fold(start, std::cmp::max);
+    rustpython_parser::text_size::TextRange::new(start, end)
 }
 
 /// The line of the sole top-level `class <class>` header with no bases,

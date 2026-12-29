@@ -35,3 +35,27 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — whole_value_earlier_let_old_pin (4)
+
+Reason:
+RIPR-SPEC-0225 decision 14: honest old-value pin reads exposed (#19572)
+
+Command:
+`cargo xtask goldens bless whole_value_earlier_let_old_pin --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — whole_value_earlier_let_old_pin (5)
+
+Reason:
+RIPR-SPEC-0225: #19572 whole-old pin credits exposed field in default human triage
+
+Command:
+`cargo xtask goldens bless whole_value_earlier_let_old_pin --reason "..."`
+
+Updated:
+- `expected/human.txt`

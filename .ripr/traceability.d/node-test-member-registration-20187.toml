@@ -1,0 +1,8 @@
+# Registers the node:test member registration tests (#20187) under the
+# TypeScript test-extraction spec.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_node_test_member_registration.rs::a_node_test_member_registration_reads_like_the_bare_spelling",
+  "crates/ripr/tests/typescript_node_test_member_registration.rs::other_member_spellings_and_roots_stay_unindexed",
+]

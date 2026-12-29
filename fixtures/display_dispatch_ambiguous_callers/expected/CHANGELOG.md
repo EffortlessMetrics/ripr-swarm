@@ -33,3 +33,27 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — display_dispatch_ambiguous_callers (4)
+
+Reason:
+RIPR-SPEC-0008: infection_unknown without established reach shows at note (#18971)
+
+Command:
+`cargo xtask goldens bless display_dispatch_ambiguous_callers --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — display_dispatch_ambiguous_callers (5)
+
+Reason:
+RIPR-SPEC-0005: a path that ends at functions no test runs names the outermost of them, which a test can call (#21356)
+
+Command:
+`cargo xtask goldens bless display_dispatch_ambiguous_callers --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+- `expected/human.txt`

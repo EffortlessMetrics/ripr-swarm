@@ -26,7 +26,8 @@ Start here:
   Suggested test file: tests/test_app.py
   Suggested test: test_scale
   Test node: tests/test_app.py::test_scale
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_family_selection_passed_over_card/input && python -m pytest tests/test_app.py::test_scale) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_family_selection_passed_over_card/input && python -m pytest tests/test_app.py::test_scale)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

@@ -513,3 +513,197 @@ fn field_projected_collection_compiling_behavioral_mutants() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// #18073: an attribute that expands to nothing, in the changed file or an
+/// unchanged sibling, keeps the credit. An unknown attribute path or a
+/// prelude derive the file rebinds still withholds it.
+#[test]
+fn inert_attributes_elsewhere_keep_projected_collection_credit() -> Result<(), String> {
+    const VARIANTS: &[(&str, &str, Option<&str>, bool)] = &[
+        ("none", "", None, true),
+        (
+            "same_file_allow",
+            concat!("\n#[allow(dead", "_code)]\nfn zz() -> u32 { 7 }\n"),
+            None,
+            true,
+        ),
+        (
+            "sibling_allow",
+            "\nmod zz_extra;\n",
+            Some(concat!(
+                "#![allow(clippy::all)]\n#[allow(dead",
+                "_code)]\n#[inline]\npub fn zz() -> u32 { 7 }\n"
+            )),
+            true,
+        ),
+        (
+            "prelude_derive",
+            "\n#[derive(Debug, Clone)]\nstruct Zz;\n",
+            None,
+            true,
+        ),
+        (
+            "hashmap_import",
+            "\nuse std::collections::HashMap;\n#[derive(Clone)]\nstruct Zz;\n",
+            None,
+            true,
+        ),
+        (
+            "std_hash_import",
+            "\nuse std::hash::Hash;\n#[derive(Hash)]\nstruct Zz;\n",
+            None,
+            true,
+        ),
+        (
+            "ordering_import",
+            "\nuse std::cmp::Ordering;\n#[derive(Ord)]\nstruct Zz;\n",
+            None,
+            true,
+        ),
+        (
+            "proc_macro_attr",
+            "\n#[some_proc_macro::attr]\nfn zz() -> u32 { 7 }\n",
+            None,
+            false,
+        ),
+        (
+            "rebound_derive",
+            "\nuse my_derive::Debug;\n#[derive(Debug)]\nstruct Zz;\n",
+            None,
+            false,
+        ),
+        (
+            "cfg_attr",
+            "\n#[cfg_attr(test, my_attr)]\nfn zz() -> u32 { 7 }\n",
+            None,
+            false,
+        ),
+    ];
+    for case in ["named", "qualified_vec", "tuple"] {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../fixtures/collection_argument_{case}"));
+        let original = std::fs::read_to_string(fixture.join("input/src/lib.rs"))
+            .map_err(|error| error.to_string())?;
+        for &(variant, suffix, sibling, credited) in VARIANTS {
+            let scratch = Scratch::create()?;
+            std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+            std::fs::copy(
+                fixture.join("input/Cargo.toml"),
+                scratch.0.join("Cargo.toml"),
+            )
+            .map_err(|error| error.to_string())?;
+            std::fs::write(scratch.0.join("src/lib.rs"), format!("{original}{suffix}"))
+                .map_err(|error| error.to_string())?;
+            if let Some(sibling) = sibling {
+                std::fs::write(scratch.0.join("src/zz_extra.rs"), sibling)
+                    .map_err(|error| error.to_string())?;
+            }
+            let report = check_workspace(CheckInput {
+                root: scratch.0.clone(),
+                diff_file: Some(fixture.join("diff.patch")),
+                mode: Mode::Fast,
+                format: OutputFormat::Json,
+                include_unchanged_tests: true,
+                ..CheckInput::default()
+            })?;
+            let effects: Vec<_> = report
+                .findings
+                .iter()
+                .filter(|finding| {
+                    matches!(
+                        finding.probe.family,
+                        ProbeFamily::CallDeletion | ProbeFamily::SideEffect
+                    )
+                })
+                .collect();
+            assert_eq!(effects.len(), 2, "{case}/{variant}: intended probes");
+            for finding in effects {
+                assert_eq!(
+                    finding.class,
+                    if credited {
+                        ExposureClass::Exposed
+                    } else {
+                        ExposureClass::WeaklyExposed
+                    },
+                    "{case}/{variant}: {finding:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// #18863 audit case `18221-derive-attr-equal-payload`. Before #18073 the
+/// `#[derive]` on `Bag` withheld the projected-collection credit by accident;
+/// now only payload separation can. `x * 2` -> `x + 2` pushes the same value
+/// at the tested input 2, the test passes on both versions, and the changed
+/// payload must stay below `exposed` with or without the attribute. Input 3
+/// separates the versions and keeps the credit.
+#[test]
+fn derive_attribute_does_not_restore_unseparated_payload_credit() -> Result<(), String> {
+    const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    const DERIVE: &str = "#[derive(Debug, Clone, Default)]\n";
+    for attribute in [DERIVE, ""] {
+        for (input, expected, separates) in [(2, 4, false), (3, 5, true)] {
+            let source = format!(
+                "{attribute}pub struct Bag(pub Vec<u32>);\npub fn add(v: &mut Vec<u32>, x: u32) {{\n    v.push(x + 2);\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn records_into_the_bag() {{\n        let mut b = Bag(Vec::new());\n        add(&mut b.0, {input});\n        assert_eq!(b.0, vec![{expected}]);\n    }}\n}}\n"
+            );
+            let first = if attribute.is_empty() { 1 } else { 2 };
+            let diff = format!(
+                "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{first},4 +{first},4 @@\n pub struct Bag(pub Vec<u32>);\n pub fn add(v: &mut Vec<u32>, x: u32) {{\n-    v.push(x * 2);\n+    v.push(x + 2);\n }}\n"
+            );
+            let label = format!(
+                "{} derive, input {input}",
+                if attribute.is_empty() { "no" } else { "with" }
+            );
+            let scratch = Scratch::create()?;
+            let src = scratch.0.join("src");
+            std::fs::create_dir(&src).map_err(|error| error.to_string())?;
+            std::fs::write(src.join("lib.rs"), &source).map_err(|error| error.to_string())?;
+            std::fs::write(scratch.0.join("Cargo.toml"), MANIFEST)
+                .map_err(|error| error.to_string())?;
+            let patch = scratch.0.join("diff.patch");
+            std::fs::write(&patch, diff).map_err(|error| error.to_string())?;
+            let report = check_workspace(CheckInput {
+                root: scratch.0.clone(),
+                diff_file: Some(patch),
+                mode: Mode::Fast,
+                include_unchanged_tests: true,
+                ..CheckInput::default()
+            })?;
+            let mut payload_findings = 0;
+            for finding in &report.findings {
+                match finding.probe.family {
+                    ProbeFamily::SideEffect => {
+                        payload_findings += 1;
+                        assert_eq!(
+                            finding.class == ExposureClass::Exposed,
+                            separates,
+                            "{label}: {finding:?}"
+                        );
+                    }
+                    // Deleting the push empties the bag, which the exact
+                    // assertion sees at either input.
+                    ProbeFamily::CallDeletion => {
+                        assert_eq!(finding.class, ExposureClass::Exposed, "{label}")
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{label}: unexpected probe {:?}",
+                            finding.probe.family
+                        ));
+                    }
+                }
+            }
+            assert_eq!(payload_findings, 1, "{label}: intended payload probe");
+            for (phase, version, fails) in [
+                ("current", source.clone(), false),
+                ("baseline", source.replace("x + 2", "x * 2"), separates),
+                ("deleted", source.replace("    v.push(x + 2);\n", ""), true),
+            ] {
+                super::source_runtime_control(&version, &format!("{label}, {phase}"), 1, fails)?;
+            }
+        }
+    }
+    Ok(())
+}

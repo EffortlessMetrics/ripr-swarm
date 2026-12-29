@@ -814,7 +814,7 @@ fn entry_call_arguments(root: &SyntaxNode, entry: &Entry) -> Vec<String> {
     function
         .descendants()
         .filter(|node| {
-            super::related_tests::node_executes_in(node, &function)
+            super::related_tests::node_executes_in(node, &function, None)
                 && !inside_dead_branch(node, &function)
         })
         .filter_map(|node| {

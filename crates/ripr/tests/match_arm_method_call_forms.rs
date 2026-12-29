@@ -480,6 +480,8 @@ fn source_grip(extra_source: &str, body: &str) -> Result<String, String> {
 /// `Window::default()` returns `Window` through the `Default` contract, so it
 /// is a receiver of the owner's type; an inherent `default` that returns
 /// another type must not be read through that contract (#18286 review pin).
+/// The test then never calls `Window::rate`, so its activation is unknown
+/// (#17150).
 #[test]
 fn an_inherent_default_returning_another_type_does_not_select_the_arm() -> Result<(), String> {
     let body = "assert_eq!(Window::default().rate(\"silver\"), \"silver-v2\");";
@@ -491,9 +493,9 @@ fn an_inherent_default_returning_another_type_does_not_select_the_arm() -> Resul
     let inherent_default =
         "impl Window {\n    pub fn default() -> Other {\n        Other { tier: 0 }\n    }\n}\n";
     let class = source_grip(inherent_default, body)?;
-    if class != "opaque" {
+    if class != "activation_unknown" {
         return Err(format!(
-            "an inherent `default` returning `Other` must leave the arm opaque, got {class}"
+            "an inherent `default` returning `Other` must leave the activation unknown, got {class}"
         ));
     }
     Ok(())

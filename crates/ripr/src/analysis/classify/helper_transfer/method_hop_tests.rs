@@ -223,7 +223,16 @@ fn callee_that_is_not_one_inherent_self_method_keeps_the_stop() -> Result<(), St
     let associated = METHOD
         .replace("&self, si_unit", "si_unit")
         .replace("self.0", "1");
-    assert_declined(&crate_with("", &associated, HELPER), "no self receiver")?;
+    // #5334: an associated function is called only by a spelled
+    // `ByteSize::to_string_as(..)` path, so the helper's method-syntax call
+    // is not a caller of it at all and the chain stops one step earlier.
+    let (hops, stop) = chain_of(&crate_with("", &associated, HELPER))?;
+    assert_eq!(hops, vec![("to_string_as".to_string(), None)]);
+    assert!(
+        stop.as_deref()
+            .is_some_and(|edge| edge.contains("no static caller found for helper `to_string_as`")),
+        "no self receiver: {stop:?}"
+    );
     // A typed `self` is not one of the three plain receiver forms.
     let typed = METHOD.replace("&self", "self: Box<Self>");
     assert_declined(&crate_with("", &typed, HELPER), "typed self")?;

@@ -25,8 +25,8 @@ paired fixture `python_local_receiver_field_literal_exposed` is the other half
 of the case.
 
 The finding carries one direct-aligned Python repair card naming the guarding
-arm `token == ""` that every strong call leaves (row in
-`gap_decision_ledger/tests/python_repair_card_inventory.rs`).
+arm `token == ""` that every strong call leaves (pinned in
+this fixture's `repair_cards.toml`).
 
 ## Must Not
 

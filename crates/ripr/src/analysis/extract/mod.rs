@@ -12,6 +12,7 @@ mod text;
 pub(in crate::analysis) use calls::path_value_map::{
     IteratorChain, integer_element, parse_iterator_chain,
 };
+pub(crate) use calls::stringify_ranges;
 pub(crate) use calls::{
     MAX_CALL_FACTS_PER_LINE, attribute_ranges, call_name_bounds_before_paren, extract_call_facts,
     has_saturated_line, line_at_call_budget, local_fn_pointer_call,
@@ -22,15 +23,15 @@ pub(crate) use literals::{extract_literal_facts, extract_literals};
 // `string_literal_spans` offsets index the unmasked text: a literal's
 // contents are `text[open + 1..close]`, escapes unprocessed (#7133).
 pub(crate) use mask::{
-    line_comment_starts, mask_comments_and_strings, mask_with_char_literals,
+    line_comment_starts, mask_closed_fragment, mask_comments_and_strings, mask_with_char_literals,
     mask_with_string_delimiter_quotes, rust_identity_spans, string_literal_spans,
 };
 pub(crate) use oracles::{
     BoolLocals, LazyDecls, OracleClassification, OracleTextShape, PlaceholderScope,
     assertion_compared_operands, assertion_compares_only_literals, assertion_oracle_text,
     assertion_reads_placeholder, classify_assertion, classify_assertion_with,
-    equality_assertion_arguments, err_return_guard_oracles, err_return_guard_twin,
-    extract_assertions, extract_assertions_in, extract_line_scanned_oracles,
+    complete_macro_arguments, equality_assertion_arguments, err_return_guard_oracles,
+    err_return_guard_twin, extract_assertions, extract_assertions_in, extract_line_scanned_oracles,
     guarded_result_match_scan_with_shadow_authority, has_oracle_text_shape,
     is_exact_membership_any_assertion, is_inequality_assertion,
     is_inline_unwrap_err_error_assertion, is_unwrap_err_bound_error_assertion,
@@ -43,8 +44,9 @@ pub(crate) use oracles::{
 pub(crate) use oracles::{contains_macro_invocation, table_builds};
 pub(crate) use returns::extract_return_facts;
 pub(crate) use shadow::{
-    ShadowAuthority, extract_pattern_words, fact_body_defines_callee_fn, fact_body_let_shadow_line,
-    test_body_defines_callee_fn, test_body_let_shadow_line,
+    ShadowAuthority, direct_call_start_offset_in_body, extract_pattern_words,
+    fact_body_defines_callee_fn, fact_body_let_shadow_line, test_body_defines_callee_fn,
+    test_body_let_shadow_line,
 };
 pub(crate) use test_case_arrow::{arrow_row_is_read, arrow_row_oracles, arrow_row_oracles_for_fn};
 pub(crate) use text::extract_identifier_tokens;

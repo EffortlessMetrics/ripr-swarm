@@ -371,3 +371,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_array_sibling_exit_field (29)
+
+Reason:
+RIPR-SPEC-0197: an exit inside an array element of the owner makes the owner an exiting function, so the pin never runs and the class is reachable_unrevealed (#19595)
+
+Command:
+`cargo xtask goldens bless rust_array_sibling_exit_field --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -17,6 +17,7 @@ fn clean_document_state(uri: &Uri, saved_text: &str) -> DocumentState {
         analyzed_input_identity: Some("input:test".to_string()),
         buffer_authority_unknown: false,
         store_limit_refused: false,
+        missing_on_disk: false,
         saved_after_analysis: false,
         quarantine: None,
     }
@@ -1982,8 +1983,10 @@ fn snapshot_consistency_counts_gap_record_diagnostics() -> Result<(), String> {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
 
     if !snapshot.is_consistent() {
@@ -2022,8 +2025,10 @@ fn snapshot_consistency_rejects_unknown_extra_diagnostic() -> Result<(), String>
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
 
     if snapshot.is_consistent() {
@@ -2070,8 +2075,10 @@ fn snapshot_consistency_counts_scope_guard_disclosures() -> Result<(), String> {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
 
     if !snapshot.is_consistent() {
@@ -2128,8 +2135,10 @@ fn preview_withheld_snapshot(code: &str) -> Result<AnalysisSnapshot, String> {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     })
 }
 
@@ -2551,6 +2560,7 @@ fn unavailable_adapter_named_path_matches_producer_literal_percent() -> Result<(
             language: "python".to_string(),
             file_count: 1,
             sample_paths: vec!["zpy/pricing_%.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -2595,12 +2605,44 @@ fn unavailable_adapter_incomplete_listing_fail_closes_by_language() -> Result<()
 }
 
 #[test]
+fn unavailable_adapter_nested_python_disclosure_uses_session_root() -> Result<(), String> {
+    let coverage =
+        UnavailableAdapterCoverage::from_preview_advisories(&[PreviewLanguageAdvisory {
+            language: "python".to_string(),
+            file_count: 1,
+            sample_paths: vec!["libs/b/x.py".to_string()],
+            changed_paths: Vec::new(),
+            javascript_file_count: 0,
+            enabled: false,
+            nested_packages: vec!["libs/a".to_string(), "libs/b".to_string()],
+        }]);
+    // Absolute on the host: `/work/mono` has no drive on Windows, so it
+    // would be resolved against the working directory.
+    let session_root = if cfg!(windows) {
+        concat!("C", ":/work/mono")
+    } else {
+        "/work/mono"
+    };
+    let disclosure = coverage
+        .nested_python_disclosure(Path::new(session_root))
+        .ok_or_else(|| "expected nested python disclosure".to_string())?;
+    let expected = format!("{session_root}/libs/b");
+    assert_eq!(
+        disclosure.suggested_check_root.as_deref(),
+        Some(expected.as_str())
+    );
+    assert!(disclosure.lsp_notice_suffix().contains("libs/b"));
+    Ok(())
+}
+
+#[test]
 fn unavailable_adapter_from_preview_advisories_skips_enabled_runs() {
     let coverage = UnavailableAdapterCoverage::from_preview_advisories(&[
         PreviewLanguageAdvisory {
             language: "python".to_string(),
             file_count: 1,
             sample_paths: vec!["zpy/pricing.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -2609,6 +2651,7 @@ fn unavailable_adapter_from_preview_advisories_skips_enabled_runs() {
             language: "typescript".to_string(),
             file_count: 1,
             sample_paths: vec!["web/discount.ts".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: true,
             nested_packages: Vec::new(),
@@ -2621,6 +2664,7 @@ fn unavailable_adapter_from_preview_advisories_skips_enabled_runs() {
             language: "python".to_string(),
             file_count: 4,
             sample_paths: vec!["a.py".to_string(), "b.py".to_string(), "c.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -3150,5 +3194,71 @@ fn persisted_timestamps_need_change_or_creation_evidence() -> Result<(), String>
             return Err(format!("{name}: expected adoption {expected}"));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_document_is_paused_while_its_file_is_missing() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("ripr-missing-document-{}", std::process::id()));
+    let folder = dir.join("src");
+    std::fs::create_dir_all(&folder).map_err(|err| format!("create: {err}"))?;
+    let file = folder.join("lib.rs");
+    std::fs::write(&file, "fn a() {}\n").map_err(|err| format!("write: {err}"))?;
+    let uri = crate::lsp::uri::file_uri_for_path(&file)?;
+    let folder_uri = crate::lsp::uri::file_uri_for_path(&folder)?;
+    let mut documents = DocumentStore::default();
+    documents.documents.insert(
+        uri.clone(),
+        DocumentState {
+            path: file.clone(),
+            ..clean_document_state(&uri, "fn a() {}\n")
+        },
+    );
+    let reason = |documents: &DocumentStore| {
+        documents
+            .state_for_uri(&uri)
+            .and_then(|state| state.quarantine.as_ref().map(|q| q.reason))
+    };
+
+    // A deletion event for a file that is still there marks nothing.
+    assert!(documents.observe_watched_disk_state(&uri, true).is_empty());
+    assert_eq!(reason(&documents), None);
+
+    // The folder deleted as one entry reaches the document below it.
+    std::fs::remove_dir_all(&folder).map_err(|err| format!("remove: {err}"))?;
+    let changes = documents.observe_watched_disk_state(&folder_uri, true);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].transition, QuarantineTransition::Entered);
+    assert_eq!(
+        reason(&documents),
+        Some(DocumentStalenessReason::DeletedOnDisk)
+    );
+
+    // A change event while the file is still gone lifts nothing.
+    assert!(documents.observe_watched_disk_state(&uri, false).is_empty());
+
+    // The same bytes back on disk: the buffer matches again.
+    std::fs::create_dir_all(&folder).map_err(|err| format!("recreate: {err}"))?;
+    std::fs::write(&file, "fn a() {}\n").map_err(|err| format!("rewrite: {err}"))?;
+    let changes = documents.observe_watched_disk_state(&uri, false);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes[0].transition,
+        QuarantineTransition::Exited {
+            was_disclosed: false
+        }
+    );
+
+    // A client save writes the buffer back, so it lifts the mark itself.
+    std::fs::remove_file(&file).map_err(|err| format!("remove again: {err}"))?;
+    assert_eq!(documents.observe_watched_disk_state(&uri, true).len(), 1);
+    documents.save(&uri, Some(digest_of("fn a() {}\n")), None);
+    assert_eq!(
+        reason(&documents),
+        None,
+        "saved bytes equal the analyzed ones"
+    );
+
+    std::fs::remove_dir_all(&dir).map_err(|err| format!("cleanup: {err}"))?;
     Ok(())
 }

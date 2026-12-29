@@ -56,7 +56,7 @@
         {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `grade`", "infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return \"D\" (line 5)", "related test tests/test_lib.py:4 test_grade uses strong exact value oracle: assert grade(95) == \"A\"", "source function argument value n = 95 at line 5", "missing discriminator not (n >= 90) and n >= 50: each strong related test input satisfies at least one preceding early-exit condition (`n >= 90`) and exits the owner before the changed line; observed n = 95 and no strong related test input satisfies `n >= 50`; observed n values: 95; the changed line never executes under an observed input"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `grade`", "infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return \"D\" (line 5)", "related test tests/test_lib.py:4 test_grade uses strong exact value oracle: assert grade(95) == \"A\"", "source function argument value n = 95 at line 5", "missing discriminator not (n >= 90) and n >= 50: each strong related test input satisfies at least one preceding early-exit condition (`n >= 90`) and exits the owner before the changed line; observed n = 95; the changed line never executes under an observed input"],
       "flow_sinks": [
         {"kind":"return_value","text":"return \"D\"","line":5}
       ],
@@ -76,7 +76,7 @@
         "missing_discriminators": [
           {
             "value": "not (n >= 90) and n >= 50",
-            "reason": "each strong related test input satisfies at least one preceding early-exit condition (`n >= 90`) and exits the owner before the changed line; observed n = 95 and no strong related test input satisfies `n >= 50`; observed n values: 95; the changed line never executes under an observed input",
+            "reason": "each strong related test input satisfies at least one preceding early-exit condition (`n >= 90`) and exits the owner before the changed line; observed n = 95; the changed line never executes under an observed input",
             "flow_sink": {"kind":"return_value","text":"return \"D\"","line":5}
           }
         ]
@@ -91,7 +91,7 @@
       "missing_discriminators": [
         {
           "value": "not (n >= 90) and n >= 50",
-          "reason": "each strong related test input satisfies at least one preceding early-exit condition (`n >= 90`) and exits the owner before the changed line; observed n = 95 and no strong related test input satisfies `n >= 50`; observed n values: 95; the changed line never executes under an observed input",
+          "reason": "each strong related test input satisfies at least one preceding early-exit condition (`n >= 90`) and exits the owner before the changed line; observed n = 95; the changed line never executes under an observed input",
           "flow_sink": {"kind":"return_value","text":"return \"D\"","line":5}
         }
       ],

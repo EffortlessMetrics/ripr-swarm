@@ -1,0 +1,24 @@
+# Registers the #20188 repeated and copied local argument fixtures and the
+# public-API test under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change_repeated_local_argument.rs::a_repeated_or_copied_local_is_folded_like_the_literal",
+  "crates/ripr/tests/invisible_change_repeated_local_argument.rs::a_repeated_or_copied_input_that_separates_the_versions_stays_exposed",
+  "crates/ripr/tests/invisible_change_repeated_local_argument.rs::a_local_written_anywhere_else_keeps_its_verdict",
+]
+fixtures = [
+  "fixtures/invisible_change_repeated_local_argument",
+  "fixtures/invisible_change_repeated_local_argument_control",
+]
+outputs = [
+  "fixtures/invisible_change_repeated_local_argument/expected/check.json",
+  "fixtures/invisible_change_repeated_local_argument_control/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/invisible_change_repeated_local_argument",
+  "fixtures/invisible_change_repeated_local_argument_control",
+]

@@ -15,6 +15,9 @@
     "exposed",
     "weakly_exposed"
   ],
+  "stop_reasons": [
+    "fixture_opaque"
+  ],
   "outcome": "ideal",
   "contradictions": [],
   "findings_scored": 2,

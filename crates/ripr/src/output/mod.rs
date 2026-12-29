@@ -12,6 +12,7 @@ pub(crate) mod badge;
 pub(crate) mod baseline;
 pub(crate) mod baseline_delta;
 pub(crate) mod baseline_update;
+pub(crate) mod baseline_whole_check;
 pub(crate) mod check_file_fact_cache;
 pub(crate) mod ci_summary;
 pub(crate) mod compact_json;
@@ -34,6 +35,7 @@ pub(crate) mod flow_sink_line;
 pub(crate) mod format;
 pub(crate) mod gap_decision_ledger;
 pub(crate) mod gap_decision_ledger_live;
+pub(crate) mod gap_order;
 pub(crate) mod gap_source_subject;
 pub(crate) mod gap_vocabulary;
 pub(crate) mod gate;
@@ -49,6 +51,7 @@ pub(crate) mod limited_check;
 pub(crate) mod markdown;
 pub(crate) mod missed_txt;
 pub(crate) mod mutation_calibration;
+pub(crate) mod nested_python_preview;
 pub(crate) mod oracle_phrase;
 #[cfg(test)]
 mod related_test_role_tests;
@@ -58,13 +61,15 @@ pub use mutation_calibration::{
     CargoMutantsLocationJoin, CargoMutantsOutcomeRecord, CargoMutantsRuntimeSpan,
     CargoMutantsSeamLocation, join_cargo_mutants_location, parse_cargo_mutants_outcomes_json,
 };
+pub(crate) mod bun_cross_language_registered_edge;
 pub(crate) mod check_findings;
 pub(crate) mod next_action;
 pub(crate) mod next_step;
+mod not_enabled_reason;
 pub(crate) mod observed_values;
 pub(crate) mod outcome;
 pub(crate) mod path;
-#[cfg(all(test, feature = "lang-perl"))]
+#[cfg(test)]
 mod perl_composition_tests;
 pub(crate) mod perl_gap_record_projection;
 pub(crate) mod pilot;
@@ -86,6 +91,7 @@ pub mod receipt_lifecycle;
 pub(crate) mod receipt_write;
 pub(crate) mod refusal;
 pub(crate) mod related_test_miss;
+pub(crate) mod related_test_window;
 pub(crate) mod render;
 pub(crate) mod repo_exposure;
 #[cfg(test)]
