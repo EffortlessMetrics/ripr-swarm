@@ -422,6 +422,16 @@ earlier attesting review at the same head. Review text, logins and timestamps
 are folded to one line with `::` split and `%` escaped before they are printed. The details only explain the decision; they never change it
 (#14929).
 
+The gate log identifies the review it used by its native GitHub review ID
+(#14568). An empty thread reply or recognized chatter such as `Thanks, will look.`
+leaves the earlier marker's ID in the notice. Other prose can still supersede
+that marker. When that causes a refusal, the detail names both the later review
+and the earlier marker by ID. A native approval takes priority over a comment.
+If only the PR description attests, the notice names that source instead. A
+review carried across a clean base merge keeps its original head and review ID.
+If an ID cannot be read, the log says it is unavailable. A failed ID comparison
+still refuses.
+
 When GitHub throttles review writes ("was submitted too quickly"; the limit is per
 account), the same attestation can be carried by the pull request description
 instead (#4984). Put exactly one line at column zero, outside code fences and HTML
