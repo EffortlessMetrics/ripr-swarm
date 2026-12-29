@@ -293,14 +293,8 @@ fn ingest_flags_existing_absolute_edit_spelled_with_a_trailing_dot() -> Result<(
     // verbatim, backslash-separated form; read without folding the separators
     // that form named no absolute path, the ingest fell back to the lexical
     // spelling and passed a forbidden edit as closed (#19665).
-    let root = std::env::temp_dir().join(format!(
-        "ripr-ingest-trailing-dot-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0)
-    ));
+    let root = std::env::temp_dir()
+        .join(format!("ripr-ingest-trailing-dot-{}", crate::testing::unique_temp_suffix()));
     std::fs::create_dir_all(root.join("src")).map_err(|error| format!("create root: {error}"))?;
     std::fs::write(root.join("src").join("pricing.py"), "def x(): pass")
         .map_err(|error| format!("write fixture: {error}"))?;
