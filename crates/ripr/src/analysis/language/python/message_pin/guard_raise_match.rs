@@ -7,12 +7,13 @@
 
 use super::argument_raise::literal_raise;
 use super::{
-    MessagePinGap, is_strong_error_variant, literal_message_pattern, pattern_is_literal,
-    pattern_matches,
+    MessagePinGap, builtin_str_is_message, is_strong_error_variant, literal_message_pattern,
+    pattern_is_literal, pattern_matches,
 };
 use crate::analysis::language::python::PythonAssertion;
 use crate::analysis::language::python::PythonOwner;
 use crate::analysis::language::python::PythonTest;
+use crate::analysis::language::python::admission::nested_blocks;
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
 use crate::analysis::language::python::boundary::{
     BoundaryActivation, ObservedCalls, PythonBoundaryEvidence,
@@ -25,7 +26,8 @@ use crate::analysis::language::python::discriminators::{
 use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{SourceText, line_for_range_start};
-use rustpython_parser::ast::{self, Mod, Stmt};
+use crate::analysis::language::python::static_limits::python_callee_start_has_boundary;
+use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 
 /// Inputs for [`python_guard_raise_match_gap`].
 pub(in crate::analysis::language::python) struct GuardRaiseMatchGate<'a> {
@@ -121,6 +123,9 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
         .iter()
         .find(|(_, verdict)| matches!(verdict, PatternVerdict::FailClosed))
     {
+        if arms.false_message.is_none() && arms.false_arm_literal_return {
+            return None;
+        }
         return fail_closed(&arms, pattern, boundary_discriminator);
     }
     let mut patterns: Vec<String> = verdicts
@@ -138,6 +143,9 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
         .map(|pattern| format!("`{pattern}`"))
         .collect::<Vec<_>>()
         .join(", ");
+    if !builtin_str_is_message(gate.owner, gate.owner_source, &arms.exception) {
+        return None;
+    }
     let true_message = arms.true_message.as_deref()?;
     let false_message = arms.false_message.as_deref()?;
     Some(MessagePinGap {
@@ -167,12 +175,56 @@ fn test_places_boundary_call(
     let Some(literal) = discriminator.split("==").nth(1).map(str::trim) else {
         return false;
     };
-    let open = format!("{}({literal}", owner.name);
-    test.body_text.contains(&open)
-        || test.body_text.contains(&format!("{open},"))
-        || test
-            .body_text
-            .contains(&format!("{}({literal})", owner.name))
+    test_body_contains_owner_call_with_literal(&test.body_text, &owner.name, literal)
+}
+
+fn test_body_contains_owner_call_with_literal(body: &str, owner: &str, literal: &str) -> bool {
+    for (idx, _) in body.match_indices(owner) {
+        if !python_callee_start_has_boundary(body, idx) {
+            continue;
+        }
+        let after_name = body[idx + owner.len()..].trim_start();
+        let Some(args) = after_name.strip_prefix('(') else {
+            continue;
+        };
+        if let Some(first) = first_positional_argument(args)
+            && call_argument_matches_boundary_literal(first, literal)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn first_positional_argument(args: &str) -> Option<&str> {
+    let trimmed = args.trim_start();
+    if trimmed.starts_with(')') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let start = 0usize;
+    for (byte_idx, ch) in trimmed.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                if depth == 0 {
+                    return Some(trimmed[start..byte_idx].trim());
+                }
+                depth -= 1;
+            }
+            ',' if depth == 0 => return Some(trimmed[start..byte_idx].trim()),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn call_argument_matches_boundary_literal(arg: &str, literal: &str) -> bool {
+    let arg = arg.trim();
+    if arg == literal {
+        return true;
+    }
+    python_string_literal_value(arg).is_some_and(|value| value == literal)
 }
 
 fn witnessed_raises_body_distinguishes(
@@ -317,6 +369,7 @@ struct GuardArms {
     exception: String,
     true_message: Option<String>,
     false_message: Option<String>,
+    false_arm_literal_return: bool,
 }
 
 /// The static literal messages each side of the changed `if` may raise.
@@ -334,20 +387,24 @@ fn read_guard_arm_messages(owner: &PythonOwner, source: &str, line: usize) -> Op
                 && line_for_range_start(&text, guard.range) == line
             {
                 let (exception, true_message) = arm_terminal_raise(&guard.body)?;
-                let false_side = if !guard.orelse.is_empty() {
-                    arm_terminal_raise(&guard.orelse)
+                let false_block = if !guard.orelse.is_empty() {
+                    guard.orelse.as_slice()
                 } else {
-                    arm_terminal_raise(block.get(index + 1..)?)
+                    block.get(index + 1..)?
                 };
+                let false_side = arm_terminal_raise(false_block);
                 let false_message = match false_side {
                     Some((exc2, false_message)) if exc2 == exception => Some(false_message),
                     Some(_) => return None,
                     None => None,
                 };
+                let false_arm_literal_return =
+                    false_message.is_none() && block_is_literal_return(false_block);
                 return Some(GuardArms {
                     exception,
                     true_message: Some(true_message),
                     false_message,
+                    false_arm_literal_return,
                 });
             }
             match stmt {
@@ -370,42 +427,46 @@ fn find_owner_function<'a>(
     owner: &PythonOwner,
     text: &SourceText<'_>,
 ) -> Option<&'a ast::StmtFunctionDef> {
-    let matches_name = |function: &ast::StmtFunctionDef| function.name.as_str() == owner.name;
-    let pick = |functions: Vec<&'a ast::StmtFunctionDef>| match functions.as_slice() {
-        [function] => Some(*function),
-        functions => functions
-            .iter()
-            .copied()
-            .find(|function| line_for_range_start(text, function.range) == owner.start_line),
+    let is_owner = |function: &ast::StmtFunctionDef| {
+        function.name.as_str() == owner.name
+            && line_for_range_start(text, function.range) == owner.start_line
     };
-    if let Some(function) = pick(
-        body.iter()
-            .filter_map(|stmt| match stmt {
-                Stmt::FunctionDef(function) if matches_name(function) => Some(function),
-                _ => None,
-            })
-            .collect(),
-    ) {
+    if let Some(function) = body.iter().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if is_owner(function) => Some(function),
+        _ => None,
+    }) {
         return Some(function);
     }
     body.iter().find_map(|stmt| match stmt {
-        Stmt::ClassDef(class) => pick(
-            class
-                .body
-                .iter()
-                .filter_map(|inner| match inner {
-                    Stmt::FunctionDef(function) if matches_name(function) => Some(function),
-                    _ => None,
-                })
-                .collect(),
-        ),
+        Stmt::ClassDef(class) => class.body.iter().find_map(|inner| match inner {
+            Stmt::FunctionDef(function) if is_owner(function) => Some(function),
+            _ => None,
+        }),
         _ => None,
     })
+}
+
+fn block_is_literal_return(block: &[Stmt]) -> bool {
+    match block {
+        [
+            Stmt::Return(ast::StmtReturn {
+                value: Some(expr), ..
+            }),
+        ] => expr_is_static_literal(expr),
+        _ => false,
+    }
+}
+
+fn expr_is_static_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Constant(_))
 }
 
 /// The exception class and literal message of the block's terminal `raise`, when
 /// the block holds no earlier `return` and exactly one qualifying `raise`.
 fn arm_terminal_raise(block: &[Stmt]) -> Option<(String, String)> {
+    if block.iter().any(arm_block_has_nested_raise_or_return) {
+        return None;
+    }
     let mut returns = false;
     let mut found: Option<(String, String)> = None;
     for stmt in block {
@@ -423,4 +484,22 @@ fn arm_terminal_raise(block: &[Stmt]) -> Option<(String, String)> {
         }
     }
     found
+}
+
+fn arm_block_has_nested_raise_or_return(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::If(_)
+        | Stmt::For(_)
+        | Stmt::AsyncFor(_)
+        | Stmt::While(_)
+        | Stmt::Try(_)
+        | Stmt::TryStar(_)
+        | Stmt::With(_)
+        | Stmt::AsyncWith(_) => nested_blocks(stmt).into_iter().any(|block| {
+            block
+                .iter()
+                .any(|inner| matches!(inner, Stmt::Raise(_) | Stmt::Return(_)))
+        }),
+        _ => false,
+    }
 }

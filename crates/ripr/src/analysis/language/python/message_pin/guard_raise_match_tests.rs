@@ -253,6 +253,108 @@ fn unknown_false_arm_with_a_shared_match_fails_closed() -> Result<(), String> {
 }
 
 #[test]
+fn boundary_and_off_boundary_calls_match_literals_exactly() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n\ndef test_hundred():\n    with pytest.raises(ValueError, match='bad'):\n        fee(100)\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn off_boundary_call_with_a_shared_match_stays_exposed() -> Result<(), String> {
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_hundred():\n    with pytest.raises(ValueError, match='bad'):\n        fee(100)\n";
+    let finding = classify_fee("    if n < 10:", "    if n <= 10:", tests)?;
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("pins only the exception class")),
+        "off-boundary fee(100) must not trigger guard shared-match downgrade: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn custom_str_exception_refuses_shared_match_downgrade() -> Result<(), String> {
+    let source = "class BadErr(ValueError):\n    def __str__(self):\n        return 'rendered'\n\n\ndef fee(n):\n    if n <= 10:\n        raise BadErr('bad small')\n    raise BadErr('bad big')\n";
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(BadErr, match='bad'):\n        fee(10)\n";
+    let owners = extract_owners(Path::new("fee.py"), source);
+    let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
+    let finding = classify_change_with_source(
+        Path::new("fee.py"),
+        7,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "custom __str__ owner must classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn duplicate_check_names_resolve_by_start_line() -> Result<(), String> {
+    let source = "class Left:\n    def check(self, n):\n        if n <= 10:\n            raise ValueError('left small')\n        raise ValueError('left big')\n\n\nclass Right:\n    def check(self, n):\n        if n <= 10:\n            raise ValueError('right small')\n        raise ValueError('right big')\n";
+    let tests = "import pytest\nfrom fee import Right\n\ndef test_ten():\n    check = Right().check\n    with pytest.raises(ValueError, match='right '):\n        check(10)\n";
+    let owners = extract_owners(Path::new("fee.py"), source);
+    let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
+    let finding = classify_change_with_source(
+        Path::new("fee.py"),
+        10,
+        "        if n <= 10:",
+        Some("        if n < 10:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "Right.check guard must classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn nested_raise_in_a_guard_arm_blocks_shared_match_downgrade() -> Result<(), String> {
+    let source = "def fee(n):\n    if n <= 10:\n        if n < 5:\n            raise ValueError('tiny')\n        raise ValueError('bad small')\n    raise ValueError('bad big')\n";
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n";
+    let owners = extract_owners(Path::new("fee.py"), source);
+    let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
+    let finding = classify_change_with_source(
+        Path::new("fee.py"),
+        2,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "nested raise arm must classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn shared_match_with_a_literal_return_arm_stays_exposed() -> Result<(), String> {
+    let source =
+        "def fee(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    return 7\n";
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad'):\n        fee(10)\n";
+    let owners = extract_owners(Path::new("fee.py"), source);
+    let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
+    let finding = classify_change_with_source(
+        Path::new("fee.py"),
+        2,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "literal return arm must classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 fn pass_through_caller_keeps_the_reading() -> Result<(), String> {
     let new_source = "def fee(n):\n    if n <= 10:\n        raise ValueError('bad small')\n    raise ValueError('bad big')\n\n\ndef run(n):\n    return fee(n)\n";
     let owners = extract_owners(Path::new("subject.py"), new_source);
