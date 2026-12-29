@@ -175,6 +175,25 @@ pub(crate) fn progress_silenced(quiet_flag: bool, machine_format: bool) -> bool 
     )
 }
 
+/// Git-selected diff checks on piped machine stderr (#21570): enable the
+/// progress stream without `RIPR_PROGRESS` while `--quiet`, `--diff`, and
+/// small scoped runs stay on the piped-json silence policy.
+pub(crate) fn check_enables_piped_git_base_progress(
+    quiet: bool,
+    machine_format: bool,
+    base_explicitly_provided: bool,
+    diff_file: bool,
+    candidate_tree: bool,
+) -> bool {
+    !quiet
+        && machine_format
+        && base_explicitly_provided
+        && !diff_file
+        && !candidate_tree
+        && !stderr_interactive()
+        && !env_switch_on(std::env::var(PROGRESS_ENV).ok().as_deref())
+}
+
 /// `RIPR_PROGRESS` forces the stream, so on a non-terminal stderr it also
 /// removes the quiet window and lines appear immediately. Pure for tests.
 fn policy_with_progress_env(

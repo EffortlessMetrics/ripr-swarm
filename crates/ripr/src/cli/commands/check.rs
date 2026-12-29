@@ -1949,7 +1949,15 @@ fn check_inner(
     }
     let _check_voluntary_stderr = crate::env_progress::CheckVoluntaryStderrGuard::new(quiet);
     let machine_format = format.is_machine_readable();
-    let progress_silenced = crate::cli::progress::progress_silenced(quiet, machine_format);
+    let force_piped_progress = crate::cli::progress::check_enables_piped_git_base_progress(
+        quiet,
+        machine_format,
+        base_explicitly_provided,
+        input.diff_file.is_some(),
+        candidate_tree.is_some(),
+    );
+    let progress_silenced =
+        crate::cli::progress::progress_silenced(quiet, machine_format) && !force_piped_progress;
     let timing_only_sink = progress_silenced && crate::stderr_diagnostics();
     let progress = (!progress_silenced || timing_only_sink).then(|| {
         let sink = crate::cli::progress::CliProgressSink::for_stderr(

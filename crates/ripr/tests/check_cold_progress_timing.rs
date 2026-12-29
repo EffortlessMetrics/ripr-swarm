@@ -7,6 +7,13 @@ use std::process::Command;
 const MANIFEST: &str = "[package]\nname = \"many\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
 const LIB_HEADER: &str = "pub fn marker() -> i32 { 0 }\n";
 
+fn completed_after_line_count(stderr: &str) -> usize {
+    stderr
+        .lines()
+        .filter(|line| line.contains(" completed after ") && line.starts_with("ripr: timing ["))
+        .count()
+}
+
 fn timing_phase_sum_ms(stderr: &str) -> Result<(u64, u64), String> {
     let mut phase_sum = 0u64;
     let mut completed_total = None;
@@ -118,6 +125,11 @@ fn verbose_json_enables_workspace_prep_progress_without_stdout_noise() -> Result
         "expected completed timing: {stderr}"
     );
     let (phase_sum, completed_total) = timing_phase_sum_ms(&stderr)?;
+    assert_eq!(
+        completed_after_line_count(&stderr),
+        1,
+        "expected exactly one completed-after line: {stderr}"
+    );
     assert!(
         phase_sum > 0 && completed_total >= phase_sum,
         "timed phases must sum within completed total (sum={phase_sum}, total={completed_total})"
@@ -127,6 +139,51 @@ fn verbose_json_enables_workspace_prep_progress_without_stdout_noise() -> Result
         "stdout must remain JSON only: {:?}",
         String::from_utf8_lossy(&output.stdout)
     );
+    Ok(())
+}
+
+#[test]
+fn verbose_diff_emits_one_completed_total_line() -> Result<(), String> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-check-verbose-single-total-{nonce}-{}",
+        std::process::id()
+    ));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    write_many_crate(&root, 8)?;
+    let cache = root.join("cache");
+    fs::create_dir_all(&cache).map_err(|error| error.to_string())?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args([
+            "check",
+            "--root",
+            root.to_str().ok_or("root path")?,
+            "--diff",
+            root.join("change.diff").to_str().ok_or("diff path")?,
+            "--verbose",
+        ])
+        .env("RIPR_CACHE_DIR", &cache)
+        .output()
+        .map_err(|error| format!("run check: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        return Err(format!("check failed: {}\n{stderr}", output.status));
+    }
+    assert_eq!(
+        completed_after_line_count(&stderr),
+        1,
+        "expected exactly one completed-after line: {stderr}"
+    );
+    timing_phase_sum_ms(&stderr)?;
     Ok(())
 }
 

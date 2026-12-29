@@ -324,6 +324,10 @@ impl AsRef<[(PathBuf, Vec<u8>)]> for StreamedBatch {
 /// yields one `PARSE_BATCH_FILES` slice at a time, either borrowed from a
 /// loaded corpus or read from disk on demand. A batch read error is the
 /// same fail-closed `Err` as a parse error in that batch.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "policy:4996: loaded-corpus and streaming paths share one batch index entry"
+)]
 fn build_index_with_file_fact_cache_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     root: &Path,
     batches: impl Iterator<Item = Result<B, String>>,
@@ -380,6 +384,10 @@ fn build_index_with_file_fact_cache_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
 /// root-level workspace metadata. Shared by the whole build, which finishes
 /// the index, and by [`extend_index_from_loaded_files_with_cache`], whose
 /// merged index recomputes every finishing step itself.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "policy:4996: loaded-corpus and streaming paths share one batch parse entry"
+)]
 fn parse_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     root: &Path,
     batches: impl Iterator<Item = Result<B, String>>,
@@ -454,6 +462,10 @@ struct FactCaches<'a> {
 ///
 /// Also returns the input-order fold of each file's cache-key digest, so
 /// the index and that hash always describe the same bytes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "policy:4996: batch insert shares cache, memo, and progress authority"
+)]
 fn insert_cached_file_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
     root: &Path,
     batches: impl Iterator<Item = Result<B, String>>,

@@ -308,16 +308,14 @@ impl<'a> ProgressRun<'a> {
             return;
         }
         let finished_ms = elapsed_ms(state.started);
-        if crate::stderr_diagnostics() {
-            if let Some((previous_stage, started_ms)) = state.phase_mark
-                && previous_stage != AnalysisProgressStage::BuildingOutput
-            {
-                let duration_ms = finished_ms.saturating_sub(started_ms);
-                eprintln_best_effort!(
-                    "{}",
-                    format_phase_duration_line(state.scope, previous_stage.as_str(), duration_ms)
-                );
-            }
+        if crate::stderr_diagnostics()
+            && let Some((previous_stage, started_ms)) = state.phase_mark
+        {
+            let duration_ms = finished_ms.saturating_sub(started_ms);
+            eprintln_best_effort!(
+                "{}",
+                format_phase_duration_line(state.scope, previous_stage.as_str(), duration_ms)
+            );
         }
         state.cli_owns_terminal = true;
         let scope = state.scope;
@@ -350,6 +348,10 @@ impl<'a> ProgressRun<'a> {
     }
 
     pub(crate) fn complete(&mut self) {
+        if self.defers_terminal_to_cli() {
+            self.handoff_deferred_terminal_to_cli();
+            return;
+        }
         let mut state = self.inner.borrow_mut();
         Self::finish(&mut state, AnalysisProgressStage::Completed);
     }
@@ -381,7 +383,9 @@ impl<'a> ProgressRun<'a> {
     ) {
         let boundary_ms = elapsed_ms(state.started);
         state.last_boundary_ms = boundary_ms;
-        if crate::stderr_diagnostics() {
+        if crate::stderr_diagnostics()
+            && !(state.defer_terminal_to_cli && stage.is_terminal_stage())
+        {
             let report_ms = if stage.is_terminal_stage() {
                 total_override.unwrap_or(boundary_ms)
             } else {
@@ -468,7 +472,11 @@ pub(crate) fn repo_inventory_with_progress<T, R>(
     inventory: impl FnOnce() -> Result<T, String>,
     assemble: impl FnOnce(T) -> Result<R, String>,
 ) -> Result<R, String> {
-    let mut run = ProgressRun::new(sink, AnalysisProgressScope::Repo);
+    let mut run = if sink.is_some() {
+        ProgressRun::new_deferring_terminal_to_cli(sink, AnalysisProgressScope::Repo)
+    } else {
+        ProgressRun::new(sink, AnalysisProgressScope::Repo)
+    };
     run.emit(AnalysisProgressStage::LoadingInput);
     run.emit(AnalysisProgressStage::Analyzing);
     let units_listener = sink

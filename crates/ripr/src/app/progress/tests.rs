@@ -251,7 +251,7 @@ fn git_candidate_bind_failure_never_claims_analysis_or_completion() -> Result<()
     )?;
     let events = recorder.events();
     assert_eq!(events[0].stage, AnalysisProgressStage::LoadingInput);
-    assert!(stages(&events).contains(&AnalysisProgressStage::Analyzing));
+    assert!(!stages(&events).contains(&AnalysisProgressStage::Analyzing));
     assert_eq!(
         events.last().map(|event| event.stage),
         Some(AnalysisProgressStage::Failed)

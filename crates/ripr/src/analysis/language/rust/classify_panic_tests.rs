@@ -5,11 +5,11 @@
 //! and the analysis outcome names the file.
 use super::{RustAdapter, injected_classify_panic};
 use crate::analysis::classifier::CLASSIFICATION_INCOMPLETE_EVIDENCE;
-use crate::analysis::language::{LanguageAdapter, LanguageDiffResult};
+use crate::analysis::language::LanguageDiffResult;
 use crate::analysis::{AnalysisMode, AnalysisOptions, diff};
 use crate::analysis_outcome::AnalysisLimitationKind;
-use crate::config::OraclePolicy;
-use crate::domain::{ExposureClass, Finding, StageState, StopReason};
+use crate::config::{LanguagesConfig, OraclePolicy, RustLanguageConfig};
+use crate::domain::{ExposureClass, Finding, LanguageId, StageState, StopReason};
 use std::fs;
 use std::path::PathBuf;
 
@@ -35,28 +35,36 @@ impl Fixture {
     }
 
     fn run(&self) -> Result<LanguageDiffResult, String> {
-        RustAdapter.analyze_diff(
-            &AnalysisOptions {
-                root: self.0.clone(),
-                base: None,
-                diff_file: None,
-                mode: AnalysisMode::Ready,
-                resolved_subject_identity: None,
-                open_rust_index_paths: Default::default(),
-                include_unchanged_tests: true,
-                resolve_tsconfig_paths: false,
-                perl_facts_path: None,
-                perl_producer_failure: None,
-                git_timeout: None,
-                git_candidate: None,
-                production_like_targets: Default::default(),
-                test_harnesses: Vec::new(),
-                scip_index_path: None,
-                scip_manifest_path: None,
-            },
-            &OraclePolicy::default(),
-            &diff::parse_unified_diff(DIFF),
-        )
+        RustAdapter
+            .analyze_diff_for_languages_with_rust_config(
+                &AnalysisOptions {
+                    root: self.0.clone(),
+                    base: None,
+                    diff_file: None,
+                    mode: AnalysisMode::Ready,
+                    resolved_subject_identity: None,
+                    open_rust_index_paths: Default::default(),
+                    include_unchanged_tests: true,
+                    resolve_tsconfig_paths: false,
+                    perl_facts_path: None,
+                    perl_producer_failure: None,
+                    git_timeout: None,
+                    git_candidate: None,
+                    production_like_targets: Default::default(),
+                    test_harnesses: Vec::new(),
+                    scip_index_path: None,
+                    scip_manifest_path: None,
+                },
+                &OraclePolicy::default(),
+                &diff::parse_unified_diff(DIFF),
+                false,
+                false,
+                &[LanguageId::Rust],
+                &RustLanguageConfig::default(),
+                &LanguagesConfig::default(),
+                None,
+            )
+            .map_err(|error| error.to_string())
     }
 }
 
