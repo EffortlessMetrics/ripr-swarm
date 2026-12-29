@@ -6,5 +6,11 @@ tests = [
   "crates/ripr/tests/typescript_error_path_advice.rs::changed_rejection_without_error_assertions_name_jest_node_and_ava",
   "crates/ripr/tests/typescript_error_path_advice.rs::a_return_value_change_still_asks_for_an_exact_value_assertion",
   "crates/ripr/src/analysis/language/typescript/tests/throws_payload_form_tests.rs::the_broad_error_next_step_names_the_runner_form",
+  "crates/ripr/tests/typescript_error_path_advice.rs::error_path_full_report_surfaces_agree_on_error_not_equality",
+  "crates/ripr/tests/typescript_error_path_advice.rs::a_changed_literal_rejection_avoids_exact_value_equality_advice",
 ]
-code = ["crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::error_path_recommendation"]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::error_path_recommendation",
+  "crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::error_path_discriminate_summary",
+  "crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::error_path_missing_summary",
+]

@@ -368,6 +368,26 @@ impl<'a> oxc_ast_visit::Visit<'a> for ErrorHandlers<'a> {
     }
 }
 
+/// Stage summary when no strong discriminator is tied on an error-path edit.
+pub(crate) fn error_path_discriminate_summary(runner: ThrowsAdviceForm) -> String {
+    let runner_hint = match runner {
+        ThrowsAdviceForm::NodeAssert => "`assert.throws` / `assert.rejects`",
+        ThrowsAdviceForm::Ava => "`t.throws` / `t.throwsAsync`",
+        ThrowsAdviceForm::Jest => "`toThrow` / awaited `rejects`",
+        ThrowsAdviceForm::Other => "a runner-appropriate error assertion",
+    };
+    format!(
+        "TypeScript preview adapter found no strong discriminator; exercise the changed error path and pin the thrown or rejected error with {runner_hint} instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`)."
+    )
+}
+
+/// Missing-evidence line for a weak error-path row with no tied assertion.
+pub(crate) fn error_path_missing_summary(owner_name: &str) -> String {
+    format!(
+        "Related test reaches `{owner_name}` without a tied error assertion on the changed throw or rejection; add a runner-appropriate throw/reject check rather than an exact-value equality assertion."
+    )
+}
+
 /// The next step for a changed error path with no named missing check.
 pub(crate) fn error_path_recommendation(
     owner: &TypeScriptOwner,

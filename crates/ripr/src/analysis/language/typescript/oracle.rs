@@ -116,6 +116,9 @@ pub(crate) fn weak_oracle_missing_summary(
     jest_matcher_form: bool,
     error_payload_callback_mismatch: bool,
 ) -> String {
+    if matches!(probe_family, crate::domain::ProbeFamily::ErrorPath) {
+        return super::throws_advice::error_path_missing_summary(owner_name);
+    }
     match oracle_kind {
         OracleKind::Snapshot => format!(
             "Related test reaches `{owner_name}` with snapshot evidence; keep the snapshot as weak preview evidence and add an exact-value assertion for the changed behavior before routing a repair packet."

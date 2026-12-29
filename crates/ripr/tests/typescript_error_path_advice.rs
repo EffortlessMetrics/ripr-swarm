@@ -3,7 +3,7 @@
 
 #![cfg(feature = "lang-typescript")]
 
-use ripr::app::check_workspace_with_config;
+use ripr::app::{CheckOutput, check_workspace_with_config, render_check};
 use ripr::config::RiprConfig;
 use ripr::domain::LanguageId;
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat};
@@ -69,9 +69,15 @@ fn advice(
         std::fs::create_dir_all(repo.root.join(directory))
             .map_err(|error| format!("create {directory} failed: {error}"))?;
     }
-    let test = format!(
-        "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async () => {{\n  {body}\n}})\n"
-    );
+    let test = if imports.contains("'ava'") {
+        format!(
+            "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async t => {{\n  {body}\n}});\n"
+        )
+    } else {
+        format!(
+            "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async () => {{\n  {body}\n}});\n"
+        )
+    };
     for (path, text) in [
         ("package.json", "{\"name\":\"w\"}\n"),
         ("src/load.ts", source),
@@ -120,6 +126,89 @@ const VITEST: &str = "import { expect, test } from 'vitest'";
 const JEST: &str = "import { expect, test } from '@jest/globals'";
 const NODE_ASSERT: &str = "import test from 'node:test'\nimport assert from 'node:assert'";
 const AVA: &str = "import test from 'ava'";
+
+const LITERAL_REJECT_SOURCE: &str =
+    "export function load(): Promise<string> {\n  return Promise.reject('boom')\n}\n";
+
+fn assert_error_path_advice_not_exact_value_equality(text: &str, context: &str) {
+    const ESCALATE: &str = "use `toBe` / `toEqual` / `toStrictEqual` to escalate";
+    const ADD_VALUE: &str = "exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`)";
+    assert!(!text.contains(ESCALATE), "{context}: {text}");
+    assert!(!text.contains(ADD_VALUE), "{context}: {text}");
+}
+
+fn check_error_path_repo(
+    source: &str,
+    export_name: &str,
+    before: &str,
+    after: &str,
+    imports: &str,
+    body: &str,
+) -> Result<(TempRepo, CheckOutput, serde_json::Value), String> {
+    let line = source
+        .lines()
+        .position(|text| text == after)
+        .ok_or("missing changed line")?
+        + 1;
+    let diff = format!(
+        "diff --git a/src/load.ts b/src/load.ts\n--- a/src/load.ts\n+++ b/src/load.ts\n@@ -{line},1 +{line},1 @@\n-{before}\n+{after}\n"
+    );
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let repo = TempRepo {
+        root: std::env::temp_dir().join(format!(
+            "ripr-ts-error-path-full-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        )),
+    };
+    for directory in ["src", "tests"] {
+        std::fs::create_dir_all(repo.root.join(directory))
+            .map_err(|error| format!("create {directory} failed: {error}"))?;
+    }
+    let test = if imports.contains("'ava'") {
+        format!(
+            "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async t => {{\n  {body}\n}});\n"
+        )
+    } else {
+        format!(
+            "{imports}\nimport {{ {export_name} }} from '../src/load'\n\ntest('load', async () => {{\n  {body}\n}});\n"
+        )
+    };
+    for (path, text) in [
+        ("package.json", "{\"name\":\"w\"}\n"),
+        ("src/load.ts", source),
+        ("tests/load.test.ts", test.as_str()),
+        ("diff.patch", diff.as_str()),
+    ] {
+        std::fs::write(repo.root.join(path), text)
+            .map_err(|error| format!("write {path} failed: {error}"))?;
+    }
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::TypeScript];
+    let output = check_workspace_with_config(
+        CheckInput {
+            root: repo.root.clone(),
+            base: None,
+            diff_file: Some(repo.root.join("diff.patch")),
+            mode: Mode::Draft,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
+    let json_text =
+        render_check(&output, &OutputFormat::Json).map_err(|error| error.to_string())?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&json_text).map_err(|error| error.to_string())?;
+    let finding = parsed["findings"].get(0).cloned().ok_or_else(|| {
+        format!(
+            "expected one finding, got {}",
+            parsed["findings"].as_array().map_or(0, Vec::len)
+        )
+    })?;
+    Ok((repo, output, finding))
+}
 
 #[test]
 fn a_changed_rejection_with_no_error_assertion_asks_for_one() -> Result<(), String> {
@@ -187,6 +276,88 @@ fn changed_rejection_without_error_assertions_name_jest_node_and_ava() -> Result
             !step.contains("toBe / toEqual") && !step.contains("toStrictEqual"),
             "{step}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn error_path_full_report_surfaces_agree_on_error_not_equality() -> Result<(), String> {
+    let ok_reader = "() => 'ok'";
+    for (label, imports, body) in [
+        (
+            "vitest",
+            VITEST,
+            format!("expect(await load({ok_reader})).toBeTruthy()"),
+        ),
+        (
+            "ava",
+            AVA,
+            format!("t.true((await load({ok_reader})) !== '')"),
+        ),
+    ] {
+        let (_repo, output, finding) = check_error_path_repo(
+            SOURCE,
+            "load",
+            "    return Promise.resolve('')",
+            "    return Promise.reject(error)",
+            imports,
+            &body,
+        )?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{label}");
+        for field in ["recommended_next_step", "suggested_next_action"] {
+            let text = finding[field].as_str().unwrap_or_default();
+            assert_error_path_advice_not_exact_value_equality(text, &format!("{label}:{field}"));
+            assert!(
+                text.contains("asserts the exact error"),
+                "{label}:{field}: {text}"
+            );
+        }
+        let discriminate = finding["ripr"]["discriminate"]["summary"]
+            .as_str()
+            .unwrap_or_default();
+        assert_error_path_advice_not_exact_value_equality(
+            discriminate,
+            &format!("{label}:discriminate"),
+        );
+        assert!(
+            discriminate.contains("error path"),
+            "{label}: {discriminate}"
+        );
+        let human =
+            render_check(&output, &OutputFormat::HumanFull).map_err(|error| error.to_string())?;
+        assert_error_path_advice_not_exact_value_equality(&human, &format!("{label}:human"));
+        assert!(
+            human.contains("asserts the exact error"),
+            "{label}: {human}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_literal_rejection_avoids_exact_value_equality_advice() -> Result<(), String> {
+    for (imports, body, hint) in [
+        (VITEST, "expect(await load()).toBeTruthy()", "`rejects`"),
+        (AVA, "t.true((await load()) !== '')", "t.throwsAsync"),
+    ] {
+        let (_repo, _, finding) = check_error_path_repo(
+            LITERAL_REJECT_SOURCE,
+            "load",
+            "  return Promise.reject('old')",
+            "  return Promise.reject('boom')",
+            imports,
+            body,
+        )?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{imports}");
+        let step = finding["recommended_next_step"]
+            .as_str()
+            .unwrap_or_default();
+        assert_error_path_advice_not_exact_value_equality(step, imports);
+        assert!(step.contains(hint), "{step}");
+        let discriminate = finding["ripr"]["discriminate"]["summary"]
+            .as_str()
+            .unwrap_or_default();
+        assert_error_path_advice_not_exact_value_equality(discriminate, imports);
     }
     Ok(())
 }

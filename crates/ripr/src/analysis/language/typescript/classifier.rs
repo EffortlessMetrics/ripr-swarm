@@ -15488,6 +15488,12 @@ fn classify_resolved_owner_once(
     // #19531: set only by the two strong-but-untied readings below whose
     // misses track the `exposed` rate on the Stryker corpus.
     let mut untied_strong_oracle: Option<&'static str> = None;
+    let error_advice_form = super::oracle::throws_advice::throws_advice_form(
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate_observes_owner_call(candidate))
+            .map(|candidate| candidate.test),
+    );
     let discriminate_summary = if let Some(witness) = &loop_count_credit {
         format!(
             "For `{}`, the modeled rejecting path gives {} calls before the edit and {} after it for {} attempts.",
@@ -15627,18 +15633,13 @@ fn classify_resolved_owner_once(
             "TypeScript preview adapter found no strong discriminator; missing proof: `{}`.",
             discriminator.value
         )
+    } else if matches!(family, ProbeFamily::ErrorPath) {
+        super::oracle::throws_advice::error_path_discriminate_summary(error_advice_form)
     } else {
         "TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.".to_string()
     };
     let discriminate =
         StageEvidence::new(discriminate_state, Confidence::Low, &discriminate_summary);
-
-    let error_advice_form = super::oracle::throws_advice::throws_advice_form(
-        related_candidates
-            .iter()
-            .filter(|candidate| candidate_observes_owner_call(candidate))
-            .map(|candidate| candidate.test),
-    );
     let recommended = if let Some(limit) = &static_limit {
         // #17401: the limit's `repair_route` names analyzer work ("add
         // import graph support"), which a user cannot do; the next step is
@@ -15822,6 +15823,15 @@ fn classify_resolved_owner_once(
                 && let Some(comparison) = &boundary_on_local =>
         {
             comparison.next_step(&owner.name)
+        }
+        _ if !missing_discriminators.is_empty() && matches!(family, ProbeFamily::ErrorPath) =>
+        {
+            super::oracle::throws_advice::error_path_recommendation(
+                owner,
+                line,
+                error_advice_form,
+                matches!(strongest_kind, OracleKind::BroadError),
+            )
         }
         _ if let Some(discriminator) = missing_discriminators.first() => {
             weak_oracle_recommendation(
