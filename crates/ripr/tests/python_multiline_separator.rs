@@ -1,4 +1,4 @@
-//! A bracket in multiline Python data cannot justify dropping a comma edit (#21928).
+//! Comment markers and separators can be multiline Python string data (#21928).
 //! These tests inspect the static report. They do not run the Python code.
 #![cfg(feature = "lang-python")]
 
@@ -285,6 +285,289 @@ fn a_comment_shaped_data_row_keeps_its_comma() -> TestResult {
     let comment = "def load():\n    return 1  #color,~\n";
     check_marked_commas(comment, "1", &[])?;
     check_marked_commas(&docstring, "1", &[])
+}
+
+#[test]
+fn a_comment_shaped_string_row_keeps_its_changed_spelling() -> TestResult {
+    let text = "def load():\n    return \"\"\"\n    [\n        #color\n    ]\n    \"\"\"\n";
+    let expected = r"'\n    [\n        #color\n    ]\n    '";
+    for prefix in ["", "r", "f", "Fr"] {
+        let source = text.replace("return ", &format!("return {prefix}"));
+        for replacement in ["#shade", "#shade,", "#color:", "#cólor", "  #color"] {
+            check_rows(
+                &source,
+                &source.replace("#color", replacement),
+                expected,
+                &[4],
+            )?;
+        }
+    }
+    let escaped = text.replace("#color", r"#\x63olor");
+    check_rows(text, &escaped, expected, &[])?;
+    check_rows(
+        &text.replace("return ", "return r"),
+        &escaped.replace("return ", "return r"),
+        expected,
+        &[4],
+    )?;
+    let mixed = text.replace("#color", "#color\n        old");
+    check_rows(
+        &mixed,
+        &mixed.replace("#color\n        old", "#shade\n        new"),
+        r"'\n    [\n        #color\n        old\n    ]\n    '",
+        &[4, 5],
+    )
+}
+
+#[test]
+fn a_private_rename_can_change_the_returned_spelling() -> TestResult {
+    // The test checks the spelling without itself mentioning the private name.
+    let source =
+        "_units = 1\n\n\ndef load():\n    return \"\"\"\n        #_units\n    \"\"\", _units\n";
+    check_rows(
+        source,
+        &source.replace("_units", "_count"),
+        r#"("\n        #_u" + "nits\n    ", 1)"#,
+        &[1, 6, 7],
+    )?;
+    let only = "_units = 1\n\n\ndef load():\n    return _units\n";
+    check_rows(only, &only.replace("_units", "_count"), "1", &[])
+}
+
+#[test]
+fn only_the_data_before_the_closing_quotes_is_a_hash_edit() -> TestResult {
+    for prefix in ["", "r", "f"] {
+        let text = format!(
+            "def load():\n    return [{prefix}\"\"\"data\n    #color\"\"\"  # red\n    ]\n"
+        );
+        let expected = r"['data\n    #color']";
+        let comment = text.replace("# red", "# blue,");
+        check_rows(&text, &comment, expected, &[])?;
+        check_rows(&text, &comment.replace("#color", "#shade"), expected, &[3])?;
+        let comma = text.replace("\"\"\"  # red", "\"\"\",  # red");
+        check_rows(&text, &comma, expected, &[])?;
+        check_rows(&text, &comma.replace("#color", "#shade"), expected, &[3])?;
+    }
+    for body in [
+        "    #color",
+        "    \"\"\"\n    #color\n    \"\"\"",
+        "    x = 1\n    ((\"\"\"\n    #color\n    \"\"\"))",
+        "    if TYPE_CHECKING:\n        x = \"\"\"\n        #color\n        \"\"\"",
+    ] {
+        let text =
+            format!("from typing import TYPE_CHECKING\n\ndef load():\n{body}\n    return 7\n");
+        check_rows(&text, &text.replace("#color", "#shade,"), "7", &[])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_a_formatted_row_must_change_its_printed_text() -> TestResult {
+    let data = "def load():\n    return f\"\"\"\n    #color{1+2}\n    \"\"\"\n";
+    check_rows(
+        data,
+        &data.replace("1+2", "1 + 2"),
+        r"'\n    #color3\n    '",
+        &[],
+    )?;
+    let debug = data.replace("1+2", "1+2=");
+    check_rows(
+        &debug,
+        &debug.replace("1+2", "1 + 2"),
+        r"'\n    #color1+2=3\n    '",
+        &[3],
+    )?;
+    let field =
+        "def load():\n    return f\"\"\"{[\n    #color\n    1\n    ]}\n    #red\n    \"\"\"\n";
+    check_rows(
+        field,
+        &field.replace("#color", "#shade").replace("#red", "#blue"),
+        r"'[1]\n    #red\n    '",
+        &[6],
+    )?;
+    let nested = "def load():\n    return f\"\"\"{str('''x\n    #color\n    ''')}\"\"\"\n";
+    check_rows(
+        nested,
+        &nested.replace("#color", "#shade"),
+        r"'x\n    #color\n    '",
+        &[3],
+    )?;
+
+    // The spelling check must not spend the comparison allowance needed
+    // for independent trailing separators later in the same token.
+    let fields = "{str(\n1\n)}".repeat(92);
+    let data = format!(
+        "def load():\n    if True: return f\"\"\"\n#color\n{fields}{}\"\"\"\n",
+        "x".repeat(4672)
+    );
+    let edit = |s: &str| s.replace("#color", "#shade").replace("\n1\n", "\n1,\n");
+    check_rows(
+        &data,
+        &edit(&data),
+        r"'\n#color\n' + '1' * 92 + 'x' * 4672",
+        &[3],
+    )?;
+    let comment = data.replace("\"\"\"\n#color", "\"\"\"{[\n#color\n1]}");
+    check_rows(
+        &comment,
+        &edit(&comment),
+        r"'[1]\n' + '1' * 92 + 'x' * 4672",
+        &[],
+    )
+}
+
+#[test]
+fn a_comment_shaped_data_line_can_be_added_or_removed() -> TestResult {
+    let empty = "def load():\n    return \"\"\"\n    [\n    ]\n    \"\"\"\n";
+    let text = empty.replace("    ]", "        #color\n    ]");
+    for (source, hunk, expected, side) in [
+        (
+            text.as_str(),
+            "@@ -3 +3,2 @@\n     [\n+        #color\n",
+            r"'\n    [\n    ]\n    '",
+            SourceCurrentness::CandidateCurrent,
+        ),
+        (
+            empty,
+            "@@ -3,2 +3 @@\n     [\n-        #color\n",
+            r"'\n    [\n        #color\n    ]\n    '",
+            SourceCurrentness::BaseDeleted,
+        ),
+    ] {
+        let findings = check(source, hunk, expected)?;
+        let [finding] = findings.as_slice() else {
+            return Err(format!("expected one changed data row: {findings:?}").into());
+        };
+        assert_eq!(finding.source_currentness, side);
+        assert_eq!(finding.probe.expression, "        #color");
+        assert_eq!(finding.probe.location.line, 4);
+        if side == SourceCurrentness::BaseDeleted {
+            assert_eq!(finding.base_line, Some(4));
+        }
+        let [test] = finding.related_tests.as_slice() else {
+            return Err(format!("unexpected related tests: {:?}", finding.related_tests).into());
+        };
+        assert_eq!(test.name, "test_load");
+    }
+    Ok(())
+}
+
+fn check_field_comment_records(findings: &[Finding], old: &str) -> TestResult {
+    let mut rows = Vec::new();
+    for finding in findings {
+        if finding.source_currentness == SourceCurrentness::BaseDeleted {
+            assert_eq!(finding.base_line, Some(4));
+            assert_eq!(finding.probe.location.line, 3);
+            assert_eq!(finding.probe.expression, format!("    {old}"));
+            rows.push((4, true));
+        } else {
+            assert_eq!(
+                finding.source_currentness,
+                SourceCurrentness::CandidateCurrent
+            );
+            rows.push((finding.probe.location.line, false));
+        }
+        let [test] = finding.related_tests.as_slice() else {
+            return Err(format!("unexpected related tests: {:?}", finding.related_tests).into());
+        };
+        assert_eq!(test.name, "test_load");
+    }
+    rows.sort_unstable();
+    assert_eq!(rows, [(3, false), (4, true), (5, false)]);
+    Ok(())
+}
+
+fn check_hash_to_field(old: &str, comment: &str, value: &str) -> TestResult {
+    let before =
+        format!("def load():\n    return f\"\"\"\n    old\n    {old}\n    kept\n    \"\"\"\n");
+    let after =
+        format!("def load():\n    return f\"\"\"\n    {{[\n    {comment}\n    1]}}\n    \"\"\"\n");
+    let hunks = format!(
+        "@@ -3,3 +3,3 @@\n-    old\n-    {old}\n-    kept\n+    {{[\n+    {comment}\n+    1]}}\n"
+    );
+    let expected = format!(r"'\n    old\n    {value}\n    kept\n    '");
+    check_field_comment_records(&check(&after, &hunks, &expected)?, old)?;
+    check_change(
+        &after,
+        &before,
+        r"'\n    [1]\n    '",
+        &[3, 4, 5],
+        SourceCurrentness::CandidateCurrent,
+    )
+}
+
+#[test]
+fn a_field_comment_cannot_carry_deleted_text_in_a_kept_string() -> TestResult {
+    for (old, comment) in [
+        ("#color", "#shade"),
+        ("#color", "#color,"),
+        ("#color,", "#color"),
+        ("#color,", "#color,,"),
+        ("#color ", "#color ,"),
+    ] {
+        check_hash_to_field(old, comment, old)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn equivalent_spellings_can_switch_between_data_and_a_field_comment() -> TestResult {
+    for (old, comment, value) in [
+        ("#value{1+2}", "#value{1 + 2}", "#value3"),
+        (r"#\x63olor", "#color", "#color"),
+        (r"#\u0063olor", "#color", "#color"),
+    ] {
+        let data = format!("def load():\n    return f\"\"\"\n    {old}\n    \"\"\"\n");
+        let field = format!("def load():\n    return f\"\"\"{{[\n    {old}\n    1]}}\"\"\"\n");
+        check_rows(
+            &data,
+            &data.replace(old, comment),
+            &format!(r"'\n    {value}\n    '"),
+            &[],
+        )?;
+        // The parser cannot handle a backslash in a field comment.
+        if !old.contains('\\') {
+            check_rows(&field, &field.replace(old, comment), "'[1]'", &[])?;
+        }
+        check_hash_to_field(old, comment, value)?;
+    }
+
+    // Here even the spelling before the closing delimiter is identical.
+    let before = "def load():\n    return (f\"\"\"\n    old\n    #color\"\"\"\n    )\n";
+    let after = "def load():\n    return (f\"\"\"\n    {[\n    #color\n    1]}\"\"\")\n";
+    let hunk = "@@ -3,3 +3,3 @@\n-    old\n-    #color\"\"\"\n-    )\n+    {[\n+    #color\n+    1]}\"\"\")\n";
+    check_field_comment_records(
+        &check(after, hunk, r"'\n    old\n    #color'")?,
+        "#color\"\"\"",
+    )?;
+    check_change(
+        after,
+        before,
+        r"'\n    [1]'",
+        &[3, 4],
+        SourceCurrentness::CandidateCurrent,
+    )
+}
+
+#[test]
+fn the_last_comparison_must_distinguish_a_field_comment_from_deleted_data() -> TestResult {
+    use std::fmt::Write;
+    // The 92 harmless commas leave room for one comparison of the
+    // current token. Comparing the same field twice would lose its role.
+    let source = format!(
+        "def load():\n    if True: return f\"\"\"\n    {{[\n    #shade\n    1]}}\n{}{}\"\"\"\n",
+        "{str(\n1,\n)}".repeat(92),
+        "x".repeat(4640)
+    );
+    let mut hunks = String::from(
+        "@@ -3,3 +3,3 @@\n-    old\n-    #color\n-    kept\n+    {[\n+    #shade\n+    1]}\n",
+    );
+    for i in 0..92 {
+        let line = 7 + 2 * i;
+        writeln!(hunks, "@@ -{line} +{line} @@\n-1\n+1,")?;
+    }
+    let expected = r"'\n    old\n    #color\n    kept\n' + '1' * 92 + 'x' * 4640";
+    check_field_comment_records(&check(&source, &hunks, expected)?, "#color")
 }
 
 #[test]

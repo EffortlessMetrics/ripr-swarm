@@ -66,6 +66,7 @@ use bounded_read::{
     PYTHON_MAX_WORKSPACE_FILES_ENV, PythonDiffWalkLimits, WorkspaceFileSelection,
     read_workspace_sources_capped,
 };
+use multiline_separator::LiteralEdit;
 use rayon::prelude::*;
 use rustpython_parser::ast::Expr;
 use std::{
@@ -80,12 +81,21 @@ fn normalize_python_expression(expression: &str) -> String {
     format!("\0python-uncertain-v1\0{expression}")
 }
 
+#[derive(Clone, Copy)]
+struct LiteralFlags {
+    has_whitespace: bool,
+    triple_quoted: bool,
+    /// First possible brace, or the token end for an f-string without braces.
+    /// Cache it once, even for many changed rows in one token.
+    formatted_prefix_end: Option<usize>,
+}
+
 /// Lex a whole file once so fragment boundaries are not mistaken for string
 /// boundaries. None means the caller lacks trustworthy source context.
 struct PythonIdentityContext<'a> {
     source: &'a str,
     lines: Vec<(usize, usize)>,
-    literals: Vec<(usize, usize, bool)>,
+    literals: Vec<(usize, usize, LiteralFlags)>,
     comment_ends: Vec<usize>,
 }
 
@@ -94,12 +104,27 @@ impl<'a> PythonIdentityContext<'a> {
         use rustpython_parser::{Mode, Tok, lexer::lex};
         let mut literals = Vec::new();
         for token in lex(source, Mode::Module) {
-            if let (Tok::String { .. }, range) = token.ok()? {
+            if let (
+                Tok::String {
+                    kind,
+                    triple_quoted,
+                    ..
+                },
+                range,
+            ) = token.ok()?
+            {
                 let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+                let text = source.get(start..end)?;
                 literals.push((
                     start,
                     end,
-                    source.get(start..end)?.chars().any(char::is_whitespace),
+                    LiteralFlags {
+                        has_whitespace: text.chars().any(char::is_whitespace),
+                        triple_quoted,
+                        formatted_prefix_end: kind
+                            .is_any_fstring()
+                            .then(|| text.find(['{', '}']).map_or(end, |at| start + at)),
+                    },
                 ));
             }
         }
@@ -148,6 +173,15 @@ impl<'a> PythonIdentityContext<'a> {
             literals,
             comment_ends,
         })
+    }
+
+    fn literal_at(&self, offset: usize) -> Option<&(usize, usize, LiteralFlags)> {
+        let index = self
+            .literals
+            .partition_point(|&(_, stop, _)| stop <= offset);
+        self.literals
+            .get(index)
+            .filter(|&&(open, _, _)| open <= offset)
     }
 
     fn normalize_line(&self, line: usize, expected: &str) -> Option<String> {
@@ -231,7 +265,7 @@ impl<'a> PythonIdentityContext<'a> {
                 .get(index)
                 .is_some_and(|(open, close, _)| *open <= offset && offset < *close);
             if inside {
-                versioned |= self.literals[index].2;
+                versioned |= self.literals[index].2.has_whitespace;
             }
             if ch.is_whitespace() && !inside {
                 if !after_comment {
@@ -2839,8 +2873,8 @@ impl PythonAdapter {
                     )
                 })
                 .unwrap_or_default();
-            let mut data_commas = multiline_separator::refine(
-                &changed.added_lines,
+            let mut literal_edits = multiline_separator::refine(
+                changed,
                 &mut counterparts,
                 identity_context.as_ref(),
                 old_identity.as_ref(),
@@ -2992,12 +3026,12 @@ impl PythonAdapter {
                 })
                 .unwrap_or_default();
             // Type-only literals never override the run's normal coverage.
-            data_commas
+            literal_edits
                 .added
-                .retain(|line| !line_is_in_ranges(*line, &type_checking_ranges));
-            data_commas
+                .retain(|line, _| !line_is_in_ranges(*line, &type_checking_ranges));
+            literal_edits
                 .removed
-                .retain(|line| !line_is_in_ranges(*line, &old_type_checking_ranges));
+                .retain(|line, _| !line_is_in_ranges(*line, &old_type_checking_ranges));
             let entry = entry_tests.get(&changed.path).and_then(|tests| {
                 let source = workspace_read.sources.get(&changed.path)?;
                 Some((module_entry::entry_lines(&changed.path, source)?, tests))
@@ -3024,15 +3058,16 @@ impl PythonAdapter {
             };
             // Pairing may have changed since the token lookup. A real
             // comment cannot inherit the data marker of a deleted string.
-            let was_data_comma = |line| {
+            let old_literal_edit = |line| {
                 counterparts
                     .get(&line)
-                    .is_some_and(|old| data_commas.removed.contains(&old.line))
+                    .and_then(|old| literal_edits.removed.get(&old.line))
+                    .copied()
             };
             let covered = python_quiet_lines_covered_by_run(&changed.added_lines, |added| {
-                // A restored data comma must not subsume an adjacent bracket.
-                data_commas.added.contains(&added.line)
-                    || was_data_comma(added.line)
+                // A restored literal edit must not subsume an adjacent bracket.
+                literal_edits.added.contains_key(&added.line)
+                    || old_literal_edit(added.line).is_some()
                     || line_is_in_ranges(added.line, new_docstring_ranges)
                     // A block line counts as quiet only when the line it
                     // replaced did not run either; runtime code moved into a
@@ -3069,11 +3104,11 @@ impl PythonAdapter {
                 // the same added run are (#4216 for Rust). An added import is
                 // not a behavior probe of its own either (the Rust adapter
                 // ignores `use` lines).
-                // A bracket in literal data carries its own edit even when
+                // A literal row carries its own edit even when
                 // another row in the same run changes (#21928).
-                let new_data_comma = data_commas.added.contains(&added.line);
-                let old_data_comma = was_data_comma(added.line);
-                if (covered[added_index] && !new_data_comma && !old_data_comma)
+                let new_edit = literal_edits.added.get(&added.line).copied();
+                let old_edit = old_literal_edit(added.line);
+                if (covered[added_index] && new_edit.is_none() && old_edit.is_none())
                     || is_added_import(added)
                     || renamed_lines.contains(&added.line)
                 {
@@ -3127,8 +3162,10 @@ impl PythonAdapter {
                             line: old_line.map(|old| old.line),
                             source: old_source.as_deref(),
                         }),
-                    new_data_comma,
-                    old_data_comma,
+                    new_hash_data: new_edit == Some(LiteralEdit::HashText),
+                    old_hash_data: old_edit == Some(LiteralEdit::HashText),
+                    new_data_comma: new_edit == Some(LiteralEdit::Comma),
+                    old_data_comma: old_edit == Some(LiteralEdit::Comma),
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
                     new_line_in_multiline_string: string_line_ranges
                         .as_deref()
@@ -3375,7 +3412,7 @@ impl PythonAdapter {
                     docstrings: &old_docstring_ranges,
                     imports: &old_import_ranges,
                     type_checking_only: &old_type_checking_ranges,
-                    data_commas: &data_commas.removed,
+                    literal_edits: &literal_edits.removed,
                     brackets: brackets.old_ranges_for_deleted(),
                     source: old_source.as_deref(),
                 },
