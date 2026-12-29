@@ -157,6 +157,11 @@ const LOAD_JS: &str = r"export function load(read) {
 }
 ";
 
+const LITERAL_REJECT_JS: &str = r"export function load() {
+  return Promise.reject('boom');
+}
+";
+
 fn ava_test_registration_binds_context(test_file: &str) -> Result<(), String> {
     if test_file.contains("test('load', async t =>")
         || test_file.contains("test('load', async (t) =>")
@@ -169,7 +174,7 @@ fn ava_test_registration_binds_context(test_file: &str) -> Result<(), String> {
     }
 }
 
-fn run_generated_ava_test_module(test_file: &str) -> Result<(), String> {
+fn run_generated_ava_test_module_with_load(test_file: &str, load_js: &str) -> Result<(), String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-ava-run-{}-{}",
@@ -188,7 +193,7 @@ fn run_generated_ava_test_module(test_file: &str) -> Result<(), String> {
         );
     for (name, text) in [
         ("ava_stub.mjs", AVA_STUB),
-        ("load.mjs", LOAD_JS),
+        ("load.mjs", load_js),
         ("test.mjs", runnable.as_str()),
     ] {
         std::fs::write(root.join(name), text).map_err(|error| error.to_string())?;
@@ -210,6 +215,10 @@ fn run_generated_ava_test_module(test_file: &str) -> Result<(), String> {
             String::from_utf8_lossy(&output.stderr)
         ))
     }
+}
+
+fn run_generated_ava_test_module(test_file: &str) -> Result<(), String> {
+    run_generated_ava_test_module_with_load(test_file, LOAD_JS)
 }
 
 fn assert_error_path_advice_not_exact_value_equality(text: &str, context: &str) {
@@ -429,8 +438,16 @@ fn error_path_full_report_surfaces_agree_on_error_not_equality() -> Result<(), S
 #[test]
 fn a_changed_literal_rejection_avoids_exact_value_equality_advice() -> Result<(), String> {
     for (imports, body, hint) in [
-        (VITEST, "expect(await load()).toBeTruthy()", "`rejects`"),
-        (AVA, "t.true((await load()) !== '')", "t.throwsAsync"),
+        (
+            VITEST,
+            "expect(await load().catch((error) => error)).toBeTruthy()",
+            "`rejects`",
+        ),
+        (
+            AVA,
+            "t.true(Boolean(await load().catch((error) => error)))",
+            "t.throwsAsync",
+        ),
     ] {
         let (_repo, _, finding) = check_error_path_repo(
             LITERAL_REJECT_SOURCE,
@@ -451,6 +468,67 @@ fn a_changed_literal_rejection_avoids_exact_value_equality_advice() -> Result<()
             .unwrap_or_default();
         assert_error_path_advice_not_exact_value_equality(discriminate, imports);
     }
+    Ok(())
+}
+
+#[test]
+fn literal_rejection_smoke_fixture_runs_with_catch_before_assertion() -> Result<(), String> {
+    let body = "t.true(Boolean(await load().catch((error) => error)))";
+    let test_file = load_test_file_contents(AVA, "load", body);
+    run_generated_ava_test_module_with_load(&test_file, LITERAL_REJECT_JS)?;
+    Ok(())
+}
+
+#[test]
+fn handled_error_path_summaries_describe_what_the_caller_observes() -> Result<(), String> {
+    let caught = "return (e as Error).message";
+    let source = format!(
+        r#"function mk(message: string) {{ return new Error(message) }}
+export function load(x: number) {{
+  try {{
+    if (x < 0) {{
+      throw mk('new')
+    }}
+    return "ok"
+  }} catch (e) {{ {caught} }}
+}}
+"#
+    );
+    let (_repo, output, finding) = check_error_path_repo(
+        &source,
+        "load",
+        "      throw mk('old')",
+        "      throw mk('new')",
+        VITEST,
+        "expect(await load(-1)).toBeTruthy()",
+    )?;
+    assert_eq!(finding["classification"], "weakly_exposed");
+    let step = finding["recommended_next_step"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(step.contains("return value"), "{step}");
+    let discriminate = finding["ripr"]["discriminate"]["summary"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(discriminate.contains("caller"), "{discriminate}");
+    assert!(
+        !discriminate.contains("thrown or rejected error with"),
+        "{discriminate}"
+    );
+    let missing = output.findings[0]
+        .missing
+        .iter()
+        .map(|entry| entry.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        missing.contains("caller") || missing.contains("return value"),
+        "{missing}"
+    );
+    assert!(
+        !missing.contains("throw/reject check rather than"),
+        "{missing}"
+    );
     Ok(())
 }
 

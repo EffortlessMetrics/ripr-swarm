@@ -370,6 +370,28 @@ fn suggested_assertion_shape(
             .to_string();
     }
 
+    if matches!(finding.probe.family, ProbeFamily::ErrorPath) {
+        let handled = finding
+            .recommended_next_step
+            .as_deref()
+            .is_some_and(|step| {
+                step.contains("return value") || step.contains("handled internally")
+            });
+        return match oracle_kind {
+            Some(OracleKind::SmokeOnly) if handled => {
+                "Assert the return value or other effect that reaches the caller when the changed line runs instead of a truthiness or exact-value equality check.".to_string()
+            }
+            Some(OracleKind::SmokeOnly) if jest_matcher_form => {
+                "Use literal `toThrow` or awaited `rejects` matchers for the error that reaches the caller instead of an exact-value toBe/toEqual/toStrictEqual check.".to_string()
+            }
+            Some(OracleKind::SmokeOnly) => {
+                "Add a throw, rejection, or caller-observable assertion for the changed error path instead of an exact-value equality assertion.".to_string()
+            }
+            _ => "Add an exact error payload or variant assertion for the changed error path."
+                .to_string(),
+        };
+    }
+
     match oracle_kind {
         // #17786: `toBe` is advice only for a test written with Jest-style
         // matchers; a `node:assert`, chai or AVA test has no such call.

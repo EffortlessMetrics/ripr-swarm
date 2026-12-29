@@ -67,6 +67,28 @@ fn typescript_preview_card_projects_advisory_fields() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn typescript_preview_card_smoke_error_path_avoids_value_equality_shape() -> Result<(), String> {
+    let mut finding = sample_finding(OracleKind::SmokeOnly, OracleStrength::Smoke);
+    finding.probe.family = ProbeFamily::ErrorPath;
+    finding.probe.expression = "return Promise.reject(error)".to_string();
+    finding.recommended_next_step = Some(
+        "TypeScript preview advisory: exercise the changed line with a test that asserts the exact error the caller receives.".to_string(),
+    );
+    for test in &mut finding.related_tests {
+        test.oracle = Some("expect(await load(() => 'ok')).toBeTruthy()".to_string());
+    }
+    let card = typescript_preview_card(&finding)
+        .ok_or_else(|| "expected TypeScript preview card".to_string())?;
+    let shape = &card.suggested_assertion_shape;
+    assert!(
+        shape.contains("rejects") || shape.contains("toThrow"),
+        "{shape}"
+    );
+    assert!(!shape.contains("toBe/toEqual/toStrictEqual"), "{shape}");
+    Ok(())
+}
+
 /// #17786: `toBe` is named only when the related test is written with
 /// Jest-style matchers. A `node:assert`, chai or AVA test has no such call.
 #[test]

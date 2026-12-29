@@ -14471,6 +14471,8 @@ fn classify_resolved_owner_once(
                         .flat_map(|candidate| &candidate.test.assertions)
                         .all(super::oracle::assertion_is_jest_matcher_form),
                     error_payload_callback_mismatch,
+                    matches!(probe_shape.family, ProbeFamily::ErrorPath)
+                        .then(|| super::oracle::throws_advice::may_handle_failure(owner, line)),
                 )
             }],
         )
@@ -15634,7 +15636,10 @@ fn classify_resolved_owner_once(
             discriminator.value
         )
     } else if matches!(family, ProbeFamily::ErrorPath) {
-        super::oracle::throws_advice::error_path_discriminate_summary(error_advice_form)
+        super::oracle::throws_advice::error_path_discriminate_summary(
+            error_advice_form,
+            super::oracle::throws_advice::may_handle_failure(owner, line),
+        )
     } else {
         "TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.".to_string()
     };

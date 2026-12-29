@@ -171,7 +171,7 @@ pub(crate) fn broad_error_recommendation(form: ThrowsAdviceForm, discriminator: 
 
 /// A handler can turn a throw or an awaited rejection into a normal result.
 /// This only selects wording. An unreadable owner gets conditional advice.
-fn may_handle_failure(owner: &TypeScriptOwner, line: usize) -> bool {
+pub(crate) fn may_handle_failure(owner: &TypeScriptOwner, line: usize) -> bool {
     let Some(source) = owner.source_text.as_deref() else {
         return true;
     };
@@ -369,7 +369,13 @@ impl<'a> oxc_ast_visit::Visit<'a> for ErrorHandlers<'a> {
 }
 
 /// Stage summary when no strong discriminator is tied on an error-path edit.
-pub(crate) fn error_path_discriminate_summary(runner: ThrowsAdviceForm) -> String {
+pub(crate) fn error_path_discriminate_summary(
+    runner: ThrowsAdviceForm,
+    failure_may_be_handled: bool,
+) -> String {
+    if failure_may_be_handled {
+        return "TypeScript preview adapter found no strong discriminator; exercise the changed line and pin what the caller actually receives (a return value, rejection, or propagated error) instead of an exact-value equality check (`toBe` / `toEqual` / `toStrictEqual`).".to_string();
+    }
     let runner_hint = match runner {
         ThrowsAdviceForm::NodeAssert => "`assert.throws` / `assert.rejects`",
         ThrowsAdviceForm::Ava => "`t.throws` / `t.throwsAsync`",
@@ -382,7 +388,12 @@ pub(crate) fn error_path_discriminate_summary(runner: ThrowsAdviceForm) -> Strin
 }
 
 /// Missing-evidence line for a weak error-path row with no tied assertion.
-pub(crate) fn error_path_missing_summary(owner_name: &str) -> String {
+pub(crate) fn error_path_missing_summary(owner_name: &str, failure_may_be_handled: bool) -> String {
+    if failure_may_be_handled {
+        return format!(
+            "Related test reaches `{owner_name}` without a tied observation of what the caller receives when the changed line runs; assert the return value, rejection, or error that reaches the caller rather than only a smoke truthiness check."
+        );
+    }
     format!(
         "Related test reaches `{owner_name}` without a tied error assertion on the changed throw or rejection; add a runner-appropriate throw/reject check rather than an exact-value equality assertion."
     )
