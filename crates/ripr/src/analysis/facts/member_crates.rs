@@ -1719,7 +1719,9 @@ impl MemberCrates {
                     continue;
                 };
                 saw_edge = true;
-                if resolved.optional && !optional_dependency_active(key, &consumer_defaults) {
+                if resolved.optional
+                    && !optional_dependency_active(key, &consumer_defaults, &consumer_pkg.manifest)
+                {
                     continue;
                 }
                 if resolved.uses_default_features {
@@ -3061,8 +3063,34 @@ fn resolved_path_dependency_spec(
     })
 }
 
-fn optional_dependency_active(key: &str, consumer_defaults: &BTreeSet<String>) -> bool {
-    consumer_defaults.contains(&normalized(key))
+fn optional_dependency_active(
+    key: &str,
+    consumer_defaults: &BTreeSet<String>,
+    consumer_manifest: &toml::Table,
+) -> bool {
+    let key = normalized(key);
+    if consumer_defaults.contains(&key) {
+        return true;
+    }
+    let Some(features) = consumer_manifest
+        .get("features")
+        .and_then(toml::Value::as_table)
+    else {
+        return false;
+    };
+    consumer_defaults.iter().any(|feature| {
+        features
+            .get(feature)
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .any(|entry| {
+                entry
+                    .strip_prefix("dep:")
+                    .is_some_and(|dependency| normalized(dependency) == key)
+            })
+    })
 }
 
 fn test_dependency_tables(manifest: &toml::Table, library_edge: bool) -> Vec<&toml::Table> {

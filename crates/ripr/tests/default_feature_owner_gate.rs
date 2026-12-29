@@ -7,6 +7,10 @@
 //! set, no feature table, a `cfg_attr`, a gate that also needs an undecided
 //! target or `test`, the default-off twin, and an assertion whose input does
 //! not separate the two versions.
+//!
+//! #21894 cross-crate fixtures include a normal app `src/lib.rs` so the
+//! discriminator reproduces main's false `exposed` on defaults-off edges;
+//! workspace-wide feature unification can mask that case without it.
 
 use ripr::ExposureClass;
 use ripr::{CheckInput, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
@@ -55,6 +59,8 @@ impl Drop for TempRepo {
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
+
+const APP_LIB: &str = "pub fn app_anchor() {}\n";
 
 const DEFAULT_ON: &str =
     "\n[features]\ndefault = [\"alloc\"]\nalloc = [\"core\"]\ncore = []\nother = []\n";
@@ -166,6 +172,7 @@ fn cross_crate_class_with_provider(
                 "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\n{app_dependencies}\n[workspace]\nmembers = [\"wscore\"]\n"
             ),
         ),
+        ("src/lib.rs", APP_LIB.to_string()),
         (
             "wscore/Cargo.toml",
             "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n"
@@ -220,6 +227,13 @@ pub fn f(a: u32) -> u32 {
 }
 ";
 
+const PROVIDER_GATE_NEVER_COMPILED: &str = "#[cfg(feature = \"on\")]
+#[cfg(any())]
+pub fn f(a: u32) -> u32 {
+    a * 2
+}
+";
+
 fn cross_crate_class(app_dependencies: &str, assertion: &str) -> Result<ExposureClass, String> {
     cross_crate_class_with_provider(app_dependencies, PROVIDER_GATE_ONLY, assertion)
 }
@@ -231,10 +245,10 @@ fn a_consumer_that_turns_default_features_off_withholds_cross_crate_credit() -> 
         PROVIDER_WITH_TWIN,
         "assert_eq!(wscore::f(5), 10);",
     )?;
-    assert_ne!(
+    assert_eq!(
         class,
-        ExposureClass::Exposed,
-        "the integration test links wscore without `on`"
+        ExposureClass::WeaklyExposed,
+        "defaults-off edge with a normal app library: main wrongly read exposed here"
     );
     Ok(())
 }
@@ -247,6 +261,7 @@ fn a_test_inside_the_provider_keeps_default_feature_credit() -> Result<(), Strin
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[workspace]\nmembers = [\"wscore\"]\n"
                 .to_string(),
         ),
+        ("src/lib.rs", APP_LIB.to_string()),
         (
             "wscore/Cargo.toml",
             "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n"
@@ -315,6 +330,63 @@ fn a_consumer_that_keeps_or_enables_the_feature_keeps_cross_crate_credit() -> Re
             "{dependencies}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn an_inactive_cfg_any_gate_withholds_credit_despite_a_declared_feature_gate() -> Result<(), String>
+{
+    let findings = TempRepo::create(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false, features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n"
+                .to_string(),
+        ),
+        ("src/lib.rs", APP_LIB.to_string()),
+        (
+            "wscore/Cargo.toml",
+            "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n"
+                .to_string(),
+        ),
+        (
+            "wscore/src/lib.rs",
+            PROVIDER_GATE_NEVER_COMPILED.to_string(),
+        ),
+        (
+            "tests/t.rs",
+            "use wscore::f;\n\n#[test]\nfn t() {\n    assert_eq!(f(5), 10);\n}\n".to_string(),
+        ),
+        (
+            "diff.patch",
+            "diff --git a/wscore/src/lib.rs b/wscore/src/lib.rs\n--- a/wscore/src/lib.rs\n+++ b/wscore/src/lib.rs\n@@ -1,5 +1,5 @@\n #[cfg(feature = \"on\")]\n #[cfg(any())]\n pub fn f(a: u32) -> u32 {\n-    a + 2\n+    a * 2\n }\n"
+                .to_string(),
+        ),
+    ])?
+    .findings()?;
+    let wrongly_exposed = findings.iter().any(|finding| {
+        finding.probe.location.file.ends_with("wscore/src/lib.rs")
+            && finding.class == ExposureClass::Exposed
+    });
+    assert!(
+        !wrongly_exposed,
+        "an active dependency edge must not credit a body behind inactive `#[cfg(any())]`: {findings:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_optional_dependency_activated_by_dep_wscore_keeps_cross_crate_credit() -> Result<(), String> {
+    let dependencies = concat!(
+        "wscore = { path = \"wscore\", optional = true, default-features = false, features = [\"on\"] }\n",
+        "[features]\n",
+        "default = [\"use_wscore\"]\n",
+        "use_wscore = [\"dep:wscore\"]\n",
+    );
+    assert_eq!(
+        cross_crate_class_with_provider(dependencies, PROVIDER_GATE_ONLY, "assert_eq!(f(5), 10);")?,
+        ExposureClass::Exposed,
+        "dep:wscore turns the optional edge on for a plain cargo test"
+    );
     Ok(())
 }
 
