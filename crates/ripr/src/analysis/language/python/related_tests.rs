@@ -4215,6 +4215,7 @@ fn import_alias_calls_owner(
             } else {
                 import_module_may_be_owners(import, owner, &test.file)
             })
+            && !test_rebinds_import_alias(test, &import.alias)
             && calls(&|text| contains_call_name(text, &import.alias)))
             || (imported_module_matches_owner(import, owner, &test.file)
                 // A parameter, fixture or assignment named like the module

@@ -2,6 +2,7 @@
 //! #22256: bare owner call spellings follow what the test file binds.
 
 use super::super::classify::classify_change_with_old;
+use super::super::effect_alignment;
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::super::related_tests::{
     PythonRelationKind, apply_rival_definition_modules, related_test_candidates,
@@ -96,6 +97,42 @@ fn module_import_without_bare_shadow_keeps_qualified_owner_calls() -> Result<(),
 def test_a():\n    assert real(10) == False\n    assert src.other.eligible(10) == False\n";
     let finding = classify_score_change(control)?;
     assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn effect_alignment_omits_foreign_bare_import_aliases_from_owner_call_names() -> Result<(), String>
+{
+    let owner = score_owner_with_rivals()?;
+    let tests = extract_tests(
+        Path::new("tests/test_score.py"),
+        "from src.score import eligible as real\nfrom src.other import eligible\n\n\
+def test_a():\n    assert real(20) == True\n    assert eligible(10) == False\n",
+    );
+    let [test] = tests.as_slice() else {
+        return Err("expected one test".to_string());
+    };
+    let names = effect_alignment::owner_call_names(test, &owner);
+    assert_eq!(names, vec!["real".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn rebound_owner_import_alias_does_not_relate_or_credit_the_owner() -> Result<(), String> {
+    let owner = score_owner_with_rivals()?;
+    let source = "from src.score import eligible as real\nfrom src.other import eligible\n\n\
+def test_a():\n    real = lambda n: False\n    assert real(10) is False\n";
+    let tests = extract_tests(Path::new("tests/test_score.py"), source);
+    let [test] = tests.as_slice() else {
+        return Err("expected one test".to_string());
+    };
+    assert_ne!(
+        related_test_relation(test, &owner),
+        Some(PythonRelationKind::ImportAliasCall),
+        "rebound alias must not relate as an owner import call"
+    );
+    let finding = classify_score_change(source)?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
 

@@ -830,7 +830,11 @@ fn call_names(test: &PythonTest, owner: &PythonOwner, rebuilt: bool) -> Vec<Stri
         names.extend(
             test.imports
                 .iter()
-                .filter(|import| import.imported == owner.name)
+                .filter(|import| {
+                    import.imported == owner.name
+                        && import.alias != owner.name
+                        && import_source_module_matches_owner(import, owner, &test.file)
+                })
                 .map(|import| import.alias.clone()),
         );
         names.extend(owner_module_callees(test, owner));
