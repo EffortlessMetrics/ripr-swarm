@@ -327,10 +327,34 @@ fn a_plain_return_cannot_satisfy_a_promise_check_at_a_changed_constant() -> Resu
             "await expect(Promise.resolve(f(11))).resolves.toBe('zz');",
             "weakly_exposed",
         ),
+        (
+            "await expect(await Promise.resolve(f(11))).resolves.toBe('y');",
+            "weakly_exposed",
+        ),
+        (
+            "await expect(Promise.resolve(await f(11))).resolves.toBe('y');",
+            "exposed",
+        ),
     ] {
         let finding = check_test(&old, &new, body)?;
         assert_eq!(finding["classification"], class, "{body}: {finding}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_callable_then_can_give_a_promise_assertion_its_expected_value() -> Result<(), String> {
+    let source = |value| {
+        format!(
+            "export function f(x: number) {{\n  // The bound.\n  if (x === {value}) {{ return {{ then: (done: any) => done('y') }}; }}\n  return {{ then: (done: any) => done('n') }};\n}}\n"
+        )
+    };
+    let finding = check_test(
+        &source(10),
+        &source(11),
+        "await expect(f(11)).resolves.toBe('y');",
+    )?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
 
@@ -368,14 +392,22 @@ fn a_changed_return_must_be_possible_on_this_call() -> Result<(), String> {
     }
     // One unusable promise check must not hide a separate test of the same
     // arguments and expected text.
-    let finding = check_tests(
-        &old,
-        &new,
-        &[
-            "await expect(f(25)).resolves.toBe('new');",
-            "expect(f(25)).toBe('new');",
-        ],
-    )?;
-    assert_eq!(finding["classification"], "exposed", "{finding}");
+    let plain = "expect(f(25)).toBe('new');";
+    let promise = "await expect(f(25)).resolves.toBe('new');";
+    for (bodies, observer, line) in [
+        ([promise, plain], "answers 1", 9),
+        ([plain, promise], "answers 0", 6),
+    ] {
+        let finding = check_tests(&old, &new, &bodies)?;
+        assert_eq!(finding["classification"], "exposed", "{finding}");
+        assert_eq!(finding["related_tests"][0]["name"], observer);
+        let evidence = format!("typescript_oracle_evidence_ref: tests/f.test.ts:{line}");
+        assert!(
+            finding["evidence"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row == &evidence)),
+            "{finding}"
+        );
+    }
     Ok(())
 }

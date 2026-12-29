@@ -159,8 +159,8 @@ pub(crate) enum ReturnsExpected {
 }
 
 /// Which version of the owner returns the value `expected` writes (#22299).
-/// `None` when a result or `expected` is not read, and for an array or object,
-/// which some matchers never find equal.
+/// `None` when a result or `expected` is not read, for an expected array or
+/// object, or when a promise check may see a thenable's eventual value.
 pub(super) fn versions_that_return(
     owner: OwnerVersions,
     arguments: &[String],
@@ -174,6 +174,19 @@ pub(super) fn versions_that_return(
             let expected = expected?;
             if expected.has_identity() {
                 return None;
+            }
+            // A callable `then` lets `.resolves` see something other than
+            // the object itself. Neither its value nor its timing is known.
+            for value in [before, after] {
+                if let Value::Obj(members) = value {
+                    budget::spend_names(members.len())?;
+                    if members
+                        .iter()
+                        .any(|(name, member)| name == "then" && matches!(member, Value::Func(_)))
+                    {
+                        return None;
+                    }
+                }
             }
             Some(if before.same(expected) && after.same(expected) {
                 ReturnsExpected::Both

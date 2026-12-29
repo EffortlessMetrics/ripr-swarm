@@ -5838,11 +5838,13 @@ pub(crate) type TsCallDiffers<'a> = &'a dyn Fn(&[String]) -> Option<bool>;
 /// compares each result with the expected value.
 pub(crate) type TsOnlyNewReturns<'a> = &'a dyn Fn(&[String], &str) -> Option<bool>;
 
+type TsExpectedRun<'a> = &'a dyn Fn(&[String], &str) -> Option<ReturnsExpected>;
+
 /// The predicate and text-return readers share the same bounded runs.
 /// Keep the first refusal for advice only if no assertion witnesses the edit.
 #[derive(Clone, Copy)]
 pub(crate) struct TsReturnsExpected<'a> {
-    run: &'a dyn Fn(&[String], &str) -> Option<ReturnsExpected>,
+    run: TsExpectedRun<'a>,
     refusal: &'a std::cell::Cell<Option<&'static str>>,
 }
 
@@ -16167,10 +16169,12 @@ fn classify_resolved_owner_once(
         && let Some(row) = related.get(index)
     {
         evidence.push(row.headline_observer_evidence());
-        refusal
-            .get()
-            .map(|_| index)
-            .or_else(|| argument_witnesses.callback_observer.filter(|&i| i == index))
+        // The text-return reader stops at the first witness. A later
+        // unchecked promise assertion must not become its oracle (#22431).
+        (refusal.get().is_some()
+            || (checks.is_some() && separating_observer == Some(index))
+            || argument_witnesses.callback_observer == Some(index))
+        .then_some(index)
     } else if callback_runner_unknown
         && class == ExposureClass::StaticUnknown
         && static_limit.is_none()
