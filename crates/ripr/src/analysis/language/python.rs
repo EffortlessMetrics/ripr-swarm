@@ -39,6 +39,7 @@ mod except_clause;
 mod fact_serde;
 mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
+mod multiline_separator;
 mod teardown;
 mod workspace_reach;
 mod wrapped_statement;
@@ -2824,7 +2825,10 @@ impl PythonAdapter {
             old_export_ranges.extend(old_header_ranges);
             // And so is a line that only gains or loses the comma after an
             // element (#21212).
-            let separators = workspace_read
+            let mut counterparts = changed.aligned_counterparts();
+            let old_identity = old_source.as_deref().and_then(PythonIdentityContext::new);
+            let brackets = BracketEvidence::of(&workspace_read, &changed.path, &old_source);
+            let mut separators = workspace_read
                 .sources
                 .get(&changed.path)
                 .map(|source| {
@@ -2835,6 +2839,14 @@ impl PythonAdapter {
                     )
                 })
                 .unwrap_or_default();
+            let mut data_commas = multiline_separator::refine(
+                &changed.added_lines,
+                &mut counterparts,
+                identity_context.as_ref(),
+                old_identity.as_ref(),
+                &brackets,
+                &mut separators,
+            );
             for (added, removed) in separators {
                 new_export_ranges.push(added..=added);
                 old_export_ranges.push(removed..=removed);
@@ -2848,7 +2860,6 @@ impl PythonAdapter {
                 .get(&changed.path)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let mut counterparts = changed.aligned_counterparts();
             // A quiet export line carries no rewrite, as an import does not.
             let added_quiet = [import_ranges, &new_export_ranges].concat();
             let removed_quiet = [&old_import_ranges[..], &old_export_ranges].concat();
@@ -2906,7 +2917,6 @@ impl PythonAdapter {
             // Never mint an ID from a fragment without source-verified string
             // boundaries. Paired deletions do not become deleted findings.
             let paired_old: BTreeSet<usize> = counterparts.values().map(|line| line.line).collect();
-            let old_identity = old_source.as_deref().and_then(PythonIdentityContext::new);
             let valid_new = identity_context.as_ref().is_some_and(|context| {
                 changed
                     .added_lines
@@ -2981,11 +2991,17 @@ impl PythonAdapter {
                     ranges
                 })
                 .unwrap_or_default();
+            // Type-only literals never override the run's normal coverage.
+            data_commas
+                .added
+                .retain(|line| !line_is_in_ranges(*line, &type_checking_ranges));
+            data_commas
+                .removed
+                .retain(|line| !line_is_in_ranges(*line, &old_type_checking_ranges));
             let entry = entry_tests.get(&changed.path).and_then(|tests| {
                 let source = workspace_read.sources.get(&changed.path)?;
                 Some((module_entry::entry_lines(&changed.path, source)?, tests))
             });
-            let brackets = BracketEvidence::of(&workspace_read, &changed.path, &old_source);
             // An import line that replaces an import line re-points a name
             // (`from a import x` -> `from b import x`, or `old as x,` inside a
             // parenthesized import), so it is behavior of its own; any other
@@ -3006,8 +3022,18 @@ impl PythonAdapter {
                             })
                     })
             };
+            // Pairing may have changed since the token lookup. A real
+            // comment cannot inherit the data marker of a deleted string.
+            let was_data_comma = |line| {
+                counterparts
+                    .get(&line)
+                    .is_some_and(|old| data_commas.removed.contains(&old.line))
+            };
             let covered = python_quiet_lines_covered_by_run(&changed.added_lines, |added| {
-                line_is_in_ranges(added.line, new_docstring_ranges)
+                // A restored data comma must not subsume an adjacent bracket.
+                data_commas.added.contains(&added.line)
+                    || was_data_comma(added.line)
+                    || line_is_in_ranges(added.line, new_docstring_ranges)
                     // A block line counts as quiet only when the line it
                     // replaced did not run either; runtime code moved into a
                     // block goes to the classifier, which keeps its probe.
@@ -3043,7 +3069,11 @@ impl PythonAdapter {
                 // the same added run are (#4216 for Rust). An added import is
                 // not a behavior probe of its own either (the Rust adapter
                 // ignores `use` lines).
-                if covered[added_index]
+                // A bracket in literal data carries its own edit even when
+                // another row in the same run changes (#21928).
+                let new_data_comma = data_commas.added.contains(&added.line);
+                let old_data_comma = was_data_comma(added.line);
+                if (covered[added_index] && !new_data_comma && !old_data_comma)
                     || is_added_import(added)
                     || renamed_lines.contains(&added.line)
                 {
@@ -3088,6 +3118,8 @@ impl PythonAdapter {
                     });
                 let no_behavior = PythonNoBehaviorContext {
                     old_source: old_source.as_deref(),
+                    new_data_comma,
+                    old_data_comma,
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
                     new_line_in_multiline_string: string_line_ranges
                         .as_deref()
@@ -3334,6 +3366,7 @@ impl PythonAdapter {
                     docstrings: &old_docstring_ranges,
                     imports: &old_import_ranges,
                     type_checking_only: &old_type_checking_ranges,
+                    data_commas: &data_commas.removed,
                     brackets: brackets.old_ranges_for_deleted(),
                     source: old_source.as_deref(),
                 },

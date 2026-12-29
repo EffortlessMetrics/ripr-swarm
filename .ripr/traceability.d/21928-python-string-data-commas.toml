@@ -1,0 +1,31 @@
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/python_multiline_separator.rs::restoring_one_comma_does_not_hide_an_adjacent_data_row",
+  "crates/ripr/tests/python_multiline_separator.rs::each_f_string_comma_is_checked_independently",
+  "crates/ripr/tests/python_multiline_separator.rs::a_json_word_in_a_default_is_data",
+  "crates/ripr/tests/python_multiline_separator.rs::a_module_literal_can_look_like_an_annotated_binding",
+  "crates/ripr/tests/python_multiline_separator.rs::a_quoted_data_row_survives_a_docstring_to_return_change",
+  "crates/ripr/tests/python_multiline_separator.rs::a_real_comment_does_not_inherit_a_string_data_edit",
+  "crates/ripr/tests/python_multiline_separator.rs::a_separator_in_a_header_field_stays_quiet_unless_printed",
+  "crates/ripr/tests/python_multiline_separator.rs::type_only_data_does_not_make_a_real_comment_or_bare_string_run",
+  "crates/ripr/tests/python_multiline_separator.rs::a_separator_in_a_call_stays_quiet_when_the_wrapper_changes",
+  "crates/ripr/tests/python_multiline_separator.rs::a_comment_shaped_data_row_keeps_its_comma",
+  "crates/ripr/tests/python_multiline_separator.rs::a_closing_bracket_in_json_keeps_its_row_next_to_a_changed_value",
+  "crates/ripr/tests/python_multiline_separator.rs::a_separator_after_closing_quotes_must_not_change_the_expression",
+  "crates/ripr/tests/python_multiline_separator.rs::an_inline_suite_compares_only_its_own_statement",
+  "crates/ripr/tests/python_multiline_separator.rs::a_comparison_limit_cannot_turn_string_data_into_a_comment",
+  "crates/ripr/tests/python_multiline_separator.rs::dependent_headers_keep_their_original_string_bytes",
+  "crates/ripr/tests/python_multiline_separator.rs::a_hash_before_closing_quotes_does_not_start_a_comment",
+  "crates/ripr/tests/python_multiline_separator.rs::a_real_comment_cannot_carry_a_rewritten_string_assignment",
+  "crates/ripr/tests/python_multiline_separator.rs::a_hash_in_an_unused_string_keeps_its_original_reading",
+]
+code = [
+  "crates/ripr/src/analysis/diff/mod.rs",
+  "crates/ripr/src/analysis/diff/separator.rs",
+  "crates/ripr/src/analysis/language/python.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+  "crates/ripr/src/analysis/language/python/deleted_lines.rs",
+  "crates/ripr/src/analysis/language/python/multiline_separator.rs",
+  "crates/ripr/src/analysis/language/python/no_behavior.rs",
+]
