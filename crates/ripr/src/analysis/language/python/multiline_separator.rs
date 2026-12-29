@@ -43,10 +43,13 @@ pub(super) fn refine(
     // long f-string cannot take the allowance for a later separator.
     let mut spelling = Vec::new();
     let mut role_checks = Vec::new();
+    // An offset identifies a token only within its own revision.
+    let mut old_tails = BTreeMap::new();
+    let mut new_tails = BTreeMap::new();
     let mut old_rows: BTreeMap<_, _> = changed
         .removed_lines
         .iter()
-        .filter_map(|line| Some((line.line, hash_row(old?, line)?)))
+        .filter_map(|line| Some((line.line, hash_row(old?, line, &mut old_tails)?)))
         .collect();
     for line in &changed.added_lines {
         let removed = counterparts.get(&line.line).copied();
@@ -60,16 +63,16 @@ pub(super) fn refine(
             }
         });
         let (Some(removed), Some(column)) = (removed, column) else {
-            let current = new.and_then(|ctx| hash_row(ctx, line));
+            let current = new.and_then(|ctx| hash_row(ctx, line, &mut new_tails));
             if current.is_some() || prior.is_some() {
                 spelling.push((line, current, prior));
             }
             continue;
         };
         if let Some(prior) = prior
-            && let Some(current) = new.and_then(|ctx| hash_row(ctx, line))
+            && let Some(current) = new.and_then(|ctx| hash_row(ctx, line, &mut new_tails))
             && column <= prior.text.len().min(current.text.len())
-            && (!current.before_fields || !prior.before_fields)
+            && (!current.outside_fields || !prior.outside_fields)
         {
             role_checks.push((current, prior));
         }
@@ -169,7 +172,7 @@ pub(super) fn refine(
             }
         } else if matches!(comparison, Some(Comparison::Unchanged) | None)
             && let (Some(current), Some(prior)) = (current, prior)
-            && (!current.before_fields || !prior.before_fields)
+            && (!current.outside_fields || !prior.outside_fields)
         {
             // Equivalent spellings can switch roles. A hypothetical swap
             // may also fail to parse (e.g. an escape in a field comment).
@@ -222,11 +225,16 @@ pub(super) fn refine(
 struct HashRow<'a> {
     site: Site<'a>,
     token: std::ops::Range<usize>,
-    before_fields: bool,
+    short_token: Option<(usize, &'a str)>,
+    outside_fields: bool,
     text: &'a str,
 }
 
-fn hash_row<'a>(ctx: &'a PythonIdentityContext<'a>, line: &ChangedLine) -> Option<HashRow<'a>> {
+fn hash_row<'a>(
+    ctx: &'a PythonIdentityContext<'a>,
+    line: &ChangedLine,
+    tails: &mut BTreeMap<usize, TextTail>,
+) -> Option<HashRow<'a>> {
     if !line.text.trim_start().starts_with('#') {
         return None;
     }
@@ -236,15 +244,50 @@ fn hash_row<'a>(ctx: &'a PythonIdentityContext<'a>, line: &ChangedLine) -> Optio
     let text = ctx
         .source
         .get(site.at..end.min(site.at + line.text.len()))?;
-    let before_fields = flags
+    let mut outside_fields = flags
         .formatted_prefix_end
         .is_none_or(|limit| site.at + text.len() <= limit);
+    let mut short_token = None;
+    if flags.triple_quoted && !outside_fields {
+        let body = ctx.source.get(open..end)?;
+        let tail = tails.entry(open).or_insert_with(|| text_tail(body, end));
+        outside_fields = site.at >= tail.start;
+        if site.at < tail.cut && tail.cut < end {
+            short_token = Some((tail.cut, ctx.source.get(end..stop)?));
+        }
+    }
     Some(HashRow {
         site,
         token: open..stop,
+        short_token,
         text,
-        before_fields,
+        outside_fields,
     })
+}
+
+struct TextTail {
+    start: usize,
+    cut: usize,
+}
+
+/// After the final closing brace no row can start in a field. For a swap
+/// on an earlier line, omit only a common suffix of complete plain rows.
+/// Keep every quote, escape and the newline before the cut. Scan once per
+/// affected token, even if many of its fields change.
+fn text_tail(body: &str, end: usize) -> TextTail {
+    let rest = body
+        .rsplit_once('}')
+        .filter(|(_, rest)| !rest.contains('{'))
+        .map_or("", |(_, rest)| rest);
+    let plain = rest
+        .rsplit(['\\', '\'', '"', '\0'])
+        .next()
+        .and_then(|part| part.split_once('\n'))
+        .map_or("", |(_, rows)| rows);
+    TextTail {
+        start: end - rest.len(),
+        cut: end - plain.len(),
+    }
 }
 
 impl HashRow<'_> {
@@ -256,7 +299,7 @@ impl HashRow<'_> {
             if self.text == row.text {
                 return Some(Comparison::Unchanged);
             }
-            if self.before_fields
+            if self.outside_fields
                 && !self.text.contains('\\')
                 && !row.text.contains('\\')
                 && (self.site.kind == Kind::Text || !row.text.contains(['{', '}']))
@@ -264,23 +307,31 @@ impl HashRow<'_> {
                 return Some(Comparison::Changed);
             }
             (self.text.len(), row.text)
-        } else if self.before_fields {
+        } else if self.outside_fields {
             return Some(Comparison::Changed);
         } else {
             (0, "#")
         };
-        let cost = self.token.len() + replacement.len().saturating_sub(cut);
+        let source = self.site.context.source;
+        // A replacement containing a quote or escape can change
+        // how the tail is read. Use the whole token for that comparison.
+        let (end, close) = self
+            .short_token
+            .filter(|_| !replacement.contains(['\\', '\'', '"']))
+            .unwrap_or((self.token.end, ""));
+        let text = source.get(self.token.start..end)?;
+        let cost = text.len() + close.len() + replacement.len().saturating_sub(cut);
         if cost > *remaining {
             return Some(Comparison::Limited);
         }
         *remaining -= cost;
-        let source = self.site.context.source;
         let start = self.site.at;
         let prefix = source.get(self.token.start..start)?;
-        let suffix = source.get(start + cut..self.token.end)?;
+        let suffix = source.get(start + cut..end)?;
+        let short = (!close.is_empty()).then(|| format!("{text}{close}"));
         compare_trees(
-            source.get(self.token.clone())?,
-            &format!("{prefix}{replacement}{suffix}"),
+            short.as_deref().unwrap_or(text),
+            &format!("{prefix}{replacement}{suffix}{close}"),
         )
     }
 }

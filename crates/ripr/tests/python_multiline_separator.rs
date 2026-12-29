@@ -416,6 +416,63 @@ fn changing_a_formatted_row_must_change_its_printed_text() -> TestResult {
     )
 }
 
+// Moving spaces does not change the field values. Comparing both spellings
+// used to charge the entire unchanged tail twice per row until the limit.
+fn padded_template(padding: usize, field: &str, tail: &str) -> String {
+    let rows = (0..8)
+        .map(|i| format!("#row{i}{{{field}}}\n"))
+        .collect::<String>();
+    format!(
+        "def load():\n    return f\"\"\"{{0}}\n{rows}{tail}\n{}\"\"\"\n",
+        "x".repeat(padding)
+    )
+}
+
+#[test]
+fn equivalent_fields_cannot_hide_a_later_printed_row() -> TestResult {
+    for padding in [62_000, 92_000] {
+        let old = padded_template(padding, "1+2", "#color");
+        let spaced = padded_template(padding, "1 + 2", "#color");
+        let expected = format!(
+            r"'0\n' + ''.join('#row' + str(i) + '3\n' for i in range(8)) + '#color\n' + 'x' * {padding}"
+        );
+        check_rows(&old, &spaced, &expected, &[])?;
+        check_rows(&old, &spaced.replace("#color", "#shade"), &expected, &[11])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_large_plain_tail_keeps_field_comments_and_printed_rows_apart() -> TestResult {
+    let old = padded_template(92_000, "1+2", "#color\n{[\n    #red\n1]}");
+    let new = padded_template(92_000, "1 + 2", "#shade\n{[\n    #blue\n1]}");
+    let expected = r"'0\n' + ''.join('#row' + str(i) + '3\n' for i in range(8)) + '#color\n[1]\n' + 'x' * 92000";
+    check_rows(&old, &new, expected, &[11])?;
+    check_rows(&old, &new.replace("#shade", "#color"), expected, &[])
+}
+
+#[test]
+fn a_large_printed_tail_stops_at_the_closing_quotes() -> TestResult {
+    let old =
+        padded_template(92_000, "1+2", "#kept").replace("\"\"\"\n", "\n#color\"\"\" # first\n");
+    let comment = old.replace("1+2", "1 + 2").replace("# first", "# second,");
+    let expected = r"'0\n' + ''.join('#row' + str(i) + '3\n' for i in range(8)) + '#kept\n' + 'x' * 92000 + '\n#color'";
+    check_rows(&old, &comment, expected, &[])?;
+    check_rows(&old, &comment.replace("#color", "#shade"), expected, &[13])
+}
+
+#[test]
+fn printed_text_after_the_last_field_needs_no_remaining_allowance() -> TestResult {
+    // Padding before the fields must stay in every comparison. Even with
+    // no large suffix to omit, the last row is unambiguously printed.
+    let old = padded_template(0, "1+2", "#color")
+        .replace("{0}\n", &format!("{{0}}\n{}\n", "x".repeat(92_000)));
+    let spaced = old.replace("1+2", "1 + 2");
+    let expected = r"'0\n' + 'x' * 92000 + '\n' + ''.join('#row' + str(i) + '3\n' for i in range(8)) + '#color\n'";
+    check_rows(&old, &spaced, expected, &[])?;
+    check_rows(&old, &spaced.replace("#color", "#shade"), expected, &[12])
+}
+
 #[test]
 fn a_comment_shaped_data_line_can_be_added_or_removed() -> TestResult {
     let empty = "def load():\n    return \"\"\"\n    [\n    ]\n    \"\"\"\n";
