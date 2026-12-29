@@ -614,6 +614,20 @@ fn literal_guard_input_for_else_if_arm() {
 }
 
 #[test]
+fn literal_guard_input_ignores_closed_sequential_block() {
+    use super::literal_guard_input_for_line;
+    let body = "if x == 1 {\n    return Err(E::Bad);\n}\nif x > 5 {\n    return Err(E::Bad);\n}";
+    assert_eq!(literal_guard_input_for_line(body, 4, Some("x")), Some(5));
+}
+
+#[test]
+fn literal_guard_input_ignores_single_line_if_before_tail_return() {
+    use super::literal_guard_input_for_line;
+    let body = "if x == 1 { return Err(E::Bad); }\nreturn Err(E::Bad);";
+    assert_eq!(literal_guard_input_for_line(body, 1, Some("x")), None);
+}
+
+#[test]
 fn tail_if_arm_exact_pin_is_not_withheld() {
     use super::ClosedChange;
     let after = "pub fn check(count: u32) -> Result<u32, OrderError> {\n    if count > 3 {\n        Err(OrderError::TooMany(2))\n    } else {\n        Ok(count)\n    }\n}";

@@ -3295,6 +3295,44 @@ fn guard_input_for_changed_exit(
     }
 }
 
+/// Whether the braced block opened on `guard_index` still encloses `changed_line`.
+fn literal_guard_block_encloses_line(
+    lines: &[&str],
+    guard_index: usize,
+    changed_line: usize,
+) -> bool {
+    if guard_index == changed_line {
+        return true;
+    }
+    if guard_index > changed_line {
+        return false;
+    }
+    let guard_line = lines[guard_index];
+    let Some(open_at) = guard_line.find('{') else {
+        return false;
+    };
+    let mut depth = 0i64;
+    for line_index in guard_index..=changed_line {
+        let line = lines[line_index];
+        let segment = if line_index == guard_index {
+            &line[open_at..]
+        } else {
+            line
+        };
+        for ch in segment.chars() {
+            if ch == '{' {
+                depth += 1;
+            } else if ch == '}' {
+                depth -= 1;
+            }
+        }
+        if depth <= 0 && line_index < changed_line {
+            return false;
+        }
+    }
+    depth > 0
+}
+
 /// The `== N` literal on a guard line that encloses `changed_line`.
 fn literal_guard_input_for_line(
     definition: &str,
@@ -3310,21 +3348,7 @@ fn literal_guard_input_for_line(
         let Some(input) = eq_literal_guard_on_line(line, parameter) else {
             continue;
         };
-        // A `} else if x == N {` line nets zero when the range includes the
-        // guard line itself; count only the lines after the opening `{`.
-        let encloses = index == changed_line
-            || (line.contains('{')
-                && index < changed_line
-                && lines[index + 1..changed_line]
-                    .iter()
-                    .map(|line| {
-                        let opens = line.matches('{').count() as i64;
-                        let closes = line.matches('}').count() as i64;
-                        opens - closes
-                    })
-                    .sum::<i64>()
-                    >= 0);
-        if encloses {
+        if literal_guard_block_encloses_line(&lines, index, changed_line) {
             return Some(input);
         }
     }
