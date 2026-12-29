@@ -194,6 +194,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// break, or the file could not be lexed to rule that out. A spacing or
     /// comment-looking change there edits the string (#10706).
     pub(super) new_line_in_multiline_string: bool,
+    /// A changed `#` row carries string content on this side (#21928).
+    pub(super) new_hash_data: bool,
+    pub(super) old_hash_data: bool,
     /// A would-be separator is part of string data (#21928). The row can
     /// look like a comment, bare string, parameter or annotated binding.
     pub(super) new_data_comma: bool,
@@ -388,10 +391,14 @@ fn classify_change_full<'a>(
     // A row of literal data only looks like Python when read in isolation.
     // Keep the actual docstring and type-only evidence on both sides.
     let new_text_is_noop = |in_brackets| {
-        !no_behavior.new_data_comma && is_python_no_behavior_line_at(line_text, in_brackets)
+        !no_behavior.new_hash_data
+            && !no_behavior.new_data_comma
+            && is_python_no_behavior_line_at(line_text, in_brackets)
     };
     let old_text_is_noop = |old: &str, in_brackets| {
-        !no_behavior.old_data_comma && is_python_no_behavior_line_at(old, in_brackets)
+        !no_behavior.old_hash_data
+            && !no_behavior.old_data_comma
+            && is_python_no_behavior_line_at(old, in_brackets)
     };
     let new_is_noop = no_behavior.new_line_in_docstring
         || no_behavior.new_line_type_checking_only

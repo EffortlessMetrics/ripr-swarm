@@ -83,7 +83,17 @@ comment that spans lines, where the comma is text. The file is read from its top
 to know this, and once the reader loses its way every later line keeps its probe.
 
 For Python, a line in a multiline string can hold both data and code
-(#21928). When a line gains or loses only a trailing comma, the reader
+(#21928). A line starting with `#` inside a returned string can change the
+value. Compare the string content on each side, including its indentation.
+Keep a changed data row even beside a renamed private name. Leave a real
+comment after the closing quote out of that comparison. In an f-string,
+spacing in a field can be invisible or printed by a debug field. When
+fields or escapes make the spelling ambiguous, swap just that row's
+text in the token. A changed parse tree distinguishes data from a real
+comment in a field. If parsing fails or the per-file allowance runs out,
+the spelling check leaves the previous classification in place.
+
+When a line gains or loses only a trailing comma, the reader
 checks the comma and its insertion point against each file's string tokens.
 If the comma is data, the edit keeps its own source line, even beside a
 changed value or when the text looks like a comment, bracket, parameter or
