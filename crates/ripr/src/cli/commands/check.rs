@@ -1947,6 +1947,7 @@ fn check_inner(
     if !quiet && let Some(note) = super::doctor::first_check_artifact_ignore_note(&input.root) {
         eprintln!("{}", terminal_safe(note));
     }
+    let _check_voluntary_stderr = crate::env_progress::CheckVoluntaryStderrGuard::new(quiet);
     let machine_format = format.is_machine_readable();
     let progress_silenced = crate::cli::progress::progress_silenced(quiet, machine_format);
     let timing_only_sink = progress_silenced && crate::stderr_diagnostics();
@@ -2142,7 +2143,6 @@ fn check_inner(
         let worker_config = config.clone();
         let worker_sink = progress.clone();
         let abandon_sink = progress.clone();
-        let worker_quiet = quiet;
         super::check_budget::run_with_budget(
             check_timeout,
             Some(&input_facts_slot),
@@ -2152,7 +2152,6 @@ fn check_inner(
                 }
             },
             move || {
-                let _cli_quiet = crate::env_progress::CliQuietGuard::new(worker_quiet);
                 app::check_with_progress_core(
                     input,
                     &worker_config,

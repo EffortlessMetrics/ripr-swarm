@@ -3526,9 +3526,6 @@ impl RustAdapter {
         unreadable_unchanged_paths.extend(unreadable_files);
         unreadable_unchanged_paths.sort();
         let discovered_rust_file_count = rust_files.len();
-        crate::analysis::workspace_prep_progress::disclose_large_workspace_index(
-            discovered_rust_file_count,
-        );
         let analyzable_rust_files = rust_files
             .into_iter()
             .filter(|path| !generated_sources.contains(path))
@@ -3763,6 +3760,7 @@ impl RustAdapter {
         if index_files.len() > scope_limit {
             return Err(diff_scope_oversized_error(index_files.len(), scope_limit));
         }
+        crate::analysis::workspace_prep_progress::disclose_large_workspace_index(index_files.len());
         // Load files into memory and use the content-addressed per-file fact
         // cache. This avoids re-parsing unchanged files with ra_ap_syntax on
         // every ripr check / LSP save (#1912). The cache is keyed on a

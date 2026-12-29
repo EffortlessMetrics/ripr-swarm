@@ -309,7 +309,9 @@ impl<'a> ProgressRun<'a> {
         }
         let finished_ms = elapsed_ms(state.started);
         if crate::stderr_diagnostics() {
-            if let Some((previous_stage, started_ms)) = state.phase_mark {
+            if let Some((previous_stage, started_ms)) = state.phase_mark
+                && previous_stage != AnalysisProgressStage::BuildingOutput
+            {
                 let duration_ms = finished_ms.saturating_sub(started_ms);
                 eprintln_best_effort!(
                     "{}",
@@ -318,7 +320,6 @@ impl<'a> ProgressRun<'a> {
             }
         }
         state.cli_owns_terminal = true;
-        state.phase_mark = Some((AnalysisProgressStage::BuildingOutput, finished_ms));
         let scope = state.scope;
         if let Some(sink) = state.sink {
             let _ = catch_unwind(AssertUnwindSafe(|| {

@@ -752,6 +752,10 @@ impl SecondaryPassGuard {
     pub(crate) fn enter() -> Self {
         Self(SECONDARY_PASS.with(|flag| flag.replace(true)))
     }
+
+    pub(crate) fn active() -> bool {
+        SECONDARY_PASS.with(|flag| flag.get())
+    }
 }
 
 impl Drop for SecondaryPassGuard {

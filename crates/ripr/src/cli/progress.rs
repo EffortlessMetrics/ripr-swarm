@@ -376,6 +376,7 @@ struct Projection {
     deferred_app_finished_ms: Option<u64>,
     /// Progress and heartbeat lines only; `-v` timing still uses the sink.
     suppress_voluntary_stderr_lines: bool,
+    deferred_wall_clock_reported: bool,
 }
 
 struct SinkInner {
@@ -606,6 +607,7 @@ impl CliProgressSink {
                     now,
                     deferred_app_finished_ms: None,
                     suppress_voluntary_stderr_lines: false,
+                    deferred_wall_clock_reported: false,
                 }),
                 stop: Arc::new(AtomicBool::new(false)),
                 heartbeat: Mutex::new(None),
@@ -831,7 +833,11 @@ impl CliProgressSink {
         let Some(class) = elapsed_class(stage_age) else {
             return;
         };
-        let line = if projection.completed_units.is_none() && projection.total_units.is_none() {
+        let line = if projection.deferred_app_finished_ms.is_some()
+            && projection.pending_success.is_some()
+        {
+            format!("{PROGRESS_PREFIX}finalizing still active after {class}")
+        } else if projection.completed_units.is_none() && projection.total_units.is_none() {
             format_heartbeat_line(stage, class)
         } else {
             format_heartbeat_line_with_units(
@@ -984,6 +990,11 @@ impl CliProgressSink {
             return;
         }
         let wall_ms = u64::try_from(wall_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let mut projection = Self::lock_state(&self.inner);
+        if projection.deferred_wall_clock_reported {
+            return;
+        }
+        projection.deferred_wall_clock_reported = true;
         if crate::stderr_diagnostics() {
             if let Some(app_ms) = app_finished_ms
                 && wall_ms > app_ms
@@ -1001,11 +1012,7 @@ impl CliProgressSink {
                 scope.as_str()
             );
         }
-        self.emit_event(AnalysisProgressEvent::boundary(
-            AnalysisProgressStage::Completed,
-            scope,
-            wall_ms,
-        ));
+        drop(projection);
     }
 }
 

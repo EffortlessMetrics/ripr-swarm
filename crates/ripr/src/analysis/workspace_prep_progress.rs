@@ -5,7 +5,10 @@
 //! thread-local.
 
 use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+
+use crate::analysis::rust_index::SecondaryPassGuard;
 
 type UnitsListener = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
@@ -41,33 +44,35 @@ pub(crate) fn current_listener() -> Option<UnitsListener> {
     LISTENER.with(|slot| slot.borrow().clone())
 }
 
+fn voluntary_index_disclosure_allowed() -> bool {
+    !crate::env_progress::voluntary_progress_suppressed() && !SecondaryPassGuard::active()
+}
+
 /// Report `completed` of `total` indexed Rust files to the listener on this thread.
 pub(crate) fn report_indexed_files(completed: u64, total: u64) {
     if let Some(listener) = current_listener() {
-        listener(completed, total);
+        let _ = catch_unwind(AssertUnwindSafe(|| listener(completed, total)));
         return;
     }
     if total < u64::try_from(LARGE_WORKSPACE_FILE_THRESHOLD).unwrap_or(u64::MAX) {
         return;
     }
-    if crate::env_progress::voluntary_progress_suppressed() {
+    if !voluntary_index_disclosure_allowed() {
         return;
     }
     let report = completed == 1 || completed == total || completed.is_multiple_of(250);
     if report {
-        eprintln!("ripr: preparing workspace index ({completed}/{total} Rust files)");
+        eprintln_best_effort!("ripr: preparing workspace index ({completed}/{total} Rust files)");
     }
 }
 
 /// One disclosure line before a large cold index begins. Machine stdout is
 /// unaffected; small workspaces stay quiet.
 pub(crate) fn disclose_large_workspace_index(file_count: usize) {
-    if file_count < LARGE_WORKSPACE_FILE_THRESHOLD
-        || crate::env_progress::voluntary_progress_suppressed()
-    {
+    if file_count < LARGE_WORKSPACE_FILE_THRESHOLD || !voluntary_index_disclosure_allowed() {
         return;
     }
-    eprintln!("ripr: preparing workspace index for {file_count} Rust files");
+    eprintln_best_effort!("ripr: preparing workspace index for {file_count} Rust files");
 }
 
 #[cfg(test)]

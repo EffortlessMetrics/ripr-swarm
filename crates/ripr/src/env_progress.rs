@@ -3,13 +3,12 @@
 //! Lives outside `cli` so analysis producers can honor `RIPR_QUIET` and the
 //! check `--quiet` flag without importing CLI adapters.
 
-use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const QUIET_ENV: &str = "RIPR_QUIET";
 
-thread_local! {
-    static CLI_QUIET_STDERR: Cell<bool> = const { Cell::new(false) };
-}
+/// Covers the whole `ripr check` invocation (analysis worker, route passes).
+static CHECK_VOLUNTARY_STDERR_SUPPRESSED: AtomicBool = AtomicBool::new(false);
 
 fn env_switch_on(value: Option<&str>) -> bool {
     value.is_some_and(|raw| {
@@ -27,28 +26,24 @@ pub(crate) fn progress_suppressed_by_env() -> bool {
     quiet_env_value(std::env::var(QUIET_ENV).ok().as_deref())
 }
 
-/// True when the check `--quiet` flag suppresses voluntary stderr on this thread.
-pub(crate) fn progress_suppressed_by_cli_flag() -> bool {
-    CLI_QUIET_STDERR.with(|flag| flag.get())
-}
-
-/// Voluntary progress disclosure suppressed by `RIPR_QUIET` or `--quiet`.
+/// Voluntary progress disclosure suppressed by `RIPR_QUIET`, check `--quiet`, or
+/// an explicit check-scoped guard.
 pub(crate) fn voluntary_progress_suppressed() -> bool {
-    progress_suppressed_by_env() || progress_suppressed_by_cli_flag()
+    progress_suppressed_by_env() || CHECK_VOLUNTARY_STDERR_SUPPRESSED.load(Ordering::Relaxed)
 }
 
-/// Install check `--quiet` for the lifetime of the returned guard.
-pub(crate) struct CliQuietGuard;
+/// Install voluntary stderr suppression for one check invocation.
+pub(crate) struct CheckVoluntaryStderrGuard;
 
-impl CliQuietGuard {
-    pub(crate) fn new(quiet: bool) -> Self {
-        CLI_QUIET_STDERR.with(|flag| flag.set(quiet));
+impl CheckVoluntaryStderrGuard {
+    pub(crate) fn new(suppressed: bool) -> Self {
+        CHECK_VOLUNTARY_STDERR_SUPPRESSED.store(suppressed, Ordering::Relaxed);
         Self
     }
 }
 
-impl Drop for CliQuietGuard {
+impl Drop for CheckVoluntaryStderrGuard {
     fn drop(&mut self) {
-        CLI_QUIET_STDERR.with(|flag| flag.set(false));
+        CHECK_VOLUNTARY_STDERR_SUPPRESSED.store(false, Ordering::Relaxed);
     }
 }
