@@ -1,5 +1,6 @@
 //! Change classifier for the TypeScript preview adapter.
 
+pub(super) mod added_guard;
 mod blanked_bodies;
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
@@ -12073,6 +12074,7 @@ pub(crate) struct OwnerLineContext<'a> {
     pub(crate) mock_paths: Vec<String>,
     pub(crate) named_limitations_from_ownership: Vec<TypeScriptNamedLimitation>,
     pub(crate) named_limitations_from_spy: Vec<TypeScriptNamedLimitation>,
+    pub(super) added_guard: Option<std::sync::Arc<added_guard::Guard>>,
     /// Whole-file one-for-one replacement established by the diff-owning driver.
     /// A per-line old counterpart alone cannot rule out other removed calls.
     pub(crate) single_line_replacement: bool,
@@ -12214,6 +12216,7 @@ pub(crate) fn owner_line_context<'a>(
         mock_paths,
         named_limitations_from_ownership,
         named_limitations_from_spy,
+        added_guard: None,
         single_line_replacement: false,
         versions: None,
         result_reading: std::sync::OnceLock::new(),
@@ -12992,6 +12995,44 @@ fn classify_resolved_owner_once(
         .iter()
         .map(related_tests::project_row)
         .collect();
+    let guard = context.added_guard.as_deref().filter(|g| g.contains(line));
+    // An alternate spelling can retain a return observation only if
+    // the existing return classifier credits it. Keep the matching
+    // row for display, without promoting the predicate or the result.
+    let retained_observer = guard
+        .filter(|g| g.return_only && !g.predicate(line))
+        .and_then(|g| {
+            related_candidates
+                .iter()
+                .enumerate()
+                .find_map(|(index, candidate)| {
+                    Some((index, candidate.test, g.observer(*candidate)?))
+                })
+        });
+    let guard = guard.filter(|_| retained_observer.is_none());
+    let predicate_guard = guard.filter(|g| g.predicate(line));
+    let mut guard_observer = None;
+    if let Some(guard) = guard {
+        for (index, (row, projected)) in row_evidence.iter_mut().zip(&mut related).enumerate() {
+            let observer = if guard.return_only {
+                None
+            } else {
+                guard.observer(row.candidate)
+            };
+            if predicate_guard.is_some() {
+                row.activation = if observer.is_some() {
+                    TypeScriptPredicateActivation::Witnessed
+                } else {
+                    TypeScriptPredicateActivation::Unresolved
+                };
+            }
+            if let Some(assertion) = observer {
+                row.project_credit(projected, assertion, OracleKind::ExactValue);
+                guard_observer.get_or_insert((index, row.candidate.test, assertion));
+            }
+        }
+    }
+    let display_observer = guard_observer.or(retained_observer);
     let bun_array_buffer_facts = collect_related_bun_array_buffer_facts(related_candidates);
     let bun_bridge_hints = collect_related_bun_bridge_hints(&bun_array_buffer_facts);
     let hook_edit = old_line_text
@@ -13633,13 +13674,16 @@ fn classify_resolved_owner_once(
     let label_text = changed_constant
         .as_ref()
         .map_or(boundary_text, TsChangedConstant::boundary_text);
+    let label_text = predicate_guard.map_or(label_text, added_guard::Guard::label);
     let witness_literals = changed_constant
         .as_ref()
         .and_then(TsChangedConstant::witness_literals);
-    let adjust_fact = |fact: Option<TypeScriptBoundaryFact>| match &changed_constant {
-        Some(change) => fact.and_then(|fact| change.adjust_fact(fact)),
-        None => fact,
-    };
+    let adjust_fact =
+        |fact: Option<TypeScriptBoundaryFact>| match (predicate_guard, &changed_constant) {
+            (Some(guard), _) => fact.and_then(|fact| guard.adjust_fact(fact)),
+            (_, Some(change)) => fact.and_then(|fact| change.adjust_fact(fact)),
+            _ => fact,
+        };
     let predicate_boundary = match &changed_constant {
         // Running both versions needs no named input.
         Some(TsChangedConstant::Underived) if operator_differs.is_none() => {
@@ -13647,6 +13691,9 @@ fn classify_resolved_owner_once(
         }
         _ => ts_predicate_boundary(&probe_shape, boundary_text),
     };
+    // The generic boundary may skip a new guard or leave its result unchanged.
+    let predicate_boundary =
+        predicate_guard.map_or(predicate_boundary, |_| TsPredicateBoundary::Unparsed);
     // #12281: the negation sends every input down the other branch only when
     // every call evaluates the guard, so it must also be the first statement
     // of the owner's own body.
@@ -13685,6 +13732,10 @@ fn classify_resolved_owner_once(
         ts_predicate_boundary_row_activation(&context, candidate)
     };
     for (index, row) in row_evidence.iter_mut().enumerate() {
+        if predicate_guard.is_some() {
+            // #21930 already tied each row to the asserted return pair.
+            continue;
+        }
         row.activation = if matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
             && argument_witnesses.rows.get(index) == Some(&true)
         {
@@ -13761,6 +13812,11 @@ fn classify_resolved_owner_once(
             workspace_root,
         )
         .or_else(|| {
+            // The numeric guard reader already checked which assertions
+            // can execute. A second reader must not re-credit a blocked row.
+            if predicate_guard.is_some() {
+                return None;
+            }
             // An `if` in the place of another one changes a guard; it adds none.
             let module = context
                 .changed_module
@@ -13779,6 +13835,7 @@ fn classify_resolved_owner_once(
     } else {
         None
     };
+    let exact_return_observer = exact_return_observer.or(guard_observer.map(|(index, _, _)| index));
     let boundary_witnessed = !strong_oracle_present
         || ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
         || exact_return_observer.is_some();
@@ -14445,6 +14502,15 @@ fn classify_resolved_owner_once(
                 "The body of `{}` refers to its own name. A recursive call can reach the changed comparison with a different input, so the test's written arguments do not establish a missing boundary case.",
                 owner.name
             )
+        } else if !boundary_witnessed
+            && let Some(guard) = predicate_guard
+            && guard.example.is_some()
+        {
+            format!(
+                "No exact assertion on `{}` is shown to separate the added guard from the previous return. For example, `{}` enters the guard and gives different results.",
+                owner.name,
+                guard.label()
+            )
         } else if boundary_witnessed {
             ts_observation_guard_limitation(
                 &probe_shape,
@@ -14887,6 +14953,26 @@ fn classify_resolved_owner_once(
                     )
                 },
             });
+        } else if let Some(guard) = guard
+            && (weak || exposed)
+            && guard_observer.is_none()
+            && (predicate_guard.is_none() || guard.example.is_none())
+        {
+            // #21930: the return in the new arm can have a separate finding.
+            // Entering it alone establishes no difference in observed output.
+            let reason = format!(
+                "An input on which an exact assertion distinguishes the new guarded return in `{}` from the previous result is unconfirmed.",
+                owner.name
+            );
+            verdict.class = ExposureClass::InfectionUnknown;
+            verdict.observe_state = StageState::Unknown;
+            verdict.discriminate_state = StageState::Unknown;
+            verdict.missing = vec![reason.clone()];
+            infection = Some(TsInfectionVerdict {
+                state: StageState::Unknown,
+                shape: "added_return_guard",
+                summary: reason,
+            });
         } else if let Some(unused) = unused_default {
             removed_default_unused =
                 unused.edit == super::unused_default_guard::DefaultEdit::Removed;
@@ -15234,6 +15320,17 @@ fn classify_resolved_owner_once(
             boundary_text,
             flow_sink.as_ref(),
         );
+        if let Some(guard) = predicate_guard
+            && guard.example.is_some()
+        {
+            facts = vec![MissingDiscriminatorFact::equality_spelled(
+                guard.label().to_owned(),
+                format!(
+                    "This input enters the guard at line {line} and separates the guarded and previous returns."
+                ),
+                flow_sink.clone(),
+            )];
+        }
         if let Some(expected) = closure_count {
             facts = vec![MissingDiscriminatorFact::equality_spelled(
                 format!("callback count after two calls to the same wrapper == {expected}"),
@@ -15614,6 +15711,14 @@ fn classify_resolved_owner_once(
             crate::domain::indefinite_article(strongest_kind.as_str()),
             strongest_kind.as_str()
         )
+    } else if let Some(guard) = predicate_guard
+        && guard.example.is_some()
+        && !boundary_witnessed
+    {
+        format!(
+            "An exact assertion separating the guarded and previous results is unconfirmed. An example input is `{}`.",
+            guard.label()
+        )
     } else if strongest_strength >= OracleStrength::Strong.rank() && !boundary_witnessed {
         // RIPR-SPEC-0027: strong oracle exists but no assertion reaches the
         // changed predicate boundary. An unrecognised line shape has no
@@ -15713,6 +15818,23 @@ fn classify_resolved_owner_once(
         post_ladder_next_step.filter(|_| matches!(class, ExposureClass::WeaklyExposed))
     {
         step
+    } else if guard_observer.is_some() && class == ExposureClass::Exposed {
+        "TypeScript preview advisory: verify the assertion checks a result that differs when the new guard runs.".to_string()
+    } else if let Some(guard) = guard
+        && !guard.predicate(line)
+        && guard.example.is_some()
+        && class == ExposureClass::ReachableUnrevealed
+        && infection
+            .as_ref()
+            .is_some_and(|i| i.shape == "branch_not_entered")
+    {
+        // The unentered return can be the only row shown by default.
+        // Share the verified input, never the predicate's repair route.
+        format!(
+            "Test `{}` with `{}` and check the result. This input enters the guard and distinguishes the new return from the previous one. This return has no repair packet.",
+            owner.name,
+            guard.label()
+        )
     } else if literal_already_expected && matches!(class, ExposureClass::WeaklyExposed) {
         returned_literal_expected
             .as_ref()
@@ -15946,7 +16068,11 @@ fn classify_resolved_owner_once(
             strong_oracle_present: strong_oracle_present
                 || push_raw_eligible
                 || message_payload_unconfirmed,
-            boundary_input_matched: boundary_witnessed || loop_count_credit.is_some(),
+            // #21930 has no single required boundary. A call can even
+            // supply the example and compare it to a value wrong on both sides.
+            boundary_input_matched: boundary_witnessed
+                || predicate_guard.is_some()
+                || loop_count_credit.is_some(),
         },
     );
 
@@ -15984,9 +16110,13 @@ fn classify_resolved_owner_once(
     let callback_target = if related.len() > 1
         && matches!(class, ExposureClass::Exposed)
         && static_limit.is_none()
-        && let Some(index) = predicate_activations
-            .iter()
-            .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
+        && let Some(index) = display_observer
+            .map(|(index, _, _)| index)
+            .or_else(|| {
+                predicate_activations
+                    .iter()
+                    .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
+            })
             .or(exact_return_observer)
             .or(separating_observer)
         && let Some(row) = related.get(index)
@@ -16203,6 +16333,9 @@ fn classify_resolved_owner_once(
     {
         evidence.extend(named_limit.evidence_lines());
     }
+    // Keep the assertion and any repair binding it supplied together.
+    // The exposed guard below can select a different assertion.
+    let assertion_evidence_start = evidence.len();
     // The packet projection must not read a call argument as the value of a
     // local the owner computes (#20482).
     if class == ExposureClass::WeaklyExposed
@@ -16239,6 +16372,27 @@ fn classify_resolved_owner_once(
         recommended
     };
     evidence.extend(oracle_metadata_lines);
+    if let Some((index, test, assertion)) = display_observer
+        && class == ExposureClass::Exposed
+    {
+        // The card and the oracle must both name the assertion that
+        // separates the results. Other evidence, including the promise
+        // boundary marker, is independent of this assertion selection.
+        if let Some(prefix) = related.get_mut(..=index) {
+            prefix.rotate_right(1);
+        }
+        // Drop the complete default selection, including the callable
+        // and witness from a different, equally strong assertion.
+        evidence.truncate(assertion_evidence_start);
+        evidence.extend(oracle_metadata_evidence_lines(
+            assertion,
+            &test.file,
+            test.evidence_line(assertion),
+        ));
+        if boundary_may_reject {
+            evidence.push("typescript_repair_boundary_result: may_reject".to_string());
+        }
+    }
     evidence.extend(actionability.evidence(typescript_raw_evidence_ref(
         file,
         line,

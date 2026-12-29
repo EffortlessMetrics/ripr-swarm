@@ -1585,7 +1585,7 @@ impl TypeScriptAdapter {
 
         // Setup mocks affect module resolution for every test under their config.
         // Track local registrations separately for finding-level guidance.
-        let mut local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
+        let (mut local_mock_counts, blocked_by_setup) = setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
             &source_cache,
@@ -2133,6 +2133,14 @@ impl TypeScriptAdapter {
             });
             // #12459: both versions of the file, rebuilt at most once.
             let mut changed_module = None;
+            let mut guard_changes = ast_probe_facts.as_ref().and_then(|_| {
+                let source = source_by_normalized.get(&changed_norm)?;
+                classifier::added_guard::Changes::new(changed, source, &blocked_by_setup, |line| {
+                    counterparts
+                        .get(&line)
+                        .is_some_and(|old| !classifier::added_guard::trivia(&old.text))
+                })
+            });
             // #14097: the wrapped signature of a new owner, read once per
             // changed file. A header line whose removed counterpart looks
             // like it is a changed signature, so it does not count as added
@@ -2307,6 +2315,27 @@ impl TypeScriptAdapter {
                                 },
                                 &module_graph,
                             );
+                            context.changed_module = changed_module
+                                .get_or_insert_with(|| {
+                                    added_guard_witness::ChangedModule::with_added_guard(
+                                        source_by_normalized.get(&changed_norm)?,
+                                        changed,
+                                    )
+                                    .map(std::sync::Arc::new)
+                                })
+                                .clone();
+                            context.added_guard = guard_changes.as_mut().and_then(|changes| {
+                                classifier::added_guard::Guard::read(
+                                    owner,
+                                    changes,
+                                    context.changed_module.as_deref(),
+                                    &source_by_normalized,
+                                    &context.related_candidates,
+                                    alias_map_ref,
+                                    &options.root,
+                                )
+                                .map(std::sync::Arc::new)
+                            });
                             context.single_line_replacement = matches!(
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
@@ -2364,15 +2393,6 @@ impl TypeScriptAdapter {
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);
-                            context.changed_module = changed_module
-                                .get_or_insert_with(|| {
-                                    added_guard_witness::ChangedModule::with_added_guard(
-                                        source_by_normalized.get(&changed_norm)?,
-                                        changed,
-                                    )
-                                    .map(std::sync::Arc::new)
-                                })
-                                .clone();
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
                             context.ref_write = ref_write_facts(
