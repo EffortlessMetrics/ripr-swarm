@@ -504,11 +504,16 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
         Some("10 <= value"),
         None,
     );
-    if gated["stub_route"]["command"]
-        != "ripr agent stub --at src/pricing.rs:88 --kind predicate --was '10 <= value'"
-    {
+    let expected = crate::app::FindingNavigation::legacy().stub_command(
+        "src/pricing.rs",
+        88,
+        "predicate",
+        Some("10 <= value"),
+    );
+    if gated["stub_route"]["command"] != expected {
         return Err(format!(
-            "seam_gate_refused must carry --was when the snapshot has it: {gated}"
+            "seam_gate_refused must carry --was when the snapshot has it: wanted {expected:?}, got {:?}",
+            gated["stub_route"]["command"]
         ));
     }
     if refusal_next(
