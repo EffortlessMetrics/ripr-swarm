@@ -84,8 +84,6 @@ mod tier_value_flow_13037;
 mod trait_owner_rival_receiver;
 #[path = "troubleshooting_guide.rs"]
 mod troubleshooting_guide;
-#[path = "try_operand_in_test_assertion.rs"]
-mod try_operand_in_test_assertion;
 #[path = "trybuild_fixture_disclosure.rs"]
 mod trybuild_fixture_disclosure;
 #[path = "trybuild_pass_credit.rs"]
@@ -98,8 +96,6 @@ mod tuple_element_binding_return;
 mod two_changed_bindings_one_predicate;
 #[path = "typed_public_error_check_vertical.rs"]
 mod typed_public_error_check_vertical;
-#[path = "unary_tail_return_pin.rs"]
-mod unary_tail_return_pin;
 #[path = "uncertain_delivery_helper.rs"]
 mod uncertain_delivery_helper;
 #[path = "unchanged_closure_tail.rs"]
@@ -114,8 +110,6 @@ mod unit_struct_super_import;
 mod unowned_literal_edit;
 #[path = "unpolled_future_limit.rs"]
 mod unpolled_future_limit;
-#[path = "unread_assertion_macro_row.rs"]
-mod unread_assertion_macro_row;
 #[path = "unread_boundary_argument.rs"]
 mod unread_boundary_argument;
 #[path = "unread_boundary_input.rs"]

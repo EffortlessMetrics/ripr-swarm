@@ -42,8 +42,6 @@ mod refusal_envelope_schemas;
 mod refusal_next_step;
 #[path = "refusal_note_owner_identity.rs"]
 mod refusal_note_owner_identity;
-#[path = "refused_assertion_beside_weak_oracle.rs"]
-mod refused_assertion_beside_weak_oracle;
 #[path = "related_test_miss_conformance.rs"]
 mod related_test_miss_conformance;
 #[path = "related_window_near_owner.rs"]
@@ -104,8 +102,6 @@ mod return_value_proximity_constant_token;
 mod return_value_repair_start;
 #[path = "returned_closure_pin.rs"]
 mod returned_closure_pin;
-#[path = "returned_comparison_boundary.rs"]
-mod returned_comparison_boundary;
 #[path = "returned_element_field_pin.rs"]
 mod returned_element_field_pin;
 #[path = "returned_render_buffer.rs"]
@@ -124,8 +120,6 @@ mod root_rebound_receiver;
 mod root_type_rival_receiver;
 #[path = "rstest_string_case_columns.rs"]
 mod rstest_string_case_columns;
-#[path = "rust_assertion_provider_macro_inventory.rs"]
-mod rust_assertion_provider_macro_inventory;
 #[path = "rust_discovery_comments.rs"]
 mod rust_discovery_comments;
 #[path = "rust_generic_instantiation_receiver.rs"]

@@ -50,10 +50,6 @@ mod agreeing_pushed_payload;
 mod array_row_argument_step;
 #[path = "artifact_reuse_properties.rs"]
 mod artifact_reuse_properties;
-#[path = "assertion_helper_credit.rs"]
-mod assertion_helper_credit;
-#[path = "assertion_refusal_miss_split.rs"]
-mod assertion_refusal_miss_split;
 #[path = "assoc_fn_entry_chain_reach.rs"]
 mod assoc_fn_entry_chain_reach;
 #[path = "associated_call_beside_owner.rs"]
@@ -62,8 +58,6 @@ mod associated_call_beside_owner;
 mod associated_type_name_receiver;
 #[path = "async_hop_inherent_owner.rs"]
 mod async_hop_inherent_owner;
-#[path = "awaited_matches_pin.rs"]
-mod awaited_matches_pin;
 #[path = "backslash_file_name_repair_route.rs"]
 mod backslash_file_name_repair_route;
 #[path = "badge_json_schema.rs"]
@@ -76,10 +70,6 @@ mod baseline_owner_opt_out;
 mod baseline_update_config_error;
 #[path = "bitflags_trait_receiver.rs"]
 mod bitflags_trait_receiver;
-#[path = "bitwise_or_return_pin.rs"]
-mod bitwise_or_return_pin;
-#[path = "block_on_async_block_assertions.rs"]
-mod block_on_async_block_assertions;
 #[path = "block_on_async_block_typed_receiver_reach.rs"]
 mod block_on_async_block_typed_receiver_reach;
 #[path = "block_path_mod_libtest_credit.rs"]

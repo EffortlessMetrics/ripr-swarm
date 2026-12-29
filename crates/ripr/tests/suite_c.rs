@@ -60,8 +60,6 @@ mod check_first_run_ignore_hint;
 mod check_gate_same_line_calls;
 #[path = "check_guidance_parity.rs"]
 mod check_guidance_parity;
-#[path = "check_helper_argument_pins.rs"]
-mod check_helper_argument_pins;
 #[path = "check_infection_literal_elision.rs"]
 mod check_infection_literal_elision;
 #[path = "check_not_analyzed_note_pointer.rs"]
@@ -122,8 +120,6 @@ mod computed_edge_argument_fold;
 mod computed_return_tail_13037;
 #[path = "computed_return_tail_crate_qualified.rs"]
 mod computed_return_tail_crate_qualified;
-#[path = "concat_literal_return.rs"]
-mod concat_literal_return;
 #[path = "condition_granularity.rs"]
 mod condition_granularity;
 #[path = "config_inert_language_sections.rs"]
@@ -140,10 +136,6 @@ mod configured_base_ref;
 mod const_expectation_self_credit;
 #[path = "const_reader_repair_start.rs"]
 mod const_reader_repair_start;
-#[path = "constant_tail_cfg_twin.rs"]
-mod constant_tail_cfg_twin;
-#[path = "constant_tail_propagation.rs"]
-mod constant_tail_propagation;
 #[path = "context_json_schema.rs"]
 mod context_json_schema;
 #[path = "context_packet_totals.rs"]

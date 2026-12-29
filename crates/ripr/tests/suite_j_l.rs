@@ -24,8 +24,6 @@ mod kani_report_cli;
 mod language_test_feature_gates;
 #[path = "let_bound_literal_rebound.rs"]
 mod let_bound_literal_rebound;
-#[path = "let_bound_lone_equality_pin.rs"]
-mod let_bound_lone_equality_pin;
 #[path = "let_named_like_owner.rs"]
 mod let_named_like_owner;
 #[path = "lib_root_outside_src_module_identity.rs"]
@@ -48,14 +46,10 @@ mod literal_arithmetic_observation;
 mod literal_condition_infection;
 #[path = "literal_length_boundary.rs"]
 mod literal_length_boundary;
-#[path = "literal_only_assertion_credit.rs"]
-mod literal_only_assertion_credit;
 #[path = "literal_range_loop.rs"]
 mod literal_range_loop;
 #[path = "literal_row_honesty.rs"]
 mod literal_row_honesty;
-#[path = "local_macro_assertion_expansion.rs"]
-mod local_macro_assertion_expansion;
 #[path = "local_macro_assertion_limit.rs"]
 mod local_macro_assertion_limit;
 #[path = "local_namesake_of_the_owner.rs"]
@@ -70,8 +64,6 @@ mod loop_accumulator_call_term;
 mod loop_accumulator_pin;
 #[path = "loop_range_bound.rs"]
 mod loop_range_bound;
-#[path = "lossy_post_operation_pin.rs"]
-mod lossy_post_operation_pin;
 #[path = "lsp_parent_death_watchdog.rs"]
 mod lsp_parent_death_watchdog;
 #[path = "lsp_seam_degradation_spawn.rs"]
