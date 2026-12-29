@@ -96,6 +96,8 @@ fn yarn_committed_package_manager_paths_match_nested_releases_and_plugins() {
         );
     }
     for path in [
+        ".yarn/plugins/price.test.ts",
+        ".yarn/releases/handwritten-runtime.ts",
         "src/yarn/releases/foo.ts",
         "not.yarn/releases/foo.cjs",
         ".yarn/cache/foo.zip",

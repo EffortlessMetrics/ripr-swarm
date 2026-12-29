@@ -218,13 +218,18 @@ fn is_typescript_reference_output_path(path: &Path) -> bool {
         .any(|(parent, child)| path_has_consecutive_dir_pair(path, parent, child))
 }
 
-/// Whether `path` sits under Yarn's committed package-manager bundle trees
-/// (`.yarn/releases/` or `.yarn/plugins/`, including when nested under a
-/// template directory).
+/// Whether `path` is a Yarn Berry committed package-manager bundle (a `.cjs`
+/// file under `.yarn/releases/` or `.yarn/plugins/`, including when nested
+/// under a template directory). Ordinary sources that happen to live in those
+/// directories, such as a Vitest file at `.yarn/plugins/price.test.ts`, are
+/// not bundles.
 pub fn is_yarn_committed_package_manager_path(path: &Path) -> bool {
-    YARN_COMMITTED_PACKAGE_MANAGER_DIR_PAIRS
-        .iter()
-        .any(|(parent, child)| path_has_consecutive_dir_pair(path, parent, child))
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".cjs"))
+        && YARN_COMMITTED_PACKAGE_MANAGER_DIR_PAIRS
+            .iter()
+            .any(|(parent, child)| path_has_consecutive_dir_pair(path, parent, child))
 }
 
 /// Whether a directory component is excluded from every TypeScript preview

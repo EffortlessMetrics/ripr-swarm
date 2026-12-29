@@ -1,5 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 
+use super::super::super::adapter::LanguageAdapter;
 use super::super::bounded_read::{ts_file_read_limit, ts_workspace_read_budget};
 use super::super::parse::parse_job_sink;
 use super::super::tests::{ts_analysis_options, ts_unique_tempdir, ts_write_file};
@@ -8,9 +9,12 @@ use super::{
     YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX, last_yarn_bundle_content_skipped_for_test,
     read_workspace_sources_with_yarn_bundle_skips,
 };
+use crate::analysis::OraclePolicy;
 use crate::analysis::consumed_source::ConsumedRustSources;
 use crate::analysis::diff::ChangedLine;
 use crate::analysis_outcome::AnalysisLimitationKind;
+use crate::config::is_yarn_committed_package_manager_path;
+use crate::domain::ExposureClass;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -350,6 +354,94 @@ fn changed_yarn_bundle_read_stays_in_first_pass_under_tight_budget() -> Result<(
             "changed release bundle must be read in discovery order before the budget is spent"
                 .to_string(),
         );
+    }
+    Ok(())
+}
+
+#[test]
+#[test]
+fn non_cjs_under_yarn_directories_is_ordinary_source() -> Result<(), String> {
+    if is_yarn_committed_package_manager_path(Path::new(".yarn/plugins/price.test.ts")) {
+        return Err(".yarn/plugins/price.test.ts must not be treated as a bundle".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn vitest_file_under_yarn_plugins_still_produces_exposed_finding() -> Result<(), String> {
+    let price = "export function price(q: number): number {\n  if (q > 10) {\n    return 1;\n  }\n  return 0;\n}\n";
+    let yarn_test = "import { test, expect } from \"vitest\";\nimport { price } from \"../../src/price\";\n\ntest(\"prices\", () => {\n  expect(price(11)).toBe(1);\n});\n";
+    let root = ts_unique_tempdir("yarn-vitest-under-plugins")?;
+    ts_write_file(&root.join("src/price.ts"), price)?;
+    ts_write_file(&root.join(".yarn/plugins/price.test.ts"), yarn_test)?;
+    ts_write_file(&root.join(RELEASE_BUNDLE), &large_bundle_source("release"))?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-vitest-fixture\",\"private\":true,\"devDependencies\":{\"vitest\":\"^2.0.0\"}}\n",
+    )?;
+    let change = changed_with_lines("src/price.ts", &[(3, "    return 2;")]);
+    let options = ts_analysis_options(root.clone());
+    let result = TypeScriptAdapter.analyze_diff(
+        &options,
+        &OraclePolicy::default(),
+        std::slice::from_ref(&change),
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let result = result?;
+    if last_yarn_bundle_content_skipped_for_test() != 1 {
+        return Err(format!(
+            "only the release bundle should be skipped, got {}",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    if result
+        .findings
+        .iter()
+        .any(|finding| finding.class == ExposureClass::NoStaticPath)
+    {
+        return Err(format!(
+            "yarn-directory vitest must not fall back to no_static_path: {:?}",
+            result.findings
+        ));
+    }
+    if !result
+        .findings
+        .iter()
+        .any(|finding| finding.class == ExposureClass::Exposed)
+    {
+        return Err(format!(
+            "expected an exposed finding for the changed price helper, got {:?}",
+            result.findings
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn extensionless_query_and_percent_encoded_bundle_imports_still_scan() -> Result<(), String> {
+    let cases = [
+        format!(
+            "import \"../{NESTED_PLUGIN}\";\nimport {{ value }} from \"../src/value\";\n\ntest(\"extless\", () => {{ expect(value(0)).toBe(1); }});\n"
+        ),
+        format!(
+            "import \"../{NESTED_PLUGIN}?raw\";\nimport {{ value }} from \"../src/value\";\n\ntest(\"query\", () => {{ expect(value(0)).toBe(1); }});\n"
+        ),
+        format!(
+            "import \"../packages/template/.yarn/plugins/%70lugin.cjs\";\nimport {{ value }} from \"../src/value\";\n\ntest(\"pct\", () => {{ expect(value(0)).toBe(1); }});\n"
+        ),
+    ];
+    for (index, import_test) in cases.into_iter().enumerate() {
+        let case_root = ts_unique_tempdir(&format!("yarn-import-shape-{index}"))?;
+        write_fixture(&case_root, DEFAULT_PRODUCTION, &import_test)?;
+        let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+        run_diff_in_root(&case_root, std::slice::from_ref(&production_change))?;
+        if last_yarn_bundle_content_skipped_for_test() != 1 {
+            return Err(format!(
+                "import shape {index} should scan the plugin bundle and skip only release; got {} skips",
+                last_yarn_bundle_content_skipped_for_test()
+            ));
+        }
+        let _ = std::fs::remove_dir_all(&case_root);
     }
     Ok(())
 }

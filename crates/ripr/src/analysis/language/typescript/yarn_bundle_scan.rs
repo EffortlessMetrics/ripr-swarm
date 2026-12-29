@@ -10,8 +10,9 @@
 
 use super::bounded_read::CappedWorkspaceSources;
 use super::offpath_mocks::import_specifiers;
-use super::paths::{is_relative_specifier, normalized_path};
+use super::paths::normalized_path;
 use super::related_tests::normalized_relative_import_module;
+use super::tsconfig::{load_alias_map_with_read_error, TsAliasMap};
 use crate::analysis_outcome::{
     AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
     AnalysisStage,
@@ -79,12 +80,14 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
         super::discovery::is_test_file(path)
             || runner_tests.contains(normalized_path(path).as_str())
     };
+    let alias_map = load_alias_map_with_read_error(root).0;
     let imported_yarn = yarn_paths_imported_by_tests(
         root,
         workspace_files,
         &workspace_read.sources,
         &yarn_paths,
         is_test_for_import_scan,
+        alias_map.as_ref(),
     );
     let required_yarn: BTreeSet<String> = changed_yarn
         .iter()
@@ -163,6 +166,7 @@ fn yarn_paths_imported_by_tests(
     sources: &HashMap<PathBuf, String>,
     yarn_paths: &BTreeSet<String>,
     is_test_for_import_scan: impl Fn(&Path) -> bool,
+    alias_map: Option<&TsAliasMap>,
 ) -> BTreeSet<String> {
     let mut imported = BTreeSet::new();
     for file in workspace_files {
@@ -174,7 +178,9 @@ fn yarn_paths_imported_by_tests(
         };
         let scan = capped_test_import_scan_prefix(source, TEST_IMPORT_SCAN_MAX_BYTES);
         for specifier in import_specifiers(scan) {
-            if let Some(path) = yarn_path_named_by_import(root, file, &specifier, yarn_paths) {
+            if let Some(path) =
+                yarn_path_named_by_import(root, file, &specifier, yarn_paths, alias_map)
+            {
                 imported.insert(path);
             }
         }
@@ -187,20 +193,59 @@ fn yarn_path_named_by_import(
     importer: &Path,
     specifier: &str,
     yarn_paths: &BTreeSet<String>,
+    alias_map: Option<&TsAliasMap>,
 ) -> Option<String> {
-    let lexical = lexical_resolve_specifier(importer, specifier)?;
-    if yarn_paths.contains(lexical.as_str()) {
-        return Some(lexical);
+    let decoded = percent_decode_import_specifier(specifier)?;
+    let specifier = decoded.split(['?', '#']).next().unwrap_or(decoded.as_str());
+    if let Some(lexical) = lexical_resolve_specifier(importer, specifier)
+        && let Some(path) = yarn_path_for_resolved_module(lexical.as_str(), yarn_paths)
+    {
+        return Some(path);
     }
-    if !is_relative_specifier(specifier) {
-        return None;
+    normalized_relative_import_module(importer, specifier, alias_map, Some(root))
+        .and_then(|module| yarn_path_for_resolved_module(module.as_str(), yarn_paths))
+}
+
+fn yarn_path_for_resolved_module(module: &str, yarn_paths: &BTreeSet<String>) -> Option<String> {
+    if yarn_paths.contains(module) {
+        return Some(module.to_string());
     }
-    normalized_relative_import_module(importer, specifier, None, Some(root)).and_then(|module| {
-        yarn_paths
-            .iter()
-            .find(|path| path.ends_with(&format!("/{module}")) || **path == module)
-            .cloned()
-    })
+    for suffix in [".cjs", ".js", "/index.cjs", "/index.js"] {
+        let candidate = format!("{module}{suffix}");
+        if yarn_paths.contains(candidate.as_str()) {
+            return Some(candidate);
+        }
+        if let Some(path) = yarn_paths.iter().find(|yarn_path| {
+            yarn_path.as_str() == candidate || yarn_path.ends_with(&format!("/{candidate}"))
+        }) {
+            return Some(path.clone());
+        }
+    }
+    yarn_paths
+        .iter()
+        .find(|path| path.ends_with(&format!("/{module}")) || path.as_str() == module)
+        .cloned()
+}
+
+fn percent_decode_import_specifier(specifier: &str) -> Option<String> {
+    if !specifier.contains('%') {
+        return Some(specifier.to_string());
+    }
+    let bytes = specifier.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok()?;
+            let byte = u8::from_str_radix(hex, 16).ok()?;
+            out.push(byte);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 fn capped_test_import_scan_prefix(source: &str, max_bytes: u64) -> &str {
