@@ -27,7 +27,9 @@ fn dropped_disjunct_is_not_read_as_a_value_fallback() {
         Some(true)
     );
     assert_eq!(
-        limitation.as_ref().map(|text| text.contains("missing or falsy")),
+        limitation
+            .as_ref()
+            .map(|text| text.contains("missing or falsy")),
         Some(false)
     );
 }
