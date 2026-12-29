@@ -452,6 +452,8 @@ the end of the quote is unclear. A blank separator removes that ambiguity.
 Emphasized text such as `**# Title**` does not end a quote. A literal
 `<blockquote>`, `<pre>` or `<code>` block beginning a line also prevents a
 field inside that block from attesting the head, even after a blank line.
+Use a matching closing tag on its own line. An opening or closing tag shown
+as inline code inside the block does not change its extent.
 
 A separate line that opens with a state token such as `REPAIR_REQUIRED`,
 `REVIEW_INCOMPLETE` or `SOURCE_REVIEW_SUPERSEDED` also invalidates the

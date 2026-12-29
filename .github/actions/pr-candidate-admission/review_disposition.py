@@ -386,7 +386,8 @@ BODY_FIELD_VALUE = re.compile(r"^(?:SOURCE_REVIEW_READY|REVIEW_READY) (?P<sha>[0
 BODY_LIST_ITEM = r"(?:[-+*]|\d{1,9}[.)]) +"
 BODY_QUOTE = re.compile(rf"^ *(?:{BODY_LIST_ITEM})*> ?(.*)")
 BODY_FENCE = re.compile(rf"^ *(?:{BODY_LIST_ITEM}|> *)*" + r"(`{3,}|~{3,})(.*)")
-BODY_EXAMPLE_TAG = re.compile(r"<(/?)(blockquote|pre|code)(?:[ \t][^>]*)?>", re.IGNORECASE)
+BODY_EXAMPLE_OPEN = re.compile(r" *<(blockquote|pre|code)(?: [^>]*)?(?:>|$)", re.IGNORECASE)
+BODY_EXAMPLE_CLOSE = re.compile(r"[^`\\<]*</(blockquote|pre|code) *>", re.IGNORECASE)
 BODY_QUOTE_BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|-{3,} *$)")
 BODY_FENCED_STATE = re.compile(rf"\b(?:{STATE_TOKEN.pattern})\b", re.IGNORECASE)
 BODY_WORD_GAP = r"[*_`~]*[ \t]+[*_`~]*"
@@ -1031,16 +1032,22 @@ def description_context_is_clear(body: str) -> bool:
             quoted = False
         elif quote:
             quoted = True
-        # A literal quote or code block can span blank lines. Only an
-        # opening tag at the start of a line starts an example, so discussing
-        # the tag in a sentence does not hide the next field.
-        if example_tags or BODY_EXAMPLE_TAG.match(line.lstrip(" ")):
-            for tag in BODY_EXAMPLE_TAG.finditer(line):
-                name = tag.group(2).lower()
-                if not tag.group(1):
-                    example_tags.append(name)
-                elif example_tags and example_tags[-1] == name:
-                    example_tags.pop()
+        # A literal example can span blank lines. Only read leading or
+        # adjacent openers (including a split tag), and a matching closer
+        # after plain text. An inline code example must not open or close it.
+        offset = 0
+        while offset < len(line):
+            tag = BODY_EXAMPLE_OPEN.match(line, offset)
+            if tag:
+                example_tags.append(tag.group(1).lower())
+            elif example_tags:
+                tag = BODY_EXAMPLE_CLOSE.match(line, offset)
+                if not tag or tag.group(1).lower() != example_tags[-1]:
+                    break
+                example_tags.pop()
+            else:
+                break
+            offset = tag.end()
         if quoted or example_tags:
             for normalized in normalize_body(line).split("\n"):
                 field = BODY_FIELD.match(normalized)
@@ -2995,6 +3002,11 @@ def self_test() -> None:
         (f"<pre><code>\n{line}\n</code></pre>", False),
         (f"<blockquote>\nA quote\n</blockquote>\n{line}", True),
         (f"The notes mention `<blockquote>`.\n{line}", True),
+        (f"<blockquote>\n\nThe tag is `</blockquote>`.\n\n{line}\n\n</blockquote>", False),
+        (f"<blockquote>\n\nUse `<code>`.\n\n</blockquote>\n\n{line}", True),
+        (f"<blockquote\n cite=\"source\">\n\n{line}\n\n</blockquote>", False),
+        (f"<blockquote>\n</blockquote><pre>\n{line}\n</pre>", False),
+        (f"<pre><code>fixture</code></pre>\n{line}", True),
         (f"1. > Example\n{line}", False),
         (f"> Example\n\n{line}", True),
         (f"> Example\n## Decision\n{line}", True),

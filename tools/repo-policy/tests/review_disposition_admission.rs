@@ -2111,6 +2111,18 @@ fn pull_description_carrier_binds_the_exact_head_and_adds_no_authority() -> Resu
             true,
         ),
         (format!("The notes mention `<blockquote>`.\n{line}"), true),
+        (
+            format!("<blockquote>\n\nThe tag is `</blockquote>`.\n\n{line}\n\n</blockquote>"),
+            false,
+        ),
+        (
+            format!("<blockquote>\n\nUse `<code>`.\n\n</blockquote>\n\n{line}"),
+            true,
+        ),
+        (
+            format!("<blockquote\n cite=\"source\">\n\n{line}\n\n</blockquote>"),
+            false,
+        ),
         (format!("1. > Example\n{line}"), false),
         (format!("> Example\n\n{line}"), true),
         (format!("> Example\n## Decision\n{line}"), true),
