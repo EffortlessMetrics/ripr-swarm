@@ -5,8 +5,8 @@
 use super::{
     BoundaryActivation, CallRow, LengthGuard, LengthTest, ObservedCalls, PythonAssertionFocus,
     PythonBoundaryEvidence, PythonOwner, PythonRelatedCandidate, ValueContext, ValueFact,
-    below_docstring, discarded_call, expects_an_exception, header_condition, integer, passes_none,
-    row_length, unrebound_constants,
+    below_docstring, discarded_call, header_condition, integer, passes_none, row_length,
+    unrebound_constants,
 };
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::language::python as py;
@@ -233,7 +233,8 @@ pub(super) fn evidence(
         || prior.class_path != owner.class_path
         || prior.owner_kind != owner.owner_kind
         || prior.parameters != owner.parameters
-        || prior.decorators != owner.decorators
+        || !prior.decorators.is_empty()
+        || !owner.decorators.is_empty()
     {
         return Some(result);
     }
@@ -241,7 +242,24 @@ pub(super) fn evidence(
     let (Some(before), Some(after)) = (before, current) else {
         return Some(result);
     };
-    if before.parameter != after.parameter {
+    // Sorting, an index read or a computed comprehension can fail before
+    // the comparison, even in a test that expects an ordinary return.
+    if before.parameter != after.parameter || before.may_raise_first || after.may_raise_first {
+        return Some(result);
+    }
+    // Establish both bindings even for a supposedly length-preserving
+    // copy. An imported helper may replace `tuple` with a different call.
+    let intact = |function, text, earlier| {
+        !py::module_value::mentions_reflection(text)
+            && super::added_flag::intact_bindings(
+                (function, previous.owners),
+                text,
+                &["len", "list", "tuple", "sorted", "str"],
+                earlier,
+            )
+            .is_some()
+    };
+    if !intact(prior, old_source, previous.earlier_writes) || !intact(owner, source, None) {
         return Some(result);
     }
     // A changed copy may keep the same length. The ordinary reader can
@@ -259,34 +277,15 @@ pub(super) fn evidence(
         && before.suffix_start == after.suffix_start
         && before.length_of_none == after.length_of_none
         && before.earlier == after.earlier
-        && before.may_raise_first == after.may_raise_first
         && before.may_raise_on_fill == after.may_raise_on_fill
     {
         return None;
     }
 
-    // A helper can replace a default, the callable or a builtin. Use
-    // the same binding checks as an added flag on both versions.
-    let intact = |function, text, earlier| {
-        !py::module_value::mentions_reflection(text)
-            && super::added_flag::intact_bindings(
-                (function, previous.owners),
-                text,
-                &["len", "list", "tuple", "sorted"],
-                earlier,
-            )
-            .is_some()
-    };
-    if !intact(prior, old_source, previous.earlier_writes) || !intact(owner, source, None) {
-        return Some(result);
-    }
     let constants = unrebound_constants(owner, candidates);
     let (rows, _) = strong_owner_call_rows_as_written(owner, &constants, candidates, focus);
     let lengths = |row: &CallRow| {
-        if (before.may_raise_first || after.may_raise_first)
-            && expects_an_exception(row, candidates)
-            || discarded_call::result_is_discarded(row, candidates)
-        {
+        if discarded_call::result_is_discarded(row, candidates) {
             return None;
         }
         before.measured(row).zip(after.measured(row))

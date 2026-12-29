@@ -716,6 +716,81 @@ fn an_unknown_old_or_new_length_cannot_use_the_other_versions_input() -> Result<
 }
 
 #[test]
+fn a_failing_setup_is_not_a_length_witness() -> Result<(), String> {
+    let suffix = ["ys = xs[1:]", "if len(ys) > 2:"];
+    for (setup, input) in [
+        (&["ys = sorted(xs)", "if len(ys) > 1:"][..], "[1, 'a']"),
+        (&["ys = [1 / v for v in xs]", "if len(ys) > 1:"], "[0, 0]"),
+        (&["v = xs[2]", "ys = list(xs)", "if len(ys) > 1:"], "[1, 2]"),
+        (
+            &["n = len(ys)", "ys = list(xs)", "if len(ys) > 1:"],
+            "[1, 2]",
+        ),
+    ] {
+        for (a, b) in [(setup, &suffix[..]), (&suffix[..], setup)] {
+            let found = changed_length_input(a, b, &asserts(&[(input, "small")]))?;
+            assert_eq!(class(&found), "weakly_exposed", "{a:?} -> {b:?}");
+            assert_eq!(
+                found["activation"]["observed_values"],
+                serde_json::json!([])
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unknown_earlier_comparison_does_not_mean_fallthrough() -> Result<(), String> {
+    let after = ["ys = xs[1:]", "if len(ys) > 2:"];
+    for (earlier, expected) in [
+        ("if len(xs) is 2:", "weakly_exposed"),
+        ("if len(xs) is not 1:", "weakly_exposed"),
+        ("if len(xs) == 2:", "weakly_exposed"),
+        ("if len(xs) != 2:", "exposed"),
+    ] {
+        let old = [
+            earlier,
+            "    return 'small'",
+            "ys = list(xs)",
+            "if len(ys) > 1:",
+        ];
+        let found = changed_length_input(&old, &after, &asserts(&[("[1, 2]", "small")]))?;
+        assert_eq!(class(&found), expected, "{earlier}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_owner_and_both_copy_functions_must_keep_their_bindings() -> Result<(), String> {
+    let tests = asserts(&[("[1, 2]", "small")]);
+    let body = owner(&["ys = xs[1:]"], "if len(ys) > 2:");
+    let source =
+        format!("def staticmethod(f):\n    return lambda xs: 'small'\n\n@staticmethod\n{body}");
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -6,2 +6,2 @@\n-    ys = list(xs)\n-    if len(ys) > 1:\n+    ys = xs[1:]\n+    if len(ys) > 2:\n";
+    let rows = findings_of(&source, diff, &tests)?;
+    let header =
+        |f: &&Value| f["probe"]["family"] == "predicate" && f["probe"]["file"] == "size.py";
+    let found = rows
+        .iter()
+        .find(header)
+        .ok_or("missing decorated comparison")?;
+    assert_eq!(class(found), "weakly_exposed");
+
+    // The old tuple call took a slice before the helper stopped overriding it.
+    let source = format!(
+        "{}\nimport helper\n",
+        owner(&["ys = list(xs)"], "if len(ys) > 2:")
+    );
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,2 +2,2 @@\n-    ys = tuple(xs)\n-    if len(ys) > 1:\n+    ys = list(xs)\n+    if len(ys) > 2:\ndiff --git a/helper.py b/helper.py\n--- a/helper.py\n+++ b/helper.py\n@@ -2,1 +2,1 @@\n-size.tuple = lambda xs: xs[1:]\n+VALUE = 1\n";
+    let scratch = Scratch::create()?;
+    scratch.write("helper.py", "import size\nVALUE = 1\n")?;
+    let rows = findings_in(&scratch, &source, diff, &tests)?;
+    let found = rows.iter().find(header).ok_or("missing copy comparison")?;
+    assert_eq!(class(found), "weakly_exposed");
+    Ok(())
+}
+
+#[test]
 fn a_changed_setup_that_keeps_the_length_preserves_the_boundary() -> Result<(), String> {
     let old = ["ys = tuple(xs)", "if len(ys) > 1:"];
     let new = ["ys = list(xs)", "if len(ys) > 2:"];

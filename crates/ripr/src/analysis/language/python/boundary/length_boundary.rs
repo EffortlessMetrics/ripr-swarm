@@ -204,11 +204,11 @@ impl Earlier {
         }
     }
 
-    fn takes(&self, length: usize) -> bool {
+    fn takes(&self, length: usize) -> Option<bool> {
         match self {
-            Self::Compared(test) => test.holds(length) == Some(true),
-            Self::NonEmpty => length > 0,
-            Self::Empty => length == 0,
+            Self::Compared(test) => test.holds(length),
+            Self::NonEmpty => Some(length > 0),
+            Self::Empty => Some(length == 0),
         }
     }
 }
@@ -352,6 +352,14 @@ impl LengthGuard {
             {
                 return None;
             }
+            // A read such as `n = len(ys)` before `ys = list(xs)` fails
+            // even if both statements look like ordinary measurements.
+            if paired {
+                let start = usize::from(below_docstring(&function.body).first()?.range().start());
+                if mentions(source.get(start..build.end)?, &[&new.name]) != 1 {
+                    return None;
+                }
+            }
             build.parameter
         };
         let bound = body_bound_names(&function.body)?;
@@ -436,9 +444,9 @@ impl LengthGuard {
                     )
             })
         });
-        let may_raise_first =
-            !only_plain_steps_before(&function.body, &names, fill.as_ref(), &reports, start)
-                || !builtin_ok("str");
+        let may_raise_first = suffix.is_none()
+            && (!only_plain_steps_before(&function.body, &names, fill.as_ref(), &reports, start)
+                || !builtin_ok("str"));
         let condition_start = condition.range().start();
         let mut arm = None;
         visit_statements(&function.body, &mut |stmt| {
@@ -489,7 +497,8 @@ impl LengthGuard {
     fn reached(&self, length: usize) -> bool {
         self.earlier
             .iter()
-            .all(|(earlier, needed)| earlier.takes(length) == *needed)
+            // An unsupported comparison cannot establish either path.
+            .all(|(earlier, needed)| earlier.takes(length) == Some(*needed))
     }
 
     fn stays_out(&self, length: usize) -> bool {

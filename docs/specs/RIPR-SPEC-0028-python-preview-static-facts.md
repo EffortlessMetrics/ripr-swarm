@@ -2730,6 +2730,9 @@ must be a nonnegative integer literal. The call must reach both comparisons,
 switch branches and have a direct equality assertion that distinguishes the
 selected literal returns. Other assertions in the test must pass on the
 same version. An unknown transformation on either side supplies no witness.
+A decorated function, a read before assignment, an unknown earlier comparison
+or a setup that can raise leaves the call unplaced. Even a copy that appears
+to preserve the length needs the original builtin on both versions.
 A changed input has no single suggested boundary length. An unchanged length
 mapping and path keep the ordinary comparison reading unless the two branches
 can return the same literal. When Git leaves the old header under a different
