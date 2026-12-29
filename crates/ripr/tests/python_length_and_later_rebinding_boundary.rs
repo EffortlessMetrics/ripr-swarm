@@ -726,6 +726,41 @@ fn an_opaque_length_or_an_identical_return_cannot_witness_the_flag() -> Result<(
         &asserts(&[("[], True", "no")]),
     )?;
     assert_eq!(class(&found), "weakly_exposed", "{found}");
+    // A tuple assignment can bind the builtin on a different line from '='.
+    // sum([3]) already exceeds two. The replacement bool always returns True.
+    for (prefix, old, new) in [
+        ("(\n    len,\n    other,\n) = sum, 0\n", old, new),
+        (
+            "(\n    bool,\n    other,\n) = (lambda x: True), 0\n",
+            "    if bool(len(xs) > 2):",
+            "    if bool(len(xs) > 2 or strict):",
+        ),
+    ] {
+        let owner = format!(
+            "{prefix}\ndef pick(xs, strict=False):\n{new}\n        return 'no'\n    return 'ok'\n"
+        );
+        let found = finding(&owner, old, new, &asserts(&[("[3], True", "no")]))?;
+        assert_eq!(class(&found), "weakly_exposed", "{owner}: {found}");
+    }
+    // The name _1 is a default expression, not a spelling of the integer 1.
+    // A literal override still makes the two returns different.
+    for (default, checks, expected) in [
+        ("_1", "assert pick([3], True) == 0", "weakly_exposed"),
+        ("_1", "assert pick([3], True, 1) == 1", "exposed"),
+        ("1_000", "assert pick([3], True) == 1000", "exposed"),
+        (
+            "_1",
+            "assert pick([3], True, 1) == 1\n    assert pick([3], True) == 1",
+            "weakly_exposed",
+        ),
+    ] {
+        let owner = format!(
+            "_1 = 0\n\ndef pick(xs, strict=False, out={default}):\n{new}\n        return out\n    return 0\n"
+        );
+        let tests = format!("def test_pick():\n    {checks}\n");
+        let found = finding(&owner, old, new, &tests)?;
+        assert_eq!(class(&found), expected, "{owner}: {tests}: {found}");
+    }
     Ok(())
 }
 

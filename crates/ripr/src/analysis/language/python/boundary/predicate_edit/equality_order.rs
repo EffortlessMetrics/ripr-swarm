@@ -121,6 +121,8 @@ pub(super) fn evidence(
         return None;
     }
     let pin = |row: &CallRow| pinned_value(owner, candidates, focus, row, &edit);
+    let defaults = matches!(edit, Edit::Added(_)).then_some(function.args.as_ref());
+    let returned = |expr, row| return_value(expr, row, defaults);
     let mut witnessed = ObservedCalls::default();
     let mut flag_inputs = Vec::new();
     let mut unknown = gaps;
@@ -135,8 +137,8 @@ pub(super) fn evidence(
         }
         switched = true;
         let distinguishes = (|| {
-            let first = return_value(yes, row)?;
-            let second = return_value(no, row)?;
+            let first = returned(yes, row)?;
+            let second = returned(no, row)?;
             let (test, expected) = pin(row)?;
             let yes_passes = equal(&first, &expected)?;
             if yes_passes == equal(&second, &expected)? {
@@ -164,7 +166,7 @@ pub(super) fn evidence(
                     let (before, after) = edit.branches(sibling);
                     let takes_arm = if old_passes { before? } else { after? };
                     let branch = if takes_arm { yes } else { no };
-                    equal(&return_value(branch, sibling)?, &target)
+                    equal(&returned(branch, sibling)?, &target)
                 })() == Some(true)
             };
             py::range_activation::closed_test_body(
@@ -368,11 +370,26 @@ fn equal(left: &Value, right: &Value) -> Option<bool> {
     }
 }
 
-fn return_value(expr: &Expr, row: &CallRow) -> Option<Value> {
+fn return_value(expr: &Expr, row: &CallRow, defaults: Option<&ast::Arguments>) -> Option<Value> {
     let scalar = |expr: &Expr| match expr {
-        Expr::Name(name) => literal(&py::approx_band::parse_expression(
-            &row.bindings.get(name.id.as_str())?.value,
-        )?),
+        Expr::Name(name) => {
+            let binding = row.bindings.get(name.id.as_str())?;
+            // Use the original default expression for a flag witness. Call
+            // rows strip numeric separators, which can turn a name like _1
+            // into 1. The assertion reader checks explicit literal arguments.
+            if let Some(args) = defaults
+                && binding.from_default
+            {
+                let parameter = args
+                    .posonlyargs
+                    .iter()
+                    .chain(&args.args)
+                    .chain(&args.kwonlyargs)
+                    .find(|parameter| parameter.def.arg == name.id)?;
+                return literal(parameter.default.as_deref()?);
+            }
+            literal(&py::approx_band::parse_expression(&binding.value)?)
+        }
         _ => literal(expr),
     };
     let Expr::JoinedStr(joined) = expr else {

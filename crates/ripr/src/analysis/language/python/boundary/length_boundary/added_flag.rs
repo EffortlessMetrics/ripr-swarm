@@ -3,9 +3,11 @@
 //! two-return reader check the actual assertion and the other calls in its test.
 
 use super::{
-    CallRow, LengthTest, PythonOwner, ValueContext, ValueFact, parse_module_result, row_length,
+    CallRow, LengthTest, ModuleBindingFacts, PythonOwner, ValueContext, ValueFact,
+    parse_module_result, row_length,
 };
 use crate::analysis::language::python::arm_activation::builtin_names_intact;
+use crate::analysis::language::python::module_parse::parse_module_shared;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 
 pub(in super::super) struct AddedFlag {
@@ -73,6 +75,17 @@ impl AddedFlag {
             || !parameter(flag)
             || length.name == flag
             || !builtin_names_intact(owner, source, builtins)
+        {
+            return None;
+        }
+        // A multiline target can shadow a builtin without an assignment on
+        // the line naming it. Check all module bindings, including later ones.
+        let parsed = parse_module_shared(&owner.file, source).ok()?;
+        let Mod::Module(module) = parsed.as_ref() else {
+            return None;
+        };
+        let bindings = ModuleBindingFacts::of(source, &module.body);
+        if !bindings.bound_once(&owner.name) || !builtins.iter().all(|name| bindings.unbound(name))
         {
             return None;
         }
