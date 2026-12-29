@@ -78,7 +78,7 @@ fn trace(mut session: SequentialStdio) -> TestResult<String> {
         .take()
         .ok_or("missing trace reader")?
         .join()
-        .map_err(|_| "trace reader panicked")?;
+        .map_err(|_join_error| "trace reader panicked")?;
     Ok(String::from_utf8(bytes)?)
 }
 
