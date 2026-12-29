@@ -1098,6 +1098,7 @@ fn worktree_artifact_fails_closed_when_worktree_drifts() -> Result<(), String> {
             assert_eq!(message.contains(version), version == "0.10.0+older");
             let remedy = crate::domain::RefusalRemedy::from_prose(&message);
             assert_eq!(remedy.kind.as_str(), "flags");
+            assert_eq!(remedy.retry_stated, Some(true));
             assert!(remedy.command.is_none());
             assert_eq!(remedy.flags, ["--worktree", "--base", "--write-artifact"]);
         }
@@ -1121,7 +1122,6 @@ fn worktree_drift_needs_a_destination_before_it_can_offer_a_command() {
         assert!(!message.contains("HEAD"));
         assert_eq!(remedy.kind.as_str(), "flags");
         assert!(remedy.command.is_none() && remedy.tool.is_none());
-        assert_eq!(remedy.retry_stated, Some(true));
         let mut flags = vec!["--worktree"];
         if base.is_some() {
             flags.push("--base");

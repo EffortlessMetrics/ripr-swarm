@@ -437,7 +437,8 @@ fn verify_identity(
     }
     if let Some(base) = drifted_worktree {
         return Err(format!(
-            "Worktree check artifact cannot be reused: identity mismatch on {fields}. {}",
+            "Worktree check artifact cannot be reused: identity mismatch on {fields}. \
+             Rerun ripr check with the same root and analysis options. {}",
             worktree_drift_recovery(base.as_deref())
         ));
     }
@@ -471,7 +472,7 @@ fn worktree_drift_recovery(base: Option<&str>) -> String {
             .to_owned(),
     };
     format!(
-        "Rerun ripr check with the same root and analysis options. Use `--worktree`. {scope} \
+        "Use `--worktree`. {scope} \
          Pass `--write-artifact` followed by a new, unused file path."
     )
 }
