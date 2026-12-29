@@ -143,7 +143,10 @@ Evaluate options:
                                       supplied, gate candidates come from
                                       repairable GapRecord projection targets.
   --sarif-policy PATH                 Optional SARIF policy JSON input.
-  --labels-json PATH                  Optional JSON array or object with labels.
+  --labels-json PATH                  Optional JSON labels: an array, or an
+                                      object with a `labels` array. Each label
+                                      is a string or an object with `name`
+                                      (the `gh pr view --json labels` shape).
   --label LABEL                       Repeatable current PR label input.
   --agent-verify PATH                 Optional agent verify JSON input.
   --agent-receipt PATH                Optional agent receipt JSON input.
@@ -233,7 +236,7 @@ Create options:
                  run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
-                 `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
+                 `ripr check --candidate-tree HEAD`. Baselines the gap
                  classes weakly_exposed, reachable_unrevealed and no_static_path
                  of the entire tree. Refuses a diff-scoped or incomplete artifact.
                  Give exactly one of --from or --from-check.
@@ -249,7 +252,10 @@ Create options:
 Diff options:
   --baseline PATH    Required. Reviewed baseline ledger, for example
                      .ripr/gate-baseline.json.
-  --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
+  --current PATH     Current evidence: gate-decision JSON from `ripr gate
+                     evaluate`, or, for a baseline made with --from-check, the
+                     same whole-repository check run again, without --path
+                     or --exclude.
   --root PATH        Repository root. Defaults to the current directory, then
                      walks up to the enclosing workspace or package, or the git
                      top level; `--root .` pins this directory. The default and
@@ -267,9 +273,12 @@ Update options:
   --baseline PATH               Reviewed baseline ledger to refresh. Read as
                                 typed from the current directory; without --out
                                 it is rewritten in place.
-  --current PATH                Current gate-decision JSON from `ripr gate
-                                evaluate`. A decision with status config_error
-                                is refused.
+  --current PATH                Current evidence: gate-decision JSON from `ripr
+                                gate evaluate`, or, for a baseline made with
+                                --from-check, the same whole-repository check
+                                run again. A decision with status config_error
+                                or a scoped or incomplete check is refused,
+                                and so is one narrowed by --path or --exclude.
   --remove-resolved             Shrink-only mode; remove identities absent from
                                 current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with
@@ -329,6 +338,10 @@ Examples:
   ripr zero status --delta target/ripr/reports/baseline-debt-delta.json --baseline .ripr/gate-baseline.json --gate target/ripr/reports/gate-decision.json
   # 4. drop resolved entries after a burn-down PR
   ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved
+  # or baseline the whole repository, and shrink it with the same check
+  ripr check --candidate-tree HEAD --format json > check.json
+  ripr baseline create --from-check check.json
+  ripr baseline update --baseline .ripr/gate-baseline.json --current check.json --remove-resolved
 
 `create` writes `reviewed: false`, `owner: null` and `review_after: null` on each
 entry, and `ripr zero status` then warns about missing review metadata. No
@@ -486,8 +499,13 @@ History options:
   --current PATH                        Policy-operations JSON from `ripr policy
                                         operations`.
   --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit
-                                        identity.
+  --commit REV                          Optional current snapshot commit. A
+                                        full 40- or 64-character commit id is
+                                        recorded as typed, even if not held
+                                        locally. A branch, tag, short id or
+                                        HEAD is recorded as the full id it
+                                        names in the Git repository at the root,
+                                        and refused if it names no commit.
   --pr-number NUMBER                    Optional current snapshot PR number.
   --out PATH                            JSON output path. Defaults to
                                         target/ripr/reports/policy-history.json.

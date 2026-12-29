@@ -15,6 +15,9 @@
 //!   an earlier statement of the owner body, to a same-length copy of one
 //!   (`[f(x) for x in items]`, `list(items)`, `tuple(items)`,
 //!   `sorted(items)`);
+//! - the one rebinding a parameter may have is an earlier statement of the
+//!   owner body that fills in a missing value (`if items is None: items = []`,
+//!   `items = items or []`), which leaves a sequence's length alone (#22304);
 //! - every earlier mention of either name reads it in a way that cannot
 //!   change its length;
 //! - no loop, `try`, `with` or nested scope encloses the condition, and the
@@ -24,14 +27,22 @@
 //! give its length different results. An added condition has no old result:
 //! the tests must then pass both the length at the bound and one for which
 //! the condition holds, because the bound alone may leave the new arm unrun.
+//! Unless the diff inserts the whole arm or function, the body may be old code,
+//! so a length that gets to the condition and stays out is needed too: it alone
+//! may read differently. The bound of `<` and `>` is one. A call passing one in
+//! a test that may expect an exception, or asserted empty, settles it. Every missing length is
+//! named at once (#21998).
+//! When the diff inserts the whole arm and the comparison is strict, the length
+//! at the bound runs the old code, so only one that enters is needed (#21929).
 //!
 //! Static evidence only: this counts literals, it does not run the test.
 
 use super::guarded_rebinding::owner_function;
+use super::inserted_guard::{EnteringLength, Filled};
 use super::{
-    BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, discarded_call,
-    predicate_condition, setup_side, strong_owner_call_rows_detail, test_body_after_header,
-    unrebound_constants,
+    AddedCode, BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, call_form,
+    candidate_call_names, candidate_call_rows, discarded_call, predicate_condition, setup_side,
+    strong_owner_call_rows_detail, test_body_after_header, unrebound_constants,
 };
 use crate::analysis::language::python::approx_band::parse_expression;
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
@@ -44,7 +55,8 @@ use crate::analysis::language::python::related_tests::{
 };
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::SourceText;
-use crate::analysis::language::python::{OwnerKind, PythonOwner};
+use crate::analysis::language::python::test_activation::never_runs;
+use crate::analysis::language::python::{OwnerKind, PythonOwner, PythonTest};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, CmpOp, Constant, Expr, ExprContext, Mod, Ranged, Stmt};
@@ -160,6 +172,9 @@ fn integer(expr: &Expr) -> Option<usize> {
     }
 }
 
+mod added_flag;
+pub(super) use added_flag::AddedFlag;
+
 /// An earlier condition over the same length that decides whether the changed
 /// one is reached.
 #[derive(Clone, Debug)]
@@ -207,6 +222,30 @@ struct LengthGuard {
     /// A step above the condition may raise (`int(x)`, `n += 1`), so a test
     /// that expects an exception may never get to the condition.
     may_raise_first: bool,
+    /// The length `None` gets when the owner fills it in. Unknown when a
+    /// statement above names the parameter too: `None` may raise there.
+    length_of_none: Option<usize>,
+    /// The value the owner fills in, and whether an empty sequence gets it too.
+    filled: Option<(Expr, bool)>,
+    /// A step between the fill and the condition reads the filled-in value and
+    /// may raise (`xs[0]`).
+    may_raise_on_fill: bool,
+    /// Some code below the condition and outside its body may raise, so a call
+    /// that stays out may have no result to assert.
+    out_may_raise: bool,
+    /// The diff inserts the whole arm and its comparison is strict, so the
+    /// length at the bound runs the old code (`inserted_guard.rs`, #21929).
+    entering_is_enough: bool,
+    /// The diff adds the arm or its whole function, so no old code is behind
+    /// the condition.
+    arm_is_new: bool,
+    /// The lengths of calls that settle the side that stays out without a
+    /// strong assertion: in a test that may expect an exception, or asserted
+    /// empty (`assert f(x) is None`). Such a length often has no other test.
+    /// They waive only that requirement, never the bound or an entering length.
+    settled: Vec<usize>,
+    /// A test that may expect an exception passes a length that is not read.
+    settled_unread: bool,
 }
 
 /// The condition text of a line that is exactly one `if` / `elif` header.
@@ -216,6 +255,24 @@ fn header_condition(line: &str) -> Option<Expr> {
         .strip_prefix("if ")
         .or_else(|| line.strip_prefix("elif "))?;
     parse_expression(condition.trim_end().strip_suffix(':')?)
+}
+
+/// Whether an old line tested nothing (`return total`, `else:`), so the new
+/// line adds a condition where none was.
+fn holds_no_condition(line: &str) -> bool {
+    let line = super::super::truthiness_swap::strip_trailing_comment(line).trim();
+    line == "else:"
+        || (!line.contains(['<', '>', ':'])
+            && !line.contains("==")
+            && !line.contains("!=")
+            && !line
+                .split(|ch: char| !is_python_identifier_char(ch))
+                .any(|word| {
+                    matches!(
+                        word,
+                        "if" | "elif" | "else" | "and" | "or" | "not" | "in" | "is" | "len"
+                    )
+                }))
 }
 
 impl LengthGuard {
@@ -228,6 +285,7 @@ impl LengthGuard {
         let new =
             LengthTest::read(&header_condition(line_text)?).filter(LengthTest::is_relational)?;
         let old = match old_line_text {
+            Some(old) if holds_no_condition(old) => None,
             Some(old) => Some(
                 LengthTest::read(&header_condition(old)?)
                     .filter(|old| old.is_relational() && old.name == new.name)?,
@@ -303,10 +361,13 @@ impl LengthGuard {
         if parameter != new.name {
             names.push(parameter);
         }
+        let start = usize::from(condition.range().start());
+        let fill = Fill::read(&function.body, parameter, start);
         if !only_measured_before(
             function,
             source,
             &names,
+            fill.as_ref(),
             usize::from(condition.range().end()),
         ) {
             return None;
@@ -315,24 +376,104 @@ impl LengthGuard {
             .into_iter()
             .map(|(test, needed)| Some((Earlier::read(test, &names)?, needed)))
             .collect::<Option<_>>()?;
-        let may_raise_first = !only_plain_steps_before(
-            &function.body,
-            &names,
-            usize::from(condition.range().start()),
-        ) || !builtin_ok("str");
+        // `print`, or a logger the module itself gets from `logging`. Another
+        // object with a `debug` method may raise.
+        let reporter = |name: &str| {
+            if name == "print" {
+                return builtin_ok(name);
+            }
+            let from_logging = |name: &str| {
+                module_bindings.bound_once(name)
+                    && (imports_logging(&module.body, name) || gets_logger(&module.body, name))
+            };
+            from_logging("logging")
+                && from_logging(name)
+                && !bound.iter().any(|local| local == name)
+                && !parameters.contains(&name)
+                && !LOG_METHODS
+                    .iter()
+                    .any(|method| module_bindings.may_assign_attribute(method))
+        };
+        let reports = |value: &Expr| only_reports(value, &names, &reporter);
+        // Below the condition the name may hold another value.
+        let reports_below = |value: &Expr| only_reports(value, &[], &reporter);
+        let above_the_fill = below_docstring(&function.body).first().zip(fill.as_ref());
+        let length_of_none = above_the_fill.and_then(|(first, fill)| {
+            let above = source.get(usize::from(first.range().start())..fill.start)?;
+            let named = mentions(above, &[parameter]) > 0;
+            (!named).then_some(fill.length)
+        });
+        let may_raise_on_fill = fill.as_ref().is_some_and(|fill| {
+            function.body.iter().any(|stmt| {
+                let range = usize::from(stmt.range().start())..usize::from(stmt.range().end());
+                range.start > fill.start
+                    && range.start < start
+                    && source
+                        .get(range.start..range.end.min(start))
+                        .is_none_or(|text| mentions(text, &names) > 0)
+                    && !only_plain_steps_before(
+                        std::slice::from_ref(stmt),
+                        &names,
+                        None,
+                        &reports,
+                        start,
+                    )
+            })
+        });
+        let may_raise_first =
+            !only_plain_steps_before(&function.body, &names, fill.as_ref(), &reports, start)
+                || !builtin_ok("str");
+        let condition_start = condition.range().start();
+        let mut arm = None;
+        visit_statements(&function.body, &mut |stmt| {
+            if let Stmt::If(each) = stmt
+                && each.test.range() == condition.range()
+            {
+                arm = each
+                    .body
+                    .first()
+                    .zip(each.body.last())
+                    .map(|(first, last)| first.range().start()..last.range().end());
+            }
+        });
+        let mut out_may_raise = false;
+        visit_statements(&function.body, &mut |stmt| {
+            let start = stmt.range().start();
+            out_may_raise |= start > condition_start
+                && !arm.as_ref().is_some_and(|arm| arm.contains(&start))
+                && !cannot_raise(stmt, &reports_below);
+        });
         Some(Self {
             parameter: parameter.to_string(),
             new,
             old,
             earlier,
             may_raise_first,
+            length_of_none,
+            filled: fill.map(|fill| (fill.value.clone(), fill.replaces_empty)),
+            may_raise_on_fill,
+            out_may_raise,
+            entering_is_enough: false,
+            arm_is_new: false,
+            settled: Vec::new(),
+            settled_unread: false,
         })
+    }
+
+    /// The value the owner puts in place of the one the call passes.
+    fn replacement(&self, row: &CallRow, length: usize) -> Option<&Expr> {
+        let (value, replaces_empty) = self.filled.as_ref()?;
+        (passes_none(row, &self.parameter) || (*replaces_empty && length == 0)).then_some(value)
     }
 
     fn reached(&self, length: usize) -> bool {
         self.earlier
             .iter()
             .all(|(earlier, needed)| earlier.takes(length) == *needed)
+    }
+
+    fn stays_out(&self, length: usize) -> bool {
+        self.reached(length) && self.new.holds(length) == Some(false)
     }
 
     /// Whether the old and the new comparison give `length` different results.
@@ -372,6 +513,7 @@ impl LengthGuard {
         let candidates = self.candidates();
         let entered =
             |length: &usize| self.reached(*length) && self.new.holds(*length) == Some(true);
+        let stays_out = |length: &usize| self.stays_out(*length);
         match &self.old {
             Some(old) => {
                 if seen.iter().any(|length| self.splits(old, *length)) {
@@ -380,18 +522,36 @@ impl LengthGuard {
                 candidates
                     .into_iter()
                     .find(|length| self.splits(old, *length))
-                    .map_or(Reading::Nothing, Reading::Lacks)
+                    .map_or(Reading::Nothing, |length| Reading::Lacks(vec![length]))
             }
             None => {
                 let Some(enters) = candidates.into_iter().find(entered) else {
                     return Reading::Nothing;
                 };
-                if self.reached(self.new.bound) && !seen.contains(&self.new.bound) {
-                    Reading::Lacks(self.new.bound)
-                } else if !seen.iter().any(entered) {
-                    Reading::Lacks(enters)
-                } else {
+                let mut lacking = Vec::new();
+                if !self.entering_is_enough
+                    && self.reached(self.new.bound)
+                    && !seen.contains(&self.new.bound)
+                {
+                    lacking.push(self.new.bound);
+                }
+                if !seen.iter().chain(&lacking).any(entered) {
+                    lacking.push(enters);
+                }
+                if !self.arm_is_new
+                    && !self.settled_unread
+                    && !seen
+                        .iter()
+                        .chain(&lacking)
+                        .chain(&self.settled)
+                        .any(stays_out)
+                {
+                    lacking.extend(self.candidates().into_iter().find(stays_out));
+                }
+                if lacking.is_empty() {
                     Reading::Witnessed
+                } else {
+                    Reading::Lacks(lacking)
                 }
             }
         }
@@ -402,7 +562,9 @@ impl LengthGuard {
             Some(old) => self.splits(old, length),
             None => {
                 self.reached(length)
-                    && (length == self.new.bound || self.new.holds(length) == Some(true))
+                    && ((length == self.new.bound && !self.entering_is_enough)
+                        || self.new.holds(length) == Some(true)
+                        || !self.arm_is_new)
             }
         }
     }
@@ -412,8 +574,9 @@ impl LengthGuard {
 enum Reading {
     /// The tests pass every length the condition needs.
     Witnessed,
-    /// No call passes this length, and one that did would get there.
-    Lacks(usize),
+    /// No call passes these lengths, and calls passing all of them are what
+    /// the condition still needs. One or two.
+    Lacks(Vec<usize>),
     /// No length reaches the condition and tells the versions apart (a
     /// rewrite such as `> 5` -> `>= 6`, or an arm nothing can enter).
     Nothing,
@@ -467,15 +630,30 @@ fn condition_on_line<'a>(
 
 /// Whether every statement a call runs before `start` is one that cannot
 /// raise on a readable argument: a docstring, a readable length condition that
-/// leaves or encloses `start`, or a plain, `str`, `list` or `tuple` copy.
-fn only_plain_steps_before(body: &[Stmt], names: &[&str], start: usize) -> bool {
+/// leaves or encloses `start`, a literal (`total = 0`, `found = []`), a
+/// `print` or logger call, `n = len(name)`, the statement that fills in a
+/// missing value, or a plain, `str`, `list` or `tuple` copy.
+fn only_plain_steps_before(
+    body: &[Stmt],
+    names: &[&str],
+    fill: Option<&Fill>,
+    reports: &impl Fn(&Expr) -> bool,
+    start: usize,
+) -> bool {
     body.iter()
         .take_while(|stmt| usize::from(stmt.range().start()) < start)
         .all(|stmt| match stmt {
-            Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Constant(_)),
+            stmt if fill.is_some_and(|fill| fill.start == usize::from(stmt.range().start())) => {
+                true
+            }
+            Stmt::Expr(expr) => {
+                matches!(expr.value.as_ref(), Expr::Constant(_)) || reports(&expr.value)
+            }
             Stmt::Assign(assign) => {
                 matches!(assign.targets.as_slice(), [Expr::Name(_)])
-                    && is_plain_copy(&assign.value, names)
+                    && (is_plain_copy(&assign.value, names)
+                        || is_plain_start(&assign.value)
+                        || measured_name(&assign.value).is_some_and(|name| names.contains(&name)))
             }
             Stmt::If(found) => {
                 usize::from(found.test.range().start()) == start
@@ -483,12 +661,113 @@ fn only_plain_steps_before(body: &[Stmt], names: &[&str], start: usize) -> bool 
                         && if usize::from(found.range.end()) <= start {
                             can_leave(&found.body)
                         } else {
-                            only_plain_steps_before(&found.body, names, start)
-                                && only_plain_steps_before(&found.orelse, names, start)
+                            only_plain_steps_before(&found.body, names, fill, reports, start)
+                                && only_plain_steps_before(
+                                    &found.orelse,
+                                    names,
+                                    fill,
+                                    reports,
+                                    start,
+                                )
                         })
             }
             _ => false,
         })
+}
+
+const LOG_METHODS: [&str; 5] = ["debug", "info", "warning", "error", "critical"];
+
+/// Whether the module holds `import logging` and `name` is `logging`.
+fn imports_logging(body: &[Stmt], name: &str) -> bool {
+    name == "logging"
+        && body.iter().any(|stmt| {
+            matches!(stmt, Stmt::Import(import) if import.names.iter().any(|alias| {
+                alias.name.as_str() == "logging" && alias.asname.is_none()
+            }))
+        })
+}
+
+/// Whether the module holds `name = logging.getLogger(...)`.
+fn gets_logger(body: &[Stmt], name: &str) -> bool {
+    body.iter().any(|stmt| {
+        matches!(stmt, Stmt::Assign(assign)
+            if matches!(assign.targets.as_slice(), [Expr::Name(target)] if target.id.as_str() == name)
+                && matches!(assign.value.as_ref(), Expr::Call(call)
+                    if matches!(call.func.as_ref(), Expr::Attribute(found)
+                        if found.attr.as_str() == "getLogger"
+                            && matches!(found.value.as_ref(), Expr::Name(module)
+                                if module.id.as_str() == "logging"))))
+    })
+}
+
+/// `print(...)`, or a call of a standard logger, on plain arguments: it does
+/// not raise in practice (`logging` catches a bad format itself). An argument
+/// whose own string conversion raises is not told apart. `reporter` tells
+/// whether a name is `print` or such a logger.
+fn only_reports(value: &Expr, names: &[&str], reporter: &impl Fn(&str) -> bool) -> bool {
+    fn plain(expr: &Expr, names: &[&str]) -> bool {
+        match expr {
+            Expr::Constant(_) | Expr::Name(_) => true,
+            Expr::JoinedStr(text) => text.values.iter().all(|part| match part {
+                Expr::FormattedValue(field) => {
+                    field.format_spec.is_none() && plain(&field.value, names)
+                }
+                part => plain(part, names),
+            }),
+            _ => measured_name(expr).is_some_and(|name| names.contains(&name)),
+        }
+    }
+    let Expr::Call(call) = value else {
+        return false;
+    };
+    let reports = match call.func.as_ref() {
+        Expr::Name(function) => function.id.as_str() == "print" && reporter("print"),
+        Expr::Attribute(method) => {
+            matches!(method.value.as_ref(), Expr::Name(logger)
+                if logger.id.as_str() != "print" && reporter(logger.id.as_str()))
+                && LOG_METHODS.contains(&method.attr.as_str())
+        }
+        _ => false,
+    };
+    reports && call.keywords.is_empty() && call.args.iter().all(|argument| plain(argument, names))
+}
+
+/// A constant or an empty display.
+fn is_plain_start(value: &Expr) -> bool {
+    match value {
+        Expr::Constant(_) => true,
+        Expr::List(list) => list.elts.is_empty(),
+        Expr::Tuple(tuple) => tuple.elts.is_empty(),
+        Expr::Dict(dict) => dict.keys.is_empty() && dict.values.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether a statement, without its nested blocks, plainly cannot raise. False
+/// for anything not listed: a call, an index or arithmetic may.
+fn cannot_raise(stmt: &Stmt, reports: &impl Fn(&Expr) -> bool) -> bool {
+    fn plain(expr: &Expr) -> bool {
+        match expr {
+            Expr::Constant(_) | Expr::Name(_) => true,
+            Expr::List(list) => list.elts.iter().all(plain),
+            Expr::Tuple(tuple) => tuple.elts.iter().all(plain),
+            _ => false,
+        }
+    }
+    match stmt {
+        Stmt::Pass(_) | Stmt::Break(_) | Stmt::Continue(_) => true,
+        Stmt::Return(result) => result.value.as_deref().is_none_or(plain),
+        Stmt::Expr(alone) => plain(&alone.value) || reports(&alone.value),
+        Stmt::Assign(assign) => {
+            plain(&assign.value)
+                && assign
+                    .targets
+                    .iter()
+                    .all(|target| matches!(target, Expr::Name(_)))
+        }
+        Stmt::If(each) => plain(&each.test) || LengthTest::read(&each.test).is_some(),
+        _ => false,
+    }
 }
 
 /// `list(name)`, `tuple(name)`, `[x for x in name]` or `[str(x) for x in name]`
@@ -525,7 +804,10 @@ fn is_plain_copy(value: &Expr, names: &[&str]) -> bool {
 
 /// Whether the test that makes the call may expect or handle an exception: it
 /// holds a `with` or `try` block, or names a `raises` check.
-fn expects_an_exception(row: &CallRow, related_candidates: &[PythonRelatedCandidate<'_>]) -> bool {
+pub(super) fn expects_an_exception(
+    row: &CallRow,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
     related_candidates
         .iter()
         .map(|candidate| candidate.test)
@@ -533,22 +815,115 @@ fn expects_an_exception(row: &CallRow, related_candidates: &[PythonRelatedCandid
             test.file == row.file
                 && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
         })
-        .any(|test| {
-            test.body_text.contains("raises")
-                || test.body_text.contains("Raises")
-                || test.body_text.lines().any(|line| {
-                    let line = line.trim_start();
-                    ["with", "async", "try"].iter().any(|word| {
-                        line.strip_prefix(word).is_some_and(|rest| {
-                            !rest.starts_with(|ch: char| is_python_identifier_char(ch))
-                        })
-                    }) && !line.starts_with("async def")
-                })
+        .any(may_expect_an_exception)
+}
+
+/// The lines on which `test` calls the owner, by one of `names`, in an
+/// assertion that this call itself gives an empty result. A line that holds
+/// another call by such a name is left out: a row knows only its line.
+fn lines_asserted_empty(test: &PythonTest, names: &[String]) -> Vec<usize> {
+    let Ok(Mod::Module(module)) = parse_module_result(&test.file, &test.body_text) else {
+        return Vec::new();
+    };
+    let named_line = |expr: &Expr| -> Option<usize> {
+        let Expr::Call(call) = expr else {
+            return None;
+        };
+        let called = match call.func.as_ref() {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(name) => name.attr.as_str(),
+            _ => return None,
+        };
+        let named = names
+            .iter()
+            .any(|name| name.rsplit('.').next() == Some(called));
+        let before = test.body_text.get(..usize::from(call.func.end()))?;
+        named.then(|| test.line + before.matches('\n').count())
+    };
+    let mut called = Vec::new();
+    visit_exprs_in_statements(&module.body, &mut |expr| called.extend(named_line(expr)));
+    let mut lines = Vec::new();
+    for stmt in &module.body {
+        let body = match stmt {
+            Stmt::FunctionDef(function) => function.body.as_slice(),
+            Stmt::AsyncFunctionDef(function) => function.body.as_slice(),
+            _ => continue,
+        };
+        visit_statements_that_run(body, &mut |stmt| {
+            lines.extend(value_asserted_empty(stmt).and_then(named_line));
+        });
+    }
+    lines.retain(|line| called.iter().filter(|other| *other == line).count() == 1);
+    lines
+}
+
+/// Visit the statements of a test body no condition, empty loop or uncalled
+/// nested function can keep from running.
+fn visit_statements_that_run<'a>(body: &'a [Stmt], visit: &mut impl FnMut(&'a Stmt)) {
+    for stmt in body {
+        visit(stmt);
+        // A `with` or `try` block is read by `may_expect_an_exception`.
+        if let Stmt::For(each) = stmt {
+            let items = match each.iter.as_ref() {
+                Expr::List(list) => list.elts.as_slice(),
+                Expr::Tuple(tuple) => tuple.elts.as_slice(),
+                _ => continue,
+            };
+            if items.iter().any(|item| !matches!(item, Expr::Starred(_))) {
+                visit_statements_that_run(&each.body, visit);
+            }
+        }
+    }
+}
+
+/// `value` in `assert value is None`, `assert not value`,
+/// `self.assertIsNone(value)` or `self.assertFalse(value)`.
+fn value_asserted_empty(stmt: &Stmt) -> Option<&Expr> {
+    let value = match stmt {
+        Stmt::Assert(assert) => match assert.test.as_ref() {
+            Expr::UnaryOp(not) if not.op == ast::UnaryOp::Not => not.operand.as_ref(),
+            Expr::Compare(is)
+                if is.ops.as_slice() == [CmpOp::Is] && is.comparators.iter().all(is_none) =>
+            {
+                is.left.as_ref()
+            }
+            _ => return None,
+        },
+        Stmt::Expr(check) => {
+            let Expr::Call(call) = check.value.as_ref() else {
+                return None;
+            };
+            match (call.func.as_ref(), call.args.first()) {
+                (Expr::Attribute(check), Some(value))
+                    if ["assertIsNone", "assertFalse"].contains(&check.attr.as_str()) =>
+                {
+                    value
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    match value {
+        Expr::Await(wait) => Some(wait.value.as_ref()),
+        value => Some(value),
+    }
+}
+
+fn may_expect_an_exception(test: &PythonTest) -> bool {
+    test.body_text.contains("raises")
+        || test.body_text.contains("Raises")
+        || test.body_text.lines().any(|line| {
+            let line = line.trim_start();
+            ["with", "async", "try"].iter().any(|word| {
+                line.strip_prefix(word)
+                    .is_some_and(|rest| !rest.starts_with(|ch: char| is_python_identifier_char(ch)))
+            }) && !line.starts_with("async def")
         })
 }
 
 /// Whether a statement at any depth can end the call.
-fn can_leave(body: &[Stmt]) -> bool {
+pub(super) fn can_leave(body: &[Stmt]) -> bool {
     let mut leaves = false;
     visit_statements(body, &mut |stmt| {
         leaves |= matches!(stmt, Stmt::Return(_) | Stmt::Raise(_) | Stmt::Assert(_));
@@ -605,16 +980,147 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
     }
 }
 
+/// The statement of the owner body that gives a parameter a value when the
+/// call passes none: `if p is None: p = []`, `if not p: p = []` or
+/// `p = p or []`. It leaves the length of a sequence the call does pass alone.
+struct Fill<'a> {
+    start: usize,
+    value: &'a Expr,
+    /// The length of the value filled in.
+    length: usize,
+    /// An empty sequence is replaced as well as `None`.
+    replaces_empty: bool,
+    /// How often the statement names the parameter in a way
+    /// `only_measured_before` does not already allow.
+    mentions: usize,
+}
+
+impl<'a> Fill<'a> {
+    /// The first such statement for `parameter` that starts above `before`.
+    fn read(body: &'a [Stmt], parameter: &str, before: usize) -> Option<Self> {
+        let named = |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == parameter);
+        let stored = |stmt: &'a Stmt| match stmt {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [target] if named(target) => {
+                    Some((assign.value.as_ref(), filled_length(&assign.value)?))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        body.iter()
+            .take_while(|stmt| usize::from(stmt.range().start()) < before)
+            .find_map(|stmt| {
+                let (value, length, replaces_empty, mentions) = match stmt {
+                    Stmt::If(found) if found.orelse.is_empty() => {
+                        let [only] = found.body.as_slice() else {
+                            return None;
+                        };
+                        let (value, length) = stored(only)?;
+                        match found.test.as_ref() {
+                            Expr::Compare(is)
+                                if is.ops.as_slice() == [CmpOp::Is]
+                                    && named(&is.left)
+                                    && is.comparators.iter().all(is_none) =>
+                            {
+                                (value, length, false, 2)
+                            }
+                            // An empty sequence is replaced too, so only an
+                            // empty value keeps its length.
+                            Expr::UnaryOp(not)
+                                if not.op == ast::UnaryOp::Not
+                                    && named(&not.operand)
+                                    && length == 0 =>
+                            {
+                                (value, length, true, 1)
+                            }
+                            _ => return None,
+                        }
+                    }
+                    Stmt::Assign(assign) => {
+                        let ([target], Expr::BoolOp(or)) =
+                            (assign.targets.as_slice(), assign.value.as_ref())
+                        else {
+                            return None;
+                        };
+                        match or.values.as_slice() {
+                            [first, second]
+                                if or.op == ast::BoolOp::Or
+                                    && named(target)
+                                    && named(first)
+                                    && filled_length(second) == Some(0) =>
+                            {
+                                (second, 0, true, 2)
+                            }
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                };
+                Some(Self {
+                    start: usize::from(stmt.range().start()),
+                    value,
+                    length,
+                    replaces_empty,
+                    mentions,
+                })
+            })
+    }
+}
+
+fn is_none(expr: &Expr) -> bool {
+    matches!(expr, Expr::Constant(constant) if constant.value.is_none())
+}
+
+/// The length of a list, tuple or string display of plain items, or of `list()`
+/// or `tuple()`.
+fn filled_length(value: &Expr) -> Option<usize> {
+    let plain = |items: &[Expr]| {
+        items
+            .iter()
+            .all(|item| matches!(item, Expr::Constant(_)))
+            .then_some(items.len())
+    };
+    match value {
+        Expr::List(list) => plain(&list.elts),
+        Expr::Tuple(tuple) => plain(&tuple.elts),
+        Expr::Constant(constant) => match &constant.value {
+            Constant::Str(text) => Some(text.chars().count()),
+            _ => None,
+        },
+        Expr::Call(call) => (matches!(call.func.as_ref(), Expr::Name(name)
+            if matches!(name.id.as_str(), "list" | "tuple"))
+            && call.args.is_empty()
+            && call.keywords.is_empty())
+        .then_some(0),
+        _ => None,
+    }
+}
+
+fn below_docstring(body: &[Stmt]) -> &[Stmt] {
+    match body {
+        [Stmt::Expr(first), rest @ ..]
+            if matches!(first.value.as_ref(), Expr::Constant(constant)
+                if matches!(constant.value, Constant::Str(_))) =>
+        {
+            rest
+        }
+        _ => body,
+    }
+}
+
 /// Whether every mention of `names` in the owner body up to `end` is one that
 /// leaves the sequence's length alone: `len(name)`, a read `name[...]`, the
 /// iterable of a `for` or a comprehension, a truth test, a `list`, `tuple` or
-/// `sorted` copy, or the one assignment that builds a local. The mentions are
+/// `sorted` copy, the one assignment that builds a local, or the statement that
+/// fills in a missing value. The mentions are
 /// also counted in the text, so a position the expression walk skips (a
 /// lambda default, an `except ... as name`) refuses.
 fn only_measured_before(
     function: &ast::StmtFunctionDef,
     source: &str,
     names: &[&str],
+    fill: Option<&Fill>,
     end: usize,
 ) -> bool {
     let is_named = |expr: &Expr| {
@@ -622,7 +1128,7 @@ fn only_measured_before(
             if names.contains(&name.id.as_str()) && usize::from(name.range.start()) < end)
     };
     // The assignment that builds the local is its one allowed store.
-    let mut allowed = names.len() - 1;
+    let mut allowed = names.len() - 1 + fill.map_or(0, |fill| fill.mentions);
     visit_statements(&function.body, &mut |stmt| match stmt {
         Stmt::If(found) => allowed += usize::from(is_named(&found.test)),
         Stmt::For(found) => allowed += usize::from(is_named(&found.iter)),
@@ -651,31 +1157,28 @@ fn only_measured_before(
             _ => 0,
         };
     });
-    let mut body = function.body.as_slice();
-    if let [Stmt::Expr(first), rest @ ..] = body
-        && matches!(first.value.as_ref(), Expr::Constant(constant) if matches!(constant.value, Constant::Str(_)))
-    {
-        body = rest;
-    }
-    let Some(text) = body
+    let Some(text) = below_docstring(&function.body)
         .first()
         .and_then(|first| source.get(usize::from(first.range().start())..end))
     else {
         return false;
     };
+    mentions(text, names) == allowed
+}
+
+/// How often `text` holds one of `names` as a word.
+fn mentions(text: &str, names: &[&str]) -> usize {
     // A comment line is not code, unless a string that spans lines may hold it.
     // A comment after code still counts, which only refuses.
     let comments = !text.contains("\"\"\"") && !text.contains("'''") && !text.contains("\\\n");
-    let mentions: usize = text
-        .lines()
+    text.lines()
         .filter(|line| !(comments && line.trim_start().starts_with('#')))
         .map(|line| {
             line.split(|ch: char| !is_python_identifier_char(ch))
                 .filter(|word| names.contains(word))
                 .count()
         })
-        .sum();
-    mentions == allowed
+        .sum()
 }
 
 fn iterated(generators: &[ast::Comprehension], is_named: &impl Fn(&Expr) -> bool) -> usize {
@@ -685,11 +1188,21 @@ fn iterated(generators: &[ast::Comprehension], is_named: &impl Fn(&Expr) -> bool
         .count()
 }
 
+fn passes_none(row: &CallRow, parameter: &str) -> bool {
+    row.bindings
+        .get(parameter)
+        .is_some_and(|binding| binding.value == "None")
+}
+
 /// The length each call gives the parameter: a list or tuple display's item
-/// count, or a plain string literal's character count.
-fn row_length(row: &CallRow, parameter: &str) -> Option<usize> {
+/// count, a plain string literal's character count, or for `None`, passed or
+/// the default, the length the owner fills in.
+fn row_length(row: &CallRow, parameter: &str, length_of_none: Option<usize>) -> Option<usize> {
     if let Some(length) = row.lengths.get(parameter) {
         return Some(*length);
+    }
+    if passes_none(row, parameter) {
+        return length_of_none;
     }
     let text = python_string_literal_value(&row.bindings.get(parameter)?.value)?;
     (!text.contains(['\\', '\r'])).then(|| text.chars().count())
@@ -704,11 +1217,19 @@ pub(super) fn evidence(
     source: &str,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    added: AddedCode,
 ) -> Option<PythonBoundaryEvidence> {
     if !line_text.contains("len") {
         return None;
     }
-    let guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
+    let mut guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
+    let module = super::super::module_parse::parse_module_shared(&owner.file, source).ok();
+    let entering = added
+        .arm
+        .zip(module.as_deref())
+        .and_then(|(line, module)| EnteringLength::read(module, line, source, owner));
+    guard.entering_is_enough = entering.is_some();
+    guard.arm_is_new = added.all_new;
     let constants = unrebound_constants(owner, related_candidates);
     let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
     let rows: Vec<(&CallRow, Option<usize>)> = detail
@@ -716,12 +1237,70 @@ pub(super) fn evidence(
         .iter()
         .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
         .map(|row| {
-            let length = row_length(row, &guard.parameter).filter(|_| {
+            let length = row_length(row, &guard.parameter, guard.length_of_none).filter(|_| {
                 !(guard.may_raise_first && expects_an_exception(row, related_candidates))
             });
             (row, length)
         })
         .collect();
+    let mut raised_on_fill = Vec::new();
+    if !guard.arm_is_new
+        && let Some((method_call, skip)) = call_form(owner)
+    {
+        for candidate in related_candidates
+            .iter()
+            .filter(|candidate| never_runs(candidate.test).is_none())
+        {
+            // The exception comes from above the condition when the side that
+            // stays out cannot raise. That side then has a result to assert.
+            let raises = may_expect_an_exception(candidate.test)
+                && (!guard.may_raise_first || guard.out_may_raise);
+            let empty = lines_asserted_empty(
+                candidate.test,
+                &candidate_call_names(owner, candidate, method_call),
+            );
+            // A gap beside an unread call is a call that gave no row. An unread
+            // argument of a call with a row may be another parameter's.
+            let (rows, gaps, unread) =
+                candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
+            guard.settled_unread |= raises && gaps && unread;
+            for row in &rows {
+                match row_length(row, &guard.parameter, guard.length_of_none) {
+                    Some(length) if empty.contains(&row.line) => guard.settled.push(length),
+                    // The value filled in may raise above the condition.
+                    Some(length)
+                        if raises
+                            && guard.may_raise_on_fill
+                            && passes_none(row, &guard.parameter) =>
+                    {
+                        raised_on_fill.push(length)
+                    }
+                    Some(length) if raises => guard.settled.push(length),
+                    // `len(None)` raises, so `None` of no known length does
+                    // not count as one that stays out.
+                    None if raises && !passes_none(row, &guard.parameter) => {
+                        guard.settled_unread = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // A call that enters the added arm and gets the old value, or whose test
+    // cannot see the body, tells nothing.
+    let same = |row: &CallRow, length: usize| {
+        guard.new.holds(length) == Some(true)
+            && entering.as_ref().is_some_and(|entering| {
+                let filled = guard.filled.is_some().then(|| Filled {
+                    parameter: &guard.parameter,
+                    value: guard.replacement(row, length),
+                });
+                entering.tells_nothing(owner, row, filled, related_candidates)
+            })
+    };
+    let any_same = rows
+        .iter()
+        .any(|(row, length)| length.is_some_and(|length| same(row, length)));
     let mut seen: Vec<usize> = rows.iter().filter_map(|(_, length)| *length).collect();
     seen.sort_unstable();
     seen.dedup();
@@ -729,9 +1308,13 @@ pub(super) fn evidence(
         return None;
     }
     let operand = format!("len({})", guard.parameter);
-    let missing = match guard.read_calls(&seen) {
+    let telling: Vec<usize> = rows
+        .iter()
+        .filter_map(|(row, length)| length.filter(|length| !same(row, *length)))
+        .collect();
+    let missing = match guard.read_calls(&telling) {
         Reading::Witnessed => None,
-        Reading::Lacks(length) => Some(length),
+        Reading::Lacks(lengths) => Some(lengths),
         Reading::Nothing => return None,
     };
     let mut call_counts = BTreeMap::new();
@@ -753,7 +1336,7 @@ pub(super) fn evidence(
             value: format!("{operand} = {length}"),
             context: ValueContext::FunctionArgument,
         });
-        if missing.is_none() && guard.is_witness(*length) {
+        if missing.is_none() && guard.is_witness(*length) && !same(row, *length) {
             let statement = (call_counts.get(&(&row.file, row.line)) == Some(&1)).then(|| {
                 row.expansion
                     .and_then(|case| row.text.get(..case.statement_len))
@@ -770,6 +1353,14 @@ pub(super) fn evidence(
                 "A strong related test call passes `{}` with a length for which the old and the new condition give different results",
                 guard.parameter
             ),
+            None if guard.entering_is_enough => format!(
+                "A strong related test call passes `{}` with a length for which the added `{condition}` holds",
+                guard.parameter
+            ),
+            None if !guard.arm_is_new => format!(
+                "Strong related test calls pass `{}` with lengths on both sides of the added `{condition}`",
+                guard.parameter
+            ),
             None => format!(
                 "Strong related test calls pass `{}` with a length at the bound of `{condition}` and with one for which it holds",
                 guard.parameter
@@ -784,29 +1375,52 @@ pub(super) fn evidence(
         });
     };
     let channel = setup_side::setup_side_owner_channel(owner, related_candidates);
-    let unread = detail.gaps || rows.iter().any(|(_, length)| length.is_none());
+    let unread = detail.gaps
+        || rows.iter().any(|(_, length)| length.is_none())
+        || needed.iter().any(|length| raised_on_fill.contains(length));
     let list = seen
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ");
+    let equal_to = needed
+        .iter()
+        .map(|length| format!("equal to {length}"))
+        .collect::<Vec<_>>()
+        .join(", and none ");
+    let already = (any_same && needed.iter().any(|length| seen.contains(length)))
+        || entering
+            .as_ref()
+            .is_some_and(EnteringLength::helps_no_length);
     let reason = if let Some(channel) = &channel {
         format!(
             "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
         )
     } else if unread {
         format!(
-            "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`; of the calls it can read, none passes {operand} equal to {needed} (observed: {list})"
+            "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`; of the calls it can read, none passes {operand} {equal_to} (observed: {list})"
+        )
+    } else if already {
+        format!(
+            "static evidence finds no length for which the added `{condition}` holds and changes what a test checks; observed {operand} values: {list}"
         )
     } else {
         format!(
-            "No strong related test call places {operand} equal to {needed}; observed {operand} values: {list}"
+            "No strong related test call places {operand} {equal_to}; observed {operand} values: {list}"
         )
     };
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
         observed_calls: ObservedCalls::default(),
-        discriminator: (channel.is_none() && !unread).then(|| format!("{operand} == {needed}")),
+        discriminator: (channel.is_none() && !unread && !already).then(|| {
+            let lengths: Vec<String> = needed.iter().map(ToString::to_string).collect();
+            let each = if needed.len() > 1 {
+                ", one assertion each"
+            } else {
+                ""
+            };
+            format!("{operand} == {}{each}", lengths.join(" and "))
+        }),
         observed_values,
         reason,
     })

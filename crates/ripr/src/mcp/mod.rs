@@ -246,6 +246,10 @@ fn serve(args: &[String]) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|error| format!("create MCP runtime: {error}"))?;
+    // The diff check and repo-wide inventory need different indexes. Reuse
+    // Rust parse results for matching inputs across builds and later edits.
+    crate::analysis::enable_process_fact_memo();
+    let _shared_parses = crate::analysis::share_parses();
     let result = runtime.block_on(transport::serve_stdio(explicit_root));
     // Tokio stdin uses a non-cancellable blocking read. Once the SDK service
     // has terminated, that read must not hold process exit until stdin EOF.

@@ -509,3 +509,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — benches_harness_evidence (41)
+
+Reason:
+RIPR-SPEC-0005: a path that ends at functions no test runs names the outermost of them, which a test can call (#21356)
+
+Command:
+`cargo xtask goldens bless benches_harness_evidence --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

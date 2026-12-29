@@ -1,0 +1,9 @@
+# A constructor check that runs before its argument is stored reads the call's argument (#21868) under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::a_constructor_check_before_its_store_reads_the_call_argument",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/constructor_rows.rs",
+]

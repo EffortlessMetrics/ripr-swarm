@@ -1,0 +1,7 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,2 +1,2 @@
+ def triple(values):
+-    return [value * 2 for value in values]
++    return [value * 3 for value in values]

@@ -3468,3 +3468,16 @@ fn a_replacing_method_call_voids_a_mutable_local() {
         ["got".to_string(), "other".to_string()]
     );
 }
+
+/// #17514: a longer name that ends in the callee does not end the search,
+/// also when the callee's first letter is wider than one byte.
+#[test]
+fn a_callee_with_a_wide_first_letter_is_found_after_a_longer_name() {
+    let text = "xétage(1); étage(2)";
+    let calls: Vec<_> = owner_call_argument_lists(text, "étage")
+        .into_iter()
+        .map(|(_, arguments)| arguments)
+        .collect();
+    assert_eq!(calls, vec![vec!["2".to_string()]]);
+    assert_eq!(find_ident_at("xétage étage", "étage"), Some(8));
+}

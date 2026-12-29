@@ -1,11 +1,15 @@
-//! #17537: at a repository root with several Python packages below it and
-//! Python not enabled, the not-enabled note suggests `--root <package>`. A run
+//! #17537: at a repository root with several Python packages below it whose
+//! `ripr.toml` leaves Python out (without one it is on, #20828), the not-enabled note suggests `--root <package>`. A run
 //! at that root reads only that package's tests, so the hint must say so; and
 //! when the changed files span two packages it must name both and point back
 //! at enabling Python here instead of picking the first package.
 
 #![cfg(feature = "lang-python")]
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,13 +27,14 @@ impl Drop for Fixture {
 impl Fixture {
     fn create() -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let top = std::env::temp_dir().join(format!(
+        let top = fixture_temp_dir().join(format!(
             "ripr-py-nested-hint-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         let fixture = Self { top };
         for (path, text) in [
+            ("ripr.toml", "[languages]\nenabled = [\"rust\"]\n"),
             (
                 "libs/a/pyproject.toml",
                 "[project]\nname = \"liba\"\nversion = \"0.0.0\"\n",
