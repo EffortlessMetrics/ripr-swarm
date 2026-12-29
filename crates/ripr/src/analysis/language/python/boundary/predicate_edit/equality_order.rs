@@ -54,7 +54,7 @@ impl<'a> Edit<'a> {
 
 pub(super) fn evidence(
     (line, new, old): (usize, &str, &str),
-    owner: &PythonOwner,
+    (owner, owners): (&PythonOwner, &[PythonOwner]),
     source: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
@@ -73,6 +73,28 @@ pub(super) fn evidence(
     }
 
     let edit = Edit::read(if_condition(old)?, if_condition(new)?, owner, source)?;
+    if matches!(edit, Edit::Added(_)) {
+        // A module can discover a function without spelling its name, then
+        // replace its code or defaults before the asserted call runs.
+        let module = owners
+            .iter()
+            .find(|other| other.is_module_owner() && other.file == owner.file)?;
+        let foreign = &module.foreign_writes;
+        // Keyword-only defaults live in a mutable dict. Reflective code
+        // can update that dict without assigning the attribute itself.
+        let keyword_defaults = owner
+            .parameters
+            .iter()
+            .any(|parameter| parameter.keyword_only && parameter.default.is_some());
+        if foreign.may_replace_reader_code()
+            || foreign.may_rebind(&owner.name, &owner.file)
+            || (keyword_defaults
+                && (foreign.reflection_elsewhere()
+                    || py::module_value::mentions_reflection(source)))
+        {
+            return None;
+        }
+    }
     // Only read a top-level owner whose entire body is the changed header
     // and two direct returns. This also excludes earlier paths and rebindings.
     let mut body = String::new();
@@ -174,6 +196,8 @@ pub(super) fn evidence(
                 test,
                 row,
                 &rows,
+                (matches!(edit, Edit::Added(_)) && test.framework == py::PythonFramework::Unittest)
+                    .then_some("assertEqual"),
                 |_| false,
                 sibling_passes,
             )

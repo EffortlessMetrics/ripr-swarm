@@ -4,13 +4,17 @@ id = "RIPR-SPEC-0028"
 code = [
   "crates/ripr/src/analysis/language/python/boundary/length_boundary.rs",
   "crates/ripr/src/analysis/language/python/boundary/length_boundary/added_flag.rs",
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit.rs",
   "crates/ripr/src/analysis/language/python/boundary/predicate_edit/equality_order.rs",
+  "crates/ripr/src/analysis/language/python/range_activation.rs",
 ]
 tests = [
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_assertion_can_notice_a_flag_beside_an_unchanged_length",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_flag_and_length_must_switch_the_same_asserted_call",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_opaque_length_or_an_identical_return_cannot_witness_the_flag",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_shadowed_builtin_or_test_name_cannot_witness_a_flag",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_flag_needs_the_original_function_and_defaults",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::unittest_siblings_must_pass_on_the_same_version",
 ]
 fixtures = ["fixtures/python_length_operand_observed"]
 

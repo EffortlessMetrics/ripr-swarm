@@ -91,6 +91,7 @@ impl AddedFlag {
         // either name can still hide len or bool inside the function.
         let args = &owner_function(&module.body, source, owner)?.args;
         if !bindings.bound_once(&owner.name)
+            || bindings.assigns_dunder()
             || !builtins.iter().all(|name| bindings.unbound(name))
             || args
                 .vararg

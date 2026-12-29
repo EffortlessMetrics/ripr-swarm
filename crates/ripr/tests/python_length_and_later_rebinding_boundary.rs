@@ -56,6 +56,16 @@ const UNREAD: &str = "@pytest.mark.parametrize(\"args, expected\", [([[1]], \"sm
 /// by `after` (or adds `after` when `before` is empty) in `owner`, whose text
 /// already holds `after`.
 fn finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value, String> {
+    finding_in(&Scratch::create()?, owner, before, after, tests)
+}
+
+fn finding_in(
+    scratch: &Scratch,
+    owner: &str,
+    before: &str,
+    after: &str,
+    tests: &str,
+) -> Result<Value, String> {
     let line = owner
         .lines()
         .position(|text| text == after)
@@ -69,7 +79,7 @@ fn finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value,
     let diff = format!(
         "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -{range} +{line},1 @@\n{removed}+{after}\n"
     );
-    let findings = findings_of(owner, &diff, tests)?;
+    let findings = findings_in(scratch, owner, &diff, tests)?;
     let [finding] = findings.as_slice() else {
         return Err(format!("expected one finding: {findings:?}"));
     };
@@ -95,7 +105,15 @@ fn in_a_new_function(owner: &str, line: &str, tests: &str) -> Result<Value, Stri
 
 /// Every finding for `diff` over `owner` and `tests`.
 fn findings_of(owner: &str, diff: &str, tests: &str) -> Result<Vec<Value>, String> {
-    let scratch = Scratch::create()?;
+    findings_in(&Scratch::create()?, owner, diff, tests)
+}
+
+fn findings_in(
+    scratch: &Scratch,
+    owner: &str,
+    diff: &str,
+    tests: &str,
+) -> Result<Vec<Value>, String> {
     scratch.write("size.py", owner)?;
     scratch.write("tests/__init__.py", "")?;
     scratch.write(
@@ -802,6 +820,91 @@ fn a_shadowed_builtin_or_test_name_cannot_witness_a_flag() -> Result<(), String>
     let owner = format!("'\u{2113}en = sum'\n{owner}");
     let found = finding(&owner, old, new, &format!("# {shadow}"))?;
     assert_eq!(class(&found), "exposed", "{found}");
+    Ok(())
+}
+
+#[test]
+fn the_flag_needs_the_original_function_and_defaults() -> Result<(), String> {
+    let old = "    if len(xs) > 2:";
+    let new = "    if len(xs) > 2 or strict:";
+    let source =
+        format!("def pick(xs, strict=False, out=1):\n{new}\n        return out\n    return 0\n");
+    let pin = |n| format!("def test_pick():\n    assert pick([], True) == {n}\n");
+    let found = finding(&source, old, new, &pin(1))?;
+    assert_eq!(class(&found), "exposed", "{found}");
+    let replaced = format!("{source}\npick.__defaults__ = (False, 0)\n");
+    let found = finding(&replaced, old, new, &pin(0))?;
+    assert_eq!(class(&found), "weakly_exposed", "{found}");
+    // The imported file discovers the function at import time without
+    // naming it. The writes make both versions return zero. Reading the
+    // default tuple leaves the new return at one.
+    for (action, target, expected) in [
+        ("fn.__defaults__ = (False, 0)", 0, "weakly_exposed"),
+        (
+            "fn.__code__ = (lambda xs, strict=False, out=1: 0).__code__",
+            0,
+            "weakly_exposed",
+        ),
+        ("fn.__kwdefaults__.update(out=0)", 0, "weakly_exposed"),
+        ("saved = fn.__defaults__", 1, "exposed"),
+    ] {
+        let scratch = Scratch::create()?;
+        scratch.write(
+            "adapt.py",
+            &format!("import size\nimport inspect\nfor name, fn in inspect.getmembers(size, inspect.isfunction):\n    {action}\n"),
+        )?;
+        let mut owner = format!("{source}\nimport adapt\n");
+        if action.contains("__kwdefaults__") {
+            owner = owner.replace("out=1", "*, out=1");
+        }
+        let found = finding_in(&scratch, &owner, old, new, &pin(target))?;
+        assert_eq!(class(&found), expected, "{action}: {found}");
+    }
+    Ok(())
+}
+
+#[test]
+fn unittest_siblings_must_pass_on_the_same_version() -> Result<(), String> {
+    let method = |receiver, body: &str| {
+        let body = body.replace('\n', "\n        ");
+        format!(
+            "import unittest\n\nclass Case(unittest.TestCase):\n    def test_no({receiver}):\n        {body}\n"
+        )
+    };
+    let selected = "self.assertEqual(pick([], True), 'no')";
+    let passes = "self.assertEqual(pick([1]), 'ok')";
+    let fails = "self.assertEqual(pick([1]), 'no')";
+    for (receiver, body, expected) in [
+        ("self", format!("{passes}\n{selected}"), "exposed"),
+        ("self", format!("{selected}\n{passes}"), "exposed"),
+        ("self", format!("{fails}\n{selected}"), "weakly_exposed"),
+        ("self", format!("{selected}\n{fails}"), "weakly_exposed"),
+        ("self", format!("self = None\n{selected}"), "weakly_exposed"),
+        ("other", selected.to_string(), "weakly_exposed"),
+        (
+            "self",
+            format!("{selected}\nself.assertEqual(pick([], True), 'ok')"),
+            "weakly_exposed",
+        ),
+    ] {
+        let found = added_flag(
+            "len(xs) > 2",
+            "len(xs) > 2 or strict",
+            &method(receiver, &body),
+        )?;
+        assert_eq!(class(&found), expected, "{body}: {found}");
+    }
+    // Widening equality still reads only bare assert pins.
+    for (body, expected) in [
+        ("assert pick(3) == 'ok'\nassert pick(1) == 'no'", "exposed"),
+        (
+            "self.assertEqual(pick(3), 'ok')\nself.assertEqual(pick(1), 'no')",
+            "weakly_exposed",
+        ),
+    ] {
+        let found = added_flag("xs == 2", "xs <= 2", &method("self", body))?;
+        assert_eq!(class(&found), expected, "{body}: {found}");
+    }
     Ok(())
 }
 

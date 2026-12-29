@@ -80,7 +80,8 @@ pub(in crate::analysis::language::python) fn comparison_evidence(
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     if sole_line
-        && let Some(evidence) = equality_order::evidence(edit, owner, source, candidates, focus)
+        && let Some(evidence) =
+            equality_order::evidence(edit, (owner, owners), source, candidates, focus)
     {
         return Some(evidence);
     }

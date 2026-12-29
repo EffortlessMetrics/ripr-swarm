@@ -84,6 +84,7 @@ pub(super) fn changed_range_limit(
                         test,
                         row,
                         &rows,
+                        None,
                         |row| modeled(row).is_some(),
                         |_| false,
                     ) && matches!(modeled(row), Some((new, old))
@@ -298,6 +299,7 @@ pub(super) fn closed_test_body(
     test: &PythonTest,
     row: &CallRow,
     rows: &[CallRow],
+    unittest_method: Option<&str>,
     modeled: impl Fn(&CallRow) -> bool,
     other_assertion_passes: impl Fn(usize) -> bool,
 ) -> bool {
@@ -320,6 +322,13 @@ pub(super) fn closed_test_body(
             Some(crate::domain::OwnerKind::Method | crate::domain::OwnerKind::ClassMethod)
         ),
     );
+    let mut receiver = function
+        .args
+        .posonlyargs
+        .iter()
+        .chain(&function.args.args)
+        .next()
+        .map(|arg| arg.def.arg.as_str());
     let mut selected = 0;
     for statement in &function.body {
         let local = super::source_utils::line_for_range_start(&parsed, statement.range());
@@ -330,16 +339,35 @@ pub(super) fn closed_test_body(
         else {
             return false;
         };
+        // A direct unittest pin (including a sibling) must use the method's
+        // original receiver. A literal assignment can have replaced it.
+        if let Some(method) = unittest_method
+            && let Stmt::Expr(expr) = statement
+            && let Expr::Call(call) = expr.value.as_ref()
+        {
+            let Expr::Attribute(attr) = call.func.as_ref() else {
+                return false;
+            };
+            if attr.attr.as_str() != method
+                || !matches!(attr.value.as_ref(), Expr::Name(name) if Some(name.id.as_str()) == receiver)
+            {
+                return false;
+            }
+        }
         if line == row.line {
             selected += 1;
             continue;
         }
         match statement {
             Stmt::Assert(_) if other_assertion_passes(line) => {}
+            Stmt::Expr(_) if unittest_method.is_some() && other_assertion_passes(line) => {}
             Stmt::Assign(assign) => {
                 let [Expr::Name(name)] = assign.targets.as_slice() else {
                     return false;
                 };
+                if Some(name.id.as_str()) == receiver {
+                    receiver = None;
+                }
                 if !literal(&assign.value)
                     || names
                         .iter()
