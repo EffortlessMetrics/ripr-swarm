@@ -61,6 +61,13 @@ fn workspace_tuple_constructor_name_is_unique_uncached(name: &str, index: &RustI
     if name.is_empty() {
         return false;
     }
+    if index
+        .package_scope
+        .as_deref()
+        .is_some_and(|scope| scope.may_declare(name))
+    {
+        return false;
+    }
     if super::super::owner_pin::workspace_type_name_count(name, index) != 1 {
         return false;
     }
