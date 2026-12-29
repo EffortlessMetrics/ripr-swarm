@@ -288,6 +288,33 @@ pub(crate) fn file_facts_cached(
 /// single derivation behind [`file_facts_cached`]; the parallel lookahead
 /// ([`super::fact_prefetch`]) runs it on other threads and seeds the result,
 /// so a seeded entry is the value a serial miss would have computed.
+/// Export and CommonJS edges for workspace importers, without owner or phase-2
+/// extraction (#21585). Used for unchanged Yarn bundles whose megabyte-scale
+/// owner scan is skipped while the import graph still needs their `require()`
+/// and re-export shapes.
+pub(crate) fn compute_importer_graph_file_facts(
+    relative: &Path,
+    source: &str,
+    workspace_root: &Path,
+    alias_map: Option<&TsAliasMap>,
+) -> Result<ModuleExportFacts, String> {
+    let worker_root = workspace_root.to_path_buf();
+    let worker_alias = alias_map.cloned();
+    parse_on_worker(relative, source, move |relative, source, allocator| {
+        let ret = Parser::new(allocator, source, source_type_for(relative)).parse();
+        if !ret.errors.is_empty() {
+            return ModuleExportFacts::default();
+        }
+        super::related_tests::module_export_facts(
+            relative,
+            &ret.program.body,
+            source,
+            worker_alias.as_ref(),
+            worker_root.as_path(),
+        )
+    })
+}
+
 pub(crate) fn compute_file_facts(
     relative: &Path,
     source: &str,

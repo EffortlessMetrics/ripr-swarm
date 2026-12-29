@@ -5,14 +5,15 @@
 //! `.yarn/releases/` and `.yarn/plugins/`. They are workspace sources for
 //! discovery, but when no diff touches them and no test imports them, parsing
 //! them on every run wastes time without changing findings. Those files stay
-//! out of the Phase-1 read and parse loop; the skip is disclosed in the run's
+//! out of the owner and test extraction pass; their bytes are still read for
+//! bounded importer-graph facts. The skip is disclosed in the run's
 //! limitations.
 
 use super::bounded_read::CappedWorkspaceSources;
 use super::offpath_mocks::import_specifiers;
 use super::paths::normalized_path;
 use super::related_tests::normalized_relative_import_module;
-use super::tsconfig::{load_alias_map_with_read_error, TsAliasMap};
+use super::tsconfig::{TsAliasMap, load_alias_map_with_read_error};
 use crate::analysis_outcome::{
     AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
     AnalysisStage,
@@ -43,7 +44,8 @@ pub(crate) fn last_yarn_bundle_content_skipped_for_test() -> usize {
 #[derive(Debug)]
 pub(crate) struct YarnBundleScanPlan {
     pub(crate) skipped_count: usize,
-    /// Normalized workspace-relative paths intentionally omitted from the read.
+    /// Normalized workspace-relative bundle paths whose owner/test extraction
+    /// was skipped (their sources are still read for importer-graph facts).
     pub(crate) skipped_paths: BTreeSet<String>,
 }
 
@@ -123,6 +125,26 @@ pub(crate) fn read_workspace_sources_with_yarn_bundle_skips(
         .filter(|path| !required_yarn.contains(path.as_str()))
         .cloned()
         .collect();
+    let to_hydrate_importers: Vec<PathBuf> = workspace_files
+        .iter()
+        .filter(|file| skipped_paths.contains(normalized_path(file).as_str()))
+        .cloned()
+        .collect();
+    if !to_hydrate_importers.is_empty() {
+        let consumed: u64 = workspace_read
+            .sources
+            .values()
+            .map(|source| source.len() as u64)
+            .sum();
+        let remaining_budget = workspace_read_budget.saturating_sub(consumed);
+        let importer_read = super::bounded_read::read_workspace_sources_capped(
+            root,
+            &to_hydrate_importers,
+            file_read_limit,
+            remaining_budget,
+        );
+        merge_workspace_reads(&mut workspace_read, importer_read);
+    }
     let skipped_count = skipped_paths.len();
     #[cfg(test)]
     LAST_YARN_BUNDLE_CONTENT_SKIPPED.with(|cell| cell.set(skipped_count));
@@ -311,9 +333,25 @@ pub(crate) fn yarn_bundle_content_skipped_limitation(
         )
         .with_affected_items(items)?
         .with_detail(format!(
-            "{YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX} {skipped_count} committed package-manager bundle {files} omitted from the content scan because the diff did not change {pronoun} and no test imports {pronoun}",
+            "{YARN_BUNDLE_CONTENT_SKIPPED_DETAIL_PREFIX} {skipped_count} committed package-manager bundle {files} skipped owner and test extraction because the diff did not change {pronoun} and no test imports {pronoun}",
         ))?,
     ))
+}
+
+/// Export facts for one unchanged Yarn bundle read only for importer-graph
+/// membership (#21585).
+pub(crate) fn importer_graph_facts_for_yarn_bundle(
+    relative: &Path,
+    source: &str,
+    workspace_root: &Path,
+    alias_map: Option<&super::tsconfig::TsAliasMap>,
+) -> Result<super::related_tests::ModuleExportFacts, String> {
+    super::extraction_cache::compute_importer_graph_file_facts(
+        relative,
+        source,
+        workspace_root,
+        alias_map,
+    )
 }
 
 #[cfg(test)]

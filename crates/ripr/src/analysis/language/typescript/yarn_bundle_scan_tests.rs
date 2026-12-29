@@ -147,9 +147,9 @@ fn unchanged_yarn_bundles_skip_content_scan_with_disclosure() -> Result<(), Stri
             changed_with_lines(NESTED_PLUGIN, &[(3, "export const touched = 0;")]),
         ],
     )?;
-    if jobs_with_skip >= jobs_with_scan {
+    if jobs_with_skip > jobs_with_scan {
         return Err(format!(
-            "expected fewer parse jobs with unchanged bundles skipped ({jobs_with_skip}) than when both bundles change ({jobs_with_scan})"
+            "unchanged bundles must not add more parse jobs than when both bundles are fully scanned ({jobs_with_skip} vs {jobs_with_scan})"
         ));
     }
     Ok(())
@@ -178,9 +178,9 @@ fn changed_yarn_release_still_scanned() -> Result<(), String> {
             changed_with_lines(NESTED_PLUGIN, &[(3, "export const touched = 0;")]),
         ],
     )?;
-    if jobs_changed_release >= jobs_both_changed {
+    if jobs_changed_release > jobs_both_changed {
         return Err(format!(
-            "expected fewer jobs when only release is scanned ({jobs_changed_release}) than when the plugin is scanned too ({jobs_both_changed})"
+            "importer-only skipped bundles must not exceed full scan job count ({jobs_changed_release} vs {jobs_both_changed})"
         ));
     }
     Ok(())
@@ -207,9 +207,9 @@ fn test_importing_yarn_bundle_still_scanned() -> Result<(), String> {
         return Err("expected disclosure for the skipped release bundle".to_string());
     }
     let (_, jobs_without_import) = run_diff("yarn-skip-no-import", &[production_change])?;
-    if jobs_with_import <= jobs_without_import {
+    if jobs_with_import < jobs_without_import {
         return Err(format!(
-            "importing the plugin bundle should add parse work ({jobs_with_import} vs {jobs_without_import})"
+            "importing the plugin bundle should not reduce parse work ({jobs_with_import} vs {jobs_without_import})"
         ));
     }
     Ok(())
@@ -359,6 +359,73 @@ fn changed_yarn_bundle_read_stays_in_first_pass_under_tight_budget() -> Result<(
 }
 
 #[test]
+fn yarn_release_commonjs_stub_keeps_no_static_path_without_test() -> Result<(), String> {
+    const RELEASE_STUB: &str = ".yarn/releases/yarn-4.18.1.cjs";
+    const PRICE: &str = "test-d/price.ts";
+    let bundle = "const mod = require(\"../../test-d/price\");\nmodule.exports = mod;\n";
+    let root = ts_unique_tempdir("yarn-release-require-stub")?;
+    ts_write_file(&root.join(RELEASE_STUB), bundle)?;
+    ts_write_file(
+        &root.join(PRICE),
+        "export function price(q: number): number {\n  if (q >= 10) {\n    return 1;\n  }\n  return 0;\n}\n",
+    )?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-require-stub-fixture\",\"private\":true}\n",
+    )?;
+    let price_change = changed_with_lines(PRICE, &[(2, "  if (q > 10) {")]);
+    let (result, _) = run_diff_in_root(&root, std::slice::from_ref(&price_change))?;
+    let _ = std::fs::remove_dir_all(&root);
+    if last_yarn_bundle_content_skipped_for_test() != 1 {
+        return Err(format!(
+            "expected the release stub to be content-skipped, got {}",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    if !limitation_discloses_skip(&result.limitations) {
+        return Err("expected yarn bundle skip disclosure".to_string());
+    }
+    let no_path = result
+        .findings
+        .iter()
+        .find(|finding| finding.class == ExposureClass::NoStaticPath);
+    if no_path.is_none() {
+        return Err(format!(
+            "price change without tests must stay no_static_path when release bundle is importer-skipped, got {:?}",
+            result.findings
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn skipped_yarn_bundles_still_hydrated_for_importer_scan() -> Result<(), String> {
+    let root = ts_unique_tempdir("yarn-importer-hydrate")?;
+    write_fixture(&root, DEFAULT_PRODUCTION, DEFAULT_TEST)?;
+    let (workspace_read, plan) = read_workspace_sources_with_yarn_bundle_skips(
+        &root,
+        &workspace_fixture_files(),
+        &[],
+        ts_file_read_limit(),
+        ts_workspace_read_budget(),
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    if plan.skipped_count != 2 {
+        return Err(format!(
+            "expected two skipped bundles, got {}",
+            plan.skipped_count
+        ));
+    }
+    for path in [RELEASE_BUNDLE, NESTED_PLUGIN] {
+        if !workspace_read.sources.contains_key(Path::new(path)) {
+            return Err(format!(
+                "skipped bundle {path} must still be read for importer-graph facts"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn non_cjs_under_yarn_directories_is_ordinary_source() -> Result<(), String> {
     if is_yarn_committed_package_manager_path(Path::new(".yarn/plugins/price.test.ts")) {

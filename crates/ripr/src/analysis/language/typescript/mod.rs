@@ -1147,6 +1147,37 @@ impl TypeScriptAdapter {
             let Some(source) = source_cache.get(relative) else {
                 continue;
             };
+            if yarn_bundle_scan_plan
+                .skipped_paths
+                .contains(normalized_path(relative).as_str())
+                && !is_test(relative)
+            {
+                match yarn_bundle_scan::importer_graph_facts_for_yarn_bundle(
+                    relative,
+                    source,
+                    &options.root,
+                    alias_map_ref,
+                ) {
+                    Ok(export_facts) => {
+                        if let Some(local) = export_facts.plain_require_local.clone() {
+                            plain_require_locals.insert(relative.clone(), local);
+                        }
+                        export_facts_by_file.insert(relative.clone(), export_facts);
+                    }
+                    Err(reason) => {
+                        if changed_paths
+                            .iter()
+                            .any(|changed| changed == &normalized_path(relative))
+                        {
+                            parse_limits.push(TypeScriptParseLimit {
+                                file: relative.clone(),
+                                reason,
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
             let fact_key = fact_store::TypeScriptFileFactKey::new(
                 relative,
                 source,
