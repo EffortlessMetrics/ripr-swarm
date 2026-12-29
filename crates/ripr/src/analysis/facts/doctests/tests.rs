@@ -836,6 +836,18 @@ fn cargo_target_cfg_does_not_treat_bare_linux_as_target_os() {
     use super::cargo_target_cfg_predicate_is_active;
     use std::collections::BTreeSet;
     let defaults = BTreeSet::new();
+    assert!(
+        !cargo_target_cfg_predicate_is_active("unix", &defaults, false),
+        "host cfg atoms are inactive when the workspace may select another target"
+    );
+    assert!(
+        !cargo_target_cfg_predicate_is_active("test", &defaults, true),
+        "`test` is not in rustc cfg for target dependency tables"
+    );
+    assert!(
+        !cargo_target_cfg_predicate_is_active("feature = \"on\"", &defaults, true),
+        "`feature` predicates are invalid in target dependency tables"
+    );
     if cfg!(target_os = "linux") {
         assert!(
             !cargo_target_cfg_predicate_is_active("linux", &defaults, true),

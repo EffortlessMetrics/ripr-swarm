@@ -626,25 +626,20 @@ fn split_top_level_operands(text: &str) -> Option<Vec<&str>> {
 /// provably active for a plain host `cargo test` build (#21894).
 pub(crate) fn cargo_target_cfg_predicate_is_active(
     predicate: &str,
-    consumer_defaults: &BTreeSet<String>,
+    _consumer_defaults: &BTreeSet<String>,
     native_host_test_build: bool,
 ) -> bool {
-    let mut defaults = consumer_defaults.clone();
-    if native_host_test_build {
-        defaults.insert(NATIVE_HOST_TEST_BUILD.to_string());
+    if !native_host_test_build {
+        return false;
     }
-    target_cfg_predicate_holds(predicate, &defaults) == Some(true)
+    target_cfg_predicate_holds(predicate) == Some(true)
 }
 
-fn target_cfg_predicate_holds(predicate: &str, defaults: &BTreeSet<String>) -> Option<bool> {
+fn target_cfg_predicate_holds(predicate: &str) -> Option<bool> {
     let predicate = predicate.trim();
-    if let Some(atom) = host_cfg_atom_holds(predicate) {
-        return Some(atom);
-    }
-    if gate_is_provably_true_in(predicate, defaults, "test") {
-        return Some(true);
-    }
-    if gate_is_false_on_native_host(predicate) {
+    // `[target.'cfg(..)']` keys are evaluated like `rustc --print cfg`: no `test`
+    // flag and no `feature = "..."` predicates.
+    if predicate == "test" {
         return Some(false);
     }
     let paren = predicate.find('(').unwrap_or(predicate.len());
@@ -652,11 +647,18 @@ fn target_cfg_predicate_holds(predicate: &str, defaults: &BTreeSet<String>) -> O
         .split_once('=')
         .filter(|(key, _)| key.len() < paren)
     {
-        let (key, value) = (key.trim(), value.trim());
+        let key = key.trim();
         if key == "feature" {
-            return None;
+            return Some(false);
         }
+        let value = value.trim();
         return host_cfg_key_value_holds(key, value);
+    }
+    if let Some(atom) = host_cfg_atom_holds(predicate) {
+        return Some(atom);
+    }
+    if gate_is_false_on_native_host(predicate) {
+        return Some(false);
     }
     let (function, rest) = predicate.split_once('(')?;
     let operands = rest.trim_end().strip_suffix(')')?;
@@ -666,7 +668,7 @@ fn target_cfg_predicate_holds(predicate: &str, defaults: &BTreeSet<String>) -> O
             if operands.len() != 1 {
                 return None;
             }
-            target_cfg_predicate_holds(operands[0], defaults).map(|value| !value)
+            target_cfg_predicate_holds(operands[0]).map(|value| !value)
         }
         "all" => {
             if operands.is_empty() {
@@ -674,7 +676,7 @@ fn target_cfg_predicate_holds(predicate: &str, defaults: &BTreeSet<String>) -> O
             }
             let mut unknown = false;
             for operand in &operands {
-                match target_cfg_predicate_holds(operand, defaults) {
+                match target_cfg_predicate_holds(operand) {
                     Some(false) => return Some(false),
                     None => unknown = true,
                     Some(true) => {}
@@ -688,7 +690,7 @@ fn target_cfg_predicate_holds(predicate: &str, defaults: &BTreeSet<String>) -> O
             }
             let mut unknown = false;
             for operand in &operands {
-                match target_cfg_predicate_holds(operand, defaults) {
+                match target_cfg_predicate_holds(operand) {
                     Some(true) => return Some(true),
                     Some(false) => {}
                     None => unknown = true,
@@ -700,14 +702,13 @@ fn target_cfg_predicate_holds(predicate: &str, defaults: &BTreeSet<String>) -> O
     }
 }
 
-/// Bare cfg options rustc defines (`unix`, `windows`, `test`). Names such as
-/// `linux` are not Cargo target predicates unless written as
+/// Bare cfg options rustc defines for target-table keys (`unix`, `windows`).
+/// Names such as `linux` are not Cargo target predicates unless written as
 /// `target_os = "linux"`.
 fn host_cfg_atom_holds(atom: &str) -> Option<bool> {
     match atom {
         "unix" => Some(cfg!(unix)),
         "windows" => Some(cfg!(windows)),
-        "test" => Some(true),
         _ => None,
     }
 }

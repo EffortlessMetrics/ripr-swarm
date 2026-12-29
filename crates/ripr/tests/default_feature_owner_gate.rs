@@ -165,7 +165,16 @@ fn cross_crate_class_with_provider(
     provider_lib: &str,
     assertion: &str,
 ) -> Result<ExposureClass, String> {
-    let findings = TempRepo::create(&[
+    cross_crate_class_with_provider_config(app_dependencies, provider_lib, assertion, None)
+}
+
+fn cross_crate_class_with_provider_config(
+    app_dependencies: &str,
+    provider_lib: &str,
+    assertion: &str,
+    cargo_config: Option<&str>,
+) -> Result<ExposureClass, String> {
+    let mut files = vec![
         (
             "Cargo.toml",
             format!(
@@ -195,8 +204,11 @@ fn cross_crate_class_with_provider(
             "diff --git a/wscore/src/lib.rs b/wscore/src/lib.rs\n--- a/wscore/src/lib.rs\n+++ b/wscore/src/lib.rs\n@@ -1,4 +1,4 @@\n #[cfg(feature = \"on\")]\n pub fn f(a: u32) -> u32 {\n-    a + 2\n+    a * 2\n }\n"
                 .to_string(),
         ),
-    ])?
-    .findings()?;
+    ];
+    if let Some(config) = cargo_config {
+        files.push((".cargo/config.toml", config.to_string()));
+    }
+    let findings = TempRepo::create(&files)?.findings()?;
     let mut matching = findings.iter().filter(|finding| {
         finding.probe.location.file.ends_with("wscore/src/lib.rs")
             && finding.probe.family == ProbeFamily::ReturnValue
@@ -456,6 +468,61 @@ fn bare_linux_target_cfg_follows_cargo_not_host_os_alias() -> Result<(), String>
             "`any` must not depend on operand order: {key}"
         );
     }
+    Ok(())
+}
+
+const WASM_BUILD_CONFIG: &str = "[build]\ntarget = \"wasm32-unknown-unknown\"\n";
+
+#[test]
+fn explicit_build_target_withholds_target_cfg_dependency_credit() -> Result<(), String> {
+    if !cfg!(unix) {
+        return Ok(());
+    }
+    let deps = concat!(
+        "wscore = { path = \"wscore\", default-features = false }\n",
+        "[target.'cfg(unix)'.dependencies]\n",
+        "wscore = { path = \"wscore\", features = [\"on\"] }\n",
+    );
+    assert_eq!(
+        cross_crate_class_with_provider_config(
+            deps,
+            PROVIDER_WITH_TWIN,
+            "assert_eq!(wscore::f(5), 10);",
+            Some(WASM_BUILD_CONFIG),
+        )?,
+        ExposureClass::WeaklyExposed,
+        "host cfg must not activate target tables when build.target is set"
+    );
+    Ok(())
+}
+
+#[test]
+fn target_cfg_test_predicate_does_not_activate_dependency_table() -> Result<(), String> {
+    let deps = concat!(
+        "wscore = { path = \"wscore\", default-features = false }\n",
+        "[target.'cfg(test)'.dependencies]\n",
+        "wscore = { path = \"wscore\", features = [\"on\"] }\n",
+    );
+    assert_eq!(
+        cross_crate_class_with_provider(deps, PROVIDER_WITH_TWIN, "assert_eq!(wscore::f(5), 10);")?,
+        ExposureClass::WeaklyExposed,
+        "rustc cfg for target tables does not include `test`"
+    );
+    Ok(())
+}
+
+#[test]
+fn target_cfg_feature_predicate_does_not_activate_dependency_table() -> Result<(), String> {
+    let deps = concat!(
+        "wscore = { path = \"wscore\", default-features = false }\n",
+        "[target.'cfg(feature = \"on\")'.dependencies]\n",
+        "wscore = { path = \"wscore\", features = [\"on\"] }\n",
+    );
+    assert_eq!(
+        cross_crate_class_with_provider(deps, PROVIDER_WITH_TWIN, "assert_eq!(wscore::f(5), 10);")?,
+        ExposureClass::WeaklyExposed,
+        "feature predicates are invalid in target dependency table keys"
+    );
     Ok(())
 }
 

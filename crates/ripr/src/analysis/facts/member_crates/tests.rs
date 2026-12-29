@@ -2172,6 +2172,99 @@ fn library_features_for_a_test_consumer_follows_the_dependency_edge() -> Result<
         );
         let _ = std::fs::remove_dir_all(&active_target_root);
     }
+    let bogus_target_key_manifest = concat!(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n",
+        "[target.'cfg(test)'.dependencies]\n",
+        "wscore = { path = \"wscore\", features = [\"on\"] }\n",
+        "[workspace]\nmembers = [\"wscore\"]\n",
+    );
+    let bogus_target_key_root = temp_workspace(
+        "consumer-provider-features-cfg-test-key",
+        &[
+            ("Cargo.toml", bogus_target_key_manifest),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&bogus_target_key_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected defaults-off edge without cfg(test) target table")?;
+    assert!(
+        !enabled.contains("on"),
+        "cfg(test) must not activate a target dependency table: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&bogus_target_key_root);
+    let feature_target_key_manifest = concat!(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n",
+        "[target.'cfg(feature = \"on\")'.dependencies]\n",
+        "wscore = { path = \"wscore\", features = [\"on\"] }\n",
+        "[workspace]\nmembers = [\"wscore\"]\n",
+    );
+    let feature_target_key_root = temp_workspace(
+        "consumer-provider-features-cfg-feature-key",
+        &[
+            ("Cargo.toml", feature_target_key_manifest),
+            (
+                "wscore/Cargo.toml",
+                "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+            ),
+            ("wscore/src/lib.rs", ""),
+            ("tests/t.rs", ""),
+        ],
+    )?;
+    let members = MemberCrates::new(&feature_target_key_root);
+    let enabled = members
+        .library_features_for_test_consumer(Path::new("tests/t.rs"), Path::new("wscore/src/lib.rs"))
+        .ok_or("expected defaults-off edge without feature target table")?;
+    assert!(
+        !enabled.contains("on"),
+        "feature predicates must not activate target dependency tables: {enabled:?}"
+    );
+    let _ = std::fs::remove_dir_all(&feature_target_key_root);
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_env = "gnu"
+    )) {
+        let build_target_root = temp_workspace(
+            "consumer-provider-features-explicit-build-target",
+            &[
+                (
+                    ".cargo/config.toml",
+                    "[build]\ntarget = \"wasm32-unknown-unknown\"\n",
+                ),
+                (
+                    "Cargo.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[target.x86_64-unknown-linux-gnu.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n",
+                ),
+                (
+                    "wscore/Cargo.toml",
+                    "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+                ),
+                ("wscore/src/lib.rs", ""),
+                ("tests/t.rs", ""),
+            ],
+        )?;
+        let members = MemberCrates::new(&build_target_root);
+        let enabled = members
+            .library_features_for_test_consumer(
+                Path::new("tests/t.rs"),
+                Path::new("wscore/src/lib.rs"),
+            )
+            .ok_or("expected defaults-off edge with explicit build.target")?;
+        assert!(
+            !enabled.contains("on"),
+            "host triple keys must not activate when build.target is set: {enabled:?}"
+        );
+        let _ = std::fs::remove_dir_all(&build_target_root);
+    }
     let same_package_root = temp_workspace(
         "consumer-provider-features-same",
         &[

@@ -3186,7 +3186,7 @@ fn manifest_target_key_active_for_plain_host_test(
             native_host_test_build,
         );
     }
-    host_target_triple_key_matches(key)
+    native_host_test_build && host_target_triple_key_matches(key)
 }
 
 fn host_target_triple_key_matches(key: &str) -> bool {
