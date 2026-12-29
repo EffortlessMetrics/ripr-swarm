@@ -3571,7 +3571,9 @@ prove its condition costs an abstention or a gap, never a credit.
    assertion (`toBe`, `toEqual`, `toStrictEqual` or an identity assertion) on
    the owner's whole result expects a string literal, and exactly one version
    of the owner can return it for the arguments of that call. The assertion
-   passes on that version, so it fails on the other. What a version can return
+   can fail on both when the expected text occurs in an arm that the
+   tested input skips. For one replaced predicate line, the call reading
+   below can rule out that credit (#22431). What a version can return
    is an over-estimate. It is any sequence of the texts that reach a `return`
    through `+`, templates, names, properties, `join`, `concat` and the
    functions of the same module, whatever the conditions and the order. A text
@@ -3948,9 +3950,12 @@ early exit in the test may skip the assertion, when the expected value is an arr
 or object, or when the edit also changes the signature, an arm of a conditional
 or a second statement of the line, which the test could see instead (a changed
 text counts, also one of the same length). At most 200 different calls of a finding
-are run. An exact assertion that running shows to fail on both versions is no
-witness of a changed operator either: neither returns the expected value, or
-`.resolves` is given the plain value they return.
+are run. The same runs can withdraw credit on a single replaced predicate
+line, including a change to a constant or to both a comparison and its
+returned text (#22431). An exact check cannot witness the edit when both
+versions return the expected primitive or neither does. A promise check
+on a plain return fails on both versions. A surrounding `Promise.resolve`
+can wrap that return for `.resolves`. An outer `await` unwraps it again.
 A one-line function that cannot be run (an `async` or generator function,
 destructured parameters, a library call) reads `weakly_exposed`, as the same
 function over several lines does.

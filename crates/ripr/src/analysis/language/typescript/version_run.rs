@@ -152,6 +152,8 @@ pub(crate) enum ReturnsExpected {
     OnlyNew,
     /// Every equality matcher finds both results different from it.
     Neither,
+    /// Both versions return the same expected primitive.
+    Both,
     /// Any other answer: the old code returns it, or the matcher decides.
     Other,
 }
@@ -173,7 +175,9 @@ pub(super) fn versions_that_return(
             if expected.has_identity() {
                 return None;
             }
-            Some(if !before.always_differs(expected) {
+            Some(if before.same(expected) && after.same(expected) {
+                ReturnsExpected::Both
+            } else if !before.always_differs(expected) {
                 ReturnsExpected::Other
             } else if after.same(expected) {
                 ReturnsExpected::OnlyNew

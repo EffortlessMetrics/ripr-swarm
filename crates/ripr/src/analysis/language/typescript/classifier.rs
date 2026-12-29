@@ -5763,9 +5763,8 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     /// adds to the readings of the arguments: a side of the comparison can be
     /// computed (`value + 1 <= min`), and then no argument spells the boundary.
     pub(crate) only_new_returns: Option<TsOnlyNewReturns<'a>>,
-    /// #22299: which version returns the expected value for these arguments,
-    /// whatever the edit is. It only takes credit away: from a call whose
-    /// assertion fails on both versions.
+    /// #22431: a single replaced line allows both versions to be read.
+    /// Withdraw credit when the assertion cannot distinguish them.
     pub(crate) returns_expected: Option<TsReturnsExpected<'a>>,
     /// #20481: the edit only makes the equality strict or loose. The call then
     /// witnesses it by one of the few inputs the two versions answer
@@ -5839,9 +5838,34 @@ pub(crate) type TsCallDiffers<'a> = &'a dyn Fn(&[String]) -> Option<bool>;
 /// compares each result with the expected value.
 pub(crate) type TsOnlyNewReturns<'a> = &'a dyn Fn(&[String], &str) -> Option<bool>;
 
-/// As [`TsOnlyNewReturns`], with the whole answer.
-pub(crate) type TsReturnsExpected<'a> =
-    &'a dyn Fn(&[String], &str) -> Option<super::version_run::ReturnsExpected>;
+/// The predicate and text-return readers share the same bounded runs.
+/// Keep the first refusal for advice only if no assertion witnesses the edit.
+#[derive(Clone, Copy)]
+pub(crate) struct TsReturnsExpected<'a> {
+    run: &'a dyn Fn(&[String], &str) -> Option<ReturnsExpected>,
+    refusal: &'a std::cell::Cell<Option<&'static str>>,
+}
+
+impl TsReturnsExpected<'_> {
+    pub(super) fn rejects(self, arguments: &[String], expected: &str, needs_promise: bool) -> bool {
+        let reason = match (self.run)(arguments, expected) {
+            Some(_) if needs_promise => {
+                "An assertion expects a promise, but the tested call returns a plain value on both versions."
+            }
+            Some(ReturnsExpected::Neither) => {
+                "An assertion expects a value that neither version returns for the tested input."
+            }
+            Some(ReturnsExpected::Both) => {
+                "The tested call returns the expected value both before and after the change."
+            }
+            _ => return false,
+        };
+        if self.refusal.get().is_none() {
+            self.refusal.set(Some(reason));
+        }
+        true
+    }
+}
 
 /// How many different asserted calls of one finding are run (#22299). Each run
 /// reads the owner's file twice, and a file of generated rows holds thousands.
@@ -6074,7 +6098,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         // outer-call selections below read that call, so a parenthesized
         // `(owner(90, owner(100)))` keeps only the outer arguments.
         let whole_call = whole_owner_call(observed, &call_spellings, &identity_helpers);
-        let observed = whole_call.unwrap_or(observed);
+        let observed = whole_call.map_or(observed, |call| call.text);
         let mut argument_lists = owner_call_arguments(observed, &owner.name, &owner_receivers);
         // #16458: when the asserted value is one whole owner call, only its
         // own arguments count. A nested `owner(90, owner(100))` asserts the
@@ -6230,20 +6254,6 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             if !witnessed && !read_by_running {
                 continue;
             }
-            // #22299: an assertion that fails on both versions notices nothing:
-            // neither returns the expected value, or `.resolves` is given the
-            // plain value they return.
-            if (operator_differs.is_some() || read_by_running)
-                && assertion.error_payload.is_none()
-                && let Some(expected) = assertion.expected_value_or_variant.as_deref()
-                && let Some(returned) =
-                    returns_expected.and_then(|returns| returns(&arguments, expected))
-                && (returned == ReturnsExpected::Neither
-                    || assertion.settles_subject && !written_observed.contains("Promise"))
-            {
-                reached = true;
-                continue;
-            }
             // #19510: another clause may keep the changed one from deciding.
             // A strictness edit has read the other clauses already (#20481), and so
             // has running both versions (#22276, #22299).
@@ -6279,6 +6289,23 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             // discriminate it. Renamed imports and method receivers follow the
             // same rule above.
             if arguments_from_asserted_text && whole_call.is_none() {
+                reached = true;
+                continue;
+            }
+            // #22299, #22431: spelling a boundary argument does not make
+            // an exact check distinguish the two versions.
+            if (operator_differs.is_some()
+                || read_by_running
+                || assertion.oracle_kind == OracleKind::ExactValue)
+                && assertion.error_payload.is_none()
+                && let Some(expected) = assertion.expected_value_or_variant.as_deref()
+                && let Some(checks) = returns_expected
+                && checks.rejects(
+                    &arguments,
+                    expected,
+                    assertion.settles_subject && !whole_call.is_some_and(|call| call.promised),
+                )
+            {
                 reached = true;
                 continue;
             }
@@ -12848,6 +12875,38 @@ fn classify_resolved_owner_once(
                 workspace_root,
             )
         });
+    let replaced_line = unseen_change::ReplacedLine {
+        number: line,
+        text: line_text,
+        old_text: old_line_text,
+    };
+    let calls_run = std::cell::RefCell::new(std::collections::BTreeMap::new());
+    let returns_expected = |arguments: &[String], expected: &str| {
+        let call = (arguments.to_vec(), expected.to_string());
+        if let Some(answer) = calls_run.borrow().get(&call) {
+            return *answer;
+        }
+        if calls_run.borrow().len() >= MAX_CALLS_RUN {
+            return None;
+        }
+        let answer = unseen_change::ts_versions_that_return(
+            &replaced_line,
+            owner,
+            arguments,
+            expected,
+            workspace_root,
+        );
+        calls_run.borrow_mut().insert(call, answer);
+        answer
+    };
+    // Reconstructing the old source by replacing one line is valid only
+    // when no other line changed. A second edit on this line is included.
+    let refusal = std::cell::Cell::new(None);
+    let checks = (context.single_line_replacement && probe_shape.family == ProbeFamily::Predicate)
+        .then_some(TsReturnsExpected {
+            run: &returns_expected,
+            refusal: &refusal,
+        });
     // #21009, #21141: an exact assertion expects a text that only one version
     // of the changed line can give.
     let separating_observer = (!probe_shape.specific
@@ -12865,6 +12924,7 @@ fn classify_resolved_owner_once(
                 related_candidates,
                 alias_map,
                 workspace_root,
+                checks,
             )
         })
         .flatten();
@@ -13607,11 +13667,6 @@ fn classify_resolved_owner_once(
         None => change,
     });
     // #22276: `x === 10` and `x >= 10` agree at 10 too.
-    let replaced_line = unseen_change::ReplacedLine {
-        number: line,
-        text: line_text,
-        old_text: old_line_text,
-    };
     let call_differs = |arguments: &[String]| {
         unseen_change::ts_call_tells_versions_apart(
             &replaced_line,
@@ -13619,25 +13674,6 @@ fn classify_resolved_owner_once(
             arguments,
             workspace_root,
         )
-    };
-    let calls_run = std::cell::RefCell::new(std::collections::BTreeMap::new());
-    let returns_expected = |arguments: &[String], expected: &str| {
-        let call = (arguments.to_vec(), expected.to_string());
-        if let Some(answer) = calls_run.borrow().get(&call) {
-            return *answer;
-        }
-        if calls_run.borrow().len() >= MAX_CALLS_RUN {
-            return None;
-        }
-        let answer = unseen_change::ts_versions_that_return(
-            &replaced_line,
-            owner,
-            arguments,
-            expected,
-            workspace_root,
-        );
-        calls_run.borrow_mut().insert(call, answer);
-        answer
     };
     let only_new_returns = |arguments: &[String], expected: &str| {
         returns_expected(arguments, expected).map(|answer| answer == ReturnsExpected::OnlyNew)
@@ -13726,7 +13762,7 @@ fn classify_resolved_owner_once(
             witness_literals,
             operator_differs,
             only_new_returns: runs_decide.then_some(&only_new_returns),
-            returns_expected: Some(&returns_expected),
+            returns_expected: checks,
             strictness: strictness.as_ref(),
         };
         ts_predicate_boundary_row_activation(&context, candidate)
@@ -13839,6 +13875,9 @@ fn classify_resolved_owner_once(
     let boundary_witnessed = !strong_oracle_present
         || ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
         || exact_return_observer.is_some();
+    // A failed check on this input does not establish that the test
+    // needs another boundary input. Keep the repair open (#22431).
+    let assertion_gap = refusal.get().filter(|_| !boundary_witnessed);
     // An off-boundary argument in the test does not establish a miss when
     // the owner may call itself with another input (#18223). Keep positive
     // witnesses and the row's existing unresolved activation. A function that
@@ -14104,11 +14143,7 @@ fn classify_resolved_owner_once(
         (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
             .then(|| {
                 unseen_change::ts_change_unseen_by_tested_inputs(
-                    &unseen_change::ReplacedLine {
-                        number: line,
-                        text: line_text,
-                        old_text: old_line_text,
-                    },
+                    &replaced_line,
                     owner,
                     related_candidates,
                     sources,
@@ -14497,6 +14532,8 @@ fn classify_resolved_owner_once(
             )
         } else if let Some(gap) = field_gap {
             gap.reason.clone()
+        } else if let Some(reason) = assertion_gap {
+            reason.to_string()
         } else if recursive_boundary_unresolved {
             format!(
                 "The body of `{}` refers to its own name. A recursive call can reach the changed comparison with a different input, so the test's written arguments do not establish a missing boundary case.",
@@ -15301,6 +15338,7 @@ fn classify_resolved_owner_once(
     // an input that cannot tell the versions apart, so no target shape is
     // named and the repair packet stays withheld.
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
+        && assertion_gap.is_none()
         && !unverified_callback
         && !recursive_boundary_unresolved
         && has_owner_call_evidence
@@ -15704,6 +15742,8 @@ fn classify_resolved_owner_once(
         )
     } else if !boundary_witnessed && let Some(gap) = field_gap {
         gap.reason.clone()
+    } else if let Some(reason) = assertion_gap {
+        reason.to_string()
     } else if strongest_strength >= OracleStrength::Strong.rank() && observation_confirmed {
         format!(
             // #7752: the article follows the oracle-kind label ("an `exact_value`").
@@ -15966,6 +16006,10 @@ fn classify_resolved_owner_once(
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
         ExposureClass::WeaklyExposed if let Some(gap) = field_gap => gap.step.clone(),
+        ExposureClass::WeaklyExposed if assertion_gap.is_some() => format!(
+            "Compare what `{}` returns on both versions. Check the result directly at an input where the returns differ.",
+            owner.name
+        ),
         ExposureClass::WeaklyExposed if recursive_boundary_unresolved || !operand_on_line => {
             "Trace the values reaching the changed comparison from the existing test before choosing another input.".to_string()
         }
@@ -16071,6 +16115,7 @@ fn classify_resolved_owner_once(
             // #21930 has no single required boundary. A call can even
             // supply the example and compare it to a value wrong on both sides.
             boundary_input_matched: boundary_witnessed
+                || assertion_gap.is_some()
                 || predicate_guard.is_some()
                 || loop_count_credit.is_some(),
         },
@@ -16122,7 +16167,10 @@ fn classify_resolved_owner_once(
         && let Some(row) = related.get(index)
     {
         evidence.push(row.headline_observer_evidence());
-        argument_witnesses.callback_observer.filter(|&i| i == index)
+        refusal
+            .get()
+            .map(|_| index)
+            .or_else(|| argument_witnesses.callback_observer.filter(|&i| i == index))
     } else if callback_runner_unknown
         && class == ExposureClass::StaticUnknown
         && static_limit.is_none()
@@ -16134,7 +16182,7 @@ fn classify_resolved_owner_once(
     };
     // #21728: the card uses the first equally strong row and oracle
     // metadata uses the last. Once all row-indexed decisions are final,
-    // keep both on the test whose capture checks the boundary.
+    // keep both on the test whose capture or assertion checks the boundary.
     if let Some(index) = callback_target
         && let Some(target) = related_candidates.get(index)
         && let Some(prefix) = related.get_mut(..=index)

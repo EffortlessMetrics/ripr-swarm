@@ -104,6 +104,7 @@ pub(super) fn observer(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    checks: Option<TsReturnsExpected<'_>>,
 ) -> Option<usize> {
     if owner.class_name.is_some() || versions.old == versions.new {
         return None;
@@ -135,14 +136,22 @@ pub(super) fn observer(
         let without = pieces::can_give(&owner.file, &without, (&owner.name, None), &reading.calls);
         (whole, without)
     });
-    (0..reading.calls.len())
-        .find(|index| {
+    reading
+        .calls
+        .iter()
+        .enumerate()
+        .find(|(index, call)| {
             differ(*index, &reading.old, &reading.new)
                 && row
                     .as_ref()
                     .is_none_or(|(whole, without)| differ(*index, whole, without))
+                // #22431: the text can occur in just one version and still
+                // belong to an arm this particular call never takes.
+                && !checks.is_some_and(|checks| {
+                    checks.rejects(&call.arguments, &call.expected, call.settles_subject)
+                })
         })
-        .and_then(|index| reading.candidates.get(index).copied())
+        .and_then(|(index, _)| reading.candidates.get(index).copied())
 }
 
 /// The owner calls whose whole result a test always compares with a text.
@@ -192,6 +201,7 @@ fn asserted_calls(
                 .then_some(pieces::AssertedCall {
                     arguments,
                     expected,
+                    settles_subject: assertion.settles_subject,
                 })
         })
         .collect()
