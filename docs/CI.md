@@ -1476,12 +1476,15 @@ The normal required workflow does not query runner inventory, read
 `EM_RUNNER_READ_TOKEN`, choose private hosts or retry after scratch tempfails
 (#14200). The historical workflow name stays stable for existing check and
 report consumers. Ordinary H admission allocates neither hosted producer, the
-docs gate, nor extension product jobs. It runs one job, `Repository policy
-preflight for the admitted head`, on the admitted PR preview (#17709).
+docs gate, nor extension product jobs. When relocation inputs change,
+`Admit PR Candidate` checks the [indirect-owner inventory](MERGE_FLOW.md#native-h-admission-and-g-qualification)
+on the preview with the protected scanner before allocating the policy job
+(#19956). The next job is `Repository policy preflight for the admitted head`
+on the admitted PR preview (#17709).
 It checks out the preview at depth two to verify its second parent, then runs
 `cargo fmt --check` followed by `cargo run --locked -p repo-policy -- preflight`.
-It checks workflow and agent-skill policy without restoring a product cache
-or building RIPR or native tests. Product-scoped G requires complete policy
+It checks workflow and agent-skill policy and test-file layout without
+restoring a product cache or building RIPR or native tests. Product-scoped G requires complete policy
 and native file-policy coverage. Docs-only G retains its selected qualification.
 H does not claim either qualification passed. On the Docs route, deletion, rename, unreadable input or invalid UTF-8
 forfeits the unaffected-change-set listing skip. A skipped listing supplies no fresh evidence.
