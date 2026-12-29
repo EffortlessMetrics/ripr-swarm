@@ -137,8 +137,8 @@ fn replay(fixture: &Fixture, line: &str, from_parent: bool) -> Result<String, St
     if add.0 != "git" || rerun.0 != "ripr" {
         return Err(format!("unexpected commands: {line}"));
     }
-    fixture.run("git", &args_of(&add.1), from_parent)?;
-    fixture.run(env!("CARGO_BIN_EXE_ripr"), &args_of(&rerun.1), from_parent)
+    fixture.run("git", &args_of(add.1), from_parent)?;
+    fixture.run(env!("CARGO_BIN_EXE_ripr"), &args_of(rerun.1), from_parent)
 }
 
 /// The arguments of a decoded command, without the program name.
