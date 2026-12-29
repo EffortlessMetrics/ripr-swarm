@@ -407,6 +407,7 @@ mod typed_loose_equality_guard;
 mod types;
 mod vitest_context;
 mod workspace_packages;
+mod yarn_bundle_scan;
 
 mod vitest_reexport;
 
@@ -1021,12 +1022,14 @@ impl TypeScriptAdapter {
         // (bounded_read.rs, mirroring the edit_cage contract). Files over
         // either bound become named limitations; plain IO failures feed the
         // read-failure disclosure lane (#4099) as skipped files.
-        let workspace_read = read_workspace_sources_capped(
-            &options.root,
-            &workspace_files,
-            file_read_limit,
-            workspace_read_budget,
-        );
+        let (workspace_read, yarn_bundle_scan_plan) =
+            yarn_bundle_scan::read_workspace_sources_with_yarn_bundle_skips(
+                &options.root,
+                &workspace_files,
+                &changed_paths,
+                file_read_limit,
+                workspace_read_budget,
+            );
         let source_cache = workspace_read.sources;
         let consumed_sources = workspace_read.consumed;
         // #17556: a file named like a test (`src/scripts/test.js`) that a
@@ -1176,6 +1179,13 @@ impl TypeScriptAdapter {
                     .take(prefetch_window)
                     .filter_map(|relative| {
                         let source = source_cache.get(relative)?;
+                        if yarn_bundle_scan_plan
+                            .skipped_paths
+                            .contains(normalized_path(relative).as_str())
+                            && !is_test(relative)
+                        {
+                            return None;
+                        }
                         if extraction_cache::file_facts_in_memory(
                             relative,
                             source,
@@ -1218,6 +1228,31 @@ impl TypeScriptAdapter {
             let Some(source) = source_cache.get(relative) else {
                 continue;
             };
+            if yarn_bundle_scan_plan
+                .skipped_paths
+                .contains(normalized_path(relative).as_str())
+                && !is_test(relative)
+            {
+                match yarn_bundle_scan::importer_graph_facts_for_yarn_bundle(
+                    relative,
+                    source,
+                    &options.root,
+                    alias_map_ref,
+                ) {
+                    Ok(export_facts) => {
+                        if let Some(local) = export_facts.plain_require_local.clone() {
+                            plain_require_locals.insert(relative.clone(), local);
+                        }
+                        export_facts_by_file.insert(relative.clone(), export_facts);
+                    }
+                    Err(_reason) => {
+                        // Changed bundles are never content-skipped; unchanged
+                        // skipped bundles keep default importer facts on failure
+                        // (#21585, mirrors unchanged-file contract below).
+                    }
+                }
+                continue;
+            }
             let fact_key = fact_store::TypeScriptFileFactKey::new(
                 relative,
                 source,
@@ -1820,6 +1855,11 @@ impl TypeScriptAdapter {
                 is_test,
                 alias_map_ref,
                 &options.root,
+                |path| {
+                    yarn_bundle_scan_plan
+                        .skipped_paths
+                        .contains(normalized_path(path).as_str())
+                },
             )
         } else {
             std::collections::BTreeSet::new()
@@ -3068,6 +3108,11 @@ impl TypeScriptAdapter {
                     "Workspace discovery stopped at its limit of {source_cap} TypeScript/JavaScript source files ({TS_MAX_WORKSPACE_FILES_ENV}) or {entry_backstop} directory entries in total before covering the workspace; discovered files are a partial set, so a finding that reports no related test may reflect tests that were never read."
                 ))?,
             );
+        }
+        if let Some(limitation) = yarn_bundle_scan::yarn_bundle_content_skipped_limitation(
+            yarn_bundle_scan_plan.skipped_count,
+        )? {
+            limitations.push(limitation);
         }
         if workspace_scan.skipped_links > 0 {
             // Symlinks/junctions are not followed during discovery (#4104-D);

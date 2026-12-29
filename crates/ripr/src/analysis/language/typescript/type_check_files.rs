@@ -21,7 +21,10 @@
 //!   in it;
 //! - a computed load (`import(name)`, `import.meta.glob`) may name every
 //!   candidate in the loading file's package;
-//! - a workspace file that was not read may import any candidate.
+//! - a workspace file that was not read may import any candidate, except an
+//!   importer passed to [`type_check_only_files`] as `intentionally_unread`
+//!   (for example a committed Yarn bundle read for importer-graph facts only)
+//!   which is not treated as naming every candidate (#21585).
 //!
 //! A name without a path and a package name count only where the parsed file
 //! imports them: `import ky from 'ky'` in a doc example and
@@ -92,6 +95,7 @@ pub(crate) fn type_check_only_files<'c>(
     is_test: impl Fn(&Path) -> bool,
     alias_map: Option<&TsAliasMap>,
     root: &Path,
+    intentionally_unread: impl Fn(&Path) -> bool,
 ) -> BTreeSet<String> {
     let changed: BTreeSet<String> = changed
         .filter(|path| has_type_check_name(path))
@@ -129,6 +133,9 @@ pub(crate) fn type_check_only_files<'c>(
             break;
         }
         let Some(source) = sources.get(importer) else {
+            if intentionally_unread(importer) {
+                continue;
+            }
             return BTreeSet::new();
         };
         let mut named: BTreeSet<String> = BTreeSet::new();

@@ -104,7 +104,7 @@ pub(crate) use typescript::{
 pub(crate) use typescript::{
     is_declared_handwritten_typescript_path, is_detectable_excluded_typescript_path,
     is_detectable_generated_typescript_path, is_typescript_excluded_dir_everywhere,
-    is_typescript_non_product_path,
+    is_typescript_non_product_path, is_yarn_committed_package_manager_path,
 };
 
 /// Without `lang-typescript` no-config detection never selects the adapter,

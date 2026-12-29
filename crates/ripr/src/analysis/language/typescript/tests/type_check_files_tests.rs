@@ -2,7 +2,10 @@
 //! runs the adapter over a small workspace, so the import reading, the
 //! suppressed finding and the withheld credit are the ones a user gets.
 
+use super::type_check_files;
 use super::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 const SCORE: &str = "export function price(q: number): number {\n  if (q > 10) {\n    return 1;\n  }\n  return 0;\n}\n";
 const THROWS: &str = "export function price(q: number): number {\n  if (q > 10) {\n    return 1;\n  }\n  return 0;\n}\n// THROWS RangeError when q is missing\n";
@@ -222,5 +225,35 @@ fn a_call_in_a_type_check_file_earns_no_credit() -> Result<(), String> {
         ("tests/m.test.ts", far.as_str()),
     ];
     assert_eq!(classes("src/m.ts", &files)?, [ExposureClass::Exposed]);
+    Ok(())
+}
+
+/// An intentionally unread Yarn bundle must not make `type_check_only_files`
+/// fail-open and drop every type-check-only exclusion (#21585).
+#[test]
+fn intentionally_skipped_yarn_bundle_does_not_fail_open_type_check_only() -> Result<(), String> {
+    const SKIPPED_BUNDLE: &str = ".yarn/releases/yarn-4.0.0.cjs";
+    let workspace = vec![
+        PathBuf::from("test-d/score.ts"),
+        PathBuf::from(SKIPPED_BUNDLE),
+    ];
+    let mut sources = HashMap::new();
+    sources.insert(PathBuf::from("test-d/score.ts"), SCORE.to_string());
+    let changed = [Path::new("test-d/score.ts")];
+    let only = type_check_files::type_check_only_files(
+        changed.into_iter(),
+        &workspace,
+        &sources,
+        |_| false,
+        None,
+        Path::new("."),
+        |path| path == Path::new(SKIPPED_BUNDLE),
+    );
+    if only.is_empty() {
+        return Err(
+            "skipped yarn bundle importer must not fail-open type_check_only classification"
+                .to_string(),
+        );
+    }
     Ok(())
 }
