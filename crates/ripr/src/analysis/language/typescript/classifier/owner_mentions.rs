@@ -790,6 +790,9 @@ fn held(code: &str, start: usize, end: usize) -> Held {
     if before.ends_with("return") {
         return held_by_function(code, before);
     }
+    if call_starts_expression_statement(before) {
+        return Held::Dropped;
+    }
     if !(before.ends_with(['?', ':']) || before.ends_with("=>")) {
         return Held::Nowhere;
     }
@@ -1097,6 +1100,12 @@ fn used_outside(
             let is_member = !may_be_member && before.ends_with('.') && !before.ends_with("...");
             !is_bound && !is_member && !within_a_span(read, at)
         })
+}
+
+/// Whether `before` ends where a top-level expression statement may start.
+fn call_starts_expression_statement(before: &str) -> bool {
+    let before = before.trim_end();
+    before.is_empty() || before.ends_with(['{', ';', '}'])
 }
 
 /// Whether the text after a name calls it: `(..)` or `<T>(..)`.

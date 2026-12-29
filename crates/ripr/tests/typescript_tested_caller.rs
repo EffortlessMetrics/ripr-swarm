@@ -347,7 +347,7 @@ it("g", () => {
             ),
             (
                 "a bare caller call in the owner's own test",
-                &DOUBLE,
+                &DOUBLE_WITH_CALLER,
                 r#"import { expect, it } from "vitest";
 import { f, g } from "./m";
 it("f", () => {

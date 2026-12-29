@@ -3619,6 +3619,7 @@ fn module_entry_candidates<'a>(
 fn callee_names_for_owner_in_test(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
+    reexport_index: Option<&ReExportIndex>,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<String> {
@@ -3633,6 +3634,13 @@ fn callee_names_for_owner_in_test(
             .into_iter()
             .map(str::to_owned),
     );
+    if let Some(reexport_index) = reexport_index {
+        names.extend(
+            reexport_owner_call_locals(test, owner, reexport_index, alias_map, workspace_root)
+                .into_iter()
+                .map(str::to_owned),
+        );
+    }
     names.sort();
     names.dedup();
     names
@@ -3646,6 +3654,7 @@ pub(crate) fn module_entry_test_assertion_reads_result(
     test: &TypeScriptTest,
     entry_owner: &TypeScriptOwner,
     changed_owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
@@ -3654,11 +3663,17 @@ pub(crate) fn module_entry_test_assertion_reads_result(
         ts_observed_owner_call_arguments,
     };
 
-    let entry_names = callee_names_for_owner_in_test(test, entry_owner, alias_map, workspace_root);
+    let entry_names = callee_names_for_owner_in_test(
+        test,
+        entry_owner,
+        Some(reexport_index),
+        alias_map,
+        workspace_root,
+    );
     let entry_set: BTreeSet<String> = entry_names.iter().cloned().collect();
     let entry_name_refs: Vec<&str> = entry_names.iter().map(String::as_str).collect();
     let owner_names =
-        callee_names_for_owner_in_test(test, changed_owner, alias_map, workspace_root);
+        callee_names_for_owner_in_test(test, changed_owner, None, alias_map, workspace_root);
     let owner_name_refs: Vec<&str> = owner_names.iter().map(String::as_str).collect();
     let receivers: [String; 0] = [];
     if test.assertions.iter().any(|assertion| {
@@ -3673,7 +3688,7 @@ pub(crate) fn module_entry_test_assertion_reads_result(
     if !has_dropped_calls_to_names(&test.body_text, &entry_name_refs) {
         return false;
     }
-    let owner_observed = test.assertions.iter().any(|assertion| {
+    test.assertions.iter().any(|assertion| {
         ts_observed_owner_call_arguments(
             test,
             assertion,
@@ -3681,13 +3696,8 @@ pub(crate) fn module_entry_test_assertion_reads_result(
             changed_owner,
             &receivers,
         )
-        .is_some()
-    });
-    if owner_observed {
-        return false;
-    }
-    test.assertions.iter().any(|assertion| {
-        may_read_a_call(assertion)
+        .is_none()
+            && may_read_a_call(assertion)
             && ts_observed_owner_call_arguments(
                 test,
                 assertion,
@@ -3765,6 +3775,7 @@ pub(crate) fn tested_callers(
                     let owner_names = callee_names_for_owner_in_test(
                         candidate.test,
                         owner,
+                        None,
                         alias_map,
                         workspace_root,
                     );
@@ -3774,6 +3785,7 @@ pub(crate) fn tested_callers(
                         candidate.test,
                         entry_owner,
                         owner,
+                        reexport_index,
                         alias_map,
                         workspace_root,
                     );
