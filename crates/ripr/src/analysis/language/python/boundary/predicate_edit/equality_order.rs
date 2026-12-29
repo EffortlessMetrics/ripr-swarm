@@ -283,6 +283,20 @@ fn pinned_value<'a>(
             py::oracles::plain_dotted_name(&call.func).is_some_and(|name| names.contains(&name))
         };
         if matches!(edit, Edit::Added(_)) {
+            // Python normalizes identifiers. A differently spelled binding in
+            // the test module can replace even a plainly imported function.
+            let bound = &test.constant_rebinding;
+            if bound.module_opaque
+                || bound
+                    .module_bound
+                    .iter()
+                    .chain(bound.module_names.iter())
+                    .chain(bound.attributes.iter())
+                    .any(|name| !name.is_ascii())
+                || py::module_value::names_may_differ(&test.body_text)
+            {
+                return None;
+            }
             // For a length witness require a single literal call in the
             // equality itself. No projected, discarded or diagnostic call.
             let expected = py::range_activation::direct_pin(&row.text, test, |value, target| {

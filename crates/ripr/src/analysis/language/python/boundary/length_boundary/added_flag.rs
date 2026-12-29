@@ -3,11 +3,12 @@
 //! two-return reader check the actual assertion and the other calls in its test.
 
 use super::{
-    CallRow, LengthTest, ModuleBindingFacts, PythonOwner, ValueContext, ValueFact,
+    CallRow, LengthTest, ModuleBindingFacts, PythonOwner, ValueContext, ValueFact, owner_function,
     parse_module_result, row_length,
 };
 use crate::analysis::language::python::arm_activation::builtin_names_intact;
 use crate::analysis::language::python::module_parse::parse_module_shared;
+use crate::analysis::language::python::module_value::names_may_differ;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 
 pub(in super::super) struct AddedFlag {
@@ -74,6 +75,7 @@ impl AddedFlag {
             || !parameter(&length.name)
             || !parameter(flag)
             || length.name == flag
+            || names_may_differ(source)
             || !builtin_names_intact(owner, source, builtins)
         {
             return None;
@@ -85,7 +87,16 @@ impl AddedFlag {
             return None;
         };
         let bindings = ModuleBindingFacts::of(source, &module.body);
-        if !bindings.bound_once(&owner.name) || !builtins.iter().all(|name| bindings.unbound(name))
+        // The parameter list for call binding omits *args and **kwargs, but
+        // either name can still hide len or bool inside the function.
+        let args = &owner_function(&module.body, source, owner)?.args;
+        if !bindings.bound_once(&owner.name)
+            || !builtins.iter().all(|name| bindings.unbound(name))
+            || args
+                .vararg
+                .iter()
+                .chain(&args.kwarg)
+                .any(|arg| builtins.contains(&arg.arg.as_str()))
         {
             return None;
         }

@@ -764,6 +764,47 @@ fn an_opaque_length_or_an_identical_return_cannot_witness_the_flag() -> Result<(
     Ok(())
 }
 
+#[test]
+fn a_shadowed_builtin_or_test_name_cannot_witness_a_flag() -> Result<(), String> {
+    let old = "    if len(xs) > 2:";
+    let new = "    if len(xs) > 2 or strict:";
+    let tests = asserts(&[("[2, 2], True", "no")]);
+    // U+2113 in an identifier folds to 'l'. The old branch already runs
+    // when the builtin is replaced by sum. The same applies to a folded
+    // spelling of bool that always returns True.
+    let plain = "xs, strict=False";
+    let wrapped = "    if bool(len(xs) > 2):";
+    let changed = "    if bool(len(xs) > 2 or strict):";
+    for (prefix, args, before, after) in [
+        ("\u{2113}en = sum\n", plain, old, new),
+        ("", "xs, strict=False, \u{2113}en=sum", old, new),
+        ("\u{ff42}ool = lambda x: True\n", plain, wrapped, changed),
+        // A variadic parameter can hide a builtin on a separate line. Both
+        // calls then raise before their return values can be checked.
+        ("", "\n    xs,\n    strict=False,\n    *len,\n", old, new),
+        (
+            "",
+            "\n    xs,\n    strict=False,\n    **bool,\n",
+            wrapped,
+            changed,
+        ),
+    ] {
+        let owner =
+            format!("{prefix}def pick({args}):\n{after}\n        return 'no'\n    return 'ok'\n");
+        let found = finding(&owner, before, after, &tests)?;
+        assert_eq!(class(&found), "weakly_exposed", "{owner}: {found}");
+    }
+    let owner = format!("def pick({plain}):\n{new}\n        return 'no'\n    return 'ok'\n");
+    let shadow = format!("\u{ff50}ick = lambda *args: 'no'\n\n{tests}");
+    let found = finding(&owner, old, new, &shadow)?;
+    assert_eq!(class(&found), "weakly_exposed", "{found}");
+    // Spelling the same text in prose binds nothing.
+    let owner = format!("'\u{2113}en = sum'\n{owner}");
+    let found = finding(&owner, old, new, &format!("# {shadow}"))?;
+    assert_eq!(class(&found), "exposed", "{found}");
+    Ok(())
+}
+
 /// Without an unread row beside them, these inputs are readable list displays
 /// the reader cannot place against the condition's own computation (#20275).
 #[test]
