@@ -1105,6 +1105,13 @@ impl TypeScriptAdapter {
                     .take(prefetch_window)
                     .filter_map(|relative| {
                         let source = source_cache.get(relative)?;
+                        if yarn_bundle_scan_plan
+                            .skipped_paths
+                            .contains(normalized_path(relative).as_str())
+                            && !is_test(relative)
+                        {
+                            return None;
+                        }
                         if extraction_cache::file_facts_in_memory(
                             relative,
                             source,

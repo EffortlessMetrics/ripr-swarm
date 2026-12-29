@@ -300,18 +300,21 @@ pub(crate) fn compute_importer_graph_file_facts(
 ) -> Result<ModuleExportFacts, String> {
     let worker_root = workspace_root.to_path_buf();
     let worker_alias = alias_map.cloned();
+    let overlay = crate::analysis::committed_source::current_overlay();
     parse_on_worker(relative, source, move |relative, source, allocator| {
         let ret = Parser::new(allocator, source, source_type_for(relative)).parse();
         if !ret.errors.is_empty() {
             return ModuleExportFacts::default();
         }
-        super::related_tests::module_export_facts(
-            relative,
-            &ret.program.body,
-            source,
-            worker_alias.as_ref(),
-            worker_root.as_path(),
-        )
+        crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+            super::related_tests::module_export_facts(
+                relative,
+                &ret.program.body,
+                source,
+                worker_alias.as_ref(),
+                worker_root.as_path(),
+            )
+        })
     })
 }
 

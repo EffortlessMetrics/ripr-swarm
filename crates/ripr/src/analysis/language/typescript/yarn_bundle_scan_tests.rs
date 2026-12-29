@@ -2,6 +2,8 @@
 
 use super::super::super::adapter::LanguageAdapter;
 use super::super::bounded_read::{ts_file_read_limit, ts_workspace_read_budget};
+use super::super::extraction_cache::reset_caches_for_test;
+use super::super::fact_prefetch::with_workers;
 use super::super::parse::parse_job_sink;
 use super::super::tests::{ts_analysis_options, ts_unique_tempdir, ts_write_file};
 use super::super::{ChangedFile, LanguageDiffResult, TypeScriptAdapter};
@@ -393,6 +395,37 @@ fn yarn_release_commonjs_stub_keeps_no_static_path_without_test() -> Result<(), 
         return Err(format!(
             "price change without tests must stay no_static_path when release bundle is importer-skipped, got {:?}",
             result.findings
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn skipped_yarn_bundles_prefetch_does_not_double_parse() -> Result<(), String> {
+    let root = ts_unique_tempdir("yarn-prefetch-no-double-parse")?;
+    write_fixture(&root, DEFAULT_PRODUCTION, DEFAULT_TEST)?;
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    let options = ts_analysis_options(root.to_path_buf());
+    let count_jobs = |workers: usize| -> Result<u64, String> {
+        reset_caches_for_test();
+        let (outcome, jobs) = parse_job_sink::count(|| {
+            with_workers(workers, || {
+                TypeScriptAdapter::analyze_diff_with_read_limits(
+                    &options,
+                    std::slice::from_ref(&production_change),
+                    ts_file_read_limit(),
+                    ts_workspace_read_budget(),
+                )
+            })
+        });
+        outcome.map(|_| jobs)
+    };
+    let serial_jobs = count_jobs(1)?;
+    let parallel_jobs = count_jobs(2)?;
+    let _ = std::fs::remove_dir_all(&root);
+    if parallel_jobs > serial_jobs {
+        return Err(format!(
+            "two-worker lookahead must not add parse jobs for content-skipped bundles (parallel={parallel_jobs}, serial={serial_jobs})"
         ));
     }
     Ok(())
