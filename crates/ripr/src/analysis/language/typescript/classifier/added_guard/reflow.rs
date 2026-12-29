@@ -6,7 +6,7 @@ use super::*;
 use oxc_ast::ast::{IfStatement, ReturnStatement};
 
 /// U+FEFF is whitespace in JavaScript even between two comments.
-pub(super) fn trim_js_space(text: &str) -> &str {
+fn trim_js_space(text: &str) -> &str {
     text.trim_start_matches(|ch| {
         oxc_syntax::identifier::is_white_space(ch)
             || oxc_syntax::line_terminator::is_line_terminator(ch)

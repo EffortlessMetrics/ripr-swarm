@@ -127,6 +127,25 @@ fn a_changed_arm_keeps_its_own_observation() -> Result<(), String> {
 }
 
 #[test]
+fn an_edited_arm_keeps_an_already_visible_predicate() -> Result<(), String> {
+    let prefix = "  \u{feff}/* a */ /* b */ ";
+    let inline = |n, arm| format!("{prefix}if (v > {n}) return {arm};");
+    let block = |n, arm| format!("{prefix}if (v > {n}) {{\n    return {arm};\n  }}");
+    for (old, new) in [(inline(10, 1), block(11, 2)), (block(10, 1), inline(11, 2))] {
+        let rows = inspect(&old, &new, "0", "expect(f(12)).toBe(2);")?;
+        assert!(rows.iter().any(|f| {
+            f["source_currentness"] == "candidate_current"
+                && f["probe"]["family"] == "predicate"
+                && f["probe"]["line"] == 2
+        }));
+        assert!(rows.iter().any(|f| {
+            f["probe"]["family"] == "return_value" && f["classification"] == "exposed"
+        }));
+    }
+    Ok(())
+}
+
+#[test]
 fn recognizing_the_same_exit_does_not_require_a_computable_input() -> Result<(), String> {
     let above = "expect(f(12)).toBe(1);";
     for (old, new, tail) in [
@@ -243,6 +262,7 @@ fn consecutive_block_comments_do_not_restore_credit_for_the_same_exit() -> Resul
         ("", "/* a */ /* b */ "),
         ("/* a *//* b */", ""),
         ("/* a */ /* b */ ", "/**/ /* b *//* c */"),
+        ("/* a */", "\u{feff}/* a */ /* b */ "),
         ("\u{feff}/* a */\u{feff}/* b */", "/**/ /* b */\u{feff}"),
     ] {
         let old_inline = format!("  {previous}if (v > 10) return 1;");

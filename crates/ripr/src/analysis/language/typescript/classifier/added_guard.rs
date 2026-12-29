@@ -59,8 +59,8 @@ pub(in super::super) fn trivia(text: &str) -> bool {
 }
 
 impl<'a> Changes<'a> {
-    /// The usual line filter skips leading block comments. A parsed guard
-    /// after them still needs an owner check before its return can be folded.
+    /// Reconsider only lines skipped by the ordinary probe filter. A
+    /// visible header must survive even when a changed arm prevents folding.
     pub(in super::super) fn commented_header<'s>(
         &self,
         line: usize,
@@ -68,7 +68,7 @@ impl<'a> Changes<'a> {
     ) -> Option<&'s str> {
         if self.reflow?.start != line
             || !matches!(self.sites.get(&line), Some(Site::Predicate))
-            || !reflow::trim_js_space(text).starts_with("/*")
+            || !should_ignore_typescript_changed_line(text)
         {
             return None;
         }

@@ -6,6 +6,7 @@ tests = [
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::an_assertion_must_distinguish_the_actual_two_guards",
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::an_inclusive_edit_uses_the_old_limit_when_it_separates",
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::a_changed_arm_keeps_its_own_observation",
+  "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::an_edited_arm_keeps_an_already_visible_predicate",
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::recognizing_the_same_exit_does_not_require_a_computable_input",
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::comments_on_the_braces_preserve_the_pair",
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::a_known_call_can_separate_constant_expressions_without_repair_advice",
