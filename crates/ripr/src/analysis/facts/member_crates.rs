@@ -1705,9 +1705,17 @@ impl MemberCrates {
         }
         let workspace = nearest_workspace(&manifests);
         let consumer_defaults = self.package_default_features(&consumer_pkg)?;
+        let native_host_test_build = *self.native_host_test_build.get_or_init(|| {
+            !crate::analysis::workspace::cargo_configuration_may_select_a_target(&root)
+        });
         let mut seeds = Vec::new();
         let mut saw_edge = false;
-        for table in test_dependency_tables(&consumer_pkg.manifest, false) {
+        for table in test_dependency_tables_for_plain_host_test(
+            &consumer_pkg.manifest,
+            false,
+            &consumer_defaults,
+            native_host_test_build,
+        ) {
             for (key, spec) in table {
                 let Some(resolved) = resolved_path_dependency_spec(
                     key,
@@ -3120,6 +3128,99 @@ fn test_dependency_tables(manifest: &toml::Table, library_edge: bool) -> Vec<&to
                 .filter_map(|name| target.get(*name).and_then(toml::Value::as_table))
         });
     direct.chain(targets).collect()
+}
+
+/// Like [`test_dependency_tables`], but `[target.*]` dependency tables are
+/// included only when their key is active for a plain host `cargo test`
+/// (#21894).
+fn test_dependency_tables_for_plain_host_test<'a>(
+    manifest: &'a toml::Table,
+    library_edge: bool,
+    consumer_defaults: &BTreeSet<String>,
+    native_host_test_build: bool,
+) -> Vec<&'a toml::Table> {
+    let tables = if library_edge {
+        LIBRARY_DEPENDENCY_TABLES
+    } else {
+        TEST_DEPENDENCY_TABLES
+    };
+    let mut out: Vec<&toml::Table> = tables
+        .iter()
+        .filter_map(|name| manifest.get(*name).and_then(toml::Value::as_table))
+        .collect();
+    let Some(target_section) = manifest.get("target").and_then(toml::Value::as_table) else {
+        return out;
+    };
+    for (key, target) in target_section {
+        let Some(target) = target.as_table() else {
+            continue;
+        };
+        if !manifest_target_key_active_for_plain_host_test(
+            key,
+            consumer_defaults,
+            native_host_test_build,
+        ) {
+            continue;
+        }
+        for name in tables {
+            if let Some(table) = target.get(*name).and_then(toml::Value::as_table) {
+                out.push(table);
+            }
+        }
+    }
+    out
+}
+
+fn manifest_target_key_active_for_plain_host_test(
+    key: &str,
+    consumer_defaults: &BTreeSet<String>,
+    native_host_test_build: bool,
+) -> bool {
+    if let Some(predicate) = key
+        .strip_prefix("cfg(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return super::doctests::cargo_target_cfg_predicate_is_active(
+            predicate,
+            consumer_defaults,
+            native_host_test_build,
+        );
+    }
+    host_target_triple_key_matches(key)
+}
+
+fn host_target_triple_key_matches(key: &str) -> bool {
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_env = "gnu"
+    )) {
+        return key == "x86_64-unknown-linux-gnu";
+    }
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_env = "musl"
+    )) {
+        return key == "x86_64-unknown-linux-musl";
+    }
+    if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        return key == "aarch64-unknown-linux-gnu" || key == "aarch64-unknown-linux-musl";
+    }
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    )) {
+        return key == "x86_64-pc-windows-msvc";
+    }
+    if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        return key == "aarch64-apple-darwin";
+    }
+    if cfg!(all(target_arch = "x86_64", target_os = "macos")) {
+        return key == "x86_64-apple-darwin";
+    }
+    false
 }
 
 /// `path` relative to `root` when it lies at or below it with only named

@@ -622,6 +622,111 @@ fn split_top_level_operands(text: &str) -> Option<Vec<&str>> {
     (!operands.iter().any(|operand| operand.is_empty())).then_some(operands)
 }
 
+/// Whether the predicate in a Cargo `[target.'cfg(..)'.…]` table key is
+/// provably active for a plain host `cargo test` build (#21894).
+pub(crate) fn cargo_target_cfg_predicate_is_active(
+    predicate: &str,
+    consumer_defaults: &BTreeSet<String>,
+    native_host_test_build: bool,
+) -> bool {
+    let mut defaults = consumer_defaults.clone();
+    if native_host_test_build {
+        defaults.insert(NATIVE_HOST_TEST_BUILD.to_string());
+    }
+    target_cfg_predicate_holds(predicate, &defaults) == Some(true)
+}
+
+fn target_cfg_predicate_holds(predicate: &str, defaults: &BTreeSet<String>) -> Option<bool> {
+    let predicate = predicate.trim();
+    if let Some(atom) = host_cfg_atom_holds(predicate) {
+        return Some(atom);
+    }
+    if gate_is_provably_true_in(predicate, defaults, "test") {
+        return Some(true);
+    }
+    if gate_is_false_on_native_host(predicate) {
+        return Some(false);
+    }
+    let paren = predicate.find('(').unwrap_or(predicate.len());
+    if let Some((key, value)) = predicate
+        .split_once('=')
+        .filter(|(key, _)| key.len() < paren)
+    {
+        let (key, value) = (key.trim(), value.trim());
+        if key == "feature" {
+            return None;
+        }
+        return host_cfg_key_value_holds(key, value);
+    }
+    let (function, rest) = predicate.split_once('(')?;
+    let operands = rest.trim_end().strip_suffix(')')?;
+    let operands = split_top_level_operands(operands)?;
+    match function.trim() {
+        "not" => {
+            if operands.len() != 1 {
+                return None;
+            }
+            target_cfg_predicate_holds(operands[0], defaults).map(|value| !value)
+        }
+        "all" => {
+            if operands.is_empty() {
+                return Some(true);
+            }
+            for operand in &operands {
+                match target_cfg_predicate_holds(operand, defaults) {
+                    Some(false) => return Some(false),
+                    None => return None,
+                    Some(true) => {}
+                }
+            }
+            Some(true)
+        }
+        "any" => {
+            if operands.is_empty() {
+                return Some(false);
+            }
+            for operand in &operands {
+                match target_cfg_predicate_holds(operand, defaults) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => return None,
+                }
+            }
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
+fn host_cfg_atom_holds(atom: &str) -> Option<bool> {
+    match atom {
+        "unix" => Some(cfg!(unix)),
+        "windows" => Some(cfg!(windows)),
+        "linux" => Some(cfg!(target_os = "linux")),
+        "macos" => Some(cfg!(target_os = "macos")),
+        "test" => Some(true),
+        _ => None,
+    }
+}
+
+fn host_cfg_key_value_holds(key: &str, value: &str) -> Option<bool> {
+    let value = value
+        .strip_prefix('"')
+        .and_then(|quoted| quoted.strip_suffix('"'))?;
+    match key {
+        "target_os" => Some(
+            (cfg!(target_os = "linux") && value == "linux")
+                || (cfg!(target_os = "windows") && value == "windows")
+                || (cfg!(target_os = "macos") && value == "macos"),
+        ),
+        "target_family" => {
+            Some((cfg!(unix) && value == "unix") || (cfg!(windows) && value == "windows"))
+        }
+        "target_arch" => Some(value == std::env::consts::ARCH),
+        _ => None,
+    }
+}
+
 enum AttributeCfgFamily {
     Cfg,
     CfgAttr,

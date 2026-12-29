@@ -375,6 +375,40 @@ fn an_inactive_cfg_any_gate_withholds_credit_despite_a_declared_feature_gate() -
 }
 
 #[test]
+fn target_specific_dependency_tables_active_vs_inactive() -> Result<(), String> {
+    let (active_target, inactive_target) = if cfg!(unix) {
+        (
+            "[target.'cfg(unix)'.dependencies]\n",
+            "[target.'cfg(windows)'.dependencies]\n",
+        )
+    } else if cfg!(windows) {
+        (
+            "[target.'cfg(windows)'.dependencies]\n",
+            "[target.'cfg(unix)'.dependencies]\n",
+        )
+    } else {
+        return Ok(());
+    };
+    let base = format!(
+        "wscore = {{ path = \"wscore\", default-features = false }}\n{active_target}wscore = {{ path = \"wscore\", features = [\"on\"] }}\n",
+    );
+    assert_eq!(
+        cross_crate_class_with_provider(&base, PROVIDER_GATE_ONLY, "assert_eq!(f(5), 10);")?,
+        ExposureClass::Exposed,
+        "active target dependency must enable the provider `on` feature"
+    );
+    let base = format!(
+        "wscore = {{ path = \"wscore\", default-features = false }}\n{inactive_target}wscore = {{ path = \"wscore\", features = [\"on\"] }}\n",
+    );
+    assert_eq!(
+        cross_crate_class_with_provider(&base, PROVIDER_WITH_TWIN, "assert_eq!(wscore::f(5), 10);")?,
+        ExposureClass::WeaklyExposed,
+        "inactive target dependency must not enable provider default features"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_optional_dependency_activated_by_dep_wscore_keeps_cross_crate_credit() -> Result<(), String> {
     let dependencies = concat!(
         "wscore = { path = \"wscore\", optional = true, default-features = false, features = [\"on\"] }\n",

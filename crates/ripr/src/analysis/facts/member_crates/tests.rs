@@ -2108,6 +2108,70 @@ fn library_features_for_a_test_consumer_follows_the_dependency_edge() -> Result<
         "wscore/on must activate the optional dependency edge: {enabled:?}"
     );
     let _ = std::fs::remove_dir_all(&optional_feature_activation_root);
+    let inactive_manifest = if cfg!(unix) {
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[target.'cfg(windows)'.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n"
+    } else if cfg!(windows) {
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[target.'cfg(unix)'.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n"
+    } else {
+        ""
+    };
+    if !inactive_manifest.is_empty() {
+        let inactive_target_root = temp_workspace(
+            "consumer-provider-features-inactive-target",
+            &[
+                ("Cargo.toml", inactive_manifest),
+                (
+                    "wscore/Cargo.toml",
+                    "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+                ),
+                ("wscore/src/lib.rs", ""),
+                ("tests/t.rs", ""),
+            ],
+        )?;
+        let members = MemberCrates::new(&inactive_target_root);
+        let enabled = members
+            .library_features_for_test_consumer(
+                Path::new("tests/t.rs"),
+                Path::new("wscore/src/lib.rs"),
+            )
+            .ok_or("expected defaults-off edge without inactive target activation")?;
+        assert!(
+            !enabled.contains("on"),
+            "inactive target tables must not forward provider features: {enabled:?}"
+        );
+        let _ = std::fs::remove_dir_all(&inactive_target_root);
+        let active_target_root = temp_workspace(
+            "consumer-provider-features-active-target",
+            &[
+                (
+                    "Cargo.toml",
+                    if cfg!(unix) {
+                        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[target.'cfg(unix)'.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n"
+                    } else {
+                        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nwscore = { path = \"wscore\", default-features = false }\n[target.'cfg(windows)'.dependencies]\nwscore = { path = \"wscore\", features = [\"on\"] }\n[workspace]\nmembers = [\"wscore\"]\n"
+                    },
+                ),
+                (
+                    "wscore/Cargo.toml",
+                    "[package]\nname = \"wscore\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ndefault = [\"on\"]\non = []\n",
+                ),
+                ("wscore/src/lib.rs", ""),
+                ("tests/t.rs", ""),
+            ],
+        )?;
+        let members = MemberCrates::new(&active_target_root);
+        let enabled = members
+            .library_features_for_test_consumer(
+                Path::new("tests/t.rs"),
+                Path::new("wscore/src/lib.rs"),
+            )
+            .ok_or("expected active target dependency authority")?;
+        assert!(
+            enabled.contains("on"),
+            "active target tables must forward listed provider features: {enabled:?}"
+        );
+        let _ = std::fs::remove_dir_all(&active_target_root);
+    }
     let same_package_root = temp_workspace(
         "consumer-provider-features-same",
         &[
