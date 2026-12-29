@@ -1,0 +1,12 @@
+diff --git a/src/Svg.tsx b/src/Svg.tsx
+index 6772b05..3301a65 100644
+--- a/src/Svg.tsx
++++ b/src/Svg.tsx
+@@ -1,6 +1,6 @@
+ const Svg = (props: { title?: string }) => (
+   <svg role="img">
+-    <title>{props.title ?? 'Loading...'}</title>
++    <title>{props.title ?? 'Loading'}</title>
+   </svg>
+ )
+ export default Svg
