@@ -7,8 +7,9 @@ use super::language::PythonAdapter;
 #[cfg(feature = "lang-typescript")]
 use super::language::TypeScriptAdapter;
 use super::language::{
-    LanguageDiffResult, LanguageId, LanguageRepoResult, PartialDiffScope, RustAdapter,
-    diff_limit_env, is_script_language, positive_limit_from_env, route, unanalyzed_source_language,
+    DiffCoverage, LanguageDiffResult, LanguageId, LanguageRepoResult, PartialDiffScope,
+    RustAdapter, diff_limit_env, is_script_language, positive_limit_from_env, route,
+    unanalyzed_source_language,
 };
 use super::{
     AnalysisOptions, AnalysisResult, LanguageRun, LanguageRunStatus, PreviewLanguageAdvisory, diff,
@@ -1781,6 +1782,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     let renamed_file_count = parsed_diff.renamed_file_count;
     let pure_rename_file_count = parsed_diff.pure_rename_file_count;
     let pure_rename_paths = parsed_diff.pure_rename_paths;
+    let renames = parsed_diff.renames;
     // #4959: raw line-1 BOM evidence, for the eol-only churn discrimination.
     let raw_line1_bom_paths = parsed_diff.raw_line1_bom_paths;
     // Truncated-stream evidence (#4375): file sections that parsed a textual
@@ -1800,14 +1802,24 @@ fn run_pipeline_for_diff_text_with_language_config(
     // the parser set aside is not in `changed_files`, so the adapter cannot
     // tell that file was edited; a credit that reads an unseen file as
     // unchanged must refuse. Any limitation or non-text section also clears it.
-    let diff_is_whole = limitations.is_empty()
-        && deleted_file_count == 0
-        && binary_paths.is_empty()
+    let every_text_edit_is_seen = limitations.is_empty()
         && submodule_file_count == 0
         && symlink_file_count == 0
         && truncated_file_sections == 0
         && out_of_scope.count == 0
-        && own_artifact_files.is_empty();
+        && own_artifact_files.is_empty()
+        && !diff::has_a_rust_binary_patch(diff_text);
+    let diff_coverage = DiffCoverage {
+        whole: every_text_edit_is_seen && binary_paths.is_empty() && deleted_file_count == 0,
+        // #21350: a deleted file is on no path in the new sources, and an
+        // image holds no name.
+        every_source_edit: every_text_edit_is_seen
+            && !binary_paths.iter().any(|path| {
+                path.extension()
+                    .is_none_or(|extension| extension == "rs" || extension == "toml")
+            }),
+        renames,
+    };
     // #22006: a changed file that is not in `changed_files`, or that the diff
     // names by one of its two sides only. Read here, where every limitation
     // is about such a file.
@@ -1862,7 +1874,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 oracle_policy,
                 &analysis_changed_files,
                 single_file_patch,
-                diff_is_whole,
+                &diff_coverage,
                 &|| diff::every_changed_file(diff_text, &options.root),
                 languages,
                 rust_config,
@@ -2789,6 +2801,15 @@ fn run_pipeline_for_diff_text_with_language_config(
             super::stable_path_text(&file.path),
             file.added_lines.iter().map(|line| line.new_side_line),
         );
+        // Only the Rust stub route reads these (#21814).
+        if file.path.extension().is_some_and(|ext| ext == "rs") {
+            changed_line_index.record_removed_lines(
+                super::stable_path_text(&file.path),
+                file.removed_lines
+                    .iter()
+                    .map(|line| (line.new_side_line, line.text.clone())),
+            );
+        }
     }
     for (path, setting) in configured_exclusions {
         changed_line_index.record_configured_exclusion(path, setting);
