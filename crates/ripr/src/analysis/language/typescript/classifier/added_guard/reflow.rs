@@ -5,6 +5,17 @@
 use super::*;
 use oxc_ast::ast::{IfStatement, ReturnStatement};
 
+/// The probe filter and both parsed guard prefixes must agree on where
+/// leading block comments end. Stop at the first token outside a comment.
+pub(super) fn after_block_comments(text: &str) -> Option<&str> {
+    let mut code = text.trim_start();
+    while let Some(comment) = code.strip_prefix("/*") {
+        let (_, rest) = comment.split_once("*/")?;
+        code = rest.trim_start();
+    }
+    Some(code)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Edit {
     pub start: usize,
@@ -61,7 +72,7 @@ impl Edit {
                 .get(..branch.span.start as usize)?
                 .rsplit('\n')
                 .next()?;
-            if !trivia(preceding)
+            if !after_block_comments(preceding)?.is_empty()
                 || branch.alternate.is_some()
                 || line(branch.span.start) != self.start
                 || line(branch.test.span().end) != self.start

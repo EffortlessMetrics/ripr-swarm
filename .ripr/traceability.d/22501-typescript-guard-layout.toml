@@ -11,6 +11,7 @@ tests = [
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::a_known_call_can_separate_constant_expressions_without_repair_advice",
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::comments_and_large_literals_do_not_make_an_unchanged_exit_an_edit",
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::a_leading_comment_keeps_the_current_guard_visible",
+  "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::consecutive_block_comments_do_not_restore_credit_for_the_same_exit",
 ]
 fixtures = [
   "fixtures/typescript_joined_guard",

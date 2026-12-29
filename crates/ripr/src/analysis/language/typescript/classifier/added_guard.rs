@@ -59,18 +59,21 @@ pub(in super::super) fn trivia(text: &str) -> bool {
 }
 
 impl<'a> Changes<'a> {
-    /// The usual line filter skips a leading block comment. A parsed guard
-    /// after it still needs an owner check before its return can be folded.
+    /// The usual line filter skips leading block comments. A parsed guard
+    /// after them still needs an owner check before its return can be folded.
     pub(in super::super) fn commented_header<'s>(
         &self,
         line: usize,
         text: &'s str,
     ) -> Option<&'s str> {
-        if self.reflow?.start != line || !matches!(self.sites.get(&line), Some(Site::Predicate)) {
+        if self.reflow?.start != line
+            || !matches!(self.sites.get(&line), Some(Site::Predicate))
+            || !text.trim_start().starts_with("/*")
+        {
             return None;
         }
-        let (_, code) = text.trim_start().strip_prefix("/*")?.split_once("*/")?;
-        code.trim_start().starts_with("if").then_some(code)
+        let code = reflow::after_block_comments(text)?;
+        code.starts_with("if").then_some(code)
     }
 
     pub(in super::super) fn new(

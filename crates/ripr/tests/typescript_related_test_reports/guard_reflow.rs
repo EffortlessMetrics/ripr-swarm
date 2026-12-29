@@ -236,3 +236,32 @@ fn a_leading_comment_keeps_the_current_guard_visible() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn consecutive_block_comments_do_not_restore_credit_for_the_same_exit() -> Result<(), String> {
+    for (previous, current) in [
+        ("", "/* a */ /* b */ "),
+        ("/* a *//* b */", ""),
+        ("/* a */ /* b */ ", "/**/ /* b *//* c */"),
+    ] {
+        let old_inline = format!("  {previous}if (v > 10) return 1;");
+        let new_block = format!("  {current}if (v > 11) {{\n    return 1;\n  }}");
+        let above = predicate(&old_inline, &new_block, "0", "expect(f(12)).toBe(1);")?;
+        no_credit(&above);
+        assert_eq!(
+            above["typescript_repair_packet"]["assertion_shape"],
+            "expect(f(11)).toBe(expected)"
+        );
+        let old_block = format!("  {previous}if (v > 10) {{\n    return 1;\n  }}");
+        let new_inline = format!("  {current}if (v > 11) return 1;");
+        let below = predicate(&old_block, &new_inline, "0", "expect(f(10)).toBe(0);")?;
+        no_credit(&below);
+        no_packet(&below);
+        for (old, new) in [(&old_inline, &new_block), (&old_block, &new_inline)] {
+            let split = predicate(old, new, "0", "expect(f(11)).toBe(0);")?;
+            assert_eq!(split["classification"], "exposed", "{split}");
+            no_packet(&split);
+        }
+    }
+    Ok(())
+}
