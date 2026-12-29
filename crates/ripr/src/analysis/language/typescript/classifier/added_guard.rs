@@ -514,9 +514,10 @@ fn bound<'a>(test: &Expression<'_>, name: &str, source: &'a str) -> Option<&'a s
     Some(raw)
 }
 
-/// Evaluate the parsed Number literal, including grouping, erased
-/// TypeScript annotations and unary signs. No string coercion.
-fn scalar(expr: &Expression<'_>) -> Option<f64> {
+/// Read the syntax of a Number literal, including grouping, erased
+/// TypeScript annotations and unary signs. Identical syntax can establish
+/// an unchanged arm even outside the evaluator's supported range.
+fn literal_number(expr: &Expression<'_>) -> Option<f64> {
     use oxc_ast::ast::UnaryOperator;
     let (sign, value) = match expr.get_inner_expression() {
         Expression::UnaryExpression(unary) => {
@@ -532,7 +533,11 @@ fn scalar(expr: &Expression<'_>) -> Option<f64> {
     let Expression::NumericLiteral(value) = value else {
         return None;
     };
-    safe(value.value).then_some(sign * value.value)
+    Some(sign * value.value)
+}
+
+fn scalar(expr: &Expression<'_>) -> Option<f64> {
+    literal_number(expr).filter(|value| safe(*value))
 }
 
 impl Guard {
@@ -752,7 +757,9 @@ impl Guard {
             // condition or tail cannot turn that exit back into an edit.
             let unresolved = || old_test.map(|_| (None, BTreeMap::new(), true, sync));
             if let Some(old) = old_test
-                && (!prefix.is_empty() || bound(old, names[0], &previous).is_none())
+                && (!prefix.is_empty()
+                    || !reflow::constant_limit(old, names[0])
+                    || !reflow::constant_limit(&branch.test, names[0]))
             {
                 return unresolved();
             }
@@ -762,7 +769,7 @@ impl Guard {
             };
             let before = match (prior, prefix) {
                 ([], []) => before,
-                ([_], []) if old_test.is_some() => before,
+                ([_], []) if old_test.is_some() => before.get_inner_expression(),
                 ([Statement::VariableDeclaration(old)], [Statement::VariableDeclaration(new)])
                     if old.kind == oxc_ast::ast::VariableDeclarationKind::Const
                         && old.span.source_text(&previous) == new.span.source_text(source) =>
@@ -782,15 +789,21 @@ impl Guard {
                 _ => return None,
             };
             let after = ret.argument.as_ref()?;
+            // The unchanged literal may have an erased TypeScript annotation.
+            let after = if old_test.is_some() {
+                after.get_inner_expression()
+            } else {
+                after
+            };
             if !pure(before, 0) || !pure(after, 0) {
                 return unresolved();
             }
-            let Some((name, raw)) = names
+            let literal = names
                 .iter()
-                .find_map(|name| Some((name, bound(&branch.test, name, source)?)))
-            else {
-                return unresolved();
-            };
+                .find_map(|name| Some((name, bound(&branch.test, name, source)?)));
+            if old_test.is_none() && literal.is_none() {
+                return None;
+            }
             let mut example = None;
             let results = |inputs: &[u64]| {
                 let (fallthrough, new) =
@@ -805,7 +818,10 @@ impl Guard {
             };
             if primary
                 && suggest
-                && old_test.is_none_or(|old| reflow::can_suggest(old, branch))
+                && let Some((name, raw)) = literal
+                && old_test.is_none_or(|old| {
+                    bound(old, name, &previous).is_some() && reflow::can_suggest(old, branch)
+                })
                 && let Some(n) = boundary_input::integer_literal(raw)
             {
                 example = examples(&params.items[0], source, n)

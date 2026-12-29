@@ -27,12 +27,12 @@ impl Edit {
             && start.checked_add(2) == Some(close.line)
             && old.iter().all(|row| row.new_side_line == start)
             && new.iter().all(|row| row.new_side_line == row.line)
-            && inline.text.trim_start().starts_with("if")
+            && inline.text.contains("if")
             && inline.text.contains("return")
-            && header.text.trim_start().starts_with("if")
+            && header.text.contains("if")
             && header.text.contains('{')
-            && arm.text.trim_start().starts_with("return")
-            && close.text.trim_start().starts_with('}'))
+            && arm.text.contains("return")
+            && close.text.contains('}'))
         .then_some(Self {
             start,
             old_end: old.last()?.line,
@@ -57,7 +57,12 @@ impl Edit {
             let line = |offset: u32| base + lines.line_for_offset(offset as usize) - 1;
             let ret = sole_return(branch)?;
             compared_with(&branch.test, parameter)?;
-            if branch.alternate.is_some()
+            let preceding = text
+                .get(..branch.span.start as usize)?
+                .rsplit('\n')
+                .next()?;
+            if !trivia(preceding)
+                || branch.alternate.is_some()
                 || line(branch.span.start) != self.start
                 || line(branch.test.span().end) != self.start
                 || line(branch.span.end) != end
@@ -66,7 +71,7 @@ impl Edit {
                 return None;
             }
             let value = ret.argument.as_ref()?;
-            scalar(value)?;
+            literal_number(value)?;
             Some(value.span())
         };
         let end = if self.old_end == self.start {
@@ -89,6 +94,20 @@ pub(super) fn sole_return<'a, 'b>(branch: &'b IfStatement<'a>) -> Option<&'b Ret
         },
         _ => None,
     }
+}
+
+/// A call with a known argument can also be checked against an expression
+/// such as 5 + 5. Require a finite Number with no ambient bindings or calls.
+/// This evidence never supplies a replacement argument.
+pub(super) fn constant_limit(test: &Expression<'_>, name: &str) -> bool {
+    let Some(limit) = compared_with(test, name) else {
+        return false;
+    };
+    pure(limit, 0)
+        && matches!(
+            literal_eval::evaluate(limit, &literal_eval::Env::new(), 0),
+            Some(literal_eval::Val::Num(n)) if safe(n)
+        )
 }
 
 /// Keep the existing repair scope for a moved literal on a braced header.

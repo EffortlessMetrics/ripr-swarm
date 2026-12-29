@@ -174,3 +174,48 @@ fn comments_on_the_braces_preserve_the_pair() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_known_call_can_separate_constant_expressions_without_repair_advice() -> Result<(), String> {
+    let old = "  if (v > 5 + 5) return 1;";
+    let new = "  if (v > 5 + 6) {\n    return 1;\n  }";
+    for (from, to) in [(old, BRACED), (INLINE, new), (old, new)] {
+        let f = predicate(from, to, "0", "expect(f(11)).toBe(0);")?;
+        assert_eq!(f["classification"], "exposed", "{f}");
+        no_packet(&f);
+    }
+    let old = INLINE.replace("return 1;", "return 1 as const;");
+    let new = BRACED.replace("return 1;", "return 1 as const;");
+    let f = predicate(&old, &new, "0", "expect(f(11)).toBe(0);")?;
+    assert_eq!(f["classification"], "exposed", "{f}");
+    no_packet(&f);
+    let indirect = "  if (v > Math.floor(10)) return 1;";
+    let f = predicate(indirect, BRACED, "0", "expect(f(11)).toBe(0);")?;
+    no_credit(&f);
+    no_packet(&f);
+    Ok(())
+}
+
+#[test]
+fn comments_and_large_literals_do_not_make_an_unchanged_exit_an_edit() -> Result<(), String> {
+    let below = "expect(f(10)).toBe(0);";
+    let block = "  if (v > 10) {\n    /* kept */ return 1;\n  }";
+    let inline = "  if (v > 11) return 1;";
+    no_credit(&predicate(block, inline, "0", below)?);
+    let f = predicate(block, inline, "0", "expect(f(11)).toBe(0);")?;
+    assert_eq!(f["classification"], "exposed", "{f}");
+    no_packet(&f);
+    let old = INLINE.replace("return 1;", "return 9007199254740992;");
+    let new = BRACED.replace("return 1;", "return 9007199254740992;");
+    let old_block = new.replace("v > 11", "v > 10");
+    let new_inline = old.replace("v > 10", "v > 11");
+    for (a, b, test) in [
+        (&old, &new, "expect(f(12)).toBe(9007199254740992);"),
+        (&old_block, &new_inline, below),
+    ] {
+        let f = predicate(a, b, "0", test)?;
+        no_credit(&f);
+        no_packet(&f);
+    }
+    Ok(())
+}

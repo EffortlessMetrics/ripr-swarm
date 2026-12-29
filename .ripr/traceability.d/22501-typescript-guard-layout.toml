@@ -8,8 +8,13 @@ tests = [
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::a_changed_arm_keeps_its_own_observation",
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::recognizing_the_same_exit_does_not_require_a_computable_input",
   "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::comments_on_the_braces_preserve_the_pair",
+  "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::a_known_call_can_separate_constant_expressions_without_repair_advice",
+  "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::comments_and_large_literals_do_not_make_an_unchanged_exit_an_edit",
 ]
-fixtures = ["fixtures/typescript_reflowed_guard"]
+fixtures = [
+  "fixtures/typescript_joined_guard",
+  "fixtures/typescript_reflowed_guard",
+]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs",
   "crates/ripr/src/analysis/language/typescript/classifier/added_guard.rs",

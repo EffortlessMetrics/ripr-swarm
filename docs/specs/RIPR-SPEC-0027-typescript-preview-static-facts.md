@@ -755,9 +755,11 @@ using an ordering operator. An edited return or a second edit keeps its
 own analysis.
 
 Use the actual conditions of both revisions and the assertion checks above.
-An earlier statement, a bound outside the supported decimal syntax, or
-an unevaluated tail can leave the comparison unresolved. None makes the
-unchanged arm an independent edit.
+For a real assertion each bound can also be a pure numeric constant
+expression, such as `5 + 5`, evaluated without bindings. A repair example
+still needs two supported decimal literals. An earlier statement, an
+unsafe number, a call or an unevaluated tail can leave the comparison
+unresolved. None makes the unchanged arm an independent edit.
 For `v > 10` becoming `v > 11`, a test at 12 takes the same exit twice.
 A test at 11 can distinguish the two returns. For `v >= 10` becoming
 `v >= 11`, the separating integer is 10. Only a moved limit on a braced
