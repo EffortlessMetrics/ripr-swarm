@@ -144,6 +144,8 @@ mod const_reader_repair_start;
 mod constant_tail_cfg_twin;
 #[path = "constant_tail_propagation.rs"]
 mod constant_tail_propagation;
+#[path = "constructor_cochange_invisibility_22396.rs"]
+mod constructor_cochange_invisibility_22396;
 #[path = "context_json_schema.rs"]
 mod context_json_schema;
 #[path = "context_packet_totals.rs"]
