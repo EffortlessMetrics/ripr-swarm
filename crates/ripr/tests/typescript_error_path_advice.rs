@@ -446,7 +446,7 @@ fn a_changed_literal_rejection_avoids_exact_value_equality_advice() -> Result<()
         (
             AVA,
             "t.true(Boolean(await load().catch((error) => error)))",
-            "t.throwsAsync",
+            "any: true",
         ),
     ] {
         let (_repo, _, finding) = check_error_path_repo(

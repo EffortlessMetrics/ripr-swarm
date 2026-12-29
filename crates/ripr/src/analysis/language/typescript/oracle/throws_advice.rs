@@ -422,7 +422,7 @@ pub(crate) fn error_path_recommendation(
                 " Use a validation function with `assert.throws` or awaited `assert.rejects`."
             }
             ThrowsAdviceForm::Ava => {
-                " Inspect the error returned by `t.throws` or awaited `t.throwsAsync`."
+                " Inspect the error returned by `t.throws` or awaited `t.throwsAsync`; for a primitive string rejection use `{ any: true }` and compare the reason or message for equality."
             }
             ThrowsAdviceForm::Other => " Use the related test's assertion library.",
             ThrowsAdviceForm::Jest => {
