@@ -69,12 +69,12 @@ fn analyze_output(definition: &str, body: &str) -> Result<CheckOutput, String> {
 #[test]
 fn a_rebound_equality_supplies_no_match_arm_discriminator() -> Result<(), String> {
     const REBOUND: &str =
-        include_str!("../../../fixtures/rust_match_arm_rebound_assert_eq/input/src/lib.rs");
+        include_str!("../../../../fixtures/rust_match_arm_rebound_assert_eq/input/src/lib.rs");
     const STANDARD: &str = include_str!(
-        "../../../fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/unselected-match-arm/src/lib.rs"
+        "../../../../fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/unselected-match-arm/src/lib.rs"
     );
     const LATE: &str = include_str!(
-        "../../../fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/late-assert-eq-definition-match-arms/src/lib.rs"
+        "../../../../fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/late-assert-eq-definition-match-arms/src/lib.rs"
     );
     const LARGE_CALL: &str = "assert_eq!(price_cents(Size::Large), 500)";
     let mixed = REBOUND.replace(LARGE_CALL, &format!("::std::{LARGE_CALL}"));
@@ -89,12 +89,12 @@ fn a_rebound_equality_supplies_no_match_arm_discriminator() -> Result<(), String
         std::fs::write(root.0.join("src/lib.rs"), source).map_err(|e| e.to_string())?;
         std::fs::write(
             root.0.join("Cargo.toml"),
-            include_str!("../../../fixtures/rust_match_arm_rebound_assert_eq/input/Cargo.toml"),
+            include_str!("../../../../fixtures/rust_match_arm_rebound_assert_eq/input/Cargo.toml"),
         )
         .map_err(|e| e.to_string())?;
         std::fs::write(
             &patch,
-            include_str!("../../../fixtures/rust_match_arm_rebound_assert_eq/diff.patch"),
+            include_str!("../../../../fixtures/rust_match_arm_rebound_assert_eq/diff.patch"),
         )
         .map_err(|e| e.to_string())?;
         let output = check_workspace(CheckInput {
