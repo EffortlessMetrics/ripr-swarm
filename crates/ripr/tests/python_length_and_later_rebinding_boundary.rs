@@ -740,6 +740,101 @@ fn a_failing_setup_is_not_a_length_witness() -> Result<(), String> {
 }
 
 #[test]
+fn a_computed_decorator_can_replace_the_length_reader() -> Result<(), String> {
+    for prefix in [
+        "@(lambda f: lambda xs: 'small')\n",
+        "adapters = [lambda f: lambda xs: 'small']\n@adapters[0]\n",
+    ] {
+        let start = prefix.lines().count() + 2;
+        let diff = format!(
+            "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -{start},2 +{start},2 @@\n-    ys = list(xs)\n-    if len(ys) > 1:\n+    ys = xs[1:]\n+    if len(ys) > 2:\n"
+        );
+        let body = owner(&["ys = xs[1:]"], "if len(ys) > 2:");
+        let rows = findings_of(
+            &format!("{prefix}{body}"),
+            &diff,
+            &asserts(&[("[1, 2]", "small")]),
+        )?;
+        let found = rows
+            .iter()
+            .find(|f| f["probe"]["family"] == "predicate" && f["probe"]["line"] == start + 1)
+            .ok_or("missing decorated condition")?;
+        assert_eq!(class(found), "weakly_exposed", "{prefix}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_replaced_test_cannot_pin_a_changed_length_input() -> Result<(), String> {
+    let old = ["ys = list(xs)", "if len(ys) > 1:"];
+    let suffix = ["ys = xs[1:]", "if len(ys) > 2:"];
+    let copy = ["ys = tuple(xs)", "if len(ys) > 2:"];
+    let test = asserts(&[("[1, 2]", "small")]);
+    let decorated = [
+        format!("@(lambda f: lambda: None)\n{test}"),
+        format!("def wrap(f): return lambda: None\n\n@wrap\n{test}"),
+        "import unittest\n\nclass TestPick(unittest.TestCase):\n    @(lambda f: lambda self: None)\n    def test_pick(self):\n        self.assertEqual(pick([1, 2]), 'small')\n".into(),
+    ];
+    for after in [suffix, copy] {
+        for tests in &decorated {
+            let found = changed_length_input(&old, &after, tests)?;
+            assert_eq!(class(&found), "weakly_exposed", "{tests}");
+        }
+        let active = format!("@pytest.mark.skipif(False, reason='active')\n{test}");
+        let found = changed_length_input(&old, &after, &active)?;
+        assert_eq!(class(&found), "exposed");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_changed_setup_must_bind_names_before_using_them() -> Result<(), String> {
+    let suffix = ["ys = xs[1:]", "if len(ys) > 2:"];
+    let test = asserts(&[("[1, 2]", "small")]);
+    for (first, second, expected) in [
+        ("print(n)", "n = len(xs)", "weakly_exposed"),
+        ("print(f'count={n}')", "n = len(xs)", "weakly_exposed"),
+        ("n = len(xs)", "print(n)", "exposed"),
+        ("n = len(xs)", "print(f'count={n}')", "exposed"),
+    ] {
+        let before = [first, second, "ys = list(xs)", "if len(ys) > 1:"];
+        for (a, b) in [(&before[..], &suffix[..]), (&suffix[..], &before[..])] {
+            let found = changed_length_input(a, b, &test)?;
+            assert_eq!(class(&found), expected, "{a:?} -> {b:?}");
+        }
+    }
+    for (copy, expected) in [
+        ("[str(str) for str in xs]", "weakly_exposed"),
+        ("[str(x) for x in xs]", "exposed"),
+    ] {
+        let source = format!("ys = {copy}");
+        let before = [source.as_str(), "if len(ys) > 1:"];
+        let found = changed_length_input(&before, &suffix, &test)?;
+        assert_eq!(class(&found), expected, "{copy}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_length_after_sorting_needs_comparable_items() -> Result<(), String> {
+    let old = ["ys = sorted(xs)", "if len(ys) > 1:"];
+    for after in [
+        ["ys = sorted(xs)", "if len(ys) > 2:"],
+        ["ys = xs[1:]", "if len(ys) > 2:"],
+    ] {
+        for (input, expected) in [
+            ("[1, 2]", "exposed"),
+            ("['b','a']", "exposed"),
+            ("[1, 'a']", "weakly_exposed"),
+        ] {
+            let found = changed_length_input(&old, &after, &asserts(&[(input, "small")]))?;
+            assert_eq!(class(&found), expected, "{input} with {after:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn an_unknown_earlier_comparison_does_not_mean_fallthrough() -> Result<(), String> {
     let after = ["ys = xs[1:]", "if len(ys) > 2:"];
     for (earlier, expected) in [

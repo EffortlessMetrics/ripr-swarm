@@ -90,10 +90,7 @@ pub(super) fn never_runs(test: &PythonTest) -> Option<&str> {
     {
         return None;
     }
-    let wrapped = test
-        .activation_controls
-        .iter()
-        .any(|control| control.name == WRAPPING_DECORATOR);
+    let wrapped = has_wrapping_decorator(test);
     effective_controls(test)
         .find(|control| match (control.name.as_str(), control.site) {
             ("pytest.skip", _) => true,
@@ -523,6 +520,13 @@ const REPLACED_CHECK: &str = "test class that replaces the check or run method";
 /// Marks a test whose own decorators include one that is neither a pytest
 /// mark nor a unittest decorator; see [`with_wrapping_decorator_marker`].
 const WRAPPING_DECORATOR: &str = "test decorator that may replace the marked function";
+
+/// A wrapper may run a different body even when the runner collects the test.
+pub(super) fn has_wrapping_decorator(test: &PythonTest) -> bool {
+    test.activation_controls
+        .iter()
+        .any(|control| control.name == WRAPPING_DECORATOR)
+}
 
 /// Add [`WRAPPING_DECORATOR`] beside a test's own controls when one of its
 /// decorators is not a pytest mark or unittest decorator (or cannot be read).

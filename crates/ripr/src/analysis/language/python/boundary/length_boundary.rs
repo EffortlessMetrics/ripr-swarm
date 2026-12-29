@@ -221,6 +221,8 @@ struct LengthGuard {
     parameter: String,
     /// For a paired comparison only, a leading `ys = xs[n:]` drops up to n items.
     suffix_start: Option<usize>,
+    /// A leading sorted copy also requires comparable items on this call.
+    sorts: bool,
     /// The return selected by a false or true comparison in this version.
     returns: Option<[super::super::doctest_eval::Value; 2]>,
     /// Each condition on the way to the changed one, and the result it must
@@ -341,6 +343,7 @@ impl LengthGuard {
         let suffix = paired
             .then(|| changed_input::suffix(function, condition, &new.name))
             .flatten();
+        let mut sorts = false;
         let parameter = if let Some((input, _)) = suffix {
             parameters.contains(&input).then_some(input)?
         } else if parameters.contains(&new.name.as_str()) {
@@ -359,6 +362,12 @@ impl LengthGuard {
                 if mentions(source.get(start..build.end)?, &[&new.name]) != 1 {
                     return None;
                 }
+                sorts = build.sorts
+                    && matches!(
+                        below_docstring(&function.body),
+                        [Stmt::Assign(_), Stmt::If(guard), ..]
+                            if guard.test.range() == condition.range()
+                    );
             }
             build.parameter
         };
@@ -418,9 +427,16 @@ impl LengthGuard {
                     .iter()
                     .any(|method| module_bindings.may_assign_attribute(method))
         };
-        let reports = |value: &Expr| only_reports(value, &names, &reporter);
+        let reports = |value: &Expr| {
+            // For a changed producer the report itself must be reached and
+            // complete. A logger may require arguments or be replaced.
+            let known = |name: &str| reporter(name) && (!paired || name == "print");
+            let ready =
+                |name: &str| !paired || changed_input::assigned_before(function, value, name);
+            only_reports(value, &names, &known, &ready)
+        };
         // Below the condition the name may hold another value.
-        let reports_below = |value: &Expr| only_reports(value, &[], &reporter);
+        let reports_below = |value: &Expr| only_reports(value, &[], &reporter, &|_| true);
         let above_the_fill = below_docstring(&function.body).first().zip(fill.as_ref());
         let length_of_none = above_the_fill.and_then(|(first, fill)| {
             let above = source.get(usize::from(first.range().start())..fill.start)?;
@@ -470,6 +486,7 @@ impl LengthGuard {
         Some(Self {
             parameter: parameter.to_string(),
             suffix_start: suffix.map(|(_, start)| start),
+            sorts,
             returns: paired
                 .then(|| changed_input::returns(function, condition))
                 .flatten(),
@@ -733,15 +750,21 @@ fn gets_logger(body: &[Stmt], name: &str) -> bool {
 /// not raise in practice (`logging` catches a bad format itself). An argument
 /// whose own string conversion raises is not told apart. `reporter` tells
 /// whether a name is `print` or such a logger.
-fn only_reports(value: &Expr, names: &[&str], reporter: &impl Fn(&str) -> bool) -> bool {
-    fn plain(expr: &Expr, names: &[&str]) -> bool {
+fn only_reports(
+    value: &Expr,
+    names: &[&str],
+    reporter: &impl Fn(&str) -> bool,
+    ready: &impl Fn(&str) -> bool,
+) -> bool {
+    fn plain(expr: &Expr, names: &[&str], ready: &impl Fn(&str) -> bool) -> bool {
         match expr {
-            Expr::Constant(_) | Expr::Name(_) => true,
+            Expr::Constant(_) => true,
+            Expr::Name(name) => ready(name.id.as_str()),
             Expr::JoinedStr(text) => text.values.iter().all(|part| match part {
                 Expr::FormattedValue(field) => {
-                    field.format_spec.is_none() && plain(&field.value, names)
+                    field.format_spec.is_none() && plain(&field.value, names, ready)
                 }
-                part => plain(part, names),
+                part => plain(part, names, ready),
             }),
             _ => measured_name(expr).is_some_and(|name| names.contains(&name)),
         }
@@ -758,7 +781,12 @@ fn only_reports(value: &Expr, names: &[&str], reporter: &impl Fn(&str) -> bool) 
         }
         _ => false,
     };
-    reports && call.keywords.is_empty() && call.args.iter().all(|argument| plain(argument, names))
+    reports
+        && call.keywords.is_empty()
+        && call
+            .args
+            .iter()
+            .all(|argument| plain(argument, names, ready))
 }
 
 /// A constant or an empty display.
@@ -823,7 +851,12 @@ fn is_plain_copy(value: &Expr, names: &[&str]) -> bool {
                 && generator.ifs.is_empty()
                 && !generator.is_async
                 && match copy.elt.as_ref() {
-                    Expr::Call(call) => only_argument(call, &["str"]) && is_item(&call.args[0]),
+                    // In `[str(str) for str in xs]` the item replaces the builtin.
+                    Expr::Call(call) => {
+                        item.id.as_str() != "str"
+                            && only_argument(call, &["str"])
+                            && is_item(&call.args[0])
+                    }
                     elt => is_item(elt),
                 }
         }
@@ -964,6 +997,7 @@ pub(super) fn can_leave(body: &[Stmt]) -> bool {
 struct Build<'a> {
     parameter: &'a str,
     end: usize,
+    sorts: bool,
 }
 
 fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
@@ -988,6 +1022,7 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
                     Some(Build {
                         parameter: iterable.id.as_str(),
                         end,
+                        sorts: false,
                     })
                 }
                 _ => None,
@@ -1001,6 +1036,7 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
                 Some(Build {
                     parameter: argument.id.as_str(),
                     end,
+                    sorts: function.id.as_str() == "sorted",
                 })
             }
             _ => None,

@@ -104,6 +104,21 @@ pub(super) fn suffix<'a>(
     Some((base.id.as_str(), integer(slice.lower.as_deref()?)?))
 }
 
+/// A print may read an earlier local count. A later or conditional
+/// assignment cannot establish it. The prefix check validates the RHS.
+pub(super) fn assigned_before(function: &ast::StmtFunctionDef, report: &Expr, name: &str) -> bool {
+    function
+        .body
+        .iter()
+        .take_while(|stmt| stmt.range().end() < report.range().start())
+        .any(|stmt| {
+            let Stmt::Assign(assign) = stmt else {
+                return false;
+            };
+            matches!(assign.targets.as_slice(), [Expr::Name(target)] if target.id.as_str() == name)
+        })
+}
+
 fn terminal(function: &ast::StmtFunctionDef) -> Option<(&ast::StmtIf, &Stmt)> {
     match function.body.as_slice() {
         [.., Stmt::If(guard), other @ Stmt::Return(_)] if guard.orelse.is_empty() => {
@@ -170,6 +185,19 @@ impl LengthGuard {
         if self.may_raise_on_fill && passes_none(row, &self.parameter) {
             return None;
         }
+        if self.sorts {
+            // A list of mixed strings and numbers can fail before len.
+            // Check the literal display, without trying to run the sort.
+            let items = row.elements.get(&self.parameter)?;
+            if items.len() != *row.lengths.get(&self.parameter)?
+                || !(items.iter().all(|s| s.parse::<i64>().is_ok())
+                    || items
+                        .iter()
+                        .all(|s| super::python_string_literal_value(s).is_some()))
+            {
+                return None;
+            }
+        }
         let length = row_length(row, &self.parameter, self.length_of_none)?
             .saturating_sub(self.suffix_start.unwrap_or(0));
         self.reached(length).then_some(length)
@@ -233,8 +261,9 @@ pub(super) fn evidence(
         || prior.class_path != owner.class_path
         || prior.owner_kind != owner.owner_kind
         || prior.parameters != owner.parameters
-        || !prior.decorators.is_empty()
-        || !owner.decorators.is_empty()
+        // Computed decorators have source ranges but may have no name.
+        || prior.decorator_lines.is_some()
+        || owner.decorator_lines.is_some()
     {
         return Some(result);
     }
@@ -242,9 +271,12 @@ pub(super) fn evidence(
     let (Some(before), Some(after)) = (before, current) else {
         return Some(result);
     };
-    // Sorting, an index read or a computed comprehension can fail before
-    // the comparison, even in a test that expects an ordinary return.
-    if before.parameter != after.parameter || before.may_raise_first || after.may_raise_first {
+    // An index read or a computed comprehension can fail before the
+    // comparison. A single leading sort is checked against each call.
+    if before.parameter != after.parameter
+        || before.may_raise_first && !before.sorts
+        || after.may_raise_first && !after.sorts
+    {
         return Some(result);
     }
     // Establish both bindings even for a supposedly length-preserving
@@ -254,7 +286,7 @@ pub(super) fn evidence(
             && super::added_flag::intact_bindings(
                 (function, previous.owners),
                 text,
-                &["len", "list", "tuple", "sorted", "str"],
+                &["len", "list", "tuple", "sorted", "str", "print"],
                 earlier,
             )
             .is_some()
@@ -274,6 +306,11 @@ pub(super) fn evidence(
         });
     if paired
         && !masked
+        && !before.sorts
+        && !after.sorts
+        && !candidates
+            .iter()
+            .any(|c| py::test_activation::has_wrapping_decorator(c.test))
         && before.suffix_start == after.suffix_start
         && before.length_of_none == after.length_of_none
         && before.earlier == after.earlier
@@ -292,6 +329,9 @@ pub(super) fn evidence(
     };
     let pin = |row: &CallRow, (a, b)| {
         let (test, expected) = pinned_value(owner, candidates, focus, row, Pin::ChangedLength)?;
+        if py::test_activation::has_wrapping_decorator(test) {
+            return None;
+        }
         Some((
             test,
             before.passes(a, &expected)?,

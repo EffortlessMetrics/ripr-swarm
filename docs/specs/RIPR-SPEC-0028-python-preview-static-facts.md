@@ -2730,9 +2730,14 @@ must be a nonnegative integer literal. The call must reach both comparisons,
 switch branches and have a direct equality assertion that distinguishes the
 selected literal returns. Other assertions in the test must pass on the
 same version. An unknown transformation on either side supplies no witness.
-A decorated function, a read before assignment, an unknown earlier comparison
-or a setup that can raise leaves the call unplaced. Even a copy that appears
-to preserve the length needs the original builtin on both versions.
+A decorator that may replace the test body or a decorated owner leaves the
+call unplaced, even if the decorator has no readable name. The same holds for
+a read before assignment, an unknown earlier comparison or a setup that can
+raise. A print of a local count needs its earlier assignment. A logging call
+can still prevent the comparison from running. Even a copy that appears to
+preserve the length needs the original builtin on both versions. A leading
+`ys = sorted(xs)` immediately before the guard can preserve a literal list
+or tuple's length when all items are simple integers or all are strings.
 A changed input has no single suggested boundary length. An unchanged length
 mapping and path keep the ordinary comparison reading unless the two branches
 can return the same literal. When Git leaves the old header under a different

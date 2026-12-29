@@ -10,6 +10,7 @@ code = [
   "crates/ripr/src/analysis/language/python/boundary/predicate_edit.rs",
   "crates/ripr/src/analysis/language/python/boundary/predicate_edit/equality_order.rs",
   "crates/ripr/src/analysis/language/python/classify.rs",
+  "crates/ripr/src/analysis/language/python/test_activation.rs",
   "crates/ripr/src/analysis/language/python/uncredited_bool_boundary.rs",
 ]
 tests = [
@@ -18,6 +19,10 @@ tests = [
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_changed_length_needs_a_check_that_can_see_the_result",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_unknown_old_or_new_length_cannot_use_the_other_versions_input",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_failing_setup_is_not_a_length_witness",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_computed_decorator_can_replace_the_length_reader",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_replaced_test_cannot_pin_a_changed_length_input",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_changed_setup_must_bind_names_before_using_them",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_changed_length_after_sorting_needs_comparable_items",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_unknown_earlier_comparison_does_not_mean_fallthrough",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_owner_and_both_copy_functions_must_keep_their_bindings",
   "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_changed_setup_that_keeps_the_length_preserves_the_boundary",
