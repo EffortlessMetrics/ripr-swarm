@@ -34,6 +34,7 @@ Start here:
   Changed behavior: if (n >= this.max) {
   Analyzer limit: ripr cannot establish the value of `this.max` when `handle` runs. The test may already use the boundary input
   Related test: test/m.test.ts:4 at (the preview adapter could not confirm that this assertion observes the changed behavior)
+  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change
   Next step: Check the value of `this.max` when `handle` runs, then compare what the existing assertion sees on both versions
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `handle`
