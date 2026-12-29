@@ -156,3 +156,119 @@ fn zero_test_modules_is_not_a_pass() -> Result<(), String> {
     assert!(error.contains("zero subjects is not a pass"), "{error}");
     Ok(())
 }
+
+#[test]
+fn perl_step_areas_must_cover_every_perl_named_test() -> Result<(), String> {
+    let mut files = sources(&[
+        ("analysis/language/perl/facts.rs", "pub fn read() {}\n"),
+        ("cli/commands.rs", "fn perl_command() {}\n"),
+        ("analysis/language/perl.rs", "#[cfg(test)] mod tests;"),
+        ("app.rs", "#[cfg(test)] mod tests;"),
+        ("config.rs", "#[cfg(test)] mod tests;"),
+        (
+            "lib.rs",
+            r#"#[cfg(test)] #[path = "domain/cases.rs"] mod perl_checks;"#,
+        ),
+        ("output/json.rs", "#[cfg(test)] mod tests;"),
+        ("lsp.rs", "#[cfg(test)] mod tests;"),
+    ]);
+    let mut add = |path: &str, body: &str| {
+        files.insert(path.to_string(), gated(&area_for(path), body));
+    };
+    // Rust uses declared names, including #[path] mounts and names after a
+    // comment. A declaration quoted in a comment or string must not count.
+    add(
+        "analysis/language/perl/tests.rs",
+        "#[test]\nfn reads() {}\n",
+    );
+    add(
+        "output/json/tests.rs",
+        "#[test]\nfn renders_perl_card() {}\n",
+    );
+    add(
+        "app/tests.rs",
+        "mod perl_cases {\n    #[test]\n    fn one() {}\n}\n",
+    );
+    add("domain/cases.rs", "#[test] fn handles_extension() {}");
+    add("config/tests.rs", "#[test] fn /* why */ handles_perl() {}");
+    add(
+        "lsp/tests.rs",
+        "// fn fake_perl()\n#[test]\nfn opens() { let _ = \"fn fake_perl()\"; }\n",
+    );
+    let areas = |value: &str| perl_step_areas(&format!("env:\n  RIPR_LIB_TEST_AREAS: {value}\n"));
+
+    let findings = area_findings(&files, &shared(&[]))?;
+    assert!(findings.violations.is_empty(), "{findings:?}");
+    let complete = areas("analysis::language::perl,app,config,domain,output")?;
+    assert_eq!(
+        perl_step_violations(&findings.perl_areas, &complete)?,
+        Vec::<String>::new()
+    );
+
+    for missing in &complete {
+        let mut partial = complete.clone();
+        partial.remove(missing);
+        let violations = perl_step_violations(&findings.perl_areas, &partial)?;
+        assert_eq!(violations.len(), 1, "{missing}: {violations:?}");
+        assert!(
+            violations[0].contains(&format!("add `{missing}` to the step's")),
+            "{violations:?}"
+        );
+    }
+
+    let mut wider = complete;
+    wider.insert("lsp".to_string());
+    let extra = perl_step_violations(&findings.perl_areas, &wider)?;
+    assert_eq!(extra.len(), 1, "{extra:?}");
+    assert!(extra[0].contains("lib-test area `lsp`"), "{extra:?}");
+    Ok(())
+}
+
+#[test]
+fn perl_step_requires_the_parent_gate_of_an_ungated_child() -> Result<(), String> {
+    for (declaration, child) in [
+        ("mod cases;", "app/tests/cases.rs"),
+        (r#"#[path = "mounted.rs"] mod cases;"#, "app/mounted.rs"),
+    ] {
+        let mut files = sources(&[
+            ("lib.rs", "mod app;"),
+            ("app.rs", "#[cfg(test)] mod tests;"),
+            (child, "#[test] fn handles_perl() {}"),
+        ]);
+        files.insert("app/tests.rs".to_string(), gated("app", declaration));
+
+        let findings = area_findings(&files, &shared(&[]))?;
+        assert!(findings.violations.is_empty(), "{findings:?}");
+        let missing = perl_step_violations(&findings.perl_areas, &BTreeSet::new())?;
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(missing[0].contains(child), "{missing:?}");
+        assert!(
+            missing[0].contains("add `app` to the step's"),
+            "{missing:?}"
+        );
+        let complete = BTreeSet::from(["app".to_string()]);
+        assert!(perl_step_violations(&findings.perl_areas, &complete)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn perl_step_areas_come_from_exactly_one_line() {
+    let two = "RIPR_LIB_TEST_AREAS: a\nRIPR_LIB_TEST_AREAS: b\n";
+    for (workflow, reason) in [
+        ("run: cargo test\n", "on exactly one"),
+        (two, "on exactly one"),
+        ("RIPR_LIB_TEST_AREAS:\n", "names no area"),
+    ] {
+        let refused = perl_step_areas(workflow);
+        assert!(
+            matches!(&refused, Err(text) if text.contains(reason)),
+            "{workflow:?}: {refused:?}"
+        );
+    }
+    let empty = perl_step_violations(&BTreeMap::new(), &shared(&["app"]));
+    assert!(
+        matches!(&empty, Err(text) if text.contains("zero Perl-named tests")),
+        "{empty:?}"
+    );
+}
