@@ -2203,7 +2203,10 @@ impl TypeScriptAdapter {
                 {
                     continue;
                 }
-                if !is_probe_candidate(added.line, &added.text) {
+                let commented_header = guard_changes
+                    .as_ref()
+                    .and_then(|changes| changes.commented_header(added.line, &added.text));
+                if !is_probe_candidate(added.line, commented_header.unwrap_or(&added.text)) {
                     continue;
                 }
                 if wrapped_header_lines.contains(&added.line) || renamed_lines.contains(&added.line)
@@ -2411,6 +2414,16 @@ impl TypeScriptAdapter {
                                 .collect();
                             context
                         });
+                        // #22501: only the verified split/join may retain this
+                        // header. Keep the full source line for the finding.
+                        if commented_header.is_some()
+                            && !context
+                                .added_guard
+                                .as_ref()
+                                .is_some_and(|guard| guard.reflowed)
+                        {
+                            return None;
+                        }
                         classify_resolved_owner(
                             &changed.path,
                             added.line,

@@ -12482,6 +12482,15 @@ pub(crate) fn classify_resolved_owner(
     alias_unavailable: Option<&TsAliasMapLoadGap>,
     ast_shape: Option<TypeScriptProbeShape>,
 ) -> Option<Finding> {
+    // #22501: the two parsed guards share one literal arm. Its line and
+    // any unpaired old line describe the same current predicate.
+    if context.added_guard.as_ref().is_some_and(|guard| {
+        guard.reflowed
+            && guard.contains(line)
+            && (context.deleted_line.is_some() || !guard.predicate(line))
+    }) {
+        return None;
+    }
     // #17532: a module mock applies only to its own test file (and setup
     // files), so the `mocked_module` limit is file-scoped in `mock_scope`.
     // #20478: a changed `throw` behind an unchanged one-line guard is read
@@ -13794,6 +13803,7 @@ fn classify_resolved_owner_once(
     let exact_return_observer = if strong_oracle_present
         && probe_shape.specific
         && probe_shape.family == ProbeFamily::Predicate
+        && !predicate_guard.is_some_and(|guard| guard.reflowed)
         && !ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
         && lookup_change.is_none()
     {
@@ -14506,11 +14516,19 @@ fn classify_resolved_owner_once(
             && let Some(guard) = predicate_guard
             && guard.example.is_some()
         {
-            format!(
-                "No exact assertion on `{}` is shown to separate the added guard from the previous return. For example, `{}` enters the guard and gives different results.",
-                owner.name,
-                guard.label()
-            )
+            if guard.reflowed {
+                format!(
+                    "No exact assertion on `{}` is shown to distinguish the two conditions. For example, `{}` gives different results.",
+                    owner.name,
+                    guard.label()
+                )
+            } else {
+                format!(
+                    "No exact assertion on `{}` is shown to separate the added guard from the previous return. For example, `{}` enters the guard and gives different results.",
+                    owner.name,
+                    guard.label()
+                )
+            }
         } else if boundary_witnessed {
             ts_observation_guard_limitation(
                 &probe_shape,
@@ -14960,17 +14978,30 @@ fn classify_resolved_owner_once(
         {
             // #21930: the return in the new arm can have a separate finding.
             // Entering it alone establishes no difference in observed output.
-            let reason = format!(
-                "An input on which an exact assertion distinguishes the new guarded return in `{}` from the previous result is unconfirmed.",
-                owner.name
-            );
+            let (shape, reason) = if guard.reflowed {
+                (
+                    "changed_return_guard",
+                    format!(
+                        "No exact assertion on `{}` is shown to distinguish the results of the two guards.",
+                        owner.name
+                    ),
+                )
+            } else {
+                (
+                    "added_return_guard",
+                    format!(
+                        "An input on which an exact assertion distinguishes the new guarded return in `{}` from the previous result is unconfirmed.",
+                        owner.name
+                    ),
+                )
+            };
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;
             verdict.discriminate_state = StageState::Unknown;
             verdict.missing = vec![reason.clone()];
             infection = Some(TsInfectionVerdict {
                 state: StageState::Unknown,
-                shape: "added_return_guard",
+                shape,
                 summary: reason,
             });
         } else if let Some(unused) = unused_default {
@@ -15325,9 +15356,15 @@ fn classify_resolved_owner_once(
         {
             facts = vec![MissingDiscriminatorFact::equality_spelled(
                 guard.label().to_owned(),
-                format!(
-                    "This input enters the guard at line {line} and separates the guarded and previous returns."
-                ),
+                if guard.reflowed {
+                    format!(
+                        "The two conditions at line {line} give different return values for this input."
+                    )
+                } else {
+                    format!(
+                        "This input enters the guard at line {line} and separates the guarded and previous returns."
+                    )
+                },
                 flow_sink.clone(),
             )];
         }
@@ -15819,7 +15856,11 @@ fn classify_resolved_owner_once(
     {
         step
     } else if guard_observer.is_some() && class == ExposureClass::Exposed {
-        "TypeScript preview advisory: verify the assertion checks a result that differs when the new guard runs.".to_string()
+        if predicate_guard.is_some_and(|guard| guard.reflowed) {
+            "TypeScript preview advisory: verify the assertion distinguishes the two guard conditions.".to_string()
+        } else {
+            "TypeScript preview advisory: verify the assertion checks a result that differs when the new guard runs.".to_string()
+        }
     } else if let Some(guard) = guard
         && !guard.predicate(line)
         && guard.example.is_some()

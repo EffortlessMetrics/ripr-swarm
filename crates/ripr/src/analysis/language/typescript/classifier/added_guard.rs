@@ -1,12 +1,14 @@
 //! #21930. Deleting exactly one newly inserted early return recovers the
 //! previous body. An input must select that return and separate its value
 //! from the unchanged fall-through. The suggested input is only an example.
+//! When the same exit gains or loses braces (#22501), evaluate both tests.
 
 use super::*;
 
 mod assertions;
 mod bindings;
 mod mixed;
+mod reflow;
 use super::super::added_guard_witness;
 pub(in super::super) use assertions::setup_may_block;
 use oxc_ast::ast::BinaryExpression;
@@ -18,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(in super::super) struct Guard {
     sites: BTreeMap<usize, Site>,
+    pub(in super::super) reflowed: bool,
     pub(super) return_only: bool,
     pub(super) example: Option<(String, i64)>,
     observations: BTreeMap<assertions::TestKey, usize>,
@@ -37,6 +40,7 @@ pub(in super::super) struct Changes<'a> {
     sites: BTreeMap<usize, Site>,
     added: BTreeSet<usize>,
     removed: BTreeSet<usize>,
+    reflow: Option<reflow::Edit>,
     originals: BTreeMap<String, (Export, String)>,
     setup: assertions::Setup,
     alternate: Option<(bindings::Binding, bindings::Binding)>,
@@ -55,19 +59,37 @@ pub(in super::super) fn trivia(text: &str) -> bool {
 }
 
 impl<'a> Changes<'a> {
+    /// Reconsider only lines skipped by the ordinary probe filter. A
+    /// visible header must survive even when a changed arm prevents folding.
+    pub(in super::super) fn commented_header<'s>(
+        &self,
+        line: usize,
+        text: &'s str,
+    ) -> Option<&'s str> {
+        if self.reflow?.start != line
+            || !matches!(self.sites.get(&line), Some(Site::Predicate))
+            || !should_ignore_typescript_changed_line(text)
+        {
+            return None;
+        }
+        let code = reflow::after_block_comments(text)?;
+        code.starts_with("if").then_some(code)
+    }
+
     pub(in super::super) fn new(
         changed: &ChangedFile,
         source: &str,
         blocked_by_setup: &'a BTreeSet<PathBuf>,
         paired: impl Fn(usize) -> bool,
     ) -> Option<Self> {
+        let reflow = reflow::Edit::candidate(changed);
         let mut headers: BTreeSet<_> = changed
             .added_lines
             .iter()
             .filter(|row| row.text.contains("if") && !paired(row.line))
             .map(|row| row.line)
             .collect();
-        if headers.is_empty() {
+        if headers.is_empty() && reflow.is_none() {
             return None;
         }
         let added = changed
@@ -99,6 +121,16 @@ impl<'a> Changes<'a> {
                 }
             }
         }
+        // A paired header is not an insertion. Only the separate, verified
+        // two-guard reading can combine its split or joined lines.
+        let reflow = reflow.filter(|edit| {
+            previous
+                .as_ref()
+                .is_some_and(|old| old.condition_lines.contains(&edit.start))
+        });
+        if let Some(edit) = reflow {
+            headers.insert(edit.start);
+        }
         if headers.is_empty() {
             return None;
         }
@@ -129,6 +161,7 @@ impl<'a> Changes<'a> {
             sites: current.sites,
             added,
             removed,
+            reflow,
             originals,
             setup: assertions::Setup::default(),
             alternate,
@@ -470,30 +503,38 @@ fn number(text: &str) -> Option<f64> {
         .filter(|n| safe(*n))
 }
 
-/// Only a comparison of the single binding with a decimal literal
-/// supplies a bound. Reversing the operands needs no operator rewrite.
-fn bound<'a>(test: &Expression<'_>, name: &str, source: &'a str) -> Option<&'a str> {
+/// Identify the comparison separately from proving a literal bound. For
+/// example, an expression on the right can still belong to the same exit.
+fn compared_with<'a, 'b>(test: &'b Expression<'a>, name: &str) -> Option<&'b Expression<'a>> {
     let Expression::BinaryExpression(test) = test.get_inner_expression() else {
         return None;
     };
     if !test.operator.is_compare() {
         return None;
     }
-    let literal = match (
+    match (
         test.left.get_inner_expression(),
         test.right.get_inner_expression(),
     ) {
-        (Expression::Identifier(p), n) | (n, Expression::Identifier(p)) if p.name == name => n,
-        _ => return None,
-    };
-    let raw = literal.span().source_text(source);
+        (Expression::Identifier(p), n) | (n, Expression::Identifier(p)) if p.name == name => {
+            Some(n)
+        }
+        _ => None,
+    }
+}
+
+/// Only a comparison of the single binding with a decimal literal
+/// supplies a bound. Reversing the operands needs no operator rewrite.
+fn bound<'a>(test: &Expression<'_>, name: &str, source: &'a str) -> Option<&'a str> {
+    let raw = compared_with(test, name)?.span().source_text(source);
     number(raw)?;
     Some(raw)
 }
 
-/// Evaluate the parsed Number literal, including grouping, erased
-/// TypeScript annotations and unary signs. No string coercion.
-fn scalar(expr: &Expression<'_>) -> Option<f64> {
+/// Read the syntax of a Number literal, including grouping, erased
+/// TypeScript annotations and unary signs. Identical syntax can establish
+/// an unchanged arm even outside the evaluator's supported range.
+fn literal_number(expr: &Expression<'_>) -> Option<f64> {
     use oxc_ast::ast::UnaryOperator;
     let (sign, value) = match expr.get_inner_expression() {
         Expression::UnaryExpression(unary) => {
@@ -509,7 +550,11 @@ fn scalar(expr: &Expression<'_>) -> Option<f64> {
     let Expression::NumericLiteral(value) = value else {
         return None;
     };
-    safe(value.value).then_some(sign * value.value)
+    Some(sign * value.value)
+}
+
+fn scalar(expr: &Expression<'_>) -> Option<f64> {
+    literal_number(expr).filter(|value| safe(*value))
 }
 
 impl Guard {
@@ -559,13 +604,17 @@ impl Guard {
             // A newly added owner has no prior body to compare.
             return None;
         }
+        let reflow = changes.reflow;
         let isolated = start > owner.start_line
             && end < owner.end_line
-            && changes.removed.range(range).next().is_none()
+            && (reflow.is_some() || changes.removed.range(range).next().is_none())
             && added.count() == end - start + 1;
         let direct = changes.originals.get(&owner.name).filter(|(current, _)| {
             isolated && owner.source_text.as_deref() == Some(current.text.as_str())
         });
+        if reflow.is_some() && direct.is_none() {
+            return None;
+        }
         let (source, previous, base, target) = if let Some((current, previous)) = direct {
             (
                 &current.text,
@@ -661,22 +710,19 @@ impl Guard {
             if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
                 return None;
             }
-            let ret = match &branch.consequent {
-                Statement::ReturnStatement(ret) => ret,
-                Statement::BlockStatement(block) => match block.body.as_slice() {
-                    [Statement::ReturnStatement(ret)] => ret,
-                    _ => return None,
-                },
-                _ => return None,
-            };
+            let ret = reflow::sole_return(branch)?;
             // Check the actual prior declaration, including its parameter
-            // list. Only this insertion may separate the two expressions.
+            // list. For a reflow, compare the two removed spans separately.
             let unchanged = source.lines().enumerate().filter_map(|(offset, text)| {
                 (!(start..=end).contains(&(base + offset))).then_some(text)
             });
+            let prior_lines = previous.lines().enumerate().filter_map(|(offset, text)| {
+                (!reflow.is_some_and(|edit| edit.old_lines().contains(&(base + offset))))
+                    .then_some(text)
+            });
             if !unchanged
                 .filter(|text| !trivia(text))
-                .eq(previous.lines().filter(|text| !trivia(text)))
+                .eq(prior_lines.filter(|text| !trivia(text)))
             {
                 return None;
             }
@@ -703,9 +749,44 @@ impl Guard {
             {
                 return None;
             }
-            let before = original.argument.as_ref()?;
+            let old_test = if let Some(edit) = reflow {
+                let [earlier @ .., Statement::IfStatement(old)] = prior else {
+                    return None;
+                };
+                let [name] = names.as_slice() else {
+                    return None;
+                };
+                if !primary
+                    || !sync
+                    || !edit.same_exit(old, &previous, branch, source, base, name)
+                    || !earlier
+                        .iter()
+                        .map(|s| s.span().source_text(&previous))
+                        .eq(prefix.iter().map(|s| s.span().source_text(source)))
+                {
+                    return None;
+                }
+                Some(&old.test)
+            } else {
+                None
+            };
+            // After identifying the same exit, a failure to evaluate a
+            // condition or tail cannot turn that exit back into an edit.
+            let unresolved = || old_test.map(|_| (None, BTreeMap::new(), true, sync));
+            if let Some(old) = old_test
+                && (!prefix.is_empty()
+                    || !reflow::constant_limit(old, names[0])
+                    || !reflow::constant_limit(&branch.test, names[0]))
+            {
+                return unresolved();
+            }
+            let primary = primary && sync && names.len() == 1 && prefix.is_empty();
+            let Some(before) = original.argument.as_ref() else {
+                return unresolved();
+            };
             let before = match (prior, prefix) {
                 ([], []) => before,
+                ([_], []) if old_test.is_some() => before.get_inner_expression(),
                 ([Statement::VariableDeclaration(old)], [Statement::VariableDeclaration(new)])
                     if old.kind == oxc_ast::ast::VariableDeclarationKind::Const
                         && old.span.source_text(&previous) == new.span.source_text(source) =>
@@ -725,21 +806,39 @@ impl Guard {
                 _ => return None,
             };
             let after = ret.argument.as_ref()?;
+            // The unchanged literal may have an erased TypeScript annotation.
+            let after = if old_test.is_some() {
+                after.get_inner_expression()
+            } else {
+                after
+            };
             if !pure(before, 0) || !pure(after, 0) {
+                return unresolved();
+            }
+            let literal = names
+                .iter()
+                .find_map(|name| Some((name, bound(&branch.test, name, source)?)));
+            if old_test.is_none() && literal.is_none() {
                 return None;
             }
-            let (name, raw) = names
-                .iter()
-                .find_map(|name| Some((name, bound(&branch.test, name, source)?)))?;
-            let primary = primary && sync && names.len() == 1 && prefix.is_empty();
             let mut example = None;
             let results = |inputs: &[u64]| {
-                let (old, new) =
+                let (fallthrough, new) =
                     literal_eval::guarded_results(&branch.test, before, after, &names, inputs)?;
+                let old = match old_test {
+                    Some(test) => {
+                        literal_eval::guarded_results(test, before, after, &names, inputs)?.1
+                    }
+                    None => fallthrough,
+                };
                 (safe(old) && safe(new)).then_some((old, new))
             };
             if primary
                 && suggest
+                && let Some((name, raw)) = literal
+                && old_test.is_none_or(|old| {
+                    bound(old, name, &previous).is_some() && reflow::can_suggest(old, branch)
+                })
                 && let Some(n) = boundary_input::integer_literal(raw)
             {
                 example = examples(&params.items[0], source, n)
@@ -763,8 +862,14 @@ impl Guard {
         })
         .ok()
         .flatten();
+        // A real arm edit, an unsupported binding or an ambiguous replacement
+        // must keep its ordinary per-line findings.
+        if reflow.is_some() && proof.is_none() {
+            return None;
+        }
         let mut guard = Self {
             sites,
+            reflowed: reflow.is_some(),
             ..Self::default()
         };
         if let Some((example, pairs, primary, sync)) = proof {
@@ -791,6 +896,7 @@ impl Guard {
         // #12459 can prove a different literal type even though the
         // Number evaluator cannot compare the results of this call.
         if other
+            && !guard.reflowed
             && guard.observations.is_empty()
             && let Some(module) = module
             && let Some(key) = mixed::observer(

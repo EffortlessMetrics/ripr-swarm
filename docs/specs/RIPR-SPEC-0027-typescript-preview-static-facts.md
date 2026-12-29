@@ -744,6 +744,32 @@ Compact agent explain keeps that missing input even beside a different exact che
 An unentered return ranked first can name the same input in its next step.
 See `crates/ripr/tests/typescript_related_test_reports/added_guard.rs`.
 
+When an existing numeric guard gains or loses braces (#22501), a line match
+can pair the inline statement with either the condition or its return. Count
+one current predicate when the only edit in the file replaces that inline
+statement with a three-line guard or the reverse, both parsed arms return the
+same numeric literal, and the fall-through is unchanged. This rule requires
+a directly exported synchronous function or block arrow with one plain
+parameter. Each guard must compare that parameter with another operand
+using an ordering operator. Keep the parsed guard visible after one or
+more leading block comments on the same line. Comments can be adjacent
+or separated by JavaScript whitespace, including U+FEFF. A commented
+header may carry a missing input without a repair packet. An edited
+return or a second edit keeps its own analysis.
+
+Use the actual conditions of both revisions and the assertion checks above.
+For a real assertion each bound can also be a pure numeric constant
+expression, such as `5 + 5`, evaluated without bindings. A repair example
+still needs two supported decimal literals. An earlier statement, an
+unsafe number, a call or an unevaluated tail can leave the comparison
+unresolved. None makes the unchanged arm an independent edit.
+For `v > 10` becoming `v > 11`, a test at 12 takes the same exit twice.
+A test at 11 can distinguish the two returns. For `v >= 10` becoming
+`v >= 11`, the separating integer is 10. Only a moved limit on a braced
+header with the same operator and operand order can supply a repair example.
+Keep the expected value open and withhold the example if the returns agree.
+See `crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs`.
+
 A constant-only edit (#18978) keeps the operator and the non-constant side of
 the selected comparison and replaces a literal constant (`x > 5` to `x > 4`,
 `=== false` to `=== true`, `=== "replace"` to `=== "add"`). The old and new
