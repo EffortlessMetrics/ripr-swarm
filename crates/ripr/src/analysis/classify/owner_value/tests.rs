@@ -606,6 +606,41 @@ fn forward_lib_skips_with_probe_expression_spelling() {
 }
 
 #[test]
+fn tail_if_arm_exact_pin_is_not_withheld() {
+    use super::ClosedChange;
+    let after = "pub fn check(count: u32) -> Result<u32, OrderError> {\n    if count > 3 {\n        Err(OrderError::TooMany(2))\n    } else {\n        Ok(count)\n    }\n}";
+    let change = ClosedChange::read(after, "check", 2, "        Err(OrderError::TooMany(1))")
+        .expect("reads");
+    assert!(!change.err_pin_misses_changed_exit(
+        "check",
+        "check(4)",
+        "Err(OrderError::TooMany(2))",
+    ));
+}
+
+#[test]
+fn else_if_final_arm_exact_pin_is_not_withheld() {
+    use super::ClosedChange;
+    use super::exact_err_pin_skips_changed_return;
+    let after = "pub fn check(count: u32) -> Result<u32, OrderError> {\n    if count > 9 {\n        Ok(9)\n    } else if count > 3 {\n        Ok(count)\n    } else {\n        Err(OrderError::TooFew(2))\n    }\n}";
+    assert!(!exact_err_pin_skips_changed_return(
+        after,
+        6,
+        "Err(OrderError::TooFew(2))",
+        "check",
+        "check(1)",
+        "Err(OrderError::TooFew(2))",
+        Some("count"),
+        None,
+    ));
+    let change =
+        ClosedChange::read(after, "check", 6, "        Err(OrderError::TooFew(1))").expect("reads");
+    assert!(
+        !change.err_pin_misses_changed_exit("check", "check(1)", "Err(OrderError::TooFew(2))",)
+    );
+}
+
+#[test]
 fn an_err_pin_at_another_exit_is_not_credited() {
     use super::exact_err_pin_skips_changed_return;
     let owner = "fn check(&self, x: i32) -> Result<i32, E> {\n    if x == 98 {\n        return Err(E::Bad);\n    }\n    if x == 2 {\n        return Err(E::Bad);\n    }\n    Ok(x)\n}";

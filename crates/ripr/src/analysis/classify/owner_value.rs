@@ -2327,19 +2327,42 @@ impl ClosedChange {
         let changed_line = self.changed_line?;
         let arity = self.after.parameters.len();
         const PROBES: [i128; 6] = [1, 2, 3, 5, 98, -2];
+        let param = (arity == 1)
+            .then(|| self.after.parameters.first().cloned())
+            .flatten();
+        if let Some(input) =
+            literal_guard_input_for_line(definition, changed_line, param.as_deref())
+        {
+            return Some(vec![input]);
+        }
         if arity == 1 {
-            let target_exit = guard_opening_index_for_line(definition, changed_line)?;
+            if let Some(target_exit) = guard_opening_index_for_line(definition, changed_line) {
+                for probe in PROBES {
+                    if self.after.run_with_exit(&[probe]).map(|(index, _)| index)
+                        == Some(target_exit)
+                        && probe_matches_changed_line_kind(
+                            &self.after,
+                            definition,
+                            changed_line,
+                            probe,
+                        )
+                    {
+                        return Some(vec![probe]);
+                    }
+                }
+            }
+            // Tail changes (for example a final `else { Err(..) }` in an
+            // `if` / `else if` chain) are not keyed by a guard opening line.
+            let tail_exit = self.after.guards.len();
             for probe in PROBES {
-                if self.after.run_with_exit(&[probe]).map(|(index, _)| index) == Some(target_exit) {
+                if self.after.run_with_exit(&[probe]).map(|(index, _)| index) == Some(tail_exit)
+                    && probe_matches_changed_line_kind(&self.after, definition, changed_line, probe)
+                {
                     return Some(vec![probe]);
                 }
             }
         }
-        let param = (arity == 1)
-            .then(|| self.after.parameters.first().cloned())
-            .flatten();
-        literal_guard_input_for_line(definition, changed_line, param.as_deref())
-            .map(|input| vec![input])
+        None
     }
 
     /// #14387: whether an exact pin of `expected` on `call` provably tells the
@@ -3166,6 +3189,27 @@ fn err_variant_in_return(expected: &str) -> Option<String> {
         .trim_end_matches(')')
         .trim();
     (!inner.is_empty()).then(|| inner.to_string())
+}
+
+fn changed_line_expects_err(definition: &str, changed_line: usize) -> bool {
+    definition
+        .lines()
+        .nth(changed_line)
+        .is_some_and(|line| line.trim().contains("Err("))
+}
+
+fn probe_matches_changed_line_kind(
+    owner: &ClosedOwner,
+    definition: &str,
+    changed_line: usize,
+    probe: i128,
+) -> bool {
+    let Some((_, outcome)) = owner.run_with_exit(&[probe]) else {
+        return false;
+    };
+    let expects_err = changed_line_expects_err(definition, changed_line);
+    let is_err = matches!(outcome, Outcome::Err | Outcome::SelectedErr(_));
+    expects_err == is_err
 }
 
 fn guard_opening_index_for_line(definition: &str, changed_line: usize) -> Option<usize> {
