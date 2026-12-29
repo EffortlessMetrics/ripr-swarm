@@ -1080,7 +1080,28 @@ fn worktree_artifact_fails_closed_when_worktree_drifts() -> Result<(), String> {
                 "original `--base` value (HEAD)",
                 "`--write-artifact` followed by a new, unused file path",
             ],
-        )
+        )?;
+
+        // An edit and an upgrade can coincide. Keep both build identities
+        // without promoting artifact-supplied instructions to commands.
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let mut artifact: CheckArtifactV2 =
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let current = build_identity_at_load(&input, &config, &artifact.identity, &path)?;
+        for version in ["0.10.0+older", "ripr check --write-artifact"] {
+            artifact.analyzer_version = version.to_owned();
+            let message = verify_identity(&artifact, &current, &path)
+                .err()
+                .ok_or("expected a mixed identity mismatch")?;
+            assert!(message.contains("diff_bytes_hash, analyzer_version"));
+            assert!(message.contains(crate::build_identity::cache_identity()));
+            assert_eq!(message.contains(version), version == "0.10.0+older");
+            let remedy = crate::domain::RefusalRemedy::from_prose(&message);
+            assert_eq!(remedy.kind.as_str(), "flags");
+            assert!(remedy.command.is_none());
+            assert_eq!(remedy.flags, ["--worktree", "--base", "--write-artifact"]);
+        }
+        Ok(())
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result

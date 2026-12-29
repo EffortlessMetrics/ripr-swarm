@@ -410,21 +410,35 @@ fn verify_identity(
     if mismatched.is_empty() {
         return Ok(());
     }
+    let drifted_worktree = match &recorded.diff_source {
+        DiffSourceIdentity::Worktree { base } if mismatched.contains(&"diff_bytes_hash") => {
+            Some(base)
+        }
+        _ => None,
+    };
     let mut fields = mismatched.join(", ");
-    // Keep the path and recorded version out of the flags-only remedy:
-    // either can contain text that looks like an instruction.
-    if let DiffSourceIdentity::Worktree { base } = &recorded.diff_source
-        && mismatched.contains(&"diff_bytes_hash")
-    {
+    if mismatched.contains(&"analyzer_version") {
+        // An artifact can supply arbitrary prose. For worktree drift, keep
+        // build identities visible without turning text into a recovery step.
+        let version = artifact.analyzer_version.as_str();
+        let recorded_version = if drifted_worktree.is_some()
+            && !(version.starts_with(|c: char| c.is_ascii_digit())
+                && version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+-.,:=".contains(&b)))
+        {
+            "see analyzer_version in the original artifact"
+        } else {
+            version
+        };
+        fields.push_str(&format!(
+            " (analyzer_version recorded `{recorded_version}` vs current `{current_analyzer_version}`)"
+        ));
+    }
+    if let Some(base) = drifted_worktree {
         return Err(format!(
             "Worktree check artifact cannot be reused: identity mismatch on {fields}. {}",
             worktree_drift_recovery(base.as_deref())
-        ));
-    }
-    if mismatched.contains(&"analyzer_version") {
-        fields.push_str(&format!(
-            " (analyzer_version recorded `{}` vs current `{}`)",
-            artifact.analyzer_version, current_analyzer_version
         ));
     }
     Err(format!(
