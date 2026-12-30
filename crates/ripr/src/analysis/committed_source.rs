@@ -769,16 +769,20 @@ pub(crate) fn committed_bytes_at(path: &Path) -> Option<std::io::Result<Vec<u8>>
     })
 }
 
-/// [`std::fs::read`] of a joined path at the analysed snapshot.
+/// The bytes of a joined path at the analysed snapshot. In the working tree
+/// only a regular file is read, up to the shared input limit: a FIFO there
+/// would block the open, and a link to a device has no end (#17514).
 pub(crate) fn read_bytes_at(path: &Path) -> std::io::Result<Vec<u8>> {
-    committed_bytes_at(path).unwrap_or_else(|| std::fs::read(path))
+    committed_bytes_at(path)
+        .unwrap_or_else(|| crate::bounded_input::read_repository_file_bytes(path))
 }
 
-/// [`std::fs::read_to_string`] of a joined path at the analysed snapshot.
+/// The text of a joined path at the analysed snapshot, read as
+/// [`read_bytes_at`] does.
 pub(crate) fn read_text_at(path: &Path) -> std::io::Result<String> {
     match committed_bytes_at(path) {
         Some(bytes) => utf8_text(bytes?),
-        None => std::fs::read_to_string(path),
+        None => crate::bounded_input::read_repository_artifact(path),
     }
 }
 
