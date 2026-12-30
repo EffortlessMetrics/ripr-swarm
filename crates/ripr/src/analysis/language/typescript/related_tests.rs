@@ -3296,7 +3296,7 @@ fn file_parent_dir(file: &Path, workspace_root: &Path) -> Option<PathBuf> {
 fn package_root_for_dir(start: &Path, workspace_root: &Path) -> Option<PathBuf> {
     let mut current = start.to_path_buf();
     loop {
-        if current.join("package.json").is_file() {
+        if crate::analysis::committed_source::is_file_at(&current.join("package.json")) {
             // Convert back to workspace-relative.
             return current.strip_prefix(workspace_root).ok().map(|rel| {
                 if rel == Path::new("") {
@@ -3315,7 +3315,7 @@ fn package_root_for_dir(start: &Path, workspace_root: &Path) -> Option<PathBuf> 
         }
     }
     // Check workspace root itself.
-    if workspace_root.join("package.json").is_file() {
+    if crate::analysis::committed_source::is_file_at(&workspace_root.join("package.json")) {
         return Some(PathBuf::from("."));
     }
     None
@@ -10072,12 +10072,13 @@ fn nearer_paths_config_dir_uncached(root: &Path, dir: &Path) -> Option<PathBuf> 
     if dir.strip_prefix(root).is_err() {
         return None;
     }
+    use crate::analysis::committed_source::is_file_at;
     let mut dir = dir.to_path_buf();
     for _ in 0..MAX_NEARER_CONFIG_HOPS {
         let ts_config = dir.join("tsconfig.json");
         let js_config = dir.join("jsconfig.json");
-        let declares = (ts_config.is_file() && config_file_owns_paths(root, &ts_config))
-            || (js_config.is_file() && config_file_owns_paths(root, &js_config));
+        let declares = (is_file_at(&ts_config) && config_file_owns_paths(root, &ts_config))
+            || (is_file_at(&js_config) && config_file_owns_paths(root, &js_config));
         if declares {
             return (dir != root).then_some(dir);
         }
@@ -10941,11 +10942,13 @@ pub(super) fn file_module_exists(root: &Path, module: &str) -> bool {
 }
 
 fn is_real_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+    use crate::analysis::committed_source::{EntryKind, entry_kind_at};
+    matches!(entry_kind_at(path), Ok(EntryKind::File))
 }
 
 fn is_real_directory(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
+    use crate::analysis::committed_source::{EntryKind, entry_kind_at};
+    matches!(entry_kind_at(path), Ok(EntryKind::Directory))
 }
 
 pub(crate) fn normalized_module_path(path: &Path) -> String {
