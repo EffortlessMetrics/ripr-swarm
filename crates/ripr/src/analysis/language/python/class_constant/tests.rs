@@ -488,6 +488,60 @@ TestOk.LIMIT = 20
 }
 
 #[test]
+fn imported_base_class_setup_invalidates_constant() -> Result<(), String> {
+    let tests = "\
+from src.subject import ok
+from base import Base
+
+class TestOk(Base):
+    LIMIT = 10
+
+    def test_equal(self):
+        assert ok(self.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn same_file_base_setup_method_invalidates_constant() -> Result<(), String> {
+    let tests = "\
+from src.subject import ok
+
+class Base:
+    def setup_method(self):
+        self.LIMIT = 20
+
+class TestOk(Base):
+    LIMIT = 10
+
+    def test_equal(self):
+        assert ok(self.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn unittest_test_case_constant_on_boundary_stays_exposed() -> Result<(), String> {
+    let tests = "\
+import unittest
+from src.subject import ok
+
+class TestOk(unittest.TestCase):
+    LIMIT = 10
+
+    def test_equal(self):
+        assert ok(self.LIMIT, 10) == \"yes\"
+";
+    let finding = classify_ok(tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
 fn sibling_test_class_limit_store_stays_weakly_exposed() -> Result<(), String> {
     let tests = "\
 from src.subject import ok

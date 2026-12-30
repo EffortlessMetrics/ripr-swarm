@@ -3118,6 +3118,9 @@ fn class_constant_attribute_trusted(
     class_name: &str,
     attribute: &str,
 ) -> bool {
+    if !class_inheritance_permits_constant(statements, class_name, attribute) {
+        return false;
+    }
     if class_defines_attribute_dunder(statements, class_name) {
         return false;
     }
@@ -3138,6 +3141,106 @@ fn class_constant_attribute_trusted(
         }
     });
     trusted
+}
+
+/// Class constants are trusted only along a base chain Steven's review names
+/// (#21909): implicit/`object`, stdlib `unittest.TestCase` or
+/// `IsolatedAsyncioTestCase`, or another class in this module whose bases
+/// recurse and whose methods never store the attribute on `self`/`cls`.
+fn class_inheritance_permits_constant(
+    statements: &[Stmt],
+    class_name: &str,
+    attribute: &str,
+) -> bool {
+    let mut visited = BTreeSet::new();
+    class_inheritance_permits_constant_inner(statements, class_name, attribute, &mut visited)
+}
+
+fn class_inheritance_permits_constant_inner(
+    statements: &[Stmt],
+    class_name: &str,
+    attribute: &str,
+    visited: &mut BTreeSet<String>,
+) -> bool {
+    if !visited.insert(class_name.to_string()) {
+        return true;
+    }
+    let Some(class) = find_class_def(statements, class_name) else {
+        return false;
+    };
+    class
+        .bases
+        .iter()
+        .all(|base| base_expr_permits_class_constant(statements, base, attribute, visited))
+}
+
+fn base_expr_permits_class_constant(
+    statements: &[Stmt],
+    base: &Expr,
+    attribute: &str,
+    visited: &mut BTreeSet<String>,
+) -> bool {
+    if is_object_base_expr(base) {
+        return true;
+    }
+    if is_stdlib_unittest_case_base_expr(base, statements) {
+        return true;
+    }
+    let Expr::Name(name) = base else {
+        return false;
+    };
+    let Some(ancestor) = find_class_def(statements, name.id.as_str()) else {
+        return false;
+    };
+    if class_attribute_stores(&ancestor.body, name.id.as_str())
+        .into_iter()
+        .any(|(_, attr)| attr == attribute || attr == "*")
+    {
+        return false;
+    }
+    class_inheritance_permits_constant_inner(statements, name.id.as_str(), attribute, visited)
+}
+
+fn find_class_def<'a>(statements: &'a [Stmt], name: &str) -> Option<&'a ast::StmtClassDef> {
+    statements.iter().find_map(|statement| {
+        let Stmt::ClassDef(class) = statement else {
+            return None;
+        };
+        (class.name.as_str() == name).then_some(class)
+    })
+}
+
+fn is_object_base_expr(base: &Expr) -> bool {
+    matches!(base, Expr::Name(name) if name.id.as_str() == "object")
+}
+
+fn is_stdlib_unittest_case_base_expr(base: &Expr, statements: &[Stmt]) -> bool {
+    let Some(name) = expr_full_name(base) else {
+        return false;
+    };
+    match name.as_str() {
+        "unittest.TestCase" | "unittest.IsolatedAsyncioTestCase" => true,
+        "TestCase" | "IsolatedAsyncioTestCase" => module_imports_stdlib_unittest(statements),
+        _ => false,
+    }
+}
+
+fn module_imports_stdlib_unittest(statements: &[Stmt]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Stmt::Import(import) => import
+            .names
+            .iter()
+            .any(|alias| alias.name.as_str() == "unittest"),
+        Stmt::ImportFrom(import) if import.module.as_deref() == Some("unittest") => {
+            import.names.iter().any(|alias| {
+                matches!(
+                    alias.name.as_str(),
+                    "TestCase" | "IsolatedAsyncioTestCase" | "unittest"
+                )
+            })
+        }
+        _ => false,
+    })
 }
 
 fn class_defines_attribute_dunder(statements: &[Stmt], class_name: &str) -> bool {
