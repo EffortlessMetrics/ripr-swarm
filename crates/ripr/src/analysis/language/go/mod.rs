@@ -7,6 +7,7 @@
     )
 )]
 
+mod imports;
 mod parser;
 
 struct GoAdapter;
