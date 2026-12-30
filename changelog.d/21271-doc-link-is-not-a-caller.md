@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a new method that no test and no code names now reads as having no test path, and gets a guided start, when only its own documentation or a `//` comment mentions the name (``/// Analogous to [`slice::select_nth_unstable`].``), also in a crate that runs its README as doctests (`#[doc = include_str!("../README.md")]`): ripr reads the README and looks for the name there. A doctest, a mention without a backtick, a macro argument, a string, any code and docs it cannot read still keep the answer undecided (#21271).

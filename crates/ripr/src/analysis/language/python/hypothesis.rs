@@ -255,6 +255,7 @@ pub(super) fn example_cases(
         cases,
         dropped_expected_failures: false,
         inline_only: false,
+        may_have_more: false,
     })
 }
 

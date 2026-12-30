@@ -321,7 +321,7 @@ fn production_entry_dirs_match_every_production_cache_constructor() {
     expected.extend([
         (RepoModuleTreeScanCache::at(root).dir, false),
         (
-            cache_base_dir(root).join("repo-macro-site-scans/0.1"),
+            cache_base_dir(root).join("repo-macro-site-scans/0.2"),
             false,
         ),
         (RepoScopedInventoryCache::at(root).dir, false),

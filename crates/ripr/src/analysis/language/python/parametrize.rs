@@ -34,9 +34,6 @@ const MAX_PARAMETRIZE_CASES: usize = 256;
 pub(super) struct PythonParametrizeCases {
     pub(super) cases: Vec<BTreeMap<String, String>>,
     /// Some condition-free `xfail` row was left out of `cases` (#17845).
-    /// Under `--runxfail` pytest runs that row as an ordinary case, so the
-    /// collection-config pass drops the whole reading when the project's
-    /// pytest configuration sets or may set that option.
     #[serde(default)]
     pub(super) dropped_expected_failures: bool,
     /// Every decorator of the test is a pytest `parametrize(argnames,
@@ -46,6 +43,11 @@ pub(super) struct PythonParametrizeCases {
     /// the one thing that hands the test its arguments.
     #[serde(default)]
     pub(super) inline_only: bool,
+    /// The project may run with `--runxfail`, which runs such a row as an
+    /// ordinary case. `cases` then holds rows that run, but not surely all of
+    /// them (#21977). The collection-config pass sets it.
+    #[serde(default)]
+    pub(super) may_have_more: bool,
 }
 
 impl PythonParametrizeCases {
@@ -134,6 +136,7 @@ pub(super) fn parametrize_cases(
         cases: product,
         dropped_expected_failures,
         inline_only,
+        may_have_more: false,
     })
 }
 

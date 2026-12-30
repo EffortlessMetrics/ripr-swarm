@@ -77,6 +77,30 @@ Comment and string text is masked before this reading.
    unreadable base side keeps every bound probe.
 4. A parameter inserted into an existing wrapped signature (the `fn` line is
    not added) is a changed signature and keeps its probe.
+5. Signature-only edit (#21212): when a function's header, read from clean
+   parses of base and current source, differs from base only in visibility,
+   lifetimes (parameters, arguments and `+ 'a` bounds) or a trailing comma,
+   its header lines seed no probe, and neither does the lone removed base
+   `fn` line of that function. Lifetimes are erased before code runs, so no
+   running test can tell the two headers apart. Visibility can change which
+   item a glob import in another module sees (a private `fn drop` leaves the
+   prelude's `drop` in place for `use super::a::*;`), so a header whose
+   visibility changed is set aside only when the function sits in no inline
+   module of its file and no other indexed file spells its name (#21375
+   review). A changed type bound, `where` clause, parameter, type,
+   `async`/`const`/`unsafe`/`extern`, or an ambiguous or unreadable side
+   keeps every probe: a changed bound can pick another trait's method for the
+   same call.
+6. Declaration-only items (#21212): an added line that lies wholly in a trait
+   method declared without a body, a trait with no items, or a trait `impl`
+   with no items whose trait is `Send`, `Sync`, `Unpin`, `Copy`, `Eq`,
+   `UnwindSafe` or `RefUnwindSafe` (and no same-named trait with items is
+   declared in the file), a negative impl, or an impl of an item-less trait
+   declared in the same file, seeds no probe. A default method, an associated
+   constant or type, an `impl` with any item (`Drop`, `Deref` and its
+   `Target`), an empty `impl` of any other trait (its default methods become
+   callable), a generic trait path, a line that also holds other code, and an
+   unclean parse keep their probes.
 
 ## Required Evidence
 
@@ -102,8 +126,19 @@ Comment and string text is masked before this reading.
    on the first changed line.
 3. An existing wrapped signature with one parameter line inserted: that line
    keeps its probe.
-4. `pub fn f(a: u8) -> u8 { a + 1 }` and a trait `fn f(\n a: u8,\n) -> u8;`
-   keep per-line probes (no claimed extent).
+4. `pub fn f(a: u8) -> u8 { a + 1 }` keeps its per-line probes (no claimed
+   extent). A trait `fn f(\n a: u8,\n) -> u8;` claims no extent either; since
+   #21212 its lines are a declaration without a body and seed none (rule 6).
+5. `fn helper(n: u32)` becoming `pub(crate) fn helper(n: u32)` when no other
+   file spells `helper`, or
+   `fn first(x: &str) -> &str` becoming `fn first<'a>(x: &'a str) -> &'a str`,
+   with an unchanged body: no finding. `<T: Display>` becoming
+   `<T: Display + Clone>` keeps its finding, and so does the visibility edit
+   when another file (`use super::*; helper(n)`) spells the name.
+6. Added `fn name(&self) -> &'static str;` in a trait, `pub trait Tag {}` and
+   `unsafe impl Send for X {}`: no finding. An added default method body,
+   `impl Deref for X { type Target = u32; ... }` and `impl Named for X {}`
+   for a trait with a default method keep theirs.
 
 ## Test Mapping
 
@@ -116,6 +151,13 @@ Comment and string text is masked before this reading.
   `probes_for_file_keeps_parameter_inserted_into_existing_wrapped_signature`,
   `probes_for_file_keeps_probe_when_earlier_signature_line_emitted_none`,
   `signature_open_line_fails_closed_on_ambiguous_headers`.
+- `crates/ripr/src/analysis/probes/function_header/tests.rs`:
+  `a_header_changed_only_in_visibility_or_lifetimes_is_signature_only`,
+  `bounds_types_qualifiers_and_parameters_are_not_signature_only` (#21212).
+- `crates/ripr/src/analysis/probes/declaration_only/tests.rs` (#21212).
+- `crates/ripr/tests/declaration_only_lines.rs`:
+  `declaration_only_lines_and_signature_only_headers_have_no_finding`,
+  `default_methods_constants_dispatch_impls_and_bounds_keep_their_finding`.
 - `crates/ripr/src/analysis/probes/where_bound_boundary_tests.rs`:
   `new_function_diff_seeds_no_bound_and_keeps_body_executable`,
   `bound_added_to_existing_function_stays_unknown`.
@@ -128,6 +170,10 @@ Comment and string text is masked before this reading.
 - `crates/ripr/src/analysis/probes/function_header.rs`: whether a function
   exists at base, and whether a removed `fn` line is a moved header (#17366,
   #17431, #17432).
+- `crates/ripr/src/analysis/probes/function_header.rs`: `behavior_tokens`
+  and the signature-only header sets (#21212, rule 5).
+- `crates/ripr/src/analysis/probes/declaration_only.rs`:
+  `DeclarationOnlyLines` (#21212, rule 6).
 - `crates/ripr/src/analysis/probes/diff.rs`: removed-side suppression when an
   extracted tail expression's literals appear in a new-helper call (#17432).
 

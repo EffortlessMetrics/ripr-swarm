@@ -34,6 +34,17 @@
     "source_currentness": {
       "enum": ["candidate_current", "base_deleted", "moved_or_renamed", "unresolved_subject"]
     },
+    "stale": {
+      "description": "Editor session only: the packet answers from an analysis older than the latest refresh. Absent on a current packet and on every command-line packet.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["refresh_state", "attempt_state", "recovery"],
+      "properties": {
+        "refresh_state": {"enum": ["in_flight", "terminal", "stale_snapshot"]},
+        "attempt_state": {"type": "string", "minLength": 1},
+        "recovery": {"type": "string", "minLength": 1}
+      }
+    },
     "base_line": {
       "description": "Old-file (base revision) line number of the removed source, on a finding whose source the diff removed. Present only when the producer named exactly one removed line; `probe.line` remains the current-file position. In a renamed file the line counts in the base revision at its old path, which the packet does not carry.",
       "type": "integer",

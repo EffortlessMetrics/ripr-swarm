@@ -1425,6 +1425,7 @@ fn table_from_for(target: &Expr, iter: &Expr, source: &str) -> Option<PythonPara
         cases,
         dropped_expected_failures: false,
         inline_only: false,
+        may_have_more: false,
     })
 }
 

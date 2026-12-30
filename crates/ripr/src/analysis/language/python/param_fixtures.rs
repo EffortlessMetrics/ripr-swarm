@@ -246,6 +246,7 @@ fn literal_param_cases(
         cases: cases?,
         dropped_expected_failures: false,
         inline_only: false,
+        may_have_more: false,
     }
     .excluding_body_bindings(unpack.rest)?;
     names
@@ -376,6 +377,7 @@ pub(super) fn unpacked_parametrize_cases(
         cases: unpacked?,
         dropped_expected_failures: cases.dropped_expected_failures,
         inline_only: false,
+        may_have_more: cases.may_have_more,
     }
     .excluding_body_bindings(unpack.rest)?;
     unpack

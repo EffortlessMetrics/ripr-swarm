@@ -1284,6 +1284,35 @@ fn the_pull_requests_own_verdict_comes_before_ripr_orientation() -> TestResult {
 }
 
 #[test]
+fn a_changed_line_no_test_reaches_asks_for_a_first_test_in_the_headline() -> TestResult {
+    // #20297
+    let mut unreached = card();
+    unreached["gap_state"] = json!("static_limitation");
+    unreached["grip_class"] = json!("ungripped");
+    let fixture = Fixture::new("headline-unreached")?;
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({
+            "summary": {"comments": 1, "summary_only": 0},
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [unreached],
+            "summary_only": [],
+        }),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**RIPR found no test that reaches 1 changed-behavior spot.**"),
+        "{head}"
+    );
+    assert!(
+        head.contains("- Next step: add a test that runs `discounted_total`, or check by hand that one already does."),
+        "{head}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_card_with_no_test_to_suggest_is_not_a_weak_spot_in_the_headline() -> TestResult {
     // #20318: a static-limitation card is counted apart from the weak spots.
     let mut limitation = card();
@@ -2669,8 +2698,17 @@ fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
             .recv_timeout(Duration::from_secs(10))
             .map_err(|err| format!("render blocked on {path}: {err}"))?
             .map_err(|err| format!("render failed on {path}: {err}"))?;
+        // A link is also named as refused (#17514); nothing else changes.
+        let refused = if plant == "zero" {
+            format!(
+                "\n### Report files not read\n- `{path}`: it is a link; delete it, or replace it with a regular file.\n\n"
+            )
+        } else {
+            String::new()
+        };
         assert_eq!(
-            with_non_regular, absent_baseline,
+            with_non_regular,
+            format!("{absent_baseline}{refused}"),
             "non-regular {path} must match the absent-artifact baseline"
         );
         let _ = fs::remove_file(&target);
@@ -2741,7 +2779,11 @@ fn full_report_does_not_publish_a_file_a_link_names_outside_the_repository() -> 
     fs::remove_file(&plan)?;
     std::os::unix::fs::symlink(outside.root.join("private.txt"), &plan)?;
     let summary = fixture.render(&["rust"])?;
-    assert!(summary.contains("Full report: ripr/review/comment-publish-plan.md"));
     assert!(!summary.contains("OUTSIDE TEXT"), "{summary}");
+    assert!(
+        summary.contains("### Report files not read")
+            && summary.contains("- `target/ripr/review/comment-publish-plan.md`: it is a link"),
+        "{summary}"
+    );
     Ok(())
 }

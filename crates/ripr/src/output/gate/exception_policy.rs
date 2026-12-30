@@ -157,8 +157,10 @@ pub(crate) fn load_exception_ledger_from_text(
     text: &str,
     display: &str,
 ) -> Result<ExceptionLedger, String> {
-    let raw: RawExceptionLedger = toml::from_str(text)
-        .map_err(|err| format!("exception policy `{display}` is not valid TOML: {err}; edit the file to fix it, then rerun"))?;
+    let raw: RawExceptionLedger = toml::from_str(text).map_err(|err| {
+        let cause = super::input::toml_error_without_excerpt(text, &err);
+        format!("exception policy `{display}` is not valid TOML: {cause}; edit the file to fix it, then rerun")
+    })?;
     validate_ledger(raw, display)
 }
 
@@ -186,6 +188,16 @@ fn validate_ledger(raw: RawExceptionLedger, display: &str) -> Result<ExceptionLe
             DueReview::Fail
         }
     };
+    // #21197: `status = "final"` is the switch for final enforcement. Any
+    // other spelling (`"Final"`, a typo) used to load as a ledger that is not
+    // final, so the enforcement the author asked for was silently off.
+    if let Some(status) = raw.status.as_deref()
+        && !matches!(status, "active" | "final")
+    {
+        violations.push(format!(
+            "status = `{status}` is not supported (expected `active` or `final`)"
+        ));
+    }
     if let Some(updated) = raw.updated.as_deref()
         && !is_iso_date(updated)
     {
