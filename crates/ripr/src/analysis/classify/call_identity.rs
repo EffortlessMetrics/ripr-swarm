@@ -49,7 +49,6 @@
 //! residual that reads unsettled or mismatched, never as a new grant.
 
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
-use super::context::owner_import_crate_names;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::extract::stringify_ranges;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
@@ -6910,6 +6909,42 @@ pub(super) fn owner_call_identity_unplaceable(index: &RustIndex, owner: &Functio
         && shared_solo_owner_call_identity(index, owner).is_none()
 }
 
+/// Whether a test at the file root may call the owner through a single
+/// body-local glob of the owner's dependency, despite a same-named
+/// file-root function in the test file (#22064).
+pub(in crate::analysis) fn test_body_glob_overrides_file_root_fn_rival(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if test.file == owner.file
+        || owner.item.container != FunctionContainer::Free
+        || !index.functions().iter().any(|function| {
+            function.file == test.file
+                && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
+                && function.item.container == FunctionContainer::Free
+                && function.item.has_body
+        })
+    {
+        return false;
+    }
+    let Some(facts) = index.files().get(&test.file) else {
+        return false;
+    };
+    let modules = LocalModules::scan(
+        facts.data().source.as_ref(),
+        unraw_identifier(&owner.name),
+        &test.name,
+        test.start_line,
+        &test.body,
+    );
+    modules.has_single_body_glob_at_file_root()
+        && owner_or_solo_call_identity(index, owner).is_some_and(|identity| {
+            identity.body_single_glob_narrows_to_owner_alone(test, index)
+                && identity.resolve_call(test, index, &[]) == CallTarget::Owner
+        })
+}
+
 /// Whether the owner's bare name is bound outside the owner's own crate in
 /// `test`: an explicit import from a sibling, dependency or otherwise
 /// unplaceable first segment, or a same-file definition in a file outside
@@ -8160,42 +8195,6 @@ pub(in crate::analysis) fn test_calls_only_through_local_rival_module(
         .local_rival_module(key, || local_rival_module_reading(index, owner, test))
 }
 
-/// Whether a test at the file root may call the owner through a single
-/// body-local glob of the owner's dependency, despite a same-named
-/// file-root function in the test file (#22064).
-pub(in crate::analysis) fn test_body_glob_overrides_file_root_fn_rival(
-    index: &RustIndex,
-    owner: &FunctionSummary,
-    test: &TestSummary,
-) -> bool {
-    if test.file == owner.file
-        || owner.item.container != FunctionContainer::Free
-        || !index.functions().iter().any(|function| {
-            function.file == test.file
-                && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
-                && function.item.container == FunctionContainer::Free
-                && function.item.has_body
-        })
-    {
-        return false;
-    }
-    let Some(facts) = index.files().get(&test.file) else {
-        return false;
-    };
-    let modules = LocalModules::scan(
-        facts.data().source.as_ref(),
-        unraw_identifier(&owner.name),
-        &test.name,
-        test.start_line,
-        &test.body,
-    );
-    modules.has_single_body_glob_at_file_root()
-        && owner_or_solo_call_identity(index, owner).is_some_and(|identity| {
-            identity.body_single_glob_narrows_to_owner_alone(test, index)
-                && identity.resolve_call(test, index, &[]) == CallTarget::Owner
-        })
-}
-
 fn local_rival_module_reading(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -8235,16 +8234,10 @@ fn local_rival_module_reading(
     {
         return true;
     }
-    let owner_import_names = owner_import_crate_names(index, Some(owner), &test.file, &owner.name);
     let file_root_glob_overrides = test_body_glob_overrides_file_root_fn_rival(index, owner, test);
     let through_local_module = |qualifier: &Option<Vec<String>>| {
         qualifier.as_deref().is_some_and(|segments| {
-            modules.names_rival(
-                segments,
-                integration_crate,
-                &owner_import_names,
-                file_root_glob_overrides,
-            )
+            modules.names_rival(segments, integration_crate, file_root_glob_overrides)
         })
     };
     // The owner used as a value (`let f = memory_fixture::name;`) is no call,
@@ -8752,7 +8745,6 @@ impl LocalModules {
         &self,
         segments: &[String],
         integration_crate: bool,
-        _owner_import_names: &BTreeSet<String>,
         file_root_glob_overrides: bool,
     ) -> bool {
         if self.nested_blocked {

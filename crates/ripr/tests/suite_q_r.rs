@@ -126,6 +126,8 @@ mod root_type_rival_receiver;
 mod rstest_string_case_columns;
 #[path = "rust_assertion_provider_macro_inventory.rs"]
 mod rust_assertion_provider_macro_inventory;
+#[path = "rust_body_glob_file_root_rival.rs"]
+mod rust_body_glob_file_root_rival;
 #[path = "rust_discovery_comments.rs"]
 mod rust_discovery_comments;
 #[path = "rust_generic_instantiation_receiver.rs"]
