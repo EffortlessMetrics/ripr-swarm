@@ -11,8 +11,8 @@ Additional contract: RIPR-SPEC-0108; #23066.
 `expect(pick(5, false)).toBe(false)`, which passes on both versions.
 `src/index.ts` exports `pick` and `positive`.
 
-`src/index.test.ts` loads the whole index and calls each function with
-`(lib as any)[key](5)` in a loop over `Object.keys(lib)`.
+`src/index.test.ts` loads the whole index and calls each function,
+`(lib as any)[key]`, with `5` in a loop over `Object.keys(lib)`.
 
 ## When
 
