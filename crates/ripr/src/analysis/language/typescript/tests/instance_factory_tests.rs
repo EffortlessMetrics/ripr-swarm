@@ -754,6 +754,17 @@ fn yup_style_create_prototype_alias_still_relates() -> Result<(), String> {
 }
 
 #[test]
+fn stored_class_prototype_read_still_withholds_factory_reach() -> Result<(), String> {
+    let patched = "(): any => 9";
+    let owner =
+        format!("{NUM_FACTORY}const p = Num.prototype satisfies any;\np.min = {patched};\n");
+    let finding = min_finding("stored-prototype-read", &owner, NUM_TEST)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert!(finding.related_tests.is_empty());
+    Ok(())
+}
+
+#[test]
 fn genuine_class_prototype_member_write_still_withholds_factory() {
     let owner = format!("{NUM_FACTORY}Num.prototype.extra = () => true;\n");
     let names = extract_owners(Path::new("src/number.ts"), &owner)

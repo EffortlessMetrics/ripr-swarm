@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- TypeScript: a line such as `create.prototype = Num.prototype` only reads the class prototype to wire a factory function, so exported instance factories are no longer withheld and factory-built receivers can still relate when that pattern appears in the same file (#21710).
+- TypeScript: factory admission now allowlists same-file `Class.prototype` mentions (prototype wiring assignments and read-only intrinsic calls) instead of treating every mention as a prototype mutation; yup-style `create.prototype = Num.prototype` still admits reach while stored, returned, or indirect prototype handles remain refused (#21710).

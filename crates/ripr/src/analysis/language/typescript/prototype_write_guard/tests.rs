@@ -402,40 +402,66 @@ fn nested_wrapping_calls_are_not_each_read_to_their_close() {
     assert!(read <= MAX_ARGUMENT_BYTES + 4, "{read} bytes read");
 }
 
-/// #21710: reading `Class.prototype` must not count as replacing methods on it.
+/// #21710: only allowlisted `Class.prototype` reads waive the old refusal.
 #[test]
-fn same_file_class_prototype_reads_are_not_mutations() {
+fn same_file_class_prototype_allowlisted_reads_are_not_mutations() {
     use super::same_file_class_prototype_may_be_mutated as mutated;
     for src in [
         "class Num { min() {} }\nfunction create() { return new Num(); }\ncreate.prototype = Num.prototype;\n",
         "class Num { min() {} }\nother.prototype = Num.prototype;\n",
-        "class Num { min() {} }\nexpect(Num.prototype).toBe(create.prototype);\n",
-        "class Num { min() {} }\nconst copy = Object.assign({}, Num.prototype);\n",
         "class Num { min() {} }\nObject.create(Num.prototype);\n",
         "class Num { min() {} }\nimport assert from 'node:assert';\nassert.strictEqual(Num.prototype, p);\n",
-        "class Num { min() {} }\nvar p; p = Num.prototype; var f = p.min;\n",
-        "class Num { min() {} }\nNum.prototype.min.calls = 0;\n",
+        "class Num { min() {} }\nObject.keys(Num.prototype);\n",
+        "class Num { min() {} }\nconst p = Object.getPrototypeOf(Num.prototype);\n",
     ] {
         assert!(!mutated(src, "Num"), "{src}");
     }
 }
 
 #[test]
-fn same_file_class_prototype_writes_still_mutate() {
+fn same_file_class_prototype_disallowed_mentions_still_mutate() {
     use super::same_file_class_prototype_may_be_mutated as mutated;
+    let patched = "(): any => 9";
     for src in [
         "class Num { min() {} }\nNum.prototype.min = () => true;\n",
         "class Num { min() {} }\nNum.prototype = {};\n",
-        "class Num { min() {} }\na = Num.prototype = {};\n",
         "class Num { min() {} }\nObject.assign(Num.prototype, { min: () => true });\n",
-        "class Num { min() {} }\nObject.defineProperty(Num.prototype, 'min', { value: () => true });\n",
-        "class Num { min() {} }\nReflect.defineProperty(Num.prototype, 'min', { value: () => true });\n",
-        "class Num { min() {} }\ndelete Num.prototype.min;\n",
-        "class Num { min() {} }\nNum.prototype['min'] = () => true;\n",
-        "class Num { min() {} }\nconst p = Num.prototype; p.min = () => true;\n",
-        "class Num { min() {} }\nvar { prototype: p } = Num; p.min = () => true;\n",
-        "class Num { min() {} }\nfunction patch(x) { x.min = () => true; } patch(Num.prototype);\n",
-        "class Num { min() {} }\nother.prototype = Num.prototype; other.prototype.min = () => true;\n",
+        "class Num { min() {} }\nNum.prototype.min.calls = 0;\n",
+        "class Num { min() {} }\nvar p; p = Num.prototype;\n",
+        &format!(
+            "class Num {{ min(n) {{ return n * 2; }} }}\nconst o = {{ p: Num.prototype }}; o.p.min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min(n) {{ return n * 2; }} }}\nconst p = 1 ? Num.prototype : null; p.min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min(n) {{ return n * 2; }} }}\n(Num.prototype || {{}}).min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min(n) {{ return n * 2; }} }}\nfunction proto() {{ return Num.prototype; }} proto().min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min(n) {{ return n * 2; }} }}\nconst proto = () => Num.prototype; proto().min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min(n) {{ return n * 2; }} }}\nclass Hold {{ static p: any = Num.prototype; }} Hold.p.min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min(n) {{ return n * 2; }} }}\nconst h: any = {{}}; h.p = Num.prototype; h.p.min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min(n) {{ return n * 2; }} }}\nfunction patch(t: any = Num.prototype) {{ t.min = {patched}; }} patch();\n"
+        ),
+        &format!(
+            "class Num {{ min(n) {{ return n * 2; }} }}\nconst p = Num.prototype satisfies any; p.min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min(n) {{ return n * 2; }} }}\nconst p: any = Num.prototype;\np.min = {patched};\n"
+        ),
+        &format!(
+            "class Num {{ min(n) {{ return n * 2; }} }}\nconst nest = {{ inner: {{ ref: Num.prototype }} }}; Object.values(nest)[0].ref.min = {patched};\n"
+        ),
+        "class Num { min() {} }\nother.prototype = Num.prototype;\nother.prototype.min = () => true;\n",
     ] {
         assert!(mutated(src, "Num"), "{src}");
     }
