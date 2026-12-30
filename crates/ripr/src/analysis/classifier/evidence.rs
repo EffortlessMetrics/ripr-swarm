@@ -11,7 +11,8 @@ use crate::analysis::classify::{
     body_contains_owner_call, bool_field_assertion, call_parameter_names,
     call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
-    confidence_score, constructor_starts_empty, contains_as_whole_word,
+    changed_error_variant, confidence_score, constructor_starts_empty, contains_as_whole_word,
+    enclosing_err_construction,
     current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
     error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
     function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
@@ -2417,10 +2418,31 @@ impl ClassifiedProbeEvidence {
             let offset = context.probe.location.line.checked_sub(owner.start_line)?;
             owner.body.lines().nth(offset)
         });
+        let enclosing_err_text = context.owner_fn.and_then(|owner| {
+            matches!(
+                context.probe.family,
+                ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+            )
+            .then(|| {
+                changed_error_variant(&context.probe.expression)
+                    .is_none()
+                    .then(|| {
+                        enclosing_err_construction(
+                            &owner.body,
+                            owner.start_line,
+                            context.probe.location.line,
+                            &context.probe.expression,
+                        )
+                    })
+                    .flatten()
+            })
+            .flatten()
+        });
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
             owner_statement_line,
+            enclosing_err_text.as_deref(),
             &context.related_tests,
             &owner_locals,
             &import_defeats,

@@ -543,6 +543,7 @@ fn reveal_evidence_with_expression(
         probe,
         analysis_expression,
         None,
+        None,
         related_tests,
         owner_local_bindings,
         same_name_import_defeats,
@@ -603,6 +604,7 @@ pub(in crate::analysis) fn reveal_outcome(
     probe: &Probe,
     analysis_expression: &str,
     owner_statement_line: Option<&str>,
+    enclosing_err_construction: Option<&str>,
     related_tests: &[(&TestSummary, RelationReason)],
     owner_local_bindings: &[String],
     same_name_import_defeats: &dyn Fn(&TestSummary, &str) -> bool,
@@ -640,6 +642,7 @@ pub(in crate::analysis) fn reveal_outcome(
         probe,
         analysis_expression,
         owner_statement_line,
+        enclosing_err_construction,
         related_tests,
         owner_local_bindings,
         same_name_import_defeats,
@@ -4709,6 +4712,7 @@ fn analyze_related_assertions(
     probe: &Probe,
     analysis_expression: &str,
     owner_statement_line: Option<&str>,
+    enclosing_err_construction: Option<&str>,
     related_tests: &[(&TestSummary, RelationReason)],
     owner_local_bindings: &[String],
     same_name_import_defeats: &dyn Fn(&TestSummary, &str) -> bool,
@@ -4808,14 +4812,18 @@ fn analyze_related_assertions(
         probe.family,
         ProbeFamily::ErrorPath | ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
     ) {
-        error_path_variant_path(&probe.expression).or_else(|| {
-            let in_ok_or = super::text::text_in_ok_or_statement_context(analysis_expression)
-                || super::text::text_in_ok_or_statement_context(&probe.expression)
-                || owner_statement_line.is_some_and(super::text::text_in_ok_or_statement_context);
-            in_ok_or
-                .then(|| error_path_variant_path_allowing_ok_or_fragment(analysis_expression))
-                .flatten()
-        })
+        error_path_variant_path(&probe.expression)
+            .or_else(|| error_path_variant_path(analysis_expression))
+            .or_else(|| {
+                let in_ok_or = super::text::text_in_ok_or_statement_context(analysis_expression)
+                    || super::text::text_in_ok_or_statement_context(&probe.expression)
+                    || owner_statement_line
+                        .is_some_and(super::text::text_in_ok_or_statement_context);
+                in_ok_or
+                    .then(|| error_path_variant_path_allowing_ok_or_fragment(analysis_expression))
+                    .flatten()
+            })
+            .or_else(|| enclosing_err_construction.and_then(error_path_variant_path))
     } else {
         None
     };

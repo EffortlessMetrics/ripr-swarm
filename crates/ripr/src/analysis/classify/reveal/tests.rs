@@ -2801,6 +2801,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
             &probe,
             &probe.expression,
             None,
+            None,
             related,
             &[],
             import,
