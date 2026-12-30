@@ -265,6 +265,10 @@ A policy-eligible candidate must satisfy all of these conditions:
    module proximity, name similarity, a test edit whose function could not be
    attributed, and the PR-wide `summary.unchanged_tests` flag never keep a
    candidate advisory, and a card without the field gets no waiver (#13893).
+   Nor does an edit that adds no code to the test: a comment, a blank line, or
+   a deleted line (#21177). Code added to the test does keep the candidate
+   advisory, whether or not static evidence credits it, because a right test
+   that `ripr` does not recognise must not block.
 
 Unknown-stage and opaque classes may remain visible as advisory decisions, but
 they must not block in the initial policy.
