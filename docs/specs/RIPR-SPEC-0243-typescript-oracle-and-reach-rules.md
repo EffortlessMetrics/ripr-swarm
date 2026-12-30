@@ -544,7 +544,7 @@ directory it is started in, and it looks for its config from there upward,
 so only a script beside the config is known to read it with these patterns.
 Title filters (`testNamePattern`), files
 that use Vitest globals without importing it, and Jest configs are not read
-by this rule.
+by this rule (both are read by the amendments below).
 
 Amended 2026-12-24 (#17986, Vitest globals files): a test file that loads no
 runner module is read the same way only as a Vitest globals file. The
@@ -559,6 +559,24 @@ another name (`react-scripts test`, `ng test`) or that names a test path
 named there may run a file Vitest leaves out, so the file then keeps its
 reading. Runner names are
 matched as substrings, which only ever keeps more readings than it needs to.
+
+Amended 2026-12-30 (#17986, files a Jest config leaves out): Jest runs the
+files below its `roots` that `testMatch` matches (by default `__tests__/` and
+`*.test.*` / `*.spec.*`), minus those `testPathIgnorePatterns` or
+`modulePathIgnorePatterns` match. A test file that imports `@jest/globals`, or
+that loads no runner module where no other runner is named (as for Vitest
+globals above), is read under this rule when the one Jest config above it
+leaves it out. That config is a single `jest.config.*`, the `jest` key of
+`package.json`, or Jest's defaults, in one directory whose `package.json` runs
+`jest` in a plain form. It must be an object literal without a spread or a
+computed key; `testMatch` and `roots` are literal strings. `testRegex`,
+`projects`, `rootDir`, a `preset` other than `ts-jest`'s, a second Jest config
+in the workspace, a script with `--config`, `--roots` or another flag that
+changes which files are tests, a path segment that starts with `.`, or another
+workspace file that loads the test file keeps the earlier reading. An ignore
+pattern counts only when it is a literal path, optionally after `<rootDir>`;
+any other expression is passed over, which keeps the file. `testNamePattern`
+and a focus written as `fit` or `fdescribe` are not read.
 
 **Rule 21. A test registered in a loop over data static analysis cannot enumerate is reached, never credited (#10501).**
 A `test` / `it` call (or a `describe` holding them) inside a `for...of`,
