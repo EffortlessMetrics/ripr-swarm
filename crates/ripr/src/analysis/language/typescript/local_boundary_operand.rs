@@ -34,16 +34,24 @@ impl LocalComparison {
         owner: &TypeScriptOwner,
         comparison_line: usize,
     ) -> Option<Self> {
+        let alternate = comparison_alternate_site(owner, comparison_line, old_line);
         if let Some(boundary) = typescript_boundary_discriminator(boundary_text) {
-            let local = boundary_local(&boundary, owner, comparison_line, line)?.to_string();
+            let local =
+                boundary_local(&boundary, owner, comparison_line, line, alternate)?.to_string();
             return Some(Self {
                 local,
                 boundary: Some(boundary),
             });
         }
         let compared = sole_compared_operand(old_line?, line)?;
-        let local =
-            boundary_local(&format!("{compared} == 0"), owner, comparison_line, line)?.to_string();
+        let local = boundary_local(
+            &format!("{compared} == 0"),
+            owner,
+            comparison_line,
+            line,
+            alternate,
+        )?
+        .to_string();
         Some(Self {
             local,
             boundary: None,
@@ -156,8 +164,11 @@ fn sole_compared_operand(old: &str, new: &str) -> Option<String> {
             TsBoundaryComparison::Kind(_) => None,
         }
     };
-    let (old, new) = (left(old)?, left(new)?);
-    (old == new).then_some(new.1)
+    let old_pair = left(old)?;
+    match left(new) {
+        Some(new_pair) => (old_pair == new_pair).then_some(new_pair.1),
+        None => Some(old_pair.1),
+    }
 }
 
 /// The local of `owner` that an operand of `boundary` (`word.length == 1`)
@@ -165,11 +176,15 @@ fn sole_compared_operand(old: &str, new: &str) -> Option<String> {
 /// cannot be read, a name the owner does not declare with `const`, `let`
 /// or `var`, and a `const` that only renames a parameter or holds a
 /// number, which the boundary witness may follow.
+/// When the candidate line no longer contains the comparison (for example a
+/// removed `if`), `alternate_comparison` is the old changed line that still
+/// holds the operand use for scope.
 pub(crate) fn boundary_local<'a>(
     boundary: &'a str,
     owner: &TypeScriptOwner,
     comparison_line: usize,
     comparison_line_text: &str,
+    alternate_comparison: Option<(usize, &str)>,
 ) -> Option<&'a str> {
     if boundary.starts_with("typeof ") {
         return None;
@@ -186,11 +201,42 @@ pub(crate) fn boundary_local<'a>(
         .filter_map(leading_identifier)
         .find(|name| {
             !params.iter().any(|param| param == name)
-                && comparison_local_use_offset(owner, comparison_line, comparison_line_text, name)
-                    .is_some_and(|use_offset| {
-                        declared_as_computed_local(source, name, &params, use_offset)
-                    })
+                && comparison_local_use_offset(
+                    owner,
+                    comparison_line,
+                    comparison_line_text,
+                    alternate_comparison,
+                    name,
+                )
+                .is_some_and(|use_offset| {
+                    declared_as_computed_local(source, name, &params, use_offset)
+                })
         })
+}
+
+fn comparison_alternate_site<'a>(
+    owner: &TypeScriptOwner,
+    comparison_line: usize,
+    old_line: Option<&'a str>,
+) -> Option<(usize, &'a str)> {
+    let old = old_line?;
+    let line = owner
+        .source_text
+        .as_deref()
+        .and_then(|source| comparison_line_for_owner_text(owner, source, old))
+        .unwrap_or(comparison_line);
+    Some((line, old))
+}
+
+fn comparison_line_for_owner_text(
+    owner: &TypeScriptOwner,
+    source: &str,
+    line_text: &str,
+) -> Option<usize> {
+    let needle = line_text.trim_end_matches('\r');
+    source.lines().enumerate().find_map(|(index, line)| {
+        (line.trim_end_matches('\r') == needle).then_some(owner.source_start_line() + index)
+    })
 }
 
 /// Every name in the parameter list of masked `code`, for an owner whose
@@ -249,6 +295,21 @@ fn comparison_local_use_offset(
     owner: &TypeScriptOwner,
     comparison_line: usize,
     comparison_line_text: &str,
+    alternate_comparison: Option<(usize, &str)>,
+    identifier: &str,
+) -> Option<usize> {
+    use_offset_on_comparison_line(owner, comparison_line, comparison_line_text, identifier).or_else(
+        || {
+            let (line, text) = alternate_comparison?;
+            use_offset_on_comparison_line(owner, line, text, identifier)
+        },
+    )
+}
+
+fn use_offset_on_comparison_line(
+    owner: &TypeScriptOwner,
+    comparison_line: usize,
+    comparison_line_text: &str,
     identifier: &str,
 ) -> Option<usize> {
     let source = owner.source_text.as_deref()?;
@@ -258,10 +319,22 @@ fn comparison_local_use_offset(
     let line_byte = source_line_byte_offset(source, line_index)?;
     let line_text = source
         .get(line_byte..)
-        .and_then(|tail| tail.split('\n').next())
-        .filter(|owner_line| {
-            owner_line.trim_end_matches('\r') == comparison_line_text.trim_end_matches('\r')
-        })?;
+        .and_then(|tail| tail.split('\n').next())?;
+    let scan_text =
+        if line_text.trim_end_matches('\r') == comparison_line_text.trim_end_matches('\r') {
+            line_text
+        } else {
+            comparison_line_text
+        };
+    identifier_use_offset_on_line(scan_text, line_byte, body_start, identifier)
+}
+
+fn identifier_use_offset_on_line(
+    line_text: &str,
+    line_byte: usize,
+    body_start: usize,
+    identifier: &str,
+) -> Option<usize> {
     let mut from = 0usize;
     while let Some(rel) = line_text[from..].find(identifier) {
         let at = from + rel;

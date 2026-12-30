@@ -40,7 +40,7 @@ fn local(
     };
     let owner = owner_with_source(params, &source, Some(params.len()));
     let line = comparison_line(&source, &owner, comparison_line_text)?;
-    boundary_local(boundary, &owner, line, comparison_line_text).map(str::to_string)
+    boundary_local(boundary, &owner, line, comparison_line_text, None).map(str::to_string)
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn a_local_beside_parameters_that_are_no_plain_list_is_named() {
         let line = comparison_line(source, &owner, at);
         assert!(line.is_some(), "{source}");
         assert_eq!(
-            boundary_local(boundary, &owner, line.unwrap_or(0), at),
+            boundary_local(boundary, &owner, line.unwrap_or(0), at, None),
             name,
             "{source}"
         );
@@ -354,7 +354,7 @@ fn an_inner_block_local_does_not_bind_an_outer_comparison() {
         let line = comparison_line(&source, &owner, comparison);
         assert!(line.is_some(), "{signature}");
         assert_eq!(
-            boundary_local(boundary, &owner, line.unwrap_or(0), comparison),
+            boundary_local(boundary, &owner, line.unwrap_or(0), comparison, None),
             None,
             "{signature}"
         );
@@ -374,7 +374,7 @@ fn a_same_scope_local_before_the_comparison_still_counts() {
     let line = comparison_line(source, &owner, comparison);
     assert!(line.is_some());
     assert_eq!(
-        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison).as_deref(),
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None).as_deref(),
         Some("depth")
     );
 }
@@ -394,7 +394,7 @@ fn a_comparison_inside_the_inner_block_still_reads_the_inner_local() {
     let line = comparison_line(source, &owner, comparison);
     assert!(line.is_some());
     assert_eq!(
-        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison).as_deref(),
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None).as_deref(),
         Some("depth")
     );
 }
@@ -414,7 +414,7 @@ fn var_inside_a_block_binds_an_outer_comparison() {
     let line = comparison_line(source, &owner, comparison);
     assert!(line.is_some());
     assert_eq!(
-        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison).as_deref(),
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None).as_deref(),
         Some("depth")
     );
 }
@@ -432,7 +432,7 @@ fn identifier_scan_skips_a_longer_prefix_that_contains_the_name() {
     let line = comparison_line(source, &owner, comparison);
     assert!(line.is_some());
     assert_eq!(
-        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison).as_deref(),
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None).as_deref(),
         Some("depth")
     );
 }
@@ -451,8 +451,75 @@ fn a_braceless_for_loop_does_not_bind_a_comparison_after_it() {
     let line = comparison_line(source, &owner, comparison);
     assert!(line.is_some());
     assert_eq!(
-        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison),
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None),
         None
+    );
+}
+
+/// Class accessor bodies still credit a `const` local declared in the same body
+/// (#22242 must not regress `ts_class_getter_factory_read`).
+#[test]
+fn a_class_accessor_local_in_the_same_body_still_counts() {
+    use crate::analysis::language::typescript::TypeScriptMethodKind;
+    use crate::analysis::language::typescript::tests::test_owner;
+    use crate::domain::OwnerKind;
+
+    let source = concat!(
+        "  get value(): T {\n",
+        "    const getter = this._getter;\n",
+        "    if (getter === undefined) {\n",
+        "      return this._value as T;\n",
+        "    }\n",
+        "    return this._value as T;\n",
+        "  }\n"
+    );
+    let mut owner = test_owner("value", "src/cache.ts");
+    owner.owner_kind = OwnerKind::Method;
+    owner.method_kind = TypeScriptMethodKind::Getter;
+    owner.end_line = owner.start_line + source.matches('\n').count();
+    owner.source_text = Some(source.to_string());
+    let old = "    if (getter !== undefined) {";
+    let new = "    if (getter === undefined) {";
+    let line = comparison_line(source, &owner, new);
+    assert!(line.is_some());
+    assert_eq!(
+        boundary_local("getter == undefined", &owner, line.unwrap_or(0), new, None).as_deref(),
+        Some("getter")
+    );
+    assert!(
+        LocalComparison::read(
+            "getter == undefined",
+            Some(old),
+            new,
+            &owner,
+            line.unwrap_or(0)
+        )
+        .is_some()
+    );
+}
+
+/// When the candidate line no longer holds the comparison, scope still uses
+/// the old line (#22242 / `currentness_matrix_typescript_comment_replaced_code`).
+#[test]
+fn a_removed_comparison_line_still_reads_the_function_local() {
+    let source = concat!(
+        "export function cappedTotal(items: number[]) {\n",
+        "    let total = items.reduce((sum, item) => sum + item, 0);\n",
+        "    // The cap moved to the caller.\n",
+        "    return total;\n",
+        "}\n"
+    );
+    let owner = owner_with_source(&["items"], source, Some(1));
+    let old = "    if (total > CAP) {";
+    let new = "    // The cap moved to the caller.";
+    let line = comparison_line(source, &owner, new);
+    assert!(line.is_some());
+    assert!(
+        LocalComparison::read("", Some(old), new, &owner, line.unwrap_or(0))
+            .map(|c| c.local)
+            .as_deref()
+            == Some("total"),
+        "expected boundary-local credit on removed comparison"
     );
 }
 
@@ -469,7 +536,7 @@ fn a_nested_closure_parameter_does_not_bind_an_outer_comparison() {
     let line = comparison_line(source, &owner, comparison);
     assert!(line.is_some());
     assert_eq!(
-        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison),
+        boundary_local("depth == 0", &owner, line.unwrap_or(0), comparison, None),
         None
     );
 }
