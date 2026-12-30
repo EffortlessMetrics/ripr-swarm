@@ -3111,6 +3111,7 @@ impl PythonAdapter {
                         && opens_added_definition(&changed.added_lines, added))
             });
             let mut additions = Vec::new();
+            let mut required_texts = BTreeMap::new();
             // Header span per owner, computed once per changed file.
             let mut header_spans: BTreeMap<usize, Option<(usize, usize)>> = BTreeMap::new();
             for (added_index, added) in changed.added_lines.iter().enumerate() {
@@ -3365,6 +3366,9 @@ impl PythonAdapter {
                     Some(&mut related_memo),
                 ) {
                     additions.push((finding, no_behavior));
+                    if let Some(used) = distinct_text {
+                        required_texts.insert(added.line, used);
+                    }
                 }
             }
             // Physical candidate lines remain counted even when several of
@@ -3382,8 +3386,33 @@ impl PythonAdapter {
             let mut rows = additions.into_iter();
             while let Some((mut finding, no_behavior)) = rows.next() {
                 let line = finding.probe.location.line;
-                let original = finding.probe.clone();
+                let mut original = finding.probe.clone();
                 if let Some(statement) = statements.get(&line)
+                    && let Some(used) =
+                        wrapped_statement::required_text_line(statement, &finding, rows.as_slice())
+                            .and_then(|text| required_texts.get(&text))
+                    && let Some(mut joined) = classify_change_with_value_origins(
+                        &changed.path,
+                        line,
+                        statement.joined(),
+                        None,
+                        &all_owners,
+                        &all_tests,
+                        PythonNoBehaviorContext {
+                            distinct_text: Some(used),
+                            ..no_behavior
+                        },
+                        Some(context.source),
+                        &mut value_origins,
+                        Some(&mut related_memo),
+                    )
+                    .filter(|joined| joined.class == ExposureClass::Exposed)
+                {
+                    original = joined.probe.clone();
+                    wrapped_statement::as_one_probe(statement, &mut joined);
+                    rows.next();
+                    finding = joined;
+                } else if let Some(statement) = statements.get(&line)
                     && let Some(owner) = owner_for_changed_line(&changed.path, line, &all_owners)
                     && let Some(joined) = wrapped_statement::group(
                         statement,

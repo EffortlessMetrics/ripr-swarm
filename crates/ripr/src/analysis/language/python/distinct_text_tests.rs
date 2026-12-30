@@ -2,6 +2,7 @@
 //! A changed fixed text that one test compares exactly (#21345).
 use super::PythonTest;
 use super::call_chain_tests::classify;
+use super::deleted_lines_tests::analyze_with_test;
 use super::distinct_text::{
     DistinctTextUse, FileLiterals, TextEdit, distinct_text_use, stands_in_data_file,
 };
@@ -494,6 +495,74 @@ fn a_test_of_the_command_line_is_credited_also_beside_a_replaced_name() -> Resul
             finding.class,
             finding.evidence
         );
+    }
+    Ok(())
+}
+
+/// An added `raise X(` with its text on the next line is one finding with the
+/// verdict of the text (marshmallow). Another argument is not the text's, so
+/// its rows stay apart.
+#[test]
+fn an_added_raise_over_several_lines_is_one_finding_with_its_text() -> Result<(), String> {
+    let source = "def named(value):\n    if not callable(value):\n        raise ValueError(\n            f\"The '{value}' hook must be something callable.\"\n        )\n    return value\n";
+    let test = "import pytest\nfrom src.cart import named\n\n\ndef test_named():\n    with pytest.raises(ValueError, match=\"hook must be something callable\"):\n        named(\"a\")\n";
+    let findings = analyze_with_test("wrapped-text", source, test, &[3, 4, 5], Vec::new())?;
+    let seen: Vec<_> = findings
+        .iter()
+        .map(|finding| (finding.probe.location.line, finding.class.clone()))
+        .collect();
+    assert_eq!(seen, [(3, ExposureClass::Exposed)], "{findings:?}");
+    assert!(
+        findings[0].probe.expression.contains("something callable"),
+        "{:?}",
+        findings[0].probe
+    );
+
+    let second = source.replace(
+        "callable.\"\n        )",
+        "callable.\",\n            value,\n        )",
+    );
+    let findings = analyze_with_test(
+        "wrapped-text-argument",
+        &second,
+        test,
+        &[3, 4, 5, 6],
+        Vec::new(),
+    )?;
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.probe.location.line == 5
+                && finding.probe.expression.contains("value,")),
+        "the second argument keeps its own finding: {findings:?}"
+    );
+    Ok(())
+}
+
+/// Reading the comparison of a class tells no mock what to answer (attrs).
+#[test]
+fn a_class_whose_comparison_a_test_reads_does_not_refuse_the_reading() -> Result<(), String> {
+    let source = "def named(value):\n    if not callable(value):\n        raise ValueError(\"hook must be something callable\")\n    return value\n";
+    let test = "from unittest import mock\nimport pytest\nfrom src.cart import named\n\n\ndef test_named():\n    with pytest.raises(ValueError, match=\"hook must be something callable\"):\n        named(\"a\")\n\n\ndef test_other():\n    assert named.__eq__.__name__ == '__eq__'\n";
+    let exposed = |label: &str, test: &str| -> Result<bool, String> {
+        Ok(analyze_with_test(label, source, test, &[3], Vec::new())?
+            .iter()
+            .any(|finding| {
+                finding
+                    .evidence
+                    .iter()
+                    .any(|line| line.starts_with("distinct_text: "))
+            }))
+    };
+    let plain = test.replace(" == '__eq__'", "");
+    assert!(exposed("reads-comparison", &plain)?);
+    for told in [
+        "    named.__eq__.return_value = True\n",
+        "    named.__eq__.side_effect = len\n",
+        "    named.__contains__ = len\n",
+        "    setattr(named, \"__contains__\", len)\n",
+    ] {
+        assert!(!exposed("told", &format!("{plain}{told}"))?, "{told}");
     }
     Ok(())
 }

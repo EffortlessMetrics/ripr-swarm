@@ -120,6 +120,25 @@ const REFUSED_TEST_NAMES: [&str; 10] = [
     "__eq__",
 ];
 
+/// Whether `source` can tell a mock what `==` or `in` answers. Reading the
+/// method of a class (`C.__eq__.__code__`) tells nothing.
+fn tells_a_mock_to_compare(source: &str) -> bool {
+    let mocks = source.contains("mock") || source.contains("Mock");
+    ["__contains__", "__eq__"].iter().any(|method| {
+        source.match_indices(method).any(|(at, _)| {
+            let rest = &source[at + method.len()..];
+            rest.starts_with(".return_value")
+                || rest.starts_with(".side_effect")
+                || (mocks
+                    && (rest.starts_with(['"', '\''])
+                        || rest
+                            .trim_start()
+                            .strip_prefix('=')
+                            .is_some_and(|value| !value.starts_with('='))))
+        })
+    })
+}
+
 /// Attributes that hold the text a program wrote: of `capsys`, `caplog`,
 /// `subprocess` and the runners of click, typer and tox.
 const OUTPUT_NAMES: [&str; 6] = ["out", "err", "output", "stdout", "stderr", "text"];
@@ -888,7 +907,7 @@ fn pinned_in(
         // answers for any text.
         if sources
             .iter()
-            .any(|(_, source)| source.contains("__contains__.") || source.contains("__eq__."))
+            .any(|(_, source)| tells_a_mock_to_compare(source))
         {
             return None;
         }

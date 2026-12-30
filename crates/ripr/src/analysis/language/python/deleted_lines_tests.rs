@@ -30,7 +30,7 @@ fn analyze(
     analyze_with_test(label, source, CART_TEST_PY, added, removed)
 }
 
-fn analyze_with_test(
+pub(super) fn analyze_with_test(
     label: &str,
     source: &str,
     test_source: &str,
