@@ -91,6 +91,8 @@ fn a_receiver_built_by_an_indexed_constructor_reaches_the_trait_impl() -> Result
         "BytesMut::with_capacity(8).advance_mut(1);",
         "let mut b = BytesMut::with_capacity(8); { b.advance_mut(1); }",
         "let mut b = BytesMut::with_capacity(8); (&mut b).advance_mut(1);",
+        // #20447: the declared `Option<BytesMut>` types the unwrapped binding.
+        "let mut b = BytesMut::try_with(8).unwrap(); b.advance_mut(1);",
     ] {
         assert!(direct(BUF, BYTES_MUT_ADVANCE, body)?, "{body}");
     }
@@ -113,13 +115,12 @@ fn a_typed_receiver_reaches_only_its_own_types_impl() -> Result<(), String> {
 }
 
 /// A receiver whose type the index does not establish keeps the name-only
-/// relation: an unknown function, a wrapped return, a later rebinding to
+/// relation: an unknown function, a return still wrapped, a later rebinding to
 /// another type, and a binding from an expired block.
 #[test]
 fn a_receiver_the_index_cannot_type_stays_name_only() -> Result<(), String> {
     for body in [
         "let mut b = make(); b.advance_mut(1);",
-        "let mut b = BytesMut::try_with(8).unwrap(); b.advance_mut(1);",
         "let mut b = BytesMut::try_with(8); b.advance_mut(1);",
         "let mut b = BytesMut::with_capacity(8); let mut b = Limit::of(8); b.advance_mut(1);",
         "{ let mut b = BytesMut::with_capacity(8); } b.advance_mut(1);",

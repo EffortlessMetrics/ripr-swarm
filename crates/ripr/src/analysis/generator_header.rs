@@ -70,15 +70,15 @@ fn source_satisfies(
     }
 }
 
-fn is_generated_file(root: &Path, relative: &Path, language: LanguageId) -> bool {
-    source_satisfies(root, relative, |reader| has_generator_header(reader))
-        || (language == LanguageId::Python && is_generated_django_migration(root, relative))
+fn is_generated_file(root: &Path, file: &ChangedFile, language: LanguageId) -> bool {
+    source_satisfies(root, &file.path, |reader| has_generator_header(reader))
+        || (language == LanguageId::Python && is_generated_django_migration(root, file))
 }
 
-fn is_generated_django_migration(root: &Path, relative: &Path) -> bool {
-    django_migration::is_migration_path(relative)
-        && source_satisfies(root, relative, |reader| {
-            django_migration::is_generated_only(reader)
+fn is_generated_django_migration(root: &Path, file: &ChangedFile) -> bool {
+    django_migration::is_migration_path(&file.path)
+        && source_satisfies(root, &file.path, |reader| {
+            django_migration::is_generated_on_both_sides(reader, file)
         })
 }
 
@@ -112,7 +112,7 @@ pub(crate) fn partition_generator_headers(
         route(&file.path).is_some_and(|language| {
             is_header_checked_language(language)
                 && enabled_language(language)
-                && is_generated_file(root, &file.path, language)
+                && is_generated_file(root, file, language)
         })
     });
     if generated.is_empty() {
@@ -123,8 +123,7 @@ pub(crate) fn partition_generator_headers(
         .map(|file| file.path.to_string_lossy().replace('\\', "/"))
         .collect::<Vec<_>>();
     let has_django_migration = generated.iter().any(|file| {
-        route(&file.path) == Some(LanguageId::Python)
-            && is_generated_django_migration(root, &file.path)
+        route(&file.path) == Some(LanguageId::Python) && is_generated_django_migration(root, file)
     });
     Ok((
         kept,

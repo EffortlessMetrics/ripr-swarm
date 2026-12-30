@@ -1047,7 +1047,9 @@ impl CheckSuppressionCandidate {
                 let legacy_finding_id = if wants_legacy && finding.id == finding.probe.id.0 {
                     sources
                         .entry(file)
-                        .or_insert_with(|| std::fs::read_to_string(file).ok())
+                        .or_insert_with(|| {
+                            crate::bounded_input::read_repository_artifact(file).ok()
+                        })
                         .as_deref()
                         .and_then(|source| {
                             crate::analysis::legacy_whole_line_diff_probe_id(
@@ -1209,6 +1211,15 @@ pub(crate) fn owner_function_of(
 /// artifacts from before #18075 carry).
 fn is_ambiguous_owner_function(function: &str) -> bool {
     crate::output::outcome::duplicate_owner_base(function).is_some()
+}
+
+/// The repo seams a manifest's live `exposure_gap` entries accept (#20382),
+/// with a warning for each entry that could not be applied.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RepoSuppressedSeams {
+    /// Seam ids.
+    pub(crate) seams: std::collections::BTreeSet<String>,
+    pub(crate) warnings: Vec<String>,
 }
 
 /// One check finding suppressed by an explicit `--suppression-policy` file.

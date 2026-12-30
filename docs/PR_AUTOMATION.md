@@ -163,8 +163,9 @@ read the current head, label and admitted run state, including the run subject:
 
 ### PR-native continuation record
 
-Keep one current block in the existing PR body or owned issue/PR comment. Edit
-it at a meaningful transition; link the underlying reviews and reports instead of
+Keep one current block in the existing PR body or in the PR's one
+[record comment](agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled),
+which also holds the inspection record. Edit it at a meaningful transition; link the underlying reviews and reports instead of
 repeating their prose. Tracking is support work, not an additional delivery gate
 or a parent payload approval requirement. Live GitHub metadata remains authoritative
 over a stale block; an unavailable read is an evidence limit, not invented state.
@@ -210,7 +211,12 @@ actor records its claim:
 - Add a single PR comment `Converging this PR: <actor id>, started <UTC
   timestamp>`, or reuse an existing owned-convergence comment by editing it.
   Keep one current claim comment per actor, edited at transitions — the same
-  discipline as the PR-native continuation record above.
+  discipline as the PR-native continuation record above. Keep the claim in its
+  own short comment, not in the record comment. Admission reads a claim's age
+  from the comment's update time, so every record edit would renew a claim that
+  has ended. The hosted `goldens-rebless` workflow reads the creation time, so a
+  claim more than four hours after its comment was created does not hold off a
+  dispatched re-bless, whatever edits it has had.
 - Respect an existing actor's claim and any active work. While ownership is
   held, do not push to the branch, re-bless, or change labels without an
   accepted handoff. This coordinates writers; it does not replace
@@ -364,6 +370,7 @@ cargo xtask lsp-performance-report
 cargo xtask markdown-links
 cargo xtask merge-queue capture [--repo <owner/name>] [--out <dir>] [--input <path>] [--prior <path>]
 cargo xtask merge-queue conflicts <new-output-directory> [--input <saved-queue-pages.json>]
+cargo xtask merge-queue health [--hours <n>] [--out <dir>] [--input <saved.json>]
 cargo xtask metrics
 cargo xtask module-health [--threshold <n>]
 cargo xtask mutation-calibration [root] --mutants-json <path>
@@ -569,8 +576,9 @@ Local `precommit` also runs `goldens check` when the diff against
 `origin/main` touches output-surface code (`crates/ripr/src/output/`,
 `crates/ripr-contract/src/domain/`, `lsp.rs`, `docs/OUTPUT_SCHEMA.md`,
 `policy/output_contracts.txt`), production analysis source under
-`crates/ripr/src/analysis/` (test modules excluded) or a fixture `expected/`
-file. Renderer wording changes make stale goldens the usual way main goes red
+`crates/ripr/src/analysis/` or `crates/ripr-contract/src/analysis/` (test
+modules excluded), or a fixture `expected/` file. Renderer wording changes
+make stale goldens the usual way main goes red
 (#8421), and analysis-only diffs that flip a fixture already on main were the
 most common golden failure in the merge queue on 2026-12-20 (#19956). Other
 diffs print a skip line and do not pay for the fixture run. Real drift fails
@@ -826,6 +834,10 @@ identity as separate facts under `--out` (default
 
 For conflicting queued PR heads, the operator can inspect a frozen
 [main-versus-head report](CI.md#inspect-queued-heads-against-main).
+
+`merge-queue health` reports merges, additions, removals by reason, queue
+length, rebuilt groups and run times over a recent window. See
+[how to read it](CI.md#read-the-queue-health-report).
 
 `suggested-fixes` writes `target/ripr/reports/suggested-fixes.patch` and
 `target/ripr/reports/suggested-fixes.md` with safe deterministic repair
