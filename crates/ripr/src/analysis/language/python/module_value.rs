@@ -42,6 +42,7 @@ use super::table_reads::{
     unsafe_table_uses_lexed,
 };
 use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
+use crate::analysis::committed_source::{file_presence_at, is_dir_at, read_bytes_at, read_dir_at};
 use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
 use rayon::prelude::*;
@@ -1049,7 +1050,7 @@ pub(super) fn extension_beside(root: &Path, file: &Path) -> bool {
         return true;
     };
     let directory = root.join(file).parent().map(Path::to_path_buf);
-    let Some(Ok(entries)) = directory.map(std::fs::read_dir) else {
+    let Some(Ok(entries)) = directory.as_deref().map(read_dir_at) else {
         return true;
     };
     let prefix = format!("{stem}.");
@@ -1085,7 +1086,7 @@ pub(super) fn unchecked_bytecode<'a>(root: &Path, files: impl Iterator<Item = &'
         stems.entry(directory).or_default().insert(stem);
     }
     stems.iter().any(|(directory, stems)| {
-        let entries = match std::fs::read_dir(root.join(directory).join("__pycache__")) {
+        let entries = match read_dir_at(&root.join(directory).join("__pycache__")) {
             Ok(entries) => entries,
             Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
         };
@@ -1111,10 +1112,10 @@ pub(super) fn unchecked_bytecode<'a>(root: &Path, files: impl Iterator<Item = &'
 fn pyc_unchecked(pyc: &Path) -> bool {
     use std::io::Read;
     let mut header = [0_u8; 8];
-    let Ok(mut opened) = std::fs::File::open(pyc) else {
+    let Ok(opened) = read_bytes_at(pyc) else {
         return true;
     };
-    if opened.read_exact(&mut header).is_err() {
+    if opened.as_slice().read_exact(&mut header).is_err() {
         return true;
     }
     let flags = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
@@ -1153,7 +1154,12 @@ pub(super) fn import_path_configured<'a>(
         ]
         .iter()
         .any(|name| {
-            match crate::bounded_input::read_repository_artifact(base.join(name)) {
+            let path = base.join(name);
+            let text = match crate::analysis::committed_source::committed_bytes_at(&path) {
+                Some(_) => crate::bounded_input::read_metadata_toml(&path),
+                None => crate::bounded_input::read_repository_artifact(&path),
+            };
+            match text {
                 Ok(text) => sets_unread_import_path(name.ends_with(".toml"), &text),
                 Err(error) => error.kind() != std::io::ErrorKind::NotFound,
             }
@@ -1277,7 +1283,7 @@ pub(super) fn extension_names<'a>(
         files.flat_map(|file| file.ancestors().skip(1)).collect();
     let mut names = std::collections::BTreeSet::new();
     for directory in directories {
-        for entry in std::fs::read_dir(root.join(directory)).ok()? {
+        for entry in read_dir_at(&root.join(directory)).ok()? {
             let name = entry.ok()?.file_name();
             let name = name.to_str()?;
             if name.ends_with(".so") || name.ends_with(".pyd") || name.ends_with(".pyc") {
@@ -1370,7 +1376,7 @@ impl CompiledPackageShadowProbe {
     fn path_is_dir(&mut self, path: &Path) -> bool {
         #[cfg(test)]
         self.record_metadata_probe();
-        path.is_dir()
+        is_dir_at(path)
     }
 
     /// Followed metadata read after a readable parent listing already proved
@@ -1379,6 +1385,10 @@ impl CompiledPackageShadowProbe {
     fn followed_is_file(&mut self, path: &Path) -> Result<bool, ()> {
         #[cfg(test)]
         self.record_metadata_probe();
+        // The commit answers for a path the working tree has changed.
+        if let Some(committed) = file_presence_at(path) {
+            return Ok(committed);
+        }
         match std::fs::metadata(path) {
             Ok(metadata) => Ok(metadata.file_type().is_file()),
             Err(_) => Err(()),
@@ -1388,8 +1398,12 @@ impl CompiledPackageShadowProbe {
     fn followed_is_dir(&mut self, path: &Path) -> Result<bool, ()> {
         #[cfg(test)]
         self.record_metadata_probe();
+        if is_dir_at(path) {
+            return Ok(true);
+        }
         match std::fs::metadata(path) {
-            Ok(metadata) => Ok(metadata.file_type().is_dir()),
+            // A directory on disk that the commit does not hold is none.
+            Ok(_) => Ok(false),
             Err(_) => Err(()),
         }
     }
@@ -1480,7 +1494,7 @@ impl CompiledPackageShadowProbe {
             return;
         }
         self.record_io_probe();
-        let listing = match std::fs::read_dir(directory) {
+        let listing = match read_dir_at(directory) {
             Ok(entries) => {
                 let mut names = Vec::new();
                 for entry in entries {
@@ -1654,7 +1668,7 @@ pub(super) fn initializer_in_package(directory: &Path) -> bool {
 /// Whether `directory` holds a package initializer of any kind (`__init__`
 /// source, bytecode or extension), or cannot be read.
 fn initializer_in(directory: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return true;
     };
     entries.into_iter().any(|entry| {
