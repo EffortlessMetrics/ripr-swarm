@@ -233,7 +233,7 @@ fn literal(expr: &Expr) -> Option<Value> {
     walk_expr(expr, &mut |part| {
         plain &= !matches!(part, Expr::Name(_) | Expr::Call(_));
     });
-    plain.then(|| version_run::Run::new(&Module::read("", &[]), None).value(expr, &Names::new()))?
+    plain.then(|| version_run::Run::new(&Module::read("", &[])).value(expr, &Names::new()))?
 }
 
 pub(super) fn literal_text(text: &str) -> Option<Value> {

@@ -847,15 +847,3 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 
 Updated:
 - `expected/human.txt`
-
-## Pending — python_pytest_raises (41)
-
-Reason:
-RIPR-SPEC-0028: following the test with each line decides this check (#21437)
-
-Command:
-`cargo xtask goldens bless python_pytest_raises --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`

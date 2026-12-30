@@ -13,6 +13,10 @@
 //! The reading runs each call the tests make on both versions. It speaks only
 //! when it has read every one of them: a call it cannot run, an argument it
 //! cannot read, or one call with two answers leaves the credit as it is.
+//!
+//! It also needs an input that does tell the versions apart. `a * b` made
+//! `b * a` has none: there is nothing for a test to notice, and an exact
+//! assertion on the result keeps its credit.
 
 use super::super::boundary::integer_equivalent_rewrite;
 use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
@@ -34,14 +38,15 @@ const MAX_CALLS: usize = 256;
 /// The longest value a message shows.
 const SHOWN: usize = 60;
 
-/// The evidence that no related call tells the old line from the new one.
+/// The evidence that no related call tells the old line from the new one, and
+/// that another input would.
 pub(in super::super) fn equal_answers(
     owner: &PythonOwner,
     site: WitnessSite<'_>,
     candidates: &[PythonRelatedCandidate<'_>],
     run: RunOwnersAndTests<'_>,
 ) -> Option<PythonTermEvidence> {
-    let (_, all_tests) = run;
+    let (owners, all_tests) = run;
     let tests: Vec<&PythonTest> = all_tests
         .iter()
         .filter(|test| {
@@ -56,39 +61,10 @@ pub(in super::super) fn equal_answers(
         return None;
     }
     let (seen, telling) = with_versions(owner, site, |old, new| {
-        let mut reader = Reader {
-            owner,
-            old,
-            new,
-            read: BTreeSet::new(),
-            changeable: BTreeSet::new(),
-            seen: Vec::new(),
-            given: Vec::new(),
-        };
-        for test in &tests {
-            reader.test(test)?;
-        }
-        // Another test may give a name the runs read another value.
-        let replaced = |name: &String| tests.iter().any(|test| may_replace(test, name));
-        // Or change the list or dict it holds in place.
-        let changed = |name: &String| {
-            tests.iter().any(|test| {
-                test.constant_rebinding.setup_may_change(name) || test.body_text.contains(name)
-            })
-        };
-        if reader.seen.is_empty()
-            || reader.read.iter().any(replaced)
-            || reader.changeable.iter().any(changed)
-        {
-            return None;
-        }
-        let telling = telling_input(
-            owner,
-            (old, new),
-            &reader.given,
-            &[site.old_line_text, new_line],
-        );
-        Some((reader.seen, telling))
+        let calls = tests.iter().map(|test| (*test, owner));
+        let (seen, given) = answers_alike(owner, (old, new), calls, owners)?;
+        let telling = telling_input(owner, (old, new), &given, &[site.old_line_text, new_line])?;
+        Some((seen, telling))
     })?;
     // The calls read are all there are.
     if !owner_paths_enumerated(owner, Some(site.source), candidates, run) {
@@ -102,28 +78,80 @@ pub(in super::super) fn equal_answers(
     let mut observed_values = seen;
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     observed_values.dedup();
-    let next = telling
-        .as_ref()
-        .map(|input| format!("; {}", input.results))
-        .unwrap_or_default();
     Some(PythonTermEvidence {
-        discriminator: telling.map(|input| input.input),
+        discriminator: telling.input,
         observed_values,
         reason: format!(
-            "every related call returns the same value with the old line and with the new one{shown}{next}"
+            "every related call returns the same value with the old line and with the new one{shown}; {}",
+            telling.results
         ),
         infection: "Related tests reach the changed line, but every related call returns the same value with the old line and with the new one.".to_string(),
     })
 }
 
+/// Whether each call the tests make of a function that only hands its
+/// arguments on to `owner` (#21491) can be run and gets one answer from both
+/// versions. Such calls tell nothing about the changed line.
+pub(in super::super) fn forwarded_answers_alike(
+    owner: &PythonOwner,
+    site: WitnessSite<'_>,
+    forwarded: &[PythonRelatedCandidate<'_>],
+    owners: &[PythonOwner],
+) -> bool {
+    with_versions(owner, site, |old, new| {
+        let calls = forwarded
+            .iter()
+            .filter_map(|candidate| Some((candidate.test, candidate.forwarder?.owner)));
+        answers_alike(owner, (old, new), calls, owners)
+    })
+    .is_some()
+}
+
+/// The calls each test makes of the function beside it, which runs `owner`
+/// with its arguments, when every one gets one answer from both versions.
+fn answers_alike<'t>(
+    owner: &PythonOwner,
+    (old, new): (&Module<'_>, &Module<'_>),
+    calls: impl Iterator<Item = (&'t PythonTest, &'t PythonOwner)> + Clone,
+    owners: &[PythonOwner],
+) -> Option<(Vec<ValueFact>, Vec<Arguments>)> {
+    let mut reader = Reader {
+        owner,
+        called: owner,
+        old,
+        new,
+        read: BTreeSet::new(),
+        seen: Vec::new(),
+        given: Vec::new(),
+    };
+    for (test, called) in calls.clone() {
+        reader.called = called;
+        reader.test(test)?;
+    }
+    // Another test, or another module (`demo.LIMIT = 3`), may give a name
+    // the runs read another value.
+    let module = owners
+        .iter()
+        .find(|module| module.is_module_owner() && module.file == owner.file)?;
+    let replaced = |name: &String| {
+        module.foreign_writes.may_rebind(name, &owner.file)
+            || calls.clone().any(|(test, _)| may_replace(test, name))
+    };
+    if reader.seen.is_empty() || reader.read.iter().any(replaced) {
+        return None;
+    }
+    Some((reader.seen, reader.given))
+}
+
 struct Reader<'r, 'a> {
     owner: &'r PythonOwner,
+    /// The function the tests call: the owner, or one that hands its
+    /// arguments on to it.
+    called: &'r PythonOwner,
     old: &'r Module<'a>,
     new: &'r Module<'a>,
     /// The names of either module, and of the tests, the runs read.
     read: BTreeSet<String>,
-    /// The ones of these that hold a list or dict.
-    changeable: BTreeSet<String>,
     seen: Vec<ValueFact>,
     /// The arguments of each call.
     given: Vec<Arguments>,
@@ -149,15 +177,15 @@ impl Reader<'_, '_> {
         // A doctest or an unreadable test keeps the credit only when it may
         // call the owner.
         let named = |name: &str| super::super::admission::mentions_word(&text, name);
-        if !named(&self.owner.name)
+        if !named(&self.called.name)
             && !test
                 .imports
                 .iter()
-                .any(|import| import.imported == self.owner.name && named(&import.alias))
+                .any(|import| import.imported == self.called.name && named(&import.alias))
         {
             return Some(());
         }
-        let spelled = spellings(self.owner, test)?;
+        let spelled = spellings(self.called, test)?;
         let parsed = parse_module_shared(&test.file, &text).ok()?;
         let Mod::Module(module) = parsed.as_ref() else {
             return None;
@@ -177,7 +205,7 @@ impl Reader<'_, '_> {
             test,
             text: &text,
             spelled: &spelled,
-            only_compares: only_compares(&function.body, self.owner, &spelled),
+            only_compares: only_compares(&function.body, self.called, &spelled),
             compared: compared(&function.body),
             calls: 0,
         };
@@ -238,10 +266,10 @@ impl Reader<'_, '_> {
     fn names_owner(&self, call: &ast::ExprCall, spelled: &Spellings) -> bool {
         match call.func.as_ref() {
             Expr::Name(name) => {
-                name.id.as_str() == self.owner.name
+                name.id.as_str() == self.called.name
                     || spelled.names.iter().any(|known| known == name.id.as_str())
             }
-            Expr::Attribute(method) => method.attr.as_str() == self.owner.name,
+            Expr::Attribute(method) => method.attr.as_str() == self.called.name,
             _ => false,
         }
     }
@@ -336,7 +364,7 @@ impl Reader<'_, '_> {
     /// The value of a test's own expression, without the owner.
     fn value(&mut self, expression: &Expr, names: &Names) -> Option<Value> {
         let nothing = Module::read("", &[]);
-        let mut run = Run::new(&nothing, None);
+        let mut run = Run::new(&nothing);
         let value = run.value(expression, names)?;
         self.read.extend(run.read);
         Some(value)
@@ -370,28 +398,52 @@ impl Reader<'_, '_> {
             within.spelled.subject(self.owner, self.old),
             within.spelled.subject(self.owner, self.new),
         );
-        if !old.is_called(call, row) {
+        if !within
+            .spelled
+            .subject(self.called, self.old)
+            .is_called(call, row)
+        {
             return None;
         }
-        let positional = call
-            .args
-            .iter()
-            .map(|argument| self.value(argument, row))
-            .collect::<Option<Vec<_>>>()?;
-        let keywords = call
-            .keywords
-            .iter()
-            .map(|keyword| {
-                Some((
-                    keyword.arg.as_ref()?.to_string(),
-                    self.value(&keyword.value, row)?,
-                ))
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let mut positional = Vec::new();
+        for argument in &call.args {
+            // `f(*args)` with a table's row passes the values of the row.
+            let Expr::Starred(spread) = argument else {
+                positional.push(self.value(argument, row)?);
+                continue;
+            };
+            let (Value::List(items) | Value::Tuple(items)) = self.value(&spread.value, row)? else {
+                return None;
+            };
+            positional.extend(items);
+        }
+        let mut keywords = Vec::new();
+        for keyword in &call.keywords {
+            let value = self.value(&keyword.value, row)?;
+            if let Some(name) = &keyword.arg {
+                keywords.push((name.to_string(), value));
+                continue;
+            }
+            let Value::Dict(entries) = value else {
+                return None;
+            };
+            for (name, value) in entries {
+                let Value::Str(name) = name else {
+                    return None;
+                };
+                keywords.push((name, value));
+            }
+        }
+        // A forwarder may name the parameters it hands on otherwise.
+        for (name, _) in &mut keywords {
+            let at = |parameter: &super::super::PythonParameter| parameter.name == *name;
+            if let Some(at) = self.called.parameters.iter().position(at) {
+                name.clone_from(&self.owner.parameters.get(at)?.name);
+            }
+        }
         let mut answer = |subject: Subject<'_, '_>| {
-            let (value, read, changeable) = subject.answer(positional.clone(), keywords.clone())?;
+            let (value, read) = subject.answer(positional.clone(), keywords.clone())?;
             self.read.extend(read);
-            self.changeable.extend(changeable);
             Some(value)
         };
         let (old, new) = (answer(old)?, answer(new)?);

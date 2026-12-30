@@ -5,4 +5,5 @@
   such as `x + 1 > 1000` to `x + 1 >= 1000` tested with `f(3)`, and for conditions
   with `and` or `or`. ripr evaluates the old and the new function on each
   call and reports `weakly_exposed` with an input that tells them apart, such as
-  `n == 0` (#21137). A call it cannot evaluate leaves the class as it was.
+  `n == 0` (#21137). A call it cannot evaluate leaves the class as it was, and so
+  does an edit for which ripr finds no such input, such as `a * b` to `b * a`.

@@ -1,0 +1,12 @@
+# Git processes and file reads do not grow with the repository (#21212).
+[[extend]]
+id = "RIPR-SPEC-0206"
+tests = [
+  "crates/ripr/tests/cli_smoke/repo_growth_work.rs::a_rust_check_does_not_start_more_git_or_reread_files_as_the_repo_grows",
+  "crates/ripr/tests/cli_smoke/repo_growth_work.rs::a_typescript_check_does_not_start_more_git_or_reread_files_as_the_repo_grows",
+  "crates/ripr/tests/cli_smoke/repo_growth_work.rs::a_python_check_does_not_start_more_git_or_reread_files_as_the_repo_grows",
+]
+code = [
+  "crates/ripr/src/analysis/seam_cache.rs",
+  "crates/ripr/src/analysis/seam_inventory.rs",
+]

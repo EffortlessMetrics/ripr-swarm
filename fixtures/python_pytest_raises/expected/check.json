@@ -4,7 +4,7 @@
   "mode": "fast",
   "root": "fixtures/python_pytest_raises/input",
   "config_path": "<cwd>/fixtures/python_pytest_raises/input/ripr.toml",
-  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":1,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1},{"language":"rust","files":0}]},
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1},{"language":"rust","files":0}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:6865f76b1f82dc2a","base_revision":null,"input_identity":"sha256:126266d33da2deabb9fb6d79fc0a537424703792c2f42f649e39cd1fb6c4bf54","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -24,9 +24,9 @@
         "normalized_discriminator": "value<=0"
 
       },
-      "classification": "exposed",
-      "severity": "info",
-      "confidence": 0.60,
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
@@ -46,33 +46,43 @@
         "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `normalize_quantity`"},
         "infect": {"state":"yes","confidence":"low","summary":"Changed Python predicate can alter branch selection: `if value <= 0:`"},
         "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
-        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `broad_error` (rank 3)"},
-        "discriminate": {"state":"yes","confidence":"low","summary":"Following `test_rejects_zero_quantity` step by step, `pytest.raises(ValueError)` passes with the new line and fails with the old one."}
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `broad_error` (rank 3)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `value == 0`."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
         {"stage":"infect","state":"yes","confidence":"low"},
         {"stage":"propagate","state":"weak","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"low"},
-        {"stage":"discriminate","state":"yes","confidence":"low"}
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `normalize_quantity`", "infection yes: Changed Python predicate can alter branch selection: `if value <= 0:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `broad_error` (rank 3)", "discriminator yes: Following `test_rejects_zero_quantity` step by step, `pytest.raises(ValueError)` passes with the new line and fails with the old one.", "local flow reaches unknown sink: if value <= 0: (line 2)", "related test tests/test_quantity.py:6 test_rejects_zero_quantity uses weak broad error oracle: pytest.raises(ValueError)"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `normalize_quantity`", "infection yes: Changed Python predicate can alter branch selection: `if value <= 0:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `broad_error` (rank 3)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `value == 0`.", "local flow reaches unknown sink: if value <= 0: (line 2)", "related test tests/test_quantity.py:6 test_rejects_zero_quantity uses weak broad error oracle: pytest.raises(ValueError)", "missing discriminator value == 0: changed Python equality-boundary at line 2 lacks a concrete repair discriminator"],
       "flow_sinks": [
         {"kind":"unknown","text":"if value <= 0:","line":2}
       ],
-      "evidence": ["owner: normalize_quantity", "owner_kind: function", "boundary_activation_unresolved: no strong related test call to `normalize_quantity` binds a literal argument, so static evidence cannot place an input at the changed boundary of `value <= 0`", "test_framework: pytest (test_rejects_zero_quantity)", "test_verify_command: python -m pytest tests/test_quantity.py::test_rejects_zero_quantity (test_rejects_zero_quantity)", "related_test_relation: syntactic_call (test_rejects_zero_quantity)", "test_oracle: broad_error weak (test_rejects_zero_quantity)", "test_oracle_shape: exception_assertion (test_rejects_zero_quantity)"],
-      "missing": ["Following `test_rejects_zero_quantity` step by step, `pytest.raises(ValueError)` passes with the new line and fails with the old one."],
+      "evidence": ["owner: normalize_quantity", "owner_kind: function", "missing_discriminator: value == 0", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_quantity.py", "suggested_test_name: test_rejects_zero_quantity", "suggested_test_node_id: tests/test_quantity.py::test_rejects_zero_quantity", "suggested_verify_command: python -m pytest tests/test_quantity.py::test_rejects_zero_quantity", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_rejects_zero_quantity)", "test_verify_command: python -m pytest tests/test_quantity.py::test_rejects_zero_quantity (test_rejects_zero_quantity)", "related_test_relation: syntactic_call (test_rejects_zero_quantity)", "test_oracle: broad_error weak (test_rejects_zero_quantity)", "test_oracle_shape: exception_assertion (test_rejects_zero_quantity)"],
+      "missing": ["Related Python test reaches `normalize_quantity` but the strongest extracted oracle is `broad_error`; add or strengthen a focused assertion for the changed boundary."],
       "assertion_texts": {
       },
       "activation": {
         "observed_values": [
         ],
         "missing_discriminators": [
+          {
+            "value": "value == 0",
+            "reason": "changed Python equality-boundary at line 2 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"unknown","text":"if value <= 0:","line":2}
+          }
         ]
       },
       "observed_values": [
       ],
       "missing_discriminators": [
+        {
+          "value": "value == 0",
+          "reason": "changed Python equality-boundary at line 2 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"unknown","text":"if value <= 0:","line":2}
+        }
       ],
       "related_tests_total": 1,
       "related_tests": [
@@ -82,14 +92,54 @@
           "line": 6,
           "oracle_strength": "weak",
           "oracle_kind": "broad_error",
-          "oracle": "pytest.raises(ValueError)"
+          "oracle": "pytest.raises(ValueError)",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
         }
       ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_quantity.py",
+        "suggested_test_name": "test_rejects_zero_quantity",
+        "suggested_test_node_id": "tests/test_quantity.py::test_rejects_zero_quantity",
+        "verify_command": "python -m pytest tests/test_quantity.py::test_rejects_zero_quantity",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/quantity.py:normalize_quantity:predicate_boundary:predicate:value<=0",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "normalize_quantity",
+        "changed_behavior": "predicate_boundary changed at src/quantity.py:2: `if value <= 0:`",
+        "current_test_evidence": "tests/test_quantity.py:6 test_rejects_zero_quantity currently has oracle_strength=weak, oracle_kind=broad_error: pytest.raises(ValueError)",
+        "missing_discriminator": "value == 0",
+        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `value == 0`. Keep the equality case as the minimum repair; optional pytest parameterization can add `-1`, `0`, and `1` rows when expected values are clear.",
+        "suggested_assertion": "Assert the owner result or effect at `value == 0` first. Optional pytest shape: @pytest.mark.parametrize(\"value, expected\", [(-1, ...), (0, ...), (1, ...)]); fill expected values from domain behavior only.",
+        "suggested_location": {
+          "test_file": "tests/test_quantity.py",
+          "test_name": "test_rejects_zero_quantity",
+          "pytest_node_id": "tests/test_quantity.py::test_rejects_zero_quantity"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_quantity.py::test_rejects_zero_quantity",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit.", "Stop before adding parametrized below/above rows if their expected values are not clear; keep only the equality-boundary assertion."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
       "stop_reasons": [],
       "oracle_kind": "broad_error",
       "oracle_strength": "weak",
-      "recommended_next_step": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
-      "suggested_next_action": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `value == 0`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `value == 0`.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",
@@ -110,5 +160,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/quantity.py","digest":"sha256:91244e00a43870aa4fe321e1640ae2b64827e97f4e1b7230c25621d87b1639a4"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/quantity.py","digest":"sha256:91244e00a43870aa4fe321e1640ae2b64827e97f4e1b7230c25621d87b1639a4"},{"path":"tests/test_quantity.py","digest":"sha256:d791ef8cf2f7dfcace4a698bc2f5e65076d20923c9d96f561e775f4aeb274539"}]}
 }

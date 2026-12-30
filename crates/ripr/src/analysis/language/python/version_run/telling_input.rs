@@ -4,7 +4,7 @@
 //! another input. The search changes one argument of a tested call at a time,
 //! to nearby values and to values built from the literals of the changed line,
 //! and runs both versions. An edit that changes no result (`sum(n)` made
-//! `sum(n, 0)`) has no such input, and then nothing is suggested.
+//! `sum(n, 0)`) has no such input, and then the credit stays.
 
 use super::super::PythonOwner;
 use super::{Module, Run, Value};
@@ -60,7 +60,7 @@ pub(super) fn telling_input(
                     Some(at) => keywords.get_mut(at)?.1 = value.clone(),
                 }
                 let answer = |module| {
-                    Run::new(module, None).call(&owner.name, positional.clone(), keywords.clone())
+                    Run::new(module).call(&owner.name, positional.clone(), keywords.clone())
                 };
                 let (Some(before), Some(after)) = (answer(old), answer(new)) else {
                     unread += 1;
@@ -167,19 +167,7 @@ fn nearby(tested: &Value, literals: &[Value], depth: usize) -> Vec<Value> {
             .into_iter()
             .map(Value::Tuple)
             .collect(),
-        Value::Dict(entries) => {
-            let mut dicts = vec![Vec::new()];
-            for (at, (key, value)) in entries.iter().take(MAX_STARTS).enumerate() {
-                for value in nearby(value, literals, inside) {
-                    let mut entries = entries.clone();
-                    if let Some(entry) = entries.get_mut(at) {
-                        *entry = (key.clone(), value);
-                    }
-                    dicts.push(entries);
-                }
-            }
-            dicts.into_iter().map(Value::Dict).collect()
-        }
+        Value::Dict(_) => vec![Value::Dict(Vec::new())],
     };
     values.retain(|value| value.equals(tested) != Some(true));
     values
@@ -205,6 +193,14 @@ fn integers(value: i128, literals: &[Value]) -> Vec<Value> {
         Some(100),
         Some(1000),
     ]);
+    // A limit on a computed operand (`n * n < 9`, `n * 2 < 50`) is reached far
+    // from the literal.
+    for literal in literals {
+        if let Value::Int(literal) = literal {
+            integers.extend([literal.checked_isqrt(), Some(literal / 2)]);
+        }
+    }
+    integers.extend((3..=9).map(Some));
     let mut values: Vec<Value> = integers.into_iter().flatten().map(Value::Int).collect();
     if value.unsigned_abs() < 1 << 40 {
         values.push(Value::Float(value as f64 + 0.5));

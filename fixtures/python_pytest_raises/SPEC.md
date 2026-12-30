@@ -37,10 +37,8 @@ The Python preview adapter:
 - finds the pytest `test_rejects_zero_quantity` related test,
 - records the `pytest.raises(...)` context manager as `broad_error` / `weak`,
 - emits Python preview metadata,
-- reads the finding `exposed` because following the test with each line shows
-  its `pytest.raises` check fail with `value < 0` and pass with `value <= 0`
-  (#21437). A broad error check alone stays `weakly_exposed`; the control
-  `python_raise_guard_other_input_control` holds that case.
+- keeps the finding `weakly_exposed` because broad error evidence is not an
+  exact-value discriminator.
 
 ## Must Not
 

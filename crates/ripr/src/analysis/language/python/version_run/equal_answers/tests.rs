@@ -4,6 +4,7 @@
 use crate::analysis::language::python::classify::{
     PythonNoBehaviorContext, classify_change_with_context,
 };
+use crate::analysis::language::python::module_value::ForeignWrites;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
 use crate::domain::{ExposureClass, Finding};
 use std::path::Path;
@@ -11,6 +12,17 @@ use std::path::Path;
 /// The finding for the edit `old` to `new` of the one line of `source` that
 /// holds `EDIT`.
 fn finding(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, String> {
+    finding_beside("", source, old, new, tests)
+}
+
+/// [`finding`] with another module of the text `other`.
+fn finding_beside(
+    other: &str,
+    source: &str,
+    old: &str,
+    new: &str,
+    tests: &str,
+) -> Result<Finding, String> {
     let (file, test_file) = (Path::new("src/m.py"), Path::new("tests/test_m.py"));
     let at = source
         .lines()
@@ -19,12 +31,21 @@ fn finding(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, S
     let template = source.lines().nth(at).ok_or("the edited line")?;
     let (old_line, new_line) = (template.replace("EDIT", old), template.replace("EDIT", new));
     let source = source.replace("EDIT", new);
+    let mut owners = extract_owners(file, &source);
+    let writes = ForeignWrites::scan(
+        file,
+        [(Path::new("src/other.py"), other)].into_iter(),
+        false,
+    );
+    for module in owners.iter_mut().filter(|owner| owner.is_module_owner()) {
+        module.foreign_writes = writes.clone();
+    }
     classify_change_with_context(
         file,
         at + 1,
         &new_line,
         Some(&old_line),
-        &extract_owners(file, &source),
+        &owners,
         &extract_tests(test_file, tests),
         PythonNoBehaviorContext {
             sole_line_replacement: true,
@@ -271,8 +292,7 @@ fn an_equal_value_that_a_test_tells_apart_keeps_the_credit() -> Result<(), Strin
         other_than(ExposureClass::Exposed, &apart)?,
         Vec::<String>::new()
     );
-    let alike = [(copy, "assert f([1]) == [1]"), (half, "assert f(4) == 2")]
-        .map(|((old, new), body)| (RETURN, old, new, body));
+    let alike = [(RETURN, half.0, half.1, "assert f(4) == 2")];
     assert_eq!(
         other_than(ExposureClass::WeaklyExposed, &alike)?,
         Vec::<String>::new()
@@ -296,6 +316,26 @@ fn a_call_in_another_test_or_row_keeps_the_credit() -> Result<(), String> {
         (
             "\n\n@pytest.mark.parametrize(\"a,b\", [(4, 4), (7, 7)])\ndef test_rows(a, b):\n    assert f(a) == b\n",
             ExposureClass::WeaklyExposed,
+        ),
+        (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [((4,), 4), ((-1,), 0)])\ndef test_rows(a, b):\n    assert f(*a) == b\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [((4,), 4), ((7,), 7)])\ndef test_rows(a, b):\n    assert f(*a) == b\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [([4], 4)])\ndef test_rows(a, b):\n    assert f(*a) == b\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [({\"n\": 4}, 4)])\ndef test_rows(a, b):\n    assert f(**a) == b\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [({\"n\": -1}, 0)])\ndef test_rows(a, b):\n    assert f(**a) == b\n",
+            ExposureClass::Exposed,
         ),
         (
             "\n\ndef test_loop():\n    for value in (4, -1):\n        assert f(value) == max(value, 0)\n",
@@ -361,62 +401,106 @@ fn the_message_names_a_call_and_an_input_that_notices() -> Result<(), String> {
     Ok(())
 }
 
-/// No input can notice these edits, so none is asked for.
+/// No input can notice these edits, so a test that pins the result exactly is
+/// not weak (#17309).
 #[test]
-fn an_edit_that_changes_no_result_asks_for_no_test() -> Result<(), String> {
-    for (old, new, assertion) in [
-        ("sum(n)", "sum(n, 0)", "f([1, 2]) == 3"),
-        ("n.strip()", "n.lstrip().rstrip()", "f(\" a \") == \"a\""),
-    ] {
-        let finding = finding(RETURN, old, new, &test_of(&format!("assert {assertion}")))?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::WeaklyExposed,
-            "{old} -> {new}"
-        );
-        assert_eq!(finding.activation.missing_discriminators.len(), 0);
-        assert!(
-            finding
-                .missing
-                .join("\n")
-                .contains("check first whether the edit can change"),
-            "{:?}",
-            finding.missing
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn a_table_the_module_or_a_test_changes_is_not_read() -> Result<(), String> {
-    // The edit reads the table, so its value decides whether both agree.
-    let kept = "D = {\"a\": 1, \"b\": 1}\n\n\ndef f(n):\n    return D[EDIT]\n";
-    let old = "\"a\"";
-    let new = "\"b\"";
-    let rows = [(kept, old, new, "assert f(5) == 1")];
-    assert_eq!(
-        other_than(ExposureClass::WeaklyExposed, &rows)?,
-        Vec::<String>::new()
-    );
-    let deleted = "D = {\"a\": 1, \"b\": 1}\ndel D[\"a\"]\n\n\ndef f(n):\n    return D[EDIT]\n";
-    let stored = "D = {\"a\": 1, \"b\": 1}\nD[\"a\"] = 2\n\n\ndef f(n):\n    return D[EDIT]\n";
-    let handed = "D = {\"a\": 1, \"b\": 1}\nD.update(a=2)\n\n\ndef f(n):\n    return D[EDIT]\n";
-    let listed = "L = [1, 1]\nL.reverse()\n\n\ndef f(n):\n    return L[EDIT]\n";
+fn an_edit_that_changes_no_result_keeps_the_credit() -> Result<(), String> {
+    let product = "def f(a, b):\n    return EDIT\n";
     let rows = [
-        (deleted, old, new, "assert f(5) == 1"),
-        (stored, old, new, "assert f(5) == 1"),
-        (handed, old, new, "assert f(5) == 1"),
-        (listed, "0", "1", "assert f(5) == 1"),
+        (product, "a * b", "b * a", "assert f(2, 3) == 6"),
+        (product, "a + b", "b + a", "assert f(2, 3) == 5"),
+        (RETURN, "n * 2", "2 * n", "assert f(3) == 6"),
+        (RETURN, "not n > 3", "n <= 3", "assert f(3) is True"),
+        (RETURN, "n", "n[:]", "assert f([1]) == [1]"),
+        (RETURN, "sum(n)", "sum(n, 0)", "assert f([1, 2]) == 3"),
         (
-            kept,
-            old,
-            new,
-            "import src.m\nsrc.m.D[\"b\"] = 3\nassert f(5) == 1",
+            RETURN,
+            "n.strip()",
+            "n.lstrip().rstrip()",
+            "assert f(\" a \") == \"a\"",
         ),
     ];
     assert_eq!(
         other_than(ExposureClass::Exposed, &rows)?,
         Vec::<String>::new()
     );
+    // The same shape with an input that tells the versions apart.
+    let apart = [
+        (product, "a * b", "a + b", "assert f(2, 2) == 4"),
+        (
+            RETURN,
+            "sum(n)",
+            "sum(n, 1)",
+            "assert f([]) == 0\nassert f([2]) == 2",
+        ),
+    ];
+    assert_eq!(
+        other_than(ExposureClass::WeaklyExposed, &apart[..1])?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        other_than(ExposureClass::Exposed, &apart[1..])?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// Any code may change a module's list after its definition.
+#[test]
+fn a_table_of_the_module_is_not_read() -> Result<(), String> {
+    let table = "D = {\"a\": 1, \"b\": 1}\nD[\"a\"] = 2\n\n\ndef f(n):\n    return D[EDIT]\n";
+    assert_eq!(
+        other_than(
+            ExposureClass::Exposed,
+            &[(table, "\"a\"", "\"b\"", "assert f(5) == 1")]
+        )?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_name_another_module_writes_keeps_the_credit() -> Result<(), String> {
+    let constant = "LIMIT = 2\n\n\ndef f(n):\n    return EDIT\n";
+    let function = "def base(n):\n    return 2\n\n\ndef f(n):\n    return EDIT\n";
+    let wrote = ExposureClass::Exposed;
+    let read = ExposureClass::WeaklyExposed;
+    for (source, name, other, wanted) in [
+        (
+            constant,
+            "LIMIT",
+            "import src.m\n\nsrc.m.LIMIT = 3\n",
+            &wrote,
+        ),
+        (
+            constant,
+            "LIMIT",
+            "import src.m\n\nTOP = src.m.LIMIT\n",
+            &read,
+        ),
+        (
+            function,
+            "base(n)",
+            "import src.m\n\nsrc.m.base = lambda n: 3\n",
+            &wrote,
+        ),
+        (
+            function,
+            "base(n)",
+            "import src.m\n\nsetattr(src.m, \"base\", int)\n",
+            &wrote,
+        ),
+        (
+            function,
+            "base(n)",
+            "import src.m\n\nTOP = src.m.base(1)\n",
+            &read,
+        ),
+    ] {
+        let (old, new) = (format!("n * {name}"), format!("n + {name}"));
+        let tests = test_of("assert f(2) == 4");
+        let class = finding_beside(other, source, &old, &new, &tests)?.class;
+        assert_eq!(class, *wanted, "{other}");
+    }
     Ok(())
 }

@@ -7,10 +7,13 @@
 //! (control 10); control 11 is demonstrated by a removal experiment during
 //! review, not by a committed test.
 
+use fixture_temp::fixture_temp_dir;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
 #[path = "task_first_facade/gate_receipt.rs"]
 mod gate_receipt;
 
@@ -26,7 +29,7 @@ fn unique_temp_workspace(label: &str) -> PathBuf {
         .unwrap_or(0);
     let pid = std::process::id();
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+    fixture_temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
 }
 
 fn run_ripr(current_dir: &Path, args: &[&str]) -> Result<Output, String> {
@@ -422,6 +425,19 @@ fn repair_without_actionable_item_creates_no_attempt() -> Result<(), String> {
         !root.join("target/ripr/repair-attempts").exists(),
         "no attempt store may be created without an actionable item"
     );
+    // #20589: with no spots at all the reason is the whole answer, so
+    // `continue` prints it instead of pointing at `ripr repair`.
+    let reason = "the search for repairable spots is not narrowed";
+    assert!(
+        stderr.contains(reason),
+        "precondition: repair gives it:\n{stderr}"
+    );
+    let cont = stderr_text(&run_ripr(root, &["continue", "--root", &root_arg])?);
+    assert!(
+        cont.contains(reason) && !cont.contains("lists the reasons"),
+        "continue must keep the only reason:\n{cont}"
+    );
+    assert_eq!(cont.matches(" not narrowed to ").count(), 1, "{cont}");
     Ok(())
 }
 
@@ -749,7 +765,7 @@ fn computed_python_boundary_guidance_preserves_missing_and_witnessed_controls() 
     for (name, operand, call, class) in [
         (
             "computed",
-            "len(set(value))",
+            "len(value)",
             r#"budget("abc", 3)"#,
             "weakly_exposed",
         ),
@@ -1429,7 +1445,8 @@ fn populate_docs_tip_topic_fixture(root: &Path) -> Result<(), String> {
 }
 
 /// The card line only a changed-line witness adds (its limits).
-const WITNESS_LIMITS_LINE: &str = "Limits: The producer did not provide an exact assertion";
+const WITNESS_LIMITS_LINE: &str =
+    "Limits: ripr does not know which line the related test's assertion is on";
 
 /// #17681 review: the handoff card compares against the base `ripr repair`
 /// was given, never silently against the default base. With `--base HEAD~1`
@@ -2709,7 +2726,9 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
                 && !message.contains("stale"),
             "{args:?}: {message}"
         );
-        // Structured JSON refusals name the pilot listing for this gap.
+        // Structured JSON refusals route this gap to the stub, since the
+        // crate has no tests layout and `ripr agent stub` adds the inline
+        // module (#15279); the pilot listing stays an alternative.
         if args.contains(&"--json") {
             let document: serde_json::Value =
                 serde_json::from_str(&stdout_text(&refused)).map_err(|e| e.to_string())?;
@@ -2721,12 +2740,20 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
                 .as_str()
                 .ok_or_else(|| format!("{args:?}: missing remedy command: {document}"))?;
             assert!(
-                command.starts_with("ripr pilot --root "),
+                command.starts_with("ripr agent stub --root ")
+                    && command.ends_with("--at src/lib.rs:3 --kind return_value"),
                 "{args:?}: {document}"
             );
-            assert_eq!(
-                remedy["alternatives"],
-                serde_json::json!([]),
+            assert!(
+                remedy["alternatives"]
+                    .as_array()
+                    .is_some_and(|alternatives| {
+                        alternatives.iter().any(|alternative| {
+                            alternative
+                                .as_str()
+                                .is_some_and(|text| text.starts_with("ripr pilot --root "))
+                        })
+                    }),
                 "{args:?}: {document}"
             );
         }
@@ -3712,8 +3739,8 @@ fn check_drill_down_omits_repair_for_a_static_limited_finding() -> Result<(), St
     let check = run_ripr(root, &["check", "--root", &root_arg, "--base", "HEAD~1"])?;
     let stdout = stdout_text(&check);
     assert!(
-        stdout.contains("ripr cannot tell from reading the code whether tests would notice this"),
-        "the finding must be static-limited:\n{stdout}"
+        stdout.contains("State: a possible test gap (no test path found)"),
+        "the finding must be an ordinary no-path one:\n{stdout}"
     );
     assert!(
         stdout.contains("Next: drill into the top finding:") && stdout.contains("ripr explain"),
@@ -6704,6 +6731,34 @@ fn status_and_continue_do_not_offer_a_start_the_repair_gate_refuses() -> Result<
             && bare_text.contains("starts nothing right now"),
         "bare continue offered `ripr repair`, which refuses:\n{bare_text}"
     );
+    // #20589: the reasons are `ripr repair`'s answer; `continue` names it.
+    assert!(
+        !bare_text.contains("Why:") && bare_text.contains("` lists the reasons"),
+        "bare continue repeated the `ripr repair` reasons:\n{bare_text}"
+    );
+    // #11246: the listing says its spots are not narrowed to the change, and
+    // `continue` counts the same spots, so it says that too.
+    let listing = run_ripr(root, &["repair", "--root", &root_arg])?;
+    assert!(
+        stderr_text(&listing).contains("the spots below are not narrowed"),
+        "precondition: no change was readable:\n{}",
+        stderr_text(&listing)
+    );
+    assert!(
+        bare_text.contains("the spots counted here are not narrowed"),
+        "bare continue dropped the unscoped note:\n{bare_text}"
+    );
+    assert_eq!(
+        bare_text.matches(" not narrowed to ").count(),
+        1,
+        "{bare_text}"
+    );
+    // `continue` takes no `--base`, so the command that does is named.
+    assert!(
+        bare_text.contains("`ripr repair --root ")
+            && bare_text.contains("` lists the reasons and takes `--base <ref>`"),
+        "{bare_text}"
+    );
     Ok(())
 }
 
@@ -6751,6 +6806,112 @@ fn status_and_continue_do_not_offer_a_start_for_a_stale_seam_id() -> Result<(), 
     )?;
     assert_exit(&cont, 3, "continue on the failed attempt");
     unverified("continue --attempt", &stderr_text(&cont));
+    Ok(())
+}
+
+/// #20589: `continue` leaves its reasons to `ripr repair` only where that
+/// command lists them. Below the Git top-level `ripr repair` refuses first
+/// (#15488), so `continue` keeps them and does not send the reader there.
+#[test]
+fn continue_keeps_the_reasons_where_repair_refuses_the_root() -> Result<(), String> {
+    let fixture = Fixture::dir("facade-continue-subdir")?;
+    let outer = &fixture.root;
+    let root = outer.join("crate");
+    for dir in ["src", "tests"] {
+        std::fs::create_dir_all(root.join(dir)).map_err(|e| e.to_string())?;
+    }
+    for (path, text) in [
+        ("Cargo.toml", FIXTURE_CARGO_TOML.to_string()),
+        ("src/lib.rs", FIXTURE_LIB.to_string()),
+        (
+            "tests/pricing.rs",
+            format!("{FIXTURE_WEAK_TEST}{FIXTURE_BOUNDARY_TEST}"),
+        ),
+    ] {
+        std::fs::write(root.join(path), text).map_err(|e| e.to_string())?;
+    }
+    init_repo(outer)?;
+    run_git(outer, &["add", "crate"])?;
+    git_commit(outer, "nested crate")?;
+
+    let root_arg = root.to_string_lossy().into_owned();
+    let repair = stderr_text(&run_ripr(&root, &["repair", "--root", &root_arg])?);
+    assert!(
+        repair.contains("is not the exact Git top-level") && !repair.contains("Why:"),
+        "precondition: repair refuses this root before it lists reasons:\n{repair}"
+    );
+    let cont = stderr_text(&run_ripr(&root, &["continue", "--root", &root_arg])?);
+    assert!(
+        cont.contains("starts nothing right now: ripr found ")
+            && cont.contains("Why:")
+            && !cont.contains("lists the reasons")
+            && !cont.contains("run `ripr repair "),
+        "continue sent the reader to a command that refuses:\n{cont}"
+    );
+    assert_eq!(cont.matches(" not narrowed to ").count(), 1, "{cont}");
+    Ok(())
+}
+
+/// #20589: with a readable change, `continue` scopes its count to the changed
+/// lines and names plain `ripr repair`, with no note about an unread change.
+#[test]
+fn continue_on_a_checked_change_names_the_command_that_lists_the_reasons() -> Result<(), String> {
+    let fixture = Fixture::boundary("facade-continue-scoped")?;
+    let root = &fixture.root;
+    std::fs::write(
+        root.join("tests/pricing.rs"),
+        format!("{FIXTURE_WEAK_TEST}{FIXTURE_BOUNDARY_TEST}"),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        FIXTURE_LIB.replace(">= discount_threshold", "> discount_threshold"),
+    )
+    .map_err(|e| e.to_string())?;
+    run_git(
+        root,
+        &[
+            "-c",
+            "user.name=RIPR test",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "commit",
+            "-qa",
+            "-m",
+            "base",
+        ],
+    )?;
+    run_git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    std::fs::write(root.join("src/lib.rs"), FIXTURE_LIB).map_err(|e| e.to_string())?;
+    run_git(
+        root,
+        &[
+            "-c",
+            "user.name=RIPR test",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "commit",
+            "-qa",
+            "-m",
+            "change",
+        ],
+    )?;
+
+    let root_arg = root.to_string_lossy().into_owned();
+    let cont = stderr_text(&run_ripr(root, &["continue", "--root", &root_arg])?);
+    assert!(
+        cont.contains("none is ready for an automatic repair on your changed lines. ")
+            && cont.contains("` lists the reasons")
+            && !cont.contains("--base <ref>")
+            && !cont.contains("not narrowed to")
+            && !cont.contains("Why:"),
+        "{cont}"
+    );
+    let repair = stderr_text(&run_ripr(root, &["repair", "--root", &root_arg])?);
+    assert!(
+        repair.contains("Why:"),
+        "the named command must list the reasons:\n{repair}"
+    );
     Ok(())
 }
 
@@ -7956,6 +8117,8 @@ fn member_context_selector_shadowed_by_a_root_package_file_is_refused() -> Resul
 mod brief_diff_status;
 #[path = "task_first_facade/field_snapshot.rs"]
 mod field_snapshot;
+#[path = "task_first_facade/no_tests_layout_stub_route.rs"]
+mod no_tests_layout_stub_route;
 #[path = "task_first_facade/panic_marker.rs"]
 mod panic_marker;
 
@@ -8305,6 +8468,8 @@ fn status_attempt_with_a_malformed_id_names_status_not_agent_status() -> Result<
 
 #[path = "task_first_facade/brief_line_ranges.rs"]
 mod brief_line_ranges;
+#[path = "task_first_facade/error_return_probe_id.rs"]
+mod error_return_probe_id;
 /// #11584: `ripr repair --json` prints the packet envelope with the additive
 /// `repair_attempt.attempt_id` on stdout and nothing but that document; a
 /// repeated start prints the existing attempt's status document; without

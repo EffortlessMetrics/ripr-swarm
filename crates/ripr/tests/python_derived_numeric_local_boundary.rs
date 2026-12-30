@@ -178,17 +178,8 @@ fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), 
     Ok(())
 }
 
-/// Cases whose local no call places by its text, but whose assertion holds on
-/// the new guard only. Running both versions reads that (#21049).
-const STATES_ONE_VERSION: [&str; 4] = [
-    "an augmented rebinding",
-    "the parameter rebound first",
-    "int of a float literal",
-    "float of a string literal",
-];
-
 #[test]
-fn an_uncertain_derivation_or_an_off_boundary_input_is_not_placed() -> Result<(), String> {
+fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(), String> {
     let cases: [(&str, &str, &[&str], &str); 27] = [
         (
             "the input is off the boundary",
@@ -369,8 +360,7 @@ fn an_uncertain_derivation_or_an_off_boundary_input_is_not_placed() -> Result<()
     ];
     for (name, header, setup, test) in cases {
         let (classification, placed) = verdict(header, setup, test)?;
-        let credited = STATES_ONE_VERSION.contains(&name);
-        assert_eq!(classification == "exposed", credited, "{name}");
+        assert_ne!(classification, "exposed", "{name}");
         assert!(!placed, "{name}");
     }
     Ok(())

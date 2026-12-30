@@ -291,3 +291,53 @@ fn type_path_calls_need_the_owner_type_and_a_whole_name() {
         &path_owner(true)
     ));
 }
+
+/// #11613: whether a trait is declared more than once is asked for each
+/// finding behind a trait method, so only a file that spells the trait's
+/// name is masked and split into words.
+#[test]
+fn only_files_that_spell_the_trait_are_read_for_its_declarations() -> Result<(), String> {
+    let shadowed = |rival: &str| -> Result<(bool, usize), String> {
+        let mut files = vec![
+            (
+                "src/lib.rs".to_string(),
+                "pub trait Area { fn area(&self) -> u32; }\npub struct Tile;\nimpl Area for Tile { fn area(&self) -> u32 { 4 } }\n".to_string(),
+            ),
+            ("src/rival.rs".to_string(), rival.to_string()),
+        ];
+        files.extend((0..12).map(|n| {
+            (
+                format!("src/other{n}.rs"),
+                format!("pub trait Other{n} {{ fn other(&self) -> u32; }}\n"),
+            )
+        }));
+        let mut functions = Vec::new();
+        let mut by_file = std::collections::BTreeMap::new();
+        for (path, source) in &files {
+            let path = std::path::Path::new(path);
+            let facts = crate::analysis::syntax::ra::summarize_file_with_parser(path, source)?;
+            functions.extend(facts.functions.clone());
+            by_file.insert(path.to_path_buf(), facts);
+        }
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions,
+            files: by_file,
+            ..Default::default()
+        });
+        let owner = index
+            .functions()
+            .iter()
+            .find(|function| {
+                function.name == "area" && impl_self_type_name(&function.id.0).is_some()
+            })
+            .ok_or("the impl method is indexed")?;
+        let before = TRAIT_DECLARATION_SCANS.with(std::cell::Cell::get);
+        let answer = trait_is_shadowed(owner, "Tile", &index, ImplicitCall::Dispatch);
+        let scans = TRAIT_DECLARATION_SCANS.with(std::cell::Cell::get) - before;
+        Ok((answer, scans))
+    };
+    assert_eq!(shadowed("pub fn quiet() {}\n")?, (false, 1));
+    assert_eq!(shadowed("// a trait Area is elsewhere\n")?, (false, 2));
+    assert_eq!(shadowed("pub trait Area {}\n")?, (true, 2));
+    Ok(())
+}

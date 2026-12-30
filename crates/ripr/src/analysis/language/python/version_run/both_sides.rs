@@ -265,6 +265,8 @@ fn runs_alone(test: &PythonTest, all_tests: &[PythonTest]) -> bool {
         || (test.framework == PythonFramework::Pytest && test.name == test.qualified_name))
         && test.collected_from.is_none()
         && !test.doctest_example
+        // A runner without the right plugin or base never runs the body.
+        && !test.body_text.contains(&format!("async def {}", test.name))
         && cases_read
         && test.generated_inputs.is_empty()
         && test
