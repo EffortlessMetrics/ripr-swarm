@@ -26,6 +26,7 @@ use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion
 use super::forwarder_rows::{PythonForwarder, imported_forwarder_candidates};
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, contains_call_name, helper_owner_call_candidates,
+    module_bindings_enumerated,
 };
 use crate::domain::{OracleStrength, OwnerKind};
 
@@ -46,7 +47,12 @@ pub(super) fn forwarded_caller_candidates<'a>(
     owner_source: &str,
     focus: &PythonAssertionFocus,
 ) -> Vec<PythonRelatedCandidate<'a>> {
-    if owner.owner_kind != Some(OwnerKind::Function) || !owner.class_path.is_empty() {
+    // A star import or a dynamic writer may bind the owner's or the forwarder's
+    // name again; such a caller lists its tests (#21238) but passes no input.
+    if owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+        || !module_bindings_enumerated(owner)
+    {
         return Vec::new();
     }
     let mut found: Vec<PythonRelatedCandidate<'a>> =

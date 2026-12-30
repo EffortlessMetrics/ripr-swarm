@@ -107,6 +107,7 @@ pub(super) fn test_finding(id: &str) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -1275,6 +1276,7 @@ fn scope_missing_names_the_probed_base_candidate_when_base_is_head() -> Result<(
         loaded_diff_origin: None,
         head_commit: Some("abc".to_string()),
         working_tree: false,
+        ..Default::default()
     });
     let triage = HumanTriage {
         state: HumanTriageState::MissingScope,
