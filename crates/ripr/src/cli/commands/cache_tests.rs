@@ -1718,7 +1718,7 @@ fn concurrent_force_clear_succeeds_when_layers_race() -> Result<(), String> {
         for handle in handles {
             let outcome = handle
                 .join()
-                .map_err(|_| "cache clear thread panicked".to_string())?;
+                .map_err(|panic| format!("cache clear thread panicked: {panic:?}"))?;
             outcome?;
         }
         Ok::<(), String>(())
