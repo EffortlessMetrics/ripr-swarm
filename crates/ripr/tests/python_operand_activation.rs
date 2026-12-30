@@ -651,12 +651,12 @@ fn an_operand_edit_is_noticed_only_by_a_call_that_activates_it() -> Result<(), S
             "weakly_exposed",
         ),
         (
-            "or-added-true-not-credited",
+            "or-added-true",
             "if a > 5:",
             "if a > 5 or b > 5:",
             "return \"yes\"",
             "check(5, 9) == \"no\"",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             "and-rewrite-skipped",
@@ -667,12 +667,12 @@ fn an_operand_edit_is_noticed_only_by_a_call_that_activates_it() -> Result<(), S
             "weakly_exposed",
         ),
         (
-            "and-rewrite-evaluated-not-credited",
+            "and-rewrite-evaluated",
             "if a > 0 and b > 0:",
             "if a > 0 and b > 1:",
             "return \"yes\"",
             "check(1, 1) == \"yes\"",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             "or-rewrite-masked-by-later",
@@ -683,12 +683,12 @@ fn an_operand_edit_is_noticed_only_by_a_call_that_activates_it() -> Result<(), S
             "weakly_exposed",
         ),
         (
-            "or-rewrite-not-masked-not-credited",
+            "or-rewrite-not-masked",
             "if a > 0 or b > 0:",
             "if a > 1 or b > 0:",
             "return \"yes\"",
             "check(1, 0) == \"yes\"",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             "return-and-added-true",
@@ -715,12 +715,12 @@ fn an_operand_edit_is_noticed_only_by_a_call_that_activates_it() -> Result<(), S
             "weakly_exposed",
         ),
         (
-            "affix-rewrite-evaluated-not-credited",
+            "affix-rewrite-evaluated",
             "if a > 0 and name.startswith(\"p\"):",
             "if a > 0 and name.startswith(\"q\"):",
             "return \"yes\"",
             "check(1, 0, name=\"pq\") == \"yes\"",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             "and-added-one-call-false",
