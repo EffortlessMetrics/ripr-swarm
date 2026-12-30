@@ -1,0 +1,10 @@
+diff --git a/src/m.ts b/src/m.ts
+index 2ec3dc5..ab7722f 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,4 +1,4 @@
+ export function f(x: number) {
+-  if (x === 10) { return 'y'; }
++  if (x === 11) { return 'y'; }
+   return 'n';
+ }
