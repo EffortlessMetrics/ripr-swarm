@@ -8,6 +8,8 @@
 
 #![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
 
+#[path = "python_added_condition.rs"]
+mod python_added_condition;
 #[path = "python_argument_raise_first.rs"]
 mod python_argument_raise_first;
 #[path = "python_bom_source.rs"]

@@ -422,6 +422,7 @@ test = [
   { name = "provider_contract_git_tree_identity", path = "tests/provider_contract_git_tree_identity.rs", test = false },
   { name = "proximity_oracle_credit", path = "tests/proximity_oracle_credit.rs", test = false },
   { name = "pub_api_method_entry_reach", path = "tests/pub_api_method_entry_reach.rs", test = false },
+  { name = "python_added_condition", path = "tests/python_added_condition.rs", test = false },
   { name = "python_argument_raise_first", path = "tests/python_argument_raise_first.rs", test = false },
   { name = "python_bom_source", path = "tests/python_bom_source.rs", test = false },
   { name = "python_case_variant_sibling", path = "tests/python_case_variant_sibling.rs", test = false },
