@@ -1,7 +1,7 @@
 //! Whether a type name in the test meant the same `Display` self type before the
 //! diff (#22321).
 
-use super::names::{Builds, Declared, Module, ModuleKey, Names};
+use super::names::{Builds, Declared, Module, ModuleKey, Names, Namespace};
 use super::raised::{
     DISPLAY, Raised, asking_module, called_function, implementing_type, plain_type,
     standard_from_str,
@@ -42,6 +42,15 @@ fn declares_same_type(left: &Declared, right: &Declared) -> bool {
         || plain_type(left.clone())
             .zip(plain_type(right.clone()))
             .is_some_and(|(left, right)| left == right)
+}
+
+/// Whether the test module `here` called a function that the old code does not
+/// have, or keeps private: the test then did not compile, as for a type name.
+fn called_nothing(path: &[String], here: &Rc<Module>, old: &Names) -> bool {
+    old.restart();
+    old.path(here, path, Namespace::Function).is_none()
+        && old.is_test_code(here)
+        && old.found_nothing()
 }
 
 impl<'a> Before<'a> {
@@ -129,7 +138,8 @@ impl<'a> Before<'a> {
         implementing_type(&item, self.file, DISPLAY, &old)
     }
 
-    /// Whether a call that returns the changed type did so before the diff too.
+    /// Whether a call that returns the changed type did so before the diff too,
+    /// or did not compile.
     pub(super) fn call_returns_same_type(
         &mut self,
         path: &[String],
@@ -162,13 +172,14 @@ impl<'a> Before<'a> {
         };
         old.restart();
         let Some(old_runs) = called_function(path, &old_here, &old, index) else {
-            return false;
+            return called_nothing(path, &old_here, &old);
         };
         let returned = old_runs.returned(&old);
         self.gave(returned, &old_target)
     }
 
-    /// Whether an error-producing call reached the same error type before.
+    /// Whether an error-producing call reached the same error type before, or
+    /// did not compile.
     pub(super) fn raised_reaches_same_error(
         &mut self,
         raised: &Raised,
@@ -218,7 +229,8 @@ impl<'a> Before<'a> {
                     Raised::Call(path) => called_function(path, &old_here, &old, index),
                 };
                 let Some(old_runs) = old_runs else {
-                    return false;
+                    return matches!(raised, Raised::Call(path)
+                        if called_nothing(path, &old_here, &old));
                 };
                 let error = old_runs.error(&old);
                 self.gave(error, &old_target)

@@ -351,3 +351,51 @@ fn the_same_type_name_before_and_after_stays_exposed() -> Result<(), String> {
         },
     ])
 }
+
+/// The value comes from a function the old code did not have under that name, so
+/// the test did not compile on the whole old version. It fails when only the
+/// text is put back.
+#[test]
+fn a_function_the_diff_adds_or_renames_keeps_the_credit() -> Result<(), String> {
+    let added = "pub use v2::E;\npub fn size() -> E {\n    E::Empty\n}\n";
+    let row = Row {
+        name: "added function",
+        before_tail: "pub use v2::E;\n",
+        after_tail: added,
+        imports: "use demo::size;",
+        body: r#"assert_eq!(size().to_string(), "duration was empty");"#,
+        exposed: true,
+    };
+    require(&[
+        Row {
+            name: "added function, bound value",
+            body: r#"let s = size(); assert_eq!(s.to_string(), "duration was empty");"#,
+            ..row
+        },
+        Row {
+            name: "renamed function",
+            before_tail: "pub use v2::E;\npub fn built() -> E {\n    E::Empty\n}\n",
+            ..row
+        },
+        Row {
+            name: "added function, full path",
+            imports: "",
+            body: r#"assert_eq!(demo::size().to_string(), "duration was empty");"#,
+            ..row
+        },
+        Row {
+            name: "added error-producing function",
+            after_tail: "pub use v2::E;\npub fn size() -> Result<u8, E> {\n    Err(E::Empty)\n}\n",
+            body: r#"assert_eq!(size().unwrap_err().to_string(), "duration was empty");"#,
+            ..row
+        },
+        // The name was there, and gave a type that already wrote the new text.
+        Row {
+            name: "function of another type under the name",
+            before_tail: "pub use v2::E;\npub fn size() -> v1::Old {\n    v1::Old::Empty\n}\n",
+            exposed: false,
+            ..row
+        },
+        row,
+    ])
+}
