@@ -263,6 +263,9 @@ pub(crate) struct CallerReachIndex<'a> {
     importers: OnceCell<HashMap<String, Vec<&'a PathBuf>>>,
     modules: RefCell<HashMap<String, Rc<ModuleNames>>>,
     links: RefCell<HashMap<String, Rc<Importers>>>,
+    /// The users of each place. Changed functions that call one another walk
+    /// over the same places.
+    users: RefCell<HashMap<Place, Rc<Vec<User>>>>,
     /// Places no test uses, directly or not.
     unused: RefCell<HashSet<Place>>,
     work: Cell<usize>,
@@ -287,6 +290,7 @@ impl<'a> CallerReachIndex<'a> {
             importers: OnceCell::new(),
             modules: RefCell::default(),
             links: RefCell::default(),
+            users: RefCell::default(),
             unused: RefCell::default(),
             work: Cell::new(0),
         }
@@ -482,7 +486,7 @@ impl<'a> CallerReachIndex<'a> {
                 return None;
             }
             let mut tests = Vec::new();
-            for next in self.users(&place)? {
+            for next in self.users(&place)?.iter() {
                 match next {
                     // A test that names the owner itself is the related-test
                     // graph's to read.
@@ -490,18 +494,18 @@ impl<'a> CallerReachIndex<'a> {
                     User::Test(test_file, through) => {
                         used = true;
                         if !self.far_below_an_entry(&place, &seen)
-                            && !self.replaces(&test_file, &place, &seen)
+                            && !self.replaces(test_file, &place, &seen)
                         {
-                            tests.push((test_file, through));
+                            tests.push((test_file.clone(), through.clone()));
                         }
                     }
                     User::Place(next) => {
-                        if !seen.contains_key(&next) && !self.unused.borrow().contains(&next) {
+                        if !seen.contains_key(next) && !self.unused.borrow().contains(next) {
                             if seen.len() > MAX_PLACES {
                                 return None;
                             }
                             seen.insert(next.clone(), Some(place.clone()));
-                            queue.push_back(next);
+                            queue.push_back(next.clone());
                         }
                     }
                 }
@@ -607,8 +611,19 @@ impl<'a> CallerReachIndex<'a> {
         false
     }
 
-    /// Everything that uses `place` directly.
-    fn users(&self, place: &Place) -> Option<Vec<User>> {
+    /// Everything that uses `place` directly, read once.
+    fn users(&self, place: &Place) -> Option<Rc<Vec<User>>> {
+        if let Some(known) = self.users.borrow().get(place) {
+            return Some(Rc::clone(known));
+        }
+        let users = Rc::new(self.read_users(place)?);
+        self.users
+            .borrow_mut()
+            .insert(place.clone(), Rc::clone(&users));
+        Some(users)
+    }
+
+    fn read_users(&self, place: &Place) -> Option<Vec<User>> {
         if place.exported {
             return self.importing_users(place);
         }

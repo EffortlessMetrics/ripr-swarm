@@ -171,6 +171,8 @@ pub(super) fn outbound_component_uses(
 #[derive(Default)]
 struct DeclarationUses<'a> {
     declared: Vec<(&'a str, BTreeSet<&'a str>)>,
+    /// The declarations that use each name.
+    used_by: BTreeMap<&'a str, Vec<&'a str>>,
     /// `(local, exported, is the default export)`.
     exported: Vec<(&'a str, String, bool)>,
     /// Names used by `export default <expression>`.
@@ -234,6 +236,11 @@ impl<'a> DeclarationUses<'a> {
                 }
             }
         }
+        for (declared, names) in &uses.declared {
+            for name in names {
+                uses.used_by.entry(name).or_default().push(declared);
+            }
+        }
         uses
     }
 
@@ -281,15 +288,12 @@ impl<'a> DeclarationUses<'a> {
     /// own declarations, as `(exported name, is the default export)`.
     fn exports_using(&self, name: &str) -> BTreeSet<(String, bool)> {
         let mut users: BTreeSet<&str> = BTreeSet::from([name]);
-        loop {
-            let before = users.len();
-            for (declared, names) in &self.declared {
-                if names.iter().any(|used| users.contains(used)) {
-                    users.insert(declared);
+        let mut open = vec![name];
+        while let Some(used) = open.pop() {
+            for &declared in self.used_by.get(used).into_iter().flatten() {
+                if users.insert(declared) {
+                    open.push(declared);
                 }
-            }
-            if users.len() == before {
-                break;
             }
         }
         let mut exports: BTreeSet<(String, bool)> = self
