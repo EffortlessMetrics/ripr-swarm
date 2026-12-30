@@ -81,6 +81,7 @@ pub(super) fn both_versions_change(
     owner: &FunctionSummary,
     index: &RustIndex,
     owner_file_changed_lines: Option<&[usize]>,
+    old_owner: Option<&str>,
 ) -> Option<PointerReturnChange> {
     let integer_names_trusted = super::owner_file_keeps_integer_names(owner, index);
     let plain = PointerReturnChange::new(
@@ -88,7 +89,8 @@ pub(super) fn both_versions_change(
         probe.before.as_deref(),
         &probe.expression,
         integer_names_trusted,
-    );
+    )
+    .map(|change| change.against_old_owner(old_owner));
     if plain
         .as_ref()
         .is_some_and(PointerReturnChange::folds_both_versions)
@@ -107,6 +109,7 @@ pub(super) fn both_versions_change(
                     Some(&*file.data().source)
                 },
                 changed_lines,
+                old_owner,
             )
         })
         .filter(PointerReturnChange::folds_both_versions)

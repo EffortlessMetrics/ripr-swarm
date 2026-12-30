@@ -45,7 +45,7 @@ pub(in crate::analysis) use value_contradiction::fold_integer_payload;
 pub(in crate::analysis) use value_contradiction::with_let_bound_values;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
-pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
+pub(in crate::analysis) use both_diff_versions::{BaselineOwner, test_fails_on_both_diff_versions};
 use local_operand_alias::boundary_local_operand_parameter_index;
 pub(crate) use value_contradiction::CONTRADICTION_DISCLOSURE;
 use value_contradiction::{
