@@ -1,0 +1,298 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_setup_replaced_function_no_exposed_credit/input",
+  "config_path": "<cwd>/fixtures/python_setup_replaced_function_no_exposed_credit/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":2,"findings":2,"exposed":0,"weakly_exposed":2,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:83bd46c1d2f9e370c11f5719564fd2c3218888f95f2749ee1d182a30ac5502d6","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":4,"candidate_line_count":2,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:app_prices.py:python_preview:46fa86b0",
+      "canonical_gap_id": "gap:python:app/prices.py:price:return_value:return_value:value+2",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:app/prices.py:price:return_value:return_value:value+2",
+        "language": "python",
+        "file": "app/prices.py",
+        "owner": "price",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "value+2"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:app_prices.py:python_preview:46fa86b0",
+        "family": "return_value",
+        "delta": "value",
+        "file": "app/prices.py",
+        "line": 2,
+        "expression": "    return value + 2",
+        "owner": "python:app/prices.py::price"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `price`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return value + 2`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `price`", "infection yes: Changed Python return expression can alter the owner return value: `return value + 2`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return value + 2 (line 2)", "related test tests/test_prices.py:19 test_price uses strong exact value oracle: self.assertEqual(prices.price(3), 5)", "missing discriminator return value == <expected value>: changed Python returned-value at line 2 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return value + 2","line":2}
+      ],
+      "evidence": ["owner: price", "owner_kind: function", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_prices.py", "suggested_test_name: test_price", "suggested_test_qualified_name: PricesTest.test_price", "suggested_verify_command: python -m unittest tests.test_prices.PricesTest.test_price", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_price)", "test_verify_command: python -m unittest tests.test_prices.PricesTest.test_price (test_price)", "related_test_relation: import_alias_call (test_price)", "test_oracle: exact_value strong (test_price)"],
+      "missing": ["A strong Python oracle reaches `price`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_price` (tests/test_prices.py:19); if it still passes, check that a test runs `price`, and add an assertion that fails when the line is wrong."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <expected value>",
+            "reason": "changed Python returned-value at line 2 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"return_value","text":"return value + 2","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <expected value>",
+          "reason": "changed Python returned-value at line 2 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"return_value","text":"return value + 2","line":2}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_price",
+          "file": "tests/test_prices.py",
+          "line": 19,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "self.assertEqual(prices.price(3), 5)",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_prices.py",
+        "suggested_test_name": "test_price",
+        "verify_command": "python -m unittest tests.test_prices.PricesTest.test_price",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:app/prices.py:price:return_value:return_value:value+2",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "price",
+        "changed_behavior": "return_value changed at app/prices.py:2: `return value + 2`",
+        "current_test_evidence": "tests/test_prices.py:19 test_price currently has oracle_strength=strong, oracle_kind=exact_value: self.assertEqual(prices.price(3), 5)",
+        "missing_discriminator": "return value == <expected value>",
+        "recommended_test_shape": "Strengthen the existing unittest exact return-value assertion for `return value == <expected value>`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_prices.py",
+          "test_name": "test_price"
+         },
+        "verify": {
+          "command": "python -m unittest tests.test_prices.PricesTest.test_price",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "value",
+      "observed_sink": "self.assertEqual(prices.price(3), 5)",
+      "oracle_alignment": "orthogonal",
+      "alignment_reason": "strong_oracle_observes_different_sink",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:app_prices.py:python_preview:5cca9de5",
+      "canonical_gap_id": "gap:python:app/prices.py:Basket.add:field_value:field_construction:self.total=value+2",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:app/prices.py:Basket.add:field_value:field_construction:self.total=value+2",
+        "language": "python",
+        "file": "app/prices.py",
+        "owner": "Basket.add",
+        "behavior_kind": "field_value",
+        "probe_kind": "field_construction",
+        "normalized_discriminator": "self.total=value+2"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:app_prices.py:python_preview:5cca9de5",
+        "family": "field_construction",
+        "delta": "value",
+        "file": "app/prices.py",
+        "line": 7,
+        "expression": "        self.total = value + 2",
+        "owner": "python:app/prices.py::Basket.add"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `add`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python field or attribute construction can alter object state: `self.total = value + 2`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python field construction can propagate through returned or retained object state; exact runtime object flow is not resolved."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `add`", "infection yes: Changed Python field or attribute construction can alter object state: `self.total = value + 2`", "propagation weak: Changed Python field construction can propagate through returned or retained object state; exact runtime object flow is not resolved.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches constructed field: self.total = value + 2 (line 7)", "related test tests/test_prices.py:22 test_add uses strong exact value oracle: self.assertEqual(basket.total, 5)", "missing discriminator self.total == <expected value>: changed Python field/object value at line 7 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"struct_field","text":"self.total = value + 2","line":7}
+      ],
+      "evidence": ["owner: Basket.add", "owner_kind: method", "missing_discriminator: self.total == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_prices.py", "suggested_test_name: test_add", "suggested_test_qualified_name: PricesTest.test_add", "suggested_verify_command: python -m unittest tests.test_prices.PricesTest.test_add", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_add)", "test_verify_command: python -m unittest tests.test_prices.PricesTest.test_add (test_add)", "related_test_relation: syntactic_call (test_add)", "test_oracle: exact_value strong (test_add)", "test_oracle_shape: field_assertion (test_add)"],
+      "missing": ["A strong Python oracle reaches `add`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "self.total == <expected value>",
+            "reason": "changed Python field/object value at line 7 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"struct_field","text":"self.total = value + 2","line":7}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "self.total == <expected value>",
+          "reason": "changed Python field/object value at line 7 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"struct_field","text":"self.total = value + 2","line":7}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_add",
+          "file": "tests/test_prices.py",
+          "line": 22,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "self.assertEqual(basket.total, 5)"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_prices.py",
+        "suggested_test_name": "test_add",
+        "verify_command": "python -m unittest tests.test_prices.PricesTest.test_add",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:app/prices.py:Basket.add:field_value:field_construction:self.total=value+2",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "Basket.add",
+        "changed_behavior": "field_value changed at app/prices.py:7: `self.total = value + 2`",
+        "current_test_evidence": "tests/test_prices.py:22 test_add currently has oracle_strength=strong, oracle_kind=exact_value: self.assertEqual(basket.total, 5)",
+        "missing_discriminator": "self.total == <expected value>",
+        "recommended_test_shape": "Strengthen the existing unittest object field assertion for `self.total == <expected value>`.",
+        "suggested_assertion": "Assert the observed instance field directly, e.g. `assert <instance>.total == <expected value>`.",
+        "suggested_location": {
+          "test_file": "tests/test_prices.py",
+          "test_name": "test_add"
+         },
+        "verify": {
+          "command": "python -m unittest tests.test_prices.PricesTest.test_add",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a field/object assertion for the missing check `self.total == <expected value>`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a field/object assertion for the missing check `self.total == <expected value>`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "changed_sink": "total, value",
+      "observed_sink": "self.assertEqual(basket.total, 5)",
+      "oracle_alignment": "orthogonal",
+      "alignment_reason": "strong_oracle_observes_different_sink",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["app/prices.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/prices.py","digest":"sha256:cb0b5f87f8e5ea947aae9b24f2f901ffee4948cabab3e77be5f23fab703bbf04"},{"path":"tests/test_prices.py","digest":"sha256:827e367485d4219d7d87c5eae30a1cc063d85c9f6a855f6e6b139728e12bf28e"}]}
+}

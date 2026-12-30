@@ -46,7 +46,9 @@ use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use std::collections::HashSet;
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// Words that mark a file able to rewrite another module's attribute at
 /// runtime without an assignment statement.
@@ -1462,10 +1464,10 @@ fn compiled_entry(directory: &Path, name: &str) -> bool {
 /// modules before a test runs, so `from math import floor` never loads a
 /// workspace `math.py` (#9226).
 pub(super) fn names_stdlib_module(module: &str) -> bool {
-    let top = module.split('.').next().unwrap_or_default();
-    STDLIB_MODULE_NAMES
-        .split_whitespace()
-        .any(|name| name == top)
+    // Asked once per import of every test, so the names are split only once.
+    static NAMES: LazyLock<HashSet<&str>> =
+        LazyLock::new(|| STDLIB_MODULE_NAMES.split_whitespace().collect());
+    NAMES.contains(module.split('.').next().unwrap_or_default())
 }
 
 /// Every top-level standard-library module name from CPython 3.9 to 3.14:
@@ -2396,6 +2398,27 @@ pub(super) enum Value {
 /// integer converts to one without rounding.
 const FLOAT_EXACT_LIMIT: i128 = 1 << 53;
 
+/// The most decimal places `round(x, digits)` evaluates. Twenty keeps the
+/// fixed-point rendering of every finite double small; larger counts are
+/// outside the model rather than approximated.
+const MAX_ROUND_DIGITS: i128 = 20;
+
+/// `round(value, digits)` for a finite double. Rust's fixed-point formatter
+/// rounds the exact binary value to decimal digits with ties to even, and
+/// parsing the spelled decimal selects the nearest double, matching the
+/// bounded positive-digit cases this evaluator admits.
+fn round_float_digits(value: f64, digits: i128) -> Option<Value> {
+    if !value.is_finite() {
+        return None;
+    }
+    let digits = usize::try_from(digits).ok()?;
+    format!("{:.*}", digits, value)
+        .parse::<f64>()
+        .ok()
+        .filter(|rounded| rounded.is_finite())
+        .map(Value::Float)
+}
+
 impl Value {
     pub(super) fn truthy(&self) -> bool {
         match self {
@@ -2494,7 +2517,7 @@ pub(super) struct Scope<'a> {
     pub(super) model: Option<&'a super::dataclass_default::ClassModel>,
     /// Reader mode of a dataclass method: the receiver name and its fields.
     pub(super) receiver: Option<(&'a str, &'a [(String, Value)])>,
-    /// Floats and `round` are modelled: a dataclass default read only.
+    /// Floats and `round` are modelled in this scope.
     pub(super) floats: bool,
     /// A forwarder's call scope (#9619): its local name for an owner-module
     /// reader, which runs with the owner's constant in scope.
@@ -3762,7 +3785,7 @@ pub(super) fn assertion_expression(assertion: &PythonAssertion) -> Option<Expr> 
     assertion_text_expression(&assertion.gate_text)
 }
 
-fn assertion_text_expression(text: &str) -> Option<Expr> {
+pub(super) fn assertion_text_expression(text: &str) -> Option<Expr> {
     let text = text.trim();
     if !text.starts_with("assert ") {
         return None;
@@ -4043,18 +4066,32 @@ pub(super) fn evaluate(expr: &Expr, scope: &Scope<'_>) -> Option<Value> {
                 scope,
             )
         }
-        // The builtin `round(x)`, unshadowed.
+        // The builtin `round(x)` and `round(x, digits)`, unshadowed. The
+        // decimal-digit form is bounded so its fixed-point rendering stays
+        // small; an unsupported digit count is unknown, not zero digits.
         Expr::Call(call) if scope.floats() && is_builtin_round(call) => {
-            let [argument] = call.args.as_slice() else {
-                return None;
+            let (argument, digits) = match call.args.as_slice() {
+                [argument] => (argument, None),
+                [argument, digits] => match evaluate(digits, scope)? {
+                    Value::Int(digits @ 0..=MAX_ROUND_DIGITS) => (argument, Some(digits)),
+                    // bool is an int subclass accepted by Python's `__index__`
+                    // protocol.
+                    Value::Bool(digits) => (argument, Some(i128::from(digits))),
+                    _ => return None,
+                },
+                _ => return None,
             };
-            match evaluate(argument, scope)? {
-                Value::Float(value) => {
+            match (evaluate(argument, scope)?, digits) {
+                (Value::Float(value), None) => {
                     let rounded = value.round_ties_even();
                     (rounded.is_finite() && rounded.abs() < FLOAT_EXACT_LIMIT as f64)
                         .then_some(Value::Int(rounded as i128))
                 }
-                other => other.number().map(Value::Int),
+                (Value::Float(value), Some(digits)) => round_float_digits(value, digits),
+                (other, None) => other.number().map(Value::Int),
+                // Non-negative decimal digits do not change a Python int;
+                // bool is an int subclass here.
+                (other, Some(_)) => other.number().map(Value::Int),
             }
         }
         Expr::Call(call) if scope.parameters.is_none() => {
