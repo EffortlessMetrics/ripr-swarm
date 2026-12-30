@@ -45,8 +45,8 @@ use crate::analysis::facts::{FunctionContainer, RustIndex};
 
 mod old_side;
 mod record;
-pub(in crate::analysis) use old_side::ChangedRustFiles;
 pub(in crate::analysis::classify) use old_side::ReceiverSides;
+pub(in crate::analysis) use old_side::{ChangedRustFiles, an_outside_trait_may_answer};
 pub(in crate::analysis::classify) use record::{RecordType, integer_literal, is_integer_type};
 
 /// Whether a row cell value is a constructed receiver string rather than a

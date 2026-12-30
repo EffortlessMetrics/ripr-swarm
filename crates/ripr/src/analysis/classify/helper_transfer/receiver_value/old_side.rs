@@ -268,67 +268,9 @@ impl ReceiverSides {
         if let Some(answer) = self.callers.get(path) {
             return *answer;
         }
-        let answer = !self.may_bring_an_outside_trait(index, path);
+        let answer = !may_bring_an_outside_trait(&self.outside_traits, index, path);
         self.callers.insert(path.to_path_buf(), answer);
         answer
-    }
-
-    fn may_bring_an_outside_trait(&self, index: &RustIndex, path: &Path) -> bool {
-        let traits = &self.outside_traits;
-        let uses_of = |source: &str| {
-            let file = parse_clean_source_file(source)?.tree();
-            let uses = file.syntax().descendants().filter_map(ast::Use::cast);
-            Some((modules_of(&file), uses.collect::<Vec<_>>()))
-        };
-        // `use external::Cmp as _;` binds no name.
-        let names_one =
-            |import: &ast::Use| identifiers(import.syntax()).any(|name| traits.contains(&name));
-        // The prelude has it in scope everywhere.
-        if traits.contains("Iterator") {
-            return true;
-        }
-        let Some((modules, uses)) = index
-            .files()
-            .get(path)
-            .and_then(|facts| uses_of(&facts.source))
-        else {
-            return true;
-        };
-        if uses.iter().any(names_one) {
-            return true;
-        }
-        let (mut workspace_glob, mut private_too) = (false, false);
-        for import in uses.iter().filter(|import| has_glob(import)) {
-            let of_library = index.root_library_name.is_some()
-                && identifiers(import.syntax()).next() == index.root_library_name;
-            match origin_of_import(import, &modules) {
-                Origin::Standard => {}
-                Origin::Unknown if !of_library => return true,
-                Origin::Unknown => workspace_glob = true,
-                // `use super::*;` reaches the private imports of a parent.
-                Origin::Workspace => (workspace_glob, private_too) = (true, true),
-            }
-        }
-        // What a glob import of the workspace's own hands on.
-        workspace_glob
-            && index.files().values().any(|facts| {
-                let named = traits.iter().any(|name| facts.source.contains(name));
-                // A file may hand on a whole crate without naming the trait.
-                if !named && !(facts.source.contains("pub") && facts.source.contains("::*")) {
-                    return false;
-                }
-                uses_of(&facts.source).is_none_or(|(modules, uses)| {
-                    uses.iter().any(|import| {
-                        let public = import.visibility().is_some();
-                        let foreign_glob = || {
-                            has_glob(import)
-                                && origin_of_import(import, &modules) == Origin::Unknown
-                        };
-                        (public || private_too) && names_one(import)
-                            || (public || private_too && named) && foreign_glob()
-                    })
-                })
-            })
     }
 
     /// Whether the two versions give `test_body` the same receiver, the same
@@ -874,6 +816,78 @@ impl<'a> SideReader<'a> {
             self.visit(list.syntax());
         }
     }
+}
+
+/// Whether `value.method()` in the file `path` may run a method that a trait of
+/// another crate gives `self_type`, as the files stand.
+pub(in crate::analysis) fn an_outside_trait_may_answer(
+    index: &RustIndex,
+    self_type: &str,
+    method: &str,
+    path: &Path,
+) -> bool {
+    let files: Vec<_> = index.files().values().collect();
+    let sources: Vec<&str> = files.iter().map(|facts| &*facts.source).collect();
+    let mut traits =
+        OutsideTraits::read(&sources, Names::new(), index, self_type, method).implemented;
+    add_renamed(&mut traits, &sources);
+    !traits.is_empty() && may_bring_an_outside_trait(&traits, index, path)
+}
+
+fn may_bring_an_outside_trait(traits: &Names, index: &RustIndex, path: &Path) -> bool {
+    let uses_of = |source: &str| {
+        let file = parse_clean_source_file(source)?.tree();
+        let uses = file.syntax().descendants().filter_map(ast::Use::cast);
+        Some((modules_of(&file), uses.collect::<Vec<_>>()))
+    };
+    // `use external::Cmp as _;` binds no name.
+    let names_one =
+        |import: &ast::Use| identifiers(import.syntax()).any(|name| traits.contains(&name));
+    // The prelude has it in scope everywhere.
+    if traits.contains("Iterator") {
+        return true;
+    }
+    let Some((modules, uses)) = index
+        .files()
+        .get(path)
+        .and_then(|facts| uses_of(&facts.source))
+    else {
+        return true;
+    };
+    if uses.iter().any(names_one) {
+        return true;
+    }
+    let (mut workspace_glob, mut private_too) = (false, false);
+    for import in uses.iter().filter(|import| has_glob(import)) {
+        let of_library = index.root_library_name.is_some()
+            && identifiers(import.syntax()).next() == index.root_library_name;
+        match origin_of_import(import, &modules) {
+            Origin::Standard => {}
+            Origin::Unknown if !of_library => return true,
+            Origin::Unknown => workspace_glob = true,
+            // `use super::*;` reaches the private imports of a parent.
+            Origin::Workspace => (workspace_glob, private_too) = (true, true),
+        }
+    }
+    // What a glob import of the workspace's own hands on.
+    workspace_glob
+        && index.files().values().any(|facts| {
+            let named = traits.iter().any(|name| facts.source.contains(name));
+            // A file may hand on a whole crate without naming the trait.
+            if !named && !(facts.source.contains("pub") && facts.source.contains("::*")) {
+                return false;
+            }
+            uses_of(&facts.source).is_none_or(|(modules, uses)| {
+                uses.iter().any(|import| {
+                    let public = import.visibility().is_some();
+                    let foreign_glob = || {
+                        has_glob(import) && origin_of_import(import, &modules) == Origin::Unknown
+                    };
+                    (public || private_too) && names_one(import)
+                        || (public || private_too && named) && foreign_glob()
+                })
+            })
+        })
 }
 
 /// The traits the type has, in any file, that may have a method called like the

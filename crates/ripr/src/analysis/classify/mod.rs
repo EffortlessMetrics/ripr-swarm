@@ -23,7 +23,10 @@ pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};
 #[cfg(feature = "lang-rust")]
 mod arm_value_flow;
 #[cfg(feature = "lang-rust")]
-pub(in crate::analysis) use arm_value_flow::{ArmValueFlow, evaluate_arm_value_flow};
+pub(in crate::analysis) use arm_value_flow::{
+    ArmValueFlow, evaluate_arm_value_flow, may_have_bound_the_call, std_names_may_be_rebound,
+};
+pub(in crate::analysis) use helper_transfer::an_outside_trait_may_answer;
 mod compile_time_guard;
 mod const_readers;
 mod context;

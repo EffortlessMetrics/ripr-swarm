@@ -3,8 +3,9 @@
 //!
 //! The versions are run as for the opposite question ([`super::agreement`]),
 //! and nothing unread counts: the expected side has one value on both versions,
-//! which is the one the owner's side has on one of them alone. The assertion is a statement of the
-//! test itself that no earlier `return` or `?` can skip.
+//! which is the one the owner's side has on one of them alone. The assertion is
+//! a statement of the test itself that no earlier `return` or `?` can skip, and
+//! no other assertion of the test fails where it holds.
 
 use super::agreement::{RelatedTests, calls_two_paths};
 use super::{
@@ -13,6 +14,7 @@ use super::{
 };
 use crate::analysis::facts::{OracleFact, TestFact as TestSummary};
 use ra_ap_syntax::{AstNode, SyntaxKind, ast::HasModuleItem};
+use std::collections::BTreeSet;
 
 /// A test and the assertion in it that notices a change.
 pub(in crate::analysis) struct Noticed {
@@ -36,37 +38,45 @@ pub(in crate::analysis) fn a_test_notices_the_change(
     if related.a_test_renews_a_type() {
         return None;
     }
-    let mut noticed = None;
-    related.each_assertion(
-        &baseline,
-        Some(&both),
-        |seen, reading, (test, assertion)| {
-            let is_plain = assertion.text.trim_start().starts_with("assert_eq!")
-                || asserts_a_truth(&assertion.text);
-            if is_plain
-                && seen.apart
-                && is_one(test, assertion)
-                && !test.attrs.iter().any(|attribute| {
-                    ["should_panic", "ignore", "cfg"]
-                        .iter()
-                        .any(|name| attribute.contains(name))
-                })
-                && !calls_two_paths(&test.body, &related.owner.name)
-                && let Some(holds_now) =
-                    reading.and_then(|reading| reading.holds_on_one_version(&assertion.text))
-            {
-                noticed = Some(Noticed {
-                    test: test.name.clone(),
-                    file: test.file.clone(),
-                    line: test.start_line,
-                    assertion: assertion.text.clone(),
-                    holds_now,
-                });
+    let mut noticed: Vec<Noticed> = Vec::new();
+    // The tests that fail on the version as it is, and on the old one.
+    let mut fail = [BTreeSet::new(), BTreeSet::new()];
+    related.each_assertion(&baseline, Some(&both), |_, reading, (test, assertion)| {
+        let Some((reading, (now, before))) = reading.and_then(|reading| {
+            let holds = reading.assertion_holds(&assertion.text)?;
+            Some((reading, holds))
+        }) else {
+            return true;
+        };
+        let key = (test.file.clone(), test.name.clone());
+        for (fails, holds) in fail.iter_mut().zip([now, before]) {
+            if !holds {
+                fails.insert(key.clone());
             }
-            noticed.is_none()
-        },
-    );
-    noticed
+        }
+        let is_plain = assertion.text.trim_start().starts_with("assert_eq!")
+            || asserts_a_truth(&assertion.text);
+        if now != before
+            && is_plain
+            && reading.always_runs()
+            && !calls_two_paths(&test.body, &related.owner.name)
+            && is_one(test, assertion)
+        {
+            noticed.push(Noticed {
+                test: test.name.clone(),
+                file: test.file.clone(),
+                line: test.start_line,
+                assertion: assertion.text.clone(),
+                holds_now: now,
+            });
+        }
+        true
+    });
+    // A test that also fails where this assertion holds fails on both versions.
+    noticed.into_iter().find(|noticed| {
+        let fails = &fail[usize::from(!noticed.holds_now)];
+        !fails.contains(&(noticed.file.clone(), noticed.test.clone()))
+    })
 }
 
 /// Whether `assertion` is an `assert!` of a value that is not ordered against
@@ -90,12 +100,8 @@ fn asserts_a_truth(assertion: &str) -> bool {
 }
 
 impl Reading<'_> {
-    /// The version that `assertion` holds on when it fails on the other one:
-    /// `true` for the owner as it is.
-    fn holds_on_one_version(&self, assertion: &str) -> Option<bool> {
-        if !self.always_runs() {
-            return None;
-        }
+    /// Whether `assertion` holds with the owner as it is, and with the old one.
+    fn assertion_holds(&self, assertion: &str) -> Option<(bool, bool)> {
         let operands = compared_operands(assertion, self.test_body);
         let values = self.leaves(&operands).or_else(|| {
             operands
@@ -110,14 +116,17 @@ impl Reading<'_> {
             .iter()
             .map(|(new, old)| Some((self.types().settled(new)?, self.types().settled(old)?)))
             .collect::<Option<Vec<_>>>()?;
-        let (now, before) = match values.as_slice() {
+        match values.as_slice() {
             [left, right] if left.0.same(&left.1) || right.0.same(&right.1) => {
-                (left.0.same(&right.0), left.1.same(&right.1))
+                let is_wanted = !assertion.trim_start().starts_with("assert_ne!");
+                Some((
+                    left.0.same(&right.0) == is_wanted,
+                    left.1.same(&right.1) == is_wanted,
+                ))
             }
-            [(Operand::Bool(now), Operand::Bool(before))] => (*now, *before),
-            _ => return None,
-        };
-        (now != before).then_some(now)
+            [(Operand::Bool(now), Operand::Bool(before))] => Some((*now, *before)),
+            _ => None,
+        }
     }
 
     /// Whether the assertion is a statement of the test's own body, and nothing

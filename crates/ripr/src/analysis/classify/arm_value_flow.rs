@@ -182,8 +182,16 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
         .filter(|_| !old_file_rebinds_std_names(changed, index))
 }
 
-/// Whether the workspace gives a std variant's name, or `format!`, another
-/// meaning: `fn Some(..)`, `const None: ..`, `use wrap as Ok`,
+/// [`std_names_are_rebound`], read once a run.
+pub(in crate::analysis) fn std_names_may_be_rebound(
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    syntax.std_names_rebound(|| std_names_are_rebound(index))
+}
+
+/// Whether the workspace gives a std variant's or a primitive type's name, or a
+/// std macro's, another meaning: `fn Some(..)`, `const None: ..`, `use wrap as Ok`,
 /// `macro_rules! format`, or a `use` of a variant's name from anywhere but
 /// std's `Option` and `Result`.
 pub(super) fn std_names_are_rebound(index: &RustIndex) -> bool {
@@ -216,7 +224,13 @@ fn rebinds_std_names(source: &str) -> bool {
                     "Some" | "None" | "Ok" | "Err" => {
                         matches!(before, "fn" | "const" | "static" | "as")
                     }
-                    "format" => matches!(before, "macro_rules" | "as"),
+                    "format" | "vec" | "matches" | "panic" | "assert" => {
+                        matches!(before, "macro_rules" | "as")
+                    }
+                    "bool" | "char" | "str" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+                    | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "f32" | "f64" => {
+                        matches!(before, "type" | "struct" | "enum")
+                    }
                     _ => false,
                 };
                 before = word;
@@ -268,7 +282,7 @@ fn is_boundary(character: char) -> bool {
 /// another function: it holds a `cfg`, a `mod`, a glob, another `fn <owner>`,
 /// or the name anywhere but in a call. A removed `assert_eq` that is no call
 /// may have made the assertion another one.
-pub(super) fn may_have_bound_the_call(removed: &str, owner: &str) -> bool {
+pub(in crate::analysis) fn may_have_bound_the_call(removed: &str, owner: &str) -> bool {
     let text = mask_comments_and_strings(removed);
     if ["cfg(", "cfg_attr(", "cfg!", "cfg_if!", "cfg_select!", "::*"]
         .iter()
