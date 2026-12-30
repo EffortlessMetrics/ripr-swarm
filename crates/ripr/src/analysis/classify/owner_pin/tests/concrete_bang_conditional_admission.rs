@@ -4,16 +4,16 @@
 use super::*;
 use crate::analysis::syntax::parser_oracles_for_function;
 
-const LIB: &str = "pub fn score(n: u32) -> u32 {\n    if n > 0 { n - 10 } else { 0 }\n}\n";
+const SCORE_LIB: &str = "pub fn score(n: u32) -> u32 {\n    if n > 0 { n - 10 } else { 0 }\n}\n";
 
 fn module(test_body: &str) -> String {
     format!(
-        "{LIB}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn gated() {{\n        {test_body}\n    }}\n}}\n"
+        "{SCORE_LIB}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn gated() {{\n        {test_body}\n    }}\n}}\n"
     )
 }
 
 fn admission_pair(source: &str, assert_line_prefix: &str) -> Result<(bool, bool), String> {
-    let index = super::index(&[(LIB, source)]);
+    let index = super::index(&[(super::LIB, source)]);
     let test = index
         .tests()
         .iter()
