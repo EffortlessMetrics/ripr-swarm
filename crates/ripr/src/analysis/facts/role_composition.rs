@@ -1607,28 +1607,7 @@ fn resolved_module_edges(
     // root's `tests/` directory, so one package's test run covers both. An
     // item-level loader in any other file (a module, an unloaded file, a
     // switched-off or foreign target) proves no run, and both owners stay.
-    let built_test_root_directory = |file: &Path| -> Option<PathBuf> {
-        if index.member_crates.is_plainly_built_test_root(file) {
-            // Cargo refuses a package holding both `tests/<name>.rs` and
-            // `tests/<name>/main.rs`, so neither runs.
-            let twin = file.with_extension("").join("main.rs");
-            return (!index.files.contains_key(&twin))
-                .then(|| file.parent().map(Path::to_path_buf))
-                .flatten();
-        }
-        // `tests/<name>/main.rs` is discovered under the same manifest rules
-        // as `tests/<name>.rs`, unless both exist or a target table of
-        // another name places its `path` on it.
-        if file.file_name().is_none_or(|name| name != "main.rs") {
-            return None;
-        }
-        let directory = file.parent()?;
-        let tests = directory.parent()?;
-        let flat = tests.join(format!("{}.rs", directory.file_name()?.to_str()?));
-        (!index.files.contains_key(&flat)
-            && index.member_crates.is_plainly_built_main_rs_test_root(file))
-        .then(|| tests.to_path_buf())
-    };
+    let built_test_root_directory = |file: &Path| discovered_test_root_directory(index, file);
     for (child, owners) in &mut candidates {
         if !owners.iter().any(|owner| owner.4) {
             continue;
@@ -1734,6 +1713,34 @@ fn resolved_module_edges(
         }
     }
     edges
+}
+
+/// The `tests/` directory of `file` when it is an integration-test root Cargo
+/// discovers and runs: `tests/<name>.rs` or `tests/<name>/main.rs`.
+pub(in crate::analysis) fn discovered_test_root_directory(
+    index: &RustIndex,
+    file: &Path,
+) -> Option<PathBuf> {
+    if index.member_crates.is_plainly_built_test_root(file) {
+        // Cargo refuses a package holding both `tests/<name>.rs` and
+        // `tests/<name>/main.rs`, so neither runs.
+        let twin = file.with_extension("").join("main.rs");
+        return (!index.files.contains_key(&twin))
+            .then(|| file.parent().map(Path::to_path_buf))
+            .flatten();
+    }
+    // `tests/<name>/main.rs` is discovered under the same manifest rules
+    // as `tests/<name>.rs`, unless both exist or a target table of
+    // another name places its `path` on it.
+    if file.file_name().is_none_or(|name| name != "main.rs") {
+        return None;
+    }
+    let directory = file.parent()?;
+    let tests = directory.parent()?;
+    let flat = tests.join(format!("{}.rs", directory.file_name()?.to_str()?));
+    (!index.files.contains_key(&flat)
+        && index.member_crates.is_plainly_built_main_rs_test_root(file))
+    .then(|| tests.to_path_buf())
 }
 
 /// Fragment bytes read for #20044, the include pass's own size bound.
