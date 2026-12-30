@@ -1,5 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
-
 //! #21935: a later `std::assert_eq!` must not refuse an earlier assertion.
 
 use super::*;

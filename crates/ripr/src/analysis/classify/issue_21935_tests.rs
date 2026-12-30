@@ -1,3 +1,4 @@
+#![cfg(feature = "lang-rust")]
 #![cfg(not(ripr_lib_test_skip = "analysis::classify"))]
 
 //! #21935: trailing list comments and unrelated `std::assert_eq!` must not
