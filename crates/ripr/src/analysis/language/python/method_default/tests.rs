@@ -165,6 +165,11 @@ fn the_default_reached_another_way_keeps_the_credit() -> Result<(), String> {
         ExposureClass::Exposed,
         "{tests}"
     );
+    // A caller no test runs leaves the default unread.
+    assert_eq!(
+        classify_header(owner, 2, METHOD_OLD, &format!("def test_a():\n{PASSES}"))?,
+        ExposureClass::WeaklyExposed
+    );
     // A dunder runs without its name.
     let owner = "class Box:\n    def dump(self, n=2):\n        return n\n\n    def __str__(self):\n        return str(self.dump())\n";
     assert_eq!(
@@ -175,11 +180,6 @@ fn the_default_reached_another_way_keeps_the_credit() -> Result<(), String> {
             &format!("def test_a():\n{PASSES}    assert str(Box()) == \"2\"\n")
         )?,
         ExposureClass::Exposed
-    );
-    // A caller no test runs leaves the default unread.
-    assert_eq!(
-        classify_header(owner, 2, METHOD_OLD, &format!("def test_a():\n{PASSES}"))?,
-        ExposureClass::WeaklyExposed
     );
     Ok(())
 }
