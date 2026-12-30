@@ -38,10 +38,8 @@ named `index`, `main` or `mod`, or one that only tests import; a re-export is no
 further module. A test file does not count when it mocks a module on the way or
 replaces a name on the way with `spyOn`, `replaceProperty`, `stub`,
 `mock.method` or `s.save = vi.fn()` (on any object: the name alone is compared),
-or when nothing in it asserts. ripr need not read the assertion itself: a file
-whose tests check only through `function check(..) { expect(..) }`, or through a
-project module it imports that spells `expect(`, counts too (#23070), under the
-rules for each test below. These tests do
+or when ripr reads no assertion directly in any of its tests, as with only
+`waitFor(() => { expect(..) })` or supertest's `.expect(200)`. These tests do
 not count either, in the spellings listed here:
 
 - one that never runs: `skip` or `todo` in its call or its suite's, `xit` and
