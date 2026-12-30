@@ -507,6 +507,13 @@ runners disagree. A file that imports `node:test` keeps its reading: that
 runner honours `only` just under `--test-only`. A member named `only` on
 any other object is not a focus.
 
+Amended 2026-12-30 (#17986, other spellings of a focus): `fit(..)`,
+`fit.each(..)(..)` and `fdescribe(..)` with a title and a body are focused
+registrations too, unless the file binds `fit` or `fdescribe` itself. So is a
+test or suite registered with a literal `{ only: true }` options object in a
+file that imports `vitest`; Jest and mocha read no such object. The limitation
+names the spelling.
+
 Amended 2026-12-24 (#17986, files a Vitest config leaves out): Vitest runs
 the files its `test.include` patterns match (by default
 `**/*.{test,spec}.?(c|m)[jt]s?(x)`) minus those its `test.exclude` patterns
