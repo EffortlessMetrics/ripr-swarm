@@ -1505,12 +1505,18 @@ fn skipped_child_tests(extra: &[(&str, &str)]) -> Result<TempCrate, String> {
 /// Instant mode does not read an unchanged test file, so it abstains here.
 fn assert_class_where_test_files_are_read(
     fixture: &TempCrate,
-    class: ExposureClass,
+    draft_and_fast: ExposureClass,
+    deep_and_ready: ExposureClass,
     label: &str,
 ) -> Result<(), String> {
-    for mode in [Mode::Draft, Mode::Fast, Mode::Deep, Mode::Ready] {
+    for (mode, class) in [
+        (Mode::Draft, &draft_and_fast),
+        (Mode::Fast, &draft_and_fast),
+        (Mode::Deep, &deep_and_ready),
+        (Mode::Ready, &deep_and_ready),
+    ] {
         let finding = fixture.finding_in(mode.clone())?;
-        assert_eq!(finding.class, class, "{label} in {mode:?}: {finding:?}");
+        assert_eq!(&finding.class, class, "{label} in {mode:?}: {finding:?}");
     }
     Ok(())
 }
@@ -1541,6 +1547,7 @@ fn a_same_named_module_elsewhere_does_not_restore_skipped_credit() -> Result<(),
         assert_class_where_test_files_are_read(
             &skipped_child_tests(extra)?,
             ExposureClass::NoStaticPath,
+            ExposureClass::NoStaticPath,
             label,
         )?;
     }
@@ -1550,11 +1557,10 @@ fn a_same_named_module_elsewhere_does_not_restore_skipped_credit() -> Result<(),
 #[test]
 fn a_module_that_can_reach_the_skipped_file_keeps_its_reading() -> Result<(), String> {
     // Each second mount compiles `a/src/m/tests.rs` into a target that runs,
-    // without spelling its file name.
+    // without spelling its file name. With two parent modules, Deep and Ready
+    // do not resolve the assertion, but the test is still known to run.
     for (label, class, extra) in [
         (
-            // The file then has two parent modules, so its assertion is not
-            // resolved; the test is still known to run.
             "a declared binary beside the file",
             ExposureClass::StaticUnknown,
             &[
@@ -1583,7 +1589,12 @@ fn a_module_that_can_reach_the_skipped_file_keeps_its_reading() -> Result<(), St
             ],
         ),
     ] {
-        assert_class_where_test_files_are_read(&skipped_child_tests(extra)?, class, label)?;
+        assert_class_where_test_files_are_read(
+            &skipped_child_tests(extra)?,
+            class,
+            ExposureClass::StaticUnknown,
+            label,
+        )?;
     }
     Ok(())
 }
