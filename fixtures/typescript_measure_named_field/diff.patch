@@ -1,0 +1,14 @@
+diff --git a/src/box.ts b/src/box.ts
+--- a/src/box.ts
++++ b/src/box.ts
+@@ -4,6 +4,10 @@ export class Box {
+   max = 5;
+   add(n: number) {
+     this.items.push(n);
++    if (this.items.length >= this.max) {
++      this.flush();
++      return;
++    }
+     this.size = this.items.length;
+   }
+   flush() {

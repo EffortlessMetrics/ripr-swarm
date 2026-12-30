@@ -407,8 +407,7 @@ fn owner_for_canonical_identity(file: &Path, owner: &str) -> String {
         .into_iter()
         .find_map(|prefix| normalized.strip_prefix(&format!("{prefix}::")));
     match tail {
-        Some(tail) if !tail.is_empty() && !owner_carries_disambiguation_suffix(tail) =>
-        {
+        Some(tail) if !tail.is_empty() && !owner_carries_disambiguation_suffix(tail) => {
             tail.to_string()
         }
         _ => normalized,

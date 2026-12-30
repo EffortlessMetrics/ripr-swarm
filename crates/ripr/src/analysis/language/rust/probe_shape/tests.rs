@@ -8,8 +8,7 @@ fn owner(file: &str, qualified: &str) -> SymbolId {
 
 #[test]
 fn rust_check_gap_behavioral_identity_drops_only_the_file_segment() -> Result<(), String> {
-    let file_bound =
-        "gap:rust:src/lib.rs:clip_distance:predicate_boundary:predicate:distance==10";
+    let file_bound = "gap:rust:src/lib.rs:clip_distance:predicate_boundary:predicate:distance==10";
     let behavioral = rust_check_gap_behavioral_identity(file_bound)
         .ok_or_else(|| "expected a behavioral alias".to_string())?;
     assert_eq!(

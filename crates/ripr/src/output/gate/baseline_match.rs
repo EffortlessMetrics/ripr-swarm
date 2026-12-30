@@ -264,10 +264,7 @@ impl<'a> PositionIndex<'a> {
         }
         named.unwrap_or_else(|| {
             let divergence = at_position.iter().find_map(|entry| {
-                canonical_identity_divergence_recorded(
-                    entry.canonical_gap_id.as_deref(),
-                    candidate,
-                )
+                canonical_identity_divergence_recorded(entry.canonical_gap_id.as_deref(), candidate)
             });
             BaselineMatch::New(match divergence {
                 Some(divergence) => NewGap::ChangedSinceReview { divergence },

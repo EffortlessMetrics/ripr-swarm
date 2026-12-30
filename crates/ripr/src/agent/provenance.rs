@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|err| {
+    let bytes = crate::bounded_input::read_regular_bytes(path).map_err(|err| {
         format!(
             "read artifact {} failed: {}; check the path exists and is readable",
             path.display(),

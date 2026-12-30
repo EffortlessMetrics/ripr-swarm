@@ -184,12 +184,7 @@ fn a_baselined_rust_check_gap_survives_a_file_move() {
         None,
         Some("src/lib.rs:5:weakly_exposed"),
     )];
-    let mut moved = card(
-        Some("gap:hash"),
-        "seam-moved",
-        "distance > 10",
-        1377,
-    );
+    let mut moved = card(Some("gap:hash"), "seam-moved", "distance > 10", 1377);
     moved["seam"]["file"] = json!("src/metrics.rs");
     moved["owner"] = json!("src/metrics.rs::clip_distance");
     let moved = candidate_from_guidance_item("comments", &moved, false);
@@ -203,12 +198,7 @@ fn a_moved_file_with_a_genuinely_new_gap_still_blocks_under_baseline_check() {
         None,
         Some("src/lib.rs:5:weakly_exposed"),
     )];
-    let mut new_gap = card(
-        Some("gap:other"),
-        "seam-new",
-        "distance < 10",
-        6,
-    );
+    let mut new_gap = card(Some("gap:other"), "seam-new", "distance < 10", 6);
     new_gap["seam"]["file"] = json!("src/metrics.rs");
     new_gap["owner"] = json!("src/metrics.rs::clip_distance");
     let new_gap = candidate_from_guidance_item("comments", &new_gap, false);
@@ -227,10 +217,7 @@ fn a_duplicate_behavioral_identity_does_not_over_credit_a_second_gap() {
     )];
     let first = unchanged("gap:10", "seam-lib", "distance > 10", 5);
     let second = unchanged("gap:10", "seam-metrics", "distance > 10", 8);
-    assert_eq!(
-        new_gaps(&[first.clone(), second], &baseline),
-        [false, true]
-    );
+    assert_eq!(new_gaps(&[first.clone(), second], &baseline), [false, true]);
 }
 
 #[test]

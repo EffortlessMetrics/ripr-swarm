@@ -199,8 +199,8 @@ fn canonical_gap_id_changes_when_a_moved_file_gains_a_new_gap() -> Result<(), St
         "distance < 10",
         "-10 (equality boundary)",
     );
-    let reviewed_gap = canonical_gap_identity(&reviewed)
-        .ok_or_else(|| "missing reviewed gap".to_string())?;
+    let reviewed_gap =
+        canonical_gap_identity(&reviewed).ok_or_else(|| "missing reviewed gap".to_string())?;
     let added_gap =
         canonical_gap_identity(&added).ok_or_else(|| "missing added gap".to_string())?;
     assert_ne!(reviewed_gap.id, added_gap.id);
