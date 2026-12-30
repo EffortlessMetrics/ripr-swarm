@@ -37,6 +37,16 @@ pub(crate) fn is_name_letter(ch: impl Borrow<char>) -> bool {
             | '\u{FE20}'..='\u{FE2F}')
 }
 
+/// Whether `ch` continues a name and has one spelling only.
+///
+/// Rust composes a name before it compares it, so `é` and `e` followed by
+/// U+0301 name the same item. A check that accepts a whole name and then
+/// compares it as written takes this rule, and refuses a name that the source
+/// can also spell another way.
+pub(crate) fn is_settled_name_letter(ch: char) -> bool {
+    is_name_letter(ch) && folds_to_itself(ch)
+}
+
 /// Whether `ch` starts a name that Rust's casing lints expect of a value.
 ///
 /// A local, parameter or function starts with a lowercase letter, or with a
