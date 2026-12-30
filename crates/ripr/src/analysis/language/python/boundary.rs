@@ -43,6 +43,7 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod chained_comparison;
 pub(super) mod identity_swap;
 pub(super) mod predicate_edit;
 pub(super) mod splat_length;
@@ -69,7 +70,6 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod after_guards;
-mod chained_comparison;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
@@ -510,7 +510,7 @@ fn passes_table_rows(
     focus: &PythonAssertionFocus,
 ) -> bool {
     let constants = unrebound_constants(owner, related_candidates);
-    strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false)
+    strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false, None)
         .rows
         .iter()
         .any(|row| row.expansion.is_some_and(|case| case.whole_argument_list))
@@ -617,7 +617,14 @@ fn boundary_evidence_from_test_calls(
         mut rows,
         mut gaps,
         unread_inputs,
-    } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
+    } = strong_owner_call_rows_detail(
+        owner,
+        &constants,
+        related_candidates,
+        focus,
+        false,
+        owner_source,
+    );
     // A constructor dunder is reached by building its class (#17850).
     let constructor_dunder = rows.is_empty()
         && owner.owner_kind == Some(super::OwnerKind::Method)
@@ -993,16 +1000,29 @@ fn boundary_evidence_from_test_calls(
                 ),
             });
         }
-        return Some(PythonBoundaryEvidence {
-            activation: BoundaryActivation::Unresolved,
-            observed_calls: Default::default(),
-            discriminator,
-            observed_values,
-            reason: format!(
-                "no strong related test call to `{}` binds a literal argument, so static evidence cannot place an input at the changed boundary of `{condition}`",
-                owner.name
-            ),
+        let operands_resolve = operands.as_ref().is_some_and(|(left, right)| {
+            rows.iter().any(|row| {
+                let resolves =
+                    |operand: &str| resolve_gate_operand(operand, row, &constants).is_some();
+                resolves(left) && resolves(right)
+            })
         });
+        if !(read_some_input && operands_resolve) {
+            // List-shaped inputs keep `Unresolved` so loop-selector and identity
+            // rules judge them. Only resolved compared operands (for example
+            // `low=None, high=None` defaults) enter the main boundary loop when
+            // defaults stay out of `observed_values` (#22186).
+            return Some(PythonBoundaryEvidence {
+                activation: BoundaryActivation::Unresolved,
+                observed_calls: Default::default(),
+                discriminator,
+                observed_values,
+                reason: format!(
+                    "no strong related test call to `{}` binds a literal argument, so static evidence cannot place an input at the changed boundary of `{condition}`",
+                    owner.name
+                ),
+            });
+        }
     }
 
     let Some((left, right)) = operands else {
@@ -1285,6 +1305,12 @@ fn boundary_evidence_from_test_calls(
         }
         let left_candidates = candidates(&left, row);
         let right_candidates = candidates(&right, row);
+        let places_boundary = |left_value: &str, right_value: &str| {
+            literals_equal(left_value, right_value) == Some(true)
+                && (equality_gate
+                    || (chained_comparison::has_an_order(left_value)
+                        && chained_comparison::has_an_order(right_value)))
+        };
         let on_moved_end =
             moved_end.is_none_or(|moved_end| moved_end.placed_by(row, &constants, &coerced));
         let placed_new = left_candidates
@@ -1293,7 +1319,7 @@ fn boundary_evidence_from_test_calls(
             .find_map(|left_value| {
                 right_candidates
                     .iter()
-                    .find(|right_value| literals_equal(left_value, right_value) == Some(true))
+                    .find(|right_value| places_boundary(left_value, right_value))
                     .map(|right_value| (left_value, right_value))
             });
         let old_values = old_equality_operands
@@ -1306,7 +1332,7 @@ fn boundary_evidence_from_test_calls(
             });
         let placed_old = old_values
             .as_ref()
-            .filter(|(old_left, old_right)| literals_equal(old_left, old_right) == Some(true));
+            .filter(|(old_left, old_right)| places_boundary(old_left, old_right));
         // A changed comparison is witnessed by a different result. When both
         // sides are read, equal results credit nothing; an unread side keeps
         // the equality the call does place, except for `!=`, where only a
@@ -1413,9 +1439,11 @@ fn boundary_evidence_from_test_calls(
         })
         .filter(|step| {
             !rows.iter().any(|row| {
-                candidates(&step.variable, row)
-                    .iter()
-                    .any(|value| literals_equal(value, &step.value) == Some(true))
+                candidates(&step.variable, row).iter().any(|value| {
+                    literals_equal(value, &step.value) == Some(true)
+                        && chained_comparison::has_an_order(value)
+                        && chained_comparison::has_an_order(&step.value)
+                })
             })
         });
     if let Some(step) = step {
@@ -2782,8 +2810,23 @@ pub(super) fn strong_owner_call_rows_with_gaps(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> (Vec<CallRow>, bool) {
-    let (rows, gaps) =
-        strong_owner_call_rows_as_written(owner, constants, related_candidates, focus);
+    strong_owner_call_rows_with_gaps_and_source(owner, constants, related_candidates, focus, None)
+}
+
+pub(super) fn strong_owner_call_rows_with_gaps_and_source(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    owner_source: Option<&str>,
+) -> (Vec<CallRow>, bool) {
+    let (rows, gaps) = strong_owner_call_rows_as_written_with_source(
+        owner,
+        constants,
+        related_candidates,
+        focus,
+        owner_source,
+    );
     (rows, gaps || owner.term_facts.runs_beyond_test_calls())
 }
 
@@ -2797,7 +2840,24 @@ pub(super) fn strong_owner_call_rows_as_written(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> (Vec<CallRow>, bool) {
-    let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus, false);
+    strong_owner_call_rows_as_written_with_source(owner, constants, related_candidates, focus, None)
+}
+
+pub(super) fn strong_owner_call_rows_as_written_with_source(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    owner_source: Option<&str>,
+) -> (Vec<CallRow>, bool) {
+    let detail = strong_owner_call_rows_detail(
+        owner,
+        constants,
+        related_candidates,
+        focus,
+        false,
+        owner_source,
+    );
     (detail.rows, detail.gaps)
 }
 
@@ -2813,7 +2873,8 @@ pub(super) fn strong_owner_call_rows_expanding_loops(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> (Vec<CallRow>, bool) {
-    let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus, true);
+    let detail =
+        strong_owner_call_rows_detail(owner, constants, related_candidates, focus, true, None);
     (
         detail.rows,
         detail.gaps || owner.term_facts.runs_beyond_test_calls(),
@@ -2872,6 +2933,7 @@ fn strong_owner_call_rows_detail(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
     expand_loops: bool,
+    owner_source: Option<&str>,
 ) -> StrongOwnerCallRows {
     let Some((method_call, skip)) = call_form(owner) else {
         return StrongOwnerCallRows {
@@ -2887,8 +2949,15 @@ fn strong_owner_call_rows_detail(
     // the same assertion the finding's row displays. Constructor rows read
     // the same set (#18123 review).
     for candidate in strong_candidates(related_candidates, focus) {
-        let (candidate_rows, candidate_gaps, candidate_unread) =
-            candidate_call_rows(owner, constants, candidate, method_call, skip, expand_loops);
+        let (candidate_rows, candidate_gaps, candidate_unread) = candidate_call_rows(
+            owner,
+            constants,
+            candidate,
+            method_call,
+            skip,
+            expand_loops,
+            owner_source,
+        );
         rows.extend(candidate_rows);
         gaps |= candidate_gaps;
         unread_inputs |= candidate_unread;
@@ -2912,7 +2981,7 @@ pub(super) fn owner_call_rows_for_candidate(
     if owner.owner_kind != Some(OwnerKind::Function) || !candidate.relation.uses_oracle() {
         return None;
     }
-    let (rows, gaps, _) = candidate_call_rows(owner, constants, candidate, false, 0, false);
+    let (rows, gaps, _) = candidate_call_rows(owner, constants, candidate, false, 0, false, None);
     (!gaps && !rows.is_empty()).then_some(rows)
 }
 
@@ -2968,6 +3037,7 @@ fn candidate_call_rows(
     method_call: bool,
     skip: usize,
     expand_loops: bool,
+    owner_source: Option<&str>,
 ) -> (Vec<CallRow>, bool, bool) {
     let mut rows = Vec::new();
     let mut gaps = false;
@@ -3046,12 +3116,20 @@ fn candidate_call_rows(
                         // An item of the row is module-scope text, so no test
                         // local or argname gives it a value.
                         let bound = arguments.and_then(|arguments| {
+                            if super::call_failure::literal_arglist_binding_mismatch(
+                                called,
+                                owner_source,
+                                skip,
+                                &arguments,
+                            ) {
+                                return None;
+                            }
                             bind_call_arguments(
                                 called,
                                 constants,
                                 candidate.test,
                                 skip,
-                                arguments,
+                                &arguments,
                                 None,
                                 false,
                             )
@@ -3100,6 +3178,69 @@ fn candidate_call_rows(
                     expand_loops,
                 )
                 else {
+                    // The binder refuses every unpack. `**kwargs` over a
+                    // parametrize column of dict literals runs the call each
+                    // case spells (#21647).
+                    if let Some(parametrize) = &candidate.test.parametrize
+                        && let Some(arglists) =
+                            case_keywords::case_keyword_arglists(candidate.test, arglist)
+                    {
+                        let line = first_line + text[..offset].matches('\n').count();
+                        let arglist_end =
+                            arglist.as_ptr().addr() - text.as_ptr().addr() + arglist.len();
+                        let shown = call_line_text(text, offset, arglist_end + 1 - offset);
+                        let mut case_rows = Vec::new();
+                        let mut unread = false;
+                        for (index, (case, spelled)) in
+                            parametrize.cases.iter().zip(&arglists).enumerate()
+                        {
+                            let Some((
+                                bindings,
+                                case_arguments,
+                                elements,
+                                dict_keys,
+                                unread_name,
+                                _,
+                                lengths,
+                            )) = bind_call_arguments(
+                                owner,
+                                constants,
+                                candidate.test,
+                                skip,
+                                spelled,
+                                call_start,
+                                false,
+                            )
+                            else {
+                                case_rows.clear();
+                                break;
+                            };
+                            unread |= unread_name
+                                || case_arguments.iter().any(|(_, argname)| {
+                                    case.get(argname).is_some_and(|value| {
+                                        literal_value(value).is_none() && is_bare_name(value.trim())
+                                    })
+                                });
+                            case_rows.push(parametrize_case_row(
+                                &candidate.test.file,
+                                line,
+                                &shown,
+                                &bindings,
+                                (&elements, &dict_keys, &lengths),
+                                &case_arguments,
+                                (index, case),
+                            ));
+                        }
+                        if case_rows.is_empty() {
+                            gaps = true;
+                            unbound = true;
+                        } else {
+                            unbound |= unread;
+                            candidate_rows += 1;
+                            rows.extend(case_rows);
+                        }
+                        continue;
+                    }
                     gaps = true;
                     unbound = true;
                     continue;
@@ -3152,7 +3293,7 @@ fn candidate_call_rows(
                             for (parameter, argname) in &measured {
                                 row.lengths.extend(
                                     case.get(argname)
-                                        .and_then(|value| length_boundary::display_length(value))
+                                        .and_then(|value| length_boundary::static_length(value))
                                         .map(|length| (parameter.clone(), length)),
                                 );
                             }
@@ -3190,18 +3331,10 @@ fn candidate_call_rows(
 /// out (`None` for a case with any other value). `None` when `NAME` is no
 /// argname of every case, or the test names it anywhere else and so may change
 /// the list before the call.
-fn splat_case_arguments<'t>(
-    test: &'t PythonTest,
-    arglist: &str,
-) -> Option<Vec<(String, Option<&'t str>)>> {
-    let name = arglist
-        .trim()
-        .trim_end_matches(',')
-        .strip_prefix('*')?
-        .trim();
+fn splat_case_arguments(test: &PythonTest, arglist: &str) -> Option<Vec<(String, Option<String>)>> {
+    let (name, tail) = splat_parametrize_prefix(arglist)?;
     let parametrize = test.parametrize.as_ref()?;
-    if !is_bare_name(name)
-        || !parametrize.binds(name)
+    if !parametrize.binds(name)
         || test_body_binds_local(test, name)
         || case_name_may_be_rebound(&test.body_text, name)
         || !length_boundary::named_once(&test.body_text, name)
@@ -3212,9 +3345,50 @@ fn splat_case_arguments<'t>(
         let value = case.get(name)?.trim();
         let items = length_boundary::display_length(value)
             .and_then(|_| value.get(1..value.len().checked_sub(1)?));
-        Some((format!("{name}={value}"), items))
+        let arguments = items.map(|items| {
+            splat_row_arguments_text(items, tail.as_deref().filter(|tail| !tail.is_empty()))
+        });
+        let shown = match tail.as_deref().filter(|tail| !tail.is_empty()) {
+            Some(tail) => format!("{name}={value}, {tail}"),
+            None => format!("{name}={value}"),
+        };
+        Some((shown, arguments))
     });
     Some(cases.collect())
+}
+
+/// The literal argument list for one expanded `f(*row, …)` case: the tuple or
+/// list interior plus any keywords written beside the splat.
+fn splat_row_arguments_text(items: &str, keyword_tail: Option<&str>) -> String {
+    let trimmed = items.trim().trim_end_matches(',');
+    match keyword_tail {
+        Some(tail) if trimmed.is_empty() => tail.to_string(),
+        Some(tail) => format!("{trimmed}, {tail}"),
+        None => trimmed.to_string(),
+    }
+}
+
+/// The parametrize argname of `*NAME` and any literal keyword suffix (`*args,
+/// flag=True`) when the call argument list is only that splat plus keywords.
+fn splat_parametrize_prefix(arglist: &str) -> Option<(&str, Option<String>)> {
+    let segments: Vec<&str> = split_top_level_args(arglist);
+    let first = segments.first()?.trim();
+    if first.starts_with("**") {
+        return None;
+    }
+    let name = first.strip_prefix('*')?.trim();
+    if !is_bare_name(name) {
+        return None;
+    }
+    let tail = segments.get(1..).and_then(|rest| {
+        let joined: Vec<_> = rest
+            .iter()
+            .map(|segment| segment.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        (!joined.is_empty()).then(|| joined.join(", "))
+    });
+    Some((name, tail))
 }
 
 /// The most call rows one call expands to across loop-driven arguments.
@@ -4078,6 +4252,7 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     text.get(colon + 1..)
 }
 
+mod case_keywords;
 mod constructor_rows;
 mod derived_numeric_local;
 mod moved_bound;
@@ -4097,6 +4272,12 @@ mod literals_equal_tests;
 
 #[cfg(test)]
 mod call_line_text_tests;
+
+#[cfg(test)]
+mod length_boundary_static_length_tests;
+
+#[cfg(test)]
+mod length_boundary_unreadable_row_tests;
 
 /// The seed line without a trailing `#` comment. A `#` inside a quoted
 /// string (the `float("-inf")` seed) is not a comment.

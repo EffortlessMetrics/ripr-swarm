@@ -17,7 +17,7 @@ use super::super::boundary::{
     weaker_owner_call_rows,
 };
 use super::super::related_tests::PythonRelatedCandidate;
-use super::telling_input::{Arguments, telling_input, telling_outcome_separator};
+use super::telling_input::{Arguments, telling_input};
 use super::witness::{WitnessSite, literal, may_replace, with_versions};
 use super::{Module, Run};
 use crate::analysis::language::python::OwnerKind;
@@ -172,11 +172,11 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
             let (positional, keywords) = row_arguments(owner, row, init_owner)?;
             let mut old_run = Run::new(old_module);
             let mut new_run = Run::new(new_module);
-            let before = old_run.outcome_call(&callable, positional.clone(), keywords.clone())?;
-            let after = new_run.outcome_call(&callable, positional, keywords)?;
+            let before = old_run.answer(&callable, positional.clone(), keywords.clone())?;
+            let after = new_run.answer(&callable, positional, keywords)?;
             read.extend(old_run.read);
             read.extend(new_run.read);
-            if !before.same_observable(&after) {
+            if !before.alike(&after, |left, right| left.equals(right) == Some(true)) {
                 return None;
             }
         }
@@ -199,15 +199,6 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
         let changed = &[old_line, new_line];
         let input = region_for_header(old_line, new_line)?;
         let results_text = telling_input(owner, (old_module, new_module), &arguments, changed)
-            .or_else(|| {
-                telling_outcome_separator(
-                    owner,
-                    &callable,
-                    (old_module, new_module),
-                    &arguments,
-                    changed,
-                )
-            })
             .map(|found| found.results)
             .unwrap_or_else(|| {
                 "every strong related call gets the same observable outcome on both versions"

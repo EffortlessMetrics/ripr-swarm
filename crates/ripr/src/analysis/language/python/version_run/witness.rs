@@ -10,7 +10,7 @@ use super::super::related_tests::{
 };
 use super::super::test_activation::has_activation_control;
 use super::super::{PythonImport, PythonOwner, PythonTest};
-use super::{BTreeSet, Module, Names, Run, Value};
+use super::{Answer, BTreeSet, Module, Names, Run, Value};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
@@ -46,15 +46,15 @@ impl<'m, 'a> Subject<'m, 'a> {
         }
     }
 
-    /// The result and the module's names the call read.
+    /// How the call ends and the module's names it read.
     pub(super) fn answer(
         &self,
         positional: Vec<Value>,
         keywords: Vec<(String, Value)>,
-    ) -> Option<(Value, BTreeSet<String>)> {
+    ) -> Option<(Answer, BTreeSet<String>)> {
         let mut run = Run::new(self.module);
-        let value = run.call(self.owner, positional, keywords)?;
-        Some((value, run.read))
+        let answer = run.answer(self.owner, positional, keywords)?;
+        Some((answer, run.read))
     }
 }
 
@@ -226,7 +226,11 @@ pub(super) fn may_replace(test: &PythonTest, name: &str) -> bool {
     let rebinding = &test.constant_rebinding;
     rebinding.assigns_attribute(name)
         || rebinding.module_rebinds(name)
-        || test.imports.iter().any(|import| import.alias == name)
+        || test.imports.iter().any(|import| {
+            // The test's own `import math` is the module the runs read.
+            let same = name == "math" && import.source_module.is_empty() && import.imported == name;
+            import.alias == name && !same
+        })
 }
 
 /// What an import of the owner gives its alias.
