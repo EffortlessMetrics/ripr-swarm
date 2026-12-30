@@ -10,8 +10,9 @@ use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
     TypeScriptRelatedCandidate, TypeScriptTest,
     owner_mentions::{
-        Read, another_test_may_run_owner, calls_only_the_owner, expected_moves_with_owner,
-        identifier_offsets, other_names_of_owner, owner_call_left_unread,
+        JudgedFile, Read, another_test_may_run_owner, calls_only_the_owner,
+        expected_moves_with_owner, identifier_offsets, other_names_of_owner,
+        owner_call_left_unread,
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
@@ -156,15 +157,23 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     let mut judged = Vec::new();
     for file in &files {
         let observed = file.observed.iter().map(|o| (o.text.clone(), o.start));
-        judged.push((file.path.clone(), observed.collect::<Vec<_>>()));
+        judged.push((
+            file.path.clone(),
+            file.source.clone(),
+            observed.collect::<Vec<_>>(),
+        ));
     }
     let unseen = change_is_unseen(versions, files)?;
-    let judged: Vec<(&Path, Vec<Read<'_>>)> = judged
+    let judged: Vec<JudgedFile<'_>> = judged
         .iter()
         .zip(&mentions)
-        .map(|((path, observed), named)| {
+        .map(|((path, source, observed), named)| {
             let observed = observed.iter().map(|(text, start)| (text.as_str(), *start));
-            (path.as_path(), places(observed, &named.lines))
+            JudgedFile {
+                path,
+                source: Some(source),
+                reads: places(observed, &named.lines),
+            }
         })
         .collect();
     if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources, alias_map))
@@ -296,7 +305,7 @@ pub(super) fn ts_another_use_may_notice(
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
 ) -> bool {
-    let mut judged: Vec<(&Path, Vec<Read<'_>>)> = Vec::new();
+    let mut judged: Vec<JudgedFile<'_>> = Vec::new();
     for candidate in candidates {
         let test = candidate.test;
         let reads = test.assertions.iter().filter_map(|assertion| {
@@ -306,17 +315,21 @@ pub(super) fn ts_another_use_may_notice(
                 line: assertion.line,
             })
         });
-        match judged.iter_mut().find(|(path, _)| *path == test.file) {
-            Some((_, all)) => all.extend(reads),
-            None => judged.push((&test.file, reads.collect())),
+        match judged.iter_mut().find(|file| file.path == test.file) {
+            Some(file) => file.reads.extend(reads),
+            None => judged.push(JudgedFile {
+                path: &test.file,
+                source: None,
+                reads: reads.collect(),
+            }),
         }
         // `f(0); expect("a").toBe("a")` passes whatever `f` returns.
         if let Some(source) = sources.get(&test.file)
             && (checks_nothing(test, &owner.name) || skips_itself(test, source))
-            && let Some((_, all)) = judged.iter_mut().find(|(path, _)| *path == test.file)
+            && let Some(file) = judged.iter_mut().find(|file| file.path == test.file)
             && let Some(start) = offset_from_line(source, &test.body_text, test.line)
         {
-            all.push(Read {
+            file.reads.push(Read {
                 text: &test.body_text,
                 start: Some(start),
                 line: test.line,
