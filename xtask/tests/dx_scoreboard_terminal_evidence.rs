@@ -3,10 +3,46 @@
 #![cfg(unix)]
 
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Bounds a wedged producer in the controls that are not about deadlines.
+const HANG_GUARD_MS: u64 = 120_000;
+
+/// The scoreboard ends an expired process group through `kill` from PATH.
+/// This stand-in holds that request until the pilot has written its marker, so
+/// a slow start cannot turn the deadline control into a producer that never
+/// ran. If the marker never appears, it sends nothing and the marker assertion
+/// reports the fixture failure.
+const GATED_KILL: &str = r#"#!/bin/sh
+root=${0%/bin/kill}
+if test "$1" = -KILL; then
+  echo requested > "$root/kill-requested"
+  i=0
+  until test -s "$root/target/ripr/pilot-ran"; do
+    i=$((i+1))
+    test "$i" -lt 6000 || exit 1
+    /bin/sleep 0.01
+  done
+fi
+exec /bin/kill "$@"
+"#;
+
+/// After its marker, the pilot waits about two seconds, counted in its own
+/// short sleeps, for the stop request. A deadline enforced much later than the
+/// requested one therefore sees a completed producer. Counting sleeps means a
+/// stall of the whole machine does not consume the allowance. Once the request
+/// arrives, only the stop can end the pilot.
+const PILOT_UNTIL_STOPPED: &str = r#"i=0
+  until test -e "${0%/producer}/kill-requested"; do
+    i=$((i+1))
+    test "$i" -le 200 || exit 0
+    /bin/sleep 0.01
+  done
+  exec sleep 120"#;
 
 struct Fixture(PathBuf);
 
@@ -16,10 +52,16 @@ impl Drop for Fixture {
     }
 }
 
-fn command(program: &Path, args: &[&str], cwd: &Path) -> Result<Vec<u8>, String> {
+fn command(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    envs: &[(&str, &OsStr)],
+) -> Result<Vec<u8>, String> {
     let output = Command::new(program)
         .args(args)
         .current_dir(cwd)
+        .envs(envs.iter().copied())
         .output()
         .map_err(|error| format!("launch {}: {error}", program.display()))?;
     if !output.status.success() {
@@ -48,7 +90,7 @@ fn run_fixture(
     let fixture = Fixture(root);
     let source = fixture.0.join("corpus/fixture");
     fs::create_dir_all(source.join("src")).map_err(|error| error.to_string())?;
-    let git = |args: &[&str]| command(Path::new("git"), args, &source);
+    let git = |args: &[&str]| command(Path::new("git"), args, &source, &[]);
     git(&["init", "--quiet"])?;
     git(&["config", "user.name", "fixture"])?;
     git(&["config", "user.email", "fixture@example.invalid"])?;
@@ -119,10 +161,19 @@ esac
         pilot,
         checks
     );
-    let binary = fixture.0.join("producer");
-    fs::write(&binary, script).map_err(|error| error.to_string())?;
+    let bin = fixture.0.join("bin");
+    fs::create_dir(&bin).map_err(|error| error.to_string())?;
     use std::os::unix::fs::PermissionsExt as _;
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))
+    for (path, script) in [
+        (fixture.0.join("producer"), script.as_str()),
+        (bin.join("kill"), GATED_KILL),
+    ] {
+        fs::write(&path, script).map_err(|error| error.to_string())?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+    }
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
         .map_err(|error| error.to_string())?;
     let executable = std::env::var_os("RIPR_TEST_XTASK_BIN")
         .map(PathBuf::from)
@@ -146,6 +197,7 @@ esac
             "producer",
         ],
         &fixture.0,
+        &[("PATH", &path)],
     )?;
     let report = fs::read(fixture.0.join("target/ripr/reports/dx-scoreboard.json"))
         .map_err(|error| error.to_string())?;
@@ -176,7 +228,7 @@ fn exit_zero_partial_reason_survives_real_measurement_cleanup() -> Result<(), St
         "printf '%s' '{\"status\":\"partial\",\"reason\":\"timeout\",\"timeout_ms\":270000}' > \"$out/pilot-summary.json\"; exit 0",
         "printf '{}'; exit 0",
         false,
-        2_000,
+        HANG_GUARD_MS,
     )?;
     let rows = invocations(&report)?;
     assert_eq!(report.get("rustc"), Some(&Value::Null));
@@ -264,7 +316,7 @@ fn complete_pilot_retains_existing_admission() -> Result<(), String> {
         "printf '%s' '{\"status\":\"complete\"}' > \"$out/pilot-summary.json\"; exit 0",
         "printf '{}'; exit 0",
         false,
-        2_000,
+        HANG_GUARD_MS,
     )?;
     assert_eq!(invocations(&report)?[0]["analysis"], "complete");
     assert_eq!(report["metrics"][0]["samples"][0]["status"], "meets_target");
@@ -273,7 +325,7 @@ fn complete_pilot_retains_existing_admission() -> Result<(), String> {
 
 #[test]
 fn failed_exit_preserves_order_and_unstarted_measured_slots() -> Result<(), String> {
-    let (_fixture, report) = run_fixture("exit 7", "exit 7", false, 2_000)?;
+    let (_fixture, report) = run_fixture("exit 7", "exit 7", false, HANG_GUARD_MS)?;
     let rows = invocations(&report)?;
     assert_eq!(rows.len(), 5);
     for row in &rows[..3] {
@@ -290,16 +342,26 @@ fn failed_exit_preserves_order_and_unstarted_measured_slots() -> Result<(), Stri
 
 #[test]
 fn deadline_and_launch_failure_do_not_invent_evidence() -> Result<(), String> {
-    let (fixture, timed) = run_fixture("exec sleep 2", "printf '{}'; exit 0", false, 200)?;
+    // The deadline may expire before the shell is up; GATED_KILL holds the stop
+    // until the marker exists. PILOT_UNTIL_STOPPED completes if the stop comes
+    // much later than the 200 ms requested here.
+    let (fixture, timed) = run_fixture(PILOT_UNTIL_STOPPED, "printf '{}'; exit 0", false, 200)?;
     assert!(
         fixture.0.join("target/ripr/pilot-ran").is_file(),
         "producer must run before timeout"
     );
     let row = &invocations(&timed)?[0];
-    assert_eq!(row["capture"], "timed_out");
+    assert_eq!(
+        row["capture"], "timed_out",
+        "the 200 ms deadline must stop the producer within its two-second allowance"
+    );
     assert_eq!(row["timed_out"], true);
+    assert!(
+        fixture.0.join("kill-requested").is_file(),
+        "the deadline stop must pass through the gated kill, or this control races the producer"
+    );
     assert_ne!(row["analysis"], "complete");
-    let (_fixture, failed) = run_fixture("exit 0", "exit 0", true, 2_000)?;
+    let (_fixture, failed) = run_fixture("exit 0", "exit 0", true, HANG_GUARD_MS)?;
     let rows = invocations(&failed)?;
     assert_eq!(rows[0]["capture"], "failed");
     assert!(rows[0]["streams"].is_null());
@@ -314,7 +376,7 @@ fn unrecognized_summary_reason_is_not_an_output_or_environment_dump() -> Result<
         "printf '%s' '{\"status\":\"partial\",\"reason\":\"credential-sentinel-do-not-retain\"}' > \"$out/pilot-summary.json\"; exit 0",
         "printf '{}'; exit 0",
         false,
-        2_000,
+        HANG_GUARD_MS,
     )?;
     assert_eq!(
         invocations(&report)?[0]["pilot_summary"]["reason"],
@@ -330,7 +392,8 @@ fn unrecognized_summary_reason_is_not_an_output_or_environment_dump() -> Result<
 
 #[test]
 fn signal_termination_is_not_a_completed_or_failed_exit_capture() -> Result<(), String> {
-    let (_fixture, report) = run_fixture("kill -TERM $$", "printf '{}'; exit 0", false, 2_000)?;
+    let (_fixture, report) =
+        run_fixture("kill -TERM $$", "printf '{}'; exit 0", false, HANG_GUARD_MS)?;
     let rows = invocations(&report)?;
     assert_eq!(rows[0]["capture"], "terminated");
     assert!(rows[0]["exit_code"].is_null());
@@ -352,7 +415,7 @@ exit 0"#;
         "printf '%s' '{\"status\":\"complete\"}' > \"$out/pilot-summary.json\"; exit 0",
         check,
         false,
-        2_000,
+        HANG_GUARD_MS,
     )?;
     let rows = invocations(&report)?;
     assert_eq!(rows.len(), 5);
