@@ -30126,7 +30126,7 @@
       "tier": "pure",
       "source_fixture": "fixtures/typescript_one_line_guard_throw_extended_matcher",
       "vector": "a_replaced_matcher_witnesses_nothing",
-      "probe_family": "error_path",
+      "probe_family": "predicate",
       "assertions": [
         {
           "type": "must_not_report_clean"
