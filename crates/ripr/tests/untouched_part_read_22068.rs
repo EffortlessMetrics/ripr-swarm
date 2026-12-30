@@ -734,7 +734,7 @@ fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), Strin
             // A loop repeats an earlier step.
             (
                 shape("let mut wide = self.width;\n        for _ in 0..9 {\n            wide = wide * 10;\n        }\n        Shape::new(wide * 2, self.height)").replace("i64", "u32"),
-                "assert_eq!(Shape::new(1, 2).grown().height, 2);",
+                "assert_eq!(Shape::new(2, 2).grown().height, 2);",
             ),
             // The input is computed.
             (
@@ -768,7 +768,7 @@ fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), Strin
             (
                 shape(CONSTRUCTOR).replace(
                     "Self { width, height }",
-                    "Self { width: 60 / (width - 15), height }",
+                    "Self { width: -50 / (width - 15), height }",
                 ),
                 "assert_eq!(Shape::new(5, 2).grown().height, 2);",
             ),
