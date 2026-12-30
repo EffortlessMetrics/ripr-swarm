@@ -129,10 +129,12 @@ fn changes_only_its_receiver(owner_body: &str) -> bool {
     let Some(close) = closing(signature, open) else {
         return false;
     };
-    !signature[close..].contains("->")
-        || signature[close..]
-            .split_once("where")
-            .is_some_and(|(result, _)| !result.contains("->"))
+    let result = &signature[close + 1..];
+    let result = result.split_once("where").map_or(result, |(head, _)| head);
+    match result.trim().strip_prefix("->") {
+        Some(returned) => returned.trim() == "()",
+        None => true,
+    }
 }
 
 /// Whether the changed line only appends to a field (`self.log.push(..);`) or
@@ -302,14 +304,24 @@ fn compares_receiver_after<'t>(
         }
         test.assertions.iter().find(|assertion| {
             assertion.strength == OracleStrength::Strong
-                && line_offset(&body, assertion.line, test.start_line).is_some_and(|line| {
-                    line >= end
-                        && depth(&body[block..line]) == 1
-                        && only_checks_name(&body[end..line], receiver)
+                && assertion_offset(&body, assertion, test.start_line).is_some_and(|at| {
+                    at >= end
+                        && depth(&body[block..at]) == 1
+                        && only_checks_name(&body[end..at], receiver)
                 })
                 && reads_content(assertion, receiver, owner, touched, index)
         })
     })
+}
+
+/// Where the assertion itself starts, so that `if ready() { assert_eq!(..) }`
+/// on one line is read as a branch.
+fn assertion_offset(body: &str, assertion: &OracleFact, first: usize) -> Option<usize> {
+    let line = line_offset(body, assertion.line, first)?;
+    let text = mask_comments_and_strings(&assertion.text);
+    let rest = &body[line..];
+    let at = rest.find(text.trim()).or_else(|| rest.find("assert"));
+    Some(line + at.unwrap_or(0))
 }
 
 fn line_offset(body: &str, line: usize, first: usize) -> Option<usize> {
@@ -328,10 +340,22 @@ fn depth(text: &str) -> usize {
     })
 }
 
-/// Whether every statement of `between` that names `receiver` is an assertion.
+/// Whether every statement of `between` that names `receiver` is an assertion,
+/// and none that stores another value in it.
 fn only_checks_name(between: &str, receiver: &str) -> bool {
     between.split(';').all(|statement| {
-        !names(statement, receiver) || statement.trim_start().starts_with("assert")
+        !names(statement, receiver)
+            || statement.trim_start().starts_with("assert") && !stores(statement, receiver)
+    })
+}
+
+/// Whether `code` holds `receiver = ..`.
+fn stores(code: &str, receiver: &str) -> bool {
+    code.match_indices(receiver).any(|(at, _)| {
+        code[at + receiver.len()..]
+            .trim_start()
+            .strip_prefix('=')
+            .is_some_and(|value| !value.starts_with('='))
     })
 }
 
@@ -407,7 +431,7 @@ fn reads_only_other_fields(
             .find(|c: char| !(c.is_alphanumeric() || c == '_'))
             .unwrap_or(field.len());
         let (field, rest) = field.split_at(end);
-        if rest.starts_with(['(', ':']) || names(touched, field) {
+        if rest.trim_start().starts_with(['(', ':']) || names(touched, field) {
             return false;
         }
         read = true;

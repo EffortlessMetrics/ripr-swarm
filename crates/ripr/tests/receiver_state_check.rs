@@ -147,6 +147,8 @@ fn an_exact_check_of_the_changed_object_is_not_called_a_gap() -> Result<(), Stri
         // A count beside it, and a helper that reads the object.
         "    assert_eq!(shelf.len(), 1);\n    assert_eq!(shelf.first(), 1);\n",
         "    assert_eq!(rows_of(&shelf), [1]);\n",
+        // Two statements on one line.
+        "    let one = 1; assert_eq!(shelf.first(), one);\n",
     ] {
         assert_eq!(
             read(SOURCE, &format!("{MADE}{check}"))?,
@@ -172,6 +174,10 @@ fn a_check_of_something_else_keeps_the_gap() -> Result<(), String> {
         "    let shelf = Shelf::new(vec![1]);\n    assert_eq!(shelf.first(), 1);\n",
         // A check that may not run.
         "    if ready() {\n        assert_eq!(shelf.first(), 1);\n    }\n",
+        "    if ready() { assert_eq!(shelf.first(), 1); }\n",
+        // Replaced on the assertion's own line, and inside an assertion.
+        "    shelf = Shelf::new(vec![1]); assert_eq!(shelf.first(), 1);\n",
+        "    assert!({ shelf = Shelf::new(vec![1]); true });\n    assert_eq!(shelf.first(), 1);\n",
     ] {
         let (class, limit) = read(SOURCE, &format!("{MADE}{check}"))?;
         assert_ne!(
@@ -207,6 +213,8 @@ fn a_method_that_returns_a_value_keeps_the_gap() -> Result<(), String> {
         "settle<F: Fn(u32) -> u32>(&mut self, limit: u32, keep: F) where F: Copy {",
     );
     assert_eq!(read(&generic, &test)?, unknown());
+    let unit = SOURCE.replace("limit: u32) {", "limit: u32) -> () {");
+    assert_eq!(read(&unit, &test)?, unknown());
     Ok(())
 }
 

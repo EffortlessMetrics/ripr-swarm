@@ -477,6 +477,7 @@ test = [
   { name = "receipt_cross_ref_advice", path = "tests/receipt_cross_ref_advice.rs", test = false },
   { name = "receipt_ledger_round_trip", path = "tests/receipt_ledger_round_trip.rs", test = false },
   { name = "receiver_constructor_boundary", path = "tests/receiver_constructor_boundary.rs", test = false },
+  { name = "receiver_state_check", path = "tests/receiver_state_check.rs", test = false },
   { name = "receiver_unestablished_limit", path = "tests/receiver_unestablished_limit.rs", test = false },
   { name = "record_literal_argument_field_inputs", path = "tests/record_literal_argument_field_inputs.rs", test = false },
   { name = "recording_double_credit", path = "tests/recording_double_credit.rs", test = false },
