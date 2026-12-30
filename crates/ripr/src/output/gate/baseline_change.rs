@@ -620,19 +620,15 @@ pub(super) struct Dropped {
 
 impl Dropped {
     fn between(entry: &BaselineEntry, kept: &BaselineEntry) -> Option<Self> {
-        let lost = BaselineEntry {
-            canonical_gap_id: entry
-                .canonical_gap_id
-                .clone()
-                .filter(|_| kept.canonical_gap_id.is_none()),
-            selectors: entry
-                .selectors
-                .iter()
-                .filter(|selector| !kept.selectors.contains(selector))
-                .cloned()
-                .collect(),
-            fallback: entry.fallback.clone().filter(|_| kept.fallback.is_none()),
-        };
+        let mut lost = entry.clone();
+        if kept.canonical_gap_id.is_some() {
+            lost.canonical_gap_id = None;
+        }
+        lost.selectors
+            .retain(|selector| !kept.selectors.contains(selector));
+        if kept.fallback.is_some() {
+            lost.fallback = None;
+        }
         lost.has_identity().then(|| Self {
             lost,
             gap: entry.canonical_gap_id.clone(),
