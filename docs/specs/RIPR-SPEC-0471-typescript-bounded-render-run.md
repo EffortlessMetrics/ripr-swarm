@@ -91,6 +91,16 @@ names `document`, a suite whose body calls anything but tests and hooks, a
 `findBy` query that is not awaited, a test that reaches no assertion. Runner setup files are
 not read.
 
+An object or array of a module or a suite exists before the test starts, so
+code that runs earlier may have changed it: another test, a hook, a table, a
+first value such as `const rows = [patch()]`. The run reads such an object as
+written only when neither file writes to an object it did not just make, the
+name is not given to code of another file, and the test file takes only
+components from the component's file. When the component's file exports the
+object, the test file may import no other project file either. Otherwise the run
+stops. Strings, numbers and booleans in a `const` stay known. A page rendered
+before the tests, in a module, a suite body or `beforeAll`, stops the run too.
+
 The run is bounded: 20,000 steps, 64 nested calls, 16 related tests for a line
 and 64 KiB for a file. Past a bound it gives no answer.
 
@@ -112,7 +122,9 @@ other, and an extracted assertion sits in the statement that fails, that
 assertion is an `exact_value` / `strong` oracle and a `weakly_exposed` or
 `static_unknown` result reads `exposed`. The missing line and the evidence line
 `typescript_render_run` name the test and the assertion. One such test is
-enough; the other tests need no answer. A named static limit keeps the verdict.
+enough; the other tests need no answer. That test and that assertion are shown
+first, also when another assertion of the test is stronger. Two assertions on
+the lines that fail are not told apart, and neither is credited. A named static limit keeps the verdict.
 
 Rule 1 also gives its missing line to a result that was `weakly_exposed`
 already.
@@ -155,7 +167,9 @@ already.
 - `crates/ripr/src/analysis/language/typescript/classifier/render_run.rs`: `outcomes`,
   modules and test files; `render_run/eval.rs`: expressions and statements;
   `render_run/react.rs`: components; `render_run/dom.rs`: queries and matchers;
-  `render_run/library.rs`: known functions; `render_run/value.rs`: values.
+  `render_run/library.rs`: known functions; `render_run/value.rs`: values;
+  `render_run/quiet.rs`: code outside the test; `render_run/shared.rs`: objects
+  that outlive a test.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
   `ts_render_reading` (both rules).
 
