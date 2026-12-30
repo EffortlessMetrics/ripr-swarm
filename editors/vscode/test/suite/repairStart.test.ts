@@ -5,7 +5,10 @@ import {
   buildAgentRepairBeforeArgs,
   extractAgentRepairLoopTarget,
   findLiveRepairAttemptForSeam,
+  fixSiteTestName,
   parseBeforePhaseRepairStart,
+  REPAIR_START_NEEDS_SETTINGS_REASON,
+  settingsFallbackStartMessage,
   seamIdFromAgentRepairTarget,
 } from '../../src/repairStart';
 import type { AttemptInventoryRow } from '../../src/attemptStatus';
@@ -16,6 +19,30 @@ suite('repairStart (#4645)', () => {
       buildAgentRepairBeforeArgs('/workspace', '67fc764ba37d77bd'),
       ['agent', 'repair', '--root', '/workspace', '--seam-id', '67fc764ba37d77bd', '--phase', 'before', '--json']
     );
+  });
+
+  test('fixSiteTestName reads only the fix-site row (#21633)', () => {
+    assert.strictEqual(
+      fixSiteTestName('Fix site: related test `big_order_gets_discount` has a strong exact value oracle: assert_eq!(a, b);'),
+      'big_order_gets_discount'
+    );
+    assert.strictEqual(fixSiteTestName('Fix site: related test `discount leaves small totals` has no oracle'), 'discount leaves small totals');
+    assert.strictEqual(fixSiteTestName('Related test `other` asserts, but no assertion observes the change'), undefined);
+    assert.strictEqual(fixSiteTestName('Fix site: related test `` has no oracle'), undefined);
+    assert.strictEqual(fixSiteTestName('Fix site: related test `unterminated'), undefined);
+    assert.strictEqual(fixSiteTestName(''), undefined);
+  });
+
+  test('settingsFallbackStartMessage says what was opened (#21633)', () => {
+    assert.strictEqual(REPAIR_START_NEEDS_SETTINGS_REASON, 'seam_inventory_not_enabled');
+    const tail = ' Check what the test asserts, then add the missing check the finding names. '
+      + 'A guided repair start needs ripr.diagnosticProfile "full" and ripr.seamDiagnostics on.';
+    assert.strictEqual(
+      settingsFallbackStartMessage('big_order'),
+      `ripr opened the related test, big_order, for this finding.${tail}`
+    );
+    // No dangling comma without a name.
+    assert.strictEqual(settingsFallbackStartMessage(undefined), `ripr opened the related test for this finding.${tail}`);
   });
 
   test('blockedRepairStartReason reads the inert start reason from raw LSP actions (#13636)', () => {
@@ -49,6 +76,15 @@ suite('repairStart (#4645)', () => {
     // The caller tells the start's own refusal from a weaker one by name.
     assert.deepStrictEqual(
       blockedRepairStart([inert('copy_targeted_test_brief', 'route not ready'), inert('copy_agent_repair_command', startReason)]),
+      { actionName: 'copy_agent_repair_command', reason: startReason, reasonCode: 'uncommitted_production_change' }
+    );
+    // The machine reason is optional: an older server sends none.
+    assert.deepStrictEqual(
+      blockedRepairStart([{
+        title: 'start',
+        disabled: { reason: startReason },
+        data: { action_name: 'copy_agent_repair_command' },
+      }]),
       { actionName: 'copy_agent_repair_command', reason: startReason }
     );
     assert.strictEqual(

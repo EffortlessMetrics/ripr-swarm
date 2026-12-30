@@ -750,7 +750,7 @@ struct ClientPatchSubject {
 
 /// HTTP calls a fixture may make through the client without changing which
 /// application serves the test's request.
-const CLIENT_REQUEST_METHODS: &[&str] = &[
+pub(super) const CLIENT_REQUEST_METHODS: &[&str] = &[
     "get", "post", "put", "patch", "delete", "head", "options", "request",
 ];
 
@@ -1003,6 +1003,36 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                 )
             })
             .collect();
+        // A module-level client is patched the same ways (#20397).
+        if !test.constant_rebinding.module_route_clients.is_empty() {
+            let unreadable = conftest_chain(&test_file).any(|file| is_unreadable_conftest(&file));
+            let kept: Vec<_> = test
+                .constant_rebinding
+                .module_route_clients
+                .iter()
+                .filter(|client| {
+                    let subject = ClientPatchSubject {
+                        client: client.name.clone(),
+                        app_names: vec![client.application.spelled_name().to_string()],
+                        definitions: Vec::new(),
+                    };
+                    !unreadable
+                        && !test
+                            .fixture_defs
+                            .iter()
+                            .any(|other| subject.may_be_patched_by(other))
+                        && !autouse_may_patch_client(
+                            &test_file,
+                            &subject,
+                            defs_by_file,
+                            side_by_file,
+                            &module_files,
+                        )
+                })
+                .cloned()
+                .collect();
+            test.constant_rebinding.module_route_clients = std::sync::Arc::new(kept);
+        }
         for (def, patch) in test.fixture_defs.iter_mut().zip(client_patch) {
             if let Some(patch) = patch {
                 def.client_patch_possible = patch;
@@ -1636,7 +1666,8 @@ pub(super) fn conftest_chain(test_file: &Path) -> impl Iterator<Item = PathBuf> 
 /// it: an autouse fixture, a `pytest_runtest_*` hook, `pytest_plugins`, or a
 /// conftest RIPR could not read (#6657). A recognized assertion stays
 /// recognized; only a clean no-assertion state is downgraded, so a conftest
-/// can never grant `NoAssertionLike`.
+/// can never grant `NoAssertionLike`. The same conftest also ends the reading
+/// that a test's calls run a module-level stand-in.
 ///
 /// `implicit_conftests` are the workspace-relative conftest paths known to
 /// install implicit setup. `is_unreadable_conftest` answers for a chain
@@ -1648,13 +1679,20 @@ pub(super) fn taint_admission_by_conftest(
     mut is_unreadable_conftest: impl FnMut(&Path) -> bool,
 ) {
     for test in tests {
-        if test.assertion_admission != PythonAssertionAdmission::NoAssertionLike {
+        if test.assertion_admission != PythonAssertionAdmission::NoAssertionLike
+            && test.constant_rebinding.module_stand_ins.is_empty()
+        {
             continue;
         }
         if conftest_chain(&test.file).any(|conftest| {
             implicit_conftests.contains(&conftest) || is_unreadable_conftest(&conftest)
         }) {
-            test.assertion_admission = PythonAssertionAdmission::Unresolved;
+            if test.assertion_admission == PythonAssertionAdmission::NoAssertionLike {
+                test.assertion_admission = PythonAssertionAdmission::Unresolved;
+            }
+            // Such a conftest may put the imported function back
+            // (`request.module.fee = core.fee`, #21626).
+            test.constant_rebinding.module_stand_ins.clear();
         }
     }
 }

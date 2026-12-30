@@ -2,24 +2,31 @@ mod base_owner;
 mod copy_section;
 #[cfg(test)]
 mod differential_tests;
+mod every_section;
 #[cfg(test)]
 mod limitations_tests;
 mod load;
 mod model;
+pub(crate) mod moved_declarations;
 mod parse;
 mod path;
 mod separator;
 mod side_prefix;
 mod source;
 pub(crate) use base_owner::{
-    ModuleDeclarations, OmittedGateSources, function_gates_provably, may_declare_module,
+    BaseOwner, ModuleDeclarations, OldSources, OmittedGateSources, added_owner_may_be_swapped,
+    function_gates_hold_by_default, function_gates_provably, may_declare_module,
     owner_has_same_path_twin, owner_may_be_swapped, verified_base_owner,
 };
 pub(crate) use copy_section::expand_copy_destinations;
 pub(crate) use separator::separator_only_lines;
+#[cfg(feature = "lang-python")]
+pub(crate) use separator::{MAX_LINES_BACK as SEPARATOR_MAX_LINES_BACK, differ_by_one_comma};
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
 
+pub(crate) use every_section::{every_changed_file, has_a_rust_binary_patch};
+pub(crate) use load::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use load::bare_repository_message;
 pub(crate) use load::editor_root_remedies;
@@ -41,12 +48,13 @@ pub(crate) use load::{
     load_diff_with_effective_base_core, load_worktree_diff_with_effective_base_core,
     names_shallow_no_merge_base, no_merge_base_diagnosis, resolve_effective_base_core,
 };
+pub(crate) use load::{editor_next_step_for_unresolved_base, editor_next_step_outside_git};
 pub use load::{
     load_diff, load_diff_range, load_pr_evidence_diff_range, load_worktree_diff,
     probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_default_base_commit,
     resolve_effective_base, working_tree_has_tracked_changes,
 };
-pub(crate) use parse::parse_unified_diff_with_metadata;
+pub(crate) use parse::{ParsedDiff, parse_unified_diff_with_metadata};
 
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) use model::lines_look_alike;

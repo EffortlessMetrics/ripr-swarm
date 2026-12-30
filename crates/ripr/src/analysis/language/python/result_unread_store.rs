@@ -35,7 +35,7 @@
 //! same-module caller of the owner may see the store through it. Every
 //! unknown keeps the existing credit.
 
-use super::effect_alignment::owner_call_names;
+use super::effect_alignment::owner_call_names_by_class;
 use super::module_constants::{
     body_bound_names, visit_exprs_in_statements, visit_statements, walk_expr,
 };
@@ -339,7 +339,9 @@ impl UnreadStore {
     /// `Some(())` when nothing in `test` can see the store.
     fn unread_in(&self, test: &PythonTest, owner: &PythonOwner) -> Option<()> {
         let (_, body) = parse_test_function_scope(&test.body_text)?;
-        let names = owner_call_names(test, owner);
+        // A call on a receiver the test rebuilds is credited as an owner
+        // call, so it is one here too (#20533).
+        let names = owner_call_names_by_class(test, owner);
         let mut calls: Vec<OwnerCall> = Vec::new();
         visit_exprs_in_statements(&body, &mut |expr| {
             if let Expr::Call(call) = expr

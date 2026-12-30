@@ -116,9 +116,10 @@ export const TEST_RUNNER_VERIFY_COMMAND_PREFIXES: readonly string[] = [
   'venv/bin/python -m pytest',
   'pytest',
   'python -m unittest',
-  // `jest --coverage=false` precedes `jest` so the longer prefix is matched
-  // first: it is the one option a producer emits (#17346).
-  ...['jest --coverage=false', 'jest', 'vitest run', 'ava', 'mocha'].flatMap((bin) => [
+  // Longer Jest prefixes come first so they are matched first. They hold the
+  // two options a producer emits: coverage off (#17346) and a literal path in
+  // place of a pattern (#20657).
+  ...['jest --coverage=false --runTestsByPath', 'jest --coverage=false', 'jest', 'vitest run', 'ava', 'mocha'].flatMap((bin) => [
     `npx --no-install ${bin}`,
     `pnpm exec ${bin}`,
     `yarn ${bin}`,
@@ -134,24 +135,48 @@ export const TEST_RUNNER_VERIFY_COMMAND_PREFIXES: readonly string[] = [
 /**
  * A test-runner verify command names package-relative test paths and node ids,
  * as the LSP's `command_payload_is_safe` requires: an option token could load
- * a config, plugin or module beyond the one test the packet points at, and an
+ * a config, plugin or module beyond the one test the packet points at (except
+ * the package-local config the producer copies from `scripts.test`), and an
  * absolute, home or parent path (`/`, `C:`, `~`, `..`) could run tests outside
  * the producer's package-local scope.
  */
 export function testRunnerCommandLeavesScope(normalized: string): boolean {
+  const command = withoutScriptConfig(normalized);
   const prefix = TEST_RUNNER_VERIFY_COMMAND_PREFIXES.find((candidate) =>
-    normalized === candidate || normalized.startsWith(`${candidate} `)
+    command === candidate || command.startsWith(`${candidate} `)
   );
   if (prefix === undefined) {
     return false;
   }
   return normalized.includes('../')
     || normalized.includes('..\\')
-    || normalized.slice(prefix.length).split(' ').some((word) => {
+    || command.slice(prefix.length).split(' ').some((word) => {
       // Every quote goes: `''-p` and `"-p"` both reach the runner as `-p`.
       const bare = word.replace(/['"]/g, '');
       return /^[-/\\~]/.test(bare) || /^[A-Za-z]:/.test(bare) || bare === '..';
     });
+}
+
+/**
+ * The command without the one `--config <path>` the TypeScript producer puts
+ * directly after `jest` or `vitest run` when `scripts.test` names a config
+ * (#17346); for Jest its `--coverage=false` must follow. The path must pass
+ * the server's `verify_config_path_is_package_local` test: package-local,
+ * literal in every supported shell and not an option. Anything else is left in
+ * place, where the leading `-` is refused.
+ */
+function withoutScriptConfig(command: string): string {
+  const match = /^((?:npx --no-install|pnpm exec|yarn|bun run) (?:jest|vitest run)) --config (?:'([^']*)'|"([^"]*)"|([^\s'"]+))( .*)?$/.exec(command);
+  const config = match?.[2] ?? match?.[3] ?? match?.[4];
+  if (match === null || config === undefined) {
+    return command;
+  }
+  const rest = match[5] ?? '';
+  const packageLocal = /^[A-Za-z0-9._@+][A-Za-z0-9._/@+ -]*$/.test(config)
+    && config.trim() === config
+    && !config.split('/').includes('..');
+  const inPlace = match[1].endsWith('vitest run') || `${rest} `.startsWith(' --coverage=false ');
+  return packageLocal && inPlace ? `${match[1]}${rest}` : command;
 }
 
 /**
