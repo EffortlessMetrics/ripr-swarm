@@ -1932,6 +1932,8 @@ pub(super) fn collect_tests_from_statements(
                     let unresolved_base =
                         !class_is_unittest && has_unresolved_base(statements, class);
                     for test in &mut out[first_class_test..] {
+                        test.constant_rebinding.class_may_replace_methods |=
+                            local_classes.may_replace_methods.contains(class_name);
                         test.activation_controls.extend(
                             local_classes
                                 .class_activation_controls
@@ -2521,6 +2523,8 @@ struct LocalTestClasses<'a> {
     last_definitions: BTreeSet<*const ast::StmtClassDef>,
     /// Marks on known local ancestors can control an overridden test too.
     class_decorators: BTreeMap<&'a str, Vec<String>>,
+    /// The class or a known local base may supply a different test body.
+    may_replace_methods: BTreeSet<&'a str>,
     /// Argnames a class-level (or ancestor) pytest parametrize supplies.
     class_direct_parametrized: BTreeMap<&'a str, Vec<String>>,
     class_unsettled_indirect: BTreeMap<&'a str, Vec<String>>,
@@ -2651,15 +2655,20 @@ impl<'a> LocalTestClasses<'a> {
             found
                 .class_unsettled_indirect
                 .insert(name, unsettled_indirect);
-            let controls = scope
-                .ancestors_or_self(name)
-                .iter()
-                .filter_map(|ancestor| {
-                    scope
-                        .defs
-                        .get(ancestor)
-                        .zip(found.definition_imports.get(ancestor))
-                })
+            let ancestors = scope.ancestors_or_self(name);
+            let declarations = ancestors.iter().filter_map(|ancestor| {
+                scope
+                    .defs
+                    .get(ancestor)
+                    .zip(found.definition_imports.get(ancestor))
+            });
+            if declarations.clone().any(|((_, class), imports)| {
+                !class.keywords.is_empty()
+                    || super::test_activation::decorators_may_wrap(&class.decorator_list, imports)
+            }) {
+                found.may_replace_methods.insert(name);
+            }
+            let controls = declarations
                 .flat_map(|((_, class), imports)| {
                     super::test_activation::activation_controls(
                         &class.decorator_list,

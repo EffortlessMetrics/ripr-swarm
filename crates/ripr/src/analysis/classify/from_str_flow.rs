@@ -1113,9 +1113,13 @@ fn a_trait_may_answer(bodies: &[&Body], old: &OldSources, index: &RustIndex) -> 
                 })
             })
     };
+    // An unread old module might supply a trait, but only a call that
+    // could dispatch through a trait needs that workspace-wide check.
     !called.is_empty()
         && (index.files().values().any(|facts| declares(&facts.source))
-            || old.values().flatten().any(|source| declares(source)))
+            || old
+                .values()
+                .any(|source| source.existed() && source.text().is_none_or(declares)))
 }
 
 /// Whether the workspace may have a `from_str` that is not the standard trait's:

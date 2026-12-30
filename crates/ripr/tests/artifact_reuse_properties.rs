@@ -36,6 +36,11 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
+
 const DEFAULT_CASES: u32 = 4;
 const CRATE: &str = "artifact_reuse_subject";
 
@@ -192,14 +197,16 @@ struct TempRepo {
 impl TempRepo {
     fn create(files: &[(String, String)]) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-fuzz-artifact-reuse-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         // The printed commands quote a path that contains whitespace, and the
         // relations below match and split them unquoted. Refuse such a host
-        // here with a clear message instead of failing later on a count.
+        // here with a clear message instead of failing later on a count. (An
+        // 8.3 short name such as `RUNNER~1` also prints quoted, which is why
+        // the root is built under the canonical temp spelling, #19665.)
         if root.to_string_lossy().contains(char::is_whitespace) {
             return Err(format!(
                 "temp root {} contains whitespace; set TMPDIR (TEMP on Windows) to a path without it for this suite",
