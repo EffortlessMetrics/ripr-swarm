@@ -86,7 +86,8 @@ fn probe_change<'a>(
 /// change that another input tells apart, so that none of them observes it.
 /// A `CallDeletion` probe asks whether a test notices the call gone, which two
 /// versions that both hold it say nothing about, so it is asked only about a
-/// call the diff did take away (#21474) or add (#21675).
+/// call the diff did take away (#21474) or add (#21675), itself and not in the
+/// arguments of the one the probe names.
 /// #21006: a changed condition is asked about too. Its finding is credited only
 /// where a test reaches the input that separates it, and without one the
 /// infection reading already says what is missing.
@@ -110,7 +111,7 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
         && !old_owner.as_deref().is_some_and(|old| {
             let (call, new) = (&context.probe.expression, owner.body.as_str());
             crate::analysis::classify::loses_a_call(call, old, new)
-                || crate::analysis::classify::loses_a_call(call, new, old)
+                || crate::analysis::classify::adds_a_call(call, old, new)
         })
     {
         return false;
@@ -297,7 +298,7 @@ fn some_code_is_not_indexed(index: &RustIndex) -> bool {
 }
 
 /// Whether a test that is not among the related ones may run `owner` through a
-/// function that calls it.
+/// function that calls it, or an example of the documentation may.
 fn another_file_may_run(owner: &FunctionSummary, context: &ProbeContext<'_>) -> bool {
     let read: BTreeSet<&PathBuf> = context
         .related_tests
@@ -305,7 +306,13 @@ fn another_file_may_run(owner: &FunctionSummary, context: &ProbeContext<'_>) -> 
         .map(|(test, _)| &test.file)
         .chain([&owner.file])
         .collect();
-    crate::analysis::test_grip_evidence::runs_from_another_file(owner, &read, context.index)
+    let tests: Vec<&TestSummary> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| *test)
+        .collect();
+    crate::analysis::test_grip_evidence::an_unread_example_runs(owner, &tests, context.index)
+        || crate::analysis::test_grip_evidence::runs_from_another_file(owner, &read, context.index)
 }
 
 /// Whether a value either version builds may run a destructor of the workspace,

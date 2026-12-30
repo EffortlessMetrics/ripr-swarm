@@ -666,6 +666,15 @@ impl std::str::FromStr for Count {
         "let r = F(50); assert_eq!(r * r, 9);",
         "let r = F(50); assert_eq!(r * 3, 9);",
     ),
+    // A text captures the local that holds the result.
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    n «*|+» 2
+}",
+        "let end = F(2);\n    assert_eq!(format!(\"{end:?}\"), \"4\");",
+        "assert_eq!(F(2), 4);\n    let end = F(3);\n    assert_eq!(format!(\"{end:?}\"), \"5\");",
+    ),
 ];
 
 /// `text` with one side of its `«old|new»`.

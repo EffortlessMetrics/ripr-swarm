@@ -123,6 +123,45 @@ pub(in crate::analysis) fn loses_a_call(expression: &str, old: &str, current: &s
         .any(|name| count(&old, name) > count(&current, name))
 }
 
+/// Whether `current` spells some call of `expression` more often than `old`
+/// (#21675). One inside the arguments of another does not count: the diff that
+/// makes `buf.push(c)` into `buf.push(c.to_ascii_uppercase())` leaves the
+/// `push` that the probe asks about on both versions. `Some(..)` runs nothing,
+/// so what it holds counts.
+pub(in crate::analysis) fn adds_a_call(expression: &str, old: &str, current: &str) -> bool {
+    loses_a_call(&without_arguments(expression), current, old)
+}
+
+/// `expression` without what the calls of its functions and methods are given.
+fn without_arguments(expression: &str) -> String {
+    let mut kept = String::new();
+    // For each open parenthesis, whether what it holds is left out.
+    let mut open: Vec<bool> = Vec::new();
+    for letter in mask_comments_and_strings(expression).chars() {
+        if letter == ')' {
+            open.pop();
+        }
+        if !open.contains(&true) {
+            kept.push(letter);
+        }
+        if letter == '(' {
+            let callee = kept.trim_end_matches('(').trim_end();
+            let name = callee
+                .rsplit(|letter: char| !letter.is_alphanumeric() && letter != '_')
+                .next()
+                .unwrap_or_default();
+            open.push(
+                callee.ends_with('>')
+                    || name
+                        .chars()
+                        .next()
+                        .is_some_and(|first| first.is_lowercase() || first == '_'),
+            );
+        }
+    }
+    kept
+}
+
 /// Where the link of a method chain that starts at `at` stands, when the chain
 /// is the initializer of a local that only sets a limit, and whether that limit
 /// is always a capacity.
