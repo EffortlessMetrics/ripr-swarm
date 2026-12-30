@@ -3838,7 +3838,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     writing to it, `getattr`), uses the class otherwise (`isinstance`, another
     method), spells the property's name elsewhere, imports from another project
     module, or gets an object from a fixture or a helper, and when the class's
-    module names the class outside its own body. The tests are
+    module names the class outside its own body. It also stays, for a method
+    as for a property, when another file than the class's own and the test
+    files whose tests are read names the class or spells `.room`
+    (`def area(w): return Box(w).room * 2`, a subclass, a factory): a test
+    that goes through that file is a path no row spells. The tests are
     `crates/ripr/src/analysis/language/python/version_run/equal_answers/property/tests.rs`.
 
     An `async def` function is run the same way when the test gives its call to

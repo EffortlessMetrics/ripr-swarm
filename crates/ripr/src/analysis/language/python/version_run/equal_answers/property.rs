@@ -63,7 +63,9 @@ pub(super) fn property_answers(
     changed_lines: [&str; 2],
 ) -> Option<PythonTermEvidence> {
     let class = owner.class_path.as_str();
-    if class_named_outside_its_body(site.source, class)?
+    // Another file of the project names the class or reads the property.
+    if owner.used_otherwise
+        || class_named_outside_its_body(site.source, class)?
         || candidates.iter().any(|candidate| {
             !tests
                 .iter()

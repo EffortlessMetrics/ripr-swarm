@@ -20,7 +20,8 @@ use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-/// Sets `used_otherwise` and `used_beyond_raises` on each top-level function of a changed file.
+/// Sets `used_otherwise` and `used_beyond_raises` on each top-level function
+/// and each method of a changed file.
 pub(super) fn mark_other_uses<'c>(
     owners: &mut [PythonOwner],
     changed: impl Iterator<Item = &'c Path>,
@@ -45,7 +46,51 @@ pub(super) fn mark_other_uses<'c>(
             owner.used_otherwise = otherwise;
             owner.used_beyond_raises = beyond_raises;
         }
+        for owner in owners.iter_mut().filter(|owner| {
+            owner.file == file
+                && !owner.class_path.is_empty()
+                && owner.owner_kind == Some(OwnerKind::Method)
+        }) {
+            let used = class_used_elsewhere(owner, sources, tests);
+            owner.used_otherwise = used;
+            owner.used_beyond_raises = used;
+        }
     }
+}
+
+/// Whether a file other than the method's own, and other than a test file
+/// whose tests are read, names its class or spells `.<method>` (#22970
+/// review): `def area(w): return Box(w).room * 2`, a subclass or a factory
+/// there runs the method with an input no test row spells. A test that goes
+/// through it is then a path the readers do not see.
+fn class_used_elsewhere(
+    owner: &PythonOwner,
+    sources: &HashMap<PathBuf, String>,
+    tests: &[PythonTest],
+) -> bool {
+    let class = owner
+        .class_path
+        .split('.')
+        .next()
+        .unwrap_or(owner.class_path.as_str());
+    let attribute = format!(".{}", owner.name);
+    sources.iter().any(|(path, source)| {
+        let collects = is_test_file(path) && tests.iter().any(|test| test.file == *path);
+        path != &owner.file
+            && !collects
+            && (mentions_word(source, class) || spells_attribute(source, &attribute))
+    })
+}
+
+/// Whether `source` holds `.<name>` not followed by another identifier
+/// character.
+fn spells_attribute(source: &str, attribute: &str) -> bool {
+    source.match_indices(attribute).any(|(at, found)| {
+        !source
+            .get(at + found.len()..)
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(|next| next.is_alphanumeric() || next == '_')
+    })
 }
 
 /// Whether the file uses the owner in a way no walk follows. A file that does
