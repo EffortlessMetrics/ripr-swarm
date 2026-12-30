@@ -199,7 +199,7 @@ pub(super) struct Example {
 }
 
 const MAX_SOURCE: usize = 200_000;
-const MAX_ASSERTIONS: usize = 200;
+pub(super) const MAX_ASSERTIONS: usize = 200;
 
 /// Rows one assertion may run under.
 const MAX_ROWS: usize = 400;
