@@ -655,7 +655,8 @@ pub(crate) fn render_with_config(
     }
     // Additive advisory field: emitted when routed source or test files are
     // untracked in the live repository, on both committed-history and
-    // working-tree reads, since neither read analyzes them (RIPR-SPEC-0112
+    // working-tree reads, since neither read analyzes them as changed code
+    // (a working-tree read still relates their tests, #20437; RIPR-SPEC-0112
     // #5258, RIPR-SPEC-0116 amendment). Absent when the list is empty. This
     // is the machine-readable form of the human/GitHub untracked-files notes;
     // without it a zero-finding JSON report reads as complete while routed
@@ -1308,6 +1309,16 @@ fn finding_json_with_config_and_counts(
     // when the producer named exactly one removed line.
     if let Some(base_line) = finding.base_line {
         number_field(out, indent + 1, "base_line", base_line, true);
+    }
+    // #18014: the old path of a renamed file, beside the line it locates.
+    if let Some(base_file) = &finding.base_file {
+        field(
+            out,
+            indent + 1,
+            "base_file",
+            &crate::analysis::stable_source_path_text(base_file),
+            true,
+        );
     }
     // Producer-owned source-currentness disposition (#3280): always
     // emitted, with `unresolved_subject` as the explicit unknown for

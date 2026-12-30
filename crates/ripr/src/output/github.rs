@@ -629,15 +629,38 @@ pub(crate) fn unanalyzed_state_notes(output: &CheckOutput) -> Vec<UnanalyzedStat
     // remedy is intent-to-add or staging.
     if !output.unanalyzed_working_tree
         && crate::output::analyzed_revisions::is_working_tree_read(output)
-        && let Some(message) = crate::output::analyzed_revisions::working_tree_untracked_message(
-            &output.untracked_working_tree_source_paths,
-            str::to_string,
-        )
     {
-        warnings.push(UnanalyzedStateNote {
-            title: "untracked files not analyzed",
-            message,
-        });
+        // #20437: a file whose tests were read is not "not analyzed".
+        let reading = crate::output::analyzed_revisions::untracked_reading(
+            &output.findings,
+            &output.untracked_working_tree_source_paths,
+        );
+        if let Some(mut message) = crate::output::analyzed_revisions::working_tree_untracked_message(
+            &reading.rest,
+            str::to_string,
+        ) {
+            // The shared sentence is about changed behavior; where a test in
+            // one of these files may count, say both and title neither alone.
+            let title = if reading.rest_may_hold_tests {
+                message.push_str(&format!(
+                    " Note that {}.",
+                    crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+                ));
+                "untracked files not analyzed as changed code"
+            } else {
+                "untracked files not analyzed"
+            };
+            warnings.push(UnanalyzedStateNote { title, message });
+        }
+        if let Some(message) = crate::output::analyzed_revisions::untracked_tests_read_message(
+            &reading,
+            str::to_string,
+        ) {
+            warnings.push(UnanalyzedStateNote {
+                title: "untracked tests read",
+                message,
+            });
+        }
     }
     // #7467: a run that excluded gitignored routed files names them, on a
     // working-tree read and on a committed-history read alike — neither diff
@@ -728,11 +751,19 @@ fn display_limit_notice(
         return None;
     }
     let message = format!(
-        "Emitted {} annotations; GitHub displays at most {GITHUB_ANNOTATIONS_PER_LEVEL} per level in one step, so some are not shown. Run `ripr check --format json` to list every finding.",
+        "Emitted {} annotations; GitHub displays at most {GITHUB_ANNOTATIONS_PER_LEVEL} per level in one step, so some are not shown. {LIST_EVERY_FINDING}",
         over.join(" and ")
     );
     Some(format!("::notice title=ripr::{}\n", escape_data(&message)))
 }
+
+/// The command that lists every finding of a run, for the notices that leave
+/// some out here and in `missed_txt`. `--format json` is not it: its findings
+/// array has a byte budget and drops the lowest-priority findings over it
+/// (#21372). `human-full` has none, and lists suppressed and opted-out findings
+/// in blocks of their own.
+pub(super) const LIST_EVERY_FINDING: &str =
+    "Run `ripr check --format human-full` to list every finding.";
 
 /// Counts of findings the annotation stream leaves out, by reason.
 struct Unannotated {
@@ -885,7 +916,7 @@ fn unannotated_denominator_notice(output: &CheckOutput, unannotated: Unannotated
         ));
     }
     let message = format!(
-        "Annotated {annotated} of {total} static exposure finding(s); {}. Run `ripr check --format json` to list every finding.",
+        "Annotated {annotated} of {total} static exposure finding(s); {}. {LIST_EVERY_FINDING}",
         parts.join("; ")
     );
     format!("::notice title=ripr::{}\n", escape_data(&message))

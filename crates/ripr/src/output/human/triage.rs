@@ -293,6 +293,23 @@ impl HumanTriageState {
     }
 }
 
+/// The plain `State:` words for a preview finding that ripr could not decide:
+/// the answer a Rust finding of these classes gets, then the preview note
+/// (#21212). "Advisory" alone did not say that there is no verdict.
+const UNDECIDED_PREVIEW_LABEL: &str = "ripr cannot tell from reading the code whether tests would notice this (preview language, advisory only)";
+
+fn leads_with_undecided_preview(triage: &HumanTriage<'_>) -> bool {
+    triage.state == HumanTriageState::PreviewLimited
+        && triage.selected.is_some_and(|finding| {
+            matches!(
+                finding.class,
+                ExposureClass::StaticUnknown
+                    | ExposureClass::InfectionUnknown
+                    | ExposureClass::PropagationUnknown
+            )
+        })
+}
+
 /// The plain `State:` words for a top gap whose reach the evidence does not
 /// establish (#15336).
 const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach not confirmed)";
@@ -657,6 +674,8 @@ pub(crate) fn render_human_triage(
             // is a possible gap. The `top_gap` state id and the canonical
             // next action are unchanged; only the words are.
             UNCONFIRMED_REACH_TOP_GAP_LABEL
+        } else if leads_with_undecided_preview(triage) {
+            UNDECIDED_PREVIEW_LABEL
         } else if selected_no_path_gap(triage) {
             // #21212: such a line leads because it is the likeliest real gap,
             // so the words must not call it undecided, unless the run could
@@ -1187,8 +1206,13 @@ pub(crate) fn render_human_triage(
                             ) {
                             "no repair start offered: several spots share this line. The test below targets the changed comparison.".to_string()
                         } else {
-                            let advisory =
-                                refusal.advisory(&navigation.repair_command(&finding.id));
+                            // #17731: the reason quotes the shared adapter
+                            // ("TypeScript preview has ..."); a JavaScript
+                            // finding names JavaScript here as in its block.
+                            let advisory = super::sections::name_finding_language(
+                                finding,
+                                refusal.advisory(&navigation.repair_command(&finding.id)),
+                            );
                             repeats::refusal_line(out, advisory)
                         };
                         out.push_str(&format!("  {line}\n"));
@@ -2584,8 +2608,8 @@ pub(super) fn finding_line_text(finding: &Finding) -> String {
 /// (#15335), because the head anchor points at code that was never removed;
 /// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
-    match finding.base_line {
-        Some(old) => format!(" (old line {old})"),
+    match finding.old_line_text() {
+        Some(old) => format!(" ({old})"),
         None => format!(":{}", finding_line_text(finding)),
     }
 }
