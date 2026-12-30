@@ -481,15 +481,17 @@ impl<'a> CallerReachIndex<'a> {
         if owner.class_name.is_some() || self.asserting.is_empty() {
             return None;
         }
+        let module = self.names_of(&owner.file)?;
+        let name = module.declared_as(&owner.name);
         let start = Place {
             module: normalized_module_path(&owner.file),
             exported: false,
-            name: owner.name.clone(),
+            thrown: module.throws(&name),
+            name,
             member: None,
             owner: true,
             alias: false,
             function: true,
-            thrown: self.names_of(&owner.file)?.throws(&owner.name),
         };
         // Each place with the one it was reached from.
         let mut seen: HashMap<Place, Option<Place>> = HashMap::from([(start.clone(), None)]);
@@ -1023,6 +1025,17 @@ impl ModuleNames {
     fn names_member(&self, member: &str) -> bool {
         self.declarations.iter().any(|it| it.name == member)
             || (self.all_uses()).any(|uses| uses.properties.contains_key(member))
+    }
+
+    /// The declaration of the changed function `name`: `exports.width` for
+    /// `exports.width = (n) => n + 1` when nothing else has the name.
+    fn declared_as(&self, name: &str) -> String {
+        let written = format!("exports.{name}");
+        let declares = |name: &str| self.declarations.iter().any(|it| it.name == name);
+        if !declares(name) && declares(&written) {
+            return written;
+        }
+        name.to_string()
     }
 
     /// Whether the declaration `name` does nothing but throw.

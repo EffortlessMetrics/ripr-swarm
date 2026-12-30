@@ -97,7 +97,8 @@ that a source module makes from the class (`export const s = new S()`), one from
 a helper file of the tests, a function of the test file that wraps `s.save(n)`,
 and a second way to the function beside one that the test mocks. `const { a } =
 require("./m")`, and `m.a` of `const m = require("./m")`, take the member `a` of
-the object the module assigns to `module.exports`; a named import of an ES
+the object the module assigns to `module.exports`, and a changed function
+written as `exports.a = (n) => ..` is `a` of that module; a named import of an ES
 module takes no member of its default export. A method of a class that is one
 member of such an object (`module.exports = { S }`) is not followed. The walk
 ignores conditions and argument values, so it says only that the code leads

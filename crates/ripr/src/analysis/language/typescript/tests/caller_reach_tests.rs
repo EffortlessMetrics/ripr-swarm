@@ -485,6 +485,46 @@ fn require_gives_the_last_value_of_each_export() -> Result<(), String> {
     Ok(())
 }
 
+/// `exports.width = (n) => ..`, as picomatch `lib/utils.js` writes its
+/// functions, is followed like a declaration (#20609).
+#[test]
+fn a_function_written_on_exports_is_followed() -> Result<(), String> {
+    let written = "exports.width = (n) => {\n  return n + 1;\n};\n";
+    let whole = "const u = require(\"./width\");\n";
+    let used = "exports.persist = (n) => [n].map(u.width)[0];\n";
+    let called = "exports.persist = (n) => u.width(n) * 2;\n";
+    for (label, after, persist, expected) in [
+        ("exports-fn", "", used, &UNKNOWN),
+        ("exports-fn-called", "", called, &UNKNOWN),
+        (
+            "exports-fn-other",
+            "exports.other = (n) => n;\n",
+            "exports.persist = (n) => u.other(n);\n",
+            &GAP,
+        ),
+        (
+            "exports-fn-replaced",
+            "exports.width = (n) => n;\n",
+            used,
+            &GAP,
+        ),
+    ] {
+        let width = format!("{written}{after}");
+        let persist = format!("{whole}{persist}");
+        let files = [
+            ("src/width.js", width.as_str()),
+            ("src/persist.js", persist.as_str()),
+            (
+                "test/persist.test.js",
+                "const { persist } = require(\"../src/persist\");\nit(\"a\", () => { expect(persist(1)).toBe(2); });\n",
+            ),
+        ];
+        let class = finding(label, "src/width.js", &files)?.class;
+        assert_eq!(&class, expected, "{label}");
+    }
+    Ok(())
+}
+
 /// `const { persist } = require(..)` takes a member of the object that
 /// `module.exports` is set to; a named import of an ES module does not take
 /// one of its default export.
