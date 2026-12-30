@@ -31,7 +31,6 @@ const SLOW_SIBLING: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark
 const SLOW_CLASS: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\nclass TestP:\n    def test_p(self):\n        assert price(2) == 6\n";
 const SLOW_MODULE: &str = "import pytest\nfrom m import price\n\npytestmark = pytest.mark.slow\n\n\ndef test_p():\n    assert price(2) == 6\n";
 const SLOW_BASE: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\nclass Base:\n    pass\n\n\nclass TestP(Base):\n    def test_p(self):\n        assert price(2) == 6\n";
-const IMPORTED_BASE: &str = "from helpers import Base\nfrom m import price\n\n\nclass TestP(Base):\n    def test_p(self):\n        assert price(2) == 6\n";
 const PLAIN_BASE: &str = "from m import price\n\n\nclass Base:\n    pass\n\n\nclass TestP(Base, object):\n    def test_p(self):\n        assert price(2) == 6\n";
 const RUNSLOW_HOOK: &str = "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--runslow\", action=\"store_true\", default=False)\n\n\ndef pytest_collection_modifyitems(config, items):\n    if config.getoption(\"--runslow\"):\n        return\n    skip_slow = pytest.mark.skip(reason=\"need --runslow option to run\")\n    for item in items:\n        if \"slow\" in item.keywords:\n            item.add_marker(skip_slow)\n";
 const SKIP_ALL_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
@@ -102,11 +101,11 @@ impl Drop for ScratchDir {
 }
 
 fn classes_for(case: &Case) -> Result<Vec<String>, String> {
-    classes_in_package(case, None)
+    classes_beside(case, &[])
 }
 
-/// [`classes_for`], with `package` as the text of `tests/__init__.py`.
-fn classes_in_package(case: &Case, package: Option<&str>) -> Result<Vec<String>, String> {
+/// [`classes_for`], with more project files.
+fn classes_beside(case: &Case, beside: &[(&str, &str)]) -> Result<Vec<String>, String> {
     let root: PathBuf = std::env::temp_dir().join(format!(
         "ripr-py-selection-{}-{}-{}",
         case.label,
@@ -131,9 +130,7 @@ fn classes_in_package(case: &Case, package: Option<&str>) -> Result<Vec<String>,
     if let Some(conftest) = case.conftest {
         files.push(("conftest.py", conftest));
     }
-    if let Some(package) = package {
-        files.push(("tests/__init__.py", package));
-    }
+    files.extend_from_slice(beside);
     for (path, text) in files {
         fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
     }
@@ -194,13 +191,6 @@ fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), Strin
         case("marker-on-module", Some("-m 'not slow'"), SLOW_MODULE, None),
         // pytest applies a base class's marks to the subclass's tests.
         case("marker-on-base", Some("-m 'not slow'"), SLOW_BASE, None),
-        // A base from another module may carry the mark.
-        case(
-            "marker-unread-base",
-            Some("-m 'not slow'"),
-            IMPORTED_BASE,
-            None,
-        ),
         case("marker-required", Some("-m fast"), PLAIN, None),
         case("marker-attached", Some("-q -m'not slow'"), SLOW, None),
         case("keyword-not", Some("-k 'not test_p'"), PLAIN, None),
@@ -450,7 +440,10 @@ fn an_inherited_tests_selection_is_unevaluated() -> Result<(), String> {
             "static_unknown",
         ),
     ] {
-        let classes = classes_in_package(&case(label, addopts, consumer, None), Some(mixin))?;
+        let classes = classes_beside(
+            &case(label, addopts, consumer, None),
+            &[("tests/__init__.py", mixin)],
+        )?;
         if classes != [expected] {
             return Err(format!("{label}: expected {expected}, got {classes:?}"));
         }
@@ -536,4 +529,339 @@ fn the_effective_hook_and_its_own_list_decide_the_credit() -> Result<(), String>
     } else {
         Err(wrong.join("\n"))
     }
+}
+
+/// The hook of the `--runslow` recipe, with `body` as what it does.
+fn hook(body: &str) -> String {
+    format!(
+        "import os\n\nimport pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--runslow\", action=\"store_true\", default=False)\n\n\ndef pytest_collection_modifyitems(config, items):\n{body}"
+    )
+}
+
+/// Runs each `(label, addopts, conftest, test, beside)` and compares.
+type Row<'a> = (
+    &'a str,
+    Option<&'static str>,
+    Option<String>,
+    String,
+    &'a [(&'a str, &'a str)],
+);
+
+fn require(expected: &str, rows: &[Row<'_>]) -> Result<(), String> {
+    let mut wrong = Vec::new();
+    for (label, addopts, conftest, test, beside) in rows {
+        let mut files = beside.to_vec();
+        files.push(("tests/test_m.py", test.as_str()));
+        if let Some(conftest) = conftest {
+            files.push(("conftest.py", conftest.as_str()));
+        }
+        let classes = classes_beside(&case("followed", *addopts, PLAIN, None), &files)?;
+        if classes != [expected] {
+            wrong.push(format!("{label}: expected {expected}, got {classes:?}"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
+
+const NOT_SLOW: Option<&str> = Some("-m 'not slow'");
+const NOT_SLOW_KEYWORD: Option<&str> = Some("-k 'not slow'");
+
+/// A parametrized test of `price` with `rows`, after `before`.
+fn rows_test(before: &str, rows: &str) -> String {
+    format!(
+        "import pytest\nfrom m import price\n{before}\n\n@pytest.mark.parametrize(\"n\", {rows})\ndef test_p(n):\n    assert price(2) == 6\n"
+    )
+}
+
+/// A plain test of `price` under `decorator`, after `before`.
+fn decorated_test(before: &str, decorator: &str) -> String {
+    format!(
+        "import pytest\nfrom m import price\n{before}\n\n{decorator}\ndef test_p():\n    assert price(2) == 6\n"
+    )
+}
+
+/// A test in a class with `base`, after `before`.
+fn based_test(before: &str, base: &str) -> String {
+    format!(
+        "from m import price\n{before}\n\nclass TestP({base}):\n    def test_p(self):\n        assert price(2) == 6\n"
+    )
+}
+
+/// #18887 review: rows, base classes and decorators that give no sign of the
+/// deselected name leave the test selected. pytest runs it in each project.
+#[test]
+fn a_test_with_no_sign_of_the_name_keeps_its_credit() -> Result<(), String> {
+    let wraps = "import functools\n\n\ndef logged(f):\n    @functools.wraps(f)\n    def inner(*args):\n        return f(*args)\n\n    return inner\n";
+    let helpers: &[(&str, &str)] = &[(
+        "tests/helpers.py",
+        "ROWS = [2, 3]\n\n\nclass Base:\n    limit = 6\n",
+    )];
+    let runslow = || Some(RUNSLOW_HOOK.to_string());
+    let mut rows: Vec<Row<'_>> = Vec::new();
+    for (label, before, values) in [
+        ("rows-name", "\nROWS = [2, 3]\n", "ROWS"),
+        ("rows-range", "", "range(2, 4)"),
+        ("rows-sum", "", "[(2, 1 + 2)]"),
+        (
+            "rows-call",
+            "from decimal import Decimal\n",
+            "[Decimal(\"2\")]",
+        ),
+        ("rows-dict", "", "[{\"a\": 2}]"),
+        ("rows-imported", "from helpers import ROWS\n", "ROWS"),
+    ] {
+        rows.push((label, NOT_SLOW, None, rows_test(before, values), helpers));
+        rows.push((label, None, runslow(), rows_test(before, values), helpers));
+    }
+    for (label, before, base) in [
+        (
+            "base-async",
+            "import unittest\n",
+            "unittest.IsolatedAsyncioTestCase",
+        ),
+        (
+            "base-django",
+            "from django.test import SimpleTestCase\n",
+            "SimpleTestCase",
+        ),
+        ("base-imported", "from helpers import Base\n", "Base"),
+    ] {
+        rows.push((label, NOT_SLOW, None, based_test(before, base), helpers));
+        rows.push((
+            label,
+            NOT_SLOW_KEYWORD,
+            None,
+            based_test(before, base),
+            helpers,
+        ));
+    }
+    for (label, before, decorator) in [
+        (
+            "skip-if",
+            "import unittest\n",
+            "@unittest.skipIf(False, \"no\")",
+        ),
+        ("own-wrapper", wraps, "@logged"),
+        (
+            "settings",
+            "from hypothesis import settings\n",
+            "@settings(max_examples=5)",
+        ),
+        (
+            "freeze-time",
+            "from freezegun import freeze_time\n",
+            "@freeze_time(\"2020-01-01\")",
+        ),
+    ] {
+        rows.push((
+            label,
+            NOT_SLOW,
+            None,
+            decorated_test(before, decorator),
+            &[],
+        ));
+        rows.push((
+            label,
+            None,
+            runslow(),
+            decorated_test(before, decorator),
+            &[],
+        ));
+    }
+    rows.push((
+        "keyword-literal-rows",
+        NOT_SLOW_KEYWORD,
+        None,
+        rows_test("", "[(2, 3), (4, 5)]"),
+        &[],
+    ));
+    rows.push((
+        "keyword-text-rows",
+        NOT_SLOW_KEYWORD,
+        None,
+        rows_test("", "[\"fast\", None]"),
+        &[],
+    ));
+    require("exposed", &rows)
+}
+
+/// The other side: a row, base class or decorator that does carry the name.
+/// pytest runs no test in each project.
+#[test]
+fn a_followed_sign_of_the_name_withholds_credit() -> Result<(), String> {
+    let helpers: &[(&str, &str)] = &[(
+        "tests/helpers.py",
+        "import pytest\n\nROWS = [pytest.param(2, marks=pytest.mark.slow)]\n\n\ndef rows():\n    return ROWS\n\n\n@pytest.mark.slow\nclass Base:\n    pass\n\n\ndef heavy(f):\n    return pytest.mark.slow(f)\n",
+    )];
+    let marked =
+        "\nROW = pytest.param(2, marks=pytest.mark.slow)\n\n\ndef build():\n    return [ROW]\n";
+    let mut rows: Vec<Row<'_>> = Vec::new();
+    for (label, before, values) in [
+        ("rows-imported", "from helpers import ROWS\n", "ROWS"),
+        ("rows-imported-call", "from helpers import rows\n", "rows()"),
+        ("rows-named", marked, "[ROW]"),
+        ("rows-built", marked, "build()"),
+        ("rows-comprehension", marked, "[row for row in build()]"),
+    ] {
+        rows.push((label, NOT_SLOW, None, rows_test(before, values), helpers));
+        rows.push((
+            label,
+            None,
+            Some(RUNSLOW_HOOK.to_string()),
+            rows_test(before, values),
+            helpers,
+        ));
+    }
+    rows.push((
+        "base-imported",
+        NOT_SLOW,
+        None,
+        based_test("from helpers import Base\n", "Base"),
+        helpers,
+    ));
+    rows.push((
+        "decorator-imported",
+        NOT_SLOW,
+        None,
+        decorated_test("from helpers import heavy\n", "@heavy"),
+        helpers,
+    ));
+    rows.push((
+        "row-id-runslow",
+        None,
+        Some(RUNSLOW_HOOK.to_string()),
+        rows_test("", "[\"slow\"]"),
+        &[],
+    ));
+    for (label, values) in [
+        ("keyword-row-text", "[\"a slow one\"]"),
+        ("keyword-row-id", "[pytest.param(2, id=\"Slow\")]"),
+        ("keyword-row-imported", "ROWS"),
+    ] {
+        let before = if values == "ROWS" {
+            "from helpers import ROWS\n"
+        } else {
+            ""
+        };
+        rows.push((
+            label,
+            NOT_SLOW_KEYWORD,
+            None,
+            rows_test(before, values),
+            helpers,
+        ));
+    }
+    require("static_unknown", &rows)
+}
+
+const SLOW_SHAPES: [(&str, &str); 9] = [
+    (
+        "option-around-loop",
+        "    if not config.getoption(\"--runslow\"):\n        skip = pytest.mark.skip(reason=\"slow\")\n        for item in items:\n            if \"slow\" in item.keywords:\n                item.add_marker(skip)\n",
+    ),
+    (
+        "environment-around-loop",
+        "    if not os.environ.get(\"RIPR_TEST_UNSET\"):\n        for item in items:\n            if item.get_closest_marker(\"slow\"):\n                item.add_marker(pytest.mark.skip(reason=\"ci\"))\n",
+    ),
+    (
+        "marker-is-none",
+        "    for item in items:\n        if item.get_closest_marker(\"slow\") is None:\n            continue\n        item.add_marker(pytest.mark.skip(reason=\"slow\"))\n",
+    ),
+    (
+        "marker-is-not-none",
+        "    for item in items:\n        if item.get_closest_marker(\"slow\") is not None:\n            item.add_marker(pytest.mark.skip(reason=\"slow\"))\n",
+    ),
+    (
+        "keyword-not-in",
+        "    for item in items:\n        if \"slow\" not in item.keywords:\n            continue\n        item.add_marker(pytest.mark.skip(reason=\"slow\"))\n",
+    ),
+    (
+        "split-else",
+        "    keep = []\n    drop = []\n    for item in items:\n        if \"slow\" in item.keywords:\n            drop.append(item)\n        else:\n            keep.append(item)\n    if drop:\n        config.hook.pytest_deselected(items=drop)\n        items[:] = keep\n",
+    ),
+    (
+        "split-continue",
+        "    if config.getoption(\"--runslow\"):\n        return\n    keep, drop = [], []\n    for item in items:\n        if item.get_closest_marker(\"slow\"):\n            drop.append(item)\n            continue\n        keep.append(item)\n    items[:] = keep\n    config.hook.pytest_deselected(items=drop)\n",
+    ),
+    (
+        "split-negated",
+        "    keep = []\n    for item in items:\n        if not item.get_closest_marker(\"slow\"):\n            keep.append(item)\n    items[:] = keep\n",
+    ),
+    (
+        "comprehension",
+        "    if config.getoption(\"--runslow\"):\n        return\n    items[:] = [item for item in items if \"slow\" not in item.keywords]\n",
+    ),
+];
+
+/// #18887 review: each hook drops the tests marked `slow` and no others.
+#[test]
+fn a_hook_that_singles_out_marked_tests_leaves_the_rest() -> Result<(), String> {
+    let rows = |test: &str| -> Vec<Row<'_>> {
+        SLOW_SHAPES
+            .iter()
+            .map(|(label, body)| (*label, None, Some(hook(body)), test.to_string(), &[][..]))
+            .collect()
+    };
+    require("exposed", &rows(PLAIN))?;
+    require("static_unknown", &rows(SLOW))
+}
+
+/// Each hook looks like one of those and removes or skips the unmarked test.
+#[test]
+fn a_hook_that_drops_the_other_tests_withholds_credit() -> Result<(), String> {
+    let shapes = [
+        (
+            "marker-is-not-none-continue",
+            "    for item in items:\n        if item.get_closest_marker(\"fast\") is not None:\n            continue\n        item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "marker-iterator",
+            "    for item in items:\n        if item.iter_markers(\"slow\"):\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "split-inverted",
+            "    keep = []\n    for item in items:\n        if \"slow\" in item.keywords:\n            keep.append(item)\n    items[:] = keep\n",
+        ),
+        (
+            "split-ended-early",
+            "    keep = []\n    for item in items:\n        if \"slow\" not in item.keywords:\n            break\n        keep.append(item)\n    items[:] = keep\n",
+        ),
+        (
+            "split-run-level",
+            "    keep = []\n    for item in items:\n        if config.getoption(\"--runslow\"):\n            keep.append(item)\n    items[:] = keep\n",
+        ),
+        (
+            "split-emptied",
+            "    keep = []\n    for item in items:\n        keep.append(item)\n    keep.clear()\n    items[:] = keep\n",
+        ),
+        (
+            "split-loop-skipped",
+            "    keep = []\n    if config.getoption(\"--runslow\"):\n        for item in items:\n            keep.append(item)\n    items[:] = keep\n",
+        ),
+        (
+            "split-other-list",
+            "    keep = []\n    drop = []\n    for item in items:\n        if \"slow\" in item.keywords:\n            keep.append(item)\n        else:\n            drop.append(item)\n    items[:] = keep\n",
+        ),
+        (
+            "comprehension-inverted",
+            "    if config.getoption(\"--runslow\"):\n        return\n    items[:] = [item for item in items if \"slow\" in item.keywords]\n",
+        ),
+        (
+            "or-run-level",
+            "    for item in items:\n        if \"slow\" not in item.keywords and config.getoption(\"--runslow\"):\n            continue\n        item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "else-of-marked",
+            "    for item in items:\n        if \"slow\" in item.keywords:\n            pass\n        else:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+    ];
+    let rows: Vec<Row<'_>> = shapes
+        .iter()
+        .map(|(label, body)| (*label, None, Some(hook(body)), PLAIN.to_string(), &[][..]))
+        .collect();
+    require("static_unknown", &rows)
 }

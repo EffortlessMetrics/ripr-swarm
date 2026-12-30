@@ -184,7 +184,7 @@ pub(super) fn apply_collection_config(
                 let marks =
                     file_marks.entry(collected.clone()).or_insert_with(|| {
                         match read_source(root, &collected) {
-                            Source::Text(text) => FileMarks::parse(&collected, &text),
+                            Source::Text(text) => FileMarks::parse(root, &collected, &text),
                             Source::Missing | Source::Unreadable => FileMarks::unread(),
                         }
                     });
