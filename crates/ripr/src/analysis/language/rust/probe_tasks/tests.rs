@@ -22,7 +22,7 @@ fn an_idle_worker_takes_the_item_after_a_slow_one() -> Result<(), String> {
         if *item != ITEMS - 2 {
             return (*item, true);
         }
-        let started = started.lock().map_or(false, |started| {
+        let started = started.lock().is_ok_and(|started| {
             wake.wait_timeout_while(started, Duration::from_secs(20), |started| !*started)
                 .is_ok_and(|(started, _)| *started)
         });
