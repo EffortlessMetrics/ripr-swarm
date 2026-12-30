@@ -1,6 +1,8 @@
 pub(in crate::analysis) fn enum_variant_values(text: &str) -> Vec<String> {
     let mut values = Vec::new();
-    for token in text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')) {
+    for token in
+        text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'))
+    {
         if !token.contains("::") {
             continue;
         }
@@ -61,7 +63,7 @@ pub(in crate::analysis) fn path_value_is_constant(path: &str) -> bool {
         || qualifier
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_lowercase())
+            .is_some_and(crate::analysis::starts_value_name)
 }
 
 #[cfg(test)]
@@ -74,10 +76,10 @@ mod tests;
 pub(in crate::analysis) fn plain_enum_variant_path(text: &str) -> Option<(&str, &str)> {
     let (owner, variant) = text.trim().split_once("::")?;
     let plain = |segment: &str| {
-        segment.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        segment.starts_with(char::is_alphabetic)
             && segment
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     };
     (plain(owner) && plain(variant) && !["Self", "self", "super", "crate"].contains(&owner))
         .then_some((owner, variant))

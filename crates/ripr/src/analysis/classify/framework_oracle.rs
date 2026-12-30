@@ -277,13 +277,15 @@ fn masked(text: &str) -> String {
 }
 
 fn boundary(ch: char) -> bool {
-    !(ch.is_alphanumeric() || ch == '_')
+    !(crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn is_ident(text: &str) -> bool {
     !text.is_empty()
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
-        && text.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        && text
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// Whether `needle` appears in `text` as a whole path segment or name.
@@ -342,7 +344,7 @@ fn literal_call_sites(text: &str, callees: &[&str]) -> Vec<(String, usize)> {
             if code[..at]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             {
                 continue;
             }
@@ -450,7 +452,7 @@ fn is_literal(text: &str) -> bool {
             && !number.contains("..")
             && number
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'))
 }
 
 /// Whether masked `text` holds a closure: a `|` or `||` that opens an
@@ -677,7 +679,7 @@ fn declared_struct_double(before: &str, local: &str) -> bool {
     before.find(&marker).is_some_and(|decl| {
         let rest = before[decl + marker.len()..].trim_start();
         let name_end = rest
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(rest.len());
         rest.starts_with(|ch: char| ch.is_ascii_uppercase())
             && rest[name_end..].trim_start().starts_with('{')
@@ -689,7 +691,7 @@ fn declared_struct_double(before: &str, local: &str) -> bool {
 /// what was recorded, so it cannot notice a changed argument).
 fn is_field_access(rest: &str) -> bool {
     let end = rest
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(rest.len());
     let after = &rest[end..];
     end > 0
@@ -720,7 +722,7 @@ fn mock_closure_reads_arguments(test: &TestFact, changed_text: &str) -> bool {
             .map(|(start, _)| {
                 body[start + "expect_".len()..]
                     .chars()
-                    .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                    .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                     .collect::<String>()
             })
         else {

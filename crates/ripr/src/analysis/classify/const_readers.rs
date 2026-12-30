@@ -842,7 +842,7 @@ fn is_assigned(masked: &str, end: usize) -> bool {
 }
 
 pub(super) fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 fn code_reads(masked: &str, name: &str) -> bool {
@@ -937,7 +937,9 @@ fn format_macro_reads(body: &str, name: &str) -> bool {
                 let position = if j > 0 && chars[j - 1] == '!' {
                     let end = j - 1;
                     let mut k = end;
-                    while k > 0 && (chars[k - 1].is_alphanumeric() || chars[k - 1] == '_') {
+                    while k > 0
+                        && (crate::analysis::is_name_letter(chars[k - 1]) || chars[k - 1] == '_')
+                    {
                         k -= 1;
                     }
                     let ident: String = chars[k..end].iter().collect();
@@ -1025,7 +1027,7 @@ pub(super) fn declaration_count(masked_source: &str, name: &str) -> usize {
             let before_ok = masked_source[..at]
                 .chars()
                 .next_back()
-                .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+                .is_none_or(|c| !(crate::analysis::is_name_letter(c) || c == '_'));
             if !before_ok {
                 continue;
             }
@@ -1040,7 +1042,7 @@ pub(super) fn declaration_count(masked_source: &str, name: &str) -> usize {
                 && after_name
                     .chars()
                     .next()
-                    .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+                    .is_none_or(|c| !(crate::analysis::is_name_letter(c) || c == '_'))
             {
                 count += 1;
             }

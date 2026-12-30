@@ -186,7 +186,7 @@ impl<'a> Callbacks<'a> {
         if name.is_empty()
             || !name
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
         {
             return None;
         }

@@ -66,7 +66,7 @@ fn plain_ident(word: &str) -> bool {
     !word.is_empty()
         && word
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// `[pub] mod name` only: a module chain, no other enclosing block.

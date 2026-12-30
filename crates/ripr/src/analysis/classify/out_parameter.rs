@@ -184,7 +184,7 @@ fn name_rebound_in(body: &SyntaxNode, name: &str) -> bool {
     bound || {
         let masked = mask_comments_and_strings(&body.text().to_string());
         let words: Vec<&str> = masked
-            .split(|ch: char| !(ch == '_' || ch.is_ascii_alphanumeric()))
+            .split(|ch: char| !(ch == '_' || crate::analysis::is_name_letter(ch)))
             .filter(|word| !word.is_empty())
             .collect();
         words
@@ -725,7 +725,7 @@ pub(in crate::analysis) fn workspace_macro_names(index: &RustIndex) -> Vec<Strin
             let name: String = after
                 .trim_start()
                 .chars()
-                .take_while(|ch| *ch == '_' || ch.is_ascii_alphanumeric())
+                .take_while(|ch| *ch == '_' || crate::analysis::is_name_letter(ch))
                 .collect();
             if !name.is_empty() {
                 names.push(name);
@@ -1408,14 +1408,14 @@ fn compact(text: &str) -> String {
 fn is_plain_ident(text: &str) -> bool {
     text.chars()
         .next()
-        .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+        .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
         && text
             .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
 }
 
 fn is_word_byte(byte: u8) -> bool {
-    byte == b'_' || byte.is_ascii_alphanumeric()
+    byte == b'_' || (byte.is_ascii_alphanumeric() || !byte.is_ascii())
 }
 
 fn word_positions<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {

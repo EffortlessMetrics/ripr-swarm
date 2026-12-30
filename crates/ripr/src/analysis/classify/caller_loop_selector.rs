@@ -204,13 +204,15 @@ fn masked(text: &str) -> String {
 }
 
 fn boundary(ch: char) -> bool {
-    !(ch.is_alphanumeric() || ch == '_')
+    !(crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn is_ident(text: &str) -> bool {
     !text.is_empty()
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
-        && text.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        && text
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// Offsets where `name` appears as a whole identifier.
@@ -364,7 +366,7 @@ fn caller_loop(code: &str, owner: &str, file_source: &str, start_line: usize) ->
         }
         // A caller-local binding of a bound's name shadows the file-level const.
         let shadowed = range
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .filter(|name| is_ident(name))
             .any(|name| binds(code, name));
         if shadowed {
@@ -482,7 +484,7 @@ fn iterator_type(
     let name: String = after
         .trim_start()
         .chars()
-        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect();
     is_ident(&name).then_some(name)
 }

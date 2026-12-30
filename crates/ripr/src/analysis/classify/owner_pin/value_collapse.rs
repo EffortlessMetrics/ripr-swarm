@@ -147,7 +147,7 @@ pub(super) fn bare_owner_call<'a>(operand: &'a str, name: &str) -> Option<&'a st
         || (qualifier.ends_with("::")
             && qualifier
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'));
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'));
     operand.get(qualifier.len()..).filter(|_| path_only)
 }
 
@@ -221,7 +221,7 @@ fn names_collapsing_call(masked: &str) -> bool {
     let bytes = masked.as_bytes();
     let mut start = None;
     for (index, byte) in bytes.iter().enumerate() {
-        let word = byte.is_ascii_alphanumeric() || *byte == b'_';
+        let word = (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_';
         match (start, word) {
             (None, true) => start = Some(index),
             (Some(from), false) => {

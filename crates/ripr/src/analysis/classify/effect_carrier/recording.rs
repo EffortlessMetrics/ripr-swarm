@@ -30,7 +30,9 @@ fn text(node: &impl AstNode) -> String {
 fn ident(value: &str) -> bool {
     !value.is_empty()
         && !value.starts_with(|c: char| c.is_ascii_digit())
-        && value.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .all(|c| c == '_' || crate::analysis::is_name_letter(c))
 }
 fn function(body: &str) -> Option<ast::Fn> {
     parse_clean_source_file(body)?

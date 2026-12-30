@@ -319,7 +319,7 @@ fn names_only_constants(text: &str) -> bool {
             // Skip a numeric literal with its suffix (`255u64`, `0xff`).
             if ch.is_ascii_digit() {
                 while index < chars.len()
-                    && (chars[index].1.is_alphanumeric() || chars[index].1 == '_')
+                    && (crate::analysis::is_name_letter(chars[index].1) || chars[index].1 == '_')
                 {
                     index += 1;
                 }
@@ -329,7 +329,9 @@ fn names_only_constants(text: &str) -> bool {
             continue;
         }
         let mut end = index;
-        while end < chars.len() && (chars[end].1.is_alphanumeric() || chars[end].1 == '_') {
+        while end < chars.len()
+            && (crate::analysis::is_name_letter(chars[end].1) || chars[end].1 == '_')
+        {
             end += 1;
         }
         let stop = chars.get(end).map_or(masked.len(), |(offset, _)| *offset);
@@ -359,8 +361,8 @@ fn mentions_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(start, _)| {
         let before = text[..start].chars().next_back();
         let after = text[start + word.len()..].chars().next();
-        !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
-            && !after.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+        !before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            && !after.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     })
 }
 
@@ -399,7 +401,7 @@ fn remove_path_prefix(text: &str, prefix: &str) -> String {
         let boundary = !rest[..at]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == ':');
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':');
         out.push_str(&rest[..at]);
         if !boundary {
             out.push_str(prefix);
@@ -698,7 +700,7 @@ fn is_simple_identifier(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
 }
 

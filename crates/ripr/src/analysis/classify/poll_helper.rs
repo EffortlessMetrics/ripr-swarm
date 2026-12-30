@@ -79,7 +79,7 @@ pub(super) fn strip_helper_call<'a>(
     }
     let operand = operand.trim();
     let masked = mask_comments_and_strings(operand);
-    let name_end = masked.find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))?;
+    let name_end = masked.find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))?;
     if !helpers.contains(&operand[..name_end]) {
         return None;
     }
@@ -418,7 +418,7 @@ fn tokenize(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut word = String::new();
     for ch in text.chars() {
-        if ch.is_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             word.push(ch);
             continue;
         }
@@ -468,7 +468,9 @@ fn matches_template(tokens: &[String], template: &[String]) -> bool {
     for (token, expected) in tokens.iter().zip(template) {
         if expected.starts_with("PH_") {
             if token.starts_with(|ch: char| ch.is_ascii_digit())
-                || !token.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                || !token
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             {
                 return false;
             }

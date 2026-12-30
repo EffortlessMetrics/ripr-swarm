@@ -1389,7 +1389,7 @@ fn formatted_value(operand: &ast::Expr) -> Option<ast::Expr> {
             }
             let name = inner.trim().strip_prefix("\"{")?.strip_suffix("}\"")?;
             name.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .all(|byte| byte.is_ascii_alphanumeric() || !byte.is_ascii() || byte == b'_')
                 .then(|| parse_expression(name))?
         }
         _ => None,

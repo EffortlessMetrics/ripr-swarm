@@ -163,7 +163,9 @@ fn bare_identifier(operand: &str) -> Option<&str> {
     }
     let identifier = !rest.is_empty()
         && !rest.starts_with(|ch: char| ch.is_ascii_digit())
-        && rest.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        && rest
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !matches!(rest, "self" | "true" | "false");
     identifier.then_some(rest)
 }
@@ -173,7 +175,7 @@ fn words(masked: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut start = None;
     for (index, ch) in masked.char_indices() {
-        let word = ch.is_alphanumeric() || ch == '_';
+        let word = crate::analysis::is_name_letter(ch) || ch == '_';
         match (word, start) {
             (true, None) => start = Some(index),
             (false, Some(begin)) => {
@@ -194,9 +196,9 @@ fn words(masked: &str) -> Vec<(usize, usize)> {
 /// `x.check(..)`, `m::check(..)`, `check!(..)` or `fn check(..)`).
 fn free_call_open(masked: &str, start: usize, end: usize) -> Option<usize> {
     let before = masked[..start].trim_end();
-    let after_fn = before
-        .strip_suffix("fn")
-        .is_some_and(|rest| !rest.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_'));
+    let after_fn = before.strip_suffix("fn").is_some_and(|rest| {
+        !rest.ends_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+    });
     if before.ends_with(['.', ':']) || after_fn {
         return None;
     }

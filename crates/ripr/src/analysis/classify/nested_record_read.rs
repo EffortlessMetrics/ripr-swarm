@@ -95,7 +95,7 @@ fn field_initializer(expression: &str) -> Option<(&str, &str)> {
     let plain = !field.is_empty()
         && field
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
         && !field.starts_with(|first: char| first.is_ascii_digit());
     plain.then_some((field, rest.trim()))
 }

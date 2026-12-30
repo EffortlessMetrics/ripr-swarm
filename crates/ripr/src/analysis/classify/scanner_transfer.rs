@@ -226,7 +226,7 @@ fn normalize_state_token(text: &str) -> Option<String> {
     if trimmed.contains("::")
         && trimmed
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
     {
         return Some(trimmed.to_string());
     }

@@ -965,7 +965,7 @@ fn substitute(text: &str, bindings: &BTreeMap<String, String>) -> Option<String>
         out.push_str(rest.get(..at)?);
         let after = rest.get(at + 1..)?;
         let end = after
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(after.len());
         out.push_str(bindings.get(after.get(..end)?)?);
         rest = after.get(end..)?;
@@ -983,8 +983,9 @@ fn tokens(node: &SyntaxNode) -> Vec<String> {
         .filter(|token| !token.kind().is_trivia())
     {
         let text = token.text();
-        if text.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '"' || ch == '\'')
-        {
+        if text.starts_with(|ch: char| {
+            crate::analysis::is_name_letter(ch) || ch == '_' || ch == '"' || ch == '\''
+        }) {
             out.push(text.to_string());
         } else {
             out.extend(text.chars().map(String::from));
@@ -1002,7 +1003,9 @@ fn idents(node: &SyntaxNode) -> BTreeSet<String> {
 
 fn is_ident(token: &str) -> bool {
     token.starts_with(|ch: char| ch.is_alphabetic() || ch == '_')
-        && token.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        && token
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// Whether a pattern inside `node` binds `name` (a `let`, closure parameter

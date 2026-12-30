@@ -1095,7 +1095,7 @@ fn qualified_annotation_names(
             !segment.is_empty()
                 && segment
                     .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
+                    .all(|character| crate::analysis::is_name_letter(character) || character == '_')
         })
         || last != ty
     {
@@ -1284,7 +1284,7 @@ fn returned_may_run_override_at(
         if let Some(rest) = ty.strip_prefix('\'') {
             ty = rest
                 .trim_start_matches(|character: char| {
-                    character.is_alphanumeric() || character == '_'
+                    crate::analysis::is_name_letter(character) || character == '_'
                 })
                 .trim_start();
         }
@@ -1477,7 +1477,9 @@ fn trait_qualified_receiver<'t>(
     }
     let name_end = at
         + text[at..]
-            .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+            .find(|character: char| {
+                !(crate::analysis::is_name_letter(character) || character == '_')
+            })
             .unwrap_or(text.len() - at);
     let (start, end) = first_argument_span(text, name_end)?;
     let mut argument = text[start..end].trim();
@@ -1503,7 +1505,7 @@ fn trait_qualified_receiver<'t>(
         !part.is_empty()
             && part
                 .chars()
-                .all(|character| character.is_alphanumeric() || character == '_')
+                .all(|character| crate::analysis::is_name_letter(character) || character == '_')
             && !part.starts_with(|character: char| character.is_ascii_digit())
     };
     if plain(argument) {
@@ -1511,7 +1513,7 @@ fn trait_qualified_receiver<'t>(
     }
     // `v[0]` or `h.s`: a plain local followed by an index or field.
     let head_len = argument
-        .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .find(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .unwrap_or(argument.len());
     let rest = &argument[head_len..];
     // A named or tuple field (`h.s`, `p.0`).
@@ -1520,7 +1522,7 @@ fn trait_qualified_receiver<'t>(
             !part.is_empty()
                 && part
                     .chars()
-                    .all(|character| character.is_alphanumeric() || character == '_')
+                    .all(|character| crate::analysis::is_name_letter(character) || character == '_')
         })
     });
     let indexed = rest.starts_with('[') && rest.ends_with(']');
@@ -1613,7 +1615,9 @@ fn call_on_override_value(
     let tail_start = receiver
         .char_indices()
         .rev()
-        .take_while(|&(_, character)| character.is_alphanumeric() || character == '_')
+        .take_while(|&(_, character)| {
+            crate::analysis::is_name_letter(character) || character == '_'
+        })
         .last()
         .map_or(receiver.len(), |(start, _)| start);
     if !receiver[tail_start..].is_ascii() {
@@ -1726,7 +1730,7 @@ fn item_named(name: &str, index: &RustIndex) -> bool {
                     let rest = masked[at + keyword.len()..].trim_start();
                     let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
                     rest.strip_prefix(name).is_some_and(|tail| {
-                        !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                        !tail.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
                     })
                 })
             })
@@ -1840,7 +1844,7 @@ fn strip_block_label(expr: &str) -> &str {
         return expr;
     };
     let label_end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .unwrap_or(rest.len());
     rest[label_end..]
         .trim_start()
@@ -1860,8 +1864,9 @@ fn mentions_let_of(body: &str, name: &str) -> bool {
                 .strip_prefix("mut")
                 .filter(|tail| tail.starts_with(char::is_whitespace))
                 .map_or(rest, str::trim_start);
-            rest.strip_prefix(name)
-                .is_some_and(|tail| !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+            rest.strip_prefix(name).is_some_and(|tail| {
+                !tail.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+            })
         }
     })
 }
@@ -2296,7 +2301,7 @@ fn ends_in_owned_construction(text: &str, base: &str, index: &RustIndex) -> bool
     let path_start = before
         .char_indices()
         .rev()
-        .find(|&(_, ch)| !(ch.is_alphanumeric() || ch == '_' || ch == ':'))
+        .find(|&(_, ch)| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'))
         .map_or(0, |(at, ch)| at + ch.len_utf8());
     if open_byte == b'(' && path_start == before.len() {
         return grouping_holds_an_owned_value(&text[open + 1..close], base, index);
@@ -2385,7 +2390,7 @@ fn owned_path_names(returned: &str, base: &str) -> bool {
     !path.is_empty()
         && path
             .chars()
-            .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == ':')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
         && path.rsplit("::").next() == Some(base)
 }
 
@@ -2500,7 +2505,7 @@ fn declared_count(name: &str, index: &RustIndex) -> usize {
                 }
                 let rest = masked[at + keyword.len()..].trim_start();
                 if rest.strip_prefix(name).is_some_and(|tail| {
-                    !tail.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                    !tail.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
                 }) {
                     count += 1;
                 }

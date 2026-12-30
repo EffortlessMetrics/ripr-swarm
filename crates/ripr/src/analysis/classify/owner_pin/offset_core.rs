@@ -230,7 +230,7 @@ fn std_sequence_source(ty: &str, source: &str, type_unbound: &dyn Fn(&str) -> bo
     let rest = rest.trim_start();
     let rest = match rest.strip_prefix('\'') {
         Some(lifetime) => lifetime
-            .trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+            .trim_start_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
             .trim_start(),
         None => rest,
     };
@@ -279,7 +279,7 @@ fn strip_references(ty: &str) -> &str {
         let rest = rest.trim_start();
         let rest = match rest.strip_prefix('\'') {
             Some(lifetime) => lifetime
-                .trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+                .trim_start_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
                 .trim_start(),
             None => rest,
         };
@@ -544,10 +544,10 @@ fn matching(text: &str, open: usize) -> Option<usize> {
 }
 
 fn is_identifier(text: &str) -> bool {
-    text.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+    text.starts_with(|ch: char| ch.is_alphabetic() || ch == '_')
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 #[cfg(test)]
