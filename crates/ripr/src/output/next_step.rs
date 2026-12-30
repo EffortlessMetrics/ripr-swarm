@@ -85,6 +85,14 @@ pub(crate) fn reconcile_next_step(finding: &Finding) -> String {
     )
 }
 
+/// The caller search stopped before it covered every candidate file.
+/// A wider run can resolve this limit without editing any tests.
+pub(crate) fn partial_reach_search(finding: &Finding) -> bool {
+    finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustTransitiveReachUnresolved)
+        && limitation_detail(finding, crate::domain::LIMITATION_ANALYZER_ROUTE_PREFIX)
+            == Some("analysis/workspace/select")
+}
+
 /// Evidence-specific guidance for a named unresolved edge. This changes only
 /// the explanation; it neither clears the limitation nor admits a repair.
 pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
@@ -105,6 +113,11 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
         return None;
     }
     let detail = |prefix: &str| limitation_detail(finding, prefix);
+    // A partial search can be retried with a wider index. Keep its scope
+    // and rerun instructions instead of describing a known helper path.
+    if partial_reach_search(finding) {
+        return Some(step.clone());
+    }
     // The proc-macro abstention names its own cause and next step; the helper
     // path retained beside it must not offer a second explanation (#15309).
     if finding
@@ -177,7 +190,9 @@ pub(crate) fn analyzer_limitation_guidance(finding: &Finding) -> Option<String> 
 /// not. False when the guidance names a direct test that ripr can read
 /// (#18998): there a co-located test is the right advice.
 pub(crate) fn tests_cannot_close_limitation(finding: &Finding) -> bool {
-    analyzer_limitation_guidance(finding).is_some() && direct_test_route(finding).is_none()
+    !partial_reach_search(finding)
+        && analyzer_limitation_guidance(finding).is_some()
+        && direct_test_route(finding).is_none()
 }
 
 #[cfg(test)]
