@@ -155,13 +155,13 @@ const ROWS: &[Row] = &[
         ["n * 2", "n + 2"],
         "const STEP: u64 = 5;\n        assert_eq!(F(STEP), 10);",
     ),
-    // The assertion reads the file's `TWO`, not the one of the block above it.
+    // The assertion reads the file's `SIDE`, not the one of the block above it.
     (
         Apart,
         "(n: u64) -> u64",
         "@",
         ["n * 3", "n + 2"],
-        "{\n            const TWO: u64 = 1;\n            let _ = TWO;\n        }\n        assert_eq!(F(TWO), 4);",
+        "{\n            const SIDE: u64 = 1;\n            let _ = SIDE;\n        }\n        assert_eq!(F(SIDE), 4);",
     ),
     (
         Alike,
@@ -195,6 +195,7 @@ const ROWS: &[Row] = &[
 ];
 
 const CONSTANTS: &str = "pub const TWO: u64 = 2;
+pub const SIDE: u64 = 2;
 pub const STEP: u64 = 3;
 pub const LIMIT: u64 = 5;
 pub const LEN: &str = \"ab\";
