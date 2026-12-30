@@ -34,14 +34,15 @@ use super::source_utils::{is_test_file, normalized_path};
 use super::{PythonOwner, PythonTest};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextSize;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// Definitions followed for one changed function, and files read for all of
-/// them. Past either the finding keeps `no_static_path`.
+/// Definitions followed for one changed function and for all of them, and files
+/// read for all of them. Past any of these the finding keeps `no_static_path`.
 const MAX_PLACES: usize = 4_000;
+const MAX_RUN_PLACES: usize = 12_000;
 const MAX_MODULES: usize = 1_500;
 
 /// The test file and the name it uses.
@@ -142,6 +143,10 @@ pub(super) struct CallerReachIndex<'a> {
     /// Files that define pytest fixtures.
     fixture_files: Vec<&'a PathBuf>,
     read: RefCell<HashMap<PathBuf, Rc<ModuleNames>>>,
+    /// Places that an earlier search followed to the end without a test.
+    dead_ends: RefCell<HashSet<Place>>,
+    /// Places followed so far, for all owners.
+    followed: Cell<usize>,
 }
 
 impl<'a> CallerReachIndex<'a> {
@@ -200,6 +205,8 @@ impl<'a> CallerReachIndex<'a> {
             importers,
             fixture_files,
             read: RefCell::default(),
+            dead_ends: RefCell::default(),
+            followed: Cell::new(0),
         }
     }
 
@@ -243,7 +250,18 @@ impl<'a> CallerReachIndex<'a> {
         let mut seen: Seen = HashMap::from([(start.clone(), None)]);
         let mut queue = VecDeque::from([start]);
         let words = path_words(&owner.file);
+        // Whether what was found holds however a later search gets here: no
+        // test was passed over for a patched name on the way, and no class for
+        // a method it replaces.
+        let mut settled = true;
         while let Some(place) = queue.pop_front() {
+            if self.dead_ends.borrow().contains(&place) {
+                continue;
+            }
+            if self.followed.get() >= MAX_RUN_PLACES {
+                return None;
+            }
+            self.followed.set(self.followed.get() + 1);
             let mut tests = Vec::new();
             // Methods the same object runs on the way: a subclass that replaces
             // one runs its own.
@@ -253,12 +271,18 @@ impl<'a> CallerReachIndex<'a> {
                 own.extend(from.member.clone());
                 at = seen.get(from).and_then(Option::as_ref);
             }
+            settled &= own.len() <= 1;
             for next in self.users(&place, &own)? {
                 match next {
                     // A test that names the owner itself is the related-test
                     // graph's to read.
                     User::Test(file, named) => {
-                        if !place.owner && !self.replaces(&file, &place, &seen) {
+                        if place.owner {
+                            continue;
+                        }
+                        if self.replaces(&file, &place, &seen) {
+                            settled = false;
+                        } else {
                             tests.push((file, named));
                         }
                     }
@@ -288,6 +312,10 @@ impl<'a> CallerReachIndex<'a> {
                     test_file,
                 });
             }
+        }
+        if settled {
+            let ends = seen.into_keys().filter(|place| !place.owner);
+            self.dead_ends.borrow_mut().extend(ends);
         }
         None
     }

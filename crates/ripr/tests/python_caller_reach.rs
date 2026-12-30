@@ -20,6 +20,17 @@ impl Drop for Project {
 /// The class of the finding on the line that reads `NEW`, what it says is
 /// missing, and how many tests it relates.
 fn finding(files: &[(&str, &str)]) -> Result<(ExposureClass, String, usize), String> {
+    let (_, class, missing, related) = findings(files)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("no finding for the changed line of {files:?}"))?;
+    Ok((class, missing, related))
+}
+
+/// The same with its file, for the first line that reads `NEW` in each file.
+type Found = (PathBuf, ExposureClass, String, usize);
+
+fn findings(files: &[(&str, &str)]) -> Result<Vec<Found>, String> {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let project = Project(std::env::temp_dir().join(format!(
         "ripr-py-caller-reach-{}-{}",
@@ -41,9 +52,9 @@ fn finding(files: &[(&str, &str)]) -> Result<(ExposureClass, String, usize), Str
         {
             let old = line.replace("NEW", "OLD");
             let at = index + 1;
-            diff = format!(
+            diff.push_str(&format!(
                 "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{at} +{at} @@\n-{old}\n+{line}\n"
-            );
+            ));
         }
     }
     let patch = root.join("change.diff");
@@ -58,16 +69,19 @@ fn finding(files: &[(&str, &str)]) -> Result<(ExposureClass, String, usize), Str
         },
         &config,
     )?;
-    let found = report
+    Ok(report
         .findings
         .iter()
-        .find(|finding| finding.probe.expression.contains("NEW"))
-        .ok_or_else(|| format!("no finding for the changed line of {files:?}"))?;
-    Ok((
-        found.class.clone(),
-        found.missing.join(" "),
-        found.related_tests.len(),
-    ))
+        .filter(|finding| finding.probe.expression.contains("NEW"))
+        .map(|finding| {
+            (
+                finding.probe.location.file.clone(),
+                finding.class.clone(),
+                finding.missing.join(" "),
+                finding.related_tests.len(),
+            )
+        })
+        .collect())
 }
 
 const REDUCERS: &str = "def dot(left, right):\n    return left + \"NEW\" + right\n";
@@ -712,5 +726,49 @@ fn a_function_no_tested_code_names_keeps_no_test_path() -> Result<(), String> {
         assert_eq!(class, ExposureClass::NoStaticPath, "{name}: {missing}");
         assert!(!missing.contains("leads to it"), "{name}: {missing}");
     }
+    Ok(())
+}
+
+/// One run keeps where a search ended without a test. A search that passed a
+/// test over, because that test patches a name on the way, proves nothing for
+/// the next function.
+#[test]
+fn a_test_passed_over_for_one_function_is_still_found_for_the_next() -> Result<(), String> {
+    let table = "import middle\n\nTABLE = {\"run\": middle.middle}\n\n\ndef top(name):\n    return TABLE[name]()\n";
+    let low = "def low():\n    return \"NEW low\"\n";
+    let middle = "import low\n\n\ndef middle():\n    return low.low() + \"NEW\"\n";
+    let test = |patched: &str| {
+        format!(
+            "from unittest import mock\n\nfrom table import top\n\n\ndef test_top():\n    with mock.patch(\"{patched}\", lambda: \"\"):\n        assert top(\"run\") == \"NEW\"\n"
+        )
+    };
+    let classes = |patched: &str| -> Result<Vec<(String, ExposureClass)>, String> {
+        let test = test(patched);
+        let mut found: Vec<_> = findings(&[
+            ("low.py", low),
+            ("middle.py", middle),
+            ("table.py", table),
+            ("tests/test_top.py", &test),
+        ])?
+        .into_iter()
+        .map(|(file, class, ..)| (file.display().to_string(), class))
+        .collect();
+        found.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(found)
+    };
+    let expected = |low, middle| {
+        vec![
+            ("low.py".to_string(), low),
+            ("middle.py".to_string(), middle),
+        ]
+    };
+    assert_eq!(
+        classes("low.low")?,
+        expected(ExposureClass::NoStaticPath, ExposureClass::StaticUnknown)
+    );
+    assert_eq!(
+        classes("other.name")?,
+        expected(ExposureClass::StaticUnknown, ExposureClass::StaticUnknown)
+    );
     Ok(())
 }
