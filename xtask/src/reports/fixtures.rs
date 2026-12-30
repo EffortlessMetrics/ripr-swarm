@@ -2104,6 +2104,7 @@ fn compare_golden_with(
             &normalized_expected,
             &normalized_actual,
         );
+    let without_ids = row_ids::as_blessed(surface, &normalized_expected, &normalized_actual);
     Ok(GoldenComparison {
         surface,
         expected: expected.to_path_buf(),
@@ -2111,15 +2112,16 @@ fn compare_golden_with(
         matches: aliased
             || normalized_expected == normalized_actual
             || (allow_wording_migrations
-                && undecided_preview_state::matches_after_migration(
-                    surface,
-                    &normalized_expected,
-                    &row_ids::as_blessed(surface, &normalized_expected, &normalized_actual),
-                )),
+                && (normalized_expected == without_ids
+                    || undecided_preview_state::matches_after_migration(
+                        surface,
+                        &normalized_expected,
+                        &without_ids,
+                    ))),
         first_difference: if allow_wording_migrations {
             first_line_difference(
                 &wording_migrations::in_current_wording(surface, &normalized_expected),
-                &row_ids::as_blessed(surface, &normalized_expected, &normalized_actual),
+                &without_ids,
             )
         } else {
             first_line_difference(&normalized_expected, &normalized_actual)
