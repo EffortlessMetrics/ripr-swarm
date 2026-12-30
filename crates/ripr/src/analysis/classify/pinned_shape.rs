@@ -14,9 +14,7 @@
 //! - **returned tuple**: the changed line is in the tuple the owner returns,
 //!   and the test checks its parts one by one after taking it apart;
 //! - **returned receiver**: the changed statement is a method call on a value
-//!   the owner then returns (`v.sort_by_key(..); v`), or a `write!` or
-//!   `writeln!` into it (`write!(out, "{}", line.trim()).unwrap(); out`,
-//!   #20889);
+//!   the owner then returns (`v.sort_by_key(..); v`);
 //! - **let-else exit**: the changed line is the early exit of a `let ... else`,
 //!   whose pattern the pinned input decides;
 //! - **accumulated local**: the changed statement adds into a zero-initialized
@@ -47,9 +45,6 @@ use ra_ap_syntax::{
 use std::ops::Range;
 
 mod propagated_error;
-mod written_local;
-
-use written_local::{changed_effect, write_destination};
 
 const LIMIT: StaticLimitKind = StaticLimitKind::RustPinnedShapeUnresolved;
 const FIRST_UNRESOLVED_EDGE: &str =
@@ -663,7 +658,8 @@ fn unread_shape(body: &str, line_index: usize, family: &ProbeFamily) -> Option<S
             let returned = path_ident(&tail)?;
             let statements: Vec<ast::Stmt> = list.statements().collect();
             let at = statements.iter().position(|statement| {
-                changed_effect(statement).is_some_and(|expr| overlaps(expr.syntax()))
+                matches!(statement, ast::Stmt::ExprStmt(expr)
+                    if expr.expr().is_some_and(|expr| overlaps(expr.syntax())))
             })?;
             // A later `let` or assignment gives the tail a different value.
             let rebound = statements[at + 1..].iter().any(|statement| {
@@ -681,14 +677,16 @@ fn unread_shape(body: &str, line_index: usize, family: &ProbeFamily) -> Option<S
             if rebound {
                 return None;
             }
-            let changed = changed_effect(&statements[at])?;
-            let written = match &changed {
-                ast::Expr::MethodCallExpr(call) => path_ident(&call.receiver()?),
-                _ => None,
-            }
-            .or_else(|| write_destination(&changed))?;
-            (written == returned && !has_other_exit(block.syntax()))
-                .then_some(Shape::ReturnedReceiver)
+            let ast::Stmt::ExprStmt(statement) = &statements[at] else {
+                return None;
+            };
+            let changed = statement.expr()?;
+            let ast::Expr::MethodCallExpr(call) = changed else {
+                return None;
+            };
+            (path_ident(&call.receiver()?).as_deref() == Some(returned.as_str())
+                && !has_other_exit(block.syntax()))
+            .then_some(Shape::ReturnedReceiver)
         }
         _ => None,
     }

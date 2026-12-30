@@ -456,9 +456,7 @@ fn gate_is_provably_true(predicate: &str, defaults: &BTreeSet<String>) -> bool {
 /// of `doctest` as the build's own flag (#8780). `None` defaults (no readable
 /// manifest), a `cfg_attr`, a negation, a target or custom atom and
 /// unparsable text all answer false, except the negation of a WebAssembly
-/// target on a native host build (#17399, [`NATIVE_HOST_TEST_BUILD`]). There an
-/// outer `cfg_attr` under a WebAssembly target applies nothing, so it is
-/// settled as well (#20686).
+/// target on a native host build (#17399, [`NATIVE_HOST_TEST_BUILD`]).
 pub(crate) fn test_gate_is_default_enabled(
     attribute: &str,
     defaults: Option<&BTreeSet<String>>,
