@@ -4,8 +4,8 @@
 //! test is evaluated whole for each call (`condition_truth.rs`, #20393).
 
 use super::{
-    BoundaryActivation, CallRow, PythonAssertionFocus, PythonBoundaryEvidence, PythonOwner,
-    PythonRelatedCandidate, PythonTest, ValueContext, ValueFact, candidate_call_rows,
+    BoundaryActivation, CallRow, CaseReading, PythonAssertionFocus, PythonBoundaryEvidence,
+    PythonOwner, PythonRelatedCandidate, PythonTest, ValueContext, ValueFact, candidate_call_rows,
     literal_value, strong_owner_call_rows_with_gaps, unrebound_constants,
 };
 use crate::analysis::language::python::{
@@ -245,7 +245,15 @@ pub(in crate::analysis::language::python) fn whole_condition_gap(
     let constants = unrebound_constants(owner, candidates);
     let mut calls = (Vec::new(), false);
     for candidate in candidates {
-        let (rows, gaps, _) = candidate_call_rows(owner, &constants, candidate, false, 0, false);
+        let (rows, gaps, _) = candidate_call_rows(
+            owner,
+            &constants,
+            candidate,
+            false,
+            0,
+            false,
+            CaseReading::All,
+        );
         calls.0.extend(rows);
         calls.1 |= gaps;
     }
