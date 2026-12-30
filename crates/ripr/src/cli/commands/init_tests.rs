@@ -183,8 +183,8 @@ fn temp_root(name: &str) -> Result<PathBuf, String> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let root =
-        std::env::temp_dir().join(format!("ripr-init-{name}-{}-{stamp}", std::process::id()));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-init-{name}-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
 }
