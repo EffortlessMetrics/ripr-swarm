@@ -1099,6 +1099,9 @@ fn imported_anyhow_wrapper_forwards_unless_anyhow_is_rebound() -> Result<(), Str
         "use {anyhow::anyhow, std::path::Path};",
         "use {anyhow::{anyhow, Result}};",
         "use {anyhow, anyhow::anyhow};",
+        // #21534: `#[macro_use]` of an audited release imports its own
+        // `anyhow!` and no trusted name.
+        "#[macro_use]\nextern crate anyhow;",
     ] {
         let (source, diff, line) = with_prelude(prelude)?;
         for family in ["predicate", "return_value"] {
@@ -1132,7 +1135,16 @@ fn imported_anyhow_wrapper_forwards_unless_anyhow_is_rebound() -> Result<(), Str
             "use {anyhow::anyhow, std::path::Path};",
         ),
         ("glob import", AUDITED, "use anyhow::*;"),
-        ("macro_use", AUDITED, "#[macro_use]\nextern crate anyhow;"),
+        (
+            "macro_use of an unaudited release",
+            &[("anyhow", "1.0.99")][..],
+            "#[macro_use]\nextern crate anyhow;",
+        ),
+        (
+            "macro_use beside a module that rebinds it",
+            AUDITED,
+            "#[macro_use]\nextern crate anyhow;\n#[macro_use]\nmod m { macro_rules! anyhow { ($($t:tt)*) => { return 5 }; } }",
+        ),
         (
             "grouped self import",
             AUDITED,

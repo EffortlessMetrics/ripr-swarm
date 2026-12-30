@@ -33,7 +33,7 @@ use super::module_constants::{
 use super::module_value::REFLECTIVE_SPELLINGS;
 use super::related_tests::{
     HelperOwnerCallCandidate, PythonRelatedCandidate, PythonRelationKind,
-    helper_owner_is_unique_top_level_function,
+    helper_owner_is_unique_top_level_function, module_bindings_enumerated,
 };
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
@@ -200,6 +200,7 @@ fn table_reader_indexes(
         if let Some(at) = owners.iter().position(|candidate| {
             candidate.file == owner.file
                 && candidate.name == name.as_str()
+                && module_bindings_enumerated(candidate)
                 && helper_owner_is_unique_top_level_function(candidate, owners)
         }) {
             readers.push(at);
