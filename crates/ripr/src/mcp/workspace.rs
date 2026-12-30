@@ -933,7 +933,14 @@ impl Snapshot {
             .findings
             .iter()
             .filter(|finding| !withheld_ids.contains(finding.id.as_str()))
-            .map(|finding| GapItem::from_finding_admitted(finding, &output.root, admission))
+            .map(|finding| {
+                GapItem::from_finding_admitted(
+                    finding,
+                    &output.root,
+                    admission,
+                    outcome.changed_lines.as_ref(),
+                )
+            })
             .collect::<Result<Vec<_>, String>>()
             .map_err(|error| {
                 AttemptFailure::new(
