@@ -193,10 +193,12 @@ impl Drop for RunMemoScope {
             memo.depth = memo.depth.saturating_sub(1);
             if memo.depth == 0 {
                 memo.entries.clear();
-                crate::analysis::committed_source::clear_ignored_directory_prefix_command_cache();
-                crate::analysis::workspace::clear_command_walk_prune_cache();
             }
         });
+        if !scope_active() {
+            crate::analysis::committed_source::clear_ignored_directory_prefix_command_cache();
+            crate::analysis::workspace::clear_command_walk_prune_cache();
+        }
     }
 }
 
