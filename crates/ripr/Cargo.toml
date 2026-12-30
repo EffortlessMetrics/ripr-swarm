@@ -589,6 +589,7 @@ test = [
   { name = "typescript_argument_boundary", path = "tests/typescript_argument_boundary.rs", test = false },
   { name = "typescript_argument_shape_guard", path = "tests/typescript_argument_shape_guard.rs", test = false },
   { name = "typescript_assigned_function_body", path = "tests/typescript_assigned_function_body.rs", test = false },
+  { name = "typescript_attached_functions", path = "tests/typescript_attached_functions.rs", test = false },
   { name = "typescript_ava_serial_registration", path = "tests/typescript_ava_serial_registration.rs", test = false },
   { name = "typescript_ava_snapshot", path = "tests/typescript_ava_snapshot.rs", test = false },
   { name = "typescript_block_comment_line_structure", path = "tests/typescript_block_comment_line_structure.rs", test = false },

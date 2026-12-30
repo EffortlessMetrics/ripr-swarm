@@ -36,6 +36,8 @@ mod typescript_argument_boundary;
 mod typescript_argument_shape_guard;
 #[path = "typescript_assigned_function_body.rs"]
 mod typescript_assigned_function_body;
+#[path = "typescript_attached_functions.rs"]
+mod typescript_attached_functions;
 #[path = "typescript_ava_serial_registration.rs"]
 mod typescript_ava_serial_registration;
 #[path = "typescript_ava_snapshot.rs"]

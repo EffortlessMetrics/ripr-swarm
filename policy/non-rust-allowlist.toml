@@ -1191,7 +1191,7 @@ owner = "analysis/typescript"
 surface = "fixtures"
 classification = "fixture"
 reason = "RIPR-SPEC-0243 attached-function source, test and expected-credit rows read by the integration test."
-covered_by = ["cargo test -p ripr --test typescript_attached_functions", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --test suite_typescript typescript_attached_functions::", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/data/typescript_new_default_mock.json"
