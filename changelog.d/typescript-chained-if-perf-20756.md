@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a test file with thousands of chained braceless `if`s or `else if`s no longer makes `ripr check` spend super-linear time on conditional-credit discovery. The walker memoizes whether each branch subtree actually collects an assertion instead of re-running the collector probe from every `if` level (#20756).

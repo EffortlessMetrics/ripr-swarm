@@ -1,0 +1,21 @@
+{
+  "id": "ts_exact_test_reaches_line_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_exact_test_reaches_line_control",
+  "vector": "unobserved_changed_sink",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
