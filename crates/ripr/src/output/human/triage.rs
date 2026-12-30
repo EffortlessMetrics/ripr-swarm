@@ -1206,8 +1206,13 @@ pub(crate) fn render_human_triage(
                             ) {
                             "no repair start offered: several spots share this line. The test below targets the changed comparison.".to_string()
                         } else {
-                            let advisory =
-                                refusal.advisory(&navigation.repair_command(&finding.id));
+                            // #17731: the reason quotes the shared adapter
+                            // ("TypeScript preview has ..."); a JavaScript
+                            // finding names JavaScript here as in its block.
+                            let advisory = super::sections::name_finding_language(
+                                finding,
+                                refusal.advisory(&navigation.repair_command(&finding.id)),
+                            );
                             repeats::refusal_line(out, advisory)
                         };
                         out.push_str(&format!("  {line}\n"));
@@ -2603,8 +2608,8 @@ pub(super) fn finding_line_text(finding: &Finding) -> String {
 /// (#15335), because the head anchor points at code that was never removed;
 /// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
-    match finding.base_line {
-        Some(old) => format!(" (old line {old})"),
+    match finding.old_line_text() {
+        Some(old) => format!(" ({old})"),
         None => format!(":{}", finding_line_text(finding)),
     }
 }
