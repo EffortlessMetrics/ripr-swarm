@@ -332,3 +332,16 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — module_reach_super_import_in_file_wrong_module (28)
+
+Reason:
+RIPR-SPEC-0226: #19481 reads 10 <= qty as qty >= 10, the same comparison, so the return value now reads infection_unknown like its predicate
+
+Command:
+`cargo xtask goldens bless module_reach_super_import_in_file_wrong_module --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

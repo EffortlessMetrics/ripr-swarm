@@ -465,7 +465,6 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
     }
     for reason in [
         "seam_already_gripped",
-        "seam_gate_refused",
         "seam_inventory_truncated",
         "something_new",
     ] {
@@ -481,6 +480,41 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
         if next.get("stub_route").is_some() {
             return Err(format!("{reason} must not name a stub route: {next}"));
         }
+    }
+    if refusal_next(
+        "seam_gate_refused",
+        "weakly_exposed",
+        "gap:x",
+        Some(&route),
+        None,
+        None,
+        None,
+    )
+    .get("stub_route")
+    .is_some()
+    {
+        return Err("seam_gate_refused without --was must not carry stub_route".into());
+    }
+    let gated = refusal_next(
+        "seam_gate_refused",
+        "infection_unknown",
+        "gap:x",
+        Some(&route),
+        None,
+        Some("10 <= value"),
+        None,
+    );
+    let expected = crate::app::FindingNavigation::legacy().stub_command(
+        "src/pricing.rs",
+        88,
+        "predicate",
+        Some("10 <= value"),
+    );
+    if gated["stub_route"]["command"] != expected {
+        return Err(format!(
+            "seam_gate_refused must carry --was when the snapshot has it: wanted {expected:?}, got {:?}",
+            gated["stub_route"]["command"]
+        ));
     }
     if refusal_next(
         "seam_not_found",
@@ -510,6 +544,35 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
     .is_some()
     {
         return Err("a path needing quoting must not name a command".into());
+    }
+    Ok(())
+}
+
+/// #22115: a refusal stub route carries `--was` with the same quoting as check.
+#[test]
+fn refusal_next_appends_was_with_shell_quoting() -> Result<(), String> {
+    let route = ("src/lib.rs".to_string(), 2_usize, "predicate");
+    let was = "label == \"alpha\"";
+    let next = refusal_next(
+        "seam_not_found",
+        "weakly_exposed",
+        "gap:x",
+        Some(&route),
+        None,
+        Some(was),
+        None,
+    );
+    let command = next["stub_route"]["command"]
+        .as_str()
+        .ok_or_else(|| format!("missing command: {next}"))?;
+    let expected = crate::app::FindingNavigation::legacy().stub_command(
+        "src/lib.rs",
+        2,
+        "predicate",
+        Some(was),
+    );
+    if command != expected {
+        return Err(format!("wanted {expected:?}, got {command:?}"));
     }
     Ok(())
 }
@@ -568,15 +631,16 @@ fn refusal_next_names_the_seam_id_when_the_line_is_ambiguous() -> Result<(), Str
 fn refusal_next_marks_a_stub_route_for_another_line() -> Result<(), String> {
     let route = ("src/pricing.rs".to_string(), 91_usize, "predicate");
     let next = |id, requested| {
-        refusal_next(
+        let next = refusal_next(
             "seam_not_found",
             "weakly_exposed",
             "gap:x",
             Some(&route),
             id,
-            requested,
             None,
-        )
+            None,
+        );
+        mark_stub_target(next, requested, id, Some(&route))
     };
     let other = next(None, Some(88));
     if other["stub_route"]["at_target"] != json!({ "requested_line": 88, "nearest_line": 91 }) {
