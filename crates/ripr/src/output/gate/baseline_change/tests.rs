@@ -35,10 +35,16 @@ fn a_second_entry_for_a_reviewed_gap_is_not_kept() {
 fn an_entry_stripped_of_its_gap_id_does_not_become_an_open_position() {
     let base = carried(&[entry(Some("gap:a"), Some("seam-1"))]);
     let stripped = entry(None, Some("seam-1"));
-    assert_eq!(base.keep(&[stripped.clone()]), [BaselineEntry::default()]);
+    assert_eq!(
+        base.keep(std::slice::from_ref(&stripped)),
+        [BaselineEntry::default()]
+    );
     // Nor does another gap id at that position.
     let renamed = entry(Some("gap:b"), Some("seam-1"));
-    assert_eq!(base.keep(&[renamed.clone()]), [BaselineEntry::default()]);
+    assert_eq!(
+        base.keep(std::slice::from_ref(&renamed)),
+        [BaselineEntry::default()]
+    );
 
     // A position the base left open stays open, without the added id.
     let open = carried(std::slice::from_ref(&stripped));
