@@ -60,6 +60,14 @@ fn requested_scope_note(detail: &str) -> Value {
     }])
 }
 
+fn requested_scope_note_without_detail() -> Value {
+    json!([{
+        "kind": "requested_scope_excluded",
+        "producer_stage": "diff_load",
+        "recovery": {"kind": "retry", "detail": "widen scope"},
+    }])
+}
+
 fn configured_scope_exclusion_note(detail: &str) -> Value {
     json!([{
         "kind": "requested_scope_excluded",
@@ -375,6 +383,19 @@ fn whole_repo_check_refuses_a_scoped_run_that_omits_source_files() -> Result<(),
     );
     assert!(
         from_check(&non_source_only).is_ok_and(|report| super::baseline_entry_count(&report) == 1)
+    );
+
+    let missing_detail = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        vec![finding("weakly_exposed", Some("gap:a"), "src/ship.rs", 1)],
+        requested_scope_note_without_detail(),
+    );
+    let error = from_check(&missing_detail).err().unwrap_or_default();
+    assert!(
+        error.contains("without a bounded_detail path list"),
+        "{error}"
     );
 
     let truncated_hides_source = check_artifact_with_limitations(

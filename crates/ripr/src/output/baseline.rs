@@ -263,6 +263,7 @@ fn requested_scope_omits_source_files_error(outcome: &Value) -> Option<String> {
         .and_then(Value::as_array)?;
     let mut omitted = BTreeSet::new();
     let mut truncated_cli_scope = false;
+    let mut missing_cli_scope_detail = false;
     for limitation in limitations {
         if limitation.get("kind").and_then(Value::as_str) != Some(REQUESTED_SCOPE_EXCLUDED_KIND) {
             continue;
@@ -272,10 +273,14 @@ fn requested_scope_omits_source_files_error(outcome: &Value) -> Option<String> {
         {
             continue;
         }
-        let detail = limitation
+        let Some(detail) = limitation
             .get("bounded_detail")
             .and_then(Value::as_str)
-            .or_else(|| limitation.get("detail").and_then(Value::as_str))?;
+            .or_else(|| limitation.get("detail").and_then(Value::as_str))
+        else {
+            missing_cli_scope_detail = true;
+            continue;
+        };
         if cli_requested_scope_detail_is_truncated(detail) {
             truncated_cli_scope = true;
         }
@@ -284,6 +289,11 @@ fn requested_scope_omits_source_files_error(outcome: &Value) -> Option<String> {
                 omitted.insert(path);
             }
         }
+    }
+    if missing_cli_scope_detail {
+        return Some(format!(
+            "check artifact discloses a CLI `requested_scope_excluded` scope note without a bounded_detail path list, so excluded source files cannot be verified; a baseline from it would cover only part of the repository; {WHOLE_REPO_BASELINE_RECOVERY}"
+        ));
     }
     if !truncated_cli_scope && omitted.is_empty() {
         return None;
