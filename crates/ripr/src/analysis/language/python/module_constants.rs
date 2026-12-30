@@ -43,6 +43,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod imported_patch;
+mod module_stand_in;
+
+mod spelled_names;
+use spelled_names::names_spelled_as_data;
 
 /// A module-scope name bound once to a scalar literal and never rebound.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -263,22 +267,61 @@ pub(super) fn module_object_bindings(source: &SourceText<'_>, statements: &[Stmt
 /// when the module's bindings cannot be enumerated (a star import, a
 /// module-scope `match`, or a dynamic namespace writer), so no imported
 /// name is trusted (#14150).
-pub(super) fn module_rebound_names(source: &str, statements: &[Stmt]) -> Vec<String> {
+///
+/// The second list is empty unless the first is `*`: then it holds the names
+/// the walk still sees bound again, so a reader that only needs to know that
+/// some test may reach a function can tell `helper = other` from a file that
+/// merely spells `object.__setattr__` (#21238).
+pub(super) fn module_rebound_names(
+    source: &str,
+    statements: &[Stmt],
+) -> (Vec<String>, Vec<String>) {
     let facts = ModuleBindingFacts::of(source, statements);
+    let seen = facts.names_bound_again();
     if facts.opaque {
-        return vec!["*".to_string()];
+        (vec!["*".to_string()], seen)
+    } else {
+        (seen, Vec::new())
     }
-    let mut names: Vec<String> = facts
-        .counts
-        .iter()
-        .filter(|(_, count)| **count != 1)
-        .map(|(name, _)| name.clone())
-        .collect();
-    names.extend(facts.rebound.iter().cloned());
-    names.extend(facts.attributes.iter().cloned());
-    names.sort();
-    names.dedup();
-    names
+}
+
+/// Callback names in `setattr(obj, "field", callback)` that still have one
+/// module binding (#19110). For value-reference disclosure only, treat a
+/// literal store as `obj.field = callback`. The ordinary credit checks still
+/// see `setattr` as a dynamic writer.
+pub(super) fn literal_setattr_callbacks(source: &str, statements: &[Stmt]) -> BTreeSet<String> {
+    let mut callbacks = BTreeSet::new();
+    if !source.contains("setattr") {
+        return callbacks;
+    }
+    let mut scanned = source.as_bytes().to_vec();
+    let mut attributes = Vec::new();
+    visit_exprs_in_statements(statements, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Name(func) = call.func.as_ref()
+            && func.id.as_str() == "setattr"
+            && call.keywords.is_empty()
+            && let [Expr::Name(_), field, Expr::Name(callback)] = call.args.as_slice()
+            && let Some(attribute) = string_constant(field)
+            && !attribute.starts_with("__")
+            && let Some(bytes) = scanned.get_mut(usize::from(func.start())..usize::from(func.end()))
+        {
+            // Mask only this parsed callee. Every other writer, including
+            // setattr with an unknown attribute, still makes the scan opaque.
+            bytes.fill(b'_');
+            attributes.push(attribute);
+            callbacks.insert(callback.id.to_string());
+        }
+    });
+    if !callbacks.is_empty() {
+        let Ok(scanned) = std::str::from_utf8(&scanned) else {
+            return BTreeSet::new();
+        };
+        let mut facts = ModuleBindingFacts::of(scanned, statements);
+        facts.attributes.extend(attributes);
+        callbacks.retain(|name| facts.unbound("setattr") && facts.bound_once(name));
+    }
+    callbacks
 }
 
 /// A module-scope `NAME = <value>` binding nothing in the module rebinds,
@@ -341,6 +384,15 @@ pub(super) fn module_stable_names<'a>(
                 [Expr::Name(name)] => Some(PythonModuleValue {
                     name: name.id.as_str(),
                     value: assign.value.as_ref(),
+                    offset: usize::from(assign.range.start()),
+                }),
+                _ => None,
+            },
+            // `CASES: list[tuple[int, int]] = [...]` binds as the bare form does.
+            Stmt::AnnAssign(assign) => match (assign.target.as_ref(), assign.value.as_deref()) {
+                (Expr::Name(name), Some(value)) => Some(PythonModuleValue {
+                    name: name.id.as_str(),
+                    value,
                     offset: usize::from(assign.range.start()),
                 }),
                 _ => None,
@@ -618,6 +670,7 @@ pub(super) struct ModuleBindingFacts {
     counts: std::collections::HashMap<String, usize>,
     rebound: std::collections::HashSet<String>,
     attributes: std::collections::HashSet<String>,
+    star_import: bool,
     opaque: bool,
 }
 
@@ -639,8 +692,25 @@ impl ModuleBindingFacts {
                 .chain(walrus_target_names(source).into_iter().map(str::to_string))
                 .collect(),
             attributes: assigned_attribute_names(statements).into_iter().collect(),
+            star_import: bindings.opaque,
             opaque: bindings.opaque || writes_namespace_dynamically(source),
         }
+    }
+
+    /// Every name bound other than once at module scope, by a walrus or a
+    /// `global` declaration, or written as a module attribute. Sorted, unique.
+    fn names_bound_again(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .counts
+            .iter()
+            .filter(|(_, count)| **count != 1)
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.extend(self.rebound.iter().cloned());
+        names.extend(self.attributes.iter().cloned());
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Whether `name` is bound exactly once at module scope and nothing in
@@ -658,6 +728,20 @@ impl ModuleBindingFacts {
             && !self.rebound.contains(name)
             && !self.may_assign_attribute(name)
             && !self.counts.contains_key(name)
+    }
+
+    /// Whether a builtin name stays the builtin even in a module that may write
+    /// its namespace: such a write has to spell the name as data. `source` is
+    /// the text these facts were read from.
+    pub(super) fn never_replaces(&self, source: &str, name: &str) -> bool {
+        !self.star_import
+            && !self.rebound.contains(name)
+            && !self.attributes.contains(name)
+            && !self.attributes.contains("*")
+            && !self.counts.contains_key(name)
+            && !names_spelled_as_data(source)
+                .iter()
+                .any(|spelled| spelled == name)
     }
 
     /// Whether an attribute may be replaced, even with its receiver still bound.
@@ -768,6 +852,11 @@ pub(super) struct PythonTestRebinding {
     /// Shared by every test of the module: a per-test copy made a file with N
     /// tests hold N copies of N names (quadratic memory and sort time).
     pub(super) module_names: Arc<Vec<String>>,
+    /// The imported names this test calls after its module replaced them for
+    /// good, when the test can read nothing but those calls; empty for every
+    /// other test (`module_stand_in.rs`, #21626).
+    #[serde(default)]
+    pub(super) module_stand_ins: Vec<String>,
     /// Every name the test's module binds at least once (imports, `def`,
     /// `class`, assignments, loop and `with` targets), so a builtin it replaces
     /// is visible even when bound a single time.
@@ -778,6 +867,10 @@ pub(super) struct PythonTestRebinding {
     /// The module's bindings cannot be enumerated (a star import, a dynamic
     /// namespace writer, a module-scope `match`): no builtin name is trusted.
     pub(super) module_opaque: bool,
+    /// Names the code of the test's own file outside its tests may replace
+    /// (#22176, `bound_receiver_guard/replacing_setup.rs`).
+    #[serde(default)]
+    pub(super) setup_replacements: Arc<super::bound_receiver_guard::SetupReplacements>,
     /// Attribute names the test file assigns anywhere (`pricing.LIMIT = 5`),
     /// plus `*` when it names a dynamic namespace writer (`setattr`,
     /// `sys.modules`, ...); either can rewrite another module's constant at
@@ -807,9 +900,18 @@ pub(super) struct PythonTestRebinding {
     /// before the test's own lines.
     #[serde(default)]
     pub(super) setup_reach: bool,
+    /// The helper half of `implicit_reach` is set for helper calls alone that
+    /// this test now holds as statements: as rewritten, it names no definition
+    /// of its own file, or that file defines no other helper (`helper_inline`,
+    /// #22204).
+    #[serde(default)]
+    pub(super) helper_reach_inlined: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
+    /// A decorator or class keyword can replace the method the runner sees.
+    #[serde(default)]
+    pub(super) class_may_replace_methods: bool,
     /// One import and one argument-free test with no definition-time
     /// expressions; only bounded dunder truthiness consumes this fact.
     pub(super) plain_test_module: bool,
@@ -818,6 +920,10 @@ pub(super) struct PythonTestRebinding {
     /// test may assert on a stand-in rather than the changed code. Filled by
     /// the workspace pass.
     pub(super) fixture_substitution: bool,
+    /// The attribute stores around the test (`attribute_store.rs`, #20401).
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) around_stores: super::attribute_store::AroundStores,
     /// The test requests monkeypatch and its inspected fixture scope leaves the builtin in place.
     // Always recomputed from the workspace after loading per-file facts.
     #[serde(skip)]
@@ -836,12 +942,36 @@ pub(super) struct PythonTestRebinding {
     /// name the module or attribute (#11424). Empty until the workspace pass.
     #[serde(default)]
     pub(super) foreign_attributes: Arc<Vec<String>>,
+    /// Changed files that print, and whose output code of this test's file may
+    /// read (`print_readers::mark_output_reads`).
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) reads_output_of: Arc<Vec<PathBuf>>,
+    /// Test helpers this test's file imports, and `conftest.py` files above it,
+    /// that capture what other code prints (same pass).
+    #[serde(skip)]
+    pub(super) capturing_helpers: Arc<Vec<PathBuf>>,
+    /// Names this test's file imports whose workspace file is read and
+    /// captures no output (same pass).
+    #[serde(skip)]
+    pub(super) quiet_imports: Arc<Vec<String>>,
     /// Every name the test's file spells outside its test functions and
     /// import statements: module scope, class bodies, `setUp`, helpers
     /// (#16973 review). `None` when not read, which reads as unknown. Shared
     /// by every test of the module.
     #[serde(default)]
     pub(super) outside_test_names: Option<Arc<Vec<String>>>,
+    /// The same without the bodies of helpers whose every call in this file
+    /// was written into its tests (`helper_inline`, #22204). `None` when there
+    /// is no such helper. Another file may still call one.
+    #[serde(default)]
+    pub(super) names_outside_read_helpers: Option<Arc<Vec<String>>>,
+    /// Every part of a module or name that an import statement of the file
+    /// spells, at any depth, relative ones resolved: `tests`, `test_core` and
+    /// `verify` for `from .test_core import verify` in `tests/` (#22204).
+    /// Shared by every test of the module.
+    #[serde(default)]
+    pub(super) import_parts: Arc<Vec<String>>,
     /// The module's own instance globals (`SUBJECT = Target()`), bound once
     /// and never rebound (#18811). Shared by every test of the module.
     #[serde(default)]
@@ -865,16 +995,22 @@ pub(super) struct PythonTestRebinding {
     pub(super) helpers_wired: bool,
     /// Names the module rewrites by a route that is not a plain rebinding
     /// statement: an assigned attribute (`mod.Stats = Other`), or, when the
-    /// module writes its namespace dynamically, any name the file spells in a
-    /// string (`globals()["Stats"] = ...`, `patch("m.Stats")`) or as a keyword
-    /// (`globals().update(Stats=...)`). Shared by every test of the module
-    /// (#19072).
+    /// module writes its namespace dynamically, any name the file spells as a
+    /// keyword (`globals().update(Stats=...)`) or in a string
+    /// (`globals()["Stats"] = ...`, `patch("m.Stats")`), less a mention in an
+    /// expected repr or a message where every write spells its target
+    /// (#22161). Shared by every test of the module (#19072).
     #[serde(default)]
     pub(super) rewritten_names: Arc<Vec<String>>,
     /// The module binds names the walk cannot enumerate (a star import or a
     /// module-scope `match`), so any imported name may have been replaced.
     #[serde(default)]
     pub(super) unenumerable_bindings: bool,
+    /// The module's own `NAME = TestClient(app)` clients that nothing in the
+    /// module replaces and no fixture that runs in this test can patch
+    /// (#20397). Empty until read, which identifies no application.
+    #[serde(default)]
+    pub(super) module_route_clients: Arc<Vec<super::route_client::ModuleRouteClient>>,
 }
 
 impl PythonTestRebinding {
@@ -901,6 +1037,14 @@ impl PythonTestRebinding {
                 .foreign_attributes
                 .iter()
                 .any(|written| written == name)
+    }
+
+    /// Whether another workspace file imports this test's module, and so can
+    /// reach its module-level objects (#20397 review).
+    pub(super) fn imported_by_another_file(&self) -> bool {
+        self.foreign_attributes
+            .iter()
+            .any(|attribute| attribute == IMPORTED_BY_ANOTHER_FILE)
     }
 
     /// Whether the test file may assign attribute `name` on another module,
@@ -940,27 +1084,38 @@ pub(super) fn python_test_rebinding(
         opaque: locals.is_none() || contains_nested_scope(body) || body_text.contains(":="),
         names: locals.unwrap_or_default(),
         module_names: Arc::default(),
+        module_stand_ins: Vec::new(),
         module_bound: Arc::default(),
         noncallable_literals: Arc::default(),
         module_opaque: false,
+        setup_replacements: Arc::default(),
         attributes: Arc::default(),
         edited_in_diff: false,
         implicit_reach: false,
         setup_reach: false,
+        helper_reach_inlined: false,
         header_reach: false,
+        class_may_replace_methods: false,
         plain_test_module: false,
         fixture_substitution: false,
+        around_stores: Default::default(),
         builtin_monkeypatch: false,
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),
+        reads_output_of: Arc::default(),
+        capturing_helpers: Arc::default(),
+        quiet_imports: Arc::default(),
         outside_test_names: None,
+        names_outside_read_helpers: None,
+        import_parts: Arc::default(),
         module_instances: Arc::default(),
         module_subclasses: Arc::default(),
         helper_names: Arc::default(),
         helpers_wired: false,
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
+        module_route_clients: Arc::default(),
     }
 }
 
@@ -1032,6 +1187,12 @@ pub(super) fn with_module_rebinding(
     module_names.sort();
     module_names.dedup();
     let module_names = Arc::new(module_names);
+    let mut stand_ins_called = if module.opaque || dynamic {
+        Vec::new()
+    } else {
+        module_stand_in::stand_ins_called(source, statements, &counts, &globals, &attributes, tests)
+    }
+    .into_iter();
     // `collect_scope_bindings` does not record `:=` targets, and a module
     // statement such as `if TypeError := Exception: pass` binds a module
     // name. Every walrus target in the source is counted as bound: a
@@ -1070,6 +1231,7 @@ pub(super) fn with_module_rebinding(
         rebinding.names.sort();
         rebinding.names.dedup();
         rebinding.module_names = Arc::clone(&module_names);
+        rebinding.module_stand_ins = stand_ins_called.next().unwrap_or_default();
         rebinding.module_opaque = module.opaque || dynamic;
         rebinding.unenumerable_bindings = module.opaque;
         rebinding.rewritten_names = Arc::clone(&rewritten_names);
@@ -1128,6 +1290,9 @@ pub(super) fn apply_foreign_module_attribute_writes(
     }
 }
 
+/// Stands in a foreign attribute list for "another file imports this module".
+pub(super) const IMPORTED_BY_ANOTHER_FILE: &str = "<imported>";
+
 /// Writes of `<module>.<attr>` in `statements`: attribute assignment,
 /// `setattr(<mod>, "NAME", ...)`, and `monkeypatch.setattr` (#11424).
 pub(super) fn module_attribute_writes(
@@ -1141,6 +1306,79 @@ pub(super) fn module_attribute_writes(
             collect_setattr_write(call, imports, &mut writes);
         }
     });
+    // #20397 review: a file that imports a module can reach every object in
+    // it (`from test_main import client` then `client.__init__(fake)`), which
+    // no attribute write shows. Record the import under a marker no
+    // identifier can equal; only readers that ask for it see it.
+    let mut modules: Vec<String> = Vec::new();
+    for import in imports {
+        modules.push(imported_module_path(import));
+        modules.push(import.source_module.clone());
+    }
+    // An import inside a function, an `if`, a `try` or a `with` reaches the
+    // module the same way, and the top-level import list does not hold it.
+    visit_statements(statements, &mut |stmt| match stmt {
+        Stmt::Import(import) => {
+            modules.extend(import.names.iter().map(|alias| alias.name.to_string()));
+        }
+        Stmt::ImportFrom(import) => {
+            let source = import
+                .module
+                .as_ref()
+                .map(|module| module.to_string())
+                .unwrap_or_default();
+            // A star import names its source module only: `*` as a module
+            // would stand for every module and withhold every test's client.
+            for alias in import
+                .names
+                .iter()
+                .filter(|alias| alias.name.as_str() != "*")
+            {
+                modules.push(alias.name.to_string());
+                modules.push(format!("{source}.{}", alias.name));
+            }
+            modules.push(source);
+        }
+        _ => {}
+    });
+    // `import_module("tests.test_app")` and `__import__(..)` import by text;
+    // a name that is not a literal may be any module.
+    visit_exprs_in_statements(statements, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let Some(func) = expr_full_name(call.func.as_ref()) else {
+            return;
+        };
+        let dynamic = ["import_module", "__import__"]
+            .iter()
+            .any(|name| func == *name || func.ends_with(&format!(".{name}")));
+        if dynamic {
+            modules.push(
+                call.args
+                    .first()
+                    .and_then(string_constant)
+                    .unwrap_or_else(|| "*".to_string()),
+            );
+        }
+    });
+    let last_segments: Vec<String> = modules
+        .iter()
+        .filter_map(|module| module.rsplit('.').next())
+        .map(str::to_string)
+        .collect();
+    modules.extend(last_segments);
+    modules.sort();
+    modules.dedup();
+    for module in modules {
+        let module = module.trim_start_matches('.').to_string();
+        if !module.is_empty() {
+            writes.push(PythonModuleAttributeWrite {
+                module,
+                attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
+            });
+        }
+    }
     writes.sort_by(|left, right| {
         left.module
             .cmp(&right.module)
@@ -1637,6 +1875,14 @@ fn function_scope_names(args: &ast::Arguments, body: &[Stmt]) -> Option<Vec<Stri
     Some(locals.names)
 }
 
+/// Whether `name` is bound exactly once in this function's own scope
+/// (parameters included), or false when the scope binds names the walk
+/// cannot enumerate (#17967).
+pub(super) fn function_binds_name_once(args: &ast::Arguments, body: &[Stmt], name: &str) -> bool {
+    function_scope_names(args, body)
+        .is_some_and(|names| names.iter().filter(|bound| bound.as_str() == name).count() == 1)
+}
+
 /// Whether a function or class body at any depth may bind `name` itself, so
 /// the name read there need not be the module's binding. A body whose
 /// bindings cannot be enumerated counts as binding it.
@@ -1966,41 +2212,6 @@ pub(super) fn assigned_attributes(source: &str) -> Option<Vec<String>> {
 
 pub(super) fn assigned_attribute_names(statements: &[Stmt]) -> Vec<String> {
     assigned_attribute_targets(statements, &|attribute| Some(attribute.attr.to_string()))
-}
-
-/// Every word the source spells inside a string literal, and every name it
-/// spells as a keyword argument or assignment target: the names a dynamic
-/// namespace write can carry as data (`globals()["Stats"]`, `update(Stats=...)`).
-fn names_spelled_as_data(source: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    for result in lex(source, Mode::Module) {
-        match result {
-            Ok((token, _)) => tokens.push(token),
-            Err(_) => {
-                return source
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                    .filter(|word| !word.is_empty())
-                    .map(str::to_string)
-                    .collect();
-            }
-        }
-    }
-    let mut names = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        match token {
-            Tok::String { value, .. } => names.extend(
-                value
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                    .filter(|word| !word.is_empty())
-                    .map(str::to_string),
-            ),
-            Tok::Name { name } if matches!(tokens.get(index + 1), Some(Tok::Equal)) => {
-                names.push(name.to_string());
-            }
-            _ => {}
-        }
-    }
-    names
 }
 
 /// The names the module uses other than to import them or to construct them

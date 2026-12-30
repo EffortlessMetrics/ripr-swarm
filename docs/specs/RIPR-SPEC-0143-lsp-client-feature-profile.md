@@ -101,19 +101,28 @@ profile fields.
   root `.git/HEAD` the ordinary registration already watches), the common
   `packed-refs`, and every path below the common `refs/`. A commit on the
   current branch, a checkout in a linked worktree, and a fetch or rebase that
-  moves the base each write one of these. If the Git location probe is
+  moves the base each write one of these. The same registration watches the
+  worktree's own Git `index` (#20490): staging a new file or untracking one
+  changes which files the diff covers and writes nothing else. If the Git location probe is
   inconclusive, each ordinary analysis attempt can retry it. If the client
   rejects the ref registration, the ordinary watchers stay installed and the
   next analysis attempts the missing registration again. Root transitions
   release the registrations the client accepted. A ref-store
   event refreshes when the active HEAD name or commit or the effective analysis
   base changes, or when that identity cannot be read; a fetch of an unrelated
-  ref or a `git pack-refs` does not refresh. Other diagnostic inputs
+  ref or a `git pack-refs` does not refresh. An index event refreshes only
+  when the number of tracked files in the index header changed, so a
+  `git status` or a staged edit does not refresh. Other diagnostic inputs
   in the same notification retain their own refresh rules. The same
   registration carries a create and change watcher for analyzed source files and a
-  delete watcher for every path under the root (#14099): an event for a file that is not open and no longer holds
-  the bytes the committed snapshot consumed (deleted, renamed away, or
-  rewritten outside the editor) schedules one diagnostics refresh. A source
+  delete watcher for every path under the root (#14099): an event for a file that no longer holds
+  the bytes the committed snapshot consumed (deleted or renamed away, open in the editor or not; or
+  rewritten outside the editor while not open) schedules one diagnostics refresh. A created or changed
+  event for an open file is left to document sync. An editor keeps a vanished file's document open and
+  sends no `didClose`, so a confirmed deletion also marks each open document at or below the path: its
+  line-local diagnostics are withdrawn under `file_deleted_on_disk` (RIPR-SPEC-0127) until the file is
+  seen on disk again or the client saves it, and a file that returns schedules one refresh even when its
+  bytes equal the buffer (#20452). A source
   file created outside the editor that the analysis would read schedules one
   refresh too, because a new test can supply the discriminator a committed gap
   reports missing (#18047); a creation over a consumed path is compared like a
@@ -341,7 +350,8 @@ and never the raw capability document or the client name.
   events refresh diagnostics over the wire.
 - `crates/ripr/src/lsp/watched_source_drift/tests.rs`
   — a rewritten or deleted committed source drifts, while unchanged bytes,
-  open documents and paths outside the root do not; a created source the
+  created or changed open documents and paths outside the root do not; a
+  deleted open document drifts like a closed one (#20452); a created source the
   analysis reads drifts, a created directory or build-output file does not
   (#18047); a related
   test with no captured bytes and a deleted folder covering committed files
@@ -376,6 +386,13 @@ and never the raw capability document or the client name.
 - `crates/ripr/tests/lsp_lifecycle.rs::deleting_an_unopened_file_outside_the_editor_retracts_its_diagnostics`
   — the real server retracts a deleted file's diagnostics from the
   watched-file event alone.
+- `crates/ripr/tests/lsp_lifecycle.rs::deleting_and_restoring_an_open_file_retracts_and_restores_its_findings`
+  — for a document that stays open, the real server retracts the findings on
+  the deletion event and serves them again when the same bytes return, with no
+  save or manual refresh (#20452).
+- `crates/ripr/src/lsp/state/tests.rs::a_document_is_paused_while_its_file_is_missing`
+  — only a confirmed absence marks an open document, a folder event reaches the
+  documents below it, and the file returning or a client save lifts the mark.
 - `crates/ripr/src/lsp/backend/list_actionable_items_tests.rs::watched_event_for_an_uncaptured_related_test_refreshes_from_the_committed_snapshot`
   — the related-test set that routes a watched-file event comes from the
   committed snapshot's findings: a listed test refreshes, an unlisted one does
@@ -389,7 +406,9 @@ and never the raw capability document or the client name.
   root.
 - `crates/ripr/src/lsp/backend/git_ref_watch_tests.rs`
   — the Git ref watch (#18077): a commit with base `HEAD` refreshes through
-  the loose ref and `packed-refs` while `git pack-refs` and the index do not;
+  the loose ref and `packed-refs` while `git pack-refs` does not; staging a
+  new file or untracking one refreshes through the index, while `git status`,
+  a staged edit and a commit do not (#20490);
   a linked worktree watches its own `HEAD` and the common refs outside the
   root; a subdirectory root watches the repository's ref stores; a symlinked
   root is not read as a linked worktree; a root Git refuses has nothing to
@@ -400,11 +419,13 @@ and never the raw capability document or the client name.
   refreshes (#18031; required on hosted Linux, skipped where Git cannot
   create reftable repositories).
 - `crates/ripr/src/lsp/tests/git_ref_registration_tests.rs::a_files_checkout_registers_its_loose_and_packed_refs`
-  — a files-format checkout registers `packed-refs` and `refs/**` anchored at
+  — a files-format checkout registers `index`, `packed-refs` and `refs/**` anchored at
   the Git directory, without repeating the root `.git/HEAD`.
 - `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::a_commit_on_the_current_branch_refreshes_through_the_ref_watch`
   — the real server, with base `HEAD`, refreshes on the loose-ref event of a
   commit alone and then serves the findings a fresh server serves.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::untracking_a_changed_file_refreshes_through_the_index_watch`
+  — the same for the index event of `git rm --cached` alone.
 - `crates/ripr/src/lsp/capabilities/tests.rs::generic_pull_client_gets_document_pull_without_workspace_pull`
   — a generic pull client is offered document pull only; the `riprEditor`
   client keeps workspace pull.

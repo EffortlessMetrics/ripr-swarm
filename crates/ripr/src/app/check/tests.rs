@@ -254,6 +254,33 @@ fn loaded_config_identity_requires_an_actually_loaded_file_and_tracks_the_text()
 }
 
 #[test]
+fn loaded_config_identity_ignores_line_endings_only() {
+    let identity = |text: &str| {
+        crate::config::loaded_config_identity(&RiprConfig {
+            source_text: Some(text.to_string()),
+            ..RiprConfig::default()
+        })
+    };
+    let lf = "[languages]\nenabled = [\"rust\"]\n";
+    // An LF config keeps the identity it had before CRLF was folded.
+    assert_eq!(
+        identity(lf),
+        Some(crate::config::config_fingerprint(lf)),
+        "an LF config is fingerprinted as written"
+    );
+    assert_eq!(identity(&lf.replace('\n', "\r\n")), identity(lf));
+    // Only the line ending is folded: an added blank line, a lost final
+    // newline and a lone carriage return are still different text.
+    for other in [
+        "[languages]\n\nenabled = [\"rust\"]\n",
+        "[languages]\nenabled = [\"rust\"]",
+        "[languages]\nenabled = [\"rust\"]\r",
+    ] {
+        assert_ne!(identity(other), identity(lf), "{other:?}");
+    }
+}
+
+#[test]
 fn check_workspace_repo_runs_repo_use_case_from_input() -> Result<(), String> {
     let mut input = sample_diff_input();
     input.diff_file = None;

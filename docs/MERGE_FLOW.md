@@ -58,17 +58,28 @@ The two phases use the same required context and native Actions job lifetime:
 
 | Subject | Phase | Required work |
 | --- | --- | --- |
-| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then formatting and product-independent workflow and agent-skill source policy (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
+| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, the indirect-owner check for affected previews, then formatting and product-independent workflow and agent-skill source policy plus the `ripr` test-file layout rules (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
 | H based on a trusted bundle without the capability | `qualification` | Existing full selected PR qualification. This includes the enabling PR itself. |
 | Actual native G | `qualification` | Existing selected hosted gates and both test shards, or the docs gate, plus applicable extension proof and final constituent currentness checks. |
 | History-sync H or allowed manual main request | `qualification` | Existing full qualification and all route-specific authorization/composition checks. |
+
+**Relocation inventory on H (#19956).** After selecting ordinary admission,
+`Admit PR Candidate` compares the preview with its first parent. A change to
+any tracked `.rs` file (including a deletion or rename), `Cargo.toml`,
+`.gitattributes`, the relocation helper or `policy/relocation-indirect-owners.txt`
+runs the protected first parent's `indirect-owners --check` on the whole preview.
+An unknown comparison, stale inventory or unreadable check fails admission.
+For a stale list, run
+`python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --write`
+and commit the updated list. Product-scoped G still checks its own tree
+in `xtask ci-policy` and the test shard.
 
 **Product-independent H source policy (#17709).** The job `Repository policy
 preflight for the admitted head` checks out only the preview and its parents
 (depth two). It verifies that the second parent of `github.sha` is the admitted
 head, then runs `cargo fmt --check` and
 `cargo run --locked -p repo-policy -- preflight`. These check formatting,
-workflow and agent-skill policy. The job skips the product cache, fixture
+workflow and agent-skill policy, and test-file layout. The job skips the product cache, fixture
 fetch, RIPR build and native test compilation. Result requires success on H
 and a skipped job on every qualification. G still needs its own applicable
 formatting proof.
@@ -243,31 +254,98 @@ Enqueue authorizes automatic landing if proof succeeds; it is not a neutral
 request for tests. All expected source changes and material review dispositions
 belong before it. The owner still handles ejection, new findings and final
 readback. No resident polling worker is needed while native CI owns the wait.
+After the enqueue readback, do not watch the queue run; read the landing in a
+[spaced snapshot](agent-context/remote-wait-discipline.md#bounded-rechecks).
 
 ### Focused tests before enqueue
 
-The `ripr` lib test does not build in a 15 GB cloud session container, so a
-change that touches it can otherwise reach the merge queue with its unit tests
-never run. A failing test there ejects the entry and rebuilds every entry behind
-it. Before the final review and enqueue, run the tests the change touches on a
-GitHub-hosted runner with the manual `Focused Tests` workflow
-(`focused-tests.yml`) on the pushed branch:
+Run the tests the change touches during development. On a 15 GB host, try
+the [local test-area route](agent-context/validation.md#lib-unit-tests-on-a-small-host)
+for `ripr` library tests (#17707). This Bash command checks the LSP area.
+
+```bash
+RIPR_LIB_TEST_AREAS=lsp CARGO_INCREMENTAL=0 cargo test --locked -j1 -p ripr --lib -- lsp::
+```
+
+The area limits compilation. The trailing filter limits execution. Check the
+partial-build warning and confirm the intended tests actually ran. Keep the
+variable scoped to that command. For integration tests,
+`cargo test -p ripr --test <name>` still selects one target, including
+a standalone suite member.
+
+If local proof does not fit or you need another platform, the manual
+`Focused Tests` workflow (`focused-tests.yml`) is available on the pushed
+branch. Neither route is a required admission check on H (#17709). Full
+qualification on G remains authoritative.
+
+The `ripr` lib test does not build in a 15 GB cloud session container, and its
+strict Clippy unit does not fit there either, so a change can otherwise reach
+the merge queue with its unit tests and lints never run. A failure there ejects
+the entry and rebuilds every entry behind it. Between 2026-12-17 and 2026-12-24,
+67 of about 80 pull requests that broke a queue group had run no hosted check
+first (#19956). Before the final review and before applying `merge-ready`, run
+the pre-queue check on the pushed branch with the manual `Focused Tests`
+workflow (`focused-tests.yml`). One command, no inputs:
 
 ```bash
 gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
-  -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
+  -f ref=<branch>
 ```
 
-`packages` is a space-separated list of workspace packages (default `ripr`), and
-`filter` is a nextest filterset (default `all()`). The run has two jobs: `lib`
+The default filter is `touched`. It reads the paths the branch changed since its
+merge base with `main` and selects from them (`cargo policy focused-selection`):
+
+| The branch changes | The run executes |
+| --- | --- |
+| `crates/ripr/**` outside `tests/`, `crates/ripr-contract/**` (which adds that crate's own unit tests), `fixtures/**`, `tests/fixtures/**`, `schemas/**`, `ripr.toml.example`, `.github/actions/**`, or `crates/ripr/tests/{fixtures,data,lsp_lifecycle}/**` | every `ripr` library unit test |
+| `crates/ripr/tests/<name>.rs` or `crates/ripr/tests/<name>/**`, where `<name>.rs` or `<name>/main.rs` is a test target | that integration test binary only |
+| `xtask/**` | every `xtask` test (and every `repo-policy` test for `xtask/src/policy/**`, which that package also compiles) |
+| `tools/repo-policy/**` | every `repo-policy` test |
+| `.github/**`, `policy/**`, `.config/**` or other `tools/**` | every `xtask` and `repo-policy` test |
+| root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `.cargo/**` | every library, `xtask` and `repo-policy` test (no integration test binary) |
+
+With `touched`, the `Focused checks` job also runs `cargo fmt --check`, the
+queue's three Clippy commands and, when `crates/ripr/**` outside `tests/`,
+`crates/ripr-contract/**`, `fixtures/**`, `tests/fixtures/**` or a workspace
+input from the last table row changed, `cargo xtask goldens check-with-fixtures`.
+Each of
+those steps runs even when an earlier one failed, so one dispatch reports every
+class. The checks job took about 12 minutes on its first hosted run (cold,
+without goldens), and every `ripr` library unit test takes about 17. What `touched` does not run: an existing integration test or `xtask`
+test that a library change breaks, tests that embed a changed file outside the
+table (`docs/**`, `AGENTS.md`, `CLAUDE.md`, `packaging/**`, `metrics/**`,
+`benchmarks/**`, `editors/**`),
+a change under shared test support (`crates/ripr/tests/common`, `support`,
+`fixtures`, `data`, or a directory another test file mounts; the selection step
+warns and prints those paths as `unmapped`), doctests, the repository policy
+gates of `precommit`, the verdict and honesty corpora, the editor suite, and
+anything that depends on entries queued ahead. It checks the branch head as pushed, so merge `main`
+first when the branch is behind. Widen with an explicit filterset when the
+change calls for it; this example requests only the hosted library leg for the
+same LSP area on the pushed branch:
+
+```bash
+gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
+  -f "ref=$(git branch --show-current)" -f 'inputs[packages]=ripr' -f 'inputs[legs]=lib' \
+  -f 'inputs[filter]=test(/lsp::/)'
+```
+
+`packages` is a space-separated list of workspace packages (default `ripr`; not
+read by `touched`), and `filter` is `touched` or a nextest filterset (`all()`
+runs every test of the packages and costs about as much as the queue's own two
+shards). `checks` is `auto` (the checks job runs with `touched` only), `yes` or
+`no`. The test run has two jobs: `lib`
 builds only the library unit tests and runs the filter's `kind(lib)` tests, and
 `other` builds every target and runs the rest. One job for both stopped fitting
 its time limit (#19693). When a filter can match on one side only, add
 `-f 'inputs[legs]=lib'` or `-f 'inputs[legs]=other'` to skip the other build;
 the `lib` job skips a named package that has no library target, such as
 `xtask`, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
-in any job fails the `Focused tests result` job rather than passing, and that
-job is the one verdict to cite. A change to path handling, line endings,
+in any job fails the `Focused tests result` job rather than passing (`touched`
+may select no test, for a prose-only branch, and only warns when a selected
+binary holds no test under the default features), and that job is the one verdict to
+cite: it also fails when the checks job failed. Record the run link and its
+`head_sha` in the pull request. A change to path handling, line endings,
 process control or a `cfg`-gated branch can run the same selection on a native
 host with `-f 'inputs[runner]=windows-latest'` or
 `-f 'inputs[runner]=macos-latest'` (#5427). Those builds are cold, and a
@@ -297,7 +375,8 @@ is enforced and verified. Never emit unconditional/skipped required success or
 allow cheap admission to authorize a direct merge. Recheck current review and
 eligibility before G's final required result; unchanged H can acquire a blocker.
 
-The queue (ruleset `main`) builds up to 5 entries, squashes and requires all
+The queue (ruleset `main`) builds up to 15 entries (read on December 26, 2026;
+the depth was 5 from December 5, 2026), squashes and requires all
 entries to pass. Merge limits do not batch builds. Tune from measured first-G
 pass rate, invalidations, queue age, capacity and cost per accepted change.
 
@@ -308,9 +387,12 @@ had failed. With at least about one entry in four failing its first group, a
 group deeper than about five rarely lands. Building it mostly adds invalidated
 work ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/14500#issuecomment-7446065815)).
 
-A group stops once a hosted lane has failed. When the gates job or the
+A group stops once a hosted lane has failed. When the gates lane or the
 sharded test lane concludes `failure` on a `merge_group` run, a small job with
-no candidate code cancels the rest of the run. `Summarize routed result` still
+no candidate code cancels the rest of the run. The gates lane is the `Rust
+gates` and `PR evidence` jobs of `rust-gates.yml`: it fails when either job
+fails, but only after both have ended, so a gate failure does not stop the group
+while PR evidence is still running (#20606). `Summarize routed result` still
 runs and fails on the cancelled lane, so the queue ejects the entry without
 waiting for the rest of the group. A cancellation can end a group early but
 never pass it. PR admission and manual dispatch do not stop early.
@@ -367,7 +449,10 @@ exact reviewed head immediately before issuing it:
    successfully on that head. Queued, running, missing or earlier-head results
    do not count.
 2. The final `REVIEW_READY` marker review for that head is posted and admits
-   (see [review marker](#review-marker-read-by-admission)). A source-only
+   (see [review marker](#review-marker-read-by-admission)). While review creation
+   is throttled, the description line
+   `Source review: REVIEW_READY <40-hex head>` meets this condition instead
+   ([rules](#review-marker-while-review-creation-is-throttled)). A source-only
    `SOURCE_REVIEW_READY` attestation admits qualification but is not the final
    review, so it does not satisfy this condition.
 3. The head is unchanged since that review, the PR has no conflict, and no
@@ -463,6 +548,60 @@ armed without that event, a requirement
 was not met: disarm it with `-X DELETE` on the same path, verify the readback,
 and reconcile before trying again.
 
+Withdrawing a queued PR is not free. Queue groups are cumulative: each group
+is built on top of every entry ahead of it, so removing an entry that is
+already building cancels and rebuilds every group behind it, exactly as a
+failed group does. Between 08:00Z on December 25, 2026 and 00:36Z on
+December 26, 2026 the queue recorded 127 successful merge-group runs and 436
+cancelled ones, and restarts, not runners, limited merge speed (#20587). No
+restart in that window followed a withdrawal; the ones whose cause was read
+followed failed groups. The rules below keep withdrawals from becoming another
+cause.
+
+A queued PR counts as building once its current queue entry has a merge-group
+run in any state, queued, running or finished: a group that has passed and is
+waiting for the entries ahead of it is still what the groups behind it are
+built on. Over REST, list `actions/runs?event=merge_group` and look for a run
+created after the PR's latest `added_to_merge_queue` event whose `head_branch`
+starts with `gh-readonly-queue/main/pr-<n>-`. The list is paged and busy, so
+bound it by that event's time and read every page:
+
+```bash
+gh api -X GET repos/EffortlessMetrics/ripr-swarm/actions/runs \
+  -f event=merge_group -f 'created=>=<added_to_merge_queue time>' \
+  -f per_page=100 -f page=<k>
+```
+
+Only a complete read that finds no such run shows the PR is not building. The
+queue position itself is a GraphQL field; when the run list cannot be read in
+full, or the answer is unclear, treat the PR as building.
+
+- Withdraw a building PR when it will fail its queue run or is very likely to,
+  when it would break `main` (a red required check, or a crash or regression
+  a user of the landed commit would meet, tested or not), or when the finding is one that must not land at all: a false
+  promotion of static evidence, a wrong actionable repair signal, a security
+  or data-loss defect, or anything the product contract in `CLAUDE.md` refuses.
+  That such a defect passes every test is not a reason to let it land.
+- For any other valid finding on a building PR, such as a missed case, a
+  wording fault or a test gap, let the entry land and repair it in a follow-up
+  PR. This is the one exception to "a material finding withdraws readiness",
+  and it has to be made visible, because an unresolved thread or a refusing
+  review still fails the queue run's own recheck and would eject the entry
+  anyway. First open the follow-up PR or issue; it states the finding, links
+  the thread and stays open until the repair lands. Then reply on the thread
+  with its link, resolve the thread, and say in a Conversation comment what
+  was deferred and why. Do not post a refusing review for a finding handled
+  this way; if one is already posted, supersede it with a later admitting
+  review that names the follow-up.
+- A PR that is queued and not yet building can be withdrawn at the cost of its
+  own place.
+- A PR the queue removed for a failure it did not cause, such as a runner that
+  ran out of disk or lost its connection, or a failure in a group ahead of it,
+  needs no repair. Read the failing job's log first, quote what failed in a PR
+  comment, and enqueue it again only after reading back all of the enqueue
+  conditions above on the current head. If it is removed a second time, stop
+  and find the cause before a third attempt.
+
 To withdraw a PR that is already in the queue, for example when a material
 finding arrives after enqueue, a REST-only session has no dequeue mutation. Use
 two calls in this order:
@@ -508,8 +647,8 @@ and it parses review bodies
   `REPAIR_REQUIRED`; fenced text is scanned for any state token. A state word
   quoted inside ordinary prose is narration and is not read, but the boundary
   is the grammar in `CI.md`, not intuition. The reliable form is an inspection
-  record in prose without those tokens, with any structured record in a
-  Conversation comment.
+  record in prose without those tokens, with any structured record in the PR's
+  one [record comment](agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled).
 - Every agent session posts as the same login, and admission reads the latest
   substantive review per login. A later substantive review supersedes an
   earlier admitting one on the same head even when it is positive-intent
@@ -517,8 +656,10 @@ and it parses review bodies
   REVIEW_READY`: neither is an accepted first-line carrier, and the verdict's
   non-`APPROVE` value is a negative statement rather than neutral prose. Empty or
   recognized chatter and a malformed-marker body scored neutral add no
-  statement; any other substantive body does, fail-closed. Post follow-up
-  evidence as a Conversation comment, or post a plain marker review after it.
+  statement; any other substantive body does, fail-closed. Add follow-up
+  evidence by editing the record comment, not by posting another review. If a
+  later review has already superseded the marker and the conclusion still holds,
+  post one fresh plain marker review.
   When readiness is withdrawn, use the machine-read negative `review-pr` exit
   truthful to the result: `REPAIR_REQUIRED` for a defect or
   `REVIEW_INCOMPLETE` for missing evidence. Do not invent markers such as
@@ -573,6 +714,42 @@ head. A refused queue constituent is different: the entry is ejected, relabellin
 does not start a merge-group run, and the PR is enqueued again after the review
 is repaired and the current PR Result is confirmed (see
 [qualification recovery](agent-context/convergence-runbook.md)).
+
+### Review marker while review creation is throttled
+
+When GitHub refuses the marker review because the account is creating content too
+fast, switch at the first refusal. First read the PR's reviews back, because the
+refused call can still have landed. Then edit the PR description to carry exactly
+one line, at column zero and outside code fences and HTML comments:
+
+```text
+Source review: REVIEW_READY <40-hex head>
+```
+
+The same admission script accepts this line for the label request, for each queue
+constituent and at the Result recheck
+([CI source-review semantics](CI.md#merge-queue-request-cutover)). It changes
+where the conclusion is stated, not what must be true:
+
+- Write `REVIEW_READY` only after the final published-head review. Before that,
+  an earned source-only conclusion uses `SOURCE_REVIEW_READY` on the same line,
+  which admits qualification but does not meet the enqueue condition.
+- Give the full lowercase head SHA. A push makes the line stale; rewrite it only
+  after the new head is reviewed.
+- Keep `disposition:` and `VERDICT:` fields and state-token table cells out of the
+  description. With any of them the line attests nothing. Write what was
+  inspected as prose.
+- The line does not clear a trusted reviewer's negative review on that head. That
+  needs a later ready review or approval from the same login, so in that case wait
+  for the limit to end.
+- The line works only for a same-repository PR whose author is an owner, member
+  or collaborator.
+- To withdraw readiness, remove the line, then record the negative result.
+
+Edit the description from its current text so that no other field is lost, read it
+back, and run the check above before labelling or enqueueing. When reviews can be
+posted again, use the native review for the next head. Do not post one only to
+repeat a line that already admits.
 
 ### Result refused at the eligibility recheck
 
@@ -812,7 +989,7 @@ honored:
   source history. The shape of `H` itself is not authority: repair commits
   after the sync merge are expected.
 
-The rust-gates job then binds the tested commit `G` (the pull_request merge
+The PR evidence job of `rust-gates.yml` then binds the tested commit `G` (the pull_request merge
 ref) to the same identities before it records anything: `G`'s parents must be
 the base tip then `H`, `B` must be in that base tip, `S` must be in `H`, and `S`
 must not already be in that base tip. A moved head, a base that already carries

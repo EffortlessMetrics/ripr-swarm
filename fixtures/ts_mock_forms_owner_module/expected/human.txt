@@ -36,9 +36,9 @@ Start here:
     verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value
     assertion
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
-  Next step — TypeScript preview advisory: static limit `mocked_module`; Add a test that runs the
-    real implementation, with no mock replacing the changed module, and assert on its result; no
-    actionable repair packet is emitted
+  Next step — TypeScript preview advisory: static limit `mocked_module`; Assert the exact result
+    that the mocked data should give, or, if the mock replaces the changed code itself, add a test
+    that runs the real code; no actionable repair packet is emitted
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion weak
     - reach weak: 1 related test(s) found for owner `applyDiscount`
     - infection unknown: TypeScript preview adapter does not yet model infection
@@ -54,4 +54,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

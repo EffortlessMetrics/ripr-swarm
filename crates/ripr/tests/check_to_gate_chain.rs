@@ -349,6 +349,211 @@ fn check_json_review_comments_gate_chain_blocks_and_exits_3() -> Result<(), Stri
     Ok(())
 }
 
+/// What one `gate check --labels-json` run decided and said.
+struct LabelsRun {
+    status: String,
+    exit: Option<i32>,
+    labels: Vec<String>,
+    warnings: Vec<String>,
+    stderr: String,
+}
+
+impl LabelsRun {
+    fn describe(&self) -> String {
+        format!(
+            "status={:?} exit={:?} labels={:?} warnings={:?} stderr={}",
+            self.status, self.exit, self.labels, self.warnings, self.stderr
+        )
+    }
+
+    fn stderr_names_labels_file(&self) -> bool {
+        self.stderr
+            .contains("ripr gate: --labels-json target/ripr/ci/labels.json")
+    }
+}
+
+/// One `gate check` run on the changed fixture with `document` as the labels
+/// file.
+fn gate_check_with_labels(root: &Path, document: &str) -> Result<LabelsRun, String> {
+    let labels_path = root.join("target/ripr/ci/labels.json");
+    if let Some(parent) = labels_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("create {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&labels_path, document)
+        .map_err(|error| format!("write {}: {error}", labels_path.display()))?;
+    let output = run_ripr(
+        root,
+        &[
+            "gate",
+            "check",
+            "--root",
+            ".",
+            "--base",
+            "HEAD~1",
+            "--labels-json",
+            "target/ripr/ci/labels.json",
+        ],
+    )?;
+    let gate = read_json(&root.join(GATE_JSON))
+        .map_err(|error| format!("{error}\n{}", diagnose("gate check", &output)))?;
+    let status = gate
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("gate-decision.json has no status: {gate}"))?
+        .to_string();
+    let strings = |pointer: &str| -> Result<Vec<String>, String> {
+        Ok(gate
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("gate-decision.json has no {pointer}: {gate}"))?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToOwned::to_owned)
+            .collect())
+    };
+    Ok(LabelsRun {
+        status,
+        exit: output.status.code(),
+        labels: strings("/inputs/labels")?,
+        warnings: strings("/warnings")?,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+/// #21198 through the binary: `gate check --labels-json` reads the waiver
+/// label from the string form and from the object form GitHub writes, and a
+/// labels file in any other shape waives nothing and says, in the decision
+/// and on stderr, that it was not read.
+#[test]
+fn gate_check_reads_github_label_objects_and_warns_on_unread_labels_files() -> Result<(), String> {
+    let fixture = build_changed_repo("labels-json")?;
+    mkdir_chain_dirs(&fixture.0)?;
+
+    // Controls: a labels file that names no label, or only blank ones, blocks
+    // and is not a shape problem, so the acknowledged rows below are the
+    // label's doing and the warning rows are the shape's.
+    for document in [
+        "[]",
+        r#"{"labels":[]}"#,
+        r#"["", {"name":"  "}]"#,
+        r#"["RIPR-WAIVE", {"name":" ripr-waive"}]"#,
+    ] {
+        let run = gate_check_with_labels(&fixture.0, document)?;
+        if run.status != "blocked"
+            || run.exit != Some(3)
+            || run.labels.iter().any(|label| label.trim().is_empty())
+            || !run.warnings.is_empty()
+            || run.stderr_names_labels_file()
+        {
+            return Err(format!(
+                "{document}: expected blocked/3 with no blank label and no labels warning, got {}",
+                run.describe()
+            ));
+        }
+    }
+
+    for document in [
+        r#"{"labels":["ripr-waive"]}"#,
+        r#"["ripr-waive"]"#,
+        r#"{"labels":[{"name":"ripr-waive"}]}"#,
+        r#"[{"id":7,"name":"ripr-waive","color":"ededed"}]"#,
+        r#"[{"name":"other"},{"name":"ripr-waive"}]"#,
+    ] {
+        let run = gate_check_with_labels(&fixture.0, document)?;
+        if run.status != "acknowledged" || run.exit != Some(0) {
+            return Err(format!(
+                "{document}: expected acknowledged/0, got {}",
+                run.describe()
+            ));
+        }
+        if !run.labels.iter().any(|label| label == "ripr-waive") {
+            return Err(format!(
+                "{document}: inputs.labels lost the label: {}",
+                run.describe()
+            ));
+        }
+        if run.stderr_names_labels_file()
+            || run
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("labels_json"))
+        {
+            return Err(format!(
+                "{document}: a read labels file warned: {}",
+                run.describe()
+            ));
+        }
+    }
+
+    for (document, needle) in [
+        (
+            r#"{"labels":"ripr-waive"}"#,
+            "is neither a JSON array of labels",
+        ),
+        (r#"{}"#, "is neither a JSON array of labels"),
+        ("null", "is neither a JSON array of labels"),
+        (r#"{"labels":null}"#, "is neither a JSON array of labels"),
+        (r#""ripr-waive""#, "is neither a JSON array of labels"),
+        (
+            r#"{"name":"ripr-waive"}"#,
+            "is neither a JSON array of labels",
+        ),
+        (
+            r#"{"pull_request":{"labels":[{"name":"ripr-waive"}]}}"#,
+            "is neither a JSON array of labels",
+        ),
+        (r#"[{"label":"ripr-waive"}]"#, "that entry was ignored"),
+        (r#"[["ripr-waive"]]"#, "that entry was ignored"),
+        (
+            r#"[{"name":{"name":"ripr-waive"}}]"#,
+            "that entry was ignored",
+        ),
+    ] {
+        let run = gate_check_with_labels(&fixture.0, document)?;
+        if run.status != "blocked" || run.exit != Some(3) || !run.labels.is_empty() {
+            return Err(format!(
+                "{document}: an unread labels file must not waive; expected blocked/3 and no label, got {}",
+                run.describe()
+            ));
+        }
+        if !run.warnings.iter().any(|warning| {
+            warning.contains("optional labels_json target/ripr/ci/labels.json")
+                && warning.contains(needle)
+        }) {
+            return Err(format!(
+                "{document}: the decision must say the labels file was not read ({needle}): {}",
+                run.describe()
+            ));
+        }
+        if !run.stderr_names_labels_file() || !run.stderr.contains(needle) {
+            return Err(format!(
+                "{document}: stderr must say the labels file was not read ({needle}): {}",
+                run.describe()
+            ));
+        }
+    }
+
+    // A file with one readable and one unreadable entry keeps the readable
+    // label and still warns about the other.
+    let run = gate_check_with_labels(&fixture.0, r#"[{"name":"ripr-waive"},5]"#)?;
+    if run.status != "acknowledged" || run.exit != Some(0) || run.labels != ["ripr-waive"] {
+        return Err(format!(
+            "mixed labels file: expected acknowledged/0 with the label, got {}",
+            run.describe()
+        ));
+    }
+    if !run
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("that entry was ignored"))
+        || !run.stderr.contains("that entry was ignored")
+    {
+        return Err(format!("mixed labels file must warn: {}", run.describe()));
+    }
+    Ok(())
+}
+
 /// `text` as Windows PowerShell 5.1 `>` writes it: UTF-16LE with a
 /// byte-order mark and CRLF line ends.
 fn powershell_redirect_bytes(text: &str) -> Vec<u8> {
@@ -1772,5 +1977,417 @@ fn suppression_health_reads_a_function_selector_and_reports_a_malformed_one() ->
             .unwrap_or_default();
         assert!(message.contains(needle), "{label}: {report}");
     }
+    Ok(())
+}
+
+/// The boundary-gap fixture as the member `crates/pricing` of a virtual
+/// workspace, with its predicate changed on HEAD vs HEAD~1.
+fn build_changed_workspace_repo(label: &str) -> Result<Fixture, String> {
+    let root = unique_root(label)?;
+    let member = root.join("crates/pricing");
+    std::fs::create_dir_all(&member)
+        .map_err(|error| format!("create {}: {error}", member.display()))?;
+    let fixture = Fixture(root);
+    let root = &fixture.0;
+    for relative in ["Cargo.toml", "src/lib.rs", "tests/pricing.rs"] {
+        copy_fixture_source(&member, relative)?;
+    }
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/pricing\"]\nresolver = \"2\"\n",
+    )
+    .map_err(|error| format!("write workspace manifest: {error}"))?;
+    fixture_git_ok(root, &["init"]).map_err(|error| format!("fixture git init: {error}"))?;
+    fixture_git_ok(root, &["config", "core.autocrlf", "false"])
+        .map_err(|error| format!("fixture git config: {error}"))?;
+    fixture_git_ok(root, &["add", "Cargo.toml", "crates"])
+        .map_err(|error| format!("fixture git add: {error}"))?;
+    commit_fixture(root, "fixture")?;
+    let source = member.join("src/lib.rs");
+    let old = std::fs::read_to_string(&source)
+        .map_err(|error| format!("read {}: {error}", source.display()))?;
+    let changed = old.replace(
+        "amount >= discount_threshold",
+        "amount > discount_threshold",
+    );
+    if changed == old {
+        return Err("fixture change did not alter its predicate".to_string());
+    }
+    std::fs::write(&source, changed)
+        .map_err(|error| format!("write {}: {error}", source.display()))?;
+    fixture_git_ok(root, &["add", "crates"])
+        .map_err(|error| format!("fixture git add change: {error}"))?;
+    commit_fixture(root, "change the boundary predicate")?;
+    Ok(fixture)
+}
+
+/// Asserts one refused `gate check`: exit 2, the cause and `project` as the
+/// root to use on stderr, a `config_error` decision under `report_root`, and no guidance.
+fn assert_gate_check_refuses_the_root(
+    label: &str,
+    cwd: &Path,
+    args: &[&str],
+    report_root: &Path,
+    project: &Path,
+) -> Result<(), String> {
+    let output = run_ripr(cwd, args)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.code() != Some(2) {
+        return Err(diagnose(label, &output));
+    }
+    let hinted_root = stderr
+        .split_once("re-run with `--root ")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(path, _)| path.trim_matches('\''))
+        .and_then(|path| std::fs::canonicalize(path).ok());
+    let project = std::fs::canonicalize(project)
+        .map_err(|error| format!("{label}: canonicalize {}: {error}", project.display()))?;
+    if !stderr.contains("holds no Cargo.toml") || hinted_root.as_deref() != Some(project.as_path())
+    {
+        return Err(format!(
+            "{label}: the refusal must name the cause and {} as the root to use: {stderr}",
+            project.display()
+        ));
+    }
+    let decision = read_json(&report_root.join(GATE_JSON))?;
+    if decision["status"] != "config_error" {
+        return Err(format!("{label}: decision is not config_error: {decision}"));
+    }
+    if report_root.join(COMMENTS_JSON).exists() {
+        return Err(format!("{label}: a refused run left a guidance document"));
+    }
+    std::fs::remove_dir_all(report_root.join("target"))
+        .map_err(|error| format!("{label}: clear {}: {error}", report_root.display()))
+}
+
+/// #21182: a root inside the Cargo package used to let `gate check` report
+/// `pass` (exit 0) for the change the package root blocks. `src` read the
+/// changed `src/lib.rs` as a loose `lib.rs`; `tests` and a directory with no
+/// Rust at all (`docs`) did not see the file. The control proves the fixture
+/// blocks from the package root.
+#[test]
+fn gate_check_from_inside_the_package_fails_closed_instead_of_passing() -> Result<(), String> {
+    let fixture = build_changed_repo("subdir-root")?;
+    let root = &fixture.0;
+
+    let control = run_ripr(root, &["gate", "check", "--base", "HEAD~1"])?;
+    if control.status.code() != Some(3) {
+        return Err(diagnose("control gate check at the package root", &control));
+    }
+
+    // A fixture crate under `tests` does not make `tests` the changed
+    // package's root: the changed `src/lib.rs` is still outside it.
+    let mini = root.join("tests/fixtures/mini");
+    std::fs::create_dir_all(mini.join("src")).map_err(|error| format!("create mini: {error}"))?;
+    std::fs::write(
+        mini.join("Cargo.toml"),
+        "[package]\nname = \"mini\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| format!("write mini manifest: {error}"))?;
+    std::fs::write(mini.join("src/lib.rs"), "pub fn mini() {}\n")
+        .map_err(|error| format!("write mini source: {error}"))?;
+    let docs = root.join("docs");
+    std::fs::create_dir_all(&docs).map_err(|error| format!("create docs: {error}"))?;
+    let check = ["gate", "check", "--base", "HEAD~1"];
+    for directory in ["src", "tests", "docs"] {
+        let inside = root.join(directory);
+        assert_gate_check_refuses_the_root(
+            &format!("run from {directory}"),
+            &inside,
+            &check,
+            &inside,
+            root,
+        )?;
+    }
+    assert_gate_check_refuses_the_root(
+        "--root src",
+        root,
+        &["gate", "check", "--root", "src", "--base", "HEAD~1"],
+        &root.join("src"),
+        root,
+    )?;
+
+    // A `ripr.toml` in `src` (what `ripr init` run there writes) does not make
+    // `src` a project that owns the changed `src/lib.rs`.
+    std::fs::write(root.join("src/ripr.toml"), "")
+        .map_err(|error| format!("write src/ripr.toml: {error}"))?;
+    assert_gate_check_refuses_the_root(
+        "run from src holding a ripr.toml",
+        &root.join("src"),
+        &check,
+        &root.join("src"),
+        root,
+    )?;
+
+    // The project's diff decides, so a diff that cannot be read refuses the
+    // run instead of letting it through.
+    let unreadable = run_ripr_env(
+        &docs,
+        &check,
+        &[("RIPR_REVIEW_GUIDANCE_MAX_PAYLOAD_BYTES", "50")],
+    )?;
+    if unreadable.status.code() != Some(2) {
+        return Err(diagnose(
+            "run from docs with an unreadable diff",
+            &unreadable,
+        ));
+    }
+    Ok(())
+}
+
+/// #21182 control: a root that holds the changed package below it is the
+/// caller's chosen scope, not a root inside the package. `--root crates` in a
+/// workspace still analyzes the member and blocks; a root inside the member
+/// is refused; a root with its own project manifest is left alone.
+#[test]
+fn gate_check_root_holding_the_changed_package_still_blocks() -> Result<(), String> {
+    let fixture = build_changed_workspace_repo("container-root")?;
+    let root = &fixture.0;
+    for (label, args) in [
+        ("workspace root", vec!["gate", "check", "--base", "HEAD~1"]),
+        (
+            "--root crates",
+            vec!["gate", "check", "--root", "crates", "--base", "HEAD~1"],
+        ),
+        (
+            "--root crates/pricing",
+            vec![
+                "gate",
+                "check",
+                "--root",
+                "crates/pricing",
+                "--base",
+                "HEAD~1",
+            ],
+        ),
+    ] {
+        let output = run_ripr(root, &args)?;
+        if output.status.code() != Some(3) {
+            return Err(diagnose(label, &output));
+        }
+    }
+    let inside = root.join("crates/pricing/src");
+    assert_gate_check_refuses_the_root(
+        "run from the member's src",
+        &inside,
+        &["gate", "check", "--base", "HEAD~1"],
+        &inside,
+        &root.join("crates/pricing"),
+    )?;
+
+    // A directory with its own project manifest is a scope its caller chose:
+    // a Python project inside the Rust repository is not refused because
+    // Rust changed elsewhere.
+    let python = root.join("py");
+    std::fs::create_dir_all(&python).map_err(|error| format!("create py: {error}"))?;
+    std::fs::write(
+        python.join("pyproject.toml"),
+        "[project]\nname = \"calc\"\nversion = \"0.1\"\n",
+    )
+    .map_err(|error| format!("write pyproject: {error}"))?;
+    let scoped = run_ripr(root, &["gate", "check", "--root", "py", "--base", "HEAD~1"])?;
+    if scoped.status.code() != Some(0) {
+        return Err(diagnose("--root py with its own pyproject.toml", &scoped));
+    }
+    // A JavaScript workspace marked only by its workspace file is one too.
+    let web = root.join("web");
+    std::fs::create_dir_all(&web).map_err(|error| format!("create web: {error}"))?;
+    std::fs::write(web.join("pnpm-workspace.yaml"), "packages:\n  - apps/*\n")
+        .map_err(|error| format!("write pnpm workspace: {error}"))?;
+    let scoped = run_ripr(
+        root,
+        &["gate", "check", "--root", "web", "--base", "HEAD~1"],
+    )?;
+    if scoped.status.code() != Some(0) {
+        return Err(diagnose("--root web with its own pnpm workspace", &scoped));
+    }
+    Ok(())
+}
+
+/// #21182: `review-comments` is the producer the gate reads, so the two-step
+/// route (`review-comments`, then `gate evaluate`) is refused at the same
+/// place: a run from a clean `src` writes no guidance document.
+#[test]
+fn review_comments_from_inside_the_package_writes_no_guidance() -> Result<(), String> {
+    let fixture = build_changed_repo("subdir-review")?;
+    let src = fixture.0.join("src");
+    let output = run_ripr(
+        &src,
+        &["review-comments", "--base", "HEAD~1", "--head", "HEAD"],
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() || !stderr.contains("sits inside the Cargo project") {
+        return Err(diagnose("review-comments from src", &output));
+    }
+    if src.join(COMMENTS_JSON).exists() {
+        return Err("a refused review-comments run wrote guidance".to_string());
+    }
+    Ok(())
+}
+
+/// #21182 control: a directory with no Cargo.toml above it inside the
+/// repository (a repository of loose or non-Rust files) is not refused; the
+/// refusal is only for a root that hides the changed files' own package.
+#[test]
+fn review_comments_root_without_an_enclosing_package_is_not_refused() -> Result<(), String> {
+    let root = unique_root("no-package")?;
+    std::fs::create_dir_all(root.join("src"))
+        .map_err(|error| format!("create {}: {error}", root.display()))?;
+    let fixture = Fixture(root);
+    let root = &fixture.0;
+    let loose = root.join("src/loose.rs");
+    std::fs::write(&loose, "pub fn one() -> u8 {\n    1\n}\n")
+        .map_err(|error| format!("write loose.rs: {error}"))?;
+    fixture_git_ok(root, &["init"]).map_err(|error| format!("fixture git init: {error}"))?;
+    fixture_git_ok(root, &["add", "-A"]).map_err(|error| format!("fixture git add: {error}"))?;
+    commit_fixture(root, "base")?;
+    std::fs::write(&loose, "pub fn one() -> u8 {\n    2\n}\n")
+        .map_err(|error| format!("write loose.rs: {error}"))?;
+    fixture_git_ok(root, &["add", "-A"]).map_err(|error| format!("fixture git add: {error}"))?;
+    commit_fixture(root, "edit")?;
+    let src = root.join("src");
+    let output = run_ripr(
+        &src,
+        &["review-comments", "--base", "HEAD~1", "--head", "HEAD"],
+    )?;
+    if !output.status.success() {
+        return Err(diagnose(
+            "review-comments in a repository with no package",
+            &output,
+        ));
+    }
+    if !src.join(COMMENTS_JSON).is_file() {
+        return Err("the unrefused run wrote no guidance document".to_string());
+    }
+    Ok(())
+}
+
+/// Run the acknowledgeable gate and return its exit code, stderr, and decision.
+fn gate_decision(root: &Path, args: &[&str]) -> Result<(Option<i32>, String, Value), String> {
+    let output = run_ripr(root, &[&["gate"], args].concat())?;
+    Ok((
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        read_json(&root.join(GATE_JSON))?,
+    ))
+}
+
+/// #20359: guidance left over from another commit is a valid document, so the
+/// gate has to notice the commit. GitHub's merge checkout is the same change.
+#[test]
+fn gate_warns_when_guidance_was_written_for_another_commit() -> Result<(), String> {
+    let fixture = build_changed_repo("other-commit")?;
+    let root = fixture.0.as_path();
+    let guidance = "comments-for-gate.json";
+    let review = |base: &str| -> Result<(), String> {
+        let output = run_ripr(
+            root,
+            &[
+                "review-comments",
+                "--base",
+                base,
+                "--head",
+                "HEAD",
+                "--out",
+                guidance,
+            ],
+        )?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(diagnose("review-comments", &output))
+        }
+    };
+    let evaluate = [
+        "evaluate",
+        "--pr-guidance",
+        guidance,
+        "--mode",
+        "acknowledgeable",
+    ];
+    let git = |args: &[&str]| {
+        fixture_git_ok(root, args).map_err(|error| format!("fixture git {args:?}: {error}"))
+    };
+    let needle = "PR guidance describes another commit";
+
+    // An empty review of the base commit, then a checkout of the change.
+    git(&["branch", "pr"])?;
+    git(&["checkout", "-q", "--detach", "HEAD~1"])?;
+    review("HEAD")?;
+    let (code, stderr, decision) = gate_decision(root, &evaluate)?;
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(decision["status"], "pass", "control: {decision}");
+    git(&["checkout", "-q", "--detach", "pr"])?;
+    let (code, stderr, decision) = gate_decision(root, &evaluate)?;
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(decision["status"], "advisory", "{decision}");
+    assert!(stderr.contains(needle), "{stderr}");
+    assert!(decision["warnings"].to_string().contains(needle));
+
+    // Guidance for the pull request head, gated on its merge into the base.
+    review("HEAD~1")?;
+    git(&["checkout", "-q", "--detach", "HEAD~1"])?;
+    git(&[
+        "-c",
+        "user.name=RIPR test",
+        "-c",
+        "user.email=ripr@example.invalid",
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "merge",
+        "pr",
+    ])?;
+    let (code, stderr, decision) = gate_decision(root, &evaluate)?;
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(!stderr.contains(needle), "{stderr}");
+    assert_eq!(decision["warnings"], serde_json::json!([]));
+    Ok(())
+}
+
+/// #20554: the ledger route records no ordinary Rust finding, so the gate must
+/// not read the empty ledger as a clean change that `gate check` blocks.
+#[test]
+fn gate_refuses_the_empty_ledger_of_a_change_gate_check_blocks() -> Result<(), String> {
+    let fixture = build_changed_repo("empty-ledger")?;
+    let root = fixture.0.as_path();
+    let (code, stderr, _) = gate_decision(root, &["check", "--base", "HEAD~1"])?;
+    assert_eq!(code, Some(3), "{stderr}");
+
+    let check = run_ripr_to(
+        root,
+        &["check", "--base", "HEAD~1", "--json"],
+        &root.join(CHECK_JSON),
+    )?;
+    assert!(check.status.success(), "{}", diagnose("check", &check));
+    let ledger = run_ripr(
+        root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--check-output",
+            CHECK_JSON,
+            "--out",
+            "ledger.json",
+        ],
+    )?;
+    assert!(ledger.status.success(), "{}", diagnose("ledger", &ledger));
+    let written = read_json(&root.join("ledger.json"))?;
+    assert_eq!(written["records"], serde_json::json!([]), "{written}");
+
+    let (code, stderr, decision) = gate_decision(
+        root,
+        &[
+            "evaluate",
+            "--gap-ledger",
+            "ledger.json",
+            "--mode",
+            "acknowledgeable",
+        ],
+    )?;
+    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!(decision["status"], "config_error", "{decision}");
+    assert!(stderr.contains("ripr gate check --base"), "{stderr}");
     Ok(())
 }

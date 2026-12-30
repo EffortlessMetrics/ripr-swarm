@@ -128,13 +128,14 @@ fn the_changed_alternatives_own_test_keeps_its_direct_call() -> Result<(), Strin
 }
 
 #[test]
-fn a_non_complementary_pair_keeps_the_prior_link() -> Result<(), String> {
+fn a_non_complementary_pair_keeps_only_a_name_link() -> Result<(), String> {
     let root = ROOT.replace("not(feature = \"parking_lot\")", "feature = \"std\"");
     let finding = TempRepo::create(&root, STD_CHANGED)?.finding()?;
     assert_eq!(
         related(&finding, "pl_wait").as_deref(),
-        Some("Some(DirectOwnerCall)"),
-        "both files can compile together, so the link must stay: {:?}",
+        Some("Some(WeakTokenSubstring)"),
+        "super::wait in imp_pl names imp_pl's own wait whether or not the two \
+         conditions exclude each other, so only the name links them: {:?}",
         finding.related_tests
     );
     Ok(())

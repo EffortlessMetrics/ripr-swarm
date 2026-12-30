@@ -273,10 +273,28 @@ fn the_broad_error_next_step_names_the_runner_form() -> Result<(), String> {
             ThrowsAdviceForm::Jest,
         ),
         (
+            "jest awaited rejection",
+            "import { test, expect } from \"@jest/globals\";",
+            "await expect(parse(\"\")).rejects.toThrow()",
+            ThrowsAdviceForm::Jest,
+        ),
+        (
             "chai",
             "import { test } from \"node:test\";\nimport { assert } from \"chai\";",
             "assert.throws(() => parse(\"\"))",
             ThrowsAdviceForm::Other,
+        ),
+        (
+            "node value only",
+            NODE_IMPORTS,
+            "assert.ok(parse(\"ok\"))",
+            ThrowsAdviceForm::NodeAssert,
+        ),
+        (
+            "ava value only",
+            AVA_IMPORTS,
+            "t.is(parse(\"ok\"), \"ok\")",
+            ThrowsAdviceForm::Ava,
         ),
     ] {
         let tests = parsed_tests(label, imports, call)?;
