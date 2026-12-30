@@ -1715,6 +1715,103 @@ fn an_owner_another_function_calls_is_not_read_as_agreeing() -> Result<(), Strin
     Ok(())
 }
 
+/// #21945: a method whose name matches a callee in its changed return must not
+/// read `exposed` from an assertion that only spells the owner as `.name(`.
+const PAIR_LIB: &str = "pub struct Pair {
+    left: Vec<u32>,
+    right: Vec<u32>,
+}
+
+impl Pair {
+    pub fn with(left: Vec<u32>, right: Vec<u32>) -> Self {
+        Self { left, right }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.left.capacity().min(self.right.capacity())
+    }
+
+    pub fn extent(&self) -> usize {
+        self.left.capacity().min(self.right.capacity())
+    }
+}
+";
+
+fn pair_capacity_finding(body: &str, old: &str) -> Result<Finding, String> {
+    let items = findings_at(
+        PAIR_LIB,
+        12,
+        old,
+        &format!("use invisible::Pair;\n\n#[test]\nfn t() {{\n    {body}\n}}\n"),
+    )?;
+    Ok(return_value(&items)?.clone())
+}
+
+#[test]
+fn a_method_named_like_its_fields_method_reads_agreeing_input_weakly_exposed() -> Result<(), String>
+{
+    const OLD: &str = "        self.left.capacity().max(self.right.capacity())";
+    let body = "assert_eq!(Pair::with(Vec::new(), Vec::new()).capacity(), 0);";
+    let finding = pair_capacity_finding(body, OLD)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(
+        finding.related_tests[0].miss,
+        Some(ripr::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_method_named_like_its_fields_method_keeps_exposed_when_input_separates() -> Result<(), String>
+{
+    const OLD: &str = "        self.left.capacity().max(self.right.capacity())";
+    let body = "let left = Vec::from([0u32, 0]);\n    let right = Vec::from([0u32, 0, 0, 0, 0]);\n    assert_eq!(Pair::with(left, right).capacity(), 2);";
+    let finding = pair_capacity_finding(body, OLD)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_local_named_like_the_method_on_an_untaken_branch_reads_weakly_exposed() -> Result<(), String> {
+    const LIB: &str = "pub struct Net(Vec<u8>);
+
+impl Net {
+    pub fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn count(&self) -> usize {
+        if self.0.is_empty() {
+            0
+        } else {
+            let count = 0;
+            count + self.0.iter().count()
+        }
+    }
+}
+";
+    const OLD: &str = "            count + self.0.iter().skip(1).count()";
+    let items = findings_at(
+        LIB,
+        13,
+        OLD,
+        "use invisible::Net;
+
+#[test]
+fn empty_count() {
+    assert_eq!(Net::empty().count(), 0);
+}
+",
+    )?;
+    let finding = return_value(&items)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(
+        finding.related_tests[0].miss,
+        Some(ripr::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
+    Ok(())
+}
+
 #[test]
 fn a_rebound_assert_eq_is_not_read_as_agreeing() -> Result<(), String> {
     // Control: the file rebinds `assert_eq!`, so its written operands are
@@ -3331,102 +3428,5 @@ fn a_wrapper_zero_is_not_read_as_a_zero_product_and_borrowed_rows_are_read() -> 
         let finding = multiplier_finding_with_items(items, body)?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{body}");
     }
-    Ok(())
-}
-
-/// #21945: a method whose name matches a callee in its changed return must not
-/// read `exposed` from an assertion that only spells the owner as `.name(`.
-const PAIR_LIB: &str = "pub struct Pair {
-    left: Vec<u32>,
-    right: Vec<u32>,
-}
-
-impl Pair {
-    pub fn with(left: Vec<u32>, right: Vec<u32>) -> Self {
-        Self { left, right }
-    }
-
-    pub fn capacity(&self) -> usize {
-        self.left.capacity().min(self.right.capacity())
-    }
-
-    pub fn extent(&self) -> usize {
-        self.left.capacity().min(self.right.capacity())
-    }
-}
-";
-
-fn pair_capacity_finding(body: &str, old: &str) -> Result<Finding, String> {
-    let items = findings_at(
-        PAIR_LIB,
-        12,
-        old,
-        &format!("use invisible::Pair;\n\n#[test]\nfn t() {{\n    {body}\n}}\n"),
-    )?;
-    Ok(return_value(&items)?.clone())
-}
-
-#[test]
-fn a_method_named_like_its_fields_method_reads_agreeing_input_weakly_exposed() -> Result<(), String>
-{
-    const OLD: &str = "        self.left.capacity().max(self.right.capacity())";
-    let body = "assert_eq!(Pair::with(Vec::new(), Vec::new()).capacity(), 0);";
-    let finding = pair_capacity_finding(body, OLD)?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-    assert_eq!(
-        finding.related_tests[0].miss,
-        Some(ripr::domain::RelatedTestMiss::ObservationUnconfirmed)
-    );
-    Ok(())
-}
-
-#[test]
-fn a_method_named_like_its_fields_method_keeps_exposed_when_input_separates() -> Result<(), String>
-{
-    const OLD: &str = "        self.left.capacity().max(self.right.capacity())";
-    let body = "let left = Vec::from([0u32, 0]);\n    let right = Vec::from([0u32, 0, 0, 0, 0]);\n    assert_eq!(Pair::with(left, right).capacity(), 2);";
-    let finding = pair_capacity_finding(body, OLD)?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
-    Ok(())
-}
-
-#[test]
-fn a_local_named_like_the_method_on_an_untaken_branch_reads_weakly_exposed() -> Result<(), String> {
-    const LIB: &str = "pub struct Net(Vec<u8>);
-
-impl Net {
-    pub fn empty() -> Self {
-        Self(Vec::new())
-    }
-
-    pub fn count(&self) -> usize {
-        if self.0.is_empty() {
-            0
-        } else {
-            let count = 0;
-            count + self.0.iter().count()
-        }
-    }
-}
-";
-    const OLD: &str = "            count + self.0.iter().skip(1).count()";
-    let items = findings_at(
-        LIB,
-        13,
-        OLD,
-        "use invisible::Net;
-
-#[test]
-fn empty_count() {
-    assert_eq!(Net::empty().count(), 0);
-}
-",
-    )?;
-    let finding = return_value(&items)?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-    assert_eq!(
-        finding.related_tests[0].miss,
-        Some(ripr::domain::RelatedTestMiss::ObservationUnconfirmed)
-    );
     Ok(())
 }
