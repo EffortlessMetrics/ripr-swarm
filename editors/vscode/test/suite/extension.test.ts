@@ -4035,6 +4035,53 @@ suite('Extension Smoke', () => {
     }));
     assert.strictEqual(blocked.state, 'blocked');
 
+    const manualReview = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+      'target/ripr/reports/start-here.json': firstPrPacket(manualReviewPacket())
+    }));
+    assert.strictEqual(manualReview.state, 'manualReview');
+    assert.strictEqual(manualReview.selectedState, 'manual_review');
+    assert.strictEqual(manualReview.nextCommand, 'ripr check --root . --base origin/main --format human-full');
+
+    const mismatchedManualReview = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+      'target/ripr/reports/start-here.json': firstPrPacket({ ...manualReviewPacket(), selected: { state: 'blocked_artifact' }, commands: {} })
+    }));
+    assert.strictEqual(mismatchedManualReview.state, 'malformed');
+
+    // `ripr check` is admitted as the next step of a manual-review packet only.
+    const reviewCommand = 'ripr check --root . --base origin/main --format human-full';
+    const manualSelected = manualReviewPacket().selected as Record<string, unknown>;
+    const misplacedReviewCommands: Record<string, unknown>[] = [
+      {
+        status: 'blocked',
+        selected: { state: 'blocked_artifact', next_command: reviewCommand },
+        commands: { next: reviewCommand }
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, verify_command: reviewCommand }
+      },
+      {
+        ...manualReviewPacket(),
+        commands: { next: reviewCommand, regenerate: 'ripr check --root elsewhere' }
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, next_command: `${reviewCommand} && rm -rf .` },
+        commands: {}
+      },
+      {
+        ...manualReviewPacket(),
+        selected: { ...manualSelected, next_command: 'ripr checkout' },
+        commands: {}
+      }
+    ];
+    for (const packet of misplacedReviewCommands) {
+      const refused = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+        'target/ripr/reports/start-here.json': firstPrPacket(packet)
+      }));
+      assert.strictEqual(refused.state, 'unsafeCommand', JSON.stringify(packet));
+    }
+
     const malformed = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
       'target/ripr/reports/start-here.json': '{not-json'
     }));
@@ -4443,6 +4490,19 @@ suite('Extension Smoke', () => {
       assert.ok(statusOutput.includes('First PR packet: no actionable gap; target/ripr/reports/start-here.json reports empty_diff.'));
       assert.ok(statusOutput.includes('No local first-pr repair action is projected from this packet.'));
       assert.ok(statusOutput.includes('No-action first-pr state does not prove runtime adequacy'));
+      assert.strictEqual(context.runRiprCalls.length, 0);
+    });
+
+    await withControllerTestContext({
+      files: { 'target/ripr/reports/start-here.json': firstPrPacket(manualReviewPacket()) }
+    }, async (context) => {
+      await context.controller.start();
+      const statusOutput = await showStatusReport(context);
+      assert.ok(statusOutput.includes('First PR packet: manual review needed; the analysis in target/ripr/reports/start-here.json finished.'));
+      assert.ok(statusOutput.includes('Reason: src/pricing.rs:88: no test path for discount. Inspect the changed behavior'));
+      assert.ok(statusOutput.includes('Next: ripr check --root . --base origin/main --format human-full'));
+      assert.ok(!statusOutput.includes('Inspect or regenerate first-pr inputs'));
+      assert.ok(!statusOutput.includes('not supported by this editor'));
       assert.strictEqual(context.runRiprCalls.length, 0);
     });
 
@@ -7940,6 +8000,23 @@ function firstActionReport(overrides: Record<string, unknown>): string {
     }
   }
   return JSON.stringify(report);
+}
+
+// What `ripr first-pr` writes when a finished run names a finding that has no
+// machine repair start (#21854).
+function manualReviewPacket(): Record<string, unknown> {
+  const command = 'ripr check --root . --base origin/main --format human-full';
+  return {
+    status: 'manual_review',
+    selected: {
+      state: 'manual_review',
+      output_state: 'manual_review_needed',
+      reason_code: 'changed_gaps_without_repair_start',
+      message: 'src/pricing.rs:88: no test path for discount. Inspect the changed behavior and its tests before selecting a repair.',
+      next_command: command
+    },
+    commands: { next: command }
+  };
 }
 
 function firstPrPacket(overrides: Record<string, unknown>): string {
