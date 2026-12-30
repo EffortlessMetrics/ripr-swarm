@@ -1383,6 +1383,17 @@ fn boundary_evidence_from_test_calls(
                 (new_equal, old_equal)
             };
             match (new_equal, old_equal) {
+                (Some(true), Some(true)) => operator_flip_witnesses_row(
+                    row,
+                    &left,
+                    &right,
+                    line_text,
+                    old_line_text,
+                    old_equality_operands
+                        .as_ref()
+                        .map(|(old_left, old_right)| (old_left.as_str(), old_right.as_str())),
+                    &constants,
+                ),
                 (Some(new_equal), Some(old_equal)) => {
                     same_result |= new_equal == old_equal;
                     new_equal != old_equal
@@ -2126,6 +2137,68 @@ fn list_or_unresolved(mut values: Vec<String>) -> String {
     } else {
         values.join(", ")
     }
+}
+
+/// Whether a call places the operands equal while the old and new relational
+/// operators give different results (`n < 10` -> `n <= 10` at `n == 10`).
+fn operator_flip_witnesses_row(
+    row: &CallRow,
+    left: &str,
+    right: &str,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    old_operands: Option<(&str, &str)>,
+    constants: &[PythonModuleConstant],
+) -> bool {
+    let Some(old_line) = old_line_text else {
+        return false;
+    };
+    let new_condition = predicate_condition(line_text);
+    let old_condition = predicate_condition(old_line);
+    let new_operators = relational_operators(&new_condition);
+    let old_operators = relational_operators(&old_condition);
+    let [(new_start, new_len)] = new_operators.as_slice() else {
+        return false;
+    };
+    let [(old_start, old_len)] = old_operators.as_slice() else {
+        return false;
+    };
+    let (Some(new_op), Some(old_op)) = (
+        new_condition.get(*new_start..new_start + new_len),
+        old_condition.get(*old_start..old_start + old_len),
+    ) else {
+        return false;
+    };
+    if new_op == old_op {
+        return false;
+    }
+    let (Some(left_v), Some(right_v)) = (
+        resolve_gate_operand(left, row, constants),
+        resolve_gate_operand(right, row, constants),
+    ) else {
+        return false;
+    };
+    let (old_left, old_right) = match old_operands {
+        Some((old_left, old_right)) => match (
+            resolve_gate_operand(old_left, row, constants),
+            resolve_gate_operand(old_right, row, constants),
+        ) {
+            (Some(old_left), Some(old_right)) => (old_left, old_right),
+            _ => return false,
+        },
+        None => (left_v.clone(), right_v.clone()),
+    };
+    let results_differ = |left: &str, op: &str, right: &str| {
+        super::guard_activation::compare_literal_values(left, op, right)
+            .or_else(|| super::connective_swap::compare(left, op, right))
+    };
+    matches!(
+        (
+            results_differ(&old_left, old_op, &old_right),
+            results_differ(&left_v, new_op, &right_v)
+        ),
+        (Some(old_result), Some(new_result)) if old_result != new_result
+    )
 }
 
 /// The boolean condition of a changed predicate line: the control prefix
