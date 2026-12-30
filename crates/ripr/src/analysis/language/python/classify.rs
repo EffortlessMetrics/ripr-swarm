@@ -2409,10 +2409,14 @@ fn classify_change_for_owner_inner<'a>(
                     .brackets
                     .span
                     .map_or(line, |(open, _)| open.min(line));
+                // Bracket-open lines sit above the AST span of a multiline
+                // `case (` header; reachability through the owning `match`
+                // must use a line inside that case (#7587, #15791).
+                let reach_line = line.max(statement_line);
                 guard_activation::arm_gap_beside_raising_calls(
                     owner,
                     source,
-                    statement_line,
+                    reach_line,
                     related_candidates,
                     &focus,
                     &every_path_is_read,

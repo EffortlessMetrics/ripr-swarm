@@ -425,6 +425,11 @@ fn guarded_arm_gap(
             if exit.match_changed_line_inside_leaving_case(changed_line) {
                 return false;
             }
+            // Pattern/header edits inside the same `match` are not unreachable
+            // because an arm body returned first (#7587).
+            if exit.match_encloses_changed_line(changed_line) {
+                return false;
+            }
             leaves(exit, row) == Some(true)
         })
     };
