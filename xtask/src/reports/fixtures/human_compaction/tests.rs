@@ -194,3 +194,44 @@ fn a_masked_citation_keeps_the_breaks_of_the_golden() {
     assert_eq!(compact(&new), new);
     assert_ne!(compact(&old.replace("- 20", "- 21")), new);
 }
+
+#[test]
+fn a_refused_preview_action_gives_its_instruction_first() {
+    const ROUTES: &str = "`ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it";
+    const STEP: &str = "check by hand, then rerun `ripr check`";
+    for (old, reason) in [
+        (
+            "this JavaScript preview finding's repair packet is not ready (a (b); c); ",
+            " (a (b); c):",
+        ),
+        (
+            "this Python preview finding has no repair card (no `x` found), so ",
+            " (no `x` found):",
+        ),
+        (
+            "an analysis limit (imports not followed) keeps this Python preview finding from a repair card, so ",
+            ", because of an analysis limit (imports not followed):",
+        ),
+        (
+            "preview-language evidence is advisory; no repair packet is emitted because of the named static limitation: a reason; ",
+            ", because of the named static limitation: a reason;",
+        ),
+    ] {
+        assert_eq!(
+            compact(&format!("  Safe next action: {old}{ROUTES}; {STEP}")),
+            format!(
+                "  Safe next action: {STEP}. No repair is started for this finding{reason} {ROUTES}"
+            )
+        );
+    }
+    // Another opening, or a line that lost its rerun, still reads as drift.
+    for line in [
+        format!("  Safe next action: something else {ROUTES}; {STEP}"),
+        format!(
+            "  Safe next action: this Python preview finding has no repair card (a), so {ROUTES}; check by hand"
+        ),
+        format!("  Safe next action: {STEP}. No repair is started for this finding: {ROUTES}"),
+    ] {
+        assert_eq!(compact(&line), line);
+    }
+}

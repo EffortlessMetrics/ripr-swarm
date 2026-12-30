@@ -1299,6 +1299,13 @@ completeness, with the shared repair-packet validator as the only authority:
   `ripr agent repair` and `ripr first-pr` will not route it, and names the
   manual step before rerunning `ripr check`. It never asks the operator to
   complete fields they cannot supply.
+- Every preview action line that says no repair starts gives its instruction
+  first (#20589): what to do, `then rerun ripr check`, then `No repair is
+  started for this finding`, the reason, and the commands that will not route
+  it. When a Python `no_static_path` finding's `Next step` is the producer's
+  "no statically linked test calls" instruction, the action line carries its
+  owner and assertion kind and the digest does not print that `Next step`
+  again. JSON, SARIF, `human-full` and the gap ledger keep their text.
 - When the action line already says that `ripr first-pr` will not route the
   finding and gives the reason, the `Next:` block prints `no repair start
   offered: see the Safe next action above for why and what to do` instead of
