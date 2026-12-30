@@ -1309,6 +1309,7 @@ pub(crate) fn error_payload_credits(
         }
         // Jest compares an object payload of `toThrow` by `message` alone,
         // which a class-only change leaves the same on both versions (#17989).
+        // Vitest is read in [`vitest_object_never_matches`].
         Kind::ThrowsObject | Kind::RejectsThrowObject => !facts.builtin_class_only,
         // `toMatchObject` reads `name` off the rejected error, so only an
         // object that names it tells a class-only change apart (#17989).
@@ -1383,6 +1384,26 @@ pub(crate) fn error_payload_credits(
             facts.separates_string_form(|candidate| candidate == literal)
         }
     }
+}
+
+/// Whether `payload` is a `toThrow` object that no version of the change can
+/// satisfy: both sides construct a built-in error, and the test file imports
+/// Vitest, which deep-compares the thrown `Error` with the plain object
+/// (#23033). Jest compares `message` alone.
+pub(crate) fn vitest_object_never_matches(
+    payload: &TypeScriptErrorPayload,
+    facts: &ErrorChangeFacts,
+    test: &TypeScriptTest,
+) -> bool {
+    matches!(
+        payload.kind,
+        TypeScriptErrorPayloadKind::ThrowsObject | TypeScriptErrorPayloadKind::RejectsThrowObject
+    ) && facts.old_builtin_class.is_some()
+        && facts.new_builtin_class.is_some()
+        && test
+            .imports_in_file
+            .iter()
+            .any(|import| import.source == "vitest")
 }
 
 /// Whether a `rejects.toMatchObject` payload lists no property that the edit

@@ -24,9 +24,10 @@ use super::error_payload_guard::{
 use super::*;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    BinaryOperator, BindingPattern, BlockStatement, Expression, FormalParameters, FunctionBody,
-    IfStatement, LogicalOperator, ObjectPropertyKind, PropertyKey, PropertyKind,
-    SimpleAssignmentTarget, UnaryOperator, VariableDeclaration, VariableDeclarationKind,
+    BinaryOperator, BindingPattern, BlockStatement, CallExpression, Expression, FormalParameters,
+    FunctionBody, IfStatement, ImportSpecifier, LogicalOperator, ObjectPropertyKind, PropertyKey,
+    PropertyKind, SimpleAssignmentTarget, StaticMemberExpression, UnaryOperator,
+    VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
@@ -116,7 +117,9 @@ pub(crate) fn braced_guard_throw(
 /// - that assertion calls the owner with literals under which the guard
 ///   holds and no earlier exit is taken;
 /// - that assertion's own payload passes on exactly one of the two throws
-///   ([`assertion_passes`]).
+///   ([`assertion_passes`]);
+/// - that assertion is one the runner reaches and reads with its own matcher
+///   (#23033, [`assertion_runs`]).
 ///
 /// The guard-entry rule only withdraws credit it can disprove, so the braced
 /// view may read `exposed` only with this proof.
@@ -157,8 +160,14 @@ pub(crate) fn entry_is_witnessed(
     let Some(root) = workspace_root else {
         return false;
     };
-    // A CommonJS export in the owner's module can replace the owner itself.
-    if rebinds_any(root, &original.file, &classes, &["module", "exports"]) {
+    // A CommonJS export or an `eval` in the owner's module can replace the
+    // owner itself.
+    if rebinds_any(
+        root,
+        &original.file,
+        &classes,
+        &["module", "exports", "eval"],
+    ) {
         return false;
     }
     let Some(needs) = original.source_text.as_deref().and_then(|source| {
@@ -221,11 +230,12 @@ pub(crate) fn entry_is_witnessed(
             })
             .filter_map(|assertion| {
                 Some((
+                    assertion,
                     assertion.error_payload.as_ref()?,
                     assertion.observed_expression.as_deref()?,
                 ))
             })
-            .filter(|(payload, observed)| {
+            .filter(|(_, payload, observed)| {
                 // A call that is not wrapped in a function throws before the
                 // matcher runs, and an `async` one only rejects.
                 let observed = observed.trim_start();
@@ -235,16 +245,22 @@ pub(crate) fn entry_is_witnessed(
                     observed.starts_with("()")
                 }
             })
-            .filter(|(payload, _)| {
-                let old = assertion_passes(&original.file, payload, &old);
-                let new = assertion_passes(&original.file, payload, &new);
+            .filter(|(_, payload, _)| {
+                let jest = test.imports_in_file.iter().any(|import| {
+                    import.source == "@jest/globals"
+                        && !import.namespace
+                        && import.local == "expect"
+                        && import.imported.as_deref() == Some("expect")
+                });
+                let old = assertion_passes(&original.file, payload, &old, jest);
+                let new = assertion_passes(&original.file, payload, &new, jest);
                 matches!((old, new), (Some(old), Some(new)) if old != new)
             })
-            .any(|(_, observed)| {
+            .any(|(assertion, payload, observed)| {
                 names.iter().any(|name| {
                     !local_identifier_declared_in_test_body(&test.body_text, name)
                         && sole_owner_call(observed, name, &receivers).is_some_and(|arguments| {
-                            let inputs = CallInputs {
+                            let entering = CallInputs {
                                 owner_source: source,
                                 params: &params,
                                 defaults: &defaults,
@@ -252,14 +268,36 @@ pub(crate) fn entry_is_witnessed(
                                 arguments: &arguments,
                                 test_file: &test.file,
                             };
+                            // An earlier owner call of this test is harmless
+                            // only when it provably stays out of the arm.
+                            let stays_out = |call: &str| {
+                                sole_owner_call(call, name, &receivers).is_some_and(|arguments| {
+                                    let inputs = CallInputs {
+                                        arguments: &arguments,
+                                        ..entering
+                                    };
+                                    arguments.iter().all(|argument| {
+                                        is_literal_argument(&original.file, argument)
+                                    }) && call_excludes_arm(&inputs, &conditions)
+                                })
+                            };
                             arguments
                                 .iter()
                                 .all(|argument| is_literal_argument(&original.file, argument))
                                 && needs
                                     .iter()
                                     .all(|need| need.holds(&original.file, &arguments))
-                                && call_enters_arm(&inputs, &conditions)
-                                && exits.iter().all(|exit| call_excludes_arm(&inputs, exit))
+                                && call_enters_arm(&entering, &conditions)
+                                && exits.iter().all(|exit| call_excludes_arm(&entering, exit))
+                                // Last, because it parses the whole test file.
+                                && assertion_runs(
+                                    root,
+                                    test,
+                                    assertion.line,
+                                    observed,
+                                    payload.kind,
+                                )
+                                .is_some_and(|earlier| earlier.iter().all(|call| stays_out(call)))
                         })
                 })
             })
@@ -290,6 +328,7 @@ fn assertion_passes(
     file: &Path,
     payload: &TypeScriptErrorPayload,
     thrown: &LiteralThrow,
+    jest: bool,
 ) -> Option<bool> {
     use TypeScriptErrorPayloadKind as Kind;
     let expected = payload.expected.trim();
@@ -328,8 +367,13 @@ fn assertion_passes(
         Kind::AssertThrowsContainsRegex | Kind::AssertRejectsContainsRegex => {
             Some(string_form().contains(&plain_unanchored_regex_text(expected)?))
         }
-        // Jest and Vitest compare a `toThrow` object by `message` alone.
+        // Jest compares a `toThrow` object by `message` alone. Vitest
+        // deep-compares it with the thrown `Error`, which never matches, so
+        // only a file that imports Jest's `expect` is read (#23033).
         Kind::ThrowsObject | Kind::RejectsThrowObject => {
+            if !jest {
+                return None;
+            }
             let pinned = PinnedObject::read(file, expected)?;
             if pinned.name.is_some() || pinned.instance_of.is_some() {
                 return None;
@@ -495,6 +539,302 @@ fn rebinds_any(
         rebinds.found
     })
     .unwrap_or(true)
+}
+
+/// Matchers an earlier `expect` of an owner call may use, and the members of
+/// `expect` that only build a matcher argument.
+const VALUE_MATCHERS: [&str; 3] = ["toBe", "toEqual", "toStrictEqual"];
+const ASSERT_VALUE_CHECKS: [&str; 4] = ["equal", "strictEqual", "deepEqual", "deepStrictEqual"];
+const EXPECT_BUILDERS: [&str; 6] = [
+    "any",
+    "anything",
+    "arrayContaining",
+    "objectContaining",
+    "stringContaining",
+    "stringMatching",
+];
+const HOOKS: [&str; 6] = [
+    "beforeEach",
+    "beforeAll",
+    "afterEach",
+    "afterAll",
+    "aroundEach",
+    "aroundAll",
+];
+
+/// Whether anything in a test file can change what `expect` does or what a
+/// test receives: `expect` used other than as `expect(..)` or a matcher
+/// builder (`expect.extend`, `expect.assertions`, an alias), an import that
+/// renames `expect` or a hook, or a hook whose callback takes a parameter and
+/// so can skip the test (#23033).
+#[derive(Default)]
+struct Tampers {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for Tampers {
+    fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.found |= identifier.name == "expect";
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let hook = match &call.callee {
+            Expression::Identifier(callee) => HOOKS.contains(&callee.name.as_str()),
+            Expression::StaticMemberExpression(member) => {
+                HOOKS.contains(&member.property.name.as_str())
+            }
+            _ => false,
+        };
+        if hook {
+            self.found |= call
+                .arguments
+                .first()
+                .and_then(|argument| argument.as_expression())
+                .and_then(callback)
+                .is_none_or(|(params, _)| {
+                    params.items.len() + usize::from(params.rest.is_some()) > 0
+                });
+        }
+        if matches!(&call.callee, Expression::Identifier(callee) if callee.name == "expect") {
+            for argument in &call.arguments {
+                self.visit_argument(argument);
+            }
+        } else {
+            walk::walk_call_expression(self, call);
+        }
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        self.found |= member.property.name == "expect"
+            || member.property.name == "extend"
+                && matches!(&member.object, Expression::Identifier(object) if object.name == "expect");
+        let builder = matches!(&member.object, Expression::Identifier(object) if object.name == "expect")
+            && EXPECT_BUILDERS.contains(&member.property.name.as_str());
+        if !builder {
+            walk::walk_static_member_expression(self, member);
+        }
+    }
+
+    fn visit_import_specifier(&mut self, specifier: &ImportSpecifier<'a>) {
+        let imported = specifier.imported.name();
+        self.found |= (imported == "expect" || HOOKS.contains(&imported.as_str()))
+            && specifier.local.name != imported.as_str();
+    }
+}
+
+fn callback<'p, 'a>(
+    expression: &'p Expression<'a>,
+) -> Option<(&'p FormalParameters<'a>, &'p FunctionBody<'a>)> {
+    match expression {
+        Expression::ArrowFunctionExpression(arrow) => Some((&*arrow.params, &*arrow.body)),
+        Expression::FunctionExpression(function) if !function.generator => {
+            Some((&*function.params, &**function.body.as_ref()?))
+        }
+        _ => None,
+    }
+}
+
+/// The callback of the plain `test(..)` / `it(..)` that starts at `offset`,
+/// registered at the top level or in a plain `describe` with no parameters.
+fn registered_callback<'p, 'a>(
+    statements: &'p [Statement<'a>],
+    offset: &dyn Fn(u32) -> bool,
+) -> Option<(&'p FormalParameters<'a>, &'p FunctionBody<'a>)> {
+    statements.iter().find_map(|statement| {
+        let Statement::ExpressionStatement(statement) = statement else {
+            return None;
+        };
+        let Expression::CallExpression(call) = &statement.expression else {
+            return None;
+        };
+        let Expression::Identifier(callee) = &call.callee else {
+            return None;
+        };
+        let [title, body, rest @ ..] = call.arguments.as_slice() else {
+            return None;
+        };
+        // An options object can skip the test; a number is a time limit.
+        if !matches!(
+            title.as_expression(),
+            Some(Expression::StringLiteral(_) | Expression::TemplateLiteral(_))
+        ) || !matches!(rest, [] | [oxc_ast::ast::Argument::NumericLiteral(_)])
+        {
+            return None;
+        }
+        let (params, body) = callback(body.as_expression()?)?;
+        match callee.name.as_str() {
+            "test" | "it" if offset(call.span.start) => Some((params, body)),
+            "describe" | "suite" if params.items.is_empty() && params.rest.is_none() => {
+                registered_callback(&body.statements, offset)
+            }
+            _ => None,
+        }
+    })
+}
+
+/// The call an assertion statement makes: `expect(..).toThrow(..)`,
+/// `await assert.rejects(..)`, `return assert.rejects(..)`.
+fn statement_call<'p, 'a>(statement: &'p Statement<'a>) -> Option<&'p CallExpression<'a>> {
+    let expression = match statement {
+        Statement::ExpressionStatement(statement) => &statement.expression,
+        Statement::ReturnStatement(statement) => statement.argument.as_ref()?,
+        _ => return None,
+    };
+    match expression {
+        Expression::CallExpression(call) => Some(call),
+        Expression::AwaitExpression(awaited) => match &awaited.argument {
+            Expression::CallExpression(call) => Some(call),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The `expect(x)` at the root of a matcher chain such as
+/// `expect(x).rejects.toThrow(y)`.
+fn expect_root<'p, 'a>(call: &'p CallExpression<'a>) -> Option<&'p CallExpression<'a>> {
+    if matches!(&call.callee, Expression::Identifier(callee) if callee.name == "expect") {
+        return Some(call);
+    }
+    let Expression::StaticMemberExpression(matcher) = &call.callee else {
+        return None;
+    };
+    let mut object = &matcher.object;
+    loop {
+        match object {
+            Expression::StaticMemberExpression(member) => object = &member.object,
+            Expression::CallExpression(inner) => return expect_root(inner),
+            _ => return None,
+        }
+    }
+}
+
+/// Whether the assertion on `line`, observing `observed`, is one the runner
+/// reaches and reads with its own matcher: a direct statement of a plain
+/// test callback, in a file nothing tampers with ([`Tampers`]). Before it
+/// stand only inert declarations, calls, and value checks of calls, and those
+/// calls are returned for the caller to prove they stay out of the guard. The
+/// callback takes no parameter, except the context of an AVA assertion
+/// (`t.throws`), which these statements cannot skip with. `None` for every
+/// other shape (#23033).
+fn assertion_runs(
+    root: &Path,
+    test: &TypeScriptTest,
+    line: usize,
+    observed: &str,
+    kind: TypeScriptErrorPayloadKind,
+) -> Option<Vec<String>> {
+    let source = crate::analysis::committed_source::read_source_bytes(root, &test.file)
+        .ok()
+        .flatten()
+        .and_then(super::decode_source_bytes)?;
+    let test_line = test.line;
+    let observed = observed.trim().to_string();
+    let ava = matches!(
+        kind,
+        TypeScriptErrorPayloadKind::AvaThrowsObject
+            | TypeScriptErrorPayloadKind::AvaThrowsAsyncObject
+    );
+    parse_on_worker(&test.file, &source, move |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !parsed.errors.is_empty() || parsed.panicked {
+            return None;
+        }
+        let mut tampers = Tampers::default();
+        tampers.visit_program(&parsed.program);
+        if tampers.found {
+            return None;
+        }
+        let line_of = |offset: u32| {
+            source
+                .get(..offset as usize)
+                .map_or(0, |before| before.matches('\n').count() + 1)
+        };
+        let text = |span: oxc_span::Span| source.get(span.start as usize..span.end as usize);
+        let (params, body) = registered_callback(&parsed.program.body, &|offset| {
+            line_of(offset) == test_line
+        })?;
+        let context = match params.items.as_slice() {
+            [] => None,
+            [item] if ava => match &item.pattern {
+                BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if params.rest.is_some() {
+            return None;
+        }
+        let first_argument = |call: &CallExpression<'_>| {
+            call.arguments
+                .first()
+                .and_then(|argument| text(argument.span()))
+        };
+        let mut earlier = Vec::new();
+        let mut names = Vec::new();
+        for statement in &body.statements {
+            let span = statement.span();
+            let here = (line_of(span.start)..=line_of(span.end)).contains(&line);
+            if let Some(call) = statement_call(statement) {
+                let expected = expect_root(call);
+                let asserting = expected.unwrap_or(call);
+                if here && first_argument(asserting).map(str::trim) == Some(observed.as_str()) {
+                    let own = expected.is_some()
+                        || match &call.callee {
+                            Expression::Identifier(callee) => {
+                                matches!(callee.name.as_str(), "throws" | "rejects")
+                            }
+                            Expression::StaticMemberExpression(member) => matches!(
+                                &member.object,
+                                Expression::Identifier(object)
+                                    if object.name == "assert"
+                                        || context == Some(object.name.as_str())
+                            ),
+                            _ => false,
+                        };
+                    return own.then_some(earlier);
+                }
+                match (expected, &call.callee) {
+                    // `expect(price("a")).toBe(1)`
+                    (Some(actual), Expression::StaticMemberExpression(matcher))
+                        if VALUE_MATCHERS.contains(&matcher.property.name.as_str())
+                            && matches!(&matcher.object, Expression::CallExpression(_))
+                            && call.arguments.iter().all(|argument| {
+                                argument
+                                    .as_expression()
+                                    .is_some_and(|value| is_inert(value, Inert::Literal))
+                            }) =>
+                    {
+                        earlier.push(first_argument(actual)?.to_string());
+                    }
+                    // `assert.strictEqual(price("a"), 1)`
+                    (None, Expression::StaticMemberExpression(member))
+                        if matches!(&member.object, Expression::Identifier(object) if object.name == "assert")
+                            && ASSERT_VALUE_CHECKS.contains(&member.property.name.as_str())
+                            && call.arguments.iter().skip(1).all(|argument| {
+                                argument
+                                    .as_expression()
+                                    .is_some_and(|value| is_inert(value, Inert::Literal))
+                            }) =>
+                    {
+                        earlier.push(first_argument(call)?.to_string());
+                    }
+                    (None, _) => earlier.push(text(call.span)?.to_string()),
+                    _ => return None,
+                }
+                continue;
+            }
+            match statement {
+                Statement::EmptyStatement(_) => {}
+                Statement::VariableDeclaration(declaration)
+                    if inert_declaration(declaration, &mut names) => {}
+                _ => return None,
+            }
+        }
+        None
+    })
+    .ok()
+    .flatten()
 }
 
 /// `throw [new] X(<one string literal>)`, the only throw whose whole

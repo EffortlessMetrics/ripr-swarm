@@ -11934,6 +11934,11 @@ pub(crate) fn strongest_family_matching_oracle(
                 (Some(payload), _)
                     if matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
                         && (!error_payload_credits(payload, error_facts)
+                            || vitest_object_never_matches(
+                                payload,
+                                error_facts,
+                                candidate.test,
+                            )
                             || (matched_object_misses_edit(payload, error_facts)
                                 && payload_is_owner_call(
                                     &candidate.test.body_text,
@@ -15976,6 +15981,11 @@ fn classify_resolved_owner_once(
                     matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
                         && assertion.error_payload.as_ref().is_some_and(|payload| {
                             error_payload_credits(payload, &error_facts)
+                                && !vitest_object_never_matches(
+                                    payload,
+                                    &error_facts,
+                                    candidate.test,
+                                )
                                 && !matched_object_misses_edit(payload, &error_facts)
                         })
                 })

@@ -782,3 +782,73 @@ fn inline_guarded_throw_credits_total_conditions() -> Result<(), Box<dyn Error>>
     );
     Ok(())
 }
+
+/// The classification of the one-line `message` edit under `body`.
+fn reads(body: &str) -> Result<String, Box<dyn Error>> {
+    let row = single(
+        FUNCTION,
+        &inline(CONDITION, OLD),
+        &inline(CONDITION, NEW),
+        body,
+    )?;
+    Ok(row["classification"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
+}
+
+const RUNS: &str = r#"expect(() => guard("constructor")).toThrow(/^no$/);"#;
+
+#[test]
+fn inline_guarded_throw_needs_an_assertion_that_runs() -> Result<(), Box<dyn Error>> {
+    // #23033: in each shape Vitest's result is the same before and after.
+    let skipped = [
+        format!("const z = 0; if (z) {{ {RUNS} }} guard('a');"),
+        format!("try {{ guard('a'); }} catch {{ {RUNS} }}"),
+        format!("expect(1).toBe(2); {RUNS}"),
+        format!("expect.assertions(5); {RUNS}"),
+        format!("{RUNS} expect.assertions(5);"),
+        format!("guard('constructor'); {RUNS}"),
+        format!("expect(guard('constructor')).toBe('a'); {RUNS}"),
+        format!("JSON.parse('{{'); {RUNS}"),
+        // What can skip the test or replace the matcher, anywhere in the file.
+        format!(
+            "{RUNS} }}); expect.extend({{ toThrow() {{ return {{ pass: true, message: () => '' }}; }} }}); test('u', () => {{"
+        ),
+        format!("{RUNS} }}); const e = expect; e.extend({{}}); test('u', () => {{"),
+        format!("{RUNS} }}); beforeEach((c) => c.skip()); test('u', () => {{"),
+        format!("{RUNS} }}); beforeAll((...all) => all); test('u', () => {{"),
+    ];
+    for body in &skipped {
+        assert_ne!(reads(body)?, "exposed", "{body}");
+    }
+    let run = [
+        RUNS.to_string(),
+        format!("guard('a'); const k = 1; {RUNS}"),
+        format!("expect(guard('a')).toBe('a'); {RUNS}"),
+        format!("assert.strictEqual(guard('a'), 'a'); {RUNS}"),
+        format!("{RUNS} expect(guard('a')).toBe('a');"),
+        format!(
+            "{RUNS} }}); beforeEach(() => {{}}); test('u', () => {{ expect(1).toEqual(expect.any(Number));"
+        ),
+    ];
+    for body in &run {
+        assert_eq!(reads(body)?, "exposed", "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_thrown_error_never_matches_a_vitest_to_throw_object() -> Result<(), Box<dyn Error>> {
+    // #23033: Vitest deep-compares the `Error` with the object, so the test
+    // fails on both versions, in both spellings.
+    for assertion in [
+        r#"expect(() => guard("constructor")).toThrow({ message: "no" });"#,
+        r#"expect(() => guard("constructor")).toThrow({ message: "nope" });"#,
+    ] {
+        let [one, block] = both(FUNCTION, CONDITION, (OLD, NEW), assertion)?;
+        assert_eq!(one.0, "weakly_exposed", "{assertion}");
+        assert_eq!(block.0, "weakly_exposed", "{assertion}");
+    }
+    Ok(())
+}
