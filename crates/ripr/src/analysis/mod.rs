@@ -12,7 +12,7 @@ pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-pub(crate) use ripr_contract::analysis::disk_spelling;
+pub(crate) mod disk_spelling;
 mod executable_tests;
 mod extract;
 mod facts;

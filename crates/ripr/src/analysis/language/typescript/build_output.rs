@@ -24,6 +24,9 @@ use super::related_tests::{package_root_for_file_path, strip_typescript_module_e
 use super::tests_extract::byte_preserving_code_mask;
 use super::tsconfig::{TsOutDirMap, normalize_config_dir, strip_jsonc};
 use super::types::TypeScriptImport;
+use crate::analysis::committed_source::{
+    entry_kind_at, exists_at, is_dir_at, is_file_at, read_dir_at,
+};
 use crate::analysis::path_glob::path_glob_matches;
 use scripts::{BuildScripts, Scripts, steps};
 use std::path::Path;
@@ -457,7 +460,7 @@ fn sure_common_directory(
     // `files` entries are compiled whatever `exclude` says.
     for file in files.iter().flatten() {
         let file = normalize_config_dir(file)?;
-        if is_typescript_source(&file) && root.join(&file).is_file() {
+        if is_typescript_source(&file) && is_file_at(&root.join(&file)) {
             add(&file);
         }
     }
@@ -465,7 +468,7 @@ fn sure_common_directory(
     let mut pending = std::collections::VecDeque::from([String::new()]);
     let mut listed = 0usize;
     'walk: while let Some(directory) = pending.pop_front() {
-        let Ok(entries) = std::fs::read_dir(root.join(&directory)) else {
+        let Ok(entries) = read_dir_at(&root.join(&directory)) else {
             continue;
         };
         let mut names: Vec<(String, bool)> = entries
@@ -683,7 +686,7 @@ impl TshyLayout {
                     if let Some(source) = ["ts", "tsx", "mts", "cts"]
                         .iter()
                         .map(|extension| format!("{module}-{suffix}.{extension}"))
-                        .find(|source| root.join(source).exists())
+                        .find(|source| exists_at(&root.join(source)))
                     {
                         return BuildOutput::Unmapped(UnmappedCause::DialectOverride { source });
                     }
@@ -708,7 +711,7 @@ impl TshyLayout {
                     if matches!(first, "esm" | "commonjs")
                         && below.contains('/')
                         && !self.builds(directory)
-                        && !root.join("src").join(directory).is_dir() =>
+                        && !is_dir_at(&root.join("src").join(directory)) =>
                 {
                     UnmappedCause::UnlistedDialect {
                         directory: format!("dist/{first}/{directory}"),
@@ -730,7 +733,7 @@ fn unshared(root: &Path, located: BuildOutput) -> BuildOutput {
     let sources: Vec<String> = super::related_tests::DIRECTORY_MODULE_EXTENSIONS
         .iter()
         .map(|extension| format!("{module}.{extension}"))
-        .filter(|file| root.join(file).is_file())
+        .filter(|file| is_file_at(&root.join(file)))
         .collect();
     if sources.len() > 1 {
         return BuildOutput::Unmapped(UnmappedCause::SharedName { sources });
@@ -780,9 +783,7 @@ fn only_source(root: &Path, roots: &[String], rest: &str, javascript: Option<boo
             );
             for (extension, is_typescript) in candidates {
                 let file = format!("{module}.{extension}");
-                if std::fs::symlink_metadata(root.join(&file))
-                    .is_ok_and(|metadata| metadata.file_type().is_file())
-                {
+                if entry_kind_at(&root.join(&file)).is_ok_and(|kind| kind.is_file()) {
                     found.push((module.clone(), file, is_typescript));
                 }
             }
@@ -815,7 +816,7 @@ pub(super) fn locate_in_workspace(
     let mut below = joined;
     let mut named = None;
     loop {
-        if project.is_empty() || workspace.join(&project).join("package.json").is_file() {
+        if project.is_empty() || is_file_at(&workspace.join(&project).join("package.json")) {
             match layouts(&project).locate(workspace, &project, below) {
                 BuildOutput::Elsewhere => {}
                 located @ BuildOutput::Unmapped(UnmappedCause::NoLayout { .. }) => {
