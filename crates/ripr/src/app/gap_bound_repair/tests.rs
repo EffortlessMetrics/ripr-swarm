@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 use crate::domain::{OracleStrength, ProbeFamily, StageState};
+use crate::output::agent_seam_packets::validate_agent_gap_record_packet;
 use crate::output::typescript_packet_projection::tests::complete_finding;
 
 #[test]
@@ -46,6 +47,35 @@ fn gap_of(finding: &Finding) -> String {
     typescript_canonical_gap_id(&finding.id)
 }
 
+/// A workspace root where the `complete_finding` packet resolves: the probe
+/// file (`src/discount.ts`, reached at line 3) and the related test file
+/// (`tests/discount.test.ts`) both exist, and the verify display
+/// (`jest tests/discount.test.ts`) names the surface.
+fn startable_root() -> Result<(std::path::PathBuf, impl FnOnce()), String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("system time: {error}"))?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ripr-gap-start-{stamp}-{}", std::process::id()));
+    for (relative, contents) in [
+        ("src/discount.ts", "export function a() {\n  return 1;\n}\n"),
+        (
+            "tests/discount.test.ts",
+            "import { a } from '../src/discount';\ntest('a', () => { expect(a()).toBe(1); });\n",
+        ),
+    ] {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().ok_or("no parent")?)
+            .map_err(|error| format!("mkdir: {error}"))?;
+        std::fs::write(&path, contents).map_err(|error| format!("write: {error}"))?;
+    }
+    let cleanup_root = root.clone();
+    let cleanup = move || {
+        let _ = std::fs::remove_dir_all(&cleanup_root);
+    };
+    Ok((root, cleanup))
+}
+
 /// An effect-family finding whose strong borrowed assertion is not
 /// confirmed still projects a diagnostic record, but with
 /// `agent_packet.eligible = false`; only the shared validator refuses it.
@@ -59,44 +89,59 @@ fn ineligible_finding() -> Finding {
 
 #[test]
 fn a_validated_record_is_startable_and_resolves() -> Result<(), String> {
-    let finding = complete_finding();
-    if startable_typescript_gap_record(&finding).is_none() {
-        return Err("control: the complete finding must be startable".to_string());
-    }
-    match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding)) {
-        GapStartLookup::Ready(_) => Ok(()),
-        _ => Err("control: the complete finding must resolve Ready".to_string()),
-    }
+    let (root, cleanup) = startable_root()?;
+    let proof = (|| -> Result<(), String> {
+        let finding = complete_finding();
+        if startable_typescript_gap_record(&finding, &root).is_none() {
+            return Err("control: the complete finding must be startable".to_string());
+        }
+        match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding), &root) {
+            GapStartLookup::Ready(_) => Ok(()),
+            _ => Err("control: the complete finding must resolve Ready".to_string()),
+        }
+    })();
+    cleanup();
+    proof
 }
 
 #[test]
 fn a_record_the_shared_validator_refuses_is_neither_startable_nor_ready() -> Result<(), String> {
-    let finding = ineligible_finding();
-    let record = typescript_gap_record_for(&finding)
-        .ok_or("the ineligible finding must retain a diagnostic record")?;
-    if validate_agent_gap_record_packet(&record).is_ok() {
-        return Err("the record must be refused by the shared validator".to_string());
-    }
-    if startable_typescript_gap_record(&finding).is_some() {
-        return Err("an ineligible record must not be startable".to_string());
-    }
-    match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding)) {
-        GapStartLookup::NotReady { .. } => Ok(()),
-        _ => Err("an ineligible record must resolve NotReady".to_string()),
-    }
+    let (root, cleanup) = startable_root()?;
+    let proof = (|| -> Result<(), String> {
+        let finding = ineligible_finding();
+        let record = typescript_gap_record_for(&finding)
+            .ok_or("the ineligible finding must retain a diagnostic record")?;
+        if validate_agent_gap_record_packet(&record).is_ok() {
+            return Err("the record must be refused by the shared validator".to_string());
+        }
+        if startable_typescript_gap_record(&finding, &root).is_some() {
+            return Err("an ineligible record must not be startable".to_string());
+        }
+        match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding), &root) {
+            GapStartLookup::NotReady { .. } => Ok(()),
+            _ => Err("an ineligible record must resolve NotReady".to_string()),
+        }
+    })();
+    cleanup();
+    proof
 }
 
 #[test]
 fn a_static_limited_finding_is_not_a_start() -> Result<(), String> {
-    let mut finding = complete_finding();
-    finding.class = crate::domain::ExposureClass::StaticUnknown;
-    if startable_typescript_gap_record(&finding).is_some() {
-        return Err("a static-limited finding must not be startable".to_string());
-    }
-    match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding)) {
-        GapStartLookup::NotReady { .. } => Ok(()),
-        _ => Err("a static-limited finding must resolve NotReady".to_string()),
-    }
+    let (root, cleanup) = startable_root()?;
+    let proof = (|| -> Result<(), String> {
+        let mut finding = complete_finding();
+        finding.class = crate::domain::ExposureClass::StaticUnknown;
+        if startable_typescript_gap_record(&finding, &root).is_some() {
+            return Err("a static-limited finding must not be startable".to_string());
+        }
+        match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding), &root) {
+            GapStartLookup::NotReady { .. } => Ok(()),
+            _ => Err("a static-limited finding must resolve NotReady".to_string()),
+        }
+    })();
+    cleanup();
+    proof
 }
 
 /// #15926: a no-path finding whose owner nothing in the workspace names
@@ -259,14 +304,21 @@ fn a_python_start_sees_every_finding_that_shares_its_gap() {
 
 #[test]
 fn an_unknown_gap_id_is_no_such_gap() -> Result<(), String> {
-    let finding = complete_finding();
-    match lookup_gap_start(
-        std::slice::from_ref(&finding),
-        "gap:typescript:typescript_preview:00000000",
-    ) {
-        GapStartLookup::NoSuchGap => Ok(()),
-        _ => Err("an unknown id must resolve NoSuchGap".to_string()),
+    fn proof(root: &Path) -> Result<(), String> {
+        let finding = complete_finding();
+        match lookup_gap_start(
+            std::slice::from_ref(&finding),
+            "gap:typescript:typescript_preview:00000000",
+            root,
+        ) {
+            GapStartLookup::NoSuchGap => Ok(()),
+            _ => Err("an unknown id must resolve NoSuchGap".to_string()),
+        }
     }
+    let (root, cleanup) = startable_root()?;
+    let result = proof(&root);
+    cleanup();
+    result
 }
 
 const MULTI_MISSING: &str = "A strong Python oracle reaches `discount`, but static evidence does not place a related test input at the changed predicate boundary. The changed predicate `rate < 0 or rate >= 1` holds 2 relational comparisons; static evidence cannot establish which boundary a related test call pins.";

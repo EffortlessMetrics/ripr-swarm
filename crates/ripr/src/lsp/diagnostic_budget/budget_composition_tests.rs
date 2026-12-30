@@ -95,7 +95,7 @@ fn document_and_byte_pressure_compose_without_charging_omitted_payloads() -> Res
 }
 
 #[test]
-fn oversized_first_item_does_not_admit_a_zero_byte_second_item() -> Result<(), String> {
+fn oversized_first_item_is_omitted_and_a_zero_byte_item_still_fits() -> Result<(), String> {
     let result = evaluate_diagnostic_budget(
         [item("a", "one", 3), item("b", "two", 0)],
         &DiagnosticBudget {
@@ -106,12 +106,14 @@ fn oversized_first_item_does_not_admit_a_zero_byte_second_item() -> Result<(), S
         "evidence",
     )
     .map_err(|error| error.to_string())?;
-    assert_eq!(result.selected_ids().collect::<Vec<_>>(), ["a"]);
-    assert_eq!(result.selected_bytes, 3);
+    // The first item alone exceeds the byte bound, so it is omitted; the
+    // admission of a later zero-byte item must not be blocked by it.
+    assert_eq!(result.selected_ids().collect::<Vec<_>>(), ["b"]);
+    assert_eq!(result.selected_bytes, 0);
     assert_eq!(
         result.omitted,
         [OmittedDiagnosticItem {
-            canonical_id: "b".to_string(),
+            canonical_id: "a".to_string(),
             reason: OmittedDiagnosticReason::SerializedByteLimit,
         }]
     );
@@ -158,7 +160,7 @@ fn bounded_walk_matches_independent_widened_accounting() {
                                 OmittedDiagnosticReason::WorkspaceItemLimit,
                                 DiagnosticOverflowReason::WorkspaceItemLimit,
                             ))
-                        } else if selected > 0 && next_exact > byte_limit as u128 {
+                        } else if next_exact > byte_limit as u128 {
                             Some((
                                 OmittedDiagnosticReason::SerializedByteLimit,
                                 DiagnosticOverflowReason::SerializedByteLimit,
@@ -169,7 +171,6 @@ fn bounded_walk_matches_independent_widened_accounting() {
                         let expected = match reason {
                             Some((reason, overflow)) => BudgetDecision::Omit { reason, overflow },
                             None => BudgetDecision::Select {
-                                byte_overflow: next_exact > byte_limit as u128,
                                 inline_detail_omitted: detail > 1,
                             },
                         };
@@ -197,6 +198,9 @@ fn bounded_walk_matches_independent_widened_accounting() {
                         assert!(counts.iter().all(|count| *count <= document_limit));
                         assert!(selected <= workspace_limit);
                         assert!(selected <= 1 || exact <= byte_limit as u128);
+                        // The byte bound is never exceeded, even by the first
+                        // selected item.
+                        assert!(exact <= byte_limit as u128);
                     }
                     walks += 1;
                 }

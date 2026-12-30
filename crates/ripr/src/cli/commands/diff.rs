@@ -161,6 +161,10 @@ pub(in crate::cli) fn diff(args: &[String]) -> Result<(), String> {
     }
     let output = check_result.map_err(|err| refuse(crate::core_error::CoreError::from(err)))?;
 
+    if let Some(error) = output::diff_report::missing_outcome(&output) {
+        return Err(refuse(error));
+    }
+
     let report = output::diff_report::build_diff_report(
         &output,
         &base,
