@@ -982,6 +982,10 @@ fn pilot_build_script_change_points_to_the_check_that_reports_it() -> Result<(),
         assert!(text.contains("If this is the wrong directory"), "{text}");
     }
 
+    // Another language can only be switched on where the build has one (#20634).
+    if !cfg!(feature = "lang-python") {
+        return Ok(());
+    }
     repo.write("ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
     let disabled = run()?;
     for text in [&disabled.stdout, &disabled.md] {
@@ -1153,6 +1157,15 @@ fn pilot_that_analyzed_no_code_is_not_a_clean_result() -> Result<(), String> {
         clean,
     } in cases
     {
+        // The Rust-only build has no other language to read (#20634).
+        let is_read = match name {
+            "stray-and-typescript" => cfg!(feature = "lang-typescript"),
+            "rust-disabled" => cfg!(feature = "lang-python"),
+            _ => true,
+        };
+        if !is_read {
+            continue;
+        }
         let root = base.root.join(name);
         for (path, bytes) in &files {
             let path = root.join(path);

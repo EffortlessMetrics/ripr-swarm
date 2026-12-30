@@ -113,14 +113,25 @@ fn differences((fixture, name): &(&str, &str)) -> Result<Vec<String>, String> {
     Ok(wrong)
 }
 
+/// Whether this build reads the language of `fixture`: the Rust-only build
+/// leaves the preview languages out (#20634).
+fn is_read((fixture, _): &&(&str, &str)) -> bool {
+    match fixture.split('_').next() {
+        Some("typescript" | "javascript") => cfg!(feature = "lang-typescript"),
+        Some("python") => cfg!(feature = "lang-python"),
+        _ => true,
+    }
+}
+
 #[test]
 fn a_non_ascii_letter_in_a_name_keeps_the_verdict() -> Result<(), String> {
     let mut wrong = Vec::new();
-    for cases in CASES.chunks(4) {
+    let cases: Vec<_> = CASES.iter().filter(is_read).collect();
+    for cases in cases.chunks(4) {
         let results = std::thread::scope(|scope| {
             let runs: Vec<_> = cases
                 .iter()
-                .map(|case| scope.spawn(|| differences(case)))
+                .map(|&case| scope.spawn(move || differences(case)))
                 .collect();
             runs.into_iter()
                 .map(|run| {
