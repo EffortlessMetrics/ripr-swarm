@@ -7,10 +7,13 @@
 //! (control 10); control 11 is demonstrated by a removal experiment during
 //! review, not by a committed test.
 
+use fixture_temp::fixture_temp_dir;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
 #[path = "task_first_facade/gate_receipt.rs"]
 mod gate_receipt;
 
@@ -26,7 +29,7 @@ fn unique_temp_workspace(label: &str) -> PathBuf {
         .unwrap_or(0);
     let pid = std::process::id();
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+    fixture_temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
 }
 
 fn run_ripr(current_dir: &Path, args: &[&str]) -> Result<Output, String> {
@@ -3736,8 +3739,8 @@ fn check_drill_down_omits_repair_for_a_static_limited_finding() -> Result<(), St
     let check = run_ripr(root, &["check", "--root", &root_arg, "--base", "HEAD~1"])?;
     let stdout = stdout_text(&check);
     assert!(
-        stdout.contains("ripr cannot tell from reading the code whether tests would notice this"),
-        "the finding must be static-limited:\n{stdout}"
+        stdout.contains("State: a possible test gap (no test path found)"),
+        "the finding must be an ordinary no-path one:\n{stdout}"
     );
     assert!(
         stdout.contains("Next: drill into the top finding:") && stdout.contains("ripr explain"),
