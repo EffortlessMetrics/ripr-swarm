@@ -11,8 +11,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use oxc_ast::ast::JSXText;
+use oxc_ast::ast::{JSXText, StringLiteral};
 use oxc_ast_visit::Visit;
+use oxc_span::Span;
 
 use super::classifier::ts_mask_literals_and_comments;
 use super::parse::parse_on_worker;
@@ -63,17 +64,25 @@ fn plain(text: &str) -> String {
         .collect()
 }
 
-/// Where JSX text with a wide blank stands in `text`. The mask keeps each blank
-/// of it.
+/// Where JSX text and strings with a wide blank stand in `text`. The mask keeps
+/// each blank of JSX, also in `title="1 000"`.
 fn jsx_texts(text: &str) -> Vec<Range<usize>> {
     #[derive(Default)]
     struct Texts(Vec<Range<usize>>);
+    impl Texts {
+        fn note(&mut self, value: &str, span: Span) {
+            if holds_wide_blank(value) {
+                self.0.push(span.start as usize..span.end as usize);
+            }
+        }
+    }
     impl<'a> Visit<'a> for Texts {
         fn visit_jsx_text(&mut self, text: &JSXText<'a>) {
-            if holds_wide_blank(text.value.as_str()) {
-                self.0
-                    .push(text.span.start as usize..text.span.end as usize);
-            }
+            self.note(text.value.as_str(), text.span);
+        }
+
+        fn visit_string_literal(&mut self, text: &StringLiteral<'a>) {
+            self.note(text.value.as_str(), text.span);
         }
     }
     if !["</", "/>"].iter().any(|tag| text.contains(tag)) {
