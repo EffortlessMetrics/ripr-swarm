@@ -114,9 +114,24 @@ fn a_method_read_of_a_loop_bound_value_names_the_loop() -> Result<(), String> {
 
 const STRAIGHT: &str = "pub fn roomy(s: &str) -> bool {\n    let used = s.chars().filter(|c| c.is_alphabetic()).count();\n    if used > 3 {\n        return false;\n    }\n    true\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn pins() {\n        assert_eq!(roomy(\" abc \"), true);\n    }\n}\n";
 
+const ROOMY_LOOP_NAME_REUSE: &str = "pub fn roomy(s: &str) -> bool {\n    let mut seen = 0;\n    for used in s.split(' ') {\n        seen += used.len();\n    }\n    let used = s.chars().filter(|c| c.is_alphabetic()).count() + seen;\n    if used > 3 {\n        return true;\n    }\n    false\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn pins() {\n        assert_eq!(roomy(\"abcdef\"), true);\n        assert_eq!(roomy(\"ab\"), false);\n    }\n}\n";
+
 #[test]
 fn a_local_bound_outside_a_loop_keeps_the_literal_input_advice() -> Result<(), String> {
     let (class, summary) = predicate(STRAIGHT, 3, "used >= 3", "used > 3")?;
+    assert_eq!(class, "infection_unknown", "{summary}");
+    assert!(
+        summary.contains("boundary operand `used` is a local or computed value"),
+        "{summary}"
+    );
+    assert!(summary.contains(LITERAL_ADVICE), "{summary}");
+    assert!(!summary.contains("bound by a loop"), "{summary}");
+    Ok(())
+}
+
+#[test]
+fn a_plain_local_after_a_for_loop_keeps_the_literal_input_advice() -> Result<(), String> {
+    let (class, summary) = predicate(ROOMY_LOOP_NAME_REUSE, 7, "used >= 3", "used > 3")?;
     assert_eq!(class, "infection_unknown", "{summary}");
     assert!(
         summary.contains("boundary operand `used` is a local or computed value"),
