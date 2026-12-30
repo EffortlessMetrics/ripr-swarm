@@ -3,12 +3,13 @@
 
 use super::ChangedThrow;
 use crate::analysis::diff::ChangedLine;
+use crate::analysis::language::typescript::tests_extract::extract_tests;
 use crate::analysis::language::typescript::{
-    OwnerKind, TypeScriptAssertionAdmission, TypeScriptImport, TypeScriptMethodKind,
-    TypeScriptOwner, TypeScriptScopeBinding, TypeScriptTest,
+    OwnerKind, TypeScriptImport, TypeScriptMethodKind, TypeScriptOwner, TypeScriptScopeBinding,
+    TypeScriptTest,
 };
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Whether `call` runs the one line of `source` that holds `TypeError`.
 fn runs(source: &str, call: &str) -> bool {
@@ -51,41 +52,15 @@ fn area_owner() -> TypeScriptOwner {
     }
 }
 
+/// A test read by the adapter, so a field added to `TypeScriptTest` needs no
+/// edit here.
 fn minimal_test(imports: &[TypeScriptImport]) -> TypeScriptTest {
-    TypeScriptTest {
-        name: String::new(),
-        local_name: String::new(),
-        file: PathBuf::from("test/area.test.ts"),
-        line: 1,
-        body_text: String::new(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        assertions: Vec::new(),
-        describe_names: Vec::new(),
-        reach_body_text: None,
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        stable_static_class_imports: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        screen_query_unsafe_in_file: false,
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        require_rebound_in_file: false,
-        testing_module_receivers: Vec::new(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        harmless_spies_in_file: Default::default(),
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: imports.to_vec().into(),
-    }
+    let source = "import { test } from 'vitest';\ntest('t', () => {});\n";
+    let mut tests = extract_tests(Path::new("test/area.test.ts"), source);
+    assert_eq!(tests.len(), 1, "the source holds one test");
+    let mut test = tests.remove(0);
+    test.imports_in_file = imports.to_vec().into();
+    test
 }
 
 fn runs_from(source: &str, call: &str, test_source: &str, imports: &[TypeScriptImport]) -> bool {
