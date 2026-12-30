@@ -877,6 +877,7 @@ impl InvisibilityReason {
     }
 }
 
+#[cfg(test)]
 pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     owner: &FunctionSummary,
     before: &str,
