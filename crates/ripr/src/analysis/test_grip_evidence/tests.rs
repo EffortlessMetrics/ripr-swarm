@@ -1134,6 +1134,46 @@ fn direct_helper_import_aliases_fail_closed_on_same_scope_alias_conflicts() {
 }
 
 #[test]
+fn call_arguments_keep_punctuation_in_one_argument() {
+    for first in [
+        "','",
+        "b')'",
+        r#"'"'"#,
+        r#"'\''"#,
+        r##"r#"a,b"#"##,
+        r###"r##"λ"#, ) ["##"###,
+        r#"br"a,b""#,
+        r#""x\",)""#,
+        "/* , */",
+        "/* outer /* , */ ) */ 7",
+        "7 // ),\n + 1",
+        "value as &'static str",
+        "nested((1, 2), [3, 4])",
+    ] {
+        let text = format!("over({first}, 10,)");
+        assert_eq!(
+            call_arguments(&text, "over"),
+            Some(vec![first.to_string(), "10".to_string()]),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn call_arguments_require_a_live_and_complete_call() {
+    let text = r##"/* over(1) */ r#"over(2)"#; over::<u8>(3)"##;
+    assert_eq!(call_arguments(text, "over"), Some(vec!["3".to_string()]));
+    for text in [
+        "/* over(1) */",
+        "over([1, 2)",
+        "over(1 /* ) */",
+        "over(r#\"a)\")",
+    ] {
+        assert_eq!(call_arguments(text, "over"), None, "{text}");
+    }
+}
+
+#[test]
 fn call_arguments_uses_identifier_boundary_for_callee_name() {
     let text =
         "fn borrowed_amount_matches() { let amount = 100; let actual = amount_matches(&amount); }";
@@ -2589,6 +2629,22 @@ fn negative_balance_reports_some_frozen_account() {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn a_parenthesis_in_a_char_cannot_hide_a_variant_payload() {
+    let seam = r#"Err(Fault::Bad(')', "before"))"#;
+    assert!(error_variant_payload_matches(
+        seam,
+        r#"assert_eq!(err, Fault::Bad(')', "before"))"#
+    ));
+    for oracle in [
+        r#"assert_eq!(err, Fault::Bad(')', "after"))"#,
+        "assert!(matches!(err, Fault::Bad(_, _)))",
+        r##"assert!(bad, r#"not code " Fault::Bad(')', "before") "#)"##,
+    ] {
+        assert!(!error_variant_payload_matches(seam, oracle), "{oracle}");
+    }
 }
 
 #[test]
@@ -13858,6 +13914,23 @@ fn observed_values_for(prod_src: &str, tests: &[(&str, &str)]) -> Result<Vec<Str
         .into_iter()
         .map(|v| v.value)
         .collect())
+}
+
+#[test]
+fn a_comma_in_a_note_cannot_supply_the_boundary_argument() -> Result<(), String> {
+    let owner = "pub fn over(_note: &str, qty: u32) -> bool { qty >= 10 }\n";
+    for (note, input) in [
+        (r##"r#"a,b"#"##, "10"),
+        (r#""a,10,b""#, "11"),
+        (r##"r#"a,10,b"#"##, "11"),
+        (r#"/* outer /* , */ ,10, */ """#, "11"),
+        (r#""plain""#, "11"),
+    ] {
+        let test = format!("#[test]\nfn table() {{\n    assert!(over({note}, {input}));\n}}\n");
+        let values = observed_values_for(owner, &[("tests/pricing.rs", &test)])?;
+        assert_eq!(values, [input], "{test}");
+    }
+    Ok(())
 }
 
 #[test]

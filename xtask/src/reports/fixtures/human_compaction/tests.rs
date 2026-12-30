@@ -63,6 +63,28 @@ fn the_test_heading_follows_the_state_line() {
     assert_eq!(compact(gap), gap);
 }
 
+#[test]
+fn an_unconfirmed_related_test_gains_the_settling_step_once() {
+    for (who, label) in [
+        ("ripr", "Related test"),
+        ("the preview adapter", "Related test (1 of 3 matched rows)"),
+    ] {
+        let row = format!(
+            "  {label}: a.rs:4 pays ({who} could not confirm that this assertion observes the changed behavior)"
+        );
+        let new = compact(&format!("{row}\n  Next step: look"));
+        assert_eq!(
+            new,
+            format!(
+                "{row}\n  To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change\n  Next step: look"
+            )
+        );
+        assert_eq!(compact(&new), new);
+    }
+    let miss = "  Related test: a.rs:4 pays (no test input reaches `a == 3`)";
+    assert_eq!(compact(miss), miss);
+}
+
 const ACTION: &str = "  Safe next action: this TypeScript preview finding's repair packet is not ready (reason A); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand, then rerun `ripr check`";
 
 fn refusal(reason: &str) -> String {
@@ -136,4 +158,39 @@ fn drift_in_a_rewritten_line_survives() {
     ] {
         assert_eq!(compact(odd), odd);
     }
+}
+
+/// The preview instruction stops where the instruction ends; a refusal that
+/// names its own cause, and every changed word before it, still counts.
+#[test]
+fn a_next_step_drops_the_refusal_the_screen_already_gives() {
+    let old = "  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing\n    check `total == 1`; no actionable repair packet is\n    emitted until verify, receipt, and edit-boundary fields are available\n  Evidence: reach yes";
+    let new = "  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing check `total == 1`\n  Evidence: reach yes";
+    assert_eq!(compact(old), new);
+    assert_eq!(compact(new), new);
+    assert_ne!(compact(&old.replace("== 1", "== 2")), new);
+
+    let long = "word ".repeat(40);
+    let wrapped = compact(&format!(
+        "  Next step: {long}end and no actionable repair packet is emitted"
+    ));
+    assert!(wrapped.ends_with(" end"), "{wrapped}");
+    assert!(wrapped.lines().count() > 1 && wrapped.lines().all(|line| line.len() <= 100));
+
+    let cause = "  Next step: add a check; no actionable repair packet is emitted until the target shape is explicit";
+    assert_eq!(compact(cause), cause);
+}
+
+/// The gate masks the cited test line first, so the golden's own breaks stand
+/// for the printed width. Any other word still counts.
+#[test]
+fn a_masked_citation_keeps_the_breaks_of_the_golden() {
+    let head = "  Next step — TypeScript preview advisory: check by hand whether the test at `tests/lib.test.ts:<line>`\n    already covers this change; only if it does not, add or strengthen a focused assertion for the\n    missing check `return value == amount - 20`";
+    let old = format!(
+        "{head}; no actionable repair packet is emitted until\n    verify, receipt, and edit-boundary fields are available\n  Evidence: reach yes"
+    );
+    let new = format!("{head}\n  Evidence: reach yes");
+    assert_eq!(compact(&old), new);
+    assert_eq!(compact(&new), new);
+    assert_ne!(compact(&old.replace("- 20", "- 21")), new);
 }

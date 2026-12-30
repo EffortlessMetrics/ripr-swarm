@@ -15673,6 +15673,12 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         "crates/ripr/src/analysis/diff/moved_declarations.rs",
     ];
 
+    /// #5334: the old code that a `from_str` test is checked against holds the
+    /// diff's test files as they are now, so the base reader leaves them out
+    /// of the old sources. The layout authority stays `is_test_file` and the
+    /// module decides no role of its own.
+    const BASE_READER: &str = "crates/ripr/src/analysis/diff/base_owner.rs";
+
     let files = tracked_files()?;
     // #15193: unit tests move to out-of-line `#[cfg(test)] mod tests;` files.
     // Such a file is test code as a whole, exactly like the interior of the
@@ -15732,6 +15738,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         if scanned.contains("is_test_file(")
             && !IS_TEST_FILE_CONSUMERS.contains(&file.as_str())
             && !MOVED_EXPECTATION_CONSUMERS.contains(&file.as_str())
+            && file.as_str() != BASE_READER
         {
             violations.push(format!(
                 "{file} calls `rust_index::is_test_file` outside the approved consumer inventory\n  owner: `rust_index::is_test_file` is the typed test-file authority; extend the inventory in `check_rust_source_role_authority` with a reviewed reason or route through `SourceRoleContext`\n  reason: #3534 - role consumers stay reviewable against the producer contract"
@@ -20149,6 +20156,7 @@ fn is_plan_path(path: &str) -> bool {
 
 fn is_analysis_path(path: &str) -> bool {
     path.starts_with("crates/ripr/src/analysis/")
+        || path.starts_with("crates/ripr-contract/src/analysis/")
 }
 
 fn is_output_surface_path(path: &str) -> bool {
@@ -21359,9 +21367,7 @@ fn pr_shape_warnings(changes: &[ChangedPath]) -> Vec<String> {
         );
     }
 
-    let analysis_changed = changes
-        .iter()
-        .any(|change| change.path.starts_with("crates/ripr/src/analysis/"));
+    let analysis_changed = changes.iter().any(|change| is_analysis_path(&change.path));
     let analysis_evidence = changes.iter().any(|change| {
         is_spec_path(&change.path)
             || is_test_path(&change.path)
@@ -21835,7 +21841,7 @@ fn detected_surface_rows(changes: &[ChangedPath]) -> Vec<(&'static str, Vec<Stri
     vec![
         (
             "Rust product code",
-            paths_matching(changes, |path| path.starts_with("crates/ripr/src/")),
+            paths_matching(changes, is_rust_product_path),
         ),
         (
             "Rust tests",
@@ -22004,8 +22010,12 @@ fn reviewer_focus(changes: &[ChangedPath]) -> Vec<String> {
     focus
 }
 
+fn is_rust_product_path(path: &str) -> bool {
+    path.starts_with("crates/ripr/src/") || path.starts_with("crates/ripr-contract/src/")
+}
+
 fn is_production_path(path: &str) -> bool {
-    path.starts_with("crates/ripr/src/") || path.starts_with("editors/vscode/src/")
+    is_rust_product_path(path) || path.starts_with("editors/vscode/src/")
 }
 
 fn is_evidence_path(path: &str) -> bool {
@@ -23150,6 +23160,7 @@ fn windows_absolute_path_tokens(line: &str) -> Vec<String> {
         if token_boundary
             && bytes[start].is_ascii_alphabetic()
             && (bytes[colon + 1] == b'\\' || bytes[colon + 1] == b'/')
+            && !drive_separator_starts_rust_escape(bytes, colon + 1)
         {
             let mut end = colon + 2;
             while end < bytes.len() && !is_local_context_token_delimiter(bytes[end]) {
@@ -23161,6 +23172,26 @@ fn windows_absolute_path_tokens(line: &str) -> Vec<String> {
         }
     }
     tokens
+}
+
+/// #22521: `if x:` inside a Rust string that holds Python source reads as a
+/// drive letter, colon and `\n`, which is not a drive root. A backslash right
+/// after the colon is taken as a Rust escape, not a path separator, when `n`,
+/// `t`, `r` or `0` follows it and then the token ends or another backslash
+/// starts. A directory name that begins with one of those letters keeps more
+/// letters after it, and an escaped separator (two backslashes) is still a
+/// path, so both stay reported.
+fn drive_separator_starts_rust_escape(bytes: &[u8], separator: usize) -> bool {
+    if bytes[separator] != b'\\' {
+        return false;
+    }
+    match bytes.get(separator + 1) {
+        Some(b'n' | b't' | b'r' | b'0') => match bytes.get(separator + 2) {
+            None => true,
+            Some(&next) => next == b'\\' || is_local_context_token_delimiter(next),
+        },
+        _ => false,
+    }
 }
 
 fn unix_home_path_tokens(line: &str) -> Vec<String> {
