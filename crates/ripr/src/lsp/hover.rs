@@ -16,9 +16,7 @@ use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::gap_decision_ledger::{GapRecord, preview_receipt_write_command};
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
 use crate::output::markdown::{code_span, inline_prose_literal};
-use crate::output::placeholder_assertion::{
-    DRAFTED_ASSERTION_NOTE, fill_in_note_line, has_placeholders,
-};
+use crate::output::placeholder_assertion::fill_in_note_line;
 use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use serde_json::Value;
@@ -1634,8 +1632,13 @@ fn selected_new_test_proposal(
 /// returns today. Printed right under the suggested test shape.
 fn push_drafted_value_note(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
-    if outline.assertion_drafted && !has_placeholders(&outline.assertion_shape) {
-        lines.push(format!("  ({DRAFTED_ASSERTION_NOTE})"));
+    if outline.assertion_drafted
+        && !crate::output::placeholder_assertion::has_placeholders(&outline.assertion_shape)
+    {
+        lines.push(format!(
+            "  ({})",
+            crate::output::placeholder_assertion::DRAFTED_ASSERTION_NOTE
+        ));
     }
 }
 
