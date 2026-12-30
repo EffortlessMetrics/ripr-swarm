@@ -144,6 +144,10 @@ mod configured_base_ref;
 mod const_expectation_self_credit;
 #[path = "const_reader_repair_start.rs"]
 mod const_reader_repair_start;
+#[path = "constant_body_pin.rs"]
+mod constant_body_pin;
+#[path = "constant_side_check.rs"]
+mod constant_side_check;
 #[path = "constant_tail_cfg_twin.rs"]
 mod constant_tail_cfg_twin;
 #[path = "constant_tail_propagation.rs"]
