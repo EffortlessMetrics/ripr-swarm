@@ -1,7 +1,7 @@
 //! What the interpreter answers, beside what Python answers.
 
 use super::super::module_parse::parse_module_shared;
-use super::{Module, Run};
+use super::{Module, Outcome, Run, Value};
 use rustpython_parser::ast::Mod;
 use std::path::Path;
 
@@ -203,4 +203,76 @@ fn a_body_returns_what_python_returns() {
 fn a_body_outside_the_model_returns_nothing() {
     let rows = UNREAD_BODIES.iter().map(|body| (body.to_string(), None));
     assert_eq!(wrong(rows), Vec::<String>::new());
+}
+
+#[test]
+fn init_outcome_returns_self_state() -> Result<(), String> {
+    let source = "class Cap:\n    def __init__(self, ttl):\n        if ttl < 0:\n            self.flag = 1\n        else:\n            self.flag = 0\n";
+    let tree = parse_module_shared(Path::new("m.py"), source).map_err(|error| error.to_string())?;
+    let Mod::Module(tree) = tree.as_ref() else {
+        return Err("module".to_string());
+    };
+    let module = Module::read(source, &tree.body);
+    let mut run = Run::new(&module);
+    let outcome = run
+        .outcome_call("Cap", vec![Value::Int(0)], vec![])
+        .ok_or("Cap(0)")?;
+    let Outcome::Return(Value::Dict(entries)) = outcome else {
+        return Err("expected self dict".to_string());
+    };
+    let flag = entries
+        .iter()
+        .find(|(key, _)| matches!(key, Value::Str(text) if text == "flag"))
+        .map(|(_, value)| value.clone())
+        .ok_or("flag")?;
+    if flag != Value::Int(0) {
+        return Err(format!("flag {flag:?}"));
+    }
+    let new_source = source.replace("ttl < 0", "ttl <= 0");
+    let tree =
+        parse_module_shared(Path::new("m.py"), &new_source).map_err(|error| error.to_string())?;
+    let Mod::Module(tree) = tree.as_ref() else {
+        return Err("module".to_string());
+    };
+    let module = Module::read(&new_source, &tree.body);
+    let mut run = Run::new(&module);
+    let outcome = run
+        .outcome_call("Cap", vec![Value::Int(0)], vec![])
+        .ok_or("Cap(0) new")?;
+    let Outcome::Return(Value::Dict(entries)) = outcome else {
+        return Err("expected self dict on new".to_string());
+    };
+    let flag = entries
+        .iter()
+        .find(|(key, _)| matches!(key, Value::Str(text) if text == "flag"))
+        .map(|(_, value)| value.clone())
+        .ok_or("flag new")?;
+    if flag != Value::Int(1) {
+        return Err(format!("new flag {flag:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn raised_outcomes_include_literal_messages() -> Result<(), String> {
+    let source = "def f(n):\n    if n < 0:\n        raise ValueError(\"negative\")\n    elif n < 1:\n        raise ValueError(\"zero\")\n    return n\n";
+    let tree = parse_module_shared(Path::new("m.py"), source).map_err(|error| error.to_string())?;
+    let Mod::Module(tree) = tree.as_ref() else {
+        return Err("module".to_string());
+    };
+    let module = Module::read(source, &tree.body);
+    let mut run = Run::new(&module);
+    let negative = run
+        .outcome_call("f", vec![Value::Int(-1)], vec![])
+        .ok_or("negative call")?;
+    let zero = run
+        .outcome_call("f", vec![Value::Int(0)], vec![])
+        .ok_or("zero call")?;
+    let (Outcome::Raise(negative_text), Outcome::Raise(zero_text)) = (negative, zero) else {
+        return Err("expected raises".to_string());
+    };
+    if negative_text == zero_text {
+        return Err("messages must differ".to_string());
+    }
+    Ok(())
 }

@@ -19,10 +19,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod builtins;
 mod equal_answers;
+mod same_outcome;
 mod telling_input;
 mod witness;
 
 pub(super) use equal_answers::{equal_answers, forwarded_answers_alike};
+pub(in crate::analysis::language::python) use same_outcome::same_outcome_evidence;
 pub(super) use witness::WitnessSite;
 
 /// Expressions and statements one version may run for one test.
@@ -36,8 +38,8 @@ const MAX_SIZE: usize = 4096;
 /// Items copied out of locals by one run.
 const MAX_COPIED: usize = 1_000_000;
 
-#[derive(Clone, Debug)]
-enum Value {
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::analysis::language::python) enum Value {
     None,
     Bool(bool),
     Int(i128),
@@ -232,6 +234,19 @@ impl<'a> Module<'a> {
         let mut constants = BTreeMap::new();
         for statement in body {
             match statement {
+                Stmt::ClassDef(class_def)
+                    if names.bound_once(class_def.name.as_str())
+                        && class_def.decorator_list.is_empty() =>
+                {
+                    for item in &class_def.body {
+                        if let Stmt::FunctionDef(function) = item
+                            && function.name.as_str() == "__init__"
+                            && function.decorator_list.is_empty()
+                        {
+                            functions.insert(class_def.name.as_str(), function);
+                        }
+                    }
+                }
                 Stmt::FunctionDef(function)
                     if names.bound_once(function.name.as_str())
                         && function.decorator_list.is_empty() =>
@@ -266,7 +281,25 @@ impl<'a> Module<'a> {
 /// How a block ends.
 enum Exit {
     Returned(Value),
+    Raised(String),
     Through,
+}
+
+/// The observable result of one owner call.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Outcome {
+    Return(Value),
+    Raise(String),
+}
+
+impl Outcome {
+    fn same_observable(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Return(left), Self::Return(right)) => left == right,
+            (Self::Raise(left), Self::Raise(right)) => left == right,
+            _ => false,
+        }
+    }
 }
 
 type Names = BTreeMap<String, Value>;
@@ -307,7 +340,36 @@ impl<'m, 'a> Run<'m, 'a> {
         positional: Vec<Value>,
         keywords: Vec<(String, Value)>,
     ) -> Option<Value> {
-        let function = *self.module.functions.get(name)?;
+        let function = self.module.functions.get(name)?;
+        self.finish_call(function, positional, keywords)
+            .and_then(|exit| match exit {
+                Exit::Returned(value) => Some(value),
+                Exit::Raised(_class) => None,
+                Exit::Through => Some(Value::None),
+            })
+    }
+
+    /// The return value or the raised exception of one call.
+    pub(super) fn outcome_call(
+        &mut self,
+        name: &str,
+        positional: Vec<Value>,
+        keywords: Vec<(String, Value)>,
+    ) -> Option<Outcome> {
+        self.finish_call(self.module.functions.get(name)?, positional, keywords)
+            .map(|exit| match exit {
+                Exit::Returned(value) => Outcome::Return(value),
+                Exit::Raised(class) => Outcome::Raise(class),
+                Exit::Through => Outcome::Return(Value::None),
+            })
+    }
+
+    fn finish_call(
+        &mut self,
+        function: &ast::StmtFunctionDef,
+        positional: Vec<Value>,
+        keywords: Vec<(String, Value)>,
+    ) -> Option<Exit> {
         let arguments = &function.args;
         if arguments.vararg.is_some() || arguments.kwarg.is_some() || self.calls >= MAX_CALLS {
             return None;
@@ -315,10 +377,20 @@ impl<'m, 'a> Run<'m, 'a> {
         let mut names = Names::new();
         let mut positional = positional.into_iter();
         let mut keywords = keywords;
+        let skip_self = arguments
+            .args
+            .first()
+            .is_some_and(|parameter| parameter.def.arg.as_str() == "self");
+        if skip_self {
+            names.insert("self".to_string(), Value::Dict(Vec::new()));
+        }
         let by_position = arguments.posonlyargs.iter().chain(&arguments.args);
         let only_position = arguments.posonlyargs.len();
         for (at, parameter) in by_position.chain(&arguments.kwonlyargs).enumerate() {
             let name = parameter.def.arg.as_str();
+            if skip_self && name == "self" {
+                continue;
+            }
             let by_keyword_only = at >= only_position + arguments.args.len();
             let given = if by_keyword_only {
                 None
@@ -333,7 +405,6 @@ impl<'m, 'a> Run<'m, 'a> {
             let value = match (given, named) {
                 (Some(_), Some(_)) => return None,
                 (Some(value), None) | (None, Some(value)) => value,
-                // A default is read where the function is defined.
                 (None, None) => self.value(parameter.default.as_deref()?, &Names::new())?,
             };
             names.insert(name.to_string(), value);
@@ -341,17 +412,24 @@ impl<'m, 'a> Run<'m, 'a> {
         if positional.next().is_some() || !keywords.is_empty() {
             return None;
         }
-        // Python decides which names are local before it runs the body.
         let locals = Locals {
             bound: body_bound_names(&function.body)?,
         };
         self.calls += 1;
-        let exit = self.block(&function.body, &mut names, &locals);
+        let exit = self.block(&function.body, &mut names, &locals)?;
         self.calls -= 1;
-        match exit? {
-            Exit::Returned(value) => Some(value),
-            Exit::Through => Some(Value::None),
+        if function.name.as_str() == "__init__" {
+            return match exit {
+                Exit::Raised(class) => Some(Exit::Raised(class)),
+                Exit::Returned(value) if !matches!(value, Value::None) => {
+                    Some(Exit::Returned(value))
+                }
+                Exit::Returned(_) | Exit::Through => {
+                    self.copy(names.get("self")?).map(Exit::Returned)
+                }
+            };
         }
+        Some(exit)
     }
 
     fn block(&mut self, body: &[Stmt], names: &mut Names, locals: &Locals) -> Option<Exit> {
@@ -396,9 +474,14 @@ impl<'m, 'a> Run<'m, 'a> {
                 Stmt::If(branch) => {
                     let taken = self.local_value(&branch.test, names, locals)?.truth();
                     let body = if taken { &branch.body } else { &branch.orelse };
-                    if let Exit::Returned(value) = self.block(body, names, locals)? {
-                        return Some(Exit::Returned(value));
+                    match self.block(body, names, locals)? {
+                        Exit::Through => {}
+                        other => return Some(other),
                     }
+                }
+                Stmt::Raise(raised) => {
+                    let raised = raised_observable(raised, self, names)?;
+                    return Some(Exit::Raised(raised));
                 }
                 Stmt::Expr(expression) => {
                     let Expr::Constant(_) = expression.value.as_ref() else {
@@ -451,6 +534,20 @@ impl<'m, 'a> Run<'m, 'a> {
                 Constant::Str(text) => text.is_ascii().then(|| Value::Str(text.clone())),
                 _ => None,
             },
+            Expr::Attribute(attribute) => {
+                let Expr::Name(base) = attribute.value.as_ref() else {
+                    return None;
+                };
+                if base.id.as_str() != "self" {
+                    return None;
+                }
+                let Value::Dict(entries) = names.get("self")? else {
+                    return None;
+                };
+                let key = Value::Str(attribute.attr.to_string());
+                let held = entry(entries, &key)??;
+                self.copy(held)
+            }
             Expr::Name(name) => {
                 let name = name.id.as_str();
                 if let Some(value) = names.get(name) {
@@ -673,6 +770,75 @@ fn bind(target: &Expr, value: Value, names: &mut Names) -> Option<()> {
             }
             Some(())
         }
+        Expr::Attribute(attribute) => {
+            let Expr::Name(base) = attribute.value.as_ref() else {
+                return None;
+            };
+            if base.id.as_str() != "self" {
+                return None;
+            }
+            let Value::Dict(entries) = names.get_mut("self")? else {
+                return None;
+            };
+            let key = Value::Str(attribute.attr.to_string());
+            entries.retain(|(field, _)| field != &key);
+            entries.push((key, value));
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+/// How a raised exception reads when the test matches `match=` on the class
+/// and message (`pytest.raises(ValueError, match="negative")`).
+fn raised_observable(
+    raised: &ast::StmtRaise,
+    run: &mut Run<'_, '_>,
+    names: &Names,
+) -> Option<String> {
+    let exc = raised.exc.as_deref()?;
+    let (class, arguments) = match exc {
+        Expr::Call(call) => {
+            let class = exception_type_name(&call.func)?;
+            let arguments: Vec<String> = call
+                .args
+                .iter()
+                .chain(call.keywords.iter().map(|keyword| &keyword.value))
+                .map(|argument| value_observable(&run.value(argument, names)?))
+                .collect::<Option<_>>()?;
+            (class, arguments)
+        }
+        Expr::Name(_) => (exception_type_name(exc)?, Vec::new()),
+        Expr::Attribute(_) => (exception_type_name(exc)?, Vec::new()),
+        _ => return None,
+    };
+    match arguments.as_slice() {
+        [] => Some(class),
+        [one] => Some(format!("{class}({one})")),
+        many => Some(format!("{class}({})", many.join(", "))),
+    }
+}
+
+fn exception_type_name(expression: &Expr) -> Option<String> {
+    let name = match expression {
+        Expr::Call(call) => super::expr_full_name(&call.func)?,
+        Expr::Name(name) => name.id.to_string(),
+        Expr::Attribute(attribute) => attribute.attr.to_string(),
+        _ => return None,
+    };
+    name.rsplit('.')
+        .next()
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+}
+
+fn value_observable(value: &Value) -> Option<String> {
+    match value {
+        Value::None => Some("None".to_string()),
+        Value::Bool(value) => Some(if *value { "True" } else { "False" }.to_string()),
+        Value::Int(value) => Some(value.to_string()),
+        Value::Float(value) => Some(value.to_string()),
+        Value::Str(text) => Some(format!("{text:?}")),
         _ => None,
     }
 }

@@ -416,6 +416,8 @@ pub(super) struct AddedCode<'a> {
     /// The diff adds the arm or the whole function, so the condition stands in
     /// front of no old code (#21998).
     pub(super) all_new: bool,
+    /// The 1-based line of the changed predicate or guard header (#22358).
+    pub(super) changed_header: Option<usize>,
 }
 
 /// Boundary evidence for a changed Predicate line that contains a relational
@@ -1117,8 +1119,28 @@ fn boundary_evidence_from_test_calls(
                 .iter()
                 .any(|operand| call_bound(operand) && unresolved(operand, row))
         });
+    let raises_guard_witness = old_line_text
+        .zip(owner_source)
+        .and_then(|(old, source)| {
+            super::operand_activation::boundary_raising_guard_witness_rows(
+                owner,
+                source,
+                added.changed_header,
+                old,
+                line_text,
+                related_candidates,
+                focus,
+            )
+        })
+        .unwrap_or_default();
+    let witness_row = |row: &CallRow| {
+        raises_guard_witness
+            .iter()
+            .any(|witness| witness.file == row.file && witness.line == row.line)
+    };
     let reads_the_result = |row: &CallRow| {
-        discarded_call::strong_assertion_reads(row, owner, related_candidates)
+        witness_row(row)
+            || discarded_call::strong_assertion_reads(row, owner, related_candidates)
             || one_sided_raise::is_checked(
                 row,
                 owner,
@@ -1472,7 +1494,13 @@ fn boundary_evidence_from_test_calls(
             }
         }
     }
-    let observed = observed_new || observed_old || observed_off_boundary;
+    let observed_raises_operand = !raises_guard_witness.is_empty();
+    for row in &raises_guard_witness {
+        if !discarded_call::result_is_unread(row, related_candidates, returns) {
+            record(&mut observed_calls, row);
+        }
+    }
+    let observed = observed_new || observed_old || observed_off_boundary || observed_raises_operand;
     // Preserve distinct source files while collapsing exact duplicate facts
     // and ordering tied rows deterministically (#8389).
     crate::analysis::classify::sort_value_facts(&mut observed_values);
@@ -1503,6 +1531,11 @@ fn boundary_evidence_from_test_calls(
     } else if observed_off_boundary {
         format!(
             "A strong related test call gives the old and the new comparison different results away from {left} equal to {right}"
+        )
+    } else if observed_raises_operand {
+        format!(
+            "A related error check reaches `{}` through the changed raising guard with inputs that exercise the edited operand",
+            owner.name
         )
     } else if let Some(channel) = &setup_side {
         format!(
@@ -4083,7 +4116,9 @@ mod derived_numeric_local;
 mod moved_bound;
 mod setup_side;
 
-pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
+pub(in crate::analysis::language::python) use constructor_rows::{
+    construction_runs_owner, constructor_call_rows,
+};
 
 #[cfg(test)]
 mod numeric_coercion_tests;

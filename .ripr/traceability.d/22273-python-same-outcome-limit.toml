@@ -1,0 +1,24 @@
+# RIPR-SPEC-0238: same observable outcome on strong calls (#22273).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome.rs",
+  "crates/ripr/src/analysis/language/python/version_run.rs",
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape1_nested_guard_is_weakly_exposed_for_functions",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape1_nested_guard_is_weakly_exposed_for_constructors",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape2_later_check_is_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape3_elif_to_if_is_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape5_module_constant_is_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape1_separating_input_stays_exposed",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::shape5_module_constant_separating_call_stays_exposed",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::separating_raise_from_return_stays_exposed",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::patched_module_constant_does_not_falsely_downgrade",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::mixed_direct_and_forwarder_separating_stays_exposed",
+  "crates/ripr/src/analysis/language/python/version_run/tests.rs::raised_outcomes_include_literal_messages",
+  "crates/ripr/src/analysis/language/python/version_run/tests.rs::init_outcome_returns_self_state",
+  "crates/ripr/src/analysis/language/python/version_run/same_outcome/tests.rs::constructor_self_state_is_not_same_outcome_downgraded",
+]
