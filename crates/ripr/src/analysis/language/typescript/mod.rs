@@ -183,6 +183,7 @@ mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
 mod exported_class_members;
+mod extend_plugin_reach;
 #[cfg(test)]
 mod fact_prefetch_tests;
 #[cfg(test)]

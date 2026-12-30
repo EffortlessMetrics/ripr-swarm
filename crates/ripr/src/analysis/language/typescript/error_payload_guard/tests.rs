@@ -1082,6 +1082,7 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
         conditional_registration: None,
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
+        masked_file_text: Default::default(),
         imports_in_file: vec![TypeScriptImport {
             source: "../index.js".into(),
             imported: Some("parseStrict".into()),
