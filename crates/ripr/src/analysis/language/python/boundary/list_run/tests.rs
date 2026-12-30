@@ -150,7 +150,7 @@ fn a_raise_the_test_swallows_is_no_credit() -> Result<(), String> {
     for (check, expected) in [
         ("assert pick([2, 2]) == 2", true),
         (
-            "with pytest.raises(ValueError):\n        pick([2, 2])",
+            "with pytest.raises(ValueError, match=\"x\"):\n        pick([2, 2])",
             true,
         ),
         (
