@@ -68,6 +68,14 @@ can only hint that a caller "may lead here" without changing anything.
   multi-site caller higher up keeps the chain stopped below it, so the
   single-site wrapper hops there still bind, and a test caller keeps relating
   directly.
+- Several reached callers (#21668): when tests enter the owner through more
+  than one production function, the first in source order stands with its hop
+  marked `multi_site`, so it carries reach and binds no value. Tests through
+  the other callers stay unrelated. This too holds only directly above the
+  owner, and not where a test or test helper calls the owner itself.
+- A call that names its types (`add::<u8>(x)`) is read as the plain call
+  (#21668). Type arguments with a block, an arrow or a line break keep the
+  "not statically splittable" stop.
 - On resolution, a test that calls any resolved hop's caller relates
   to the helper-owned probe (`RelationReason::HelperOwnerCall`): the
   reach, observation, and oracle stages see the same related tests a
@@ -817,7 +825,7 @@ close that gap, both reach-only and both fail-closed:
   "not statically splittable" stop. The hop is reach only: it carries the
   module-qualified provenance, so it forwards no result and a finding cannot
   become `exposed` through it. A callee that a second reached caller also
-  enters keeps the multi-caller stop.
+  enters keeps the multi-caller stop when either caller is test code.
 
 The receiver name must resolve through the shared call-identity authority to
 one nongeneric declared struct, enum or union in the method impl's own module. The
@@ -860,9 +868,13 @@ read as item-preserving by name, so the names must be the compiler's own:
   deriving crate; that is wider than needed and only ever declines. (The
   macro scans under "Other targets" below are separate and are narrowed.)
   A nearest manifest that cannot be read or parsed decides nothing here. The deriving file must
-  also hold no glob import rooted outside `std`, `core`, `crate`, `self` and
-  `super`, and a `crate`/`self`/`super` glob in it is admitted only while no
-  indexed file holds a foreign glob it could relay. A file with no syntax
+  also hold no foreign glob import, one rooted outside `std`, `core`, `crate`,
+  `self`, `super`, a module declared beside the import and the package the root
+  manifest names (that name counts only while no indexed file spells
+  `proc_macro_derive`, #20447). A glob of the workspace's own is admitted only
+  while no indexed file holds a foreign glob it could relay. A derive that a
+  glob brings in unseen does not compile: the compiler calls its name ambiguous
+  with the standard one (E0659). A file with no syntax
   tree, or an index with no workspace root to read manifests from, declines.
   A derive spelled with a leading `::`, or spelled or imported through
   `alloc::`, declines.
@@ -1134,6 +1146,16 @@ reach-only, so no forwarding or binding rule reads them) and fail-closed:
   not a call of the enclosing function) and no import of the type's name in
   its file. A caller whose every call of the name is a method call or a path
   through another once-declared type is not a caller of the typed function.
+- **Helper with a `fn` of its own (#20607).** A same-file assertion helper that
+  declares a nested `fn` still lends its owner call and its assertions when
+  every nested `fn` is parsed and its body holds no call, method call, macro,
+  closure or item. A call by a nested name is not lent, and neither is an
+  assertion whose compared operands or condition name one: `assert_eq!(same(
+  gate(x)), want)` pins `same`. A nested name in the failure message does not
+  matter. Any other nested `fn`, one made by a macro, and a nested `fn` in a
+  helper that invokes a closure parameter keep the helper refused.
+  This relates the test. Pairing the caller's boundary value with the lent
+  assertion (#6482) still needs a helper without a nested `fn`.
 - **Sibling-module test helper.** The same-file helper credit never lends a
   helper of another file. A test in a test-crate root `tests/<file>.rs`
   relates through a bare call of a helper that is a top-level, visible,
@@ -1205,6 +1227,42 @@ helper hop is read by the test-crate-root shape only; helpers reached by
 named imports, qualified calls (`util::version(..)`), nested modules or
 `#[path]` remaps keep their previous reading.
 Controls: `crates/ripr/tests/assoc_fn_entry_chain_reach.rs`.
+
+## A test that calls `T::from_str(..)` (#20723)
+
+bytesize's private `mul_decimal` is called by `from_str` of `impl FromStr for
+ByteSize`. A test running `ByteSize::from_str(..)` runs the changed line, yet
+the finding read "No test is seen calling `mul_decimal`": the chain climbed to
+`from_str`, but no test related to that entry. A test relates as
+`helper_owner_call` when it spells `T::from_str(..)` and that `from_str` is a
+chain entry. This is reach only; the finding reads what the same helper reads
+below a free public caller.
+
+The entry is admitted only when all of these hold:
+
+- it is the `from_str` of the one plain `impl FromStr for T` of std's trait,
+  with no inherent `from_str` that could be `T`'s (the standard-impl authority
+  of the section above);
+- no trait declaration and no other trait's impl in the workspace names a
+  method `from_str`, since a test importing that trait would run it;
+- `T` is the one unconditional, non-generic `struct`, `enum` or `union` of its
+  name, in the library of the test's package; it may be declared in another
+  module than the impl;
+- the impl and the type sit in library files whose attributes are
+  item-preserving, apart from a plain `#[cfg(..)]` on an unrelated item, and
+  neither the `from_str` nor the type is gated;
+- the impl's file has no item-position macro, and no `macro_rules!` in the
+  workspace writes a `from_str`;
+- the test binds `T` by the lexical authority of the associated-function entry.
+  `use super::*;` in an inline test module of the impl's own file also binds it
+  when the impl and `T`'s declaration are both outside every inline module of
+  that file.
+
+Limits kept: `T::from_str` in an inline test module of a file that imports `T`
+from another module stays unrelated (the parent-module declaration reads as a
+possible shadow), and `.parse::<T>()` does not enter this route.
+
+Controls: `crates/ripr/tests/from_str_entry_helper_reach.rs`.
 
 ## Relation to RIPR-SPEC-0114
 

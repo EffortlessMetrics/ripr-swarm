@@ -10,11 +10,12 @@ use super::parse::parse_on_worker;
 use super::related_tests::ReExportIndex;
 use super::source_type_for;
 use super::tsconfig::TsAliasMap;
-use super::types::TypeScriptOwner;
+use super::types::{TypeScriptImport, TypeScriptOwner};
 use oxc_ast::ast::{CallExpression, Expression, JSXElementName, JSXOpeningElement};
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Registrations whose `.skip` form keeps the callback from running.
 const SKIPPABLE: &[&str] = &["test", "it", "specify", "describe", "suite", "context"];
@@ -29,12 +30,39 @@ pub(crate) struct SkippedCall {
     pub(crate) line: usize,
 }
 
-/// The first skipped call of `owner` in `tests`, the workspace's test files in
-/// path order. Only a plain exported function or component is looked up,
-/// through an import that binds its own declaration.
+/// The workspace's test files that may skip a test, in path order. The imports
+/// of each file are read once, on the first owner that asks for them.
+pub(crate) struct SkippingTests<'a> {
+    files: Vec<SkippingFile<'a>>,
+}
+
+struct SkippingFile<'a> {
+    path: &'a PathBuf,
+    source: &'a str,
+    imports: OnceLock<Vec<TypeScriptImport>>,
+}
+
+impl<'a> SkippingTests<'a> {
+    pub(crate) fn new(tests: impl IntoIterator<Item = (&'a PathBuf, &'a str)>) -> Self {
+        let files = tests
+            .into_iter()
+            .filter(|(_, source)| may_skip_a_test(source))
+            .map(|(path, source)| SkippingFile {
+                path,
+                source,
+                imports: OnceLock::new(),
+            })
+            .collect();
+        Self { files }
+    }
+}
+
+/// The first skipped call of `owner` in `tests`. Only a plain exported
+/// function or component is looked up, through an import that binds its own
+/// declaration.
 pub(crate) fn skipped_call_of(
     owner: &TypeScriptOwner,
-    tests: &[(&PathBuf, &str)],
+    tests: &SkippingTests<'_>,
     reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
@@ -42,30 +70,30 @@ pub(crate) fn skipped_call_of(
     if owner.class_name.is_some() {
         return None;
     }
-    tests
-        .iter()
-        .filter(|(_, source)| may_skip_a_test(source))
-        .find_map(|(file, source)| {
-            let locals: Vec<String> = module_imports(file, source)?
-                .into_iter()
-                .filter(|import| {
-                    source.contains(import.local.as_str())
-                        && reexport_index.import_binds_owner(
-                            file,
-                            import,
-                            owner,
-                            alias_map,
-                            workspace_root,
-                        )
-                })
-                .map(|import| import.local)
-                .collect();
-            let line = (!locals.is_empty()).then(|| skipped_call_line(file, source, locals))??;
-            Some(SkippedCall {
-                test_file: (*file).clone(),
-                line,
+    tests.files.iter().find_map(|test| {
+        let (file, source) = (test.path, test.source);
+        let locals: Vec<String> = test
+            .imports
+            .get_or_init(|| module_imports(file, source).unwrap_or_default())
+            .iter()
+            .filter(|import| {
+                source.contains(import.local.as_str())
+                    && reexport_index.import_binds_owner(
+                        file,
+                        import,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    )
             })
+            .map(|import| import.local.clone())
+            .collect();
+        let line = (!locals.is_empty()).then(|| skipped_call_line(file, source, locals))??;
+        Some(SkippedCall {
+            test_file: file.clone(),
+            line,
         })
+    })
 }
 
 fn may_skip_a_test(source: &str) -> bool {

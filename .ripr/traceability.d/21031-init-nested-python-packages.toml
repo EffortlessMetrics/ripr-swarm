@@ -1,0 +1,6 @@
+# `ripr init` enables Python beside nested Rust crates (#21031).
+[[extend]]
+id = "RIPR-SPEC-0009"
+tests = [
+  "crates/ripr/src/cli/commands/init_tests.rs::generated_config_enables_python_beside_nested_rust_crates",
+]

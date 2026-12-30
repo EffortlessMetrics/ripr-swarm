@@ -1337,6 +1337,58 @@ fn worktree_origin_cache_serves_a_default_base_load_until_the_selection_changes(
     Ok(())
 }
 
+/// Without `--base`, the cached origin serves only while `HEAD`, the base
+/// commit and the selected name all match, whether `ripr.toml` names the base
+/// or ripr selects one.
+#[test]
+fn worktree_origin_cache_without_base_argument_misses_after_each_move() -> std::io::Result<()> {
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    for configured in [false, true] {
+        let dir = unique_fixture_root("worktree-origin-cache-moves")?;
+        ignore_remove_dir_all(&dir);
+        init_git_repo(&dir, "main")?;
+        run_git_checked(&dir, &["branch", "spare"])?;
+        run_git_checked(&dir, &["checkout", "-b", "topic"])?;
+        if configured {
+            fs::write(dir.join("ripr.toml"), "[analysis]\nbase_ref = \"main\"\n")?;
+        }
+        let load = || -> std::io::Result<(LoadedDiff, bool)> {
+            let before = worktree_origin_cache_hits(&dir, None);
+            let loaded = load_worktree_diff_with_effective_base_core(&dir, None, None)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            Ok((loaded, worktree_origin_cache_hits(&dir, None) != before))
+        };
+        let commit = |text: &str| -> std::io::Result<()> {
+            fs::write(dir.join("README"), text)?;
+            run_git_checked(&dir, &["add", "README"])?;
+            run_git_checked(&dir, &["commit", "-m", text]).map(|_| ())
+        };
+        commit("first")?;
+        assert_eq!(load()?.0.effective_base.as_deref(), Some("main"));
+        assert!(load()?.1, "configured={configured}: nothing moved");
+
+        commit("second")?;
+        assert!(!load()?.1, "configured={configured}: HEAD moved");
+        assert!(load()?.1, "configured={configured}: nothing moved again");
+
+        run_git_checked(&dir, &["branch", "-f", "main", "HEAD~1"])?;
+        let (moved, hit) = load()?;
+        assert!(!hit, "configured={configured}: the base moved");
+        let origin = run_git_checked(&dir, &["merge-base", "main", "HEAD"])?;
+        assert_eq!(moved.merge_base_origin.as_deref(), Some(origin.as_str()));
+
+        if configured {
+            run_git_checked(&dir, &["branch", "-f", "spare", "main"])?;
+            fs::write(dir.join("ripr.toml"), "[analysis]\nbase_ref = \"spare\"\n")?;
+            let (renamed, hit) = load()?;
+            assert!(!hit, "another configured base at the same commit");
+            assert_eq!(renamed.effective_base.as_deref(), Some("spare"));
+        }
+        ignore_remove_dir_all(&dir);
+    }
+    Ok(())
+}
+
 #[test]
 fn worktree_origin_cache_default_base_honors_the_origin_head_symref() -> std::io::Result<()> {
     let _cache_test_guard = worktree_origin_cache_test_lock();
@@ -2411,6 +2463,17 @@ fn single_branch_shallow_clone_advice_widens_before_unshallow() -> std::io::Resu
         err.contains("tracks a single branch") && err.contains(WIDEN_ORIGIN_COMMAND),
         "a full single-branch clone must still name the widening step, got: {err}"
     );
+    // So does a base the user named: `git fetch origin` alone would repeat
+    // the same failure (#21185).
+    for base in ["origin/main", "main"] {
+        let err = load_diff(&single, Some(base), None, None).expect_err("main was never fetched");
+        assert!(
+            err.contains(WIDEN_ORIGIN_COMMAND)
+                && err.contains("then run `git fetch origin`")
+                && !err.contains("Fetch the ref"),
+            "{base} in a full single-branch clone must name the widening step, got: {err}"
+        );
+    }
     // Following the advice does.
     run_git_checked(&single, &["remote", "set-branches", "origin", "*"])?;
     run_git_checked(&single, &["fetch", "-q", "origin"])?;
@@ -3750,6 +3813,11 @@ fn offline_partial_clone_fetch_is_not_object_damage() {
     let offline = "fatal: unable to access 'https://example.invalid/r.git/': Could not resolve host: example.invalid\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\nfatal: could not fetch 2992d22562e72cc4b0de14ee1ba01e94999add3a from promisor remote\n";
     assert!(git_stderr_names_promisor_fetch_failure(offline));
     assert!(git_stderr_names_object_damage(offline));
+    assert_eq!(promisor_fetch_repair(offline), PROMISOR_FETCH_REPAIR);
+    // A transport ripr does not allow is not an unreachable remote (#21185).
+    let refused = "fatal: transport 'file' not allowed\nfatal: could not fetch 2992d22562e72cc4b0de14ee1ba01e94999add3a from promisor remote\n";
+    assert!(git_stderr_names_promisor_fetch_failure(refused));
+    assert_eq!(promisor_fetch_repair(refused), PROMISOR_TRANSPORT_REPAIR);
     // A local read failure in a full clone stays object damage.
     let damaged = "error: Could not read 0123abc\nfatal: bad object HEAD\n";
     assert!(!git_stderr_names_promisor_fetch_failure(damaged));
@@ -4444,7 +4512,7 @@ fn working_tree_probe_distinguishes_error_from_clean() -> std::io::Result<()> {
         }
     }
     // The public fn still fails closed to false on a probe error.
-    if working_tree_has_tracked_changes(&file) {
+    if working_tree_has_tracked_changes(&file, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "a failed probe must not report tracked changes",
         ));
@@ -4468,7 +4536,7 @@ fn tracked_change_detector_ignores_untracked_only_files() -> std::io::Result<()>
     init_git_repo(&dir, "main")?;
     fs::write(dir.join("scratch.rs"), "fn scratch() {}\n")?;
 
-    if working_tree_has_tracked_changes(&dir) {
+    if working_tree_has_tracked_changes(&dir, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "untracked-only files must not trigger tracked worktree disclosure",
         ));
@@ -4485,7 +4553,7 @@ fn tracked_change_detector_detects_tracked_edit() -> std::io::Result<()> {
     init_git_repo(&dir, "main")?;
     fs::write(dir.join("README"), "changed\n")?;
 
-    if !working_tree_has_tracked_changes(&dir) {
+    if !working_tree_has_tracked_changes(&dir, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "tracked edits must trigger tracked worktree disclosure",
         ));
@@ -4648,7 +4716,7 @@ fn tracked_change_detector_ignores_parent_repo_changes_outside_root() -> std::io
     fs::create_dir_all(&nested)?;
     fs::write(dir.join("README"), "changed outside nested root\n")?;
 
-    if working_tree_has_tracked_changes(&nested) {
+    if working_tree_has_tracked_changes(&nested, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "tracked edits outside the requested root must not trigger tracked worktree disclosure",
         ));
@@ -4739,5 +4807,35 @@ fn zero_deadline_base_probes_fail_closed_instead_of_hanging() -> std::io::Result
     );
 
     ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+/// An expired deadline is no answer: never "no branch" and never "not
+/// shallow". The unexpired calls are the answered controls.
+#[test]
+fn doctor_base_probes_keep_an_unanswered_git_apart_from_no() -> Result<(), String> {
+    let dir = unique_fixture_root("doctor-unanswered").map_err(|error| error.to_string())?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "trunk").map_err(|error| error.to_string())?;
+    let expired = Some(Duration::ZERO);
+    let expired_answers = (
+        shallow_probe(&dir, expired).is_ok(),
+        base_branch_for_head(&dir, expired).is_ok(),
+        base_branches(&dir, expired, REFUSAL_BRANCH_CAP).answered,
+        no_default_base_step(&dir, expired),
+    );
+    let answered = (
+        matches!(shallow_probe(&dir, None), Ok(false)),
+        matches!(base_branch_for_head(&dir, None), Ok(None)),
+        base_branches(&dir, None, REFUSAL_BRANCH_CAP).answered,
+        no_default_base_step(&dir, None),
+    );
+    ignore_remove_dir_all(&dir);
+    if expired_answers != (false, false, false, NoDefaultBaseStep::Unknown) {
+        return Err(format!("expired deadline: {expired_answers:?}"));
+    }
+    if answered != (true, true, true, NoDefaultBaseStep::FirstCommit) {
+        return Err(format!("answered controls: {answered:?}"));
+    }
     Ok(())
 }

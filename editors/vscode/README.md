@@ -45,9 +45,12 @@ auto-enables on a `tsconfig.json`, `jsconfig.json`, `deno.json` or
 lists per-language conditions.
 
 Open Problems and hover a diagnostic labeled `ripr`. Inspect the changed
-behavior, the missing case or assertion, and the related test. Use the available
-code actions to open that test or copy a brief, then make the test edit in your
-editor.
+behavior, the missing case or assertion, and the related test. With default
+settings, use the code lens to open a related test; the diagnostic's code
+actions copy its context or refresh. To copy a brief, open the test from a code
+action or start a repair, set `ripr.diagnosticProfile` to `full`, run
+**ripr: Refresh Full Analysis**, and use the actions on the added diagnostic.
+Then make the test edit in your editor.
 
 If the status bar reads `ripr: no project found`, the open folder has no project
 file ripr recognizes. Open the project root, or click that item to start anyway
@@ -101,8 +104,11 @@ explain the classifications used in detailed reports.
 
 ## Repair a gap
 
-In the development extension, `ripr: Start Current Repair` prepares a supported
-repair for the current selection. Read the packet's allowed test files,
+In the development extension, `ripr: Start or Continue Repair` prepares a
+supported repair for the current selection. It needs `ripr.diagnosticProfile`
+set to `full`, a full refresh and committed source changes. After you add the
+test and run it yourself, run the same command to record the static movement.
+Read the packet's allowed test files,
 proposed assertion, verification route, and stop conditions before editing or
 delegating work. A diagnostic alone is not authorization or a complete repair
 route.
@@ -143,7 +149,13 @@ with the defaults.
 
 Start with `ripr: Show Status`, `ripr: Show Output`, and
 `ripr: Refresh Full Analysis`. Finding-specific code actions appear on diagnostics.
-The development extension also exposes the following commands:
+The development extension also contributes the following commands. Most are
+hidden from the Command Palette: it lists Restart Server, Refresh Full
+Analysis, Select Workspace Root, Show Output, Show Status, Diagnose Setup, Start
+or Continue Repair, Copy Repair Packet at Cursor, Open Settings and Show Main
+Analysis Limit. Commands that act on one diagnostic (agent commands, test
+brief, suggested assertion, open related test) run from its code actions; assign
+a key in Keyboard Shortcuts to run one of the other hidden commands.
 
 <details>
 <summary>Command reference</summary>

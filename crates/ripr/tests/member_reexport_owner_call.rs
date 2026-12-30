@@ -34,7 +34,15 @@ const CRATE_CALL: &str = "facade::pricing::discount(100)";
 
 /// The plain summary fragments the check screen prints.
 const NOTICED: &str = "1 appear noticed by tests";
-const NOT_NOTICED: &str = "0 appear noticed by tests";
+
+/// Whether the Summary line counts no behavior as noticed: it names only the
+/// non-zero buckets (#20589), so the noticed bucket is absent.
+fn reads_not_noticed(check: &str) -> bool {
+    check
+        .lines()
+        .find_map(|line| line.strip_prefix("Summary: 1 changed behavior checked: "))
+        .is_some_and(|buckets| !buckets.contains("appear noticed by tests"))
+}
 
 /// An integration test of the root package asserting `call == 100`, with
 /// `prelude` (imports or items) above it.
@@ -187,7 +195,7 @@ fn noticed(name: &str, case: &Case) -> Result<(), String> {
 
 fn not_noticed(name: &str, case: &Case) -> Result<(), String> {
     let check = checked(name, case)?;
-    if check.contains(NOT_NOTICED) {
+    if reads_not_noticed(&check) {
         Ok(())
     } else {
         Err(format!(
@@ -491,7 +499,7 @@ fn an_uncommitted_dependency_retarget_grants_nothing_in_committed_mode() -> Resu
             "the finding must be the changed comparison:\n{check}"
         ));
     }
-    if check.contains(NOT_NOTICED) {
+    if reads_not_noticed(&check) {
         Ok(())
     } else {
         Err(format!("the change must not read as noticed:\n{check}"))
