@@ -16,16 +16,20 @@
 //! imported from. A task option counts only when it is in
 //! [`TASK_OPTIONS`]: `bind=True` puts the task in front of the caller's
 //! arguments, `base=` can replace `__call__`, and `filter=`, `pydantic=` and
-//! `autoretry_for=` wrap the function. An application with a task class of its
-//! own is refused for the same reason as `base=`.
+//! `autoretry_for=` wrap the function. A task class of an application's own can
+//! replace `__call__` like `base=`, and `@shared_task` takes the class of
+//! whichever application is current, so any sign of one in the workspace refuses
+//! every task ([`LibraryUse`]). A task runs `self.run`, so a file that names the
+//! function and stores a `run` attribute refuses it too.
 //!
-//! What another file writes to `app` is not read. A decorator runs when the
+//! What another file writes to `app.task` is not read. A decorator runs when the
 //! owner's module is imported, so a test that replaces `app` later does not
 //! change the task, and `self.app = ...` or a `setattr` next to the common word
 //! `app` stands in most web projects.
 
 use super::PythonOwner;
-use super::module_constants::ModuleBindingFacts;
+use super::admission::mentions_word;
+use super::module_constants::{ModuleBindingFacts, assigned_attributes};
 use super::returned_function::defining_module;
 use super::source_facts::parse_module_result;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
@@ -58,12 +62,92 @@ const TASK_OPTIONS: [&str; 19] = [
 /// Signals every Celery application has.
 const APP_SIGNALS: [&str; 3] = ["on_after_configure", "on_after_finalize", "on_after_fork"];
 
+/// What the files of the workspace do to Django, Celery and its tasks.
+pub(super) struct LibraryUse<'a> {
+    /// A workspace module may stand in for the library of this name.
+    django_shadowed: bool,
+    celery_shadowed: bool,
+    /// Some application may have a task class of its own, or the library's own
+    /// is changed.
+    own_task_class: bool,
+    /// The files that may store a `run` attribute.
+    run_writers: Vec<&'a str>,
+}
+
+impl<'a> LibraryUse<'a> {
+    pub(super) fn of(sources: &'a HashMap<PathBuf, String>) -> Self {
+        let shadowed = |library: &str| {
+            ["", "src"].into_iter().any(|root| {
+                let module = Path::new(root).join(library);
+                sources.contains_key(&module.with_extension("py"))
+                    || sources.contains_key(&module.join("__init__.py"))
+            })
+        };
+        Self {
+            django_shadowed: shadowed("django"),
+            celery_shadowed: shadowed("celery"),
+            own_task_class: sources.values().any(|source| {
+                source.contains("task_cls")
+                    || may_store_attribute(source, "Task")
+                    || may_store_attribute(source, "__call__")
+            }),
+            run_writers: sources
+                .values()
+                .map(String::as_str)
+                .filter(|source| may_store_attribute(source, "run"))
+                .collect(),
+        }
+    }
+
+    /// Whether a task made of the function `name` runs it.
+    fn task_runs(&self, name: &str) -> bool {
+        !self.own_task_class
+            && !self
+                .run_writers
+                .iter()
+                .any(|source| mentions_word(source, name))
+    }
+}
+
+/// Whether a file may store the attribute `name` on some object:
+/// `price.run = ...` in any form of target, `setattr(price, "run", ...)`, or a
+/// write to `vars(price)`. `monkeypatch.setattr` and `patch` undo what they
+/// store, and the rules for each test read them.
+fn may_store_attribute(source: &str, name: &str) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut quoted = false;
+    let mut mentioned = false;
+    for (at, _) in source.match_indices(name) {
+        let (before, after) = (&source[..at], &source[at + name.len()..]);
+        if before.ends_with(is_word) || after.starts_with(is_word) {
+            continue;
+        }
+        quoted |= before.ends_with(['"', '\'']) && after.starts_with(['"', '\'']);
+        mentioned |=
+            before.trim_end().ends_with('.') && !after.trim_start().starts_with(['(', '.']);
+    }
+    if quoted
+        && (source.contains("__setattr__")
+            || source.contains("__dict__")
+            || mentions_word(source, "vars")
+            || source
+                .match_indices("setattr")
+                .any(|(at, _)| !source[..at].ends_with(|c: char| is_word(c) || c == '.')))
+    {
+        return true;
+    }
+    mentioned
+        && assigned_attributes(source)
+            .is_none_or(|stored| stored.iter().any(|attribute| attribute == name))
+}
+
 /// The owner's file, parsed.
 pub(super) struct OwnerModule<'a> {
     pub(super) file: &'a Path,
     pub(super) body: &'a [Stmt],
     pub(super) facts: &'a ModuleBindingFacts,
     pub(super) sources: &'a HashMap<PathBuf, String>,
+    pub(super) library: &'a LibraryUse<'a>,
 }
 
 /// Whether the owner's decorator that reads `decorator` (call arguments
@@ -94,13 +178,23 @@ pub(super) fn leaves_calls_unchanged(
         Expr::Name(name) => match name.id.as_str() {
             "receiver" => {
                 call.is_some_and(|call| !call.args.is_empty())
+                    && !module.library.django_shadowed
                     && module.imports("receiver", &["django.dispatch"])
             }
-            "shared_task" => module.imports("shared_task", &["celery"]) && plain_task(call),
+            "shared_task" => {
+                module.imports("shared_task", &["celery"])
+                    && !module.library.celery_shadowed
+                    && plain_task(call)
+                    && module.library.task_runs(&owner.name)
+            }
             _ => false,
         },
         Expr::Attribute(attribute) => match (attribute.attr.as_str(), attribute.value.as_ref()) {
-            ("task", Expr::Name(app)) => plain_task(call) && module.is_celery_app(&app.id, "task"),
+            ("task", Expr::Name(app)) => {
+                plain_task(call)
+                    && module.is_celery_app(&app.id, "task")
+                    && module.library.task_runs(&owner.name)
+            }
             ("connect", signal) => {
                 call.is_none_or(|call| {
                     call.args.is_empty()
@@ -111,7 +205,10 @@ pub(super) fn leaves_calls_unchanged(
                             )
                         })
                 }) && match signal {
-                    Expr::Name(signal) => module.imports(&signal.id, &["celery.signals"]),
+                    Expr::Name(signal) => {
+                        !module.library.celery_shadowed
+                            && module.imports(&signal.id, &["celery.signals"])
+                    }
                     Expr::Attribute(signal) => {
                         APP_SIGNALS.contains(&signal.attr.as_str())
                             && matches!(signal.value.as_ref(), Expr::Name(app)
@@ -157,7 +254,10 @@ impl OwnerModule<'_> {
     /// Whether `name` holds a stock Celery application. `used` is the
     /// attribute the decorator reads on it.
     fn is_celery_app(&self, name: &str, used: &str) -> bool {
-        if !self.facts.bound_once(name) || self.facts.may_assign_attribute(used) {
+        if self.library.celery_shadowed
+            || !self.facts.bound_once(name)
+            || self.facts.may_assign_attribute(used)
+        {
             return false;
         }
         if builds_celery_app(self.body, self.facts, name) {

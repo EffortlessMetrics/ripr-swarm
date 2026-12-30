@@ -16,6 +16,7 @@
 //! file may bind the name of the decorated function.
 
 use super::forwarding_decorator::{decorated_by_call, forwarding_definition_in};
+use super::library_decorators::LibraryUse;
 use super::module_constants::{
     ModuleBindingFacts, mentions_identifier, visit_exprs_in_statements, visit_statements,
 };
@@ -38,12 +39,14 @@ pub(super) struct ReturningDecorator {
 
 /// Fills `returned_by_decorators` for the owners of `file`, with the
 /// decorators of the workspace and those of Django and Celery that leave a
-/// direct call as written (`library_decorators.rs`).
-pub(super) fn mark_returned_functions(
+/// direct call as written (`library_decorators.rs`). `library` is read once for
+/// all changed files, and only when some decorator asks for it.
+pub(super) fn mark_returned_functions<'a>(
     owners: &mut [PythonOwner],
     file: &Path,
-    sources: &HashMap<PathBuf, String>,
+    sources: &'a HashMap<PathBuf, String>,
     may_rebind: &dyn Fn(&Path, &str) -> bool,
+    library: &std::cell::OnceCell<LibraryUse<'a>>,
 ) {
     if !owners
         .iter()
@@ -91,6 +94,7 @@ pub(super) fn mark_returned_functions(
                             body,
                             facts,
                             sources,
+                            library: library.get_or_init(|| LibraryUse::of(sources)),
                         };
                         // The library keeps the function too: it runs a queued
                         // task or a signal without a call in the source.

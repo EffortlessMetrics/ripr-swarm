@@ -2581,6 +2581,7 @@ impl PythonAdapter {
                     .map(|(file, _)| file.as_path())
                     .collect()
             });
+        let library_use = std::cell::OnceCell::new();
         for changed in &python_changed_files {
             let mut foreign = foreign_index.excluding(&changed.path);
             let module_import_unshadowed = import_identity::module_import_unshadowed(
@@ -2649,6 +2650,7 @@ impl PythonAdapter {
                 &changed.path,
                 &workspace_read.sources,
                 &|file, name| foreign_of(file).may_rebind(name, file),
+                &library_use,
             );
             for owner in all_owners
                 .iter_mut()

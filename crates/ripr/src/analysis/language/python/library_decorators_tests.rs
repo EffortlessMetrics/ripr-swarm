@@ -12,15 +12,36 @@ const OWN_APP: &str = "from celery import Celery\napp = Celery(\"shop\")";
 /// Whether `price` under `decorator` reads as called as written, in a module
 /// that starts with `head` and next to a `shop/celery.py` that holds `app`.
 fn as_written(head: &str, decorator: &str, app: &str) -> bool {
+    as_written_beside(head, decorator, app, &[], "")
+}
+
+/// [`as_written`] with `others` as further files and `tail` at the end of the
+/// module.
+fn as_written_beside(
+    head: &str,
+    decorator: &str,
+    app: &str,
+    others: &[(&str, &str)],
+    tail: &str,
+) -> bool {
     let file = Path::new("shop/tasks.py");
-    let source = format!("{head}\n\n\n{decorator}\ndef price(x):\n    return x * 2\n");
-    let sources: HashMap<PathBuf, String> = [
+    let source = format!("{head}\n\n\n{decorator}\ndef price(x):\n    return x * 2\n{tail}");
+    let mut sources: HashMap<PathBuf, String> = [
         (file.to_path_buf(), source.clone()),
         (PathBuf::from("shop/celery.py"), app.to_string()),
     ]
     .into();
+    for (file, source) in others {
+        sources.insert(PathBuf::from(file), source.to_string());
+    }
     let mut owners = extract_owners(file, &source);
-    mark_returned_functions(&mut owners, file, &sources, &|_, _| true);
+    mark_returned_functions(
+        &mut owners,
+        file,
+        &sources,
+        &|_, _| true,
+        &Default::default(),
+    );
     owners.iter().any(|owner| {
         owner.name == "price"
             && owner.decorators.iter().all(|decorator| {
@@ -114,6 +135,67 @@ fn a_library_decorator_that_may_change_the_call_keeps_the_limit() {
             !as_written("from shop.celery import app", "@app.task", &app),
             "{app}"
         );
+    }
+}
+
+#[test]
+fn a_file_that_may_change_what_a_task_runs_keeps_the_limit() {
+    let app = ("from shop.celery import app", "@app.task");
+    let shared = ("from celery import shared_task", "@shared_task");
+    let signal = (
+        "from celery.signals import task_prerun",
+        "@task_prerun.connect",
+    );
+    let read = |(head, decorator): (&str, &str), file: &str, source: &str| {
+        as_written_beside(head, decorator, APP, &[(file, source)], "")
+    };
+    // A task class of an application's own, wherever it is set. A signal
+    // handler is no task.
+    for (file, source) in [
+        ("conftest.py", "app = Celery(\"s\", task_cls=Mine)\n"),
+        ("shop/boot.py", "def make(app):\n    app.Task = Mine\n"),
+        ("shop/boot.py", "app.Task, app.other = Mine, 1\n"),
+        ("shop/boot.py", "setattr(app, \"Task\", Mine)\n"),
+        ("shop/boot.py", "celery.Task.__call__ = traced\n"),
+    ] {
+        assert!(!read(app, file, source), "{source}");
+        assert!(!read(shared, file, source), "{source}");
+        assert!(read(signal, file, source), "{source}");
+    }
+    // `price.run` replaced, in a test or by a script.
+    for source in [
+        "from shop.tasks import price\n\n\ndef test_price():\n    price.run = fake\n",
+        "from shop.tasks import price\n\n\ndef test_price():\n    old, price.run = price.run, fake\n",
+        "from shop.tasks import price as task\ntask.run = fake\n",
+        "from shop import tasks\nsetattr(tasks.price, \"run\", fake)\n",
+        "from shop.tasks import price\nvars(price)['run'] = fake\n",
+    ] {
+        assert!(!read(shared, "tests/test_tasks.py", source), "{source}");
+    }
+    assert!(!as_written_beside(
+        shared.0,
+        shared.1,
+        APP,
+        &[],
+        "price.run = other\n"
+    ));
+    // A module of the workspace that stands for the library.
+    assert!(!read(
+        shared,
+        "celery.py",
+        "def shared_task(f):\n    return f\n"
+    ));
+    assert!(!read(signal, "src/celery/__init__.py", ""));
+    let handler = ("from django.dispatch import receiver", "@receiver(saved)");
+    assert!(!read(handler, "django/__init__.py", ""));
+    // None of this says anything about the task.
+    for source in [
+        "import subprocess\nfrom shop.tasks import price\nsubprocess.run([\"x\"])\n",
+        "from shop.jobs import other\nother.run = fake\n",
+        "from shop.tasks import price\n\n\ndef test_price(monkeypatch):\n    monkeypatch.setattr(price, \"run\", fake)\n",
+        "import asyncio\nwait: asyncio.Task = start()\nassert wait.Task == 1\n",
+    ] {
+        assert!(read(shared, "tests/test_tasks.py", source), "{source}");
     }
 }
 
