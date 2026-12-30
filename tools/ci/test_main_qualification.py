@@ -847,7 +847,7 @@ exec "$ORIGINAL_GIT" "$@"
         env, path = self.admission_fixture()
         # A transfer with its own timeout lives outside the shell's process
         # group. It must receive TERM even while the shell is waiting on it.
-        marker = self.root / "terminated"
+        marker, ready, limit = self.root / "terminated", self.root / "ready", self.root / "limit"
         (self.root / "gh").write_text("""#!/usr/bin/env python3
 import os, signal, sys, time
 from pathlib import Path
@@ -856,11 +856,54 @@ def stopped(*_):
     Path(os.environ["MARKER"]).touch()
     sys.exit(1)
 signal.signal(signal.SIGTERM, stopped)
-time.sleep(8)
+Path(os.environ["READY"]).touch()
+time.sleep(90)
 """)
-        env.update(MARKER=str(marker), QUEUE_RESOLUTION_DEADLINE=str(int(time.monotonic()) + 2))
+        # The production supervisor runs unedited behind this prelude. Its
+        # deadline wait expires once the transfer is ready to be stopped, and its
+        # pause before KILL ends once the transfer has handled TERM, so neither
+        # depends on runner speed (#11602). Session discovery, both signals, the
+        # reap and exit 124 stay real. Each poll is bounded only as a hang guard,
+        # and only calls made by the supervisor itself are affected.
+        prelude = self.root / "prelude.py"
+        prelude.write_text("""
+import os, pathlib, subprocess, sys, time
+_wait, _sleep, _guard = subprocess.Popen.wait, time.sleep, 60
+def _until(name):
+    end = time.monotonic() + _guard
+    while not pathlib.Path(os.environ[name]).exists() and time.monotonic() < end:
+        _sleep(0.01)
+def _expiring_wait(self, timeout=None):
+    if timeout is None:
+        return _wait(self)
+    limit = pathlib.Path(os.environ["LIMIT"])
+    if sys._getframe(1).f_globals is not globals() or limit.exists():
+        return _wait(self, max(timeout, _guard))
+    limit.write_text(str(timeout))
+    _until("READY")
+    return _wait(self, 0.1)
+def _acknowledged_sleep(seconds):
+    _sleep(seconds)
+    if sys._getframe(1).f_globals is globals():
+        _until("MARKER")
+subprocess.Popen.wait, time.sleep = _expiring_wait, _acknowledged_sleep
+""")
+        shim = self.root / "python3"
+        shim.write_text("""#!/bin/bash
+if [ "$1" = -I ] && [ "$2" = - ]; then
+  cat "$PRELUDE" - | "$ORIGINAL_PYTHON" "$@"
+  exit
+fi
+exec "$ORIGINAL_PYTHON" "$@"
+""")
+        shim.chmod(0o700)
+        env.update(MARKER=str(marker), READY=str(ready), LIMIT=str(limit), PRELUDE=str(prelude),
+                   ORIGINAL_PYTHON=sys.executable, QUEUE_RESOLUTION_DEADLINE=str(int(time.monotonic()) + 300))
         result = self.run_step("routed-rust.yml", "Resolve queued PR", env)
         self.assertEqual(124, result.returncode, result.stderr)
+        # The real wait was given what was left of the shared deadline.
+        self.assertIn(int(limit.read_text()), range(1, 301))
+        self.assertTrue(ready.exists(), result.stderr)
         self.assertTrue(marker.exists(), result.stderr)
         self.assertFalse(path.exists())
 

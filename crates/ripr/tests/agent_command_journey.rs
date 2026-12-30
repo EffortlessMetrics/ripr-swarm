@@ -38,6 +38,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "common/mod.rs"]
 mod common;
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
 
 use common::fixture_git::{fixture_git_ok, fixture_git_output};
 
@@ -116,7 +118,7 @@ fn unique_temp_workspace(label: &str) -> PathBuf {
         .as_nanos();
     let pid = std::process::id();
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+    fixture_temp::fixture_temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
 }
 
 /// The funnel commands are consumed from a foreign working directory (launch

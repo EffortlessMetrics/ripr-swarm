@@ -1922,11 +1922,11 @@ findings rather than naming commands that would analyze the live checkout (#1346
 the per-finding follow-up route the human and agent formats already print, so
 JSON consumers need not scrape. Each entry carries `finding_id` and the
 scope-bound `explain_command`; `stub_command` appears when the check pipeline
-resolved a stub for that finding (this is wider than the human screen, which
-lists a stub only for the top finding and, among hidden findings, only seam
-stubs), and `repair` (`seam_id` or `canonical_gap_id`,
+resolved a stub for that finding. An ambiguous line keeps its route
+unresolved even when the human advice can suggest a single test using
+the old condition (#22054). The `repair` member (`seam_id` or `canonical_gap_id`,
 `status` of `ready` or `blocked_uncommitted`, and a runnable `command` only when
-`ready`) only for the finding the pipeline selected for repair, by the same gates
+`ready`) appears only for the finding the pipeline selected for repair, by the same gates
 the human screen applies (the gap-bound route wins over the seam route, and a
 static-limited finding gets none). A blocked start names `uncommitted_file` or
 `uncommitted_files` and carries no `command`: a seam route names
@@ -3649,7 +3649,9 @@ The evidence-first fields are additive in schema `0.2`:
     Command forms (RIPR-SPEC-0085 PR 3):
     `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `<launch> vp test run <file>`, `bun test <file>`,
     `<launch> ava <file>`, `<launch> mocha <file>`, `node --test <file>`, `npm test -- <file>`,
-    `pnpm test -- <file>`, `yarn test <file>`. `<launch>` is the package
+    `pnpm test -- <file>`, `yarn test <file>`. The Jest and Vitest forms carry
+    `--config <path>` directly after `jest` or `vitest run` when `scripts.test`
+    names a config inside the package (#17346). `<launch>` is the package
     runner's local-binary launcher (`npx --no-install` for npm or an
     unresolved runner, `pnpm exec`, `yarn`, `bun run`), because devDependency
     binaries live in `node_modules/.bin`, which is not on `PATH`. No launcher
@@ -6711,15 +6713,21 @@ Field contract:
   headline-eligible seam records.
 - `metrics.raw_actionable_seam_records` - raw seam records whose canonical item
   is actionable and carries a repair route and a verify command.
-- `metrics.unsuppressed_exposure_gaps` - unique actionable canonical gap count.
-  This is the summary counterpart of the public repo badge basis: both read
-  the same complete classified report, so on one tree they and the unique
-  actionable canonical gaps of `repo-exposure-json` agree (#18294). A run whose
+- `metrics.unsuppressed_exposure_gaps` - unique actionable canonical gap count,
+  without the gaps that `.ripr/suppressions.toml` accepts. This is the summary
+  counterpart of the public repo badge basis: both read the same complete
+  classified report and apply the same `exposure_gap` entries (#20382), so they
+  agree on one tree. With no such entry they also equal the unique actionable
+  canonical gaps of `repo-exposure-json`, which lists every gap (#18294). A run whose
   seam-evidence pass failed is refused rather than counted, and a seam-capped
   run adds `limits.seam_limit` (below) so its partial count is not read as a
   full scan.
-- `metrics.suppressed_exposure_gaps` - raw seam records classified as
-  `suppressed`.
+- `metrics.suppressed_exposure_gaps` - unique actionable canonical gaps whose
+  every actionable seam a live `exposure_gap` entry accepts, as in the badge's
+  `counts.suppressed_exposure_gaps` (#20382). The `reason_breakdown`
+  actionability and seam-kind maps leave them out.
+- `warnings` - present only when a suppression entry could not be applied; one
+  sentence per entry, as in the badge's `warnings`.
 - `metrics.grip_class` - all 11 `SeamGripClass` count buckets.
 - `reason_breakdown.actionability` - unique actionable canonical gap counts by
   canonical item actionability, such as `add_focused_test`,
@@ -6742,7 +6750,7 @@ Field contract:
 - `top_files[]` - bounded file summaries sorted by actionable canonical gap
   count, then headline-eligible raw seams, raw seams, and file path. File-level
   `unsuppressed_exposure_gaps` counts unique actionable canonical gap IDs within
-  that file.
+  that file, and `suppressed_exposure_gaps` the ones accepted there.
 
 The summary format is additive. It does not replace `repo-exposure-json`, which
 remains the full per-seam evidence artifact for deep debugging and downstream
@@ -20755,7 +20763,11 @@ program source) and do not say Rust code was checked, including beside another
 language's route. The exit code stays `0`. A source file that was read but has
 no behavior to check is an analyzed scope and keeps the ordinary no-gap close.
 `ripr agent status` reports `pilot_found_no_code_to_analyze` with the same
-reason and offers no next command.
+reason and offers no next command. When pilot ranked no gap and `ripr check`
+cannot run at the root (`route: "needs_git_work_tree"`), status warns
+`pilot_check_blocked_no_repair_target` with pilot's own next step, rebuilt from
+the root as it is now; once the root is a Git work tree the warning is gone
+(#21095).
 
 When the inventory's own seam-evidence pass fails (#13340), `pilot-summary.json`
 carries an optional top-level `inventory_evidence_limitations` array, the same
@@ -21381,7 +21393,8 @@ GapRecords accept the local-only launcher forms (`npx --no-install`,
 `bun test`, `node --test`, `npm|pnpm test --` and `yarn test`). After the
 runner, a verify command may name only package-relative test paths and node
 ids: an option token (`--config`, `-p`), an absolute or home path (`/`, `C:`,
-`~`) or a `..` path is refused. Both expose
+`~`) or a `..` path is refused, apart from the options the TypeScript producer
+itself writes (RIPR-SPEC-0085). Both expose
 verify and receipt copy actions when those commands are safe, expose `Agent handoff: copy Python
 packet` to copy the same GapRecord-backed agent packet as `ripr agent packet
 --gap-ledger ... --gap-id ...`, expose `Copy Python repair instructions for an AI agent` to copy a
@@ -23181,13 +23194,16 @@ In the affected workspace, `ripr pr-evidence --canonical-delta` writes
 Both compare one canonical repo-exposure snapshot per requested revision.
 The artifact is producer-owned and versioned independently from the check and
 repo-exposure schemas. Native PR evidence qualification gives each revision its own
-120-second capture window. For an advisory experiment, set
+120-second capture window. Set
 `RIPR_PILOT_MAX_COLD_FILES` to limit cold inventory builds in `ripr pilot`,
-including the per-revision snapshots `cargo xtask ripr-pr` takes. The limit
+including the per-revision snapshots `cargo xtask ripr-pr` takes. This
+repository's merge runs set it to 5,000: on a tree of this size both snapshots
+reached the end of their window without a result in every sampled run. The limit
 does not apply to `ripr pr-evidence --canonical-delta`, whose snapshots do not
 read it. An exact classified cache hit remains eligible at any size. An
-oversized miss records the revision as unavailable and reports the selected
-file count and limit. The other revision is evaluated independently.
+oversized miss records the revision as unavailable, with a limitation that
+starts `base snapshot not run:` or `head snapshot not run:` and gives the
+selected file count and limit. The other revision is evaluated independently.
 
 The top-level contract is:
 
@@ -23484,7 +23500,7 @@ targeted-rerun receipt shape:
     "invalidation_status": "not_available",
     "input_fingerprint": {
       "schema_version": "1.254",
-      "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
+      "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+linked-languages-v1:11110+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",
       "cfg_features_hash": "…",
@@ -23566,16 +23582,24 @@ targeted-rerun receipt shape:
 }
 ```
 
-`input_fingerprint.analyzer_version` names the source build and its compiled
-language features, not only the package version. Its source prefix is
+`input_fingerprint.analyzer_version` binds the source build, the languages
+reported available by the linked `ripr-contract` and the compiled features
+of `ripr`. Cargo can enable a feature on the dependency alone. The linked
+component `+linked-languages-v1:11110` in this example records availability
+for Rust, TypeScript, JavaScript, Python and Perl in that order. A `1` means
+available and a `0` means unavailable. This component sits between the source
+prefix and the compiled feature list. Older entries without it miss on reuse.
+
+The source prefix is
 `<version>+<commit>` for a clean build,
 `<version>+<commit>-dirty+src:<digest>` for uncommitted source changes, or
 `<version>+unknown+src:<digest>` when no commit is recorded. If a dirty or
 commit-less build has no source digest, `process:<pid>:<nanos>` replaces
 `src:<digest>` so persisted entries are not reused across processes.
-Every form ends with
+Every form includes
 `+languages:rust=<bit>,typescript=<bit>,python=<bit>,perl=<bit>`, in that order,
-where each bit is exactly `0` or `1`. These are the analyzer's compiled Cargo
+where each bit is exactly `0` or `1`. An identity-preview build appends
+`+preview:go` after these bits. The four bits are the analyzer's compiled Cargo
 features; `cfg_features_hash` separately identifies the analyzed workspace's
 feature configuration. Different source or language-feature identities report
 `input_changed:analyzer_version` against each other's receipts, even when the
