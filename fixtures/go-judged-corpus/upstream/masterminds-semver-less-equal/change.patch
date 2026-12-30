@@ -1,0 +1,17 @@
+diff --git a/constraints.go b/constraints.go
+index d57ec62887b34ffab564ad1939a700e8e2bdd9dd..a57669f44db0f1c150d2695dd451a29b2f380020 100644
+--- a/constraints.go
++++ b/constraints.go
+@@ -404 +404 @@ func constraintLessThanEqual(v *Version, c *constraint) bool {
+-	} else if v.Minor() > c.con.Minor() && !c.minorDirty {
++	} else if v.Major() == c.con.Major() && v.Minor() > c.con.Minor() && !c.minorDirty {
+diff --git a/constraints_test.go b/constraints_test.go
+index f6be5341798ce24902dcd04fec1ae8456dd8f537..177924e6a6eb4accd627f148259a7ee1ff6dc5b7 100644
+--- a/constraints_test.go
++++ b/constraints_test.go
+@@ -312,0 +313,3 @@ func TestConstraintsCheck(t *testing.T) {
++		{"<=4.5", "3.4.0", true},
++		{"<=4.5", "3.7.0", true},
++		{"<=4.5", "4.6.3", false},
+@@ -351,0 +355 @@ func TestConstraintsCheck(t *testing.T) {
++		{"1.5.0 - 4.5", "3.7.0", true},
