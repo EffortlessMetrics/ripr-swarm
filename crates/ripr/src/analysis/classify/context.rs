@@ -60,6 +60,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #9871: the same-file functions that read the changed constant when the
     /// probe declares one and tests were related through them.
     pub const_readers: Vec<&'a FunctionSummary>,
+    /// The related tests only a helper-built value connects (#5334).
+    pub helper_value_only: Vec<&'a TestSummary>,
     /// RIPR-SPEC-0048: what evaluating the changed constant through those
     /// readers showed; `None` when any part was unreadable.
     pub const_flow: Option<super::ConstFlow>,
@@ -145,6 +147,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// from the new line in the threshold alone. `None` keeps
     /// [`Self::probe`].
     pub moved_threshold_probe: Option<Probe>,
+    /// #20308: the threshold moved, and no input tells the versions apart.
+    pub moved_threshold_agrees: bool,
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
@@ -236,6 +240,7 @@ impl<'a> ProbeContext<'a> {
             diff_touched: None,
             unmounted_build_script: false,
             const_readers: Vec::new(),
+            helper_value_only: Vec::new(),
             const_flow: None,
             binding_return_flow: None,
             workspace_root: None,
@@ -261,6 +266,7 @@ impl<'a> ProbeContext<'a> {
             arm_value_flow: None,
             owner_sole_change: None,
             moved_threshold_probe: None,
+            moved_threshold_agrees: false,
             owner_file_changed_lines: None,
             owner_file_diff: None,
             changed_files: None,
