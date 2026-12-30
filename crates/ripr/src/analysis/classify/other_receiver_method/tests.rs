@@ -775,11 +775,7 @@ fn two_hundred_fifty_same_named_methods_finish_within_budget() {
     assert_eq!(owners.len(), 1);
     let owner = owners[0];
     assert_eq!(index.tests().len(), COUNT);
-    let assertion_total: usize = index
-        .tests()
-        .iter()
-        .map(|test| test.assertions.len())
-        .sum();
+    let assertion_total: usize = index.tests().iter().map(|test| test.assertions.len()).sum();
     assert_eq!(
         assertion_total, COUNT,
         "scaling fixture must exercise one assertion per test"
