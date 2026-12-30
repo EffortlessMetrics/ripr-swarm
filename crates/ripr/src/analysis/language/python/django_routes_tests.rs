@@ -280,7 +280,8 @@ fn relation(
     owner: &str,
     body: &str,
 ) -> Result<Option<PythonRelationKind>, String> {
-    let test_file = Path::new("shop/tests/test_views.py");
+    // A name that is not `views`: a shared stem is a relation of its own.
+    let test_file = Path::new("shop/tests/test_pages.py");
     let views_file = Path::new("shop/views.py");
     let project = Project::new()
         .with("shop/views.py", views)
