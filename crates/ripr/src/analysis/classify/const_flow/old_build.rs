@@ -18,7 +18,7 @@ use crate::analysis::classify::{EditedFiles, OwnerPinSyntax};
 use crate::analysis::committed_source;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::facts::cfg_predicates::attributes_require_test;
-use crate::analysis::facts::{FunctionSummary, RustIndex, TestSummary};
+use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::rust_index::build_analysis_index_from_loaded_files;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::analysis::syntax::ra::has_test_attribute;
@@ -147,9 +147,10 @@ impl OldBuild {
         }
         let Some((old, syntax)) = old else {
             return changed.cargo_root_moved
-                && readers
-                    .iter()
-                    .any(|reader| bare_reader_calls_in_test(test, &reader.name));
+                && readers.iter().any(|reader| {
+                    matches!(reader.item.container, FunctionContainer::Free)
+                        && bare_reader_calls_in_test(test, &reader.name)
+                });
         };
         let tests = old.tests();
         let test = if index.doctest_source(test).is_some() {
@@ -175,6 +176,9 @@ impl OldBuild {
             before.push(reader);
         }
         for reader in &before {
+            if !matches!(reader.item.container, FunctionContainer::Free) {
+                continue;
+            }
             let Some(prefixes) = reader_call_prefixes_in_test(test, &reader.name) else {
                 return false;
             };

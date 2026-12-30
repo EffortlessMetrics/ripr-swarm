@@ -246,6 +246,9 @@ fn call_prefixes(text: &str, name: &str) -> Option<Vec<Option<String>>> {
             return None;
         }
         if prefix.is_empty() {
+            if masked.get(..at).is_some_and(|before| before.ends_with('.')) {
+                continue;
+            }
             prefixes.push(None);
         } else if let Some(path) = prefix.strip_suffix("::") {
             prefixes.push(Some(path.to_string()));

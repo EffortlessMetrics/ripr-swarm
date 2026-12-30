@@ -423,3 +423,81 @@ fn reexport_turn_with_qualified_call_is_not_exposed() -> Result<(), String> {
     );
     Ok(())
 }
+
+fn write_method_scale_fixture(root: &Path, include_gone_module: bool) -> Result<(), String> {
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(root, "src/demo/mod.rs", "pub mod rates;\n")?;
+    write(
+        root,
+        "src/demo/rates.rs",
+        "pub struct R(pub u32);\n\nimpl R {\n    pub fn scale(&self) -> u32 {\n        self.0 * 5\n    }\n}\n",
+    )?;
+    let lib = if include_gone_module {
+        "pub mod demo;\npub mod gone;\n"
+    } else {
+        "pub mod demo;\n"
+    };
+    write(root, "src/lib.rs", lib)?;
+    if include_gone_module {
+        write(root, "src/gone.rs", "pub fn stub() -> u32 { 1 }\n")?;
+    }
+    write(
+        root,
+        "tests/t.rs",
+        "use demo::rates::R;\n\n#[test]\nfn via_receiver() {\n    assert_eq!(R(2).scale(), 10);\n}\n",
+    )
+}
+
+fn demo_rates_scale_return_finding<'a>(findings: &'a [Finding]) -> Option<&'a Finding> {
+    findings.iter().find(|finding| {
+        finding
+            .probe
+            .location
+            .file
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("src/demo/rates.rs")
+            && finding.probe.location.line == 5
+    })
+}
+
+#[test]
+fn deleted_module_does_not_drop_method_scale_exposure() -> Result<(), String> {
+    let root = temp_root("method-gone")?;
+    write_method_scale_fixture(&root, false)?;
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1 @@\n pub mod demo;\n-pub mod gone;\n\ndiff --git a/src/gone.rs b/src/gone.rs\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/src/gone.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-pub fn stub() -> u32 { 1 }\n\ndiff --git a/src/demo/rates.rs b/src/demo/rates.rs\n--- a/src/demo/rates.rs\n+++ b/src/demo/rates.rs\n@@ -3,5 +3,5 @@\n impl R {\n     pub fn scale(&self) -> u32 {\n-        self.0 * 3\n+        self.0 * 5\n     }\n }\n";
+    let output = findings(&root, diff)?;
+    let finding = demo_rates_scale_return_finding(&output)
+        .ok_or_else(|| "expected a finding on src/demo/rates.rs scale return".to_string())?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::NoStaticPath,
+        "method receiver tests must not lose all reach when an unrelated module line is removed"
+    );
+    Ok(())
+}
+
+#[test]
+fn method_scale_without_deleted_module_matches_deleted_module_control() -> Result<(), String> {
+    let root = temp_root("method-gone-control")?;
+    write_method_scale_fixture(&root, true)?;
+    let diff = "diff --git a/src/demo/rates.rs b/src/demo/rates.rs\n--- a/src/demo/rates.rs\n+++ b/src/demo/rates.rs\n@@ -3,5 +3,5 @@\n impl R {\n     pub fn scale(&self) -> u32 {\n-        self.0 * 3\n+        self.0 * 5\n     }\n }\n";
+    let output = findings(&root, diff)?;
+    let control = demo_rates_scale_return_finding(&output)
+        .ok_or_else(|| "expected a finding on src/demo/rates.rs scale return".to_string())?;
+    let root_unrelated = temp_root("method-gone-compare")?;
+    write_method_scale_fixture(&root_unrelated, false)?;
+    let diff_with_gone = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1 @@\n pub mod demo;\n-pub mod gone;\n\ndiff --git a/src/gone.rs b/src/gone.rs\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/src/gone.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-pub fn stub() -> u32 { 1 }\n\ndiff --git a/src/demo/rates.rs b/src/demo/rates.rs\n--- a/src/demo/rates.rs\n+++ b/src/demo/rates.rs\n@@ -3,5 +3,5 @@\n impl R {\n     pub fn scale(&self) -> u32 {\n-        self.0 * 3\n+        self.0 * 5\n     }\n }\n";
+    let unrelated_output = findings(&root_unrelated, diff_with_gone)?;
+    let with_gone = demo_rates_scale_return_finding(&unrelated_output)
+        .ok_or_else(|| "expected a finding on src/demo/rates.rs scale return".to_string())?;
+    assert_eq!(
+        with_gone.class, control.class,
+        "removing an unrelated module must not change the method scale verdict"
+    );
+    Ok(())
+}
