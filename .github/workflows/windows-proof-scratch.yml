@@ -15,14 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: lib
-            args: --lib
           - part: first-pr
-            args: --test first_pr_check_output_currentness --test first_pr_other_language_files --test suite_d_f
-          - part: j-p
-            args: --test suite_j_l --test suite_m --test suite_n_p --test suite_python
-          - part: lsp-fuzz
-            args: --test lsp_lifecycle --test fuzz_inprocess
+            args: --test first_pr_check_output_currentness --test first_pr_other_language_files --test suite_d_f --test suite_python
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
