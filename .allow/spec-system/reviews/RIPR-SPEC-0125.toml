@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0125"
+spec_path = "docs/specs/RIPR-SPEC-0125-rust-missing-discriminator-evidence-fixtures.md"
+content_digest = "sha256:21de85933015dae532f89bebbf03ccefa24ee608a949c7520ec5dbe1558c8a1e"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "The minimized fixture replays to two weakly exposed probes and zero exposed probes. Four distinct candidate and head pairs match the original pilot document. The fixture-contract check passed. This recommendation covers only the static regression and the pilot inventory. Real attempts remain under the repair-trust corpus."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:cb272e9047d46086bab8ff56d41c6ac4015ddd3f9d7037807ff4130e67cd2f89"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

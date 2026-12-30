@@ -178,10 +178,17 @@ fn number<T: std::str::FromStr>(text: &str, name: &str) -> Result<T, String> {
         .map_err(|_error| format!("{name} must be a whole number"))
 }
 
+/// The file extension the measured copy keeps, so the copy can still start on
+/// a host that resolves a program by its extension. A binary without an
+/// extension keeps none.
+fn extension_of(binary: &Path) -> String {
+    binary
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default()
+}
+
 pub(crate) fn build_packet(options: &Options) -> Result<Packet, String> {
-    if !cfg!(unix) {
-        return Err("size-scaling runs on a Unix host only".to_string());
-    }
     let binary = fs::canonicalize(&options.binary)
         .map_err(|error| format!("failed to resolve {}: {error}", options.binary.display()))?;
     fs::create_dir_all(&options.work)
@@ -198,8 +205,10 @@ pub(crate) fn build_packet(options: &Options) -> Result<Packet, String> {
     fs::create_dir_all(&run_root)
         .map_err(|error| format!("failed to create {}: {error}", run_root.display()))?;
     // Measure a private copy so a rebuild during the run cannot change the
-    // binary under test, and record exactly which bytes were measured.
-    let snapshot = run_root.join("ripr-under-test");
+    // binary under test, and record exactly which bytes were measured. The
+    // copy keeps the executable's own file extension, because a host that
+    // resolves a program by its extension cannot start an extensionless copy.
+    let snapshot = run_root.join(format!("ripr-under-test{}", extension_of(&binary)));
     fs::copy(&binary, &snapshot)
         .map_err(|error| format!("failed to copy {}: {error}", binary.display()))?;
     let bytes = fs::read(&snapshot)

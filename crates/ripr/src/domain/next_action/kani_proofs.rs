@@ -28,6 +28,7 @@
 //! InspectTarget tails are covered by their own unit tests).
 
 use super::*;
+use ripr_contract::domain::CommandId;
 use ripr_contract::domain::command_spec::{
     CancellationPolicy, CommandAuthorityBoundary, CommandCostClass, EnvironmentPolicy,
     ExpectedResultParser, NetworkPolicy, StdinPolicy,
@@ -99,7 +100,7 @@ fn any_spec() -> CommandSpec {
     }
     CommandSpec {
         schema_version: "s".to_string(),
-        command_id: "c".to_string(),
+        command_id: CommandId::from_stored(String::from("c")),
         role: any_role(),
         execution_mode: any_mode(),
         program: "p".to_string(),
@@ -223,7 +224,7 @@ fn mint_executable_iff_command_and_never_with_stop() {
     };
     let command = if kani::any() {
         Some(NextActionCommandRef {
-            command_id: "c".to_string(),
+            command_id: CommandId::from_stored(String::from("c")),
             role: CommandRole::Inspection,
             display: "d".to_string(),
         })

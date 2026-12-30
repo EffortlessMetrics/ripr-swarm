@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::go"))]
 use super::{
     GoAdapter,
     parser::{Limit, MAX_BYTES, MAX_NODES, MAX_REGIONS, Outcome},

@@ -1,0 +1,2 @@
+crates/ripr/tests/policy_dates_exist.rs|Command::new|1|cli-tests|Runs the built ripr binary (CARGO_BIN_EXE_ripr) as `config validate` over one suppressions manifest per case in a scratch temp dir to pin calendar-date validation. No shell, network, or repository mutation; bounded by `.output()`.
+crates/ripr/tests/policy_dates_exist.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

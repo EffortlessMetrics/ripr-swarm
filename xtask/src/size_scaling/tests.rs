@@ -1,8 +1,8 @@
-#[cfg(unix)]
 use super::build_packet;
 use super::cells::{Cell, cells};
 use super::judge::{Limits, Outcome, Sample, Verdict, judge};
 use super::parse_args;
+use std::path::Path;
 
 type TestResult = Result<(), String>;
 
@@ -20,6 +20,14 @@ fn steps(times: [u128; 3]) -> Vec<Sample> {
         done(1 << 20, times[1]),
         done(1 << 21, times[2]),
     ]
+}
+
+#[test]
+fn the_measured_copy_keeps_the_executable_extension() {
+    assert_eq!(super::extension_of(Path::new("ripr.exe")), ".exe");
+    assert_eq!(super::extension_of(Path::new("ripr")), "");
+    assert_eq!(super::extension_of(Path::new("/usr/local/bin/ripr")), "");
+    assert_eq!(super::extension_of(Path::new("ripr.cmd")), ".cmd");
 }
 
 #[test]
@@ -136,20 +144,62 @@ fn arguments_are_validated() {
     );
 }
 
-#[cfg(unix)]
 mod stub {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+
+    /// The stub's own file name. A host that resolves a program by its
+    /// extension needs the extension, and the measured copy keeps it.
+    const STUB_NAME: &str = if cfg!(windows) {
+        "ripr-stub.cmd"
+    } else {
+        "ripr-stub"
+    };
 
     fn stub(dir: &Path, script: &str) -> Result<std::path::PathBuf, String> {
         fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-        let path = dir.join("ripr-stub");
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).map_err(|error| error.to_string())?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-            .map_err(|error| error.to_string())?;
+        let path = dir.join(STUB_NAME);
+        write_stub(&path, script)?;
         Ok(path)
+    }
+
+    /// The stub's body, written in the host's own command language.
+    #[cfg(unix)]
+    fn write_stub(path: &Path, body: &str) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).map_err(|error| error.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn write_stub(path: &Path, body: &str) -> Result<(), String> {
+        fs::write(path, format!("@echo off\r\n{body}\r\n")).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// The command that prints a report, in the host's own command language.
+    #[cfg(unix)]
+    fn report_command(json: &str) -> String {
+        format!("printf '%s' '{json}'")
+    }
+
+    #[cfg(windows)]
+    fn report_command(json: &str) -> String {
+        format!("echo {json}")
+    }
+
+    /// The command that ends the stub with a chosen exit code.
+    #[cfg(unix)]
+    fn exit_command(code: u8) -> String {
+        format!("exit {code}")
+    }
+
+    #[cfg(windows)]
+    fn exit_command(code: u8) -> String {
+        format!("exit /b {code}")
     }
 
     fn options(dir: &Path, binary: std::path::PathBuf) -> Result<super::super::Options, String> {
@@ -170,7 +220,17 @@ mod stub {
 
     /// A report with one finding for the changed Rust file, as the real
     /// binary prints for these workspaces.
-    const REPORT: &str = "printf '%s' '{\"findings\":[{\"probe\":{\"file\":\"src/lib.rs\"}}],\"analysis_outcome\":{\"outcome\":{\"limitations\":[]}}}'";
+    const REPORT_JSON: &str = concat!(
+        r#"{"findings":[{"probe":{"file":"src/lib.rs"}}],"#,
+        r#""analysis_outcome":{"outcome":{"limitations":[]}}}"#
+    );
+
+    /// A report that names the large file as a limitation, which is how the
+    /// analyzer reports a file it refused to read.
+    const LIMITED_JSON: &str = concat!(
+        r#"{"findings":[{"probe":{"file":"src/lib.rs"}}],"#,
+        r#""analysis_outcome":{"outcome":{"limitations":[{"path":"src/big.rs"}]}}}"#
+    );
 
     fn scratch(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("ripr-size-scaling-{name}-{}", std::process::id()))
@@ -179,7 +239,10 @@ mod stub {
     #[test]
     fn a_fast_binary_passes_every_cell_and_leaves_no_workspace() -> TestResult {
         let dir = scratch("fast");
-        let binary = stub(&dir, &format!("{REPORT}\nexit 0"))?;
+        let binary = stub(
+            &dir,
+            &format!("{}\n{}", report_command(REPORT_JSON), exit_command(0)),
+        )?;
         let packet = build_packet(&options(&dir, binary)?)?;
         let leftover = fs::read_dir(dir.join("work"))
             .map_err(|error| error.to_string())?
@@ -195,7 +258,14 @@ mod stub {
     #[test]
     fn a_fast_exit_that_analyzed_nothing_fails_every_cell() -> TestResult {
         let dir = scratch("empty");
-        let binary = stub(&dir, "printf '%s' '{\"findings\":[]}'\nexit 0")?;
+        let binary = stub(
+            &dir,
+            &format!(
+                "{}\n{}",
+                report_command(r#"{"findings":[]}"#),
+                exit_command(0)
+            ),
+        )?;
         let packet = build_packet(&options(&dir, binary)?)?;
         let _ = fs::remove_dir_all(&dir);
         assert!(!packet.passed);
@@ -212,8 +282,8 @@ mod stub {
     #[test]
     fn a_limitation_naming_the_large_file_fails_the_cell() -> TestResult {
         let dir = scratch("limited");
-        let script = "printf '%s' '{\"findings\":[{\"probe\":{\"file\":\"src/lib.rs\"}}],\"analysis_outcome\":{\"outcome\":{\"limitations\":[{\"path\":\"src/big.rs\"}]}}}'\nexit 0";
-        let binary = stub(&dir, script)?;
+        let script = format!("{}\n{}", report_command(LIMITED_JSON), exit_command(0));
+        let binary = stub(&dir, &script)?;
         let mut opts = options(&dir, binary)?;
         opts.languages = vec!["rust".to_string()];
         let packet = build_packet(&opts)?;
@@ -230,7 +300,7 @@ mod stub {
     #[test]
     fn a_binary_that_refuses_with_an_error_exit_fails_every_cell() -> TestResult {
         let dir = scratch("refuse");
-        let binary = stub(&dir, "exit 2")?;
+        let binary = stub(&dir, &exit_command(2))?;
         let packet = build_packet(&options(&dir, binary)?)?;
         let _ = fs::remove_dir_all(&dir);
         assert!(!packet.passed);
@@ -238,13 +308,19 @@ mod stub {
         Ok(())
     }
 
+    /// The end-to-end quadratic shape needs a shell that can size a file and
+    /// sleep for a fraction of a second, so it stays on the hosts that have
+    /// one. The judge's own quadratic rule is checked on every host.
+    #[cfg(unix)]
     #[test]
     fn a_binary_whose_cost_grows_with_the_square_of_the_input_fails() -> TestResult {
         // Sleeps in proportion to the square of the largest file's size, so a
         // regression of this shape cannot pass as noise.
         let dir = scratch("quadratic");
         let script = format!(
-            "size=$(cat src/big.rs tests/big.rs 2>/dev/null | wc -c)\nsleep $(awk -v s=\"$size\" 'BEGIN{{printf \"%.3f\", (s/1024)*(s/1024)*0.05}}')\n{REPORT}\nexit 0"
+            "size=$(cat src/big.rs tests/big.rs 2>/dev/null | wc -c)\nsleep $(awk -v s=\"$size\" 'BEGIN{{printf \"%.3f\", (s/1024)*(s/1024)*0.05}}')\n{}\n{}",
+            report_command(REPORT_JSON),
+            exit_command(0)
         );
         let binary = stub(&dir, &script)?;
         let mut opts = options(&dir, binary)?;

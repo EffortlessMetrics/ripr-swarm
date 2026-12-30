@@ -82,6 +82,13 @@ pub(crate) struct NameScope {
     pub(crate) child_modules: BTreeSet<String>,
     /// Names an item inside a nested block of this function body binds.
     pub(crate) block_bindings: BTreeSet<String>,
+    /// Names whose every unqualified mention in this function body is bound
+    /// by a `const`, `static` or tuple `struct` of that name declared in a
+    /// nested block around it (#14087): the innermost block on the way out
+    /// that declares the name declares it as such a value item. A bare call
+    /// of such a name runs that item, never a same-named `fn` an enclosing
+    /// scope or a glob would supply. Read only for the innermost function.
+    pub(crate) block_value_bound: BTreeSet<String>,
     /// A nested block of this function body holds a glob import, which
     /// may bind any name there.
     pub(crate) block_globs: bool,
@@ -89,6 +96,15 @@ pub(crate) struct NameScope {
     /// function body imports under another name (`use a::render as fast;`
     /// records `render`).
     pub(crate) block_rename_targets: BTreeSet<String>,
+    /// Names an item-position macro invocation in this scope may emit or
+    /// import (#14087 shape C): a name spelled where a macro body or its
+    /// input declares or imports it. Their expansion is not read, so a bare
+    /// call of such a name is unsettled.
+    pub(crate) macro_binds: BTreeSet<String>,
+    /// An item-position macro invocation whose expansion may bind any name:
+    /// a glob import in its tokens, an `include!`, or a macro whose
+    /// definition is not in this file and whose input is empty.
+    pub(crate) macro_binds_any: bool,
 }
 
 impl NameScope {
@@ -104,6 +120,18 @@ impl NameScope {
     pub(crate) fn block_binds(&self, name: &str) -> bool {
         self.block_globs || self.block_bindings.contains(name)
     }
+
+    /// Whether an item-position macro invocation in this scope may emit or
+    /// import `name` (#14087 shape C). Deliberately separate from
+    /// [`Self::block_binds`], whose many consumers (insta recognition, poll
+    /// helpers, crate-name rebinding) must not be unsettled by an unrelated
+    /// `include!` or `use x::*` inside a macro. Used only where a bare call
+    /// of the owner's name is resolved. A scope that itself declares `name`
+    /// cannot also receive it from a macro (a duplicate definition does not
+    /// compile), so the macro is no rival there.
+    pub(crate) fn macro_may_bind(&self, name: &str) -> bool {
+        !self.defines.contains(name) && (self.macro_binds_any || self.macro_binds.contains(name))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +142,9 @@ pub(crate) struct UseImport {
     /// A leading `::` bypasses local crate-name shadows. Readers without
     /// dependency-root resolution still see an opaque binding.
     pub(crate) absolute_path: Option<Vec<String>>,
+    /// The item carries `cfg` or `cfg_attr`, so it may be compiled out and
+    /// leave the name to whatever an enclosing scope binds (#16078).
+    pub(crate) conditional: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,7 +154,8 @@ pub(crate) enum UseBinding {
     /// `use x::other as name;`: the imported path, whose last segment is
     /// not the bound name.
     Renamed(Vec<String>),
-    /// A binding whose path the scan cannot read (`extern crate`, a leading
+    /// A binding whose path the scan cannot read (an `extern crate` with a
+    /// rename or an attribute, a leading
     /// `::`, an unreadable segment).
     Opaque,
 }
@@ -616,12 +648,17 @@ pub(crate) struct TreeScopeIndex {
     /// Module scopes by the module node's range.
     modules: HashMap<TextRange, Arc<NameScope>>,
     file: Arc<NameScope>,
+    /// How many macro invocations start on each line.
+    invocations: HashMap<usize, usize>,
+    /// Whether the file defines a macro of an exempt std name.
+    rebinds_a_std_macro: bool,
 }
 
 impl TreeScopeIndex {
     pub(crate) fn new(tree: &ast::SourceFile, line_index: &LineIndex) -> Self {
         let mut functions: HashMap<(String, usize), Vec<TextRange>> = HashMap::new();
         let mut modules = HashMap::new();
+        let mut invocations: HashMap<usize, usize> = HashMap::new();
         for node in tree.syntax().descendants() {
             if let Some(function) = ast::Fn::cast(node.clone()) {
                 if let (Some(token), Some(name)) = (function.fn_token(), function.name()) {
@@ -635,12 +672,29 @@ impl TreeScopeIndex {
                 && let Some(scope) = item_scope(&node)
             {
                 modules.insert(node.text_range(), Arc::new(scope));
+            } else if ast::MacroCall::can_cast(node.kind()) {
+                *invocations
+                    .entry(line_index.line(node.text_range().start()))
+                    .or_default() += 1;
             }
         }
         Self {
             functions,
             modules,
             file: Arc::new(name_scope_for_file(tree)),
+            invocations,
+            rebinds_a_std_macro: file_rebinds_a_std_macro(tree),
+        }
+    }
+
+    /// The shared scope `node`, a module or the file, opens.
+    fn scope_opened_by(&self, node: &SyntaxNode) -> Option<Arc<NameScope>> {
+        if ast::SourceFile::can_cast(node.kind()) {
+            Some(Arc::clone(&self.file))
+        } else if ast::Module::can_cast(node.kind()) {
+            self.modules.get(&node.text_range()).cloned()
+        } else {
+            None
         }
     }
 
@@ -668,14 +722,16 @@ impl TreeScopeIndex {
         .filter(|node| node.text_range() == *range)
         .find_map(ast::Fn::cast)?;
         Some(scopes_around_fn(&function, line_index, |node| {
-            if ast::SourceFile::can_cast(node.kind()) {
-                Some(Arc::clone(&self.file))
-            } else if ast::Module::can_cast(node.kind()) {
-                self.modules.get(&node.text_range()).cloned()
-            } else {
-                None
-            }
+            self.scope_opened_by(node)
         }))
+    }
+}
+
+impl TreeScopeIndex {
+    /// The scopes around `function`, a function of the tree this index was
+    /// built from, with the module and file scopes shared.
+    pub(super) fn scopes_of_fn(&self, function: &ast::Fn, line_index: &LineIndex) -> NameScopes {
+        scopes_around_fn(function, line_index, |node| self.scope_opened_by(node))
     }
 }
 
@@ -706,6 +762,14 @@ fn scopes_around_fn(
                     // every other binding shadows to the end of the function.
                     let end_line =
                         closure_param_body_end(&pattern, line_index).filter(|end| *end >= line);
+                    // A `let` binding is in scope only after its statement:
+                    // `let owner = owner(..);` still calls the function in
+                    // its initializer (#20199).
+                    let line = end_line
+                        .is_none()
+                        .then(|| let_binding_scope_start(&pattern, line_index))
+                        .flatten()
+                        .unwrap_or(line);
                     let closure_fn_arity = end_line
                         .is_some()
                         .then(|| closure_param_fn_arity(&pattern))
@@ -746,6 +810,14 @@ fn scopes_around_fn(
                     }
                 }
             }
+            if ancestor == *function.syntax() && !scope.block_bindings.is_empty() {
+                scope.block_value_bound = scope
+                    .block_bindings
+                    .iter()
+                    .filter(|name| block_value_items_bind_every_mention(function, name))
+                    .cloned()
+                    .collect();
+            }
             scopes.push(Arc::new(scope));
         } else if let Some(scope) = item_scope(&ancestor) {
             scopes.push(scope);
@@ -765,7 +837,9 @@ pub(crate) fn expansion_declares_items(text: &str) -> bool {
     let Some(parse) = parse_clean_source_file(text) else {
         return true;
     };
-    parse.tree().syntax().descendants().any(|node| {
+    let tree = parse.tree();
+    let uses = std::cell::LazyCell::new(|| uses_beside_a_receiver(tree.syntax()));
+    tree.syntax().descendants().any(|node| {
         let top_level_fn = ast::Fn::can_cast(node.kind())
             && node
                 .parent()
@@ -773,8 +847,44 @@ pub(crate) fn expansion_declares_items(text: &str) -> bool {
         let item = ast::Item::can_cast(node.kind())
             && !top_level_fn
             && !ast::MacroCall::can_cast(node.kind());
-        item || opaque_macro_call(&node) || binds_outside_a_let(&node)
+        item || opaque_macro_call(&node)
+            || (binds_outside_a_let(&node) && !is_only_a_closures_receiver(&node, &uses))
     })
+}
+
+/// How often each name of the expansion stands anywhere but before a `.`,
+/// tokens of a macro included.
+fn uses_beside_a_receiver(root: &SyntaxNode) -> HashMap<String, usize> {
+    let mut uses = HashMap::new();
+    let mut tokens = root
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .peekable();
+    while let Some(token) = tokens.next() {
+        if tokens.peek().is_none_or(|next| next.text() != ".") {
+            *uses
+                .entry(token.text().trim_start_matches("r#").to_string())
+                .or_default() += 1;
+        }
+    }
+    uses
+}
+
+/// Whether `pattern` is a closure's parameter that the expansion only calls
+/// methods on. `.map(|uri| uri.to_string())` binds a name no call or path
+/// resolves through, so it rebinds nothing (#21380). The binder itself is the
+/// one entry `uses` may hold for the name.
+fn is_only_a_closures_receiver(pattern: &SyntaxNode, uses: &HashMap<String, usize>) -> bool {
+    let in_closure = pattern
+        .ancestors()
+        .find_map(ast::ParamList::cast)
+        .and_then(|list| list.syntax().parent())
+        .is_some_and(|parent| ast::ClosureExpr::can_cast(parent.kind()));
+    in_closure
+        && ast::IdentPat::cast(pattern.clone())
+            .and_then(|pattern| pattern.name())
+            .is_some_and(|name| uses.get(name.text().trim_start_matches("r#")).copied() == Some(1))
 }
 
 /// Single-segment std macros that expand to expressions and bind no names.
@@ -857,9 +967,17 @@ pub(crate) fn name_scopes_for_test_caller(
             None => name_scopes_in_tree(tree, line_index, fn_line, fn_name),
         },
         Some(origin) if origin.body_declares_items => None,
-        Some(_) if file_rebinds_a_std_macro(tree) => None,
-        Some(_) => name_scopes_at_line(tree, line_index, fn_line)
-            .filter(|scopes| !scopes_import_a_std_macro_name(tree, scopes)),
+        Some(_) => {
+            let built = index
+                .is_none()
+                .then(|| TreeScopeIndex::new(tree, line_index));
+            let index = index.or(built.as_ref())?;
+            if index.rebinds_a_std_macro {
+                return None;
+            }
+            name_scopes_at_line(tree, line_index, index, fn_line)
+                .filter(|scopes| !scopes_import_a_std_macro_name(tree, scopes))
+        }
     }
 }
 
@@ -989,6 +1107,7 @@ fn token_tree_mentions_off_root(body: &SyntaxNode, name: &str) -> bool {
 fn name_scopes_at_line(
     tree: &ast::SourceFile,
     line_index: &LineIndex,
+    index: &TreeScopeIndex,
     line: usize,
 ) -> Option<NameScopes> {
     let start = line_index.line_start(line)?;
@@ -1011,13 +1130,7 @@ fn name_scopes_at_line(
     }
     // Generated tests are pinned to a line, not an offset: when several
     // invocations start there, which one a test came from is unknown.
-    let invocations_on_line = tree
-        .syntax()
-        .descendants()
-        .filter_map(ast::MacroCall::cast)
-        .filter(|call| line_index.line(call.syntax().text_range().start()) == line)
-        .count();
-    if invocations_on_line != 1 {
+    if index.invocations.get(&line) != Some(&1) {
         return None;
     }
     let mut scopes = Vec::new();
@@ -1027,9 +1140,7 @@ fn name_scopes_at_line(
             // an invocation inside a function body is refused by the expander.
             return None;
         }
-        if let Some(scope) = item_scope(&ancestor) {
-            scopes.push(Arc::new(scope));
-        }
+        scopes.extend(index.scope_opened_by(&ancestor));
     }
     (!scopes.is_empty()).then_some(NameScopes { scopes })
 }
@@ -1055,6 +1166,43 @@ fn closure_param_body_end(pattern: &ast::IdentPat, line_index: &LineIndex) -> Op
     let closure = ast::ClosureExpr::cast(list.parent()?)?;
     let body = closure.body()?;
     Some(line_index.line(body.syntax().text_range().end()))
+}
+
+/// First line a `let` statement's own binding `pattern` can shadow a call
+/// on: the line after the statement's `;` when nothing but whitespace or a
+/// comment follows it there, else the `;` line itself, so a call written
+/// after the `;` on the same line stays shadowed (#20199). `None` for any
+/// pattern that is not the binding of a `let` statement with a `;` (a
+/// closure parameter, `if let`, a match arm), which keeps its own line.
+fn let_binding_scope_start(pattern: &ast::IdentPat, line_index: &LineIndex) -> Option<usize> {
+    use ra_ap_syntax::SyntaxKind;
+    let stmt = pattern.syntax().ancestors().find_map(ast::LetStmt::cast)?;
+    if !stmt.pat().is_some_and(|pat| {
+        pat.syntax()
+            .text_range()
+            .contains_range(pattern.syntax().text_range())
+    }) {
+        return None;
+    }
+    let semicolon = stmt.semicolon_token()?;
+    let line = line_index.line(semicolon.text_range().start());
+    let mut next = semicolon.next_token();
+    while let Some(token) = next {
+        match token.kind() {
+            SyntaxKind::WHITESPACE if token.text().contains('\n') => {
+                return Some(line + 1);
+            }
+            SyntaxKind::WHITESPACE => {}
+            SyntaxKind::COMMENT => {
+                if line_index.line_for_range_end(token.text_range().end()) > line {
+                    return Some(line);
+                }
+            }
+            _ => return Some(line),
+        }
+        next = token.next_token();
+    }
+    Some(line + 1)
 }
 
 /// Declared `fn`-pointer arity of `pattern`'s type ascription when `pattern`
@@ -1111,6 +1259,155 @@ fn record_block_item(item: &ast::Item, scope: &mut NameScope) {
     }
     scope.block_bindings.extend(block.defines);
     scope.block_bindings.extend(block.child_modules);
+    scope.macro_binds.extend(block.macro_binds);
+    scope.macro_binds_any |= block.macro_binds_any;
+}
+
+/// Whether every unqualified mention of `name` in `function`'s body is bound
+/// by a `const`, `static` or tuple `struct` of that name in a block around it
+/// (#14087). Items in a block are visible throughout that block, so a mention
+/// binds the item of the innermost enclosing block that declares the name.
+/// That block must declare it as such a value item, and no macro there may
+/// emit or import the name. Fails closed (`false`) on anything else: no
+/// mention, a mention outside every such block, a local pattern, parameter
+/// or `fn` of the name, a module in the body, a glob in a nearer block.
+/// Qualified (`a::name`), method (`x.name`) and macro (`name!`) spellings
+/// are not bare mentions; the call identity reads qualified calls itself.
+/// Items written inside an expression macro's arguments are tokens and are
+/// not read.
+fn block_value_items_bind_every_mention(function: &ast::Fn, name: &str) -> bool {
+    use ra_ap_syntax::{Direction, SyntaxKind, SyntaxToken};
+    let Some(body) = function.body() else {
+        return false;
+    };
+    let neighbour = |token: &SyntaxToken, direction: Direction| {
+        let step = |next: &SyntaxToken| match direction {
+            Direction::Prev => next.prev_token(),
+            Direction::Next => next.next_token(),
+        };
+        std::iter::successors(step(token), step).find(|next| !next.kind().is_trivia())
+    };
+    let mut block_scopes: HashMap<TextRange, NameScope> = HashMap::new();
+    let mut mentions = 0usize;
+    for token in body
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+    {
+        if token.kind() != SyntaxKind::IDENT || unraw(token.text()) != name {
+            continue;
+        }
+        // A path segment after `::` (one `COLON2` in parsed code, two
+        // `COLON`s in a macro's token tree) is qualified; a single `:`
+        // (`S { f: render(2) }`) is not, so that call is a bare mention.
+        let prev = neighbour(&token, Direction::Prev);
+        let qualified = prev.as_ref().is_some_and(|prev| match prev.kind() {
+            SyntaxKind::COLON2 | SyntaxKind::DOT => true,
+            SyntaxKind::COLON => neighbour(prev, Direction::Prev).is_some_and(|before| {
+                before.kind() == SyntaxKind::COLON
+                    && before.text_range().end() == prev.text_range().start()
+            }),
+            _ => false,
+        });
+        if qualified
+            || neighbour(&token, Direction::Next)
+                .is_some_and(|next| next.kind() == SyntaxKind::BANG)
+        {
+            continue;
+        }
+        let Some(parent) = token.parent() else {
+            return false;
+        };
+        if ast::Name::can_cast(parent.kind()) {
+            let value_item = parent.parent().is_some_and(|item| {
+                ast::Const::can_cast(item.kind())
+                    || ast::Static::can_cast(item.kind())
+                    || ast::Struct::can_cast(item.kind())
+            });
+            if value_item {
+                continue;
+            }
+            return false;
+        }
+        mentions += 1;
+        let mut bound = false;
+        for ancestor in parent.ancestors() {
+            if ancestor == *function.syntax() || ast::Module::can_cast(ancestor.kind()) {
+                break;
+            }
+            if !ast::BlockExpr::can_cast(ancestor.kind()) {
+                continue;
+            }
+            let scope = block_scopes
+                .entry(ancestor.text_range())
+                .or_insert_with(|| block_item_scope(&ancestor));
+            let declares = scope.defines.contains(name)
+                || scope.child_modules.contains(name)
+                || scope.imports.iter().any(|import| import.bound == name);
+            if declares || scope.macro_binds_any || scope.macro_binds.contains(name) {
+                bound = scope.value_items.contains(name)
+                    && !scope.macro_binds_any
+                    && !scope.macro_binds.contains(name)
+                    && !scope.child_modules.contains(name)
+                    && !scope.imports.iter().any(|import| import.bound == name);
+                break;
+            }
+            if !scope.globs.is_empty() {
+                // A glob of a block nearer the mention than any item of
+                // the name may supply it (`{ use super::*; render(1) }`).
+                break;
+            }
+        }
+        if !bound {
+            return false;
+        }
+    }
+    mentions > 0
+}
+
+/// The items declared directly in `block` (its statements, and macro
+/// invocations whose nearest enclosing block it is), as one scope. An item
+/// of an `impl` or `trait` in the block is associated, not in lexical scope,
+/// so it is not the block's. A `const`, `static` or `struct` under `cfg` may
+/// be compiled out: it is recorded as a name a macro may bind, which leaves
+/// a mention it would bind unsettled.
+fn block_item_scope(block: &SyntaxNode) -> NameScope {
+    let mut scope = NameScope::default();
+    for node in block.descendants().skip(1) {
+        let Some(item) = ast::Item::cast(node.clone()) else {
+            continue;
+        };
+        let nearest = node.ancestors().skip(1).find(|ancestor| {
+            ast::BlockExpr::can_cast(ancestor.kind())
+                || ast::Fn::can_cast(ancestor.kind())
+                || ast::Module::can_cast(ancestor.kind())
+                || ast::Impl::can_cast(ancestor.kind())
+                || ast::Trait::can_cast(ancestor.kind())
+        });
+        if nearest.as_ref() != Some(block) {
+            continue;
+        }
+        let conditional_value = match &item {
+            ast::Item::Const(item) => {
+                super::source_snapshot::has_cfg_attr(item).then(|| item.name())
+            }
+            ast::Item::Static(item) => {
+                super::source_snapshot::has_cfg_attr(item).then(|| item.name())
+            }
+            ast::Item::Struct(item) => {
+                super::source_snapshot::has_cfg_attr(item).then(|| item.name())
+            }
+            _ => None,
+        };
+        match conditional_value {
+            Some(Some(name)) => {
+                scope.macro_binds.insert(unraw(name.text()));
+            }
+            Some(None) => {}
+            None => record_item(&item, &mut scope),
+        }
+    }
+    scope
 }
 
 /// The nearest enclosing fn or module of `node`, excluding `node` itself.
@@ -1132,19 +1429,38 @@ fn record_item(item: &ast::Item, scope: &mut NameScope) {
     match item {
         ast::Item::Use(item_use) => {
             if let Some(tree) = item_use.use_tree() {
+                let first = scope.imports.len();
                 flatten_use_tree(&tree, Some(Vec::new()), false, scope);
+                if super::source_snapshot::has_cfg_attr(item_use) {
+                    for import in &mut scope.imports[first..] {
+                        import.conditional = true;
+                    }
+                }
             }
         }
         ast::Item::ExternCrate(item) => {
+            let target = item.name_ref().map(|name| unraw(name.text()));
             let bound = match item.rename() {
                 Some(rename) => rename.name().map(|ident| unraw(ident.text())),
-                None => item.name_ref().map(|name| unraw(name.text())),
+                None => target.clone(),
             };
             if let Some(bound) = bound {
+                // #20440: a plain `extern crate demo;` binds `demo` to the
+                // crate `demo`, as `use demo;` does, so it reads as that
+                // path. A rename (`extern crate other as demo;`), `self`,
+                // or any attribute (`#[macro_use]`) stays opaque.
+                let plain = target.as_deref() == Some(bound.as_str())
+                    && bound != "self"
+                    && item.attrs().next().is_none();
                 scope.imports.push(UseImport {
+                    binding: if plain {
+                        UseBinding::Path(vec![bound.clone()])
+                    } else {
+                        UseBinding::Opaque
+                    },
                     bound,
-                    binding: UseBinding::Opaque,
                     absolute_path: None,
+                    conditional: super::source_snapshot::has_cfg_attr(item),
                 });
             }
         }
@@ -1164,13 +1480,276 @@ fn record_item(item: &ast::Item, scope: &mut NameScope) {
         ast::Item::Union(item) => define(item.name(), false),
         ast::Item::Trait(item) => define(item.name(), false),
         ast::Item::TypeAlias(item) => define(item.name(), false),
-        ast::Item::MacroRules(_) | ast::Item::MacroCall(_) => {
-            // A macro may expand to an item of any name; the caller sees
-            // only spelled bindings. Item-producing macros are a documented
-            // residual of this bounded scan.
+        ast::Item::MacroCall(call) => record_macro_call(call, scope),
+        ast::Item::MacroRules(_) => {
+            // A definition binds nothing until invoked; the invocation reads it.
         }
         _ => {}
     }
+}
+
+/// Keywords after which a macro token is the name of a declared item (or the
+/// new name of a rename).
+const ITEM_KEYWORDS: &[&str] = &[
+    "fn", "const", "static", "struct", "enum", "union", "trait", "type", "mod", "as",
+];
+
+/// Record what an item-position macro invocation may bind (#14087 shape C).
+/// The expansion is not read, so a bare call whose name a macro may have
+/// emitted (`fn render` in a `macro_rules!` body, `use b::render;`, or
+/// `def!(render)` handing the name over) is unsettled instead of binding the
+/// glob or the enclosing scope's definition.
+///
+/// * A `macro_rules!` of that name in the same file: its definition tokens
+///   (and those of any local macro it invokes) and the invocation's tokens.
+/// * A std expression macro (`assert_eq!`, `vec!`, ..) not redefined in the
+///   file: nothing; it cannot declare an item.
+/// * `include!`: any name.
+/// * Another macro: the invocation's tokens; an empty input is a macro whose
+///   fixed expansion is unseen, so any name. A third-party macro that emits an
+///   item the invocation does not spell (`paste!`) is a documented residual.
+fn record_macro_call(call: &ast::MacroCall, scope: &mut NameScope) {
+    if !in_statement_or_item_position(call.syntax()) {
+        return;
+    }
+    let Some(path) = call.path() else {
+        scope.macro_binds_any = true;
+        return;
+    };
+    let last = path.segment().map(|segment| unraw(&segment.to_string()));
+    let Some(last) = last else {
+        scope.macro_binds_any = true;
+        return;
+    };
+    let invocation = call.token_tree().map(|tree| macro_tokens(tree.syntax()));
+    let mut found = MacroBinds::default();
+    let defined = local_macro_tokens(call.syntax(), &last);
+    if !defined.is_empty() {
+        let mut seen = BTreeSet::from([last.clone()]);
+        for tokens in &defined {
+            found.scan_definition(call.syntax(), tokens, &mut seen);
+        }
+        found.scan(invocation.as_deref().unwrap_or(&[]), false);
+    } else if path.qualifier().is_none() && NAME_FREE_STD_MACROS.contains(&last.as_str()) {
+        // Cannot declare an item.
+    } else if last == "include" {
+        found.any = true;
+    } else {
+        match invocation.as_deref() {
+            Some(tokens) if !tokens.is_empty() => found.scan(tokens, false),
+            _ => found.any = true,
+        }
+    }
+    scope.macro_binds.extend(found.names);
+    scope.macro_binds_any |= found.any;
+}
+
+/// Whether a macro call stands as an item or a statement, the positions an
+/// expansion may declare items in. A call used as an expression (a `let`
+/// initializer, an argument) cannot.
+fn in_statement_or_item_position(call: &SyntaxNode) -> bool {
+    use ra_ap_syntax::SyntaxKind::{
+        EXPR_STMT, ITEM_LIST, MACRO_EXPR, MACRO_ITEMS, MACRO_STMTS, SOURCE_FILE, STMT_LIST,
+    };
+    let Some(parent) = call.parent() else {
+        return true;
+    };
+    match parent.kind() {
+        SOURCE_FILE | ITEM_LIST | STMT_LIST | EXPR_STMT | MACRO_ITEMS | MACRO_STMTS => true,
+        MACRO_EXPR => parent
+            .parent()
+            .is_none_or(|grand| matches!(grand.kind(), EXPR_STMT | STMT_LIST)),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct MacroBinds {
+    names: BTreeSet<String>,
+    any: bool,
+}
+
+impl MacroBinds {
+    /// A definition's tokens, then those of each local macro it invokes.
+    fn scan_definition(&mut self, at: &SyntaxNode, tokens: &[String], seen: &mut BTreeSet<String>) {
+        self.scan(tokens, true);
+        for pair in tokens.windows(2) {
+            if pair[1] == "!" && seen.insert(pair[0].clone()) {
+                for inner in local_macro_tokens(at, &pair[0]) {
+                    self.scan_definition(at, &inner, seen);
+                }
+            }
+        }
+    }
+
+    /// Names a token sequence declares or imports. A definition's body names
+    /// an item by keyword (`fn render`) or in a `use`; an invocation's input
+    /// may also hand the name over as a sole argument (`def!(render)`).
+    fn scan(&mut self, tokens: &[String], definition: bool) {
+        let is_name = |text: &str| {
+            text.chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
+        };
+        let mut in_use = false;
+        // A definition's `fn` bodies: items declared there are local to the
+        // generated function and cannot bind at the invocation (#18240).
+        // `pending` is the group level of a `fn` whose body brace has not
+        // opened yet; `angle` counts its signature's open generic brackets.
+        // Inside a token tree each punctuation character is its own token, so
+        // `->` and `=>` arrive as `-` `>` and `=` `>`.
+        let mut body_depth = 0usize;
+        let mut groups: Vec<bool> = Vec::new();
+        let mut pending: Option<usize> = None;
+        let mut angle = 0usize;
+        for (at, text) in tokens.iter().enumerate() {
+            if definition {
+                let level = groups.len();
+                let previous = at.checked_sub(1).map(|at| tokens[at].as_str());
+                match text.as_str() {
+                    // A signature's parameter list or array type keeps the
+                    // pending `fn`; the next brace at its level is its body.
+                    "(" | "[" => {
+                        groups.push(false);
+                        continue;
+                    }
+                    ")" | "]" => {
+                        groups.pop();
+                        // A `fn` inside the closed group (a matcher fragment,
+                        // a `fn` pointer parameter) has no body here.
+                        if pending.is_some_and(|pending| pending > groups.len()) {
+                            pending = None;
+                        }
+                        continue;
+                    }
+                    "{" => {
+                        // `use a::{b, c}` is a group, never a body.
+                        let body = pending == Some(level) && previous != Some(":");
+                        groups.push(body);
+                        if body {
+                            body_depth += 1;
+                            pending = None;
+                        }
+                        continue;
+                    }
+                    "}" => {
+                        if groups.pop() == Some(true) {
+                            body_depth -= 1;
+                        }
+                        if pending.is_some_and(|pending| pending >= level) {
+                            pending = None;
+                        }
+                        continue;
+                    }
+                    "<" if pending.is_some() => angle += 1,
+                    // `->` is not a closing bracket; `=>` starts a transcriber.
+                    ">" if previous == Some("=") => pending = None,
+                    ">" if pending.is_some() && previous != Some("-") => {
+                        angle = angle.saturating_sub(1);
+                    }
+                    // A `fn` pointer type ends at its item's `;` or before an
+                    // initializer; an `Item = u8` binding or a `[u8; 3]`
+                    // length inside the signature does not end it.
+                    ";" | "=" if pending == Some(level) && angle == 0 => pending = None,
+                    // `$fn` is a metavariable, not the keyword. (An `r#fn`
+                    // identifier reads as `fn` here and only over-records.)
+                    "fn" if previous != Some("$") => {
+                        pending = Some(level);
+                        angle = 0;
+                    }
+                    _ => {}
+                }
+                if body_depth > 0 {
+                    continue;
+                }
+            }
+            if text == "use" {
+                in_use = true;
+            } else if in_use && text == ";" {
+                in_use = false;
+            } else if in_use {
+                if text == "*" {
+                    self.any = true;
+                } else if is_name(text) {
+                    self.names.insert(text.clone());
+                }
+            } else if is_name(text) {
+                let before = at.checked_sub(1).map(|at| tokens[at].as_str());
+                let after = tokens.get(at + 1).map(String::as_str);
+                let declared = before.is_some_and(|before| ITEM_KEYWORDS.contains(&before));
+                // The delimiters of the invocation itself are stripped, so a
+                // sole argument has no neighbours.
+                let handed_over = !definition
+                    && matches!(before, None | Some("(" | "{" | "[" | ","))
+                    && matches!(after, None | Some(")" | "}" | "]" | ","));
+                if declared || handed_over {
+                    self.names.insert(text.clone());
+                }
+            }
+        }
+    }
+}
+
+/// The non-trivia tokens of a token tree, raw prefixes dropped.
+fn macro_tokens(tree: &SyntaxNode) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    for token in tree
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+    {
+        tokens.push(token.text().trim_start_matches("r#").to_string());
+    }
+    // The enclosing delimiters carry no meaning.
+    if tokens.len() >= 2 {
+        tokens.remove(0);
+        tokens.pop();
+    }
+    tokens
+}
+
+/// Token sequences of every `macro_rules! name` in the file of `at`; macro
+/// scope is positional, so any definition counts. The file's definitions are
+/// collected once per tree and reused, so a file with many macro calls is
+/// scanned once, not once per call.
+fn local_macro_tokens(at: &SyntaxNode, name: &str) -> Vec<Vec<String>> {
+    let Some(root) = at.ancestors().last() else {
+        return Vec::new();
+    };
+    FILE_MACRO_RULES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let fresh = cache.as_ref().is_none_or(|(cached, _)| *cached != root);
+        if fresh {
+            *cache = Some((root.clone(), file_macro_rules(&root)));
+        }
+        cache
+            .as_ref()
+            .and_then(|(_, rules)| rules.get(name).cloned())
+            .unwrap_or_default()
+    })
+}
+
+type MacroRulesByName = std::collections::BTreeMap<String, Vec<Vec<String>>>;
+
+thread_local! {
+    /// The last tree's `macro_rules!` token sequences, by name.
+    static FILE_MACRO_RULES: std::cell::RefCell<Option<(SyntaxNode, MacroRulesByName)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn file_macro_rules(root: &SyntaxNode) -> MacroRulesByName {
+    let mut rules = MacroRulesByName::new();
+    for definition in root.descendants().filter_map(ast::MacroRules::cast) {
+        let Some(name) = definition.name() else {
+            continue;
+        };
+        let tokens = definition
+            .token_tree()
+            .map(|tree| macro_tokens(tree.syntax()))
+            .unwrap_or_default();
+        rules.entry(unraw(name.text())).or_default().push(tokens);
+    }
+    rules
 }
 
 /// Reuse the scope producer for a consumer's already-selected item scope.
@@ -1289,6 +1868,7 @@ fn flatten_use_tree(
         bound,
         binding,
         absolute_path,
+        conditional: false,
     });
 }
 

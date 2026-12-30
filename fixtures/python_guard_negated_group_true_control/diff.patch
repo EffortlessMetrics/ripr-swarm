@@ -1,0 +1,10 @@
+diff --git a/src/lib.py b/src/lib.py
+index f96a2f2..224df28 100644
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,4 +1,4 @@
+ def shipping_label(weight, express):
+     if not (weight is None or express):
+-        return "standard"
++        return "economy"
+     return "priority"

@@ -11,3 +11,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_lib_autolib_false_skipped (2)
+
+Reason:
+RIPR-SPEC-0147: a file out of reach until the source or diff changes carries recovery edit_source instead of inspect_failure (#17623)
+
+Command:
+`cargo xtask goldens bless rust_lib_autolib_false_skipped --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

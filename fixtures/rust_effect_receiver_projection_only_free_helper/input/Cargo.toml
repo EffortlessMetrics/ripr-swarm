@@ -1,0 +1,8 @@
+[package]
+name = "rust_effect_receiver_projection_only_free_helper_fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"

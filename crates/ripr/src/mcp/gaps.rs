@@ -8,6 +8,7 @@
 //! `ripr_get_gap` / `ripr://gap/{canonical_id}`.
 
 use super::repair_admission::{SeamAdmission, SeamVerdict};
+use super::workspace::{AttemptFailure, CODE_INVALID_ARGUMENT};
 use crate::domain::Finding;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -34,7 +35,8 @@ pub(crate) struct RepairFixSite {
     pub(crate) oracle_kind: &'static str,
     /// Wire strength of the fix-site test's oracle: `strong` for an
     /// already-pinning test, a weaker grade for the weak test a named-missing
-    /// discriminator repair extends.
+    /// discriminator repair targets (the new test goes beside it; the edit
+    /// cage keeps it byte-identical).
     pub(crate) oracle_strength: &'static str,
     /// The governed inline `#[cfg(test)]` module the repair is confined to,
     /// when the fix site is the seam's own production file (#5516). `None`
@@ -106,7 +108,7 @@ impl RepairFixSite {
 ///    test, on a path the shared edit-cage test-surface predicate accepts;
 ///    for a weakly exposed finding that names its missing discriminator, the
 ///    high-confidence directly-related test of any graded (non-strong)
-///    oracle strength that the repair extends.
+///    oracle strength that the repair targets with a new test beside it.
 ///
 /// The first failing gate in this fixed order is the typed reason.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -414,7 +416,7 @@ impl RepairReadiness {
                 "the producer withheld this finding's canonical gap behind a typed static limitation on the finding itself; the limitation, not the language, explains why no normalized discriminator is established"
             }
             Some("fix_site_not_established") => {
-                "no strong, high-confidence directly-related test establishes an exact fix site (for a weakly exposed finding that names its missing discriminator, no high-confidence directly-related test with a graded oracle to extend)"
+                "no strong, high-confidence directly-related test establishes an exact fix site (for a weakly exposed finding that names its missing discriminator, no high-confidence directly-related test with a graded oracle to target)"
             }
             Some("fix_site_not_test_surface") => {
                 "the strongest established fix site is not a test-surface path, and the shared repair gate did not admit it as the seam's one governed inline `#[cfg(test)]` module; only test-surface paths or that admitted module can be the authored edit target"
@@ -442,7 +444,7 @@ impl RepairReadiness {
                 .as_ref()
                 .is_some_and(|site| site.oracle_strength != "strong") =>
             {
-                "every evaluated producer fact is established: candidate-current source, an established discriminator, and a high-confidence directly-related test of weaker oracle strength that the repair extends to pin the named missing discriminator"
+                "every evaluated producer fact is established: candidate-current source, an established discriminator, and a high-confidence directly-related test of weaker oracle strength that the repair targets by adding a new test beside it, leaving that test unchanged, to pin the named missing discriminator"
             }
             None if self
                 .fix_site
@@ -510,6 +512,9 @@ fn fix_site_candidates(
 pub(crate) struct GapItem {
     pub(crate) canonical_id: String,
     pub(crate) finding_id: String,
+    /// How many served items carry this `canonical_id` (#20431); 1 unless
+    /// [`mark_shared_ids`] counted siblings. See [`Self::address`].
+    group_size: usize,
     pub(crate) file: String,
     /// Exposure class wire token (`exposed`, `weakly_exposed`, ...) captured
     /// at projection time, so list filters re-read stored facts (#7464).
@@ -562,6 +567,10 @@ pub(crate) struct GapItem {
     /// finding's probe family (`describe_for_family`), so the MCP reason cannot
     /// drift from them (#11821).
     static_limit_reason: Option<String>,
+    /// The producer limit's next step when the finding's missing lines record
+    /// a Python cause the human section also reads (`python_static_limit_guidance`,
+    /// #19934); otherwise the kind's own language step applies.
+    static_limit_specific_recovery: Option<&'static str>,
     /// Whether the finding's probe family is `predicate`, captured for the
     /// terminal-static-limit marker (#11622).
     predicate_family: bool,
@@ -683,6 +692,7 @@ impl GapItem {
         Ok(Self {
             canonical_id,
             finding_id: finding.id.clone(),
+            group_size: 1,
             file,
             class,
             language,
@@ -698,10 +708,37 @@ impl GapItem {
             predicate_family: finding.probe.family == crate::domain::ProbeFamily::Predicate,
             static_limit: finding.static_limit_kind,
             proof_harness_only: finding.is_proof_harness_only(),
-            static_limit_reason: finding
+            static_limit_reason: finding.static_limit_kind.map(|kind| {
+                crate::domain::python_static_limit_guidance(&finding.missing).map_or_else(
+                    || kind.describe_for_family(&finding.probe.family).into_owned(),
+                    |(cause, _)| cause.to_string(),
+                )
+            }),
+            static_limit_specific_recovery: finding
                 .static_limit_kind
-                .map(|kind| kind.describe_for_family(&finding.probe.family).into_owned()),
+                .and_then(|_| crate::domain::python_static_limit_guidance(&finding.missing))
+                .map(|(_, next)| next),
         })
+    }
+
+    /// The id that reads exactly this item (#20431): `canonical_id` unless
+    /// other served items share it (the same changed text twice in one
+    /// owner), then the finding id. `canonical_id` itself keeps its meaning.
+    pub(crate) fn address(&self) -> &str {
+        if self.is_id_shared() {
+            &self.finding_id
+        } else {
+            &self.canonical_id
+        }
+    }
+
+    pub(crate) fn is_id_shared(&self) -> bool {
+        self.group_size > 1
+    }
+
+    /// The changed line, as the list row and the item document report it.
+    pub(crate) fn line(&self) -> u64 {
+        self.list_summary["line"].as_u64().unwrap_or_default()
     }
 
     pub(crate) fn class(&self) -> &str {
@@ -724,6 +761,18 @@ impl GapItem {
         self.proof_harness_only
     }
 
+    /// The recovery step for `kind` in this item's language (#17693).
+    fn static_limit_recovery(&self, kind: crate::domain::StaticLimitKind) -> &'static str {
+        self.static_limit_specific_recovery
+            .unwrap_or_else(|| kind.next_step_for_language(self.language_id()))
+    }
+
+    fn language_id(&self) -> Option<crate::domain::LanguageId> {
+        self.language
+            .as_deref()
+            .and_then(crate::domain::LanguageId::from_wire)
+    }
+
     /// The producer's typed static limit when this is an `infection_unknown`
     /// predicate item (#11622): ripr named a static limit on the finding
     /// itself, so neither a refresh on unchanged input nor ripr's repair
@@ -739,7 +788,7 @@ impl GapItem {
                 .static_limit_reason
                 .clone()
                 .unwrap_or_else(|| kind.describe().to_string()),
-            "recovery": kind.next_step(),
+            "recovery": self.static_limit_recovery(kind),
         }))
     }
 
@@ -758,12 +807,12 @@ impl GapItem {
     pub(crate) fn limitation_document(&self, snapshot_id: &str) -> Value {
         let links = json!({
             "snapshot": format!("ripr://snapshot/{snapshot_id}"),
-            "gap": format!("ripr://gap/{}", self.canonical_id),
-            "limitation": format!("ripr://gap/{}/limitation", self.canonical_id),
+            "gap": format!("ripr://gap/{}", self.address()),
+            "limitation": format!("ripr://gap/{}/limitation", self.address()),
         });
         let restart = json!({
             "snapshot_id": snapshot_id,
-            "canonical_id": self.canonical_id,
+            "canonical_id": self.address(),
             "route": "ripr_refresh",
         });
         let guidance = finding_guidance(self);
@@ -781,7 +830,7 @@ impl GapItem {
                     .static_limit_reason
                     .clone()
                     .unwrap_or_else(|| kind.describe().to_string()),
-                "recovery": kind.next_step(),
+                "recovery": self.static_limit_recovery(kind),
                 "retryable": false,
                 "prohibited_claim": "any exposure verdict or repair route stronger than the producer's typed static limitation: no `exposed` grip, no repair-ready item, and no runtime outcome is claimed",
                 "restart": restart,
@@ -878,7 +927,7 @@ impl GapItem {
                     "links".to_string(),
                     json!({
                         "snapshot": format!("ripr://snapshot/{snapshot_id}"),
-                        "gap": format!("ripr://gap/{}", self.canonical_id),
+                        "gap": format!("ripr://gap/{}", self.address()),
                         "repair_attempt": Value::Null,
                         "repair_attempt_note": "ripr://repair-attempt/{attempt_id} binds once ripr_prepare_repair creates the session transaction for this item",
                     }),
@@ -947,6 +996,58 @@ fn bounded_activation(
     Ok(value)
 }
 
+/// Most related-test rows one gap document carries, in producer order; the
+/// same per-finding cap as the check JSON (`MAX_RELATED_TESTS_PER_FINDING_JSON`).
+/// `related_tests_total` keeps the full count, so the omission stays disclosed.
+pub(crate) const MAX_RELATED_TESTS: usize = crate::output::related_test_window::MAX_RELATED_TESTS;
+
+/// The producer's `evidence` lines without the per-test lines of related tests
+/// this document does not retain, and how many lines were dropped. A Python
+/// finding writes several lines per candidate test, each ending in
+/// ` (<test name>)`; on a heavily tested owner (113 tests in python-slugify)
+/// that alone is ~53 KB and pushed one gap past the MCP response bound, so
+/// `ripr_get_gap` could not return it at all. A line is dropped only when its
+/// trailing parenthesized name is an omitted row's name that no retained row
+/// shares; every other line, and the order, is kept as produced. Display
+/// bounding only: no class, readiness or credit reads this projection.
+fn bounded_evidence(
+    evidence: &[String],
+    related_tests: &[crate::domain::RelatedTest],
+    retained: usize,
+) -> (Vec<String>, usize) {
+    let rows = related_tests.iter().take(retained).collect::<Vec<_>>();
+    crate::output::related_test_window::bounded_evidence(evidence, related_tests, &rows)
+}
+
+/// The evidence lines with a nested package's verify command spelled as it
+/// runs from the server root (#20433). The TypeScript and Python producers
+/// write the command relative to the package and name the directory on another
+/// line; `ripr check` prints the two joined, and an agent that runs the bare
+/// line from the server root finds no such test file. A root-level command and
+/// every other line are kept as produced.
+fn runnable_evidence(finding: &Finding, evidence: Vec<String>) -> Vec<String> {
+    const TYPESCRIPT: &str = "typescript_verify_command: ";
+    const PYTHON: &str = "suggested_verify_command: ";
+    let typescript_cwd =
+        crate::output::typescript_preview_card::typescript_nested_verify_cwd(finding);
+    let python_cwd = crate::output::python_repair_card::python_nested_verify_cwd(finding);
+    evidence
+        .into_iter()
+        .map(|line| {
+            for (prefix, cwd) in [(TYPESCRIPT, &typescript_cwd), (PYTHON, &python_cwd)] {
+                if let (Some(command), Some(dir)) = (line.strip_prefix(prefix), cwd) {
+                    let rooted = crate::output::python_repair_card::rooted_verify_display(
+                        Some(dir),
+                        command,
+                    );
+                    return format!("{prefix}{rooted}");
+                }
+            }
+            line
+        })
+        .collect()
+}
+
 /// Producer-owned evidence fields, projected once per finding. Fields the
 /// producer does not populate stay typed `null`/`absent` states in the
 /// serialized finding values rather than being back-filled here.
@@ -957,9 +1058,14 @@ fn gap_evidence_core(
     readiness: &RepairReadiness,
 ) -> Result<Value, String> {
     let activation = bounded_activation(&finding.activation, &finding.related_tests)?;
+    let retained_tests = finding.related_tests.len().min(MAX_RELATED_TESTS);
+    let (evidence, evidence_omitted) =
+        bounded_evidence(&finding.evidence, &finding.related_tests, retained_tests);
+    let evidence = runnable_evidence(finding, evidence);
     let related_tests = finding
         .related_tests
         .iter()
+        .take(retained_tests)
         .map(|test| {
             json!({
                 "name": test.name,
@@ -986,6 +1092,29 @@ fn gap_evidence_core(
         "probe_family": finding.probe.family.as_str(),
         "expected_sinks": finding.probe.expected_sinks,
     });
+    // #19768: a finding with no canonical gap (every TypeScript and Python
+    // preview finding) has no `causal_attribution`, so name the function the
+    // changed line belongs to here: the probe owner the agent format's
+    // `owner=` line names (`path::` prefix dropped). Only those findings get
+    // the key, so a gap with a canonical owner keeps its evidence bytes (and
+    // its `evidence_sha256` and snapshot id), as does a probe with no owner.
+    if let (None, Some(owner), Some(object)) = (
+        finding.canonical_gap.as_ref(),
+        finding
+            .probe
+            .owner
+            .as_ref()
+            .map(|owner| {
+                owner
+                    .0
+                    .split_once("::")
+                    .map_or(owner.0.as_str(), |(_, name)| name)
+            })
+            .filter(|name| !name.is_empty()),
+        changed_behavior.as_object_mut(),
+    ) {
+        object.insert("owner".to_string(), Value::from(owner));
+    }
     // #14420: a head-only match arm (`Size::Medium =>`) also names the result
     // the flow model read on its line (`450`), the value a test must pin.
     // Present only when read, so other gaps keep their bytes.
@@ -1042,7 +1171,8 @@ fn gap_evidence_core(
         "discriminator_availability": activation,
         "related_tests_total": finding.related_tests_total(),
         "related_tests": related_tests,
-        "evidence": finding.evidence,
+        "evidence": evidence,
+        "evidence_omitted": evidence_omitted,
         "missing": finding.missing,
         "static_limitation": static_limitation,
         "source_currentness": source_currentness,
@@ -1063,7 +1193,93 @@ fn gap_evidence_core(
     if let (Some(base_line), Some(object)) = (finding.base_line, core.as_object_mut()) {
         object.insert("base_line".to_string(), Value::from(base_line));
     }
+    // #20438: a preview-language finding carries the grade `ripr check --format
+    // json` reports for it, under the same names, so an agent never reads
+    // advisory evidence as Rust-grade. Rust findings have no preview status and
+    // keep their evidence bytes.
+    if let (Some(status), Some(object)) = (finding.language_status, core.as_object_mut()) {
+        object.insert("language_status".to_string(), Value::from(status.as_str()));
+        // Two decimals, as the check JSON writes it.
+        object.insert(
+            "confidence".to_string(),
+            json!((f64::from(finding.confidence) * 100.0).round() / 100.0),
+        );
+        if let Some(line) =
+            crate::domain::why_capped_line(&finding.confidence_basis, finding.language)
+        {
+            object.insert("confidence_why_capped".to_string(), Value::from(line));
+        }
+    }
     Ok(core)
+}
+
+/// Most sibling addresses one shared-id gap read lists.
+const SHARED_ID_MEMBERS_LIMIT: usize = 20;
+
+/// #20431: count the items that share each `canonical_id` and give every
+/// member of a shared group its address on the list row: `finding_id` plus
+/// `canonical_gap_group_size` (the check JSON field name). Rows of an
+/// unshared id keep their bytes. `items` is sorted by `canonical_id`.
+pub(crate) fn mark_shared_ids(items: &mut [GapItem]) -> Result<(), String> {
+    for group in items.chunk_by_mut(|left, right| left.canonical_id == right.canonical_id) {
+        let size = group.len();
+        if size < 2 {
+            continue;
+        }
+        for item in group {
+            item.group_size = size;
+            item.list_summary["finding_id"] = json!(item.finding_id);
+            item.list_summary["canonical_gap_group_size"] = json!(size);
+            item.list_summary_bytes = serialized_bytes(&item.list_summary)?;
+        }
+    }
+    Ok(())
+}
+
+/// The refusal a single-item tool other than `ripr_get_gap` returns for a
+/// shared `canonical_id` (#20431): the member finding ids are the next step.
+pub(crate) fn shared_id_refusal<'a>(
+    first: &GapItem,
+    members: impl Iterator<Item = &'a GapItem>,
+) -> AttemptFailure {
+    let members = members.take(SHARED_ID_MEMBERS_LIMIT).collect::<Vec<_>>();
+    let listed = members
+        .iter()
+        .map(|item| format!("{} (line {})", item.finding_id, item.line()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    AttemptFailure::new(
+        CODE_INVALID_ARGUMENT,
+        format!(
+            "canonical_id names {} items and this tool never picks one: {listed}",
+            first.group_size
+        ),
+        "call again with one member's finding_id as canonical_id; ripr_get_gap reads each member",
+    )
+    .with_data(json!({
+        "argument": "canonical_id",
+        "canonical_id": first.canonical_id,
+        "canonical_gap_group_size": first.group_size,
+        "allowed": members.iter().map(|item| &item.finding_id).collect::<Vec<_>>(),
+    }))
+}
+
+/// The disclosure a gap read by a shared `canonical_id` carries (#20431):
+/// which member was served and how to read the others.
+pub(crate) fn shared_id_disclosure<'a>(
+    served: &GapItem,
+    members: impl Iterator<Item = &'a GapItem>,
+) -> Value {
+    json!({
+        "canonical_id": served.canonical_id,
+        "canonical_gap_group_size": served.group_size,
+        "served_finding_id": served.finding_id,
+        "members": members
+            .take(SHARED_ID_MEMBERS_LIMIT)
+            .map(|item| json!({ "finding_id": item.finding_id, "line": item.line() }))
+            .collect::<Vec<_>>(),
+        "next": "this canonical_id names several items; pass a member's finding_id to ripr_get_gap to read that one",
+    })
 }
 
 /// #11213: the finding's own `missing` and `recommended_next_step`, read from
@@ -1082,7 +1298,7 @@ pub(super) fn finding_guidance(item: &GapItem) -> Value {
             .unwrap_or(Value::Null),
         "gap_route": {
             "tool": "ripr_get_gap",
-            "arguments": { "canonical_id": item.canonical_id },
+            "arguments": { "canonical_id": item.address() },
         },
     })
 }
@@ -1356,6 +1572,7 @@ pub(crate) fn test_finding() -> Result<Finding, String> {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     })

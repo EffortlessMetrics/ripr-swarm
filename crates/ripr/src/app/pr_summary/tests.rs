@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 // cfg(test) only: drive argv through the CLI adapter (tracked in #5193).
 use crate::cli::commands::pr_summary_command::{parse_options, pr_summary as run_pr_summary};

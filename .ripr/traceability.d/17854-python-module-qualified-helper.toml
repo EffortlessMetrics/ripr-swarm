@@ -1,0 +1,16 @@
+# A helper called as `module.helper(...)` from a tested function of another module reads the cross-module limit (#17854), RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/cross_module_caller_tests.rs::given_a_module_import_then_the_module_qualified_call_is_the_edge",
+  "crates/ripr/src/analysis/language/python/cross_module_caller_tests.rs::attribute_callees_read_one_bare_unbound_receiver",
+  "crates/ripr/src/analysis/language/python/cross_module_caller_tests.rs::given_a_binding_that_is_not_the_owner_then_no_edge_is_made",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+  "crates/ripr/src/analysis/language/python/module_callees.rs",
+]
+fixtures = [
+  "fixtures/python_module_qualified_helper_caller",
+  "fixtures/python_module_qualified_helper_param_receiver",
+]

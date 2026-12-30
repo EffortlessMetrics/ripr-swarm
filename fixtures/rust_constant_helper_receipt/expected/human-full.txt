@@ -1,0 +1,57 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_constant_helper_receipt/input
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 1 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING ./src/lib.rs:15
+  id: probe:src_lib.rs:call_deletion:a3bf6290
+
+Changed
+  after:  self.refresh_low_stock()
+
+Change type
+  a line that makes a call changed
+  family: call_deletion
+  delta:  effect (changes a side effect)
+  owner:  src/lib.rs::impl Inventory::receive
+  gap id (for scripts): gap:rust:src/lib.rs:impl Inventory::receive:call_deletion:call_deletion:self.refresh_low_stock
+
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+
+Evidence
+  - reach yes: Related tests appear to reach receive: remaining, remaining_trailing_comma, remaining_with_message
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Changed behavior appears to influence call effect: self.refresh_low_stock()
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  - local flow reaches call effect: self.refresh_low_stock() (line 15)
+  - related test tests/api.rs:8 remaining uses strong whole object equality oracle: assert_eq!(actual, Receipt { remaining: 0 }); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/api.rs:16 remaining_trailing_comma uses strong whole object equality oracle: assert_eq!(actual, Receipt { remaining: 0 },); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/api.rs:24 remaining_with_message uses strong whole object equality oracle: assert_eq!(actual, Receipt { remaining: 0 }, "receipt after receive"); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - source function argument value qty = 5 at line 10
+  - source assertion argument value 0 at line 12
+  - source function argument value qty = 5 at line 18
+  - source assertion argument value 0 at line 20
+  - source function argument value qty = 5 at line 26
+  - source assertion argument value 0 at line 28
+
+Weakness
+  - No strong discriminator was detected
+
+Next step
+  The related test `remaining_with_message` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts depends on the changed call. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert the effect the call produces
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_constant_helper_receipt/input --diff <cwd>/fixtures/rust_constant_helper_receipt/diff.patch --mode fast probe:src_lib.rs:call_deletion:a3bf6290
+  ripr context --root <cwd>/fixtures/rust_constant_helper_receipt/input --diff <cwd>/fixtures/rust_constant_helper_receipt/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:a3bf6290

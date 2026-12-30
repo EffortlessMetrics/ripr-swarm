@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 const OWNER: &str = "export async function f(read) {\n  try {\n    return await read();\n  } catch {\n    return 1;\n  }\n}\n";

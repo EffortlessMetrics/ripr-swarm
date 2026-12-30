@@ -45,10 +45,15 @@ const REPO_SEAM_ASSERTIONS: [&str; 3] = [
     "expected_repo_seam_limitation",
 ];
 
-/// A seam's identity within one report: file, line, column and kind. The
+/// A seam's identity within one report: file, line, column, kind and its
+/// rank among the seams at that position, shortest expression first. The
 /// `seam_id` hash is deliberately not the key, so a change to how ids are
-/// derived does not read as a different seam set.
-type SeamKey = (String, u64, u64, String);
+/// derived does not read as a different seam set. The rank tells apart
+/// seams that share a position: a one-line `a > 0 && b < 3` condition and
+/// its first comparison `a > 0` both start at the same column (#16996). A
+/// position with one seam has rank 0, so an edited expression there still
+/// reads as a changed expression, not as a different seam.
+type SeamKey = (String, u64, u64, String, usize);
 
 #[derive(Debug, PartialEq, Eq)]
 struct JudgedSeam {
@@ -93,14 +98,28 @@ fn judged_seams(
     let Some(seams) = report.get("seams").and_then(Value::as_array) else {
         return Err("report has no `seams` array".to_string());
     };
-    let mut judged = BTreeMap::new();
-    for seam in seams {
-        let key = (
+    let position = |seam: &Value| {
+        (
             string_field(seam, "file"),
             seam.get("line").and_then(Value::as_u64).unwrap_or(0),
             seam.get("column").and_then(Value::as_u64).unwrap_or(0),
             string_field(seam, "kind"),
-        );
+        )
+    };
+    let extent = |seam: &Value| {
+        let text = string_field(seam, "expression");
+        (text.chars().filter(|ch| !ch.is_whitespace()).count(), text)
+    };
+    let mut judged = BTreeMap::new();
+    for seam in seams {
+        let (file, line, column, kind) = position(seam);
+        let own = extent(seam);
+        let rank = seams
+            .iter()
+            .filter(|other| position(other) == (file.clone(), line, column, kind.clone()))
+            .filter(|other| extent(other) < own)
+            .count();
+        let key = (file, line, column, kind, rank);
         let mut stages: Vec<(String, String)> = seam
             .get("evidence")
             .and_then(Value::as_object)
@@ -152,8 +171,8 @@ fn judged_seams(
         };
         if judged.insert(key.clone(), entry).is_some() {
             return Err(format!(
-                "two seams share file `{}` line {} column {} kind `{}`",
-                key.0, key.1, key.2, key.3
+                "two seams share file `{}` line {} column {} kind `{}` expression `{}`",
+                key.0, key.1, key.2, key.3, own.1
             ));
         }
     }
@@ -189,7 +208,7 @@ pub(super) fn compare_reports(
     };
     let mut violations = Vec::new();
     for (key, stored) in &committed {
-        let location = format!("{}:{} ({})", key.0, key.1, key.3);
+        let location = format!("{}:{} ({} `{}`)", key.0, key.1, key.3, stored.expression);
         let Some(fresh) = regenerated.get(key) else {
             violations.push(format!(
                 "{case_label}: committed report has a seam at {location} that the current analyzer no longer produces"
@@ -240,11 +259,11 @@ pub(super) fn compare_reports(
             ));
         }
     }
-    for key in regenerated.keys() {
+    for (key, fresh) in &regenerated {
         if !committed.contains_key(key) {
             violations.push(format!(
-                "{case_label}: the current analyzer reports a seam at {}:{} ({}) that the committed report does not carry",
-                key.0, key.1, key.3
+                "{case_label}: the current analyzer reports a seam at {}:{} ({} `{}`) that the committed report does not carry",
+                key.0, key.1, key.3, fresh.expression
             ));
         }
     }
@@ -292,6 +311,52 @@ pub(super) fn repo_seam_cases(
         }
     }
     regenerable
+}
+
+/// The seams a grip or related-test selector judges: every seam of `owner`
+/// whose expression contains `expression`, except a seam that encloses
+/// another selected seam at the same file, line, column and kind. A one-line
+/// `a > 0 && b < 3` condition and its first comparison `a > 0` share that
+/// position (#16996); the selector `a > 0` names the comparison, and the
+/// enclosing condition is its own seam with its own grip. Seams of another
+/// kind or position that contain the text (the returned value `a > 0`, a
+/// struct literal around a field) stay selected as before.
+pub(super) fn seams_selected_by<'a>(
+    seams: &'a [Value],
+    owner: &str,
+    expression: &str,
+) -> Vec<&'a Value> {
+    let position = |seam: &Value| {
+        (
+            string_field(seam, "file"),
+            seam.get("line").and_then(Value::as_u64),
+            seam.get("column").and_then(Value::as_u64),
+            string_field(seam, "kind"),
+        )
+    };
+    let contained: Vec<&Value> = seams
+        .iter()
+        .filter(|seam| {
+            seam.get("owner").and_then(Value::as_str) == Some(owner)
+                && seam
+                    .get("expression")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.contains(expression))
+        })
+        .collect();
+    contained
+        .iter()
+        .copied()
+        .filter(|seam| {
+            let text = string_field(seam, "expression");
+            !contained.iter().any(|other| {
+                let other_text = string_field(other, "expression");
+                position(other) == position(seam)
+                    && other_text.len() < text.len()
+                    && text.contains(other_text.as_str())
+            })
+        })
+        .collect()
 }
 
 /// Judge a typed limitation independently of the seam's unchanged grip class.
@@ -727,6 +792,12 @@ pub(super) fn check_report_digests(violations: &mut Vec<String>) -> Result<(), S
 }
 
 fn regenerate(subject: &Path, binary: &Path) -> Result<Value, String> {
+    serde_json::from_str(&regenerate_text(subject, binary, &[])?)
+        .map_err(|error| format!("ripr check stdout was not JSON: {error}"))
+}
+
+/// The raw `repo-exposure-json` bytes `ripr check` prints for `subject`.
+fn regenerate_text(subject: &Path, binary: &Path, envs: &[(&str, &str)]) -> Result<String, String> {
     let mut args = vec!["check".to_string()];
     for arg in REGENERATION_ARGS {
         args.push(arg.to_string());
@@ -735,7 +806,7 @@ fn regenerate(subject: &Path, binary: &Path) -> Result<Value, String> {
     let output = capture_output_with_timeout(
         &binary.to_string_lossy(),
         &args,
-        &[],
+        envs,
         REGENERATION_TIMEOUT,
         "check-evidence-promotion-honesty repo-seam report regeneration",
     )?;
@@ -751,8 +822,155 @@ fn regenerate(subject: &Path, binary: &Path) -> Result<Value, String> {
             output.stderr.trim()
         ));
     }
-    serde_json::from_str(&output.stdout)
-        .map_err(|error| format!("ripr check stdout was not JSON: {error}"))
+    Ok(output.stdout)
+}
+
+/// Rewrite a fresh capture's absolute `artifact.repository.root` to the
+/// repo-relative `portable_root` and re-seal its `content_sha256`, so the same
+/// subject captured on any host yields the same committable root (#16118,
+/// #16148). The producer's own digest must verify first: only the root and the
+/// digest that covers it change, and only in a capture ripr just produced.
+fn portable_capture(label: &str, text: &str, portable_root: &str) -> Result<String, String> {
+    if let Some(problem) = report_digest_problem(label, text) {
+        return Err(problem);
+    }
+    let report: Value = serde_json::from_str(text)
+        .map_err(|error| format!("{label}: capture is not JSON: {error}"))?;
+    // A capture that saw an enclosing checkout records that checkout's head
+    // and worktree state, which differ per checkout and commit. Re-sealing it
+    // would hide the leak, so refuse it (#17169).
+    for pointer in ["/artifact/repository/head", "/artifact/analysis/worktree"] {
+        let value = report.pointer(pointer).and_then(Value::as_str);
+        if value != Some("unavailable") {
+            return Err(format!(
+                "{label}: capture records {pointer} = {value:?}; the subject was read inside a Git checkout, so its identity is not portable"
+            ));
+        }
+    }
+    let stored = report
+        .pointer("/artifact/content_sha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{label}: capture carries no artifact.content_sha256 to re-seal"))?;
+    let root = report
+        .pointer("/artifact/repository/root")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{label}: capture carries no artifact.repository.root"))?;
+    let quoted_root = serde_json::to_string(root).map_err(|error| error.to_string())?;
+    let quoted_portable =
+        serde_json::to_string(portable_root).map_err(|error| error.to_string())?;
+    let field = format!("\"root\":{quoted_root}");
+    // One exact occurrence, so no other field that happens to hold the same
+    // path is rewritten.
+    if text.matches(&field).count() != 1 {
+        return Err(format!(
+            "{label}: expected exactly one `{field}` in the capture; refusing to rewrite it"
+        ));
+    }
+    let rewritten = text.replacen(&field, &format!("\"root\":{quoted_portable}"), 1);
+    let placeholder = rewritten.replacen(stored, CONTENT_DIGEST_PLACEHOLDER, 1);
+    let digest = format!("sha256:{:x}", Sha256::digest(placeholder.as_bytes()));
+    let sealed = placeholder.replacen(CONTENT_DIGEST_PLACEHOLDER, &digest, 1);
+    match report_digest_problem(label, &sealed) {
+        Some(problem) => Err(problem),
+        None => Ok(sealed),
+    }
+}
+
+/// `cargo xtask honesty-report-recapture <case-id>`: regenerate one repo-seam
+/// case's committed report from its subject and write it with a repo-relative
+/// root. The subject is copied to a fresh scratch directory, and `ripr` runs
+/// with `GIT_CEILING_DIRECTORIES` at that directory: under `cargo xtask` the
+/// temp directory is forced into this checkout's `target/`, and without the
+/// ceiling Git would find the checkout and its head and dirty state would leak
+/// into the capture. [`portable_capture`] refuses a capture that saw a head.
+pub(crate) fn recapture_report(args: &[String]) -> Result<(), String> {
+    let [case_id] = args else {
+        return Err("usage: honesty-report-recapture <case-id>".to_string());
+    };
+    let corpus = read_evidence_promotion_corpus(Path::new(EVIDENCE_PROMOTION_HONESTY_CORPUS))?;
+    let cases = corpus
+        .get("cases")
+        .and_then(Value::as_array)
+        .ok_or("the honesty corpus has no cases")?;
+    let mut violations = Vec::new();
+    let (_, report_path, subject_path) = repo_seam_cases(cases, &mut violations)
+        .into_iter()
+        .find(|(id, _, _)| id == case_id)
+        .ok_or_else(|| {
+            format!("`{case_id}` is not a repo-seam case with source_report and report_subject")
+        })?;
+    if let Some(refusal) = pinned_refusal(&corpus, &report_path) {
+        return Err(refusal);
+    }
+    let subject = Path::new(&subject_path);
+    if !subject.join("Cargo.toml").is_file() {
+        return Err(format!(
+            "report_subject `{subject_path}` is not a Cargo subject (no Cargo.toml)"
+        ));
+    }
+    run("cargo", &["build", "-p", "ripr", "--quiet"])
+        .map_err(|error| format!("failed to build ripr to recapture {report_path}: {error}"))?;
+    let scratch = std::env::temp_dir().join(format!(
+        "ripr-honesty-recapture-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    let copy = scratch.join("subject");
+    let ceiling = scratch.to_string_lossy().into_owned();
+    let captured = copy_subject(subject, &copy).and_then(|()| {
+        regenerate_text(
+            &copy,
+            &ripr_debug_binary(),
+            &[("GIT_CEILING_DIRECTORIES", ceiling.as_str())],
+        )
+    });
+    let _ = std::fs::remove_dir_all(&scratch);
+    let portable = portable_capture(&report_path, &captured?, &normalize_path(subject))?;
+    std::fs::write(&report_path, portable)
+        .map_err(|error| format!("failed to write {report_path}: {error}"))?;
+    println!("recaptured {report_path} from {subject_path}");
+    Ok(())
+}
+
+/// A capture held at an older generation by `report_cache_schema_pins` is not
+/// recaptured: a current-generation report would contradict its pin and fail
+/// the honesty gate. The maintainer removes the pin first.
+fn pinned_refusal(corpus: &Value, report_path: &str) -> Option<String> {
+    let pins = super::report_cache_schema::read_pins(corpus, &mut Vec::new());
+    pins.get(report_path).map(|(version, _)| {
+        format!(
+            "{report_path} is pinned at cache schema `{version}` in report_cache_schema_pins; remove that pin before recapturing it, or the honesty gate refuses the new capture (#12293)"
+        )
+    })
+}
+
+/// Copy a corpus subject, skipping build output.
+fn copy_subject(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|error| format!("{}: {error}", to.display()))?;
+    let entries =
+        std::fs::read_dir(from).map_err(|error| format!("{}: {error}", from.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        if kind.is_dir() {
+            if entry.file_name() != "target" {
+                copy_subject(&entry.path(), &target)?;
+            }
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target)
+                .map_err(|error| format!("{}: {error}", entry.path().display()))?;
+        } else {
+            return Err(format!(
+                "{}: a subject may hold only files and directories",
+                entry.path().display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Regenerate each repo-seam report from its subject with the current binary
@@ -799,7 +1017,7 @@ pub(super) fn check_regenerated_reports(violations: &mut Vec<String>) -> Result<
                 if !found.is_empty() {
                     violations.extend(found);
                     violations.push(format!(
-                        "{case_label}: the committed report is stale or the analyzer regressed. Reproduce with `cargo run -p ripr -- check --root {subject_path} --mode draft --format repo-exposure-json`; if the new output is the intended behavior, recapture {report_path} from it, otherwise fix the analyzer (never edit the report by hand)"
+                        "{case_label}: the committed report is stale or the analyzer regressed. Reproduce with `cargo run -p ripr -- check --root {subject_path} --mode draft --format repo-exposure-json`; if the new output is the intended behavior, recapture {report_path} with `cargo xtask honesty-report-recapture {id}`, otherwise fix the analyzer (never edit the report by hand)"
                     ));
                 }
             }
@@ -1513,5 +1731,202 @@ mod tests {
         let mut violations = Vec::new();
         assert!(repo_seam_cases(&[other], &mut violations).is_empty());
         assert!(violations.is_empty(), "{violations:?}");
+    }
+
+    fn seam_at(column: u64, kind: &str, expression: &str) -> Value {
+        json!({
+            "seam_id": format!("{column}-{expression}"),
+            "file": "src/lib.rs", "line": 4, "column": column, "kind": kind,
+            "owner": "src/lib.rs::ship", "expression": expression,
+            "grip_class": "weakly_gripped", "evidence": {"reach": "yes"}
+        })
+    }
+
+    fn selected(seams: &[Value], expression: &str) -> Vec<String> {
+        seams_selected_by(seams, "src/lib.rs::ship", expression)
+            .into_iter()
+            .map(|seam| string_field(seam, "expression"))
+            .collect()
+    }
+
+    /// #16996: a one-line compound condition and its first comparison share
+    /// one position; the comparison's selector names the comparison only.
+    #[test]
+    fn selector_skips_a_same_position_seam_enclosing_the_selected_one() {
+        let seams = [
+            seam_at(8, "predicate_boundary", "cents >= LIMIT"),
+            seam_at(8, "predicate_boundary", "cents >= LIMIT && !express"),
+            seam_at(5, "return_value", "return cents >= LIMIT && !express"),
+        ];
+        assert_eq!(
+            selected(&seams, "cents >= LIMIT"),
+            ["cents >= LIMIT", "return cents >= LIMIT && !express"],
+            "the enclosing same-position predicate is its own seam; another kind still matches"
+        );
+        assert_eq!(
+            selected(&seams, "&& !express"),
+            [
+                "cents >= LIMIT && !express",
+                "return cents >= LIMIT && !express"
+            ],
+            "a selector only the enclosing seam holds still selects it"
+        );
+    }
+
+    /// Two seams sharing a position must not collide in the staleness key
+    /// (#16996): the expression tells them apart, and a dropped enclosing
+    /// seam reads as a changed seam set.
+    #[test]
+    fn same_position_seams_are_judged_separately() -> Result<(), String> {
+        let mut committed = report("weakly_gripped", "yes", "strong");
+        let mut outer = committed["seams"][0].clone();
+        outer["expression"] = json!("a > b && c");
+        if let Some(seams) = committed["seams"].as_array_mut() {
+            seams.push(outer);
+        }
+        let judged = judged_seams(&committed, true)?;
+        if judged.len() != 2 {
+            return Err(format!("expected two judged seams, got {}", judged.len()));
+        }
+        let regenerated = report("weakly_gripped", "yes", "strong");
+        let violations = compare_reports("case", &committed, &regenerated, CURRENT_GENERATION);
+        if !violations
+            .iter()
+            .any(|violation| violation.contains("a > b && c"))
+        {
+            return Err(format!(
+                "a dropped same-position seam must be named, got {violations:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// A capture sealed the way the producer seals it, with `root` spelled as
+    /// the given host would spell it.
+    fn host_capture(root: &str) -> String {
+        let text = format!(
+            "{{\n  \"artifact\": {{\"canonicalization\":\"{CONTENT_DIGEST_CANONICALIZATION}\",\"analysis\":{{\"worktree\":\"unavailable\"}},\"content_sha256\":\"{CONTENT_DIGEST_PLACEHOLDER}\",\"repository\":{{\"head\":\"unavailable\",\"root\":{}}}}},\n  \"seams\": []\n}}\n",
+            serde_json::Value::String(root.to_string())
+        );
+        let digest = format!("sha256:{:x}", Sha256::digest(text.as_bytes()));
+        text.replacen(CONTENT_DIGEST_PLACEHOLDER, &digest, 1)
+    }
+
+    /// #16118/#16148: the same subject captured on a POSIX and a Windows host
+    /// becomes byte-identical and still verifies once its root is portable.
+    #[test]
+    fn a_recaptured_root_is_host_independent_and_still_sealed() -> Result<(), String> {
+        let subject = "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/x";
+        let posix = host_capture("/tmp/ripr-honesty-recapture-1/subject");
+        // Joined at run time so the source holds no machine path.
+        let windows = host_capture(&["D:", "scratch", "subject"].join("\\"));
+        assert_ne!(posix, windows, "fixture premise: the raw captures differ");
+        assert_eq!(report_digest_problem("posix", &posix), None);
+        assert_eq!(report_digest_problem("windows", &windows), None);
+        let from_posix = portable_capture("posix", &posix, subject)?;
+        let from_windows = portable_capture("windows", &windows, subject)?;
+        assert_eq!(from_posix, from_windows);
+        assert_eq!(report_digest_problem("portable", &from_posix), None);
+        let report: Value = serde_json::from_str(&from_posix).map_err(|e| e.to_string())?;
+        assert_eq!(report["artifact"]["repository"]["root"], subject);
+        Ok(())
+    }
+
+    #[test]
+    fn a_hand_edited_or_ambiguous_capture_is_not_resealed() {
+        let subject = "fixtures/x";
+        // A capture edited after the producer sealed it stays refused.
+        let edited = host_capture("/tmp/a").replace("\"seams\": []", "\"seams\": [1]");
+        let refusal = portable_capture("edited", &edited, subject).err();
+        assert!(
+            refusal
+                .as_deref()
+                .is_some_and(|refusal| refusal.contains("edited after it was generated")),
+            "{refusal:?}"
+        );
+        // A second field holding the root makes the rewrite ambiguous.
+        let doubled = host_capture("/tmp/a").replace(
+            "\"seams\": []",
+            "\"seams\": [], \"other\": {\"root\":\"/tmp/a\"}",
+        );
+        let text = doubled.clone();
+        let report: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let stored = report["artifact"]["content_sha256"].as_str().unwrap_or("");
+        let placeholder = text.replacen(stored, CONTENT_DIGEST_PLACEHOLDER, 1);
+        let resealed = placeholder.replacen(
+            CONTENT_DIGEST_PLACEHOLDER,
+            &format!("sha256:{:x}", Sha256::digest(placeholder.as_bytes())),
+            1,
+        );
+        assert_eq!(report_digest_problem("doubled", &resealed), None);
+        let refusal = portable_capture("doubled", &resealed, subject).err();
+        assert!(
+            refusal
+                .as_deref()
+                .is_some_and(|refusal| refusal.contains("exactly one")),
+            "{refusal:?}"
+        );
+    }
+
+    /// #17169: a capture that read an enclosing checkout carries its head and
+    /// worktree state, which change per checkout and commit; it must not be
+    /// re-sealed as portable.
+    #[test]
+    fn a_capture_that_saw_a_checkout_head_is_not_resealed() {
+        for (field, leaked) in [
+            ("\"head\":\"unavailable\"", "\"head\":\"03d9eee9\""),
+            ("\"worktree\":\"unavailable\"", "\"worktree\":\"dirty\""),
+        ] {
+            let text = host_capture("/tmp/a").replacen(field, leaked, 1);
+            let report: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let stored = report["artifact"]["content_sha256"].as_str().unwrap_or("");
+            let placeholder = text.replacen(stored, CONTENT_DIGEST_PLACEHOLDER, 1);
+            let sealed = placeholder.replacen(
+                CONTENT_DIGEST_PLACEHOLDER,
+                &format!("sha256:{:x}", Sha256::digest(placeholder.as_bytes())),
+                1,
+            );
+            assert_eq!(report_digest_problem("leaked", &sealed), None, "{leaked}");
+            let refusal = portable_capture("leaked", &sealed, "fixtures/x").err();
+            assert!(
+                refusal
+                    .as_deref()
+                    .is_some_and(|refusal| refusal.contains("not portable")),
+                "{leaked}: {refusal:?}"
+            );
+        }
+    }
+
+    /// A pinned capture is refused before anything is built or written, so
+    /// the pin and the committed report stay consistent; an unpinned one
+    /// passes this check.
+    #[test]
+    fn a_pinned_capture_is_not_recaptured() -> Result<(), String> {
+        let corpus_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fixtures/evidence-promotion-honesty-corpus/corpus.json"
+        );
+        let corpus = read_evidence_promotion_corpus(Path::new(corpus_path))?;
+        let pinned = "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-identical-inline-arms.json";
+        let refusal = pinned_refusal(&corpus, pinned);
+        assert!(
+            refusal
+                .as_deref()
+                .is_some_and(|refusal| refusal.contains("remove that pin")),
+            "{refusal:?}"
+        );
+        assert_eq!(
+            pinned_refusal(
+                &corpus,
+                "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-masked.json"
+            ),
+            None
+        );
+        let synthetic = json!({"report_cache_schema_pins": [
+            {"report": "r.json", "cache_schema_version": "1.1", "reason": "held"}
+        ]});
+        assert!(pinned_refusal(&synthetic, "r.json").is_some());
+        assert_eq!(pinned_refusal(&synthetic, "other.json"), None);
+        Ok(())
     }
 }

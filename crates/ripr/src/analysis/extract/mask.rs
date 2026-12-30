@@ -41,7 +41,10 @@ enum MaskState {
 /// runs, or the content character followed by anything else, are
 /// lifetimes or labels and stay code. Escape forms (`'\n'`, `'\''`,
 /// `'\u{1F600}'`) are scanned within a bounded window, an escape
-/// consuming the escaped byte.
+/// consuming the escaped byte. A `\u{..}` escape may exceed that
+/// window because Rust allows underscores between its hex digits
+/// (#20160), so it is scanned through its closing brace instead,
+/// bounded by the end of the line.
 pub(in crate::analysis) fn char_literal_close(bytes: &[u8], quote_index: usize) -> Option<usize> {
     let content = *bytes.get(quote_index + 1)?;
     if content == b'\'' || content == b'\n' {
@@ -59,6 +62,32 @@ pub(in crate::analysis) fn char_literal_close(bytes: &[u8], quote_index: usize) 
         return None;
     }
     if content == b'\\' {
+        // #20160: underscores inside `\u{..}` can push a valid literal
+        // past the bounded window below, so scan that escape through
+        // its closing brace (bounded by the line end) and require the
+        // closing quote immediately after it.
+        if bytes.get(quote_index + 2) == Some(&b'u') && bytes.get(quote_index + 3) == Some(&b'{') {
+            let mut cursor = quote_index + 4;
+            let mut digits = 0usize;
+            while cursor < bytes.len() {
+                match bytes[cursor] {
+                    b'}' => {
+                        if digits == 0 {
+                            return None;
+                        }
+                        return (bytes.get(cursor + 1) == Some(&b'\'')).then_some(cursor + 1);
+                    }
+                    b'\n' => return None,
+                    byte if byte.is_ascii_hexdigit() => {
+                        digits += 1;
+                        cursor += 1;
+                    }
+                    b'_' => cursor += 1,
+                    _ => return None,
+                }
+            }
+            return None;
+        }
         let mut cursor = quote_index + 1;
         let limit = quote_index + 13;
         while cursor < bytes.len() && cursor <= limit {
@@ -169,6 +198,16 @@ thread_local! {
     static MASK_MEMO_MISSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// [`mask_comments_and_strings`] of a text cut out of a larger one (a call
+/// argument), only when the cut leaves no string or block comment open. A
+/// fragment that opens one it never closes (a comma split inside a comment)
+/// would mask everything after the opening, so it reads `None` and the caller
+/// keeps the raw text (#19606).
+pub(crate) fn mask_closed_fragment(text: &str) -> Option<String> {
+    let scanned = scan(text);
+    scanned.terminated.then_some(scanned.masked)
+}
+
 /// [`mask_comments_and_strings`], plus the byte range of every character
 /// literal it masked in code (quote to closing quote, inclusive), so a
 /// caller can read char and byte literals back from the original text.
@@ -253,6 +292,9 @@ struct Scanned {
     line_comment_ends: Vec<usize>,
     /// Byte offsets of the `//` opening each actual line comment.
     line_comment_starts: Vec<usize>,
+    /// Whether the scan ended in code or a line comment: no string or block
+    /// comment was left open at the end of the text.
+    terminated: bool,
 }
 
 /// One pass over `text` producing the masked output, the byte ranges of
@@ -272,6 +314,7 @@ fn scan(text: &str) -> Scanned {
             string_spans: Vec::new(),
             line_comment_ends: Vec::new(),
             line_comment_starts: Vec::new(),
+            terminated: true,
         };
     }
     scan_bytewise(text)
@@ -451,6 +494,7 @@ fn scan_bytewise(text: &str) -> Scanned {
         string_spans,
         line_comment_ends,
         line_comment_starts,
+        terminated: matches!(state, MaskState::Code | MaskState::LineComment),
     }
 }
 

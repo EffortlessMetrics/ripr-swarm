@@ -1,0 +1,26 @@
+# A changed trait default gets no owner credit from a call on a test double
+# declared beside the test, a local bound to an overriding unit value, or a
+# local that borrows a constructor-bound overriding value (#17958).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/rust_trait_default_test_double_override.rs::receivers_that_run_an_override_get_no_default_credit",
+  "crates/ripr/tests/rust_trait_default_test_double_override.rs::receivers_that_keep_the_default_keep_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/dispatch_target/override_receivers.rs",
+  "crates/ripr/src/analysis/classify/related_tests/dispatch_target.rs",
+]
+fixtures = [
+  "fixtures/rust_trait_default_test_double_override",
+  "fixtures/rust_trait_default_kept_by_receiver",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_trait_default_test_double_override",
+  "fixtures/rust_trait_default_kept_by_receiver",
+  "fixtures/evidence-promotion-honesty-corpus/cases/17958-rust-trait-default-test-double-override.json",
+  "fixtures/evidence-promotion-honesty-corpus/cases/17958-rust-trait-default-kept-by-receiver.json",
+]

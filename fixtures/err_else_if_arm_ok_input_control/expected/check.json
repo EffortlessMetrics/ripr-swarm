@@ -1,0 +1,255 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/err_else_if_arm_ok_input_control/input",
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":2,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:f4a9c52b35b14295a760f768b8a433fb88b692f317b59b7d6a76f3894d3af1b7","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:error_path:693e9f66",
+      "canonical_gap_id": "gap:rust:src/lib.rs:check:error_variant:error_path:err_ordererror_toomany_2",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:check:error_variant:error_path:err_ordererror_toomany_2",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "check",
+        "behavior_kind": "error_variant",
+        "probe_kind": "error_path",
+        "normalized_discriminator": "err_ordererror_toomany_2"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.84,
+      "probe": {
+        "id": "probe:src_lib.rs:error_path:693e9f66",
+        "family": "error_path",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 11,
+        "expression": "Err(OrderError::TooMany(2))"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach check: a_small_count_is_accepted"},
+        "infect": {"state":"weak","confidence":"medium","summary":"No related test call enters guard `if count > 3`; observed `count` values: `2`"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches error variant: Result::Err(OrderError::TooMany)"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach check: a_small_count_is_accepted", "infection weak: No related test call enters guard `if count > 3`; observed `count` values: `2`", "propagation yes: Complete propagation witness reaches error variant: Result::Err(OrderError::TooMany)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches error variant: Result::Err(OrderError::TooMany) (line 11)", "related test tests/check.rs:4 a_small_count_is_accepted uses strong exact value oracle: assert_eq!(check(2), Ok(2));", "source assertion argument value 2 at line 5", "source function argument value count = 2 at line 5", "missing discriminator OrderError::TooMany: No exact error variant assertion for OrderError::TooMany", "missing discriminator if count > 3: No related test call enters guard `if count > 3`; observed `count` values: `2`"],
+      "flow_sinks": [
+        {"kind":"error_variant","text":"Result::Err(OrderError::TooMany)","line":11}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches error variant: Result::Err(OrderError::TooMany)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "No related test call enters guard `if count > 3`; observed `count` values: `2`", "Related tests appear to reach check: a_small_count_is_accepted"],
+      "missing": ["Missing check value: OrderError::TooMany", "Missing check value: if count > 3", "No exact error variant discriminator was detected"],
+      "assertion_texts": {
+        "5": "assert_eq!(check(2), Ok(2));"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "2",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 5,
+            "value": "count = 2",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "OrderError::TooMany",
+            "reason": "No exact error variant assertion for OrderError::TooMany",
+            "flow_sink": {"kind":"error_variant","text":"Result::Err(OrderError::TooMany)","line":11}
+          },
+          {
+            "value": "if count > 3",
+            "reason": "No related test call enters guard `if count > 3`; observed `count` values: `2`",
+            "flow_sink": {"kind":"error_variant","text":"Result::Err(OrderError::TooMany)","line":11}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "2",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 5,
+          "value": "count = 2",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "OrderError::TooMany",
+          "reason": "No exact error variant assertion for OrderError::TooMany",
+          "flow_sink": {"kind":"error_variant","text":"Result::Err(OrderError::TooMany)","line":11}
+        },
+        {
+          "value": "if count > 3",
+          "reason": "No related test call enters guard `if count > 3`; observed `count` values: `2`",
+          "flow_sink": {"kind":"error_variant","text":"Result::Err(OrderError::TooMany)","line":11}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "a_small_count_is_accepted",
+          "file": "tests/check.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(check(2), Ok(2));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "missing_input",
+          "why": "no test input reaches the changed boundary"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Add a related test input that enters `if count > 3`; no related test call runs the changed line, so no assertion can observe it yet.",
+      "suggested_next_action": "Add a related test input that enters `if count > 3`; no related test call runs the changed line, so no assertion can observe it yet.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:return_value:af21f80f",
+      "canonical_gap_id": "gap:rust:src/lib.rs:check:return_value:return_value:err_ordererror_toomany_2",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:check:return_value:return_value:err_ordererror_toomany_2",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "check",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "err_ordererror_toomany_2"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.84,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:af21f80f",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 11,
+        "expression": "Err(OrderError::TooMany(2))"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach check: a_small_count_is_accepted"},
+        "infect": {"state":"weak","confidence":"medium","summary":"No related test call enters guard `if count > 3`; observed `count` values: `2`"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches error variant: Result::Err(OrderError::TooMany)"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach check: a_small_count_is_accepted", "infection weak: No related test call enters guard `if count > 3`; observed `count` values: `2`", "propagation yes: Complete propagation witness reaches error variant: Result::Err(OrderError::TooMany)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches error variant: Result::Err(OrderError::TooMany) (line 11)", "related test tests/check.rs:4 a_small_count_is_accepted uses strong exact value oracle: assert_eq!(check(2), Ok(2));", "source assertion argument value 2 at line 5", "source function argument value count = 2 at line 5", "missing discriminator OrderError::TooMany: No exact error variant assertion for OrderError::TooMany", "missing discriminator if count > 3: No related test call enters guard `if count > 3`; observed `count` values: `2`"],
+      "flow_sinks": [
+        {"kind":"error_variant","text":"Result::Err(OrderError::TooMany)","line":11}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches error variant: Result::Err(OrderError::TooMany)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "No related test call enters guard `if count > 3`; observed `count` values: `2`", "Related tests appear to reach check: a_small_count_is_accepted"],
+      "missing": ["Missing check value: OrderError::TooMany", "Missing check value: if count > 3", "No strong discriminator was detected"],
+      "assertion_texts": {
+        "5": "assert_eq!(check(2), Ok(2));"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "2",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 5,
+            "value": "count = 2",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "OrderError::TooMany",
+            "reason": "No exact error variant assertion for OrderError::TooMany",
+            "flow_sink": {"kind":"error_variant","text":"Result::Err(OrderError::TooMany)","line":11}
+          },
+          {
+            "value": "if count > 3",
+            "reason": "No related test call enters guard `if count > 3`; observed `count` values: `2`",
+            "flow_sink": {"kind":"error_variant","text":"Result::Err(OrderError::TooMany)","line":11}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "2",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 5,
+          "value": "count = 2",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "OrderError::TooMany",
+          "reason": "No exact error variant assertion for OrderError::TooMany",
+          "flow_sink": {"kind":"error_variant","text":"Result::Err(OrderError::TooMany)","line":11}
+        },
+        {
+          "value": "if count > 3",
+          "reason": "No related test call enters guard `if count > 3`; observed `count` values: `2`",
+          "flow_sink": {"kind":"error_variant","text":"Result::Err(OrderError::TooMany)","line":11}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "a_small_count_is_accepted",
+          "file": "tests/check.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(check(2), Ok(2));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "missing_input",
+          "why": "no test input reaches `if count > 3`"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Add a related test input that enters `if count > 3`; no related test call runs the changed line, so no assertion can observe it yet.",
+      "suggested_next_action": "Add a related test input that enters `if count > 3`; no related test call runs the changed line, so no assertion can observe it yet.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

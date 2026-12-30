@@ -11,8 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::test_grip_evidence::CONTRADICTION_DISCLOSURE;
 
+mod heads;
+use heads::{OutcomeHeadIdentity, ReportedHead};
 mod markdown;
 mod path;
+mod release_change;
 mod render_json;
 mod review;
 
@@ -164,6 +167,8 @@ pub(crate) struct TargetedTestOutcomeReport {
     /// one (#6031). A head-carrying pair that disagrees renders the
     /// mismatch in the receipt itself instead of leaving it on stderr only.
     heads: OutcomeHeadIdentity,
+    /// Set when the snapshots show they came from different ripr releases.
+    release_change: Option<String>,
     before_counts: BTreeMap<String, usize>,
     after_counts: BTreeMap<String, usize>,
     moved: Vec<TargetedTestOutcomeMovement>,
@@ -181,35 +186,6 @@ pub(crate) struct TargetedTestOutcomeReport {
     owner_opt_out_seam_ids: Vec<String>,
     /// The withheld owners either snapshot names, sorted.
     owner_opt_out_owners: Vec<String>,
-}
-
-/// The repository-head identity of the compared snapshot pair, as the
-/// artifacts themselves report it (`artifact.repository.head`).
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct OutcomeHeadIdentity {
-    pub(crate) before_repository_head: Option<String>,
-    pub(crate) after_repository_head: Option<String>,
-}
-
-impl OutcomeHeadIdentity {
-    /// `Some(false)` is the cross-head pair: both artifacts carry a full
-    /// head SHA and they differ, so reported movement may include changes
-    /// other than the one being measured. `None` means at least one
-    /// artifact carries no head (the `ripr pilot` snapshot shape), so the
-    /// comparison cannot confirm same-repository provenance either way.
-    pub(crate) fn head_match(&self) -> Option<bool> {
-        match (&self.before_repository_head, &self.after_repository_head) {
-            (Some(before), Some(after)) => Some(before == after),
-            _ => None,
-        }
-    }
-
-    fn from_snapshots(before_json: &str, after_json: &str) -> Self {
-        Self {
-            before_repository_head: snapshot_repository_head(before_json),
-            after_repository_head: snapshot_repository_head(after_json),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -304,19 +280,27 @@ pub(crate) fn targeted_test_outcome_report_from_json(
     before_path: String,
     after_path: String,
 ) -> Result<TargetedTestOutcomeReport, String> {
-    let heads = OutcomeHeadIdentity::from_snapshots(before_json, after_json);
-    let before = parse_repo_exposure_static_snapshot(before_json, "before", &before_path)?;
-    let after = parse_repo_exposure_static_snapshot(after_json, "after", &after_path)?;
-    build_targeted_test_outcome_report_from_snapshots(before, after, before_path, after_path, heads)
+    let before = parse_snapshot_json(before_json, "before", &before_path)?;
+    let before_snapshot = parse_static_snapshot(&before)?;
+    let after = parse_snapshot_json(after_json, "after", &after_path)?;
+    let after_snapshot = parse_static_snapshot(&after)?;
+    let heads = OutcomeHeadIdentity {
+        before: ReportedHead::read(&before),
+        after: ReportedHead::read(&after),
+    };
+    let mut report = build_targeted_test_outcome_report_from_snapshots(
+        before_snapshot,
+        after_snapshot,
+        before_path,
+        after_path,
+        heads,
+    )?;
+    report.release_change = release_change::release_change(&before, &after);
+    Ok(report)
 }
 
-/// Report over caller-validated heads (#5301 item 7). `agent verify`
-/// validates both snapshots first, so re-parsing each 100MB+ document a
-/// fourth time just to read `artifact.repository.head` is dead work: the
-/// validated heads are byte-identical on every path that reaches the report
-/// (validation enforces full-SHA heads, and `snapshot_repository_head`'s
-/// trim is the identity on full SHAs). Callers without validated artifacts
-/// keep the parsing entry point above.
+/// Agent verification supplies the heads validated by its artifact contract.
+/// Advisory head fields in check JSON have no authority on this route.
 pub(crate) fn targeted_test_outcome_report_from_json_with_heads(
     before_json: &str,
     after_json: &str,
@@ -326,8 +310,8 @@ pub(crate) fn targeted_test_outcome_report_from_json_with_heads(
     after_head: Option<String>,
 ) -> Result<TargetedTestOutcomeReport, String> {
     let heads = OutcomeHeadIdentity {
-        before_repository_head: before_head,
-        after_repository_head: after_head,
+        before: before_head.map_or(ReportedHead::Absent, ReportedHead::Commit),
+        after: after_head.map_or(ReportedHead::Absent, ReportedHead::Commit),
     };
     let before = parse_repo_exposure_static_snapshot(before_json, "before", &before_path)?;
     let after = parse_repo_exposure_static_snapshot(after_json, "after", &after_path)?;
@@ -558,17 +542,28 @@ fn parse_repo_exposure_static_snapshot(
     role: &str,
     path: &str,
 ) -> Result<StaticSnapshot, String> {
-    let value: Value = serde_json::from_str(json).map_err(|err| {
+    parse_static_snapshot(&parse_snapshot_json(json, role, path)?)
+}
+
+fn parse_snapshot_json(json: &str, role: &str, path: &str) -> Result<Value, String> {
+    let mut value: Value = serde_json::from_str(json).map_err(|err| {
         format!(
             "{role} snapshot {path} is not valid JSON: {err}; regenerate it with the same command as the other snapshot, either `ripr check --format repo-exposure-json` or `ripr check --json`, so both sides use one format"
         )
     })?;
+    // A `json-terse` file codes and indexes repeated text; read it as `json`.
+    crate::output::json::restore_terse_document(&mut value)
+        .map_err(|err| format!("{role} snapshot {path}: {err}"))?;
+    Ok(value)
+}
+
+fn parse_static_snapshot(value: &Value) -> Result<StaticSnapshot, String> {
     if let Some(seams) = value.get("seams").and_then(Value::as_array) {
         // #12108: a pilot file whose seams[] the byte budget cut lists only
         // some seams, so a seam missing from it would read as removed or
         // fixed. Refuse it rather than compare.
-        let cut = crate::output::repo_exposure::seam_limit_cut_controls(&value);
-        if crate::output::repo_exposure::is_byte_bounded_repo_exposure(&value) {
+        let cut = crate::output::repo_exposure::seam_limit_cut_controls(value);
+        if crate::output::repo_exposure::is_byte_bounded_repo_exposure(value) {
             if !cut.is_empty() {
                 // #12226: cut both ways; name every control in this first refusal.
                 let controls = crate::output::repo_exposure::byte_and_seam_cut_controls(&cut);
@@ -592,7 +587,7 @@ fn parse_repo_exposure_static_snapshot(
                 crate::output::repo_exposure::seam_limit_cut_repair(&cut)
             ));
         }
-        let owner_opt_outs = repo_exposure_owner_opt_outs(&value)?;
+        let owner_opt_outs = repo_exposure_owner_opt_outs(value)?;
         return Ok(StaticSnapshot {
             seams: parse_repo_exposure_seams(seams)?,
             seam_owners: repo_exposure_seam_owners(seams),
@@ -745,7 +740,7 @@ fn static_seam_record_from_check_finding(finding: &Value) -> Option<StaticSeamRe
     let (oracle_kind, oracle_strength) = strongest_related_oracle(finding);
     let evidence_path = check_output_ripr_stages(finding);
     let related_tests_total = related_tests_total(None, finding);
-    let observed_values = observed_value_strings(finding);
+    let (observed_values, observed_values_decoded) = check_output_observed_values(finding);
     let missing_discriminators = missing_discriminator_strings(finding);
     // A well-formed empty array is recorded (and satisfiable); a missing key
     // or a malformed value is unrecorded, never `[]` promoted to satisfied.
@@ -762,7 +757,8 @@ fn static_seam_record_from_check_finding(finding: &Value) -> Option<StaticSeamRe
         oracle_kind,
         oracle_strength,
         observed_values,
-        observed_values_complete: finding.get("observed_values_total").is_none(),
+        observed_values_complete: observed_values_decoded
+            && finding.get("observed_values_total").is_none(),
         missing_discriminators,
         missing_discriminators_present,
         contradicted_related_tests: contradicted_related_tests(finding),
@@ -837,9 +833,10 @@ fn build_targeted_test_outcome_report_from_snapshots(
         .union(&after.owner_opt_outs.owners)
         .cloned()
         .collect();
-    // Same-named owners (cfg-gated twins, say) are told apart by a
-    // `#L<start_line>` suffix, and the inserted attribute line moves that
-    // suffix too, so the withheld owner's old key names no seam. Key every
+    // Same-named owners (cfg-gated twins, say) are told apart by a `#<n>`
+    // suffix (`#L<start_line>` before #18075), and an edit that adds or
+    // removes a twin renumbers it, so the withheld owner's old key may name
+    // no seam. Key every
     // withheld owner by its base (suffix stripped when present) and exclude
     // every seam whose owner shares that base on both sides. An unsuffixed
     // withheld owner also reaches suffixed seams on the other side: one edit
@@ -914,6 +911,7 @@ fn build_targeted_test_outcome_report_from_snapshots(
         before_path,
         after_path,
         heads,
+        release_change: None,
         before_counts: targeted_outcome_class_counts(before),
         after_counts: targeted_outcome_class_counts(after),
         moved,
@@ -927,10 +925,12 @@ fn build_targeted_test_outcome_report_from_snapshots(
 }
 
 /// The base key of an owner id that `disambiguate_duplicate_symbol_ids`
-/// suffixed with `#L<start_line>`, or `None` when the id carries no suffix.
+/// suffixed with a `#<ordinal>` (or, in artifacts from before #18075, a
+/// `#L<start_line>`), or `None` when the id carries no suffix.
 pub(crate) fn duplicate_owner_base(owner: &str) -> Option<&str> {
-    let (base, line) = owner.rsplit_once("#L")?;
-    (!base.is_empty() && !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
+    let (base, suffix) = owner.rsplit_once('#')?;
+    let digits = suffix.strip_prefix('L').unwrap_or(suffix);
+    (!base.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
         .then_some(base)
 }
 
@@ -1392,6 +1392,29 @@ fn observed_value_strings(seam: &Value) -> Vec<String> {
     }
 }
 
+/// Check output only defines integer rows as terse table indexes. A valid
+/// terse input has already been restored before this parser runs, so any
+/// integer still present is not evidence of that value; drop it and mark the
+/// list incomplete rather than inventing a value-level delta.
+fn check_output_observed_values(seam: &Value) -> (Vec<String>, bool) {
+    let Some(items) = seam.get("observed_values").and_then(Value::as_array) else {
+        return (Vec::new(), true);
+    };
+    let mut decoded = true;
+    let values = items
+        .iter()
+        .filter_map(|item| {
+            if item.as_u64().is_some() {
+                decoded = false;
+                return None;
+            }
+            json_scalar_as_string(item)
+                .or_else(|| item.get("value").and_then(json_scalar_as_string))
+        })
+        .collect::<Vec<_>>();
+    (values, decoded)
+}
+
 fn missing_discriminator_strings(seam: &Value) -> Vec<String> {
     match seam.get("missing_discriminators").and_then(Value::as_array) {
         Some(items) => items
@@ -1780,34 +1803,17 @@ fn collect_snapshot_heads(value: &Value, heads: &mut BTreeSet<String>) {
     }
 }
 
-/// The stderr disclosure `ripr outcome` prints beside the comparison (#1942).
-///
-/// The comparison itself matches seams and findings by id in every case; what
-/// changes is what can be said about the two snapshots' provenance. Before
-/// this was derived, the line claimed unconditionally that "the before/after
-/// artifacts do not carry a head SHA", which is false for any snapshot written
-/// through the artifact-identity path: `ripr check --format
-/// repo-exposure-json` carries a full head SHA. A disclosure that understates
-/// the evidence actually present is as misleading as one that overstates it,
-/// and it asks the reader to re-establish by hand something the artifacts
-/// already answer.
-///
-/// Equal heads are the ordinary case for an uncommitted repair, so they are
-/// reported as agreement rather than as a problem; the worktree may still have
-/// moved between the two snapshots, which is why this does not claim the trees
-/// were identical.
-pub(crate) fn head_provenance_disclosure(before: &str, after: &str) -> String {
-    match (
-        snapshot_repository_head(before),
-        snapshot_repository_head(after),
-    ) {
-        (Some(before_head), Some(after_head)) if before_head == after_head => format!(
-            "ripr outcome: comparison matches seams/findings by id; both snapshots report repository head {before_head}, so they are from the same commit (the working tree may still differ between them)."
-        ),
-        (Some(before_head), Some(after_head)) => format!(
-            "ripr outcome: comparison matches seams/findings by id; the snapshots report different repository heads (before {before_head}, after {after_head}), so reported movement may include changes other than the one you are measuring."
-        ),
-        _ => "ripr outcome: comparison matches seams/findings by id only; at least one of the before/after artifacts does not carry a head SHA, so ensure both snapshots are from the same repository and adjacent commits.".to_string(),
+impl TargetedTestOutcomeReport {
+    pub(crate) fn head_provenance_disclosure(&self) -> String {
+        let mut line = format!(
+            "ripr outcome: comparison matches seams/findings by id. {}",
+            self.heads.disclosure()
+        );
+        if let Some(change) = &self.release_change {
+            line.push(' ');
+            line.push_str(change);
+        }
+        line
     }
 }
 

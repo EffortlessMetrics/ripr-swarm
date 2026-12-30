@@ -569,8 +569,13 @@ mod tests {
                 "declares `continue-on-error:`",
             ),
             (
-                "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n",
-                "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n    continue-on-error: true\n",
+                "    name: Rust gates\n",
+                "    name: Rust gates\n    continue-on-error: true\n",
+                "a job in the required workflow declares `continue-on-error:`",
+            ),
+            (
+                "    name: PR evidence\n",
+                "    name: PR evidence\n    continue-on-error: true\n",
                 "a job in the required workflow declares `continue-on-error:`",
             ),
             (
@@ -589,8 +594,13 @@ mod tests {
                 "cargo +1.95.0 nextest r",
             ),
             (
-                "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n",
-                "    timeout-minutes: ${{ inputs.job-timeout-minutes }}\n    if: ${{ false }}\n",
+                "    name: Rust gates\n",
+                "    name: Rust gates\n    if: ${{ false }}\n",
+                "a job in the required workflow declares `if:`",
+            ),
+            (
+                "    name: PR evidence\n",
+                "    name: PR evidence\n    if: ${{ false }}\n",
                 "a job in the required workflow declares `if:`",
             ),
             (
@@ -604,8 +614,8 @@ mod tests {
                 "declares `shell:`",
             ),
             (
-                "    steps:\n",
-                "    defaults:\n      run:\n        shell: bash -c 'exit 0' {0}\n    steps:\n",
+                "    name: Rust gates\n",
+                "    name: Rust gates\n    defaults:\n      run:\n        shell: bash -c 'exit 0' {0}\n",
                 "declares `defaults:`",
             ),
             (
@@ -667,9 +677,21 @@ mod tests {
             Vec::<String>::new()
         );
 
-        let filtered =
-            format!("{NEXTEST_CONFIG}\n[profile.default]\ndefault-filter = \"not test(slow)\"\n");
-        assert!(!nextest_config_violations(&filtered).is_empty());
+        // The committed config already declares `[profile.default]`; add the filter
+        // inside it so the refusal names the filter, not a duplicate-table error.
+        let filtered = NEXTEST_CONFIG.replace(
+            "[profile.default]\n",
+            "[profile.default]\ndefault-filter = \"not test(slow)\"\n",
+        );
+        assert_ne!(
+            filtered, NEXTEST_CONFIG,
+            "fixture must add a default filter"
+        );
+        assert!(
+            nextest_config_violations(&filtered)
+                .iter()
+                .any(|v| v.contains("profile.default.default-filter"))
+        );
 
         let overridden =
             format!("{NEXTEST_CONFIG}\n[[profile.ci.overrides]]\nfilter = \"test(slow)\"\n");

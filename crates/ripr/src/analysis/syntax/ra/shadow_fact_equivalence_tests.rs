@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 //! #3727 Slice A: the parser-produced body facts must decide the shared
 //! shadow authority EXACTLY like the lexical scanners decide the same
 //! masked body, so switching consumers between the two authorities
@@ -80,7 +81,20 @@ fn let_inside_macro_token_tree_is_recorded_as_a_shadow() -> Result<(), String> {
     )?;
     assert!(
         field.iter().any(|binding| binding.name == "score"),
-        "a struct-field pattern's `:` must not end the pattern: {field:?}"
+        "a field pattern's binding name must be recorded: {field:?}"
+    );
+    let (_, label_only) =
+        parser_facts("fn probe() {\n    assert_eq!({ let Foo { a: score } = f(); }, 1);\n}\n")?;
+    assert!(
+        label_only.iter().any(|binding| binding.name == "score"),
+        "shorthand `a: score` binds `score`: {label_only:?}"
+    );
+    let (_, renamed_field) = parser_facts(
+        "fn probe() {\n    assert_eq!({ let Foo { a: renamed } = f(); renamed(1) }, 1);\n}\n",
+    )?;
+    assert!(
+        !renamed_field.iter().any(|binding| binding.name == "a"),
+        "struct field labels are not bindings: {renamed_field:?}"
     );
     Ok(())
 }
@@ -94,6 +108,12 @@ fn battery_plain_fn_and_let_shadows_are_equivalent() -> Result<(), String> {
         "fn probe() {\n    let result = parse_summary(\"@bad\");\n    let try_parse_summary = build();\n    let r = try_parse_summary;\n}\n",
     )?;
     assert_scanner_equivalent("fn probe() {\n    score(1);\n}\n")?;
+    assert_scanner_equivalent(
+        "fn probe(x: i32) -> i32 {\n    let score = score(x);\n    score\n}\n",
+    )?;
+    assert_scanner_equivalent(
+        "struct Config { score: i32 }\nfn probe() -> i32 {\n    let Config { score: value } = Config { score: 0 };\n    score(value)\n}\n",
+    )?;
     Ok(())
 }
 
@@ -527,4 +547,83 @@ fn field_assignment_path_reads_single_line_plain_self_field_writes() {
     ] {
         assert_eq!(path(statement), None, "{statement}");
     }
+}
+
+/// Whether the parser facts read the `score(` marked `/*here*/` as shadowed,
+/// by call offset and by call line.
+fn marked_call_is_shadowed(source: &str) -> Result<(bool, bool), String> {
+    let (nested_fn_names, let_bindings) = parser_facts(source)?;
+    let at = source
+        .find("/*here*/score(")
+        .map(|at| at + "/*here*/".len())
+        .ok_or_else(|| format!("no marked call in:\n{source}"))?;
+    let line = source
+        .get(..at)
+        .map_or(0, |head| head.matches('\n').count());
+    let authority = ShadowAuthority::ParserBodyFacts {
+        nested_fn_names: &nested_fn_names,
+        let_bindings: &let_bindings,
+    };
+    let anchor = source.find("fn ").unwrap_or(0);
+    Ok((
+        authority.body_shadows_call_at("", "score", at - anchor, line),
+        authority.body_shadows_callee_at_line("", "score", line),
+    ))
+}
+
+#[test]
+fn a_pattern_binding_shadows_calls_inside_its_scope() -> Result<(), String> {
+    for source in [
+        "fn t() {\n if let Some(score) = make() {\n /*here*/score(1);\n }\n}",
+        "fn t() {\n if let Some(score) = make() && /*here*/score(1) > 0 {}\n}",
+        "fn t() {\n while let Some(score) = next() {\n /*here*/score(1);\n }\n}",
+        "fn t() {\n match make() {\n score => /*here*/score(1),\n };\n}",
+        "fn t() {\n match make() {\n Some(score) if /*here*/score(1) > 0 => {}\n _ => {}\n }\n}",
+        "fn t() {\n let run = |score: F| {\n /*here*/score(1);\n };\n}",
+        "fn t(score: F) {\n /*here*/score(1);\n}",
+        "fn t() {\n for score in all() {\n /*here*/score(1);\n }\n}",
+        "fn t() {\n for (r#score, _) in all() { /*here*/score(1); }\n}",
+        "fn t() {\n assert!({ for score in all() { /*here*/score(1); } true });\n}",
+        "fn t() {\n assert!(match make() { Some(score) => /*here*/score(1) == 1, None => false });\n}",
+        "fn t() {\n assert_eq!(make().map(|score| /*here*/score(1)), Some(1));\n}",
+        "fn t() {\n check! {\n if let Some(score) = make() { /*here*/score(1); }\n }\n}",
+        "fn t() {\n assert!(vec![make().map(|score| /*here*/score(1))].len() == 1);\n}",
+    ] {
+        assert_eq!(marked_call_is_shadowed(source)?, (true, true), "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pattern_binding_leaves_calls_outside_its_scope_alone() -> Result<(), String> {
+    for source in [
+        "fn t() {\n if let Some(score) = make() {\n score(1);\n }\n /*here*/score(1);\n}",
+        "fn t() {\n if let Some(score) = make() {\n score(1);\n } else {\n /*here*/score(1);\n }\n}",
+        "fn t() {\n if let Some(score) = /*here*/score(1) {\n score(1);\n }\n}",
+        "fn t() {\n for score in [/*here*/score(1)] {\n score(1);\n }\n}",
+        "fn t() {\n match /*here*/score(1) {\n score => score(1),\n };\n}",
+        "fn t() {\n match make() {\n Some(score) => score(1),\n None => /*here*/score(1),\n };\n}",
+        "fn t() {\n let run = |score: F| {\n score(1);\n };\n /*here*/score(1);\n}",
+        "fn t() {\n assert!(make().map(|score| score(1)).is_some());\n /*here*/score(1);\n}",
+    ] {
+        let (by_offset, _) = marked_call_is_shadowed(source)?;
+        assert!(!by_offset, "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pattern_name_its_scope_does_not_call_is_not_recorded() -> Result<(), String> {
+    for source in [
+        "fn t() {\n for score in all() {\n assert_eq!(score, 1);\n }\n score(1);\n}",
+        "fn t() {\n all().map(|score| score.score(1) + Table::score(1));\n}",
+        "fn t() {\n let text = stringify!(|score| score(1));\n}",
+    ] {
+        let (_, let_bindings) = parser_facts(source)?;
+        assert!(
+            let_bindings.iter().all(|binding| binding.name != "score"),
+            "{source}: {let_bindings:?}"
+        );
+    }
+    Ok(())
 }

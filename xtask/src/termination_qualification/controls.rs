@@ -256,7 +256,12 @@ fn child_gone(pid_file: &Path) -> bool {
         ps,
         &args,
         Path::new("/"),
-        &[("PATH", exec::CHILD_PATH)],
+        // A one-line terminal makes procps warn on stderr even for an absent PID.
+        &[
+            ("PATH", exec::CHILD_PATH),
+            ("COLUMNS", "80"),
+            ("LINES", "24"),
+        ],
         &[],
         Duration::from_secs(10),
         "termination child liveness",

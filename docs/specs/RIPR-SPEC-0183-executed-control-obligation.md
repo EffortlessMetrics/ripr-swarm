@@ -146,7 +146,7 @@ It does not render `passed`.
 
 - Fixture: `fixtures/executed-control-contract/`
 - Unit: `crates/ripr-contract/src/domain/executed_control.rs::tests`
-- Projection: `crates/ripr/src/output/executed_control.rs::tests`
+- Projection: `crates/ripr/src/output/executed_control/tests.rs`
 - Golden/output contract: `fixtures/executed-control-contract/expected/`
 - Proof command: `cargo test -p ripr --lib executed_control`
 

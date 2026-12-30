@@ -1,0 +1,11 @@
+diff --git a/src/config.py b/src/config.py
+index 1111111..2222222 100644
+--- a/src/config.py
++++ b/src/config.py
+@@ -6,5 +6,5 @@ class Base:
+ class Config(Base):
+     def __init__(self, retries=3):
+         self.retries = retries
+-        if self.retries < 0:
++        if self.retries <= 0:
+             raise ValueError("retries must be non-negative")

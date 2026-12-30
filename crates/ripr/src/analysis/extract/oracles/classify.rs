@@ -275,6 +275,17 @@ fn mask_assertion_reads(text: &str) -> String {
 }
 
 fn classify_assertion_against(line: &str, decls: &LocalDecls) -> OracleClassification {
+    // The operand readers below peel one wrapper, block or prefix operator
+    // per pass and scan the rest of the text each time. An assertion past the
+    // Rust nesting budget only reaches them from a file the syntax-tree parse
+    // already refused; reading it took minutes and then overflowed the stack
+    // (#20412). It is unread here too: no kind and no strength are claimed.
+    if crate::analysis::syntax::rust_nesting_refusal(line).is_some() {
+        return OracleClassification {
+            kind: OracleKind::Unknown,
+            strength: OracleStrength::Unknown,
+        };
+    }
     // Preserve the full outer-assertion boundary before semantic operand
     // projection removes wrappers or trailing tokens from the input.
     let scalar_integer_relation = outer_assertion_condition(line)

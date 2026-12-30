@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "edit_cage"))]
 //! Repository-level controls for external Rust test-file pure insertion (#8710).
 
 use super::{ExternalTargetCopies, ExternalTestFileBaseline, observe_attempt_external_region};

@@ -1,0 +1,10 @@
+# Registers the TypeScript AVA `t.like` (#17553) and module-mock file scope
+# (#17532) honesty pairs under RIPR-SPEC-0108.
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_ava_like_listed_field_exposed",
+  "fixtures/typescript_ava_like_unlisted_field_weak",
+  "fixtures/typescript_unrelated_mock_in_other_test_file_exposed_without_limit",
+  "fixtures/typescript_mock_only_observer_not_credited",
+]

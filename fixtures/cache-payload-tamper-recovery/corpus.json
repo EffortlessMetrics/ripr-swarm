@@ -14,21 +14,14 @@
       "id": "full_classified_seam_records",
       "disposition": "included_and_exercised",
       "library_producer_test": "crates/ripr/src/analysis/seam_cache.rs::tests::same_key_classified_payload_and_metadata_edits_are_corrupt",
-      "library_consumer_test": "crates/ripr/src/analysis/seam_inventory.rs::tests::integrity_invalid_classified_payload_recomputes_full_and_compact_consumers",
-      "exact_candidate_execution": "not_run"
-    },
-    {
-      "id": "compact_classified_seam_records",
-      "disposition": "included_and_exercised",
-      "library_producer_test": "crates/ripr/src/analysis/seam_cache.rs::tests::same_key_classified_payload_and_metadata_edits_are_corrupt",
-      "library_consumer_test": "crates/ripr/src/analysis/seam_inventory.rs::tests::integrity_invalid_classified_payload_recomputes_full_and_compact_consumers",
+      "library_consumer_test": "crates/ripr/src/analysis/seam_inventory.rs::tests::integrity_invalid_classified_payload_recomputes_full_consumers",
       "exact_candidate_execution": "not_run"
     },
     {
       "id": "sharded_classified_records_and_shard_set_metadata",
       "disposition": "included_and_exercised",
       "library_producer_test": "crates/ripr/src/analysis/seam_cache.rs::tests::classified_integrity_rejects_whole_shard_set_and_never_hides_corrupt_single",
-      "library_consumer_test": "crates/ripr/src/analysis/seam_inventory.rs::tests::integrity_invalid_classified_payload_recomputes_full_and_compact_consumers",
+      "library_consumer_test": "crates/ripr/src/analysis/seam_inventory.rs::tests::integrity_invalid_classified_payload_recomputes_full_consumers",
       "exact_candidate_execution": "not_run"
     },
     {

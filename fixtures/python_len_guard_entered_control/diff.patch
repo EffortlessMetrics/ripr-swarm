@@ -1,0 +1,9 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,4 +1,4 @@
+ def size(x):
+     if len(x) > 5:
+-        return 10
++        return 11
+     return len(x)

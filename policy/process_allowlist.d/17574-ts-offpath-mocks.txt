@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_offpath_mocks.rs|Command::new|1|typescript-preview|#17574: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove a module mock off the owner's import path does not attach the mocked_module limit while on-path, importer, package and alias mocks keep it; no shell, network, or user-repository mutation.

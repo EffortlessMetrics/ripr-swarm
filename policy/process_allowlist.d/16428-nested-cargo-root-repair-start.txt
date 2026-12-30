@@ -1,0 +1,1 @@
+crates/ripr/tests/nested_cargo_root_repair_start.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check`, `repair --json`) against isolated temp Git repositories whose Cargo package sits below the top-level, to prove no refused repair start is printed and the refusal writes nothing (#16428). No shell, network, or user-repository mutation.

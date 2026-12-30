@@ -214,6 +214,450 @@ fn combinator_built_constants_reach_their_callbacks_and_combinator() -> Result<(
     Ok(())
 }
 
+fn callback_product_finding(
+    label: &str,
+    source: &str,
+    import: &str,
+    setup: &str,
+    body: &str,
+) -> Result<Finding, String> {
+    let test = format!(
+        "import {{ it, expect, vi }} from 'vitest';\n{import}\n{setup}\nit('checks values', () => {{\n  {body}\n}});\n"
+    );
+    finding_at(
+            label,
+            &vec![
+                ("src/patterns.ts", source.to_owned()),
+                (
+                    "src/index.ts",
+                    "import * as Pattern from './patterns';\nexport { Pattern as P };\nexport function match(value: unknown) {\n  return { with: (predicate, handler) => (typeof predicate === 'function' ? predicate(value) : predicate.test(value)) && handler(value) };\n}\n".to_owned(),
+                ),
+                ("tests/match.test.ts", test),
+            ],
+            "src/patterns.ts",
+            "  return value === null;",
+            "isNullish",
+        )
+}
+
+#[test]
+fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Result<(), String> {
+    const SOURCE: &str = "function isNullish(value: unknown) {\n  return value === null;\n}\nfunction when(fn: (value: unknown) => boolean) {\n  return fn;\n}\nexport const nullish = when(isNullish);\n";
+    let namespace = "import * as P from '../src/patterns';";
+    let use_value = "expect([null].some(P.nullish)).toBe(true);";
+    for (label, import, body) in [
+        ("callback-product", namespace, use_value),
+        (
+            "callback-product-barrel",
+            "import { P } from '../src/index';",
+            use_value,
+        ),
+        (
+            "callback-product-alias",
+            "import { nullish as predicate } from '../src/patterns';",
+            "expect([null].some(predicate)).toBe(true);",
+        ),
+        (
+            "callback-product-match",
+            "import { match as inspect, P } from '../src/index';",
+            "expect(inspect<null | string>(null).with(P.nullish, () => true)).toBe(true);",
+        ),
+        (
+            "callback-product-direct",
+            namespace,
+            "expect(P.nullish(null)).toBe(true);",
+        ),
+    ] {
+        assert_closure_related(
+            label,
+            &callback_product_finding(label, SOURCE, import, "", body)?,
+        );
+    }
+    for (label, import, setup, body) in [
+        (
+            "callback-product-foreign",
+            "import * as P from '../src/other';",
+            "",
+            use_value,
+        ),
+        (
+            "callback-product-shadow",
+            namespace,
+            "",
+            "const P = { nullish: () => true }; expect([null].some(P.nullish)).toBe(true);",
+        ),
+        (
+            "callback-product-negated-expected",
+            namespace,
+            "",
+            "expect(undefined).not.toBe(P.nullish);",
+        ),
+        (
+            "callback-product-node-actual",
+            namespace,
+            "import assert from 'node:assert/strict';",
+            "assert.strictEqual(P.nullish, undefined);",
+        ),
+        (
+            "callback-product-identity",
+            namespace,
+            "",
+            "expect(Object.is(P.nullish, undefined)).toBe(false);",
+        ),
+        (
+            "callback-product-array-search",
+            namespace,
+            "",
+            "expect([undefined].includes(P.nullish)).toBe(false);",
+        ),
+        (
+            "callback-product-this-argument",
+            namespace,
+            "",
+            "expect([null].some(() => true, P.nullish)).toBe(true);",
+        ),
+        (
+            "callback-product-array-with",
+            namespace,
+            "",
+            "expect([null].with(P.nullish, true)).toBeDefined();",
+        ),
+        (
+            "callback-product-local-match",
+            namespace,
+            "",
+            "const match = () => []; expect(match(null).with(P.nullish, () => true)).toBeTruthy();",
+        ),
+        (
+            "callback-product-member-only",
+            namespace,
+            "",
+            "expect(P.nullish).toBeDefined();",
+        ),
+        (
+            "callback-product-unused",
+            namespace,
+            "",
+            "const unused = P.nullish; expect(true).toBe(true);",
+        ),
+        (
+            "callback-product-string",
+            namespace,
+            "",
+            "expect('[null].some(P.nullish)').toBeTruthy();",
+        ),
+        (
+            "callback-product-mocked",
+            namespace,
+            "vi.mock('../src/patterns');",
+            use_value,
+        ),
+        (
+            "callback-product-spy",
+            namespace,
+            "vi.spyOn(P, 'nullish').mockReturnValue(true);",
+            use_value,
+        ),
+        (
+            "callback-product-spied-factory",
+            namespace,
+            "vi.spyOn(P, 'when').mockReturnValue(() => true);",
+            use_value,
+        ),
+        (
+            "callback-product-replaced",
+            namespace,
+            "P.nullish = () => true;",
+            use_value,
+        ),
+    ] {
+        let observed = callback_product_finding(label, SOURCE, import, setup, body)?;
+        assert!(
+            !relates_through_entry(&observed),
+            "{label}: {:?}",
+            observed.related_tests
+        );
+    }
+    let matcher = SOURCE.replace("return fn;", "return { test: (value) => fn(value) };");
+    let match_imports =
+        "import * as P from '../src/patterns';\nimport { match } from '../src/index';";
+    let match_body = "expect(match(null).with(P.nullish, () => true)).toBe(true);";
+    let pattern = callback_product_finding(
+        "callback-product-matcher",
+        &matcher,
+        match_imports,
+        "",
+        match_body,
+    )?;
+    assert_closure_related("callback-product-matcher", &pattern);
+    for (label, source, import, body) in [
+        (
+            "callback-product-object-array",
+            matcher,
+            namespace,
+            use_value,
+        ),
+        (
+            "callback-product-discarded",
+            SOURCE.replace("return fn;", "return {};"),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-metadata",
+            SOURCE.replace("return fn;", "return { label: fn.name };"),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-replaced-argument",
+            SOURCE.replace(
+                "return fn;",
+                "return { test: value => { fn = () => true; return fn(value); } };",
+            ),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-assigned-group",
+            SOURCE.replace(
+                "return fn;",
+                "return { test: value => { (fn) = () => true; return fn(value); } };",
+            ),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-destructured-argument",
+            SOURCE.replace(
+                "return fn;",
+                "return { test: value => { ({fn} = {fn: () => true}); return fn(value); } };",
+            ),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-shadowed-argument",
+            SOURCE.replace("return fn;", "return { test: (fn) => fn(null) };"),
+            match_imports,
+            match_body,
+        ),
+    ] {
+        let observed = callback_product_finding(label, &source, import, "", body)?;
+        assert!(
+            !relates_through_entry(&observed),
+            "{label}: {:?}",
+            observed.related_tests
+        );
+    }
+    // A module that reassigns the owner can omit the owner entirely.
+    // Check the graph directly so a missing finding is a valid refusal.
+    assert_eq!(closure_entry_names(SOURCE, "isNullish"), ["nullish"]);
+    let replaced_owner = format!("{SOURCE}isNullish = () => true;\n");
+    assert!(entries(&replaced_owner, "isNullish").is_empty());
+    for (label, source) in [
+        (
+            "callback-product-rebound-factory",
+            format!("{SOURCE}when = () => () => true;\n"),
+        ),
+        (
+            "callback-product-different-argument",
+            SOURCE.replace("when(isNullish)", "when(() => true)"),
+        ),
+    ] {
+        let observed = callback_product_finding(label, &source, namespace, "", use_value)?;
+        assert!(
+            !relates_through_entry(&observed),
+            "{label}: {:?}",
+            observed.related_tests
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_decorator_preserving_an_exported_predicate_keeps_the_callback_path() -> Result<(), String> {
+    let source = r#"function isNullish(value: unknown) {
+  return value === null;
+}
+function when(fn) { return fn; }
+function chainable(p) {
+  return Object.assign(p, { optional: () => p }) as typeof p;
+}
+export const nullish = chainable(when(isNullish));
+"#;
+    let import = "import { P, match } from '../src/index';";
+    let use_pattern = "expect(match(null).with(P.nullish, () => true)).toBe(true);";
+    let finding = |label: &str, source: &str, setup: &str| {
+        callback_product_finding(label, source, import, setup, use_pattern)
+    };
+    assert_closure_related(
+        "decorated-callback",
+        &finding("decorated-callback", source, "")?,
+    );
+    let matcher = source.replace("return fn;", "return { test: (value) => fn(value) };");
+    assert_closure_related(
+        "decorated-matcher",
+        &finding("decorated-matcher", &matcher, "")?,
+    );
+    for property in ["name", "length", "caller", "arguments"] {
+        let property_source = source.replace("optional: () => p", &format!("{property}: () => p"));
+        let observed = finding(property, &property_source, "")?;
+        assert!(!relates_through_entry(&observed), "{property}");
+    }
+    let replaces_matcher = matcher.replace("optional: () => p", "test: () => p");
+    let overwritten = finding("decorated-matcher-overwritten", &replaces_matcher, "")?;
+    assert!(!relates_through_entry(&overwritten));
+    let array_use = callback_product_finding(
+        "decorated-matcher-array",
+        &matcher,
+        import,
+        "",
+        "expect([null].some(P.nullish)).toBe(true);",
+    )?;
+    assert!(!relates_through_entry(&array_use));
+
+    for (label, from, to) in [
+        ("discarded", "Object.assign(p,", "Object.assign({},"),
+        ("primitive-product", "return fn;", "return fn.length;"),
+        (
+            "unrelated-product",
+            "return fn;",
+            "return { match: () => false };",
+        ),
+        ("async", "function chainable", "async function chainable"),
+        (
+            "shadowed-intrinsic",
+            "function chainable",
+            "const Object = { assign: () => ({}) };\nfunction chainable",
+        ),
+        (
+            "assigned-intrinsic",
+            "function chainable",
+            "Object.assign = () => ({});\nfunction chainable",
+        ),
+        (
+            "rebound-wrapper",
+            "export const",
+            "chainable = () => ({});\nexport const",
+        ),
+        (
+            "rebound-inner",
+            "export const",
+            "when = () => ({});\nexport const",
+        ),
+        ("computed", "optional: () => p", "[getKey()]: () => p"),
+        ("spread", "optional: () => p", "...getReplacements()"),
+        ("shadowed-input", "optional: () => p", "optional: (p) => p"),
+        (
+            "wrong-slot",
+            "chainable(when(isNullish))",
+            "chainable({}, when(isNullish))",
+        ),
+    ] {
+        let alternative = source.replace(from, to);
+        assert_ne!(alternative, source, "{label}");
+        assert!(
+            !relates_through_entry(&finding(label, &alternative, "")?),
+            "{label}"
+        );
+    }
+    for member in ["when", "chainable", "assign"] {
+        let observed = finding(
+            &format!("decorated-callback-spy-{member}"),
+            source,
+            &format!(
+                "vi.spyOn({}, '{member}').mockReturnValue(() => false);",
+                if member == "assign" { "Object" } else { "P" }
+            ),
+        )?;
+        assert!(!relates_through_entry(&observed), "{member}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_computed_matcher_key_must_resolve_to_a_symbol() -> Result<(), String> {
+    let patterns = r#"import { key } from './key';
+function isNullish(x) {
+  return x === null;
+}
+function when(fn) { return { [key]: x => fn(x) }; }
+const chainable = p => Object.assign(p, { optional: () => p });
+export const nullish = chainable(when(isNullish));
+"#;
+    let symbol = "export const key = Symbol.for('matcher');";
+    let observe = |label: &str, declaration: &str, setup: &str| {
+        let files = vec![
+            ("src/patterns.ts", patterns.to_owned()),
+            ("src/key.ts", declaration.to_owned()),
+            ("src/match.ts", "import { key } from './key';\nexport function match(x) { return { with: (p, handler) => p[key](x) && handler(x) }; }".to_owned()),
+            ("tests/guard.test.ts", format!("import {{ it, expect, vi }} from 'vitest';\nimport {{ nullish }} from '../src/patterns';\nimport {{ match }} from '../src/match';\n{setup}\nit('matches null', () => {{ expect(match(null).with(nullish, () => true)).toBe(true); }});")),
+        ];
+        finding_at(
+            label,
+            &files,
+            "src/patterns.ts",
+            "  return x === null;",
+            "isNullish",
+        )
+    };
+    assert_closure_related("computed-symbol", &observe("computed-symbol", symbol, "")?);
+    for (label, declaration, setup) in [
+        ("computed-string", "export const key = 'optional';", ""),
+        ("computed-opaque", "export const key = getKey();", ""),
+        (
+            "computed-shadowed-symbol",
+            "const Symbol = {for: () => 'optional'}; export const key = Symbol.for('matcher');",
+            "",
+        ),
+        ("computed-symbol-mocked", symbol, "vi.mock('../src/key');"),
+        (
+            "computed-symbol-spy",
+            symbol,
+            "vi.spyOn(Symbol, 'for').mockReturnValue('optional');",
+        ),
+        (
+            "computed-object-stub",
+            symbol,
+            "vi.stubGlobal('Object', { assign: () => ({}) });",
+        ),
+    ] {
+        assert!(
+            !relates_through_entry(&observe(label, declaration, setup)?),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn persisted_closure_entries_require_callback_product_metadata() -> Result<(), String> {
+    let entry = extract_owners(Path::new("src/m.ts"), REVIVER)
+        .into_iter()
+        .find(|owner| owner.name == "reviver")
+        .and_then(|owner| owner.module_entries.into_iter().find(|entry| entry.closure))
+        .ok_or("missing closure entry")?;
+    let mut json = serde_json::to_value(&entry).map_err(|err| err.to_string())?;
+    assert_eq!(
+        serde_json::from_value::<TypeScriptModuleEntry>(json.clone())
+            .map_err(|err| err.to_string())?,
+        entry
+    );
+    json.as_object_mut()
+        .ok_or("expected an entry object")?
+        .remove("callback_factory")
+        .ok_or("missing callback_factory")?;
+    let Err(error) = serde_json::from_value::<TypeScriptModuleEntry>(json) else {
+        return Err("an entry without callback_factory deserialized".into());
+    };
+    assert!(
+        error.to_string().contains("callback_factory"),
+        "unexpected error: {error}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_function_both_called_and_passed_is_a_closure_entry() {
     // The bare-call graph refuses a name with any non-call mention (it may be
@@ -554,4 +998,64 @@ fn a_reassigned_factory_lends_no_returned_references() {
     );
     assert!(reassigned.contains("build = () => (text: string) => text;"));
     assert!(entries(&reassigned, "helper").is_empty());
+}
+
+#[test]
+fn computed_year_constant_has_only_indirect_reach() -> Result<(), String> {
+    let source = "const d = 86400000;\nconst y = d * 365;\nconst mo = y / 12;\nexport function parse(unit: string) {\n  switch (unit) { case 'y': return 1 * y; default: return 0; }\n}\n";
+    let test = "import { parse } from '../src/parse';\nit('year', () => { expect(parse('y')).toBe(31557600000); });\n";
+    assert_eq!(closure_entry_names(source, "y"), ["parse"]);
+    let check = |label: &str, text: &str| {
+        finding_at(
+            label,
+            &reviver_files(text, test),
+            "src/parse.ts",
+            "const y = d * 365;",
+            "y",
+        )
+    };
+    let related = check("year-constant", source)?;
+    assert!(relates_through_entry(&related));
+    assert_eq!(related.class, ExposureClass::StaticUnknown);
+    let unlinked = check("year-only-in-string", &source.replace("1 * y", "1 * d"))?;
+    assert_eq!(unlinked.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+#[test]
+fn arithmetic_constant_entries_respect_binding_and_module_guards() {
+    for op in ["*", "/", "-", "%", "**"] {
+        let code =
+            format!("const y = 3 {op} 2;\nexport function parse(n: number) {{ return n * y; }}\n");
+        assert_eq!(closure_entry_names(&code, "y"), ["parse"], "{op}");
+        for (label, source) in [
+            (
+                "parameter",
+                code.replace("n: number", "n: number, y: number"),
+            ),
+            ("local", code.replace("return", "const y = 2; return")),
+            ("property", code.replace("n * y", "n * other.y")),
+            ("type", code.replace("n * y", "n as typeof y")),
+            ("assigned", code.replace("const y", "let y") + "y = 1;\n"),
+            ("alias", format!("{code}export {{ y as years }};\n")),
+            ("default", format!("{code}export default y;\n")),
+            ("dynamic", format!("{code}eval(data);\n")),
+        ] {
+            assert!(entries(&source, "y").is_empty(), "{label}: {op}");
+        }
+        // An exported value is no arithmetic node, but its same-module
+        // reader is a closure-only entry (#18431).
+        let exported = format!("export {code}");
+        assert_eq!(
+            closure_entry_names(&exported, "y"),
+            ["parse"],
+            "export: {op}"
+        );
+        assert!(
+            entries(&exported, "y")
+                .iter()
+                .all(|(_, closure, _)| *closure),
+            "export: {op}"
+        );
+    }
 }

@@ -1,0 +1,6 @@
+# Cargo authority files above a narrowed analysis root, read up to the work-tree top (#19993).
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/tests/pub_api_method_entry_reach.rs::a_cargo_config_above_the_analysis_root_decides_the_twin_build",
+]

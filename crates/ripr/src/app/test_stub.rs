@@ -19,9 +19,12 @@ use crate::analysis::seams::{
     CrlfPairPositions, ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind,
 };
 use crate::analysis::test_stub::{
-    RustTestStub, TestStubPlacement, TestStubRefusal, rust_test_stub,
-    rust_test_stub_for_classified_seam,
+    ConditionChange, OldSide, RustTestStub, TestStubPlacement, TestStubRefusal,
+    normalize_components, old_side, package_edition, rust_test_stub,
+    rust_test_stub_for_classified_seam, rust_test_stub_for_selected_classified_seam,
+    rust_test_stub_replacing, was_scope,
 };
+use crate::analysis_outcome::ChangedLineIndex;
 use crate::app::CheckOutput;
 use crate::app::agent_brief::AgentBriefPolicy;
 use crate::config::RiprConfig;
@@ -93,6 +96,52 @@ impl TestStubSelector {
     }
 }
 
+/// The condition a seam's comparison replaced, as each caller knows it
+/// (#21814).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OldCondition<'a> {
+    /// Nothing is known: the stub writes the new boundary.
+    Unstated,
+    /// `ripr agent stub --was CONDITION`.
+    Stated(&'a str),
+    /// `ripr check`: read from the finding's change once the seam is known.
+    From(ConditionChange<'a>),
+}
+
+impl<'a> OldCondition<'a> {
+    fn side(self, seam: &RepoSeam, source: &str) -> OldSide {
+        match self {
+            Self::Unstated if seam.kind() != SeamKind::PredicateBoundary => OldSide::NoOldCode,
+            Self::Unstated => OldSide::Unknown,
+            Self::Stated(was) => OldSide::Was(was.to_string()),
+            Self::From(change) => old_side(change, seam, source),
+        }
+    }
+
+    fn of_finding(
+        root: &'a Path,
+        finding: &'a Finding,
+        changed: Option<&'a ChangedLineIndex>,
+    ) -> Self {
+        let probe = &finding.probe;
+        let constant = probe
+            .changed_const_name()
+            .map(|name| (name, probe.before.as_deref().unwrap_or_default()));
+        Self::From(ConditionChange {
+            root,
+            constant,
+            diff: changed,
+        })
+    }
+}
+
+fn was_of(side: &OldSide) -> Option<&str> {
+    match side {
+        OldSide::Was(was) => Some(was),
+        OldSide::Unknown | OldSide::NoOldCode => None,
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct TestStubResolution {
     pub(crate) seam_id: String,
@@ -103,8 +152,8 @@ pub(crate) struct TestStubResolution {
     pub(crate) outcome: Result<RustTestStub, TestStubRefusal>,
     /// Inventory grip class when classification named this seam.
     /// `--at --kind` selects from a file parse without classifying; the
-    /// use case looks the class up afterward so the stub can disclose it
-    /// (#7290). `None` when that lookup did not find the seam.
+    /// use case looks up the selected entry afterward for placement, guard
+    /// behavior and disclosure (#13383). `None` when it did not find the seam.
     pub(crate) grip_class: Option<SeamGripClass>,
     /// Set when `--at FILE:LINE` named a line that holds no gap and the
     /// nearest gap in the same function was stubbed instead (#6298), so the
@@ -116,17 +165,24 @@ pub(crate) struct TestStubResolution {
     /// `ripr agent repair` start for the same seam plus the repair packet's
     /// admitted edit surface, projected from the classified entry that
     /// produced the stub. `None` when the route cannot be established
-    /// honestly — a file-parse (`--at --kind`) resolution carries no
-    /// classified entry, or the fail-closed repair-route flip does not hold —
+    /// honestly — no classified entry was found for the selected shape,
+    /// or the fail-closed repair-route flip does not hold —
     /// so no route is invented.
     pub(crate) next_repair: Option<StubNextRepair>,
     /// The line of the seam this resolution stubs. It differs from a
     /// requested `--at` line when the nearest gap was substituted.
     pub(crate) seam_line: usize,
+    /// The source text of the seam this resolution stubs.
+    pub(crate) seam_expression: String,
     /// Set when a related test already reaches the boundary and only its
     /// assertion is weak (#10683): `check`'s wording plus that test. The CLI
     /// reports this instead of a second test skeleton.
     pub(crate) weak_oracle_guidance: Option<String>,
+    /// #21814: the stub's inputs sit on the new boundary because the old
+    /// condition was not stated, so they may not tell the two versions apart.
+    pub(crate) old_condition_unknown: bool,
+    /// What `--was` was compared with, when that may not be what changed.
+    pub(crate) was_scope: Option<String>,
 }
 
 /// The repair journey one generated stub feeds (#8727). Both placements are
@@ -177,11 +233,24 @@ pub(crate) enum TestStubError {
     Operational(String),
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_test_stub(
     root: &Path,
     config: &RiprConfig,
     selector: &TestStubSelector,
 ) -> Result<TestStubResolution, TestStubError> {
+    resolve_test_stub_replacing(root, config, selector, None)
+}
+
+/// The stub for the gap `selector` names. `was` is the condition its changed
+/// comparison replaced (`ripr agent stub --was`, #21814).
+pub(crate) fn resolve_test_stub_replacing(
+    root: &Path,
+    config: &RiprConfig,
+    selector: &TestStubSelector,
+    was: Option<&str>,
+) -> Result<TestStubResolution, TestStubError> {
+    let old = was.map_or(OldCondition::Unstated, OldCondition::Stated);
     match selector {
         // A seam id is repo-wide, so it is located by the uncapped seam walk
         // and then classified with its own file, the same file-scoped
@@ -206,7 +275,7 @@ pub(crate) fn resolve_test_stub(
                 .find(|entry| entry.seam.id().as_str() == id)
                 .ok_or_else(not_found)?;
             let source = read_owner_source(root, &entry.seam)?;
-            let mut resolution = resolution_for(root, config, entry, source);
+            let mut resolution = resolution_for(root, config, entry, source, old);
             // `ripr agent repair --phase before` still reads the capped
             // workspace inventory, so a repair start for a seam past the cap
             // would be refused: the route cannot be established, so it is
@@ -218,18 +287,77 @@ pub(crate) fn resolve_test_stub(
         }
         TestStubSelector::At { file, line, kind } => {
             let mut seam_index = None;
-            let mut resolution =
-                resolve_at_location(root, config, file, *line, kind.as_deref(), &mut seam_index)?;
-            if let Some((class, guidance)) =
-                inventory_entry_facts(root, config, file, &resolution.seam_id)
+            let mut resolution = resolve_at_location(
+                root,
+                config,
+                file,
+                *line,
+                kind.as_deref(),
+                &mut seam_index,
+                old,
+            )?;
+            resolution =
+                reuse_classified_at_entry(root, config, file, kind.as_deref(), resolution, old);
+            // #14377: the same capped before phase reads an `--at` stub's
+            // seam, so its repair start is kept only when the seam is inside
+            // the workspace seam cap. A seam the uncapped walk cannot place,
+            // or a walk that fails, establishes no route either; the stub
+            // itself stands (RIPR-SPEC-0287).
+            if resolution.next_repair.is_some()
+                && !analysis::locate_seam_file_at_with_config(root, config, &resolution.seam_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|location| location.within_inventory_limit)
             {
-                resolution.grip_class.get_or_insert(class);
-                resolution.weak_oracle_guidance =
-                    resolution.weak_oracle_guidance.take().or(guidance);
+                resolution.next_repair = None;
             }
             Ok(resolution)
         }
     }
+}
+
+/// Apply the exact classified entry after shape selection succeeds. Both the
+/// explicit command and check's printed route share placement and refusals;
+/// classification never changes which seam was selected.
+fn reuse_classified_at_entry(
+    root: &Path,
+    config: &RiprConfig,
+    file: &str,
+    kind: Option<&str>,
+    mut resolution: TestStubResolution,
+    old: OldCondition<'_>,
+) -> TestStubResolution {
+    let Some(entry) = inventory_entry_facts(root, config, file, &resolution.seam_id) else {
+        return resolution;
+    };
+    // Selection and its ambiguity/refusal checks stay with the shape resolver.
+    // Reuse the exact classified owner afterward so placement and the
+    // pre-write divergence guard agree with --seam-id and unkinded --at
+    // (#13383). A refused shape must not become a ready stub.
+    if kind.is_some() && resolution.outcome.is_ok() && entry.class.is_headline_eligible() {
+        let at_note = resolution.at_note.take();
+        resolution = resolution_for(root, config, &entry, resolution.source, old);
+        resolution.at_note = at_note;
+    } else {
+        if kind.is_some() && resolution.outcome.is_ok() {
+            // An earlier write can strengthen the seam. Keep the classified
+            // target so replay still finds that stub, without inventing a
+            // repair route for an optional scaffold on a non-gap.
+            let side = old.side(&entry.seam, &resolution.source);
+            resolution.outcome = rust_test_stub_for_selected_classified_seam(
+                root,
+                &entry,
+                &resolution.source,
+                was_of(&side),
+            );
+        }
+        resolution.grip_class.get_or_insert(entry.class);
+        resolution.weak_oracle_guidance = resolution
+            .weak_oracle_guidance
+            .take()
+            .or_else(|| super::task_first::weak_oracle_guidance(&entry));
+    }
+    resolution
 }
 
 /// A validated probe-family spelling paired with its selection kind.
@@ -244,12 +372,10 @@ struct AtKind<'a> {
 ///
 /// With `kind` (the finding's probe family, `--kind`) and a `file` under
 /// `root`, the candidates are that file's seams from a parse of the file
-/// alone: no workspace index, test evidence, or classification, so the
-/// finding `check` reported is not re-judged by a second classifier (which
-/// is how the route and the command disagreed). `check` already decided the
-/// location is a gap of that kind; the stub needs only the seam's shape and
-/// the owner source, and is placed inline (an integration-file placement
-/// needs classified evidence, so it stays on `--seam-id`). Only seams of the
+/// alone, without using a workspace index, test evidence, or classification
+/// to select the seam. After selection the exact classified entry owns
+/// placement and its refusals, including integration files and unresolved
+/// cross-language targets, so the route and command cannot disagree. Only seams of the
 /// matching seam kind are tried, in line-then-nearest order, so a line
 /// holding a boundary and an error variant stubs the one `check` reported
 /// and never a seam of another kind.
@@ -268,6 +394,7 @@ fn resolve_at_location(
     line: usize,
     kind: Option<&str>,
     seam_index: &mut Option<analysis::FileSeamIndex>,
+    old: OldCondition<'_>,
 ) -> Result<TestStubResolution, TestStubError> {
     let path = Path::new(file);
     let source_language = analysis::route(path);
@@ -298,7 +425,7 @@ fn resolve_at_location(
             let seams = analysis::scoped_file_seams(root, config, &relative, seam_index)
                 .map_err(TestStubError::Operational)?;
             let candidates = seams.iter().map(AtCandidate::Shape).collect::<Vec<_>>();
-            resolve_at(root, config, candidates, file, line, kind)
+            resolve_at(root, config, candidates, file, line, kind, old)
         }
         (Some(relative), None) => {
             let scoped = analysis::inventory_diff_scoped_classified_seams_at_with_config(
@@ -320,6 +447,7 @@ fn resolve_at_location(
                 file,
                 line,
                 kind,
+                old,
             )
         }
         (None, _) => {
@@ -332,6 +460,7 @@ fn resolve_at_location(
                 file,
                 line,
                 kind,
+                old,
             )
         }
     }
@@ -353,10 +482,19 @@ impl<'a> AtCandidate<'a> {
         }
     }
 
-    fn resolution(self, root: &Path, config: &RiprConfig, source: String) -> TestStubResolution {
+    fn resolution(
+        self,
+        root: &Path,
+        config: &RiprConfig,
+        source: String,
+        old: OldCondition<'_>,
+    ) -> TestStubResolution {
         match self {
             Self::Shape(seam) => {
-                let outcome = rust_test_stub(seam, None, &source, Some(root));
+                let side = old.side(seam, &source);
+                let outcome =
+                    rust_test_stub_replacing(seam, None, &source, Some(root), was_of(&side));
+                let was_scope = was_of(&side).and_then(|was| was_scope(seam, &source, was));
                 TestStubResolution {
                     seam_id: seam.id().as_str().to_string(),
                     owner: seam.owner().to_string(),
@@ -369,10 +507,13 @@ impl<'a> AtCandidate<'a> {
                     // route is invented (#8727).
                     next_repair: None,
                     seam_line: seam.display_line(),
+                    seam_expression: seam.expression().to_string(),
                     weak_oracle_guidance: None,
+                    old_condition_unknown: side == OldSide::Unknown,
+                    was_scope,
                 }
             }
-            Self::Classified(entry) => resolution_for(root, config, entry, source),
+            Self::Classified(entry) => resolution_for(root, config, entry, source, old),
         }
     }
 }
@@ -391,7 +532,18 @@ fn classified_candidates(classified: &[ClassifiedSeam]) -> Vec<AtCandidate<'_>> 
 /// symlink cannot point `--at` (and `--write`) at a file outside the root.
 fn scoped_file(root: &Path, file: &str) -> Option<PathBuf> {
     let normalized = file.replace('\\', "/");
-    let path = Path::new(normalized.trim_start_matches("./"));
+    // `ripr check` prints the locator in stable path text (#16050), so
+    // `src/a%5Cb.rs` names the Unix file `src/a\b.rs`. Decode after the
+    // separator fold, or a sibling file literally named `src/a%5Cb.rs` would
+    // capture the scope (#16087).
+    let decoded = crate::analysis::decode_stable_path_text(normalized.trim_start_matches("./"));
+    // A decoded backslash is a Unix file-name byte. The per-file seam
+    // readers fold it into a separator, so such a file takes the repo-wide
+    // route, which compares stable identities (#15908).
+    if decoded.as_os_str().as_encoded_bytes().contains(&b'\\') {
+        return None;
+    }
+    let path = decoded.as_path();
     let canonical_root = root.canonicalize().ok()?;
     let target = if path.is_absolute() {
         path.canonicalize().ok()?
@@ -400,6 +552,51 @@ fn scoped_file(root: &Path, file: &str) -> Option<PathBuf> {
     };
     let relative = target.strip_prefix(&canonical_root).ok()?.to_path_buf();
     (!relative.as_os_str().is_empty() && target.is_file()).then_some(relative)
+}
+
+/// What a produced stub already knows about its test: the inputs ripr wrote
+/// from the changed comparison, as `name = value`, in the stub's order
+/// (#20283). Raw repository text; a renderer spells it terminal-safe.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StubPreview {
+    pub(crate) derived_inputs: Vec<String>,
+}
+
+impl StubPreview {
+    fn of(stub: &RustTestStub) -> Self {
+        Self {
+            derived_inputs: stub.derived_inputs.clone(),
+        }
+    }
+}
+
+/// One validated choice on a line where `--at` would refuse.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StubChoice {
+    /// A command needs `--was` only if the old condition changes its inputs.
+    pub(crate) was: Option<String>,
+    /// None when the resolver could not establish the old side. A stub
+    /// with a known old side may still have no concrete inputs.
+    pub(crate) known_preview: Option<StubPreview>,
+}
+
+impl StubChoice {
+    /// #22054: give human advice only for a single known change. An added
+    /// guard can change two comparisons even if only one needs `--was`.
+    pub(crate) fn only_changed(choices: &[(String, Self)]) -> Option<(&str, &str, &StubPreview)> {
+        let mut known = choices.iter().filter_map(|(id, choice)| {
+            Some((
+                id.as_str(),
+                choice.was.as_deref(),
+                choice.known_preview.as_ref()?,
+            ))
+        });
+        let (id, was, preview) = known.next()?;
+        if known.next().is_some() {
+            return None;
+        }
+        Some((id, was?, preview))
+    }
 }
 
 /// What `ripr check` prints under its selected finding for the test-stub
@@ -412,6 +609,12 @@ pub(crate) enum StubRouteDecision {
         file: String,
         line: usize,
         kind: &'static str,
+        /// The inputs the stub this command prints already holds, so
+        /// `check` can name them without a second command (#20283).
+        preview: StubPreview,
+        /// The old condition the command names with `--was`, when the stub
+        /// needs it to pick its inputs (#21814).
+        was: Option<String>,
     },
     /// The shared resolver refuses: print its reason instead of a command
     /// that would only refuse.
@@ -420,11 +623,11 @@ pub(crate) enum StubRouteDecision {
     /// assertion; the guidance names that test, so it is already the next
     /// step and no hand-written-test step is added after it (#10710).
     WeakOracle { guidance: String },
-    /// Unvalidated syntax selectors from the resolver; classification or
-    /// stub generation can still refuse them. No seam or repair is selected.
+    /// Validated commands in resolver order. Even if the human advice can
+    /// name the changed comparison, no seam or repair is selected.
     Ambiguous {
         reason: String,
-        seam_ids: Vec<String>,
+        choices: Vec<(String, StubChoice)>,
     },
     /// Several seams share the finding's line and ripr could not check which
     /// of them produces a stub (too many to validate, the inventory could not
@@ -434,7 +637,10 @@ pub(crate) enum StubRouteDecision {
     /// Several seams share the finding's line, but exactly one of them
     /// produces a stub (#10710): print `ripr agent stub --seam-id ID`, the
     /// command that was just resolved to a stub.
-    SeamStub { seam_id: String },
+    SeamStub {
+        seam_id: String,
+        was: Option<String>,
+    },
 }
 
 /// The most ambiguous seams checked for a stub before the choices are
@@ -446,7 +652,7 @@ const AMBIGUOUS_VALIDATION_LIMIT: usize = 8;
 /// its assertion fixed, which is not a "write one by hand" refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SeamStubOutcome {
-    Stub,
+    Stub(StubChoice),
     Refused(String),
     WeakOracle(String),
     /// The seam is not in the classified inventory, which `agent stub` words
@@ -475,20 +681,28 @@ fn withheld_ambiguity(reason: &str) -> StubRouteDecision {
     }
 }
 
-/// What `ripr agent stub --seam-id <id>` does for one seam. This is the resolution `resolve_test_stub` runs for a seam
+/// What `ripr agent stub --seam-id <id>` does for one seam. This is the resolution `agent stub` runs for a seam
 /// ID (`resolution_for` over the classified inventory), not a second
 /// validator, so a command printed on `Ok` is a command that succeeds.
-fn seam_stub_outcome(root: &Path, config: &RiprConfig, entry: &ClassifiedSeam) -> SeamStubOutcome {
+fn seam_stub_outcome(
+    root: &Path,
+    config: &RiprConfig,
+    entry: &ClassifiedSeam,
+    old: OldCondition<'_>,
+) -> SeamStubOutcome {
     let source = match read_owner_source(root, &entry.seam) {
         Ok(source) => source,
         Err(error) => return SeamStubOutcome::Refused(format!("{error:?}")),
     };
-    let resolution = resolution_for(root, config, entry, source);
+    let resolution = resolution_for(root, config, entry, source, old);
     // The weak-oracle guidance wins, as it does in `agent stub` itself.
     match (resolution.weak_oracle_guidance, resolution.outcome) {
         (Some(guidance), _) => SeamStubOutcome::WeakOracle(guidance),
         (None, Err(refusal)) => SeamStubOutcome::Refused(refusal.reason().to_string()),
-        (None, Ok(_)) => SeamStubOutcome::Stub,
+        (None, Ok(stub)) => SeamStubOutcome::Stub(StubChoice {
+            known_preview: (!resolution.old_condition_unknown).then(|| StubPreview::of(&stub)),
+            was: stub.replaced_condition,
+        }),
     }
 }
 
@@ -506,7 +720,7 @@ fn fold_seam_outcomes(
     let mut first_weak = None;
     for (seam_id, outcome) in outcomes {
         match outcome {
-            SeamStubOutcome::Stub => stubbable.push(seam_id),
+            SeamStubOutcome::Stub(choice) => stubbable.push((seam_id, choice)),
             SeamStubOutcome::Refused(why) => {
                 first_refusal.get_or_insert(why);
             }
@@ -526,12 +740,16 @@ fn fold_seam_outcomes(
         // the one command. When the expression did not pick a seam, a lone
         // survivor is still just one of the seams on the line (it may be the
         // unchanged field), so it stays a choice.
-        1 if narrowed => StubRouteDecision::SeamStub {
-            seam_id: stubbable.swap_remove(0),
-        },
+        1 if narrowed => {
+            let (seam_id, choice) = stubbable.swap_remove(0);
+            StubRouteDecision::SeamStub {
+                seam_id,
+                was: choice.was,
+            }
+        }
         _ => StubRouteDecision::Ambiguous {
             reason: plain_ambiguity_reason(&reason),
-            seam_ids: stubbable,
+            choices: stubbable,
         },
     }
 }
@@ -547,7 +765,7 @@ fn ambiguous_line(
     reason: String,
     seam_ids: Vec<String>,
     seam_index: &mut Option<analysis::FileSeamIndex>,
-) -> AmbiguousLine {
+) -> AmbiguousLine<'static> {
     let squash = |text: &str| text.split_whitespace().collect::<String>();
     let wanted = squash(expression);
     let mut candidates = seam_ids.clone();
@@ -569,17 +787,19 @@ fn ambiguous_line(
         candidates,
         narrowed,
         reason,
+        old: OldCondition::Unstated,
     }
 }
 
-struct AmbiguousLine {
+struct AmbiguousLine<'a> {
     file: Option<PathBuf>,
     candidates: Vec<String>,
     narrowed: bool,
     reason: String,
+    old: OldCondition<'a>,
 }
 
-impl AmbiguousLine {
+impl AmbiguousLine<'_> {
     fn eligible(&self) -> bool {
         self.candidates.len() <= AMBIGUOUS_VALIDATION_LIMIT
     }
@@ -603,15 +823,15 @@ impl AmbiguousLine {
     }
 }
 
-enum PendingStubDecision {
+enum PendingStubDecision<'a> {
     Known(StubRouteDecision),
-    Ambiguous(AmbiguousLine),
+    Ambiguous(AmbiguousLine<'a>),
 }
 
-struct PendingStubRoute {
+struct PendingStubRoute<'a> {
     finding_id: String,
     hidden: bool,
-    decision: PendingStubDecision,
+    decision: PendingStubDecision<'a>,
 }
 
 // One evidence evaluation per file, irrespective of how many displayed rows
@@ -619,10 +839,12 @@ struct PendingStubRoute {
 fn finish_stub_routes(
     root: &Path,
     config: &RiprConfig,
-    plans: Vec<PendingStubRoute>,
+    plans: Vec<PendingStubRoute<'_>>,
     mut classify: impl FnMut(Option<&Path>, &BTreeSet<String>) -> Result<Vec<ClassifiedSeam>, String>,
 ) -> Vec<StubRoute> {
     let mut choices = BTreeMap::<Option<PathBuf>, BTreeSet<String>>::new();
+    // The change that names each seam's old side: the first row that lists it.
+    let mut changes = BTreeMap::<String, OldCondition<'_>>::new();
     for plan in &plans {
         if let PendingStubDecision::Ambiguous(line) = &plan.decision
             && line.eligible()
@@ -631,6 +853,9 @@ fn finish_stub_routes(
                 .entry(line.file.clone())
                 .or_default()
                 .extend(line.candidates.iter().cloned());
+            for id in &line.candidates {
+                changes.entry(id.clone()).or_insert(line.old);
+            }
         }
     }
     let by_file: BTreeMap<_, _> = choices
@@ -644,9 +869,10 @@ fn finish_stub_routes(
             for entry in inventory {
                 let id = entry.seam.id().as_str();
                 if ids.contains(id) {
+                    let old = changes.get(id).copied().unwrap_or(OldCondition::Unstated);
                     outcomes
                         .entry(id.to_owned())
-                        .or_insert_with(|| seam_stub_outcome(root, config, &entry));
+                        .or_insert_with(|| seam_stub_outcome(root, config, &entry, old));
                 }
             }
             Some((file, outcomes))
@@ -706,7 +932,7 @@ fn stub_route_for_finding(
     let plan = PendingStubRoute {
         finding_id: finding.id.clone(),
         hidden: false,
-        decision: plan_stub_decision(root, config, finding, false, seam_index)?,
+        decision: plan_stub_decision(root, config, finding, None, false, seam_index)?,
     };
     finish_stub_routes(root, config, vec![plan], |file, ids| {
         classify_stub_choices(root, config, file, ids)
@@ -782,7 +1008,15 @@ pub(crate) fn stub_selector(
     let ambiguous = root.is_some_and(|root| {
         let config = crate::config::load_for_root(root).unwrap_or_default();
         matches!(
-            resolve_at_location(root, &config, &file, line, Some(family), &mut None),
+            resolve_at_location(
+                root,
+                &config,
+                &file,
+                line,
+                Some(family),
+                &mut None,
+                OldCondition::Unstated,
+            ),
             Err(TestStubError::Ambiguous { .. })
         )
     });
@@ -820,7 +1054,7 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
     let config = crate::config::load_for_root(root).unwrap_or_default();
     let mut index = None;
     match stub_route_for_finding(root, &config, finding, &mut index).map(|route| route.decision) {
-        Some(StubRouteDecision::SeamStub { seam_id }) => StubRouteSeamChoice::SeamId(seam_id),
+        Some(StubRouteDecision::SeamStub { seam_id, .. }) => StubRouteSeamChoice::SeamId(seam_id),
         Some(StubRouteDecision::Ambiguous { .. } | StubRouteDecision::Withheld { .. }) => {
             StubRouteSeamChoice::Unrunnable
         }
@@ -835,7 +1069,15 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
             // from an ambiguous line; re-ask the `--at` resolver.
             let ambiguous = stub_route_location(finding, root).is_some_and(|(file, line, kind)| {
                 matches!(
-                    resolve_at_location(root, &config, &file, line, Some(kind), &mut index),
+                    resolve_at_location(
+                        root,
+                        &config,
+                        &file,
+                        line,
+                        Some(kind),
+                        &mut index,
+                        OldCondition::Unstated,
+                    ),
                     Err(TestStubError::Ambiguous { .. })
                 )
             });
@@ -851,75 +1093,119 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
 /// The route decision for one finding, from the resolver
 /// `ripr agent stub --at` runs. `None` when the finding gets no route or the
 /// resolver finds no seam there; nothing is printed then.
-fn plan_stub_decision(
-    root: &Path,
+fn plan_stub_decision<'a>(
+    root: &'a Path,
     config: &RiprConfig,
-    finding: &Finding,
+    finding: &'a Finding,
+    changed: Option<&'a ChangedLineIndex>,
     hidden: bool,
     seam_index: &mut Option<analysis::FileSeamIndex>,
-) -> Option<PendingStubDecision> {
+) -> Option<PendingStubDecision<'a>> {
+    let old = OldCondition::of_finding(root, finding, changed);
     let (file, line, kind) = stub_route_location(finding, root)?;
     if hidden {
         // Hidden rows offer only syntax ambiguities from a single scoped file.
         analysis::seam_kind_for_probe_family(kind)?;
         scoped_file(root, &file)?;
     } else if let Some(name) = finding.probe.changed_const_name() {
-        return const_consumer_route(root, config, &file, line, name, seam_index)
+        return const_consumer_route(root, config, &file, line, name, seam_index, old)
             .map(PendingStubDecision::Known);
     }
-    let mut resolution =
-        match resolve_at_location(root, config, &file, line, Some(kind), seam_index) {
+    let resolution =
+        match resolve_at_location(root, config, &file, line, Some(kind), seam_index, old) {
             Ok(resolution) if !hidden => resolution,
             Err(TestStubError::Ambiguous { message, seam_ids }) if !seam_ids.is_empty() => {
-                return Some(PendingStubDecision::Ambiguous(ambiguous_line(
-                    root,
-                    config,
-                    &file,
-                    &finding.probe.expression,
-                    message,
-                    seam_ids,
-                    seam_index,
-                )));
+                return Some(PendingStubDecision::Ambiguous(AmbiguousLine {
+                    old,
+                    ..ambiguous_line(
+                        root,
+                        config,
+                        &file,
+                        &finding.probe.expression,
+                        message,
+                        seam_ids,
+                        seam_index,
+                    )
+                }));
             }
             _ => return None,
         };
-    // #10683: `agent stub` refuses a weak-oracle boundary seam (an existing
-    // test already reaches it); never advertise a stub command it will refuse.
-    // #8547: the guidance producer only accepts PredicateBoundary. The
-    // --kind resolver above selects that same mapped seam kind, so other
-    // families cannot gain this pointer from a full-workspace inventory.
-    // Keep the explicit stub command's lookup: it also discloses grip class.
-    if resolution.weak_oracle_guidance.is_none()
-        && analysis::seam_kind_for_probe_family(kind) == Some(SeamKind::PredicateBoundary)
-    {
-        resolution.weak_oracle_guidance =
-            inventory_entry_facts(root, config, &file, &resolution.seam_id)
-                .and_then(|(_, guidance)| guidance);
-    }
+    let mut resolution =
+        reuse_classified_at_entry(root, config, &file, Some(kind), resolution, old);
+    // #10683: the classified reuse above retains weak-oracle guidance and
+    // refreshes it from a complete file inventory, including a second,
+    // stronger observer. Never advertise a stub command it will refuse.
     if let Some(guidance) = resolution.weak_oracle_guidance.take() {
         return Some(PendingStubDecision::Known(StubRouteDecision::WeakOracle {
             guidance,
         }));
     }
+    // #21814: with the old condition unread, the new boundary may pass on
+    // both versions, so `check` names the command without a value.
+    let preview = |stub: &RustTestStub| {
+        if resolution.old_condition_unknown {
+            StubPreview::default()
+        } else {
+            StubPreview::of(stub)
+        }
+    };
     let decision = match resolution.outcome {
         // `--at` stubs the nearest gap when the finding's line holds none
         // (#6298). Print the line that stub is for, and only when asking for
         // that line resolves to the same seam, so the command shown is the
         // command that produces the stub it promises (#8444).
-        Ok(_) if resolution.at_note.is_some() => {
+        // #20570: the nearest gap can be an unchanged line the tests already
+        // check (rust-hex: a changed `val(..)?` call routed to the
+        // `return Err(OddLength)` above it). A stub for it passes on the old
+        // and the new code alike, so name that instead of offering it.
+        Ok(_)
+            if resolution.at_note.is_some()
+                && resolution.grip_class == Some(SeamGripClass::StronglyGripped)
+                && !same_code(&resolution.seam_expression, &finding.probe.expression) =>
+        {
+            StubRouteDecision::Refused {
+                reason: checked_neighbor_reason(&file, resolution.seam_line),
+            }
+        }
+        Ok(ref stub) if resolution.at_note.is_some() => {
             let seam_line = verified_seam_line(root, config, &file, kind, &resolution, seam_index)?;
             StubRouteDecision::Stub {
                 file,
                 line: seam_line,
                 kind,
+                preview: preview(stub),
+                was: stub.replaced_condition.clone(),
             }
         }
-        Ok(_) => StubRouteDecision::Stub { file, line, kind },
+        Ok(ref stub) => StubRouteDecision::Stub {
+            file,
+            line,
+            kind,
+            preview: preview(stub),
+            was: stub.replaced_condition.clone(),
+        },
         Err(refusal) => StubRouteDecision::Refused {
             reason: refusal.reason().to_string(),
         },
     };
     Some(PendingStubDecision::Known(decision))
+}
+
+/// Whether one of two expressions contains the other, whitespace aside: a
+/// changed payload line inside a split `return Err(..)` and the seam for that
+/// return are the same code, not neighbors.
+fn same_code(seam: &str, changed: &str) -> bool {
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    let (seam, changed) = (squeezed(seam), squeezed(changed));
+    seam.contains(&changed) || changed.contains(&seam)
+}
+
+/// Why `check` offers no stub when the changed line holds no stub target and
+/// the nearest one in the function is already discriminated by tests.
+fn checked_neighbor_reason(file: &str, seam_line: usize) -> String {
+    format!(
+        "the changed line has no spot a stub can target, and the nearest one in this function ({file}:{seam_line}) is one existing tests already appear to check, so a stub there would not check your change"
+    )
 }
 
 /// The line to print for a substituted `--at` resolution: the seam's own line,
@@ -935,7 +1221,8 @@ fn verified_seam_line(
     seam_index: &mut Option<analysis::FileSeamIndex>,
 ) -> Option<usize> {
     let seam_line = resolution.seam_line;
-    resolve_at_location(root, config, file, seam_line, Some(kind), seam_index)
+    let old = OldCondition::Unstated;
+    resolve_at_location(root, config, file, seam_line, Some(kind), seam_index, old)
         .is_ok_and(|exact| exact.seam_id == resolution.seam_id && exact.at_note.is_none())
         .then_some(seam_line)
 }
@@ -958,6 +1245,7 @@ fn const_consumer_route(
     const_line: usize,
     name: &str,
     seam_index: &mut Option<analysis::FileSeamIndex>,
+    old: OldCondition<'_>,
 ) -> Option<StubRouteDecision> {
     let source = std::fs::read_to_string(root.join(file)).ok()?;
     let lines = source.lines().collect::<Vec<_>>();
@@ -1011,12 +1299,13 @@ fn const_consumer_route(
         }
         for kind in CONSUMER_KINDS {
             let Ok(resolution) =
-                resolve_at_location(root, config, file, line, Some(kind), seam_index)
+                resolve_at_location(root, config, file, line, Some(kind), seam_index, old)
             else {
                 continue;
             };
             match resolution.outcome {
-                Ok(_) => {
+                Ok(ref stub) => {
+                    let was = stub.replaced_condition.clone();
                     // The reference line may not hold the seam; print the
                     // seam's own line, or skip a consumer that cannot be
                     // reproduced exactly (#8444).
@@ -1033,6 +1322,12 @@ fn const_consumer_route(
                         file: file.to_string(),
                         line: stub_line,
                         kind,
+                        // This resolution is shape-only. The printed
+                        // command also consults the classified entry and
+                        // can place the stub where a private constant is
+                        // not nameable, so no input is promised (#20283).
+                        preview: StubPreview::default(),
+                        was,
                     });
                 }
                 Err(refusal) => {
@@ -1236,6 +1531,31 @@ pub(crate) fn check_stub_routes(
     let Ok(config) = crate::config::load_for_root(root) else {
         return Vec::new();
     };
+    // Every complete-workspace lookup below (entry facts, stub choices)
+    // reads the same corpus: build its index once for the whole pass.
+    analysis::with_shared_complete_preparation(|| {
+        stub_routes_for_subjects(
+            root,
+            &config,
+            selected,
+            hidden,
+            output
+                .analysis_outcome
+                .as_ref()
+                .and_then(|outcome| outcome.changed_lines.as_ref()),
+            seam_index,
+        )
+    })
+}
+
+fn stub_routes_for_subjects(
+    root: &Path,
+    config: &RiprConfig,
+    selected: Option<&Finding>,
+    hidden: Vec<&Finding>,
+    changed: Option<&ChangedLineIndex>,
+    seam_index: &mut Option<analysis::FileSeamIndex>,
+) -> Vec<StubRoute> {
     let plans = selected
         .into_iter()
         .map(|finding| (finding, false))
@@ -1248,12 +1568,12 @@ pub(crate) fn check_stub_routes(
             Some(PendingStubRoute {
                 finding_id: finding.id.clone(),
                 hidden,
-                decision: plan_stub_decision(root, &config, finding, hidden, seam_index)?,
+                decision: plan_stub_decision(root, config, finding, changed, hidden, seam_index)?,
             })
         })
         .collect();
-    let routes = finish_stub_routes(root, &config, plans, |file, ids| {
-        classify_stub_choices(root, &config, file, ids)
+    let routes = finish_stub_routes(root, config, plans, |file, ids| {
+        classify_stub_choices(root, config, file, ids)
     });
     // `ripr check` runs this lookup under what is left of its time budget. A
     // stub's syntax can resolve while the existing-test lookup behind it
@@ -1266,31 +1586,130 @@ pub(crate) fn check_stub_routes(
     routes
 }
 
-/// Whether the finding's expression is still on disk in the function the
-/// resolver will search (the finding line alone outside a function). A
-/// `--diff` patch (a file or stdin) can disagree with the checkout, and a
-/// removed-only finding names text the disk no longer holds; the resolver
-/// reads the disk, so either would route to a seam the finding never named.
-/// The function, not the exact line, is the scope because hunk headers can
-/// be off by a line while the text is the same; whitespace is ignored so a
-/// multi-line expression still matches.
+/// Whether the finding's expression is still written on disk where the
+/// resolver will look. A `--diff` patch (a file or stdin) can disagree with
+/// the checkout, and a removed-only finding names text the disk no longer
+/// holds; the resolver reads the disk, so either would route to a seam the
+/// finding never named.
+///
+/// After whitespace normalization at token boundaries, the expression must
+/// equal one syntax node at the finding's line or a neighbor (hunk headers
+/// can be one line off), or open one of those lines (a finding expression is
+/// often a line fragment such as `None =>` or `if x > 3 {`). Never a
+/// substring of the owner function: `n > cap` is not `n > capacity`, `a > 10`
+/// neither is a node of nor opens `b - a > 10`, and the same text on a
+/// distant line of the function does not vouch for this one (#17996,
+/// #6689 item 8).
 fn finding_text_is_on_disk(root: &Path, file: &str, line: usize, expression: &str) -> bool {
-    let squash = |text: &str| text.split_whitespace().collect::<String>();
-    let wanted = squash(expression);
+    let wanted = normalize_tokens(expression);
     if wanted.is_empty() || line == 0 {
         return false;
     }
     let Ok(source) = std::fs::read_to_string(root.join(file)) else {
         return false;
     };
-    let (start, end) = owner_fn_line_span(&source, line).unwrap_or((line, line));
-    let scope = source
-        .lines()
-        .skip(start.saturating_sub(1))
-        .take(end.saturating_sub(start) + 1)
-        .collect::<Vec<_>>()
-        .join(" ");
-    squash(&scope).contains(&wanted)
+    // An expression read off a list element or statement keeps its trailing
+    // `,` or `;`, which an expression node does not.
+    let bare = wanted.trim_end_matches([',', ';']);
+    if analysis::syntax_node_texts_near_line(&source, line).is_some_and(|nodes| {
+        nodes.iter().any(|node| {
+            let node = normalize_tokens(node);
+            node == wanted || node == bare
+        })
+    }) {
+        return true;
+    }
+    let lines = source.lines().collect::<Vec<_>>();
+    let span = expression.lines().count().max(1);
+    [line.saturating_sub(1).max(1), line, line + 1]
+        .into_iter()
+        .filter_map(|start| lines.get(start - 1..start - 1 + span))
+        .any(|window| opens_with_tokens(&normalize_tokens(&window.join(" ")), &wanted))
+}
+
+/// Whether normalized `text` starts with normalized `wanted` and the match
+/// ends where the expression ends. A fragment that itself ends in an opener
+/// or separator (`if x > 3 {`, `None =>`, `f(`) may be followed by anything;
+/// otherwise the rest of the line must be empty or start with a closer,
+/// separator, `=>` or a comment. So `n > cap` does not open `n > capacity`,
+/// `n >` does not open `n >= cap`, and `a > 10` opens neither `a > 10 + b`,
+/// `a > 10.5` nor `a > 10.max(b)` (#17996).
+fn opens_with_tokens(text: &str, wanted: &str) -> bool {
+    let Some(rest) = text.strip_prefix(wanted) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let fragment_is_open = ["{", "=>", ",", ";", "(", "["]
+        .iter()
+        .any(|end| wanted.ends_with(end))
+        || wanted
+            .strip_suffix("else")
+            .is_some_and(|head| !head.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+    if fragment_is_open {
+        return !(wanted.ends_with("else")
+            && rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+    }
+    [";", ",", ")", "]", "}", "{", "=>", "//", "/*"]
+        .iter()
+        .any(|end| rest.starts_with(end))
+}
+
+/// `text` with each whitespace run dropped, except where it separates two
+/// identifier characters (`let x`, `a as u8`), where it stays one space so
+/// `a b` and `ab` differ. String, raw-string and character literals are
+/// copied byte for byte, so `x == "a  b"` and `x == "a b"` stay different
+/// (#17996).
+fn normalize_tokens(text: &str) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let chars = text.chars().collect::<Vec<_>>();
+    let mut out = String::new();
+    let mut pending_space = false;
+    let mut index = 0;
+    while let Some(&c) = chars.get(index) {
+        if c.is_whitespace() {
+            pending_space = true;
+            index += 1;
+            continue;
+        }
+        if pending_space && is_word(c) && out.chars().next_back().is_some_and(is_word) {
+            out.push(' ');
+        }
+        pending_space = false;
+        let literal_end = raw_string_end(&chars, index)
+            .or_else(|| string_literal_end(&chars, index))
+            .or_else(|| char_literal_end(&chars, index));
+        match literal_end {
+            Some(end) => {
+                out.extend(chars.get(index..end).unwrap_or_default());
+                index = end;
+            }
+            None => {
+                out.push(c);
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The exclusive end of an ordinary string literal (`"…"`, `b"…"`) whose
+/// opening `"` is at `at`, running to the end of the text when it never
+/// closes.
+fn string_literal_end(chars: &[char], at: usize) -> Option<usize> {
+    if chars.get(at) != Some(&'"') {
+        return None;
+    }
+    let mut index = at + 1;
+    while let Some(&c) = chars.get(index) {
+        match c {
+            '\\' => index += 2,
+            '"' => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    Some(chars.len())
 }
 
 /// Byte offset of the start of a 1-based `line` in `source`.
@@ -1374,7 +1793,10 @@ fn return_value_direct_at_probe_line(
         at_note: None,
         next_repair: None,
         seam_line: line,
+        seam_expression: expression.to_string(),
         weak_oracle_guidance: None,
+        old_condition_unknown: false,
+        was_scope: None,
     })
 }
 
@@ -1394,6 +1816,7 @@ fn resolve_at(
     file: &str,
     line: usize,
     kind: Option<AtKind<'_>>,
+    old: OldCondition<'_>,
 ) -> Result<TestStubResolution, TestStubError> {
     // An empty list says nothing about its source; only the `--kind` path
     // gathers shape candidates, so without a kind it was a gap list.
@@ -1426,7 +1849,10 @@ fn resolve_at(
     let Some(first) = in_file.first() else {
         // Name the parse failure: a file ripr cannot parse has no seams,
         // which is a static limit, not evidence that nothing changed.
-        let unparsed = std::fs::read_to_string(root.join(file))
+        // Read the path the lookup scoped to: the raw `--at` text can differ
+        // from it (`src\lib.rs`, `./src/lib.rs`, a `%`-encoded name).
+        let read_path = scoped_file(root, file).unwrap_or_else(|| PathBuf::from(file));
+        let unparsed = std::fs::read_to_string(root.join(read_path))
             .is_ok_and(|source| !analysis::rust_source_parses_cleanly(&source));
         let why = if unparsed {
             "; the file did not parse cleanly as current-edition Rust, so ripr has no seams for it"
@@ -1459,7 +1885,22 @@ fn resolve_at(
     if return_value_exact_line {
         candidates.retain(|candidate| candidate.seam().display_line() == line);
     }
-    candidates.sort_by_key(|candidate| candidate.seam().display_line().abs_diff(line));
+    // A seam's `display_line` is where its expression starts, while `--at`
+    // names the changed line. A predicate written across two lines starts on
+    // the first one, so the seam that *contains* the named line is the one
+    // the finding means, and a seam that merely starts there is not (#18472).
+    let contains_named_line = |candidate: &AtCandidate<'_>| {
+        candidate
+            .seam()
+            .span()
+            .is_some_and(|span| span.start_line < line && line <= span.end_line)
+    };
+    candidates.sort_by_key(|candidate| {
+        (
+            !contains_named_line(candidate),
+            candidate.seam().display_line().abs_diff(line),
+        )
+    });
     // A single-file parse lists every seam, not only the reported gaps, so
     // two disjoint seams of one kind that rank equally (`a > 10 && b > 20`)
     // cannot be told apart by `--at` and `--kind`. Picking the first could
@@ -1471,6 +1912,7 @@ fn resolve_at(
         let rank = |candidate: &AtCandidate<'_>| {
             (
                 candidate.seam().kind(),
+                !contains_named_line(candidate),
                 candidate.seam().display_line().abs_diff(line),
             )
         };
@@ -1480,6 +1922,25 @@ fn resolve_at(
                     .filter(|candidate| rank(candidate) == rank(lead)),
             )
             .map(|candidate| candidate.seam())
+            .collect::<Vec<_>>();
+        // A one-line compound condition also has a seam for the whole
+        // condition, starting where its first operand starts (#16996). It
+        // encloses that operand's seam, so it is not another disjoint choice:
+        // the line still holds one seam per operand, and naming the whole
+        // condition would let a choice skip the operand the change touched.
+        // Drop only such same-origin enclosing seams; a nested seam that
+        // starts elsewhere keeps its existing treatment.
+        let tied = tied
+            .iter()
+            .copied()
+            .filter(|outer| {
+                !tied.iter().any(|inner| {
+                    inner.id() != outer.id()
+                        && inner.byte_offset() == outer.byte_offset()
+                        && inner.expression().len() < outer.expression().len()
+                        && seam_spans_nest(outer, inner)
+                })
+            })
             .collect::<Vec<_>>();
         let disjoint = tied.iter().enumerate().any(|(index, a)| {
             tied[index + 1..]
@@ -1508,17 +1969,28 @@ fn resolve_at(
     let mut first_refusal = None;
     for candidate in candidates.iter().copied() {
         let seam_line = candidate.seam().display_line();
-        let mut resolution = candidate.resolution(root, config, source.clone());
+        let mut resolution = candidate.resolution(root, config, source.clone(), old);
         // A finding line is the changed line, which need not hold a gap of
         // its own; when the stub is for a different line, say so (#6298).
         // `return_value` keeps only on-line candidates (#8444 item 2).
-        if !return_value_exact_line && seam_line != line {
+        let on_named_line = seam_line == line || contains_named_line(&candidate);
+        if !return_value_exact_line && !on_named_line {
             resolution.at_note = Some(format!(
                 "note: {file}:{line} has no stubbable gap; this stub is for the nearest one in `{}`, {file}:{seam_line}",
                 resolution.owner
             ));
         }
-        if resolution.outcome.is_ok() {
+        // An exact predicate selector has enough evidence to explain why its
+        // input cannot distinguish the operators. A different line's stub
+        // would discard that answer and write a test for a different predicate.
+        if resolution.outcome.is_ok()
+            || ((kind.is_some() || matches!(old, OldCondition::Stated(_)))
+                && on_named_line
+                && resolution
+                    .outcome
+                    .as_ref()
+                    .is_err_and(|refusal| TestStubRefusal::INDISTINGUISHABLE.contains(refusal)))
+        {
             return Ok(resolution);
         }
         first_refusal.get_or_insert(resolution);
@@ -1577,13 +2049,18 @@ fn seam_spans_nest(outer: &RepoSeam, inner: &RepoSeam) -> bool {
             <= outer.byte_offset() + outer.expression().len()
 }
 
+/// The owner file as the seam index reads it (BOM dropped, `\r\n` read as
+/// `\n`), so seam byte offsets land on the text they name in a CRLF
+/// checkout too (#14230). [`write_test_stub`] maps offsets back to bytes.
 fn read_owner_source(root: &Path, seam: &RepoSeam) -> Result<String, TestStubError> {
-    std::fs::read_to_string(root.join(seam.file())).map_err(|error| {
-        TestStubError::Operational(format!(
-            "failed to read {}: {error}; check that the file still exists and is readable, then rerun",
-            seam.file().display()
-        ))
-    })
+    std::fs::read_to_string(root.join(seam.file()))
+        .map(|raw| analysis::rust_source_text(raw.as_bytes()).text.into_owned())
+        .map_err(|error| {
+            TestStubError::Operational(format!(
+                "failed to read {}: {error}; check that the file still exists and is readable, then rerun",
+                seam.file().display()
+            ))
+        })
 }
 
 fn resolution_for(
@@ -1591,8 +2068,11 @@ fn resolution_for(
     config: &RiprConfig,
     entry: &ClassifiedSeam,
     source: String,
+    old: OldCondition<'_>,
 ) -> TestStubResolution {
-    let outcome = rust_test_stub_for_classified_seam(root, entry, &source);
+    let side = old.side(&entry.seam, &source);
+    let outcome = rust_test_stub_for_classified_seam(root, entry, &source, was_of(&side));
+    let was_scope = was_of(&side).and_then(|was| was_scope(&entry.seam, &source, was));
     let next_repair = outcome
         .as_ref()
         .ok()
@@ -1606,7 +2086,10 @@ fn resolution_for(
         at_note: None,
         next_repair,
         seam_line: entry.seam.display_line(),
+        seam_expression: entry.seam.expression().to_string(),
         weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry),
+        old_condition_unknown: side == OldSide::Unknown,
+        was_scope,
     }
 }
 
@@ -1691,7 +2174,8 @@ pub(crate) fn check_reading_of_gripped_stub_seam(
     else {
         return CheckReadingOfGrippedSeam::Stands;
     };
-    let Some(files) = super::task_first::live_check_diff_files_touching(root, None, &location.file)
+    let Some(change) =
+        super::task_first::live_check_diff_files_touching(root, None, &location.file)
     else {
         return CheckReadingOfGrippedSeam::Stands;
     };
@@ -1709,26 +2193,27 @@ pub(crate) fn check_reading_of_gripped_stub_seam(
     if entry.class != SeamGripClass::StronglyGripped {
         return CheckReadingOfGrippedSeam::Stands;
     }
-    super::task_first::check_reading_of_gripped_seam_on_change(
+    super::task_first::check_reading_of_gripped_seam(
         root,
         None,
         config,
         entry,
         &scoped.classified,
-        &files,
+        change,
     )
 }
 
-/// Inventory class for a seam selected from a file parse (`--at --kind`).
+/// Classified entry for a seam selected from a file parse (`--at --kind`).
 /// Classification is not used to pick the seam (#5471); this lookup is
-/// disclosure only, plus the weak-oracle pointer (#10683). A failed or empty
-/// inventory leaves `None`.
+/// reused for placement and repair-route guards after successful selection,
+/// as well as disclosure and the weak-oracle pointer (#10683). A failed or
+/// empty inventory leaves `None` and cannot establish a repair route.
 fn inventory_entry_facts(
     root: &Path,
     config: &RiprConfig,
     file: &str,
     seam_id: &str,
-) -> Option<(SeamGripClass, Option<String>)> {
+) -> Option<ClassifiedSeam> {
     #[cfg(test)]
     INVENTORY_ENTRY_FACTS_CALLS.with(|count| count.set(count.get() + 1));
     #[cfg(test)]
@@ -1750,7 +2235,7 @@ fn inventory_entry_facts(
         .classified
         .iter()
         .find(|entry| entry.seam.id().as_str() == seam_id)
-        .map(|entry| (entry.class, super::task_first::weak_oracle_guidance(entry)))
+        .cloned()
 }
 
 /// Exact or path-suffix match in either direction, after normalizing
@@ -1788,22 +2273,37 @@ pub(crate) fn write_test_stub(
     stub: &RustTestStub,
 ) -> Result<PathBuf, String> {
     let relative = stub.placement.file();
-    let path = root.join(relative);
     // A committed `tests -> /elsewhere` link must not redirect the write or
-    // the directory creation below (#11477 item 4); checked before either.
-    crate::atomic_file::ensure_path_within_root(root, &path, "test stub")?;
+    // the directory creation (#11477 item 4), and neither may a directory
+    // swapped for a link after that check (#6688): the parent is opened once
+    // inside the root and every later step goes through that handle.
+    let create_parents = matches!(stub.placement, TestStubPlacement::NewIntegrationFile { .. });
+    let target =
+        crate::atomic_file::ContainedFile::open(root, relative, create_parents, "test stub")?;
+    let read_current = || {
+        target.read_to_string().map_err(|error| {
+            format!(
+                "failed to read {}: {error}; check that the file still exists and is readable, then rerun",
+                target.display()
+            )
+        })
+    };
+    let failed_write =
+        |error: std::io::Error| format!("failed to write test stub {}: {error}", target.display());
     match &stub.placement {
         TestStubPlacement::ExistingInlineModule { offset, .. }
         | TestStubPlacement::NewInlineModule { offset, .. } => {
-            let current = std::fs::read_to_string(&path)
-                .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
-            if current != resolution.source {
+            let current = read_current()?;
+            if analysis::rust_source_text(current.as_bytes()).text != resolution.source {
                 return Err(format!(
                     "{} changed after the stub was computed; rerun `ripr agent stub`",
                     relative.display()
                 ));
             }
-            let (head, tail) = current.split_at_checked(*offset).ok_or_else(|| {
+            // `offset` is in the index's reading; splice at the same place in
+            // the bytes on disk, past any BOM and `\r` the reading dropped.
+            let raw_offset = analysis::rust_source_raw_offset(current.as_bytes(), *offset);
+            let (head, tail) = current.split_at_checked(raw_offset).ok_or_else(|| {
                 format!(
                     "stub offset {offset} is outside {}; rerun `ripr agent stub`",
                     relative.display()
@@ -1811,35 +2311,30 @@ pub(crate) fn write_test_stub(
             })?;
             let text = match_line_endings(&stub.text, &current);
             let updated = format!("{head}{text}{tail}");
-            crate::atomic_file::write(&path, updated.as_bytes(), "test stub")?;
+            target.replace(updated.as_bytes()).map_err(failed_write)?;
         }
         TestStubPlacement::ExistingIntegrationFile { .. } => {
-            let current = std::fs::read_to_string(&path)
-                .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
+            let current = read_current()?;
             let separator = if current.ends_with('\n') || current.is_empty() {
                 ""
+            } else if is_predominantly_crlf(&current) {
+                "\r\n"
             } else {
                 "\n"
             };
-            let updated = format!("{current}{separator}{}", stub.text);
-            crate::atomic_file::write(&path, updated.as_bytes(), "test stub")?;
+            let text = match_line_endings(&stub.text, &current);
+            let updated = format!("{current}{separator}{text}");
+            target.replace(updated.as_bytes()).map_err(failed_write)?;
         }
         TestStubPlacement::NewIntegrationFile { .. } => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
+            target
+                .create_new(stub.text.as_bytes())
+                .map_err(|error| {
                     format!(
-                        "failed to create {}: {error}; check permissions on that path, then rerun",
-                        parent.display()
+                        "failed to create {}: {error}; if the file now exists, rerun `ripr agent stub` to append to it",
+                        relative.display()
                     )
                 })?;
-            }
-            crate::atomic_file::create_new(&path, stub.text.as_bytes()).map_err(|error| {
-                let error = match error {
-                    crate::atomic_file::CreateNewError::Staging(error)
-                    | crate::atomic_file::CreateNewError::Link(error) => error,
-                };
-                format!("failed to create {}: {error}", relative.display())
-            })?;
         }
     }
     Ok(relative.to_path_buf())
@@ -1872,8 +2367,9 @@ pub(crate) fn revalidate_already_present_stub(
     root: &Path,
     config: &RiprConfig,
     selector: &TestStubSelector,
+    was: Option<&str>,
 ) -> Result<AlreadyPresentRevalidation, String> {
-    let fresh = resolve_test_stub(root, config, selector).map_err(|error| match error {
+    let fresh = resolve_test_stub_replacing(root, config, selector, was).map_err(|error| match error {
         TestStubError::Operational(message)
         | TestStubError::NotFound(message)
         | TestStubError::Ambiguous { message, .. }
@@ -1898,26 +2394,44 @@ pub(crate) fn revalidate_already_present_stub(
 /// is predominantly CRLF with CRLF breaks so the write does not leave mixed
 /// line endings behind.
 fn match_line_endings(text: &str, file: &str) -> String {
-    let crlf = file.matches("\r\n").count();
-    let lf = file.matches('\n').count();
-    if crlf > 0 && crlf * 2 > lf {
+    if is_predominantly_crlf(file) {
         text.replace("\r\n", "\n").replace('\n', "\r\n")
     } else {
         text.to_string()
     }
 }
 
+/// Whether most line breaks in `file` are CRLF (#17162).
+fn is_predominantly_crlf(file: &str) -> bool {
+    let crlf = file.matches("\r\n").count();
+    let lf = file.matches('\n').count();
+    crlf > 0 && crlf * 2 > lf
+}
+
 /// The root-relative manifest of the Cargo package that will own the stub:
 /// the nearest `Cargo.toml` with a `[package]` table at or above the stub's
 /// file, bounded by `root`. `None` when no package owns it, so no run command
 /// is offered rather than one that would test a different package.
+///
+/// Only a missing manifest continues the walk: one that exists but cannot be
+/// read (oversized, not a regular file, unreadable) ends it with `None`, so a
+/// parent package is never named for a member it does not own.
 pub(crate) fn package_manifest_for(root: &Path, stub: &RustTestStub) -> Option<PathBuf> {
-    stub.placement.file().ancestors().skip(1).find_map(|dir| {
+    for dir in stub.placement.file().ancestors().skip(1) {
         let manifest = dir.join("Cargo.toml");
-        let text = std::fs::read_to_string(root.join(&manifest)).ok()?;
-        let parsed = text.parse::<toml::Table>().ok()?;
-        parsed.contains_key("package").then_some(manifest)
-    })
+        let text = match crate::bounded_input::read_metadata_toml(root.join(&manifest)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        let Ok(parsed) = text.parse::<toml::Table>() else {
+            continue;
+        };
+        if parsed.contains_key("package") {
+            return Some(manifest);
+        }
+    }
+    None
 }
 
 /// The cargo target name that runs the integration file `stub` is placed in:
@@ -1966,7 +2480,7 @@ fn lookup_inner(root: &Path, manifest: &Path, stub: &RustTestStub) -> Option<Tar
     else {
         return Some(Unresolved);
     };
-    let text = std::fs::read_to_string(root.join(manifest)).ok()?;
+    let text = crate::bounded_input::read_metadata_toml(root.join(manifest)).ok()?;
     let parsed = text.parse::<toml::Table>().ok()?;
     let package = parsed.get("package")?.as_table()?;
     let package_dir = manifest.parent().unwrap_or(Path::new(""));
@@ -2075,92 +2589,126 @@ fn lookup_inner(root: &Path, manifest: &Path, stub: &RustTestStub) -> Option<Tar
     Some(Name(inferred.to_string()))
 }
 
-/// The package's effective edition year: its own `edition`, or the workspace
-/// root's `[workspace.package] edition` for `edition.workspace = true`, or 2015
-/// when absent. `None` when it cannot be resolved.
-fn package_edition(root: &Path, manifest: &Path, package: &toml::Table) -> Option<u32> {
-    let parse = |value: &toml::Value| value.as_str()?.trim().parse::<u32>().ok();
-    match package.get("edition") {
-        None => Some(2015),
-        Some(value @ toml::Value::String(_)) => parse(value),
-        Some(toml::Value::Table(table)) if table.get("workspace")?.as_bool()? => {
-            let start = manifest.parent().unwrap_or(Path::new(""));
-            // Cargo reads only one workspace: the explicit `package.workspace`
-            // pointer, else the first ancestor (the manifest's own directory
-            // included) that has a `[workspace]` table. If that workspace has
-            // no `[workspace.package] edition`, the inheritance is invalid.
-            let workspace_manifest = |dir: &Path| -> Option<toml::Table> {
-                crate::bounded_input::read_metadata_toml(root.join(dir).join("Cargo.toml"))
-                    .ok()?
-                    .parse::<toml::Table>()
-                    .ok()
-            };
-            let workspace_dir: PathBuf = match package.get("workspace") {
-                Some(pointer) => {
-                    let pointed = start.join(pointer.as_str()?);
-                    let pointed = pointed.strip_prefix(".").unwrap_or(&pointed);
-                    PathBuf::from(normalize_components(pointed)?)
-                }
-                None => start
-                    .ancestors()
-                    .find(|dir| {
-                        workspace_manifest(dir)
-                            .is_some_and(|parsed| parsed.contains_key("workspace"))
-                    })?
-                    .to_path_buf(),
-            };
-            let parsed = workspace_manifest(&workspace_dir)?;
-            parsed
-                .get("workspace")?
-                .as_table()?
-                .get("package")?
-                .as_table()?
-                .get("edition")
-                .and_then(parse)
-        }
-        Some(_) => None,
-    }
-}
-
-/// `/`-joined components of a relative path with `.` and in-package `..`
-/// resolved lexically; `None` for a `..` that escapes, roots or prefixes.
-fn normalize_components(path: &Path) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::Normal(part) => parts.push(part.to_str()?.to_string()),
-            std::path::Component::CurDir => {}
-            // Lexical `..` stays inside the package or the path is unusable.
-            std::path::Component::ParentDir => {
-                parts.pop()?;
-            }
-            _ => return None,
-        }
-    }
-    Some(parts.join("/"))
-}
-
 /// The command that runs just this test after the stub is in place.
 /// `manifest` is the package manifest as the caller should spell it and
 /// `target` the effective cargo test target from [`integration_target_name`].
 /// `None` when an integration stub's target name is not established: a
 /// command naming the file stem could fail, so none is offered.
+/// The `[[test]]` entry that registers a stub's integration file when
+/// [`integration_target_lookup`] found it `NotRegistered` (#16061): test
+/// auto-discovery is off for the package (edition 2015 with an explicit
+/// `[[test]]`, or `autotests = false`), so Cargo never builds the file until
+/// it is declared. Offered only for a flat `tests/<name>.rs` file whose stem
+/// is a plain target name that no explicit entry already uses; anything else
+/// stays `None`, and the caller keeps its fail-closed line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TestTargetRegistration {
+    /// The target name, the file's stem.
+    pub(crate) name: String,
+    /// The file relative to the package directory, as `path` is written.
+    pub(crate) path: String,
+}
+
+impl TestTargetRegistration {
+    /// The entry as TOML lines, ready to paste into the manifest.
+    pub(crate) fn toml_lines(&self) -> [String; 3] {
+        [
+            "[[test]]".to_string(),
+            format!("name = \"{}\"", self.name),
+            format!("path = \"{}\"", self.path),
+        ]
+    }
+}
+
+pub(crate) fn test_target_registration(
+    root: &Path,
+    manifest: &Path,
+    stub: &RustTestStub,
+) -> Option<TestTargetRegistration> {
+    if integration_target_lookup(root, manifest, stub) != TargetLookup::NotRegistered {
+        return None;
+    }
+    let (TestStubPlacement::NewIntegrationFile { file }
+    | TestStubPlacement::ExistingIntegrationFile { file }) = &stub.placement
+    else {
+        return None;
+    };
+    let package_dir = manifest.parent().unwrap_or(Path::new(""));
+    let relative = normalize_components(file.strip_prefix(package_dir).ok()?)?;
+    let name = relative.strip_prefix("tests/")?.strip_suffix(".rs")?;
+    let plain = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+    if !plain {
+        return None;
+    }
+    let parsed = crate::bounded_input::read_metadata_toml(root.join(manifest))
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()?;
+    let taken = parsed
+        .get("test")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+        .any(|entry| entry.get("name").and_then(toml::Value::as_str) == Some(name));
+    (!taken).then(|| TestTargetRegistration {
+        name: name.to_string(),
+        path: relative.clone(),
+    })
+}
+
+/// `package` adds an explicit `-p` (#17235) for a manifest whose package
+/// Cargo would not select by default: see [`package_outside_default_members`].
 pub(crate) fn run_command(
     manifest: &str,
+    package: Option<&str>,
     stub: &RustTestStub,
     target: Option<&str>,
 ) -> Option<String> {
+    let select = package
+        .map(|package| format!(" -p {}", shell_arg(package)))
+        .unwrap_or_default();
     match &stub.placement {
         TestStubPlacement::NewIntegrationFile { .. }
         | TestStubPlacement::ExistingIntegrationFile { .. } => Some(format!(
-            "cargo test --manifest-path {manifest} --test {} {}",
+            "cargo test --manifest-path {manifest}{select} --test {} {}",
             target?, stub.test_name
         )),
         _ => Some(format!(
-            "cargo test --manifest-path {manifest} {}",
+            "cargo test --manifest-path {manifest}{select} {}",
             stub.test_name
         )),
     }
+}
+
+/// The package name to pass as `-p` when running through `manifest` (#17235).
+/// A manifest that defines both a package and a workspace selects the
+/// workspace's `default-members` when no package is named; if that list
+/// leaves the root package out, a run would not reach the root package's
+/// tests. `None` when Cargo already selects the package (no `[workspace]`,
+/// no `default-members`, or a list that names the root) or when the manifest
+/// cannot be read.
+pub(crate) fn package_outside_default_members(root: &Path, manifest: &Path) -> Option<String> {
+    let parsed = crate::bounded_input::read_metadata_toml(root.join(manifest))
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()?;
+    let name = parsed.get("package")?.as_table()?.get("name")?.as_str()?;
+    let defaults = parsed
+        .get("workspace")?
+        .as_table()?
+        .get("default-members")?
+        .as_array()?;
+    let names_root = defaults.iter().any(|member| {
+        member
+            .as_str()
+            .and_then(|member| normalize_components(Path::new(member)))
+            .is_some_and(|member| member.is_empty())
+    });
+    (!names_root && !name.is_empty()).then(|| name.to_string())
 }
 
 /// The native command that runs one named Rust test in `test_file` (#14320),
@@ -2195,8 +2743,15 @@ pub(crate) fn focused_test_run_command(
         derived_inputs: Vec::new(),
         receiver_setup: None,
         input_setup: None,
+        replaced_condition: None,
     };
-    run_command(&resolved.manifest_arg, &integration, Some(&resolved.target))
+    let package = package_outside_default_members(root, &resolved.manifest);
+    run_command(
+        &resolved.manifest_arg,
+        package.as_deref(),
+        &integration,
+        Some(&resolved.target),
+    )
 }
 
 /// The command that produces a new-test proposal's focused result (#16186):
@@ -2220,7 +2775,7 @@ pub(crate) fn focused_result_run_command(root: &Path, test_file: &str) -> Option
     if !file.exists() && file.with_extension("").join("main.rs").is_file() {
         return None;
     }
-    let text = std::fs::read_to_string(root.join(&resolved.manifest)).ok()?;
+    let text = crate::bounded_input::read_metadata_toml(root.join(&resolved.manifest)).ok()?;
     let parsed = text.parse::<toml::Table>().ok()?;
     let package = parsed.get("package")?.as_table()?.get("name")?.as_str()?;
     if package.is_empty() {
@@ -2263,6 +2818,7 @@ fn focused_integration_target(root: &Path, test_file: &str) -> Option<FocusedInt
         derived_inputs: Vec::new(),
         receiver_setup: None,
         input_setup: None,
+        replaced_condition: None,
     };
     let manifest = package_manifest_for(root, &integration)?;
     let target = match integration_target_lookup(root, &manifest, &integration) {

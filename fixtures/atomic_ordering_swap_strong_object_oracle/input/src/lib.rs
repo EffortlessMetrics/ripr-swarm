@@ -12,6 +12,10 @@ impl Slot {
         self.inner.store(id, Ordering::Release);
     }
 
+    pub fn try_claim(&self, id: usize) -> bool {
+        self.inner.compare_exchange(0, id, Ordering::Release, Ordering::Acquire).is_ok()
+    }
+
     pub fn snapshot(&self) -> Snapshot { Snapshot { owner: self.inner.load(Ordering::Acquire) } }
 }
 
@@ -22,6 +26,13 @@ mod tests {
     fn claims_an_empty_slot() {
         let slot = Slot::new();
         slot.claim(7);
+        assert_eq!(slot.snapshot(), Snapshot { owner: 7 });
+    }
+
+    #[test]
+    fn try_claims_an_empty_slot() {
+        let slot = Slot::new();
+        assert!(slot.try_claim(7));
         assert_eq!(slot.snapshot(), Snapshot { owner: 7 });
     }
 }

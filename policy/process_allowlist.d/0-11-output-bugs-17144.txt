@@ -1,0 +1,4 @@
+crates/ripr/tests/explain_assertions_not_observing.rs|Command::new|1|explain-assertions-not-observing|#16609: runs the built ripr binary's `explain` over a temp copy of a two-module crate to read the discriminate summary; no network or credential operation.
+crates/ripr/tests/explain_assertions_not_observing.rs|use std::process::Command|1|explain-assertions-not-observing|#16609: imports Command only for the bounded binary invocation described above.
+crates/ripr/tests/python_src_layout_verify_confidence.rs|Command::new|1|python-src-layout-verify-confidence|#15619: runs the built ripr binary's `check --format json` over a temp src-layout Python repository to read the verify route confidence; never runs Python; no network or credential operation.
+crates/ripr/tests/python_src_layout_verify_confidence.rs|use std::process::Command|1|python-src-layout-verify-confidence|#15619: imports Command only for the bounded binary invocation described above.

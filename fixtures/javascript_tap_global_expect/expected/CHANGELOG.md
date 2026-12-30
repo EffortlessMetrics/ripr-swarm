@@ -59,3 +59,59 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_tap_global_expect (6)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless javascript_tap_global_expect --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — javascript_tap_global_expect (7)
+
+Reason:
+RIPR-SPEC-0311: the not-ready repair refusal quotes the TypeScript packet reason in plain words (changed-behavior evidence, not probe evidence) (#16326)
+
+Command:
+`cargo xtask goldens bless javascript_tap_global_expect --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — javascript_tap_global_expect (8)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless javascript_tap_global_expect --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — javascript_tap_global_expect (9)
+
+Reason:
+RIPR-SPEC-0085: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless javascript_tap_global_expect --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — javascript_tap_global_expect (10)
+
+Reason:
+RIPR-SPEC-0088: JavaScript preview check JSON states the same top-level canonical_gap_id its repair route uses, so continue can match the gap (#17343)
+
+Command:
+`cargo xtask goldens bless javascript_tap_global_expect --reason "..."`
+
+Updated:
+- `expected/check.json`

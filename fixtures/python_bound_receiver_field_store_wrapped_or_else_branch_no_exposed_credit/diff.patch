@@ -1,0 +1,19 @@
+diff --git a/app/ledger.py b/app/ledger.py
+index 1111111..2222222 100644
+--- a/app/ledger.py
++++ b/app/ledger.py
+@@ -5,12 +5,12 @@ class Ledger:
+     def add(self, amount):
+         self.total += (
+-            amount * 2
++            amount * 3
+         )
+         return amount
+ 
+     def take(self, amount):
+         if amount:
+-            self.total -= amount * 2
++            self.total -= amount * 3
+         else:
+             return self.total
+         return amount

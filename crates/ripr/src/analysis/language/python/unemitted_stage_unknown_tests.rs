@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! #12922: the Python adapter emits `reachable_unrevealed` when every
 //! related test patches the changed owner and `infection_unknown` for an
 //! unmodeled loop boundary behind a strong aligned oracle (both pinned by

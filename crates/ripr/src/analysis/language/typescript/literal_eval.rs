@@ -9,8 +9,15 @@
 //! `Math.floor` / `Math.ceil` / `Math.trunc`, both sides can be evaluated
 //! exactly. Anything else (a free identifier, a call, a non-literal
 //! argument, mixed-type coercion) is unsupported and evaluates to `None`, so
-//! the caller keeps the existing verdict: this evaluator can only withdraw
-//! credit by showing two expressions agree, never grant any.
+//! the caller keeps the existing verdict. Rule 18 uses it only to withdraw
+//! credit by showing two expressions agree. Two rules grant on `Some(false)`
+//! only, when the two sides are shown to differ on the asserted literal
+//! inputs: `returned_value_witness` (#16325) credits a strict exact
+//! assertion, and the #16969 dropped boolean operand rule keeps an `exposed`
+//! verdict; an unsupported expression fails closed for both.
+//!
+//! The case and trim methods of a literal-bound plain ASCII string are folded
+//! too (#17985, `string_methods`).
 //!
 //! `String(x)` and `JSON.stringify(x)` of a literal-bound integer, boolean or
 //! string are also folded (#12296), but only for the built-in globals: a
@@ -25,13 +32,21 @@ use super::*;
 use oxc_ast::ast::{BinaryOperator, LogicalOperator, UnaryOperator};
 
 #[derive(Clone, Debug, PartialEq)]
-enum Val {
+pub(super) enum Val {
     Num(f64),
     Str(String),
     Bool(bool),
+    /// #19680: a literal array; only rule 18's withdrawal reads one
+    /// (`array_methods`).
+    Arr(Vec<Val>),
 }
 
-type Env = Vec<(String, Val)>;
+/// Whether `value` is an array: the readers that grant credit refuse one.
+fn is_array(value: &Val) -> bool {
+    matches!(value, Val::Arr(_))
+}
+
+pub(super) type Env = Vec<(String, Val)>;
 
 /// `Some(true)` when the old and new `return` expressions evaluate to the
 /// same value for the literal `arguments` bound to `params` AND are not
@@ -48,6 +63,45 @@ pub(crate) fn return_expressions_agree(
     params: &[String],
     arguments: &[String],
 ) -> Option<bool> {
+    expressions_agree(
+        file,
+        old_expression,
+        new_expression,
+        params,
+        arguments,
+        false,
+    )
+}
+
+/// [`return_expressions_agree`] that also reads literal arrays and their
+/// `sort` / `toSorted` calls (#19680). Only rule 18's withdrawal uses it:
+/// there `Some(true)` withholds credit, while the readers that keep credit on
+/// `Some(false)` refuse arrays.
+pub(crate) fn return_expressions_agree_over_arrays(
+    file: &Path,
+    old_expression: &str,
+    new_expression: &str,
+    params: &[String],
+    arguments: &[String],
+) -> Option<bool> {
+    expressions_agree(
+        file,
+        old_expression,
+        new_expression,
+        params,
+        arguments,
+        true,
+    )
+}
+
+fn expressions_agree(
+    file: &Path,
+    old_expression: &str,
+    new_expression: &str,
+    params: &[String],
+    arguments: &[String],
+    arrays: bool,
+) -> Option<bool> {
     if params.is_empty() || params.len() != arguments.len() {
         return None;
     }
@@ -63,12 +117,24 @@ pub(crate) fn return_expressions_agree(
         for argument in &arguments {
             let parsed = parse_expression(file, allocator, argument)?;
             values.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values.iter().any(is_array) {
+                return None;
+            }
         }
         let env: Env = params.iter().cloned().zip(values.iter().cloned()).collect();
-        if !same_value(
-            &evaluate(&old.expression, &env, 0)?,
-            &evaluate(&new.expression, &env, 0)?,
-        ) {
+        let (old_value, new_value) = (
+            evaluate(&old.expression, &env, 0)?,
+            evaluate(&new.expression, &env, 0)?,
+        );
+        if !arrays
+            && [&old_value, &new_value]
+                .into_iter()
+                .chain(&values)
+                .any(is_array)
+        {
+            return None;
+        }
+        if !same_value(&old_value, &new_value) {
             return Some(false);
         }
         // The asserted input and its neighbours may sit far from the changed
@@ -102,11 +168,234 @@ pub(crate) fn return_expressions_agree(
                 &values,
                 &constants,
                 kinds,
-            )))
+            ))
+            || string_methods::case_probe_separates(&old.expression, &new.expression, env))
         .then_some(true)
     })
     .ok()
     .flatten()
+}
+
+/// #17759: `Some(true)` when, for the literal `arguments` bound to `params`,
+/// the `condition` selects the `removed` arm of a collapsed conditional
+/// (`selects_when_truthy` names the condition value that does) AND the removed
+/// and the `kept` arm evaluate to different values. `Some(false)` when the
+/// call never enters the removed arm or both arms agree there; `None` when
+/// any part is outside the supported subset. Only an argument that selects
+/// the removed arm can be a witness, so a condition read as a truthy string
+/// or number (`proto ? ..`) is judged on the argument's literal truthiness.
+pub(crate) fn collapsed_arm_differs(
+    file: &Path,
+    arms: (&str, &str, &str),
+    selects_when_truthy: bool,
+    params: &[String],
+    arguments: &[String],
+) -> Option<bool> {
+    if params.is_empty() || params.len() != arguments.len() {
+        return None;
+    }
+    let (condition, removed, kept) = (arms.0.to_string(), arms.1.to_string(), arms.2.to_string());
+    let params = params.to_vec();
+    let arguments = arguments.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let arrays = false;
+        let condition = parse_expression(file, allocator, &condition)?;
+        let removed = parse_expression(file, allocator, &removed)?;
+        let kept = parse_expression(file, allocator, &kept)?;
+        let mut values = Vec::new();
+        for argument in &arguments {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values.iter().any(is_array) {
+                return None;
+            }
+        }
+        let env: Env = params.iter().cloned().zip(values.iter().cloned()).collect();
+        let truthy = match evaluate(&condition.expression, &env, 0)? {
+            Val::Bool(flag) => flag,
+            Val::Num(number) => number != 0.0 && !number.is_nan(),
+            Val::Str(text) => !text.is_empty(),
+            Val::Arr(_) => return None,
+        };
+        if truthy != selects_when_truthy {
+            return Some(false);
+        }
+        Some(!same_value(
+            &evaluate(&removed.expression, &env, 0)?,
+            &evaluate(&kept.expression, &env, 0)?,
+        ))
+    })
+    .ok()
+    .flatten()
+}
+
+/// Whether the literal `arguments` put some comparison of numbers in one of
+/// `expressions` exactly on its boundary: both of its sides evaluate to the
+/// same number (`x + 1 >= 100` at `99`, `Math.floor(x / 2) > 100` at `201`).
+/// There `>` and `>=` give different answers, whatever the sides are made of.
+pub(crate) fn a_comparison_is_on_its_boundary(
+    file: &Path,
+    expressions: [&str; 2],
+    params: &[String],
+    arguments: &[String],
+) -> bool {
+    struct Boundary<'e> {
+        env: &'e Env,
+        found: bool,
+    }
+    impl<'a> oxc_ast_visit::Visit<'a> for Boundary<'_> {
+        fn visit_binary_expression(&mut self, binary: &oxc_ast::ast::BinaryExpression<'a>) {
+            if binary.operator.is_equality() || binary.operator.is_compare() {
+                let sides = [&binary.left, &binary.right].map(|side| evaluate(side, self.env, 0));
+                if let [Some(Val::Num(left)), Some(Val::Num(right))] = sides {
+                    self.found |= left
+                        .partial_cmp(&right)
+                        .is_some_and(std::cmp::Ordering::is_eq);
+                }
+            }
+            oxc_ast_visit::walk::walk_binary_expression(self, binary);
+        }
+    }
+    if params.len() != arguments.len() {
+        return false;
+    }
+    let expressions = expressions.map(str::to_string);
+    let params = params.to_vec();
+    let arguments = arguments.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let mut env = Env::new();
+        for (name, argument) in params.into_iter().zip(&arguments) {
+            let argument = parse_expression(file, allocator, argument)?;
+            env.push((name, evaluate(&argument.expression, &Vec::new(), 0)?));
+        }
+        let mut boundary = Boundary {
+            env: &env,
+            found: false,
+        };
+        for expression in &expressions {
+            let expression = parse_expression(file, allocator, expression)?;
+            oxc_ast_visit::Visit::visit_expression(&mut boundary, &expression.expression);
+        }
+        Some(boundary.found)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// Whether `Math` can only be the built-in object in `source`, with its
+/// functions as they are: every mention outside comments and strings calls a
+/// member or reads a constant (`Math.floor(x)`, `Math.PI`), and nothing names
+/// the global object, `stubGlobal`, `eval` or `with`. `Math.floor = ..` and
+/// `vi.spyOn(Math, "floor")` refuse, and so does a module imported only for
+/// its side effects.
+pub(crate) fn math_is_untouched(source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(source);
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let mut rest = masked.as_str();
+    let mut before = None;
+    while let Some(start) = rest.find(is_word) {
+        if start > 0 {
+            before = rest[..start].trim_end().chars().next_back().or(before);
+        }
+        let tail = &rest[start..];
+        let end = tail.find(|c| !is_word(c)).unwrap_or(tail.len());
+        let after = tail[end..].trim_start();
+        match &tail[..end] {
+            "globalThis" | "global" | "window" | "self" | "eval" | "with" | "Function"
+            | "Reflect" | "stubGlobal" => return false,
+            // A module loaded only for what it does (`import "./patch"`).
+            "import" if after.starts_with(['"', '\'']) => return false,
+            "Math" if before != Some('.') => {
+                let Some(member) = after.strip_prefix('.').map(str::trim_start) else {
+                    return false;
+                };
+                let next = member.trim_start_matches(is_word);
+                let name = &member[..member.len() - next.len()];
+                // A call reads the function, and a constant (`Math.PI`) cannot
+                // be written. Any other use may store one: `Math.floor &&= ..`,
+                // `[Math.floor] = [..]`.
+                let constant = name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                if name.is_empty() || !(constant || next.trim_start().starts_with('(')) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        before = None;
+        rest = &tail[end..];
+    }
+    true
+}
+
+/// Whether a file that is neither the owner's nor the test's may replace a
+/// member of `Math` for the whole run (`Math.floor = ..`,
+/// `Object.assign(Math, ..)`, `vi.spyOn(Math, "floor")`,
+/// `vi.stubGlobal("Math", ..)`), also through a cast or another name for the
+/// object. Reading a member or taking the functions out of it
+/// (`const { floor } = Math`) replaces nothing.
+pub(crate) fn may_replace_math(source: &str) -> bool {
+    if !source.contains("Math") {
+        return false;
+    }
+    // The name in quotes reaches the object through its holder:
+    // `globalThis["Math"]`, `stubGlobal("Math", ..)`.
+    let named_by_holder = ["\"Math\"", "'Math'", "`Math`"].iter().any(|name| {
+        source.match_indices(name).any(|(at, _)| {
+            let before = source[..at].trim_end();
+            if before.ends_with("stubGlobal(") || before.ends_with(")[") {
+                return true;
+            }
+            before.strip_suffix(['[', ',']).is_some_and(|head| {
+                ["globalThis", "global", "window", "self"]
+                    .iter()
+                    .any(|holder| head.trim_end().ends_with(holder))
+            })
+        })
+    });
+    if named_by_holder {
+        return true;
+    }
+    let masked = ts_mask_literals_and_comments(source);
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    masked.match_indices("Math").any(|(at, word)| {
+        let (before, after) = (&masked[..at], &masked[at + word.len()..]);
+        if before.ends_with(is_word) || after.starts_with(is_word) {
+            return false;
+        }
+        let after = after.trim_start();
+        let Some(member) = after.strip_prefix('.') else {
+            let taken_apart = before
+                .trim_end()
+                .strip_suffix('=')
+                .is_some_and(|head| head.trim_end().ends_with('}'));
+            return !taken_apart;
+        };
+        let deleted = before
+            .trim_end()
+            .strip_suffix("delete")
+            .is_some_and(|head| !head.ends_with(is_word));
+        // `(Math.floor) = ..` and `[Math.floor] = [..]` write it too.
+        let next = member
+            .trim_start()
+            .trim_start_matches(is_word)
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '}'));
+        let cast = next
+            .strip_prefix("as")
+            .is_some_and(|rest| !rest.starts_with(is_word));
+        deleted || cast || is_assignment(next)
+    })
+}
+
+/// Whether `code` starts with an operator that writes what stands before it.
+fn is_assignment(code: &str) -> bool {
+    let operator = code
+        .find(|c: char| !"+-*/%&|^?<>=".contains(c))
+        .map_or(code, |end| &code[..end]);
+    matches!(operator, "++" | "--")
+        || operator.ends_with('=') && !matches!(operator, "==" | "===" | "<=" | ">=")
 }
 
 /// The numbers the old and the new `return` expression evaluate to for the
@@ -127,12 +416,16 @@ pub(crate) fn return_expression_numbers(
     let params = params.to_vec();
     let arguments = arguments.to_vec();
     parse_on_worker(file, "", move |file, _source, allocator| {
+        let arrays = false;
         let old = parse_expression(file, allocator, &old)?;
         let new = parse_expression(file, allocator, &new)?;
         let mut values = Vec::new();
         for argument in &arguments {
             let parsed = parse_expression(file, allocator, argument)?;
             values.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values.iter().any(is_array) {
+                return None;
+            }
         }
         let env: Env = params.iter().cloned().zip(values).collect();
         match (
@@ -147,9 +440,171 @@ pub(crate) fn return_expression_numbers(
     .flatten()
 }
 
+fn materialize_arguments(
+    params: &[String],
+    call_arguments: &[String],
+    defaults: &[Option<String>],
+) -> Option<Vec<String>> {
+    if params.len() != defaults.len() {
+        return None;
+    }
+    let mut materialized = Vec::with_capacity(params.len());
+    for (index, _param) in params.iter().enumerate() {
+        if index < call_arguments.len() {
+            if call_arguments[index].trim() == "undefined" {
+                materialized.push(defaults.get(index)?.clone()?);
+            } else {
+                materialized.push(call_arguments[index].clone());
+            }
+        } else {
+            materialized.push(defaults.get(index)?.clone()?);
+        }
+    }
+    Some(materialized)
+}
+
+/// `Some(true)` when materializing omitted parameters with the old vs new
+/// default initializers makes the unchanged `return_expression` evaluate to
+/// different values and exactly one equals `expected` (#17065). `None` when
+/// any position lacks a known default or evaluation is unsupported.
+pub(crate) fn expected_literal_splits_default_versions(
+    file: &Path,
+    return_expression: &str,
+    params: &[String],
+    call_arguments: &[String],
+    old_defaults: &[Option<String>],
+    new_defaults: &[Option<String>],
+    expected: &str,
+) -> Option<bool> {
+    let arguments_old = materialize_arguments(params, call_arguments, old_defaults)?;
+    let arguments_new = materialize_arguments(params, call_arguments, new_defaults)?;
+    literal_argument_lists_split_expected(
+        file,
+        return_expression,
+        params,
+        &arguments_old,
+        &arguments_new,
+        expected,
+    )
+}
+
+/// Whether `expression` evaluates to different values on two literal argument
+/// lists and exactly one result equals `expected`.
+fn literal_argument_lists_split_expected(
+    file: &Path,
+    expression: &str,
+    params: &[String],
+    arguments_old: &[String],
+    arguments_new: &[String],
+    expected: &str,
+) -> Option<bool> {
+    if params.is_empty()
+        || params.len() != arguments_old.len()
+        || params.len() != arguments_new.len()
+    {
+        return None;
+    }
+    let expression = expression.to_string();
+    let expected = expected.to_string();
+    let params = params.to_vec();
+    let arguments_old = arguments_old.to_vec();
+    let arguments_new = arguments_new.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let arrays = false;
+        let expression = parse_expression(file, allocator, &expression)?;
+        let expected = parse_expression(file, allocator, &expected)?;
+        let expected = evaluate(&expected.expression, &Vec::new(), 0)?;
+        let mut values_old = Vec::new();
+        let mut values_new = Vec::new();
+        for argument in &arguments_old {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values_old.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values_old.iter().any(is_array) {
+                return None;
+            }
+        }
+        for argument in &arguments_new {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values_new.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values_new.iter().any(is_array) {
+                return None;
+            }
+        }
+        let env_old: Env = params.iter().cloned().zip(values_old).collect();
+        let env_new: Env = params.iter().cloned().zip(values_new).collect();
+        let old = evaluate(&expression.expression, &env_old, 0)?;
+        let new = evaluate(&expression.expression, &env_new, 0)?;
+        if let (Val::Num(a), Val::Num(b)) = (&old, &new)
+            && a.abs().to_bits() == 0
+            && b.abs().to_bits() == 0
+        {
+            return Some(false);
+        }
+        Some(
+            !same_value(&old, &new) && (same_value(&old, &expected) != same_value(&new, &expected)),
+        )
+    })
+    .ok()
+    .flatten()
+}
+
+/// `Some(true)` when, for the literal `arguments` bound to `params`, the old
+/// and new `return` expressions evaluate to different values and exactly one
+/// of them is the `expected` literal, so a strict equality assertion against
+/// `expected` passes on one version and fails on the other (#16325). Two
+/// zeros of opposite sign never count: a matcher that compares with `===`
+/// accepts both. `Some(false)` when the outcome is the same on both versions;
+/// `None` when any side is outside the supported subset.
+pub(crate) fn expected_literal_splits_versions(
+    file: &Path,
+    old_expression: &str,
+    new_expression: &str,
+    params: &[String],
+    arguments: &[String],
+    expected: &str,
+) -> Option<bool> {
+    if params.is_empty() || params.len() != arguments.len() {
+        return None;
+    }
+    let old = old_expression.to_string();
+    let new = new_expression.to_string();
+    let expected = expected.to_string();
+    let params = params.to_vec();
+    let arguments = arguments.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let arrays = false;
+        let old = parse_expression(file, allocator, &old)?;
+        let new = parse_expression(file, allocator, &new)?;
+        let expected = parse_expression(file, allocator, &expected)?;
+        let expected = evaluate(&expected.expression, &Vec::new(), 0)?;
+        let mut values = Vec::new();
+        for argument in &arguments {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values.iter().any(is_array) {
+                return None;
+            }
+        }
+        let env: Env = params.iter().cloned().zip(values).collect();
+        let old = evaluate(&old.expression, &env, 0)?;
+        let new = evaluate(&new.expression, &env, 0)?;
+        if let (Val::Num(a), Val::Num(b)) = (&old, &new)
+            && a.abs().to_bits() == 0
+            && b.abs().to_bits() == 0
+        {
+            return Some(false);
+        }
+        Some(
+            !same_value(&old, &new) && (same_value(&old, &expected) != same_value(&new, &expected)),
+        )
+    })
+    .ok()
+    .flatten()
+}
+
 /// Whether some probe input makes the two expressions evaluate to different
-/// values. Only numeric arguments are varied; others keep their asserted
-/// value. Bounded so an owner with many parameters stays cheap.
+/// values. Numeric arguments are shifted; a boolean or string argument takes
+/// the few probe values of `string_methods::probe_axis`. Bounded so an owner with many parameters stays cheap.
 fn separated_on_probe_grid(
     old: &Expression<'_>,
     new: &Expression<'_>,
@@ -178,6 +633,8 @@ fn separated_on_probe_grid(
                 }
                 axis
             }
+            // #19680: an array is reversed and given a new least element.
+            Val::Arr(items) => array_methods::probe_axis(items),
             other if kinds => {
                 let mut axis = vec![other.clone()];
                 for candidate in [
@@ -192,7 +649,10 @@ fn separated_on_probe_grid(
                 }
                 axis
             }
-            other => vec![other.clone()],
+            // #17985: a flag is flipped and a string re-cased, padded and
+            // emptied, so `a && b` against `a || b` and `s.toLowerCase()`
+            // against `s` are separated.
+            other => string_methods::probe_axis(other),
         })
         .collect();
     let mut combinations: usize = 1;
@@ -217,6 +677,95 @@ fn separated_on_probe_grid(
         }
     }
     false
+}
+
+/// #11034: when multipliers are close, their products can round alike
+/// throughout the local probe grid. Try an input at the scale where the
+/// products are a unit apart. Floating-point rounding can defeat that
+/// estimate, so only the evaluated results can establish separation.
+pub(super) fn separating_floor_parameter<'a>(
+    file: &Path,
+    old: &'a str,
+    new: &str,
+    params: &[String],
+) -> Option<&'a str> {
+    let (name, before, after) = super::infection_shape::floor_multiplier_change(old, new)?;
+    if params != [name] || before.to_bits() == after.to_bits() {
+        return None;
+    }
+    let separates = |probe: f64| {
+        let (a, b) = return_expression_numbers(file, old, new, params, &[probe.to_string()])?;
+        Some(a.to_bits() != b.to_bits())
+    };
+    // When the estimate exceeds the safe range, the largest safe integer
+    // can still straddle a floor boundary. If both products round down
+    // alike there, try the largest safe power of two. Scaling by a power
+    // of two preserves the factors' significant bits.
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    const MAX_SAFE_POWER_OF_TWO: f64 = 4_503_599_627_370_496.0;
+    let estimate = (before - after).abs().recip().ceil();
+    let distinct = separates(estimate.min(MAX_SAFE_INTEGER))?
+        || (estimate > MAX_SAFE_INTEGER && separates(MAX_SAFE_POWER_OF_TWO)?);
+    distinct.then_some(name)
+}
+
+/// Only a module containing one plain exported function with a single
+/// parameter and this return. Imports, shadows, writes and defaults all
+/// decline the extra floor probe, including escaped identifier spellings.
+pub(super) fn isolated_floor_return(
+    root: &Path,
+    owner: &TypeScriptOwner,
+    param: &str,
+    line: &str,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+) -> bool {
+    let read = |path: &Path| {
+        let bytes = crate::analysis::committed_source::read_source_bytes(root, path).ok()??;
+        String::from_utf8(bytes).ok()
+    };
+    let Some(source) = read(&owner.file) else {
+        return false;
+    };
+    if owner.name == "Math" || param == "Math" || owner.params != [param] {
+        return false;
+    }
+    let mut lines = source.trim().lines();
+    let Some((binding, tail)) = lines
+        .next()
+        .and_then(|head| head.strip_prefix(&format!("export function {}(", owner.name)))
+        .and_then(|signature| signature.split_once(')'))
+    else {
+        return false;
+    };
+    if !(binding.trim() == param || binding.trim() == format!("{param}: number"))
+        || !matches!(tail.trim(), "{" | ": number {")
+        || lines.next().map(str::trim) != Some(line.trim())
+        || lines.next().map(str::trim) != Some("}")
+        || lines.next().is_some()
+    {
+        return false;
+    }
+    let files: std::collections::BTreeSet<_> = candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .map(|candidate| &candidate.test.file)
+        .collect();
+    files.into_iter().all(|file| {
+        read(file).is_some_and(|test| {
+            ![
+                "Math",
+                "global",
+                "window",
+                "self",
+                "eval",
+                "Function",
+                "stubGlobal",
+                "\\",
+            ]
+            .iter()
+            .any(|name| test.contains(name))
+        })
+    })
 }
 
 /// The decimal number literals in `text`, at most `MAX_CONSTANTS` of them,
@@ -255,6 +804,10 @@ fn numeric_literals(text: &str) -> Vec<f64> {
 fn same_value(a: &Val, b: &Val) -> bool {
     match (a, b) {
         (Val::Num(x), Val::Num(y)) => !x.is_nan() && x.to_bits() == y.to_bits(),
+        // #19680: deep equality, element by element (`toEqual`).
+        (Val::Arr(x), Val::Arr(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_value(a, b))
+        }
         _ => a == b,
     }
 }
@@ -285,7 +838,7 @@ fn parse_expression<'a>(
 
 const MAX_DEPTH: usize = 32;
 
-fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val> {
+pub(super) fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val> {
     if depth > MAX_DEPTH {
         return None;
     }
@@ -354,11 +907,68 @@ fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val>
                 evaluate(&conditional.alternate, env, next)
             }
         }
-        Expression::CallExpression(call) => {
-            math_call(call, env, next).or_else(|| conversion_call(call, env, next))
-        }
+        Expression::ArrayExpression(array) => array_methods::array_literal(array, env, next),
+        Expression::CallExpression(call) => math_call(call, env, next)
+            .or_else(|| conversion_call(call, env, next))
+            .or_else(|| string_methods::string_method_call(call, env, next))
+            .or_else(|| array_methods::array_method_call(call, env, next)),
         _ => None,
     }
+}
+
+/// #21930. The old body returns `before`. Only an entering call returns
+/// `after` on the new side. Evaluate the condition itself, including operand
+/// order and strictness, in the same environment as both numeric returns.
+pub(super) fn guarded_results(
+    test: &Expression<'_>,
+    before: &Expression<'_>,
+    after: &Expression<'_>,
+    parameters: &[&str],
+    inputs: &[u64],
+) -> Option<(f64, f64)> {
+    if parameters.len() != inputs.len() {
+        return None;
+    }
+    let env = parameters
+        .iter()
+        .zip(inputs)
+        .map(|(name, bits)| ((*name).to_owned(), Val::Num(f64::from_bits(*bits))))
+        .collect();
+    let Val::Num(old) = evaluate(before, &env, 0)? else {
+        return None;
+    };
+    match evaluate(test, &env, 0)? {
+        Val::Bool(false) => Some((old, old)),
+        Val::Bool(true) => match evaluate(after, &env, 0)? {
+            Val::Num(new) => Some((old, new)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The direct option reader calls this only on a literal or a binary
+/// expression over literals. JavaScript string concatenation here also
+/// handles `true + "suffix"` without widening the general evaluator.
+pub(super) fn option_fallback_value(
+    expr: &Expression<'_>,
+) -> Option<spread_override_guard::LiteralValue> {
+    use spread_override_guard::LiteralValue;
+    let env = Env::new();
+    if let Expression::BinaryExpression(binary) = expr
+        && binary.operator == BinaryOperator::Addition
+        && (binary.left.is_string_literal() || binary.right.is_string_literal())
+    {
+        let left = to_text(&evaluate(&binary.left, &env, 0)?)?;
+        let right = to_text(&evaluate(&binary.right, &env, 0)?)?;
+        return Some(LiteralValue::Text(left + &right));
+    }
+    Some(match evaluate(expr, &env, 0)? {
+        Val::Bool(value) => LiteralValue::Word(if value { "true" } else { "false" }),
+        Val::Num(value) => LiteralValue::Number(value.to_bits()),
+        Val::Str(value) => LiteralValue::Text(value),
+        Val::Arr(_) => return None,
+    })
 }
 
 fn finite(value: f64) -> Option<Val> {
@@ -372,7 +982,7 @@ fn to_text(value: &Val) -> Option<String> {
         Val::Num(number) if number.fract() == 0.0 && number.abs() < 1e15 => {
             Some(format!("{}", *number as i64))
         }
-        Val::Num(_) => None,
+        Val::Num(_) | Val::Arr(_) => None,
     }
 }
 
@@ -385,9 +995,12 @@ fn binary_value(operator: BinaryOperator, left: Val, right: Val) -> Option<Val> 
         (Op::Multiplication, Val::Num(a), Val::Num(b)) => finite(a * b),
         (Op::Division, Val::Num(a), Val::Num(b)) => finite(a / b),
         (Op::Remainder, Val::Num(a), Val::Num(b)) => finite(a % b),
-        (Op::StrictEquality | Op::Equality, a, b) => same_type(&a, &b).then(|| Val::Bool(a == b)),
+        // Two arrays compare by identity, which this evaluator does not hold.
+        (Op::StrictEquality | Op::Equality, a, b) => {
+            (same_type(&a, &b) && !is_array(&a)).then(|| Val::Bool(a == b))
+        }
         (Op::StrictInequality | Op::Inequality, a, b) => {
-            same_type(&a, &b).then(|| Val::Bool(a != b))
+            (same_type(&a, &b) && !is_array(&a)).then(|| Val::Bool(a != b))
         }
         (Op::LessThan, Val::Num(a), Val::Num(b)) => Some(Val::Bool(a < b)),
         (Op::LessEqualThan, Val::Num(a), Val::Num(b)) => Some(Val::Bool(a <= b)),
@@ -530,6 +1143,22 @@ fn json_quote(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// `Math.min` puts `-0` below `0`; `f64::min` may return either.
+fn smaller(left: f64, right: f64) -> f64 {
+    match left.total_cmp(&right) {
+        std::cmp::Ordering::Greater => right,
+        _ => left,
+    }
+}
+
+/// `Math.max` puts `0` above `-0`.
+fn larger(left: f64, right: f64) -> f64 {
+    match left.total_cmp(&right) {
+        std::cmp::Ordering::Less => right,
+        _ => left,
+    }
+}
+
 fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -> Option<Val> {
     let Expression::StaticMemberExpression(member) = &call.callee else {
         return None;
@@ -549,8 +1178,8 @@ fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -
         }
     }
     match (member.property.name.as_str(), numbers.as_slice()) {
-        ("min", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| acc.min(*n))),
-        ("max", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| acc.max(*n))),
+        ("min", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| smaller(acc, *n))),
+        ("max", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| larger(acc, *n))),
         ("abs", [n]) => finite(n.abs()),
         ("floor", [n]) => finite(n.floor()),
         ("ceil", [n]) => finite(n.ceil()),
@@ -559,5 +1188,9 @@ fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -
     }
 }
 
+mod array_methods;
+mod projection;
+mod string_methods;
+pub(crate) use projection::{OwnerReturn, ProjectedRead, projected_read};
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,11 @@
+# Registers the own-crate qualified pin of a changed guard `return` (#15274)
+# under RIPR-SPEC-0443.
+[[extend]]
+id = "RIPR-SPEC-0443"
+fixtures = [
+  "fixtures/guard_return_literal_crate_qualified_exact_pin",
+  "fixtures/guard_return_literal_crate_qualified_tail_input_control",
+  "fixtures/guard_return_literal_crate_qualified_neither_version_control",
+  "fixtures/guard_return_literal_crate_qualified_rebound_binding_control",
+  "fixtures/guard_return_literal_crate_qualified_bare_namesake_control",
+]

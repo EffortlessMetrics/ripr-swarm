@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 
 fn record(source: &str) -> Option<FileText> {
@@ -106,4 +107,16 @@ fn hidden_entries_are_reached_by_location_and_literal() -> Result<(), String> {
         Some(vec![PathBuf::from("p/src/app/fixtures/x.rs")])
     );
     Ok(())
+}
+
+/// A `..` with no named segment to cancel refuses (fail closed) instead of
+/// dropping a leading `..` (#19173).
+#[test]
+fn normalize_relative_refuses_a_leading_parent_chain() {
+    assert_eq!(normalize_relative(Path::new("../..")), None);
+    assert_eq!(normalize_relative(Path::new("a/../..")), None);
+    assert_eq!(
+        normalize_relative(Path::new("a/../b")),
+        Some(PathBuf::from("b"))
+    );
 }

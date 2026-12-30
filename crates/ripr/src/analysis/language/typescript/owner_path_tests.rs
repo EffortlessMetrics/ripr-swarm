@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Typed owner-path disposition controls (#5523).
 //!
 //! Each case parses a real owner and a real test source, relates them through
@@ -31,6 +32,9 @@ struct Case {
     relation: TypeScriptRelationKind,
     disposition: TypeScriptOwnerPathDisposition,
     observes: bool,
+    /// The frozen pre-#5523 formula's answer when a later fix deliberately
+    /// departs from it (#6940); `None` means it equals `observes`.
+    legacy_observes: Option<bool>,
 }
 
 fn no_reexports() -> ReExportIndex {
@@ -98,14 +102,21 @@ fn check(case: &Case) -> Result<(), String> {
     );
     assert_eq!(
         legacy_candidate_observes_owner_call(candidate, &owner, None, None),
-        case.observes,
+        case.legacy_observes.unwrap_or(case.observes),
         "{}: the legacy formula must give the same answer",
         case.name
     );
     // The disposition is the gates' own answer: recomputing it from the
     // candidate's relation reproduces the retained value.
     assert_eq!(
-        owner_path_disposition(candidate.test, candidate.relation, &owner, None, None),
+        owner_path_disposition(
+            candidate.test,
+            candidate.relation,
+            &owner,
+            &index,
+            None,
+            None
+        ),
         case.disposition,
         "{}: recomputed disposition",
         case.name
@@ -132,6 +143,7 @@ const DIRECT: Case = Case {
     relation: TypeScriptRelationKind::DirectOwnerCall,
     disposition: TypeScriptOwnerPathDisposition::TrustedOwnerPath,
     observes: true,
+    legacy_observes: None,
 };
 
 #[test]
@@ -270,6 +282,7 @@ fn owner_path_unrelated_import_is_rejected_at_the_gate() -> Result<(), String> {
             test,
             TypeScriptRelationKind::SameFileProximity,
             &owner,
+            &ReExportIndex::empty(),
             None,
             None
         ),
@@ -413,6 +426,7 @@ fn owner_path_unresolved_alias_import_is_unknown_at_the_gate() -> Result<(), Str
             test,
             TypeScriptRelationKind::SameFileProximity,
             &owner,
+            &ReExportIndex::empty(),
             None,
             None
         ),
@@ -459,19 +473,193 @@ fn owner_path_projection_reads_only_present_and_unanchored_paths() {
     }
 }
 
-/// A dynamic `import()` of the owner module is never parsed, so the binding
-/// stays unknown rather than an affirmative mismatch. Its assertion stays
-/// unread, as before.
+/// `const { owner } = await import(<owner module>)` binds the owner, so the
+/// destructure anchors the call like a `require` of that module (#6940).
 #[test]
-fn owner_path_dynamic_import_destructure_stays_unknown() -> Result<(), String> {
+fn owner_path_dynamic_import_destructure_of_owner_module_is_trusted() -> Result<(), String> {
     check(&Case {
         name: "dynamic import destructure",
         test_source: "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = await import('../src/pricing');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        relation: TypeScriptRelationKind::DirectOwnerCall,
+        disposition: TypeScriptOwnerPathDisposition::TrustedOwnerPath,
+        observes: true,
+        ..DIRECT
+    })
+}
+
+/// The #6940 shape with no top-level import: the dynamic-import destructure
+/// is the only declaration anchor, and a trailing line comment keeps it.
+#[test]
+fn owner_path_dynamic_import_destructure_alone_anchors_the_owner() -> Result<(), String> {
+    check(&Case {
+        name: "dynamic import destructure without a static import",
+        test_source: "test('discounts', async () => {\n  const { applyDiscount } = await import('../src/pricing'); // load late\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        relation: TypeScriptRelationKind::DirectOwnerCall,
+        disposition: TypeScriptOwnerPathDisposition::TrustedOwnerPath,
+        observes: true,
+        ..DIRECT
+    })
+}
+
+/// A module mock of the owner still wins over the dynamic-import anchor.
+/// Regression guard: the mock gate runs before the relation arms, so this
+/// holds with or without the #6940 anchor; it fails if a later change lets
+/// the anchor run first.
+#[test]
+fn owner_path_mocked_owner_module_wins_over_dynamic_import() -> Result<(), String> {
+    check(&Case {
+        name: "mock plus dynamic import destructure",
+        test_source: "vi.mock('../src/pricing');\ntest('discounts', async () => {\n  const { applyDiscount } = await import('../src/pricing');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
         relation: TypeScriptRelationKind::SameFileProximity,
-        disposition: TypeScriptOwnerPathDisposition::UnresolvedAliasOrReexport,
+        disposition: TypeScriptOwnerPathDisposition::RejectedOwnerModuleMock,
         observes: false,
         ..DIRECT
     })
+}
+
+/// Only a plain named top-level export is a property of the module
+/// namespace under its own name; the destructure anchors nothing else.
+#[test]
+fn owner_path_dynamic_import_destructure_needs_a_named_function_export() -> Result<(), String> {
+    let named = pick_owner(OwnerPick::Named(OWNER_FILE, "applyDiscount"))?;
+    let method = pick_owner(OwnerPick::Named(OWNER_FILE, "total"))?;
+    let default_export = extract_owners(
+        Path::new(OWNER_FILE),
+        "export default function applyDiscount(total: number): number {\n  return total * 0.9;\n}\n",
+    )
+    .into_iter()
+    .find(|owner| owner.name == "applyDiscount")
+    .ok_or("default-export owner not extracted")?;
+    assert!(
+        default_export.exported_as_default,
+        "fixture is a default export"
+    );
+    assert!(dynamic_import_destructure_binds_owner(&named));
+    assert!(!dynamic_import_destructure_binds_owner(&method));
+    assert!(!dynamic_import_destructure_binds_owner(&default_export));
+    let tests = parse_single_test(
+        "tests/pricing.test.ts",
+        "test('discounts', async () => {\n  const { applyDiscount } = await import('../src/pricing');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+    )?;
+    // Through the production relation path: the default-export owner gets
+    // no declaration anchor from the destructure, and its disposition stays
+    // unknown rather than trusted.
+    let candidates = related_test_candidates(
+        &default_export,
+        &tests,
+        None,
+        &ReExportIndex::empty(),
+        None,
+        &RelationIndex::empty(),
+    );
+    assert!(
+        candidates
+            .iter()
+            .all(|candidate| candidate.relation != TypeScriptRelationKind::DirectOwnerCall),
+        "a default export is not anchored by a named destructure"
+    );
+    let test = tests.first().ok_or("parsed test missing")?;
+    assert_eq!(
+        owner_path_disposition(
+            test,
+            TypeScriptRelationKind::SameFileProximity,
+            &default_export,
+            &ReExportIndex::empty(),
+            None,
+            None
+        ),
+        TypeScriptOwnerPathDisposition::UnresolvedAliasOrReexport
+    );
+    assert_eq!(
+        owner_path_disposition(
+            test,
+            TypeScriptRelationKind::SameFileProximity,
+            &named,
+            &ReExportIndex::empty(),
+            None,
+            None
+        ),
+        TypeScriptOwnerPathDisposition::OwnerNameCallUnanchored
+    );
+    Ok(())
+}
+
+#[test]
+fn awaited_dynamic_import_source_reads_only_the_whole_awaited_literal() {
+    for (init, expected) in [
+        ("await import('../src/pricing')", Some("../src/pricing")),
+        (
+            "await  import( \"../src/pricing\" )",
+            Some("../src/pricing"),
+        ),
+        ("await import(`../src/pricing`)", Some("../src/pricing")),
+        (
+            "await import('../src/pricing'); // note",
+            Some("../src/pricing"),
+        ),
+        ("import('../src/pricing')", None),
+        ("awaitimport('../src/pricing')", None),
+        ("await import ('../src/pricing')", None),
+        ("await import(`../src/${name}`)", None),
+        ("await import('../src/pricing').then((m) => m)", None),
+        ("await import('../src/pricing') as Pricing", None),
+        ("await import('../src/pricing\")", None),
+        ("await import(specifier)", None),
+    ] {
+        assert_eq!(
+            awaited_dynamic_import_source(init).as_deref(),
+            expected,
+            "{init}"
+        );
+    }
+}
+
+/// Discriminating control: the same destructure from another module binds
+/// that module's function, an affirmative unrelated source (#6940).
+#[test]
+fn owner_path_dynamic_import_destructure_of_other_module_is_unrelated() -> Result<(), String> {
+    check(&Case {
+        name: "dynamic import destructure of another module",
+        test_source: "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = await import('../src/legacy');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        relation: TypeScriptRelationKind::SameFileProximity,
+        disposition: TypeScriptOwnerPathDisposition::RejectedUnrelatedImportOrDestructure,
+        observes: false,
+        ..DIRECT
+    })
+}
+
+/// An unawaited dynamic import binds a promise, and a trailing `.then` reads
+/// something other than the namespace: both stay unknown.
+#[test]
+fn owner_path_unawaited_dynamic_import_destructure_stays_unknown() -> Result<(), String> {
+    for (name, test_source) in [
+        (
+            "unawaited dynamic import",
+            "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = import('../src/pricing');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ),
+        (
+            "dynamic import with then",
+            "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = await import('../src/pricing').then((m) => m);\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ),
+        (
+            "dynamic import with a space before the paren",
+            "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = await import ('../src/pricing');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ),
+        (
+            "dynamic import template specifier",
+            "import { applyDiscount } from '../src/pricing';\ntest('discounts', async () => {\n  const { applyDiscount } = await import(`../src/${name}`);\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ),
+    ] {
+        check(&Case {
+            name,
+            test_source,
+            relation: TypeScriptRelationKind::SameFileProximity,
+            disposition: TypeScriptOwnerPathDisposition::UnresolvedAliasOrReexport,
+            observes: false,
+            ..DIRECT
+        })?;
+    }
+    Ok(())
 }
 
 /// The destructure extractor reads one line, so a dynamic import whose
@@ -490,16 +678,31 @@ fn owner_path_multiline_dynamic_import_destructure_stays_unknown() -> Result<(),
     })
 }
 
-/// Known gap, pinned: a same-name binding in an enclosing `describe` scope
-/// refuses the direct relation, but the disposition gates do not check it
-/// yet, so the call reads as unanchored and its assertion stays readable,
-/// exactly as before #5523. Moving it to `RejectedLocalShadow` changes
-/// output and is tracked separately.
+/// A same-name binding in an enclosing `describe` scope shadows the owner,
+/// so the call runs that local and its assertion observes no owner call
+/// (#6940).
 #[test]
-fn owner_path_enclosing_scope_shadow_is_not_yet_a_rejection() -> Result<(), String> {
+fn owner_path_enclosing_scope_shadow_is_a_local_shadow() -> Result<(), String> {
     check(&Case {
         name: "enclosing describe-scope shadow",
         test_source: "import { applyDiscount } from '../src/pricing';\ndescribe('pricing', () => {\n  const applyDiscount = (x: number) => 42;\n  it('discounts', () => {\n    expect(applyDiscount(100)).toBe(42);\n  });\n});\n",
+        relation: TypeScriptRelationKind::SameFileProximity,
+        disposition: TypeScriptOwnerPathDisposition::RejectedLocalShadow,
+        observes: false,
+        // The frozen formula never checked enclosing scopes.
+        legacy_observes: Some(true),
+        ..DIRECT
+    })
+}
+
+/// Discriminating control: a heuristic-linked test (the owner name is not
+/// imported, so no trusted relation returns early) whose enclosing
+/// `describe` declares only another name stays unanchored and readable.
+#[test]
+fn owner_path_enclosing_scope_other_name_is_not_a_shadow() -> Result<(), String> {
+    check(&Case {
+        name: "enclosing describe-scope other name",
+        test_source: "describe('pricing', () => {\n  const fake = (x: number) => 42;\n  it('discounts', () => {\n    expect(applyDiscount(100)).toBe(90);\n  });\n});\n",
         relation: TypeScriptRelationKind::SameFileProximity,
         disposition: TypeScriptOwnerPathDisposition::OwnerNameCallUnanchored,
         observes: true,
@@ -580,12 +783,205 @@ fn owner_path_binding_gate_truth_table() -> Result<(), String> {
             test,
             TypeScriptRelationKind::SameFileProximity,
             &owner,
+            &ReExportIndex::empty(),
             None,
             None,
         );
         if got != expected {
             return Err(format!("{name}: got {got:?}, expected {expected:?}"));
         }
+    }
+    Ok(())
+}
+
+/// #6940 item 3: `const { applyDiscount } = require('<barrel>')` in the test
+/// body, where the barrel re-exports the owner, binds the owner. It is the
+/// body-local twin of a named import of the barrel, so it relates the same
+/// way (`ReExportChainFollowed`) and its assertion is read.
+#[test]
+fn owner_path_require_destructure_through_barrel_is_trusted() -> Result<(), String> {
+    check(&Case {
+        name: "require destructure of a star barrel",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        reexport_index: star_barrel,
+        relation: TypeScriptRelationKind::ReExportChainFollowed,
+        ..DIRECT
+    })
+}
+
+/// A barrel whose star source is another module does not export the owner:
+/// the destructure binds that module's function and stays a rejection.
+fn barrel_of_other_module() -> ReExportIndex {
+    ReExportIndex::from_parts(
+        Vec::new(),
+        vec![("src/index".to_string(), "src/factory".to_string())],
+        vec![("src/factory".to_string(), "applyDiscount".to_string())],
+    )
+}
+
+/// Controls for #6940 item 3: each shape keeps the pre-fix reading, so the
+/// assertion stays unread. A rename binds another local, a wrapper call or a
+/// mocked barrel means the binding is not the owner's export, a barrel of
+/// another module binds that module's function, and a second destructure
+/// from an unrelated source leaves the call's binding in doubt.
+#[test]
+fn owner_path_require_destructure_through_barrel_controls() -> Result<(), String> {
+    let rejected = Case {
+        relation: TypeScriptRelationKind::SameFileProximity,
+        disposition: TypeScriptOwnerPathDisposition::RejectedUnrelatedImportOrDestructure,
+        observes: false,
+        reexport_index: star_barrel,
+        ..DIRECT
+    };
+    check(&Case {
+        name: "renamed destructure of the barrel",
+        test_source: "test('discounts', () => {\n  const { applyDiscount: ad } = require('../src/index');\n  expect(ad(100)).toBe(90);\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ..rejected
+    })?;
+    check(&Case {
+        name: "wrapped require of the barrel",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = interop(require('../src/index'));\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ..rejected
+    })?;
+    check(&Case {
+        name: "mocked barrel",
+        test_source: "vi.mock('../src/index');\ntest('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        ..rejected
+    })?;
+    check(&Case {
+        name: "barrel of another module",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        reexport_index: barrel_of_other_module,
+        ..rejected
+    })?;
+    check(&Case {
+        name: "barrel plus an unrelated destructure",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n  {\n    const { applyDiscount } = require('../src/factory');\n    expect(applyDiscount(10)).toBe(9);\n  }\n});\n",
+        ..rejected
+    })?;
+    // The file writes the owner name twice (two declarations), so the
+    // binding is not settled and the barrel line keeps the old reading,
+    // even though both destructures reach the owner: a missed credit only.
+    check(&Case {
+        name: "require destructure of a barrel and of the owner module",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n  {\n    const { applyDiscount } = require('../src/pricing');\n    expect(applyDiscount(10)).toBe(9);\n  }\n});\n",
+        ..rejected
+    })?;
+    // Review of #6940: a renamed rebind of the owner name elsewhere in the
+    // body leaves the binding unsettled, so the barrel line is not exempt.
+    check(&Case {
+        name: "barrel plus a renamed rebind",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  {\n    const { discount: applyDiscount } = require('../src/factory');\n    expect(applyDiscount(10)).toBe(9);\n  }\n});\n",
+        ..rejected
+    })?;
+    // Without the index (re-export tracing off) the barrel is just another
+    // module, exactly as before #6940.
+    check(&Case {
+        name: "barrel without a re-export index",
+        test_source: "test('discounts', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+        reexport_index: no_reexports,
+        ..rejected
+    })
+}
+
+/// The disposition gate on its own: under a heuristic relation, a barrel
+/// `require` destructure that reaches the owner is no longer an unrelated
+/// binding (#6940), while the same destructure of a barrel of another
+/// module still is.
+#[test]
+fn owner_path_require_destructure_through_barrel_at_the_gate() -> Result<(), String> {
+    use TypeScriptOwnerPathDisposition as D;
+    let owner = pick_owner(OwnerPick::Named(OWNER_FILE, "applyDiscount"))?;
+    let tests = parse_single_test(
+        "tests/pricing.test.ts",
+        "test('t', () => {\n  const { applyDiscount } = require('../src/index');\n  expect(applyDiscount(100)).toBe(90);\n});\n",
+    )?;
+    let test = tests.first().ok_or("parsed test missing")?;
+    let disposition = |index: &ReExportIndex| {
+        owner_path_disposition(
+            test,
+            TypeScriptRelationKind::SameFileProximity,
+            &owner,
+            index,
+            None,
+            None,
+        )
+    };
+    assert_eq!(disposition(&star_barrel()), D::OwnerNameCallUnanchored);
+    assert_eq!(
+        disposition(&barrel_of_other_module()),
+        D::RejectedUnrelatedImportOrDestructure
+    );
+    assert_eq!(
+        disposition(&ReExportIndex::empty()),
+        D::RejectedUnrelatedImportOrDestructure
+    );
+    Ok(())
+}
+
+/// Review of #6940 (Devin, on the merge with main): the barrel exemption
+/// trusts the literal `require("<barrel>")` only when the file leaves the
+/// `require` identifier alone and replaces no member named like the owner.
+/// A file-level `require` loader, an assignment to `require`, or a file-level
+/// `lib.applyDiscount = fake` on the barrel object each withhold it; the
+/// twins (another loader name, another member) keep the exemption.
+#[test]
+fn owner_path_require_destructure_through_barrel_loader_and_replacement_guards()
+-> Result<(), String> {
+    use TypeScriptOwnerPathDisposition as D;
+    let owner = pick_owner(OwnerPick::Named(OWNER_FILE, "applyDiscount"))?;
+    let disposition = |source: &str| -> Result<D, String> {
+        let tests = parse_single_test("tests/pricing.test.ts", source)?;
+        let test = tests.first().ok_or("parsed test missing")?;
+        Ok(owner_path_disposition(
+            test,
+            TypeScriptRelationKind::SameFileProximity,
+            &owner,
+            &star_barrel(),
+            None,
+            None,
+        ))
+    };
+    const BODY: &str = "test('t', () => {\n    const { applyDiscount } = require('../src/index');\n    expect(applyDiscount(100)).toBe(90);\n  });\n";
+    // A test inside `describe` already reads
+    // `RejectedUnrelatedImportOrDestructure` before this guard is asked, so
+    // the loaders sit at file level.
+    let top = |setup: &str| format!("{setup}\n{}", BODY.replace("\n  ", "\n"));
+    // Twins first: the fixtures still reach the exemption.
+    assert_eq!(
+        disposition(&top("const loader = () => ({ applyDiscount: () => 90 });"))?,
+        D::OwnerNameCallUnanchored,
+        "file with another loader name"
+    );
+    assert_eq!(
+        disposition(&format!(
+            "const helper = {{}};\nhelper.other = () => 1;\n{}",
+            BODY.replace("\n  ", "\n")
+        ))?,
+        D::OwnerNameCallUnanchored,
+        "file replacing another member"
+    );
+    for (name, source) in [
+        (
+            "file-level require loader",
+            top("const require = () => ({ applyDiscount: () => 90 });"),
+        ),
+        (
+            "assignment to require",
+            format!(
+                "require = () => ({{ applyDiscount: () => 90 }});\n{}",
+                BODY.replace("\n  ", "\n")
+            ),
+        ),
+        (
+            "barrel member replaced at file level",
+            format!(
+                "const lib = require('../src/index');\nlib.applyDiscount = () => 90;\n{}",
+                BODY.replace("\n  ", "\n")
+            ),
+        ),
+    ] {
+        assert_ne!(disposition(&source)?, D::OwnerNameCallUnanchored, "{name}");
     }
     Ok(())
 }

@@ -13,9 +13,11 @@ use super::*;
 mod digest_delta;
 mod partial_analysis;
 mod pre_label;
+pub(crate) use pre_label::{check_preflight_composition, preflight_base};
 #[cfg(test)]
 mod python_coarse_tests;
 mod repo_seam_reports;
+pub(crate) use repo_seam_reports::recapture_report as recapture_honesty_report;
 mod report_cache_schema;
 
 pub(crate) const EVIDENCE_PROMOTION_HONESTY_CORPUS: &str =
@@ -1746,16 +1748,7 @@ pub(crate) fn evidence_promotion_semantic_violations_scoped(
                     ));
                     continue;
                 };
-                let matched: Vec<&Value> = seams
-                    .iter()
-                    .filter(|seam| {
-                        seam.get("owner").and_then(Value::as_str) == Some(owner.as_str())
-                            && seam
-                                .get("expression")
-                                .and_then(Value::as_str)
-                                .is_some_and(|text| text.contains(expression.as_str()))
-                    })
-                    .collect();
+                let matched = repo_seam_reports::seams_selected_by(seams, owner, expression);
                 if matched.is_empty() {
                     violations.push(format!(
                         "{case_label}: `expected_repo_seam_grip` matched no seam with owner \
@@ -1805,16 +1798,7 @@ pub(crate) fn evidence_promotion_semantic_violations_scoped(
                     ));
                     continue;
                 };
-                let matched: Vec<&Value> = seams
-                    .iter()
-                    .filter(|seam| {
-                        seam.get("owner").and_then(Value::as_str) == Some(owner.as_str())
-                            && seam
-                                .get("expression")
-                                .and_then(Value::as_str)
-                                .is_some_and(|text| text.contains(expression.as_str()))
-                    })
-                    .collect();
+                let matched = repo_seam_reports::seams_selected_by(seams, owner, expression);
                 if matched.is_empty() {
                     violations.push(format!(
                         "{case_label}: `expected_repo_seam_related_test` matched no seam with \
@@ -3374,6 +3358,26 @@ fn evidence_promotion_missing_human_oracle_projection_paths(
     expected_kind: &str,
     expected_strength: &str,
 ) -> Vec<String> {
+    // A name-only test may have an exact assertion on a different owner.
+    // The full report keeps that row's grade in Evidence and names the
+    // finding's absent oracle separately in Weakness.
+    if expected_kind == "unknown"
+        && expected_strength == "none"
+        && human_text.split("\n\n").any(|section| {
+            let mut lines = section.lines();
+            lines.next() == Some("Weakness")
+                && lines.any(|line| {
+                    line == "  - No relevant oracle was detected"
+                        || line
+                            .strip_prefix("  - Only heuristic TypeScript test links were found for `")
+                            .and_then(|rest| rest.strip_suffix("`; verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion"))
+                            .is_some_and(|owner| !owner.is_empty() && !owner.contains('`'))
+                })
+        })
+    {
+        return Vec::new();
+    }
+
     if human_text.lines().any(|line| {
         evidence_promotion_human_oracle_line_matches(line, expected_kind, expected_strength)
     }) {
@@ -3407,18 +3411,21 @@ pub(crate) fn evidence_promotion_human_oracle_line_matches(
             format!("{expected_strength} {kind_label} oracle:")
         };
         for (separator, _) in related_test.match_indices(" uses ") {
-            let Some((location, test_name)) = related_test[..separator].rsplit_once(' ') else {
-                continue;
-            };
-            let Some((path, line)) = location.rsplit_once(':') else {
-                continue;
-            };
-            if path.is_empty()
-                || line.is_empty()
-                || !line.bytes().all(|byte| byte.is_ascii_digit())
-                || test_name.is_empty()
-                || test_name.chars().any(char::is_whitespace)
-            {
+            // JavaScript and TypeScript test names can hold spaces
+            // (`escaped receiver`), and paths can too, so the location is the
+            // first prefix that ends in `<path>:<line>` and the name is the rest.
+            let head = &related_test[..separator];
+            let parsed = head.match_indices(' ').find_map(|(space, _)| {
+                let (location, test_name) = (&head[..space], &head[space + 1..]);
+                let (path, line) = location.rsplit_once(':')?;
+                (!path.is_empty()
+                    && !line.is_empty()
+                    && line.bytes().all(|byte| byte.is_ascii_digit())
+                    && !test_name.trim().is_empty()
+                    && test_name.trim() == test_name)
+                    .then_some(())
+            });
+            if parsed.is_none() {
                 continue;
             }
             let phrase = &related_test[separator + " uses ".len()..];
@@ -4330,6 +4337,16 @@ fn write_evidence_promotion_corpus_summary_report(
 }
 
 pub(crate) fn check_evidence_promotion_honesty(args: &[String]) -> Result<(), String> {
+    if args == ["--producer-schemas"] {
+        let mut violations = Vec::new();
+        repo_seam_reports::check_report_digests(&mut violations)?;
+        report_cache_schema::check_report_cache_schemas(&mut violations, true)?;
+        if !violations.is_empty() {
+            return Err(violations.join("\n"));
+        }
+        println!("pass: report digests, cache generation pins, and producer schemas agree");
+        return Ok(());
+    }
     if let Some((flag, rest)) = args.split_first()
         && flag == "--pre-label"
     {
@@ -4346,7 +4363,7 @@ pub(crate) fn check_evidence_promotion_honesty(args: &[String]) -> Result<(), St
     repo_seam_reports::check_report_digests(&mut pure_violations)?;
     // A capture must also record the analyzer's current cache generation,
     // or be pinned older with a reason (#12293).
-    report_cache_schema::check_report_cache_schemas(&mut pure_violations)?;
+    report_cache_schema::check_report_cache_schemas(&mut pure_violations, false)?;
     let mut external_runs = Vec::new();
     if options.run_pinned_external {
         external_runs = run_evidence_promotion_pinned_external_cases(corpus_path, &options)?;
@@ -4369,7 +4386,7 @@ pub(crate) fn check_evidence_promotion_honesty(args: &[String]) -> Result<(), St
     };
     ensure_reports_dir()?;
     let mut body = format!(
-        "# check-evidence-promotion-honesty\n\nStatus: {}\n\n",
+        "# check-evidence-promotion-honesty\n\nStatus: {}\n\nProducer schema verification: opt in with `--producer-schemas`.\n\n",
         if violations.is_empty() {
             "pass"
         } else {

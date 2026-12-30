@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs::side_effect_free",
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs::dynamic_load_specifiers",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/dropped_operand_tests.rs::grouped_assignments_and_optional_calls_are_not_pure_conditions",
+  "crates/ripr/tests/typescript_collapsed_condition.rs::a_condition_with_a_side_effect_keeps_its_credit",
+  "crates/ripr/src/analysis/language/typescript/tests_extract_tests.rs::every_dynamic_load_callee_records_its_literal_specifier",
+  "crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::a_second_binding_the_resolver_cannot_place_withholds_beside_credited_controls",
+]

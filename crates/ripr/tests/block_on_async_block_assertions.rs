@@ -131,6 +131,8 @@ fn a_crate_qualified_block_on_runs_the_async_block() -> Result<(), String> {
         "pollster::block_on({})",
         "smol::block_on({})",
         "async_std::task::block_on({})",
+        "futures_lite::future::block_on({})",
+        "async_io::block_on({})",
     ] {
         let reading = readings(&source("", &blocked_on(call)))?;
         if reading != exposed_by_subject() {
@@ -184,6 +186,16 @@ fn a_block_that_may_not_run_to_its_assertions_credits_nothing() -> Result<(), St
             blocked_on("futures::executor::block_on_stream({})"),
         ),
         ("second argument", "", blocked_on("smol::block_on({}, 1)")),
+        (
+            "unlisted futures_lite path",
+            "",
+            blocked_on("futures_lite::block_on({})"),
+        ),
+        (
+            "renamed futures_lite import",
+            "    use other as futures_lite;",
+            blocked_on("futures_lite::future::block_on({})"),
+        ),
         ("block owns a `?`", "", early_exit),
     ] {
         for (class, _) in readings(&source(preamble, &body))? {

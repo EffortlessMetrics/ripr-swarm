@@ -1,6 +1,7 @@
+use crate::output::gate::GATE_STATUS_CONFIG_ERROR;
 use serde_json::{Value, json};
 
-const SCHEMA_VERSION: &str = "0.1";
+pub(super) const SCHEMA_VERSION: &str = "0.1";
 const BASELINE_KIND: &str = "gate_baseline";
 const DEFAULT_REVIEW_REASON: &str = "initial adoption baseline";
 const LIMITS_NOTE: &str = "Reviewed baseline debt ledger over static RIPR gate evidence; baselines are not suppressions and do not change gate policy by themselves.";
@@ -125,13 +126,18 @@ pub(crate) fn baseline_create_report_from_check_json(
     json_text: &str,
 ) -> Result<BaselineCreateReport, String> {
     let value = serde_json::from_str::<Value>(json_text)
-        .map_err(|err| format!("parse check JSON failed: {err}; run `ripr check --candidate-tree $(git rev-parse HEAD^{{tree}}) --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file"))?;
+        .map_err(|err| format!("parse check JSON failed: {err}; run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file"))?;
     let decisions = check_findings_as_decisions(&value)?;
     let projected = json!({
         "schema_version": SCHEMA_VERSION,
         "mode": WHOLE_REPO_CHECK_MODE,
         "root": value.get("root").cloned().unwrap_or(Value::Null),
-        "subject": {},
+        "subject": {
+            "analyzer_version": value
+                .pointer("/subject/analyzer_version")
+                .cloned()
+                .unwrap_or(Value::Null),
+        },
         "decisions": decisions,
     });
     let mut report =
@@ -147,26 +153,28 @@ pub(crate) fn baseline_create_report_from_check_json(
 /// Gap classes a whole-repository baseline records. Unknown and exposed
 /// classes are not debt a gate would block on, so they are skipped (counted),
 /// never baselined.
-const WHOLE_REPO_GAP_CLASSES: [&str; 3] =
+pub(super) const WHOLE_REPO_GAP_CLASSES: [&str; 3] =
     ["weakly_exposed", "reachable_unrevealed", "no_static_path"];
 const WHOLE_REPO_CHECK_MODE: &str = "whole_repo_check";
+/// `source` of every entry recorded from a whole-repository check.
+pub(super) const WHOLE_REPO_CHECK_SOURCE: &str = "whole_repo_check";
 const EMPTY_TREE_IDS: [&str; 2] = [
     "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
     "6ef19b41225c5369f1c104d45d8d85efa9d058d53bc6434cd0f5d23e5dc71d12",
 ];
 
-fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
+pub(super) fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
     let schema = check
         .get("schema_version")
         .and_then(Value::as_str)
-        .ok_or_else(|| "check JSON missing schema_version; run `ripr check --candidate-tree $(git rev-parse HEAD^{tree}) --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file".to_string())?;
+        .ok_or_else(|| "check JSON missing schema_version; run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file".to_string())?;
     if check.get("tool").and_then(Value::as_str) != Some("ripr") {
         return Err(format!(
-            "input is not a `ripr check` JSON artifact (schema_version `{schema}`); run `ripr check --candidate-tree $(git rev-parse HEAD^{{tree}}) --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file"
+            "input is not a `ripr check` JSON artifact (schema_version `{schema}`); run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file"
         ));
     }
     let outcome = check.pointer("/analysis_outcome").ok_or_else(|| {
-        "check JSON carries no analysis_outcome, so completeness is not established; run `ripr check --candidate-tree $(git rev-parse HEAD^{tree}) --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file".to_string()
+        "check JSON carries no analysis_outcome, so completeness is not established; run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file".to_string()
     })?;
     let kind = outcome.pointer("/outcome/kind").and_then(Value::as_str);
     let complete = outcome.get("analysis_complete").and_then(Value::as_bool) == Some(true);
@@ -177,9 +185,9 @@ fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
         )
     {
         return Err(format!(
-            "check analysis outcome is `{}` (analysis_complete = {complete}), not a complete whole-repository run; a partial run would baseline only part of the repository; run `ripr check --candidate-tree $(git rev-parse HEAD^{{tree}}) --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file",
+            "check analysis outcome is `{}` (analysis_complete = {complete}), not a complete whole-repository run; a partial run would baseline only part of the repository; run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file",
             kind.unwrap_or("unknown")
-        ));
+        ) + &limitation_recoveries(outcome));
     }
     // A findings-budget-bounded document is a prefix, not the whole set (#5203,
     // #9010): the omitted lowest-priority gaps would later read as new debt.
@@ -187,7 +195,7 @@ fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
         || crate::output::gate::discloses_bounded_analysis_document(check)
     {
         return Err(format!(
-            "check artifact discloses a findings-budget-bounded document (a prefix of the findings, not the whole set), so a baseline from it would be incomplete; re-run with `{}=0` for the full set; run `ripr check --candidate-tree $(git rev-parse HEAD^{{tree}}) --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file",
+            "check artifact discloses a findings-budget-bounded document (a prefix of the findings, not the whole set), so a baseline from it would be incomplete; re-run with `{}=0` for the full set; run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file",
             crate::output::json::CHECK_FINDINGS_BYTES_ENV
         ));
     }
@@ -195,7 +203,7 @@ fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
     // as an input in every position the run state is disclosed.
     if crate::output::gate::discloses_limited_partial_scope(check) {
         return Err(
-            "check artifact discloses a partial-scope run (limited_partial_scope), so a baseline from it would cover only part of the repository; run `ripr check --candidate-tree $(git rev-parse HEAD^{tree}) --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file"
+            "check artifact discloses a partial-scope run (limited_partial_scope), so a baseline from it would cover only part of the repository; run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file"
         .to_string());
     }
     let base_tree = outcome
@@ -203,15 +211,70 @@ fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
         .and_then(Value::as_str);
     if !base_tree.is_some_and(|tree| EMPTY_TREE_IDS.contains(&tree)) {
         return Err(format!(
-            "check artifact is not a whole-repository run (candidate base tree is {}); a diff-scoped artifact would baseline only the slice it saw; run `ripr check --candidate-tree $(git rev-parse HEAD^{{tree}}) --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file",
+            "check artifact is not a whole-repository run (candidate base tree is {}); a diff-scoped artifact would baseline only the slice it saw; run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file",
             base_tree.map_or_else(|| "absent".to_string(), |tree| format!("`{tree}`"))
         ));
     }
     let findings = check
         .get("findings")
         .and_then(Value::as_array)
-        .ok_or_else(|| "check JSON missing findings array; run `ripr check --candidate-tree $(git rev-parse HEAD^{tree}) --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file".to_string())?;
+        .ok_or_else(|| "check JSON missing findings array; run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file".to_string())?;
     Ok(findings.iter().map(check_finding_as_decision).collect())
+}
+
+/// The gap id and normalized file of one check finding.
+///
+/// A `json-terse` document omits the finding-level `canonical_gap_id` and
+/// `missing_discriminators` aliases when they equal their owners
+/// (`canonical_gap.id`, `activation.missing_discriminators`), so each is
+/// read from its alias first and its owner second (#14083 B1). Without the
+/// owner read every terse gap fell to fallback identity and was refused.
+pub(super) fn check_finding_identity(finding: &Value) -> (Option<String>, Option<String>) {
+    (
+        string_field(finding.get("canonical_gap_id"))
+            .or_else(|| string_field(finding.pointer("/canonical_gap/id"))),
+        string_field(finding.pointer("/probe/file")).map(|path| normalize_fallback_path(&path)),
+    )
+}
+
+/// Limitations the partial-run refusal spells out before it counts the rest.
+const MAX_NAMED_LIMITATIONS: usize = 5;
+
+/// What made the run partial, from the artifact's own limitations (#20368).
+/// Each entry quotes the producer's recovery, because the producer command
+/// alone repeats the same partial run. Empty when the artifact names none.
+fn limitation_recoveries(outcome: &Value) -> String {
+    let limitations = outcome
+        .pointer("/outcome/limitations")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if limitations.is_empty() {
+        return String::new();
+    }
+    let mut named = limitations
+        .iter()
+        .take(MAX_NAMED_LIMITATIONS)
+        .map(|limitation| {
+            let text = |pointer: &str| limitation.pointer(pointer).and_then(Value::as_str);
+            let place = text("/path").map_or_else(String::new, |path| format!(" in {path}"));
+            format!(
+                "`{}`{place}: {}",
+                text("/kind").unwrap_or("unknown"),
+                text("/recovery/detail").unwrap_or("the artifact records no recovery")
+            )
+        })
+        .collect::<Vec<_>>();
+    let rest = limitations.len().saturating_sub(MAX_NAMED_LIMITATIONS);
+    if rest > 0 {
+        named.push(format!(
+            "{rest} more in analysis_outcome.outcome.limitations"
+        ));
+    }
+    format!(
+        "; before that rerun, fix what limited this one: {}",
+        named.join("; ")
+    )
 }
 
 fn check_finding_as_decision(finding: &Value) -> Value {
@@ -223,17 +286,8 @@ fn check_finding_as_decision(finding: &Value) -> Value {
         // Not baselined: the existing builder counts it under `other`.
         return json!({"decision": "not_a_gap_class"});
     }
-    let path =
-        string_field(finding.pointer("/probe/file")).map(|path| normalize_fallback_path(&path));
-    // A `json-terse` document omits the finding-level `canonical_gap_id` and
-    // `missing_discriminators` aliases when they equal their owners
-    // (`canonical_gap.id`, `activation.missing_discriminators`), so each is
-    // read from its alias first and its owner second (#14083 B1). Without the
-    // owner read every terse gap fell to fallback identity and was refused.
+    let (canonical_gap_id, path) = check_finding_identity(finding);
     let present = |value: Option<&Value>| value.filter(|value| !value.is_null()).cloned();
-    let canonical_gap_id = present(finding.get("canonical_gap_id"))
-        .or_else(|| present(finding.pointer("/canonical_gap/id")))
-        .unwrap_or(Value::Null);
     let missing_discriminator = present(finding.pointer("/missing_discriminators/0/value"))
         .or_else(|| present(finding.pointer("/activation/missing_discriminators/0/value")))
         .unwrap_or(Value::Null);
@@ -242,7 +296,7 @@ fn check_finding_as_decision(finding: &Value) -> Value {
         "canonical_gap_id": canonical_gap_id,
         "static_class": class,
         "severity": finding.get("severity").cloned().unwrap_or(Value::Null),
-        "source": "whole_repo_check",
+        "source": WHOLE_REPO_CHECK_SOURCE,
         "placement": {
             "path": path,
             "line": finding.pointer("/probe/line").cloned().unwrap_or(Value::Null),
@@ -268,6 +322,16 @@ fn baseline_create_report_from_gate_decision_value(
         ));
     }
 
+    // #17767: a gate run that stopped on a configuration error (for example
+    // calibrated-gate without --baseline) evaluated no candidates, so its
+    // empty decisions list is not "no existing debt". Baselining it would
+    // commit an empty, valid-looking ledger; refuse instead.
+    if value.get("status").and_then(Value::as_str) == Some(GATE_STATUS_CONFIG_ERROR) {
+        return Err(format!(
+            "refusing to baseline {source_report}: its gate decision has status `config_error`, so the gate did not complete and evaluated no gaps; fix the configuration error that run reported, rerun `ripr gate evaluate` (or `ripr gate check`), then rerun `ripr baseline create --from` with the new decision"
+        ));
+    }
+
     let decisions = value
         .get("decisions")
         .and_then(Value::as_array)
@@ -278,6 +342,27 @@ fn baseline_create_report_from_gate_decision_value(
     let mut entries = Vec::new();
     let mut skipped = BaselineCreateSkipped::default();
     let mut warnings = Vec::new();
+    // #20346: a decision whose guidance left preview-language files out yields
+    // a baseline that does not cover them either; say so at creation time, or
+    // `Entries: 0` reads as nothing to record.
+    warnings.extend(
+        value
+            .get("warnings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|warning| crate::output::gate::is_preview_unlisted_warning(warning))
+            .map(|warning| {
+                format!(
+                    "this baseline does not cover files the source gate decision did not \
+                     evaluate. The decision warned: {warning} For the baseline, then rerun \
+                     `ripr gate evaluate --pr-guidance` over the new guidance and \
+                     `ripr baseline create` from that decision; a candidate the gate lists as \
+                     suppressed is still not recorded."
+                )
+            }),
+    );
     if subject_analyzer_version.is_none() {
         // Fail-closed disclosure (issue #7421): a baseline without a recorded
         // producing build cannot later distinguish "debt fixed" from

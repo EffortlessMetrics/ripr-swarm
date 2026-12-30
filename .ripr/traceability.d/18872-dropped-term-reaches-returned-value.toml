@@ -1,0 +1,12 @@
+# Registers the dropped-term reach gate: a non-zero term counts only where the
+# changed sum is the value every observed call returns (#18872).
+[[extend]]
+id = "RIPR-SPEC-0248"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/dropped_term_tests.rs::dropped_term_span_reaches_value_only_through_value_brackets",
+  "crates/ripr/src/analysis/language/typescript/tests/dropped_term_tests.rs::one_line_returned_expression_reads_only_a_lone_return",
+  "crates/ripr/src/analysis/language/typescript/tests/dropped_term_tests.rs::dropped_term_credit_needs_the_sum_to_reach_the_returned_value",
+]
+fixtures = [
+  "fixtures/javascript_dropped_term_dead_store_control",
+]

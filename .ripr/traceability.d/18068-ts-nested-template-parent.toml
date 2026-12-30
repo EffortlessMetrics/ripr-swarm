@@ -1,0 +1,7 @@
+# A nested tsconfig `paths` template's own `..` resolves inside the workspace (#18068).
+[[extend]]
+id = "RIPR-SPEC-0099"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::nested_config_template_climbing_to_a_sibling_directory_resolves",
+  "crates/ripr/tests/typescript_tsconfig_alias_default.rs::nested_config_template_with_parent_segment_relates_the_test",
+]

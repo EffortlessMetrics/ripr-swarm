@@ -69,13 +69,13 @@ applicable targets.
 
 ## Test Mapping
 
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::error_variant_assertion_shape_with_owned_string_payload_binds_and_compares_literal`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::error_variant_assertion_shape_with_owned_string_payload_binds_and_compares_literal`
   covers the owned-string payload example.
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::error_variant_assertion_shape_with_format_payload_stays_non_concrete`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::error_variant_assertion_shape_with_format_payload_stays_non_concrete`
   covers the non-pattern payload downgrade.
-- `crates/ripr/src/output/agent_seam_packets.rs::tests::wellformed_string_literal_rejects_compound_expressions`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::wellformed_string_literal_rejects_compound_expressions`
   covers the literal gate.
-- `crates/ripr/src/output/agent_brief.rs::tests::verification_omits_suggested_test_command_for_not_applicable_target`
+- `crates/ripr/src/output/agent_brief/tests.rs::verification_omits_suggested_test_command_for_not_applicable_target`
   covers the null suggested command.
 
 ## Implementation Mapping

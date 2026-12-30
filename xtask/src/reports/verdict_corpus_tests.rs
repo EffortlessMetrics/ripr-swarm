@@ -102,6 +102,79 @@ fn anchored_findings_keep_only_candidate_current_findings_on_the_anchor() {
 }
 
 #[test]
+fn opted_in_rows_distinguish_named_limits_and_missing_discriminators() -> Result<(), String> {
+    let mut case = load_corpus(&python_corpus_dir())?
+        .cases
+        .into_iter()
+        .find(|case| case.case_id == "py-spec0201-ex02-same-class-name-from-other-module")
+        .ok_or("missing Python silent control")?;
+    case.anchor = anchor();
+    let project = |case: &Case, findings: Value| {
+        case_row(
+            case,
+            SubjectOrigin::Authored,
+            &json!({"findings": findings}),
+            None,
+            &BTreeSet::new(),
+        )
+        .map(|row| json!(row))
+    };
+    let silent = finding("no_static_path", 10, "candidate_current");
+    let mut named = silent.clone();
+    named["static_limit_kind"] = json!("python_transitive_reach_unresolved");
+    let mut stale = named.clone();
+    stale["source_currentness"] = json!("base_deleted");
+    let mut other = named.clone();
+    other["probe"]["line"] = json!(11);
+    let empty = project(&case, json!([silent, stale, other]))?;
+    let limited = project(&case, json!([named, named]))?;
+    assert_eq!(empty["observed_verdict"], limited["observed_verdict"]);
+    assert_eq!(
+        empty["observed_classifications"],
+        limited["observed_classifications"]
+    );
+    assert_eq!(empty["observed_evidence"]["static_limit_kinds"], json!([]));
+    assert_eq!(
+        limited["observed_evidence"]["static_limit_kinds"],
+        json!(["python_transitive_reach_unresolved"])
+    );
+
+    let mut route = finding("weakly_exposed", 10, "candidate_current");
+    route["activation"] = json!({"missing_discriminators": [
+        {"value": "response.status_code == 422"}, {"value": "body == 'expired'"}
+    ]});
+    let gap = project(&case, json!([route, route]))?;
+    assert_eq!(
+        gap["observed_evidence"]["missing_discriminators"],
+        json!(["body == 'expired'", "response.status_code == 422"])
+    );
+    case.record_evidence = false;
+    let legacy = project(&case, json!([route]))?;
+    assert!(legacy.get("observed_evidence").is_none());
+    Ok(())
+}
+
+#[test]
+fn reach_evidence_keeps_each_state_with_its_claim_and_count() -> Result<(), String> {
+    let mut limited = finding("static_unknown", 10, "candidate_current");
+    limited["ripr"]["reach"] = json!({"state": "unknown", "summary": "may be reached"});
+    limited["related_tests_total"] = json!(0);
+    let mut direct = finding("exposed", 10, "candidate_current");
+    direct["ripr"]["reach"]["summary"] = json!("one direct call");
+    let observations = observed_reach(&[&direct, &limited, &limited])?;
+    assert_eq!(observations.len(), 2);
+    direct["ripr"]["reach"]["summary"] = json!("may be reached");
+    limited["ripr"]["reach"]["summary"] = json!("one direct call");
+    assert_ne!(observations, observed_reach(&[&direct, &limited])?);
+    limited["ripr"]["reach"]["summary"] = Value::Null;
+    assert_eq!(
+        observed_reach(&[&limited]).err().as_deref(),
+        Some("anchored finding lacks reach evidence at /ripr/reach/summary")
+    );
+    Ok(())
+}
+
+#[test]
 fn declared_binding_reads_only_a_let_declaration() {
     assert_eq!(
         declared_binding("    let end = input.rfind(delim).map_or(0, |i| i);"),
@@ -452,6 +525,51 @@ fn tampered(edit: impl Fn(&mut Value)) -> Result<Vec<String>, String> {
     edit(&mut raw);
     let corpus: Corpus = serde_json::from_value(raw).map_err(|err| err.to_string())?;
     Ok(validate(&corpus, &dir))
+}
+
+#[test]
+fn process_kill_requires_a_failed_command_without_a_failing_test() -> Result<(), String> {
+    let dir = typescript_corpus_dir();
+    let corpus: Corpus =
+        serde_json::from_value(corpus_value(&dir)?).map_err(|err| err.to_string())?;
+    let case = corpus
+        .cases
+        .iter()
+        .find(|case| case.case_id == "jest-spec0246-ex09-async-foreach")
+        .ok_or("missing async forEach control")?;
+    let subject = corpus
+        .subjects
+        .iter()
+        .find(|s| s.subject_id == case.subject_id)
+        .ok_or("missing subject")?;
+    assert_eq!(case.truth.mutants[0].kill_kind, Some(KillKind::Process));
+    assert!(case_violations(case, subject, &dir).is_empty());
+    let check = |kind, outcome, title: Option<&str>| {
+        let mut case = case.clone();
+        let mutant = &mut case.truth.mutants[0];
+        mutant.kill_kind = kind;
+        mutant.outcome = outcome;
+        mutant.failing_test = title.map(str::to_owned);
+        case_violations(&case, subject, &dir)
+    };
+    let failed = MutantOutcome::TestsFailed;
+    assert!(check(Some(KillKind::Test), failed, Some("tickPrice")).is_empty());
+    assert!(
+        check(Some(KillKind::Process), failed, Some("tickPrice"))
+            .iter()
+            .any(|v| v.contains("must name one failing test"))
+    );
+    assert!(
+        check(None, failed, None)
+            .iter()
+            .any(|v| v.contains("must name one failing test"))
+    );
+    assert!(
+        check(Some(KillKind::Process), MutantOutcome::TestsPassed, None)
+            .iter()
+            .any(|v| v.contains("records a kill_kind"))
+    );
+    Ok(())
 }
 
 #[test]
@@ -852,6 +970,48 @@ fn checkout_module_path_oracle_is_described_as_same_file() -> Result<(), String>
     assert_eq!(expected["observed_verdict"], json!("credited"));
     assert_eq!(case.subject_id, "authored-checkout");
     assert_eq!(case.truth.state, TruthState::Discriminated);
+    Ok(())
+}
+
+#[test]
+fn case_row_carries_sorted_unique_stop_reasons_from_anchored_findings() -> Result<(), String> {
+    let dir = repo_corpus_dir();
+    let corpus = load_corpus(&dir)?;
+    let case = corpus
+        .cases
+        .iter()
+        .find(|case| case.case_id == "checkout-daily-limit-imported-const")
+        .ok_or("missing checkout module-path boundary case")?;
+    let file = &case.anchor.file;
+    let finding = |line, reasons: &[&str]| {
+        json!({
+            "probe": {"file": file, "line": line},
+            "source_currentness": "candidate_current",
+            "classification": "static_unknown",
+            "stop_reasons": reasons,
+            "evidence": [],
+        })
+    };
+    let check = json!({"findings": [
+        finding(case.anchor.line, &["transitive_reach_unresolved", "static_probe_unknown", "transitive_reach_unresolved"]),
+        finding(case.anchor.line, &["fixture_opaque"]),
+        finding(case.anchor.line + 1, &["proc_macro_opaque"]),
+    ]});
+    let row = case_row(
+        case,
+        SubjectOrigin::Authored,
+        &check,
+        None,
+        &BTreeSet::new(),
+    )?;
+    assert_eq!(
+        row.stop_reasons,
+        [
+            "fixture_opaque",
+            "static_probe_unknown",
+            "transitive_reach_unresolved"
+        ]
+    );
     Ok(())
 }
 
@@ -1571,6 +1731,11 @@ fn expected_report_rejects_rows_that_change_scoring_definition() -> Result<(), S
         ("anchor", json!("other.rs:99")),
         ("ideal_verdict", json!("gap")),
         ("packet_provenance", json!("producer")),
+        ("observed_reach", json!([])),
+        (
+            "observed_evidence",
+            json!({"static_limit_kinds": [], "missing_discriminators": []}),
+        ),
     ] {
         let mut changed = original.clone();
         changed[field] = value;
@@ -3146,7 +3311,7 @@ fn abstention_row(
         "behavior_family": "f", "test_shape": "t", "hard_case": false,
         "truth": truth, "ideal_verdict": ideal, "observed_verdict": observed,
         "followed_retarget": false, "changed_since_labeling": false,
-        "observed_classifications": class, "outcome": outcome,
+        "observed_classifications": class, "stop_reasons": [], "outcome": outcome,
         "contradictions": [], "findings_scored": 1, "findings_contradicted": 0,
         "contradiction_counts": {},
     }))
@@ -3420,6 +3585,59 @@ fn avoidable_abstention_rate_leaves_out_only_abstained_rows_a_spec_asks_for() ->
 }
 
 #[test]
+fn missed_credit_counts_only_discriminated_abstentions() -> Result<(), String> {
+    let dir = repo_corpus_dir();
+    let read = |id: &str| -> Result<CaseRow, String> {
+        let path = dir.join(format!("expected/rows/{id}.json"));
+        let text = fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        serde_json::from_str(&text).map_err(|err| err.to_string())
+    };
+    let discriminated_abstained = read("spec-b-0163-computed-argument")?;
+    let discriminated_ideal = read("accounts-balance-add")?;
+    assert_eq!(discriminated_abstained.truth, TruthState::Discriminated);
+    assert_eq!(discriminated_abstained.outcome, Outcome::Abstained);
+    assert_eq!(discriminated_ideal.truth, TruthState::Discriminated);
+    let mut not_discriminated_abstained = discriminated_abstained.clone();
+    not_discriminated_abstained.case_id = "not-discriminated-abstained".to_string();
+    not_discriminated_abstained.truth = TruthState::NotDiscriminated;
+    let report = summarize(
+        String::new(),
+        Vec::new(),
+        vec![
+            discriminated_abstained,
+            discriminated_ideal,
+            not_discriminated_abstained,
+        ],
+    );
+    assert_eq!(
+        (
+            report.missed_credit_rate.numerator,
+            report.missed_credit_rate.denominator
+        ),
+        (1, 2),
+        "only the discriminated abstention counts, over discriminated rows alone"
+    );
+    assert_eq!(
+        (
+            report.abstention_rate.numerator,
+            report.abstention_rate.denominator
+        ),
+        (2, 3),
+        "the separate all-case abstention denominator is unchanged"
+    );
+    assert_eq!(
+        report
+            .by_origin
+            .get("authored")
+            .ok_or("authored origin rates missing")?
+            .missed_credit_rate
+            .numerator,
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn corpus_child_failure_is_not_promoted_to_a_report() {
     let _guard = crate::acquire_test_cwd_read_guard();
     #[cfg(windows)]
@@ -3431,4 +3649,62 @@ fn corpus_child_failure_is_not_promoted_to_a_report() {
     let (program, args) = ("sh", vec!["-c".to_string(), "exit 37".to_string()]);
     let result = run_case_output(program, &args, "failure-case-cache");
     assert!(matches!(result, Err(ref message) if message.contains("37")));
+}
+
+/// #6618: a fresh run names the build it ran, in `report.json` and
+/// `report.md`; the report committed rows describe is not a run and names
+/// none, so the public receipt copied from it stays byte-stable while the
+/// analyzer moves without moving a row.
+#[test]
+fn only_a_run_names_the_analyzer_build() -> Result<(), String> {
+    let mut report = expected_report(&repo_corpus_dir())?;
+    assert_eq!(report.analyzer_version, None);
+    let unnamed = render_report_json(&report)?;
+    assert!(!unnamed.contains("analyzer_version"), "{unnamed}");
+    assert!(!render_report_markdown(&report, "rust").contains("Analyzer:"));
+
+    report.analyzer_version =
+        run_analyzer_version(BTreeSet::from(["ripr 0.11.0 (abc1234)".to_string()]));
+    let named: Value =
+        serde_json::from_str(&render_report_json(&report)?).map_err(|err| err.to_string())?;
+    assert_eq!(named["analyzer_version"], json!("ripr 0.11.0 (abc1234)"));
+    assert!(render_report_markdown(&report, "rust").contains("Analyzer: ripr 0.11.0 (abc1234)."));
+    Ok(())
+}
+
+/// The default and Perl fixture builds normally report one identity and
+/// collapse to it; two different builds are both named, never one picked.
+#[test]
+fn run_analyzer_version_names_every_distinct_build() {
+    assert_eq!(run_analyzer_version(BTreeSet::new()), None);
+    assert_eq!(
+        run_analyzer_version(BTreeSet::from(["ripr 0.11.0 (abc)".to_string()])),
+        Some("ripr 0.11.0 (abc)".to_string())
+    );
+    assert_eq!(
+        run_analyzer_version(BTreeSet::from([
+            "ripr 0.11.0 (abc)".to_string(),
+            "ripr 0.11.0 (def-dirty)".to_string(),
+        ])),
+        Some("ripr 0.11.0 (abc); ripr 0.11.0 (def-dirty)".to_string())
+    );
+}
+
+/// The live producer path: `run_corpus` records the `--version` of the
+/// fixture build that ran the case. Removing the assignment in `run_corpus`
+/// fails it. Run it as
+/// `CARGO_TARGET_DIR=$PWD/target cargo test -p xtask -- --ignored run_corpus_names`.
+#[test]
+#[ignore = "builds and runs the ripr binary; needs CARGO_TARGET_DIR at the workspace target"]
+fn run_corpus_names_the_build_that_ran_it() -> Result<(), String> {
+    let dir = repo_corpus_dir();
+    let mut corpus = load_corpus(&dir)?;
+    let case = first_case(&dir)?;
+    select_cases(&mut corpus, std::slice::from_ref(&case.case_id))?;
+    let work = crate::tests::temp_dir("verdict-run-corpus-analyzer");
+    let report = run_corpus(&dir, &corpus, &work)?;
+    let built = analyzer_version(Path::new(&ripr_fixture_binary()?))?;
+    assert!(built.starts_with("ripr "), "{built}");
+    assert_eq!(report.analyzer_version, Some(built));
+    Ok(())
 }

@@ -151,7 +151,8 @@ pub(in crate::analysis) fn facade_reach_witness(
 /// at a non-default path, or the name is a std crate that a path could mean
 /// instead.
 fn manifest_lib_crate_name(root: &Path, directory: &str) -> Option<String> {
-    let text = std::fs::read_to_string(root.join(directory).join("Cargo.toml")).ok()?;
+    let text =
+        crate::bounded_input::read_metadata_toml(root.join(directory).join("Cargo.toml")).ok()?;
     let value: toml::Value = toml::from_str(&text).ok()?;
     let package_name = value
         .get("package")

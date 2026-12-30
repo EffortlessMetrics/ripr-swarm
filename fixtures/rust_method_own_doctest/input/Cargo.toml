@@ -1,0 +1,4 @@
+[package]
+name = "method_doctest"
+version = "0.0.0"
+edition = "2021"

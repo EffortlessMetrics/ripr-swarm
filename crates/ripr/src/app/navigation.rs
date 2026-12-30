@@ -307,26 +307,20 @@ pub(crate) fn seam_start_premise(
     let Ok(files) = super::repair_attempt::seam_start_refused_files(root, held_target, entry)
     else {
         return SeamStartPremise::Unreadable(
-            RepairRouteRefusal::SeamRouteUnavailable {
-                reason: "could not validate the prerequisites for the repair start",
-            }
+            RepairRouteRefusal::unreadable_premise(
+                root,
+                RepairRouteRefusal::SeamRouteUnavailable {
+                    reason: "could not validate the prerequisites for the repair start",
+                },
+            )
             .advisory(""),
         );
     };
-    // A clean premise prints no commit step, so it takes check's own gate
-    // (`enclosing_git_top_level_above`): a plain subdirectory root withholds
-    // the start as check does, and a standalone nested Cargo project keeps it
-    // as check does (#15488; that start's disagreement with the attempt is
-    // #16428). A commit step instead promises that the start runs after it,
-    // and the attempt refuses every root that is not the exact Git top-level
-    // with no standalone exception, so a dirty premise asks the attempt's
-    // own check: no commit spelled from such a root clears it, whether the
-    // dirty files sit inside the root or outside it (`../...`, #13962).
-    let top = if files.is_empty() {
-        crate::edit_cage::enclosing_git_top_level_above(root)
-    } else {
-        crate::edit_cage::exact_git_top_level_above(root)
-    };
+    // The attempt refuses every root that is not the exact Git top-level,
+    // a standalone nested Cargo project included, so no start or commit
+    // step spelled from such a root can run: name the top-level instead,
+    // clean premise or dirty, as `ripr check` does (#15488, #16428).
+    let top = crate::edit_cage::exact_git_top_level_above(root);
     if let Some(top) = top {
         return SeamStartPremise::Withheld(
             RepairRouteRefusal::SubdirectoryRoot {
@@ -390,6 +384,29 @@ pub(crate) enum RepairRouteRefusal {
     AnalysisIncomplete {
         limitation: String,
     },
+    /// The repository has no commits yet (#16959): a start needs a committed
+    /// base, so rerunning `ripr check` as-is refuses too. `check` is the shared
+    /// first-commit command doctor and check print; it reports findings
+    /// but cannot start a repair, so the refusal leads with the commit.
+    UnbornHead {
+        check: String,
+    },
+    /// The root is not inside any Git repository (#17728): a copied example
+    /// or an extracted archive. A start needs a committed base, so rerunning
+    /// `ripr check` there refuses the same way; the recovery is a repository.
+    NoGitRepository,
+    /// The check read a patch (`--diff`) rather than Git revisions, and the
+    /// seam start needs uncommitted files committed first. Rerunning the same
+    /// `ripr check --diff` refuses the same way, so the recovery names the
+    /// Git-selected check that can print the start.
+    PatchHasNoRevisions,
+    /// A TypeScript or Python finding whose gap-bound start is otherwise
+    /// ready, read from a patch (`--diff`) with no `--base` (#17363). The
+    /// start binds to the analyzed base, so the recovery is the Git-selected
+    /// check that prints it; the language is not the reason.
+    PatchNeedsBase {
+        language: String,
+    },
     /// The finding has no canonical gap to bind a seam from.
     NoCanonicalGap,
     /// A TypeScript/JavaScript preview finding whose repair packet is not
@@ -398,6 +415,20 @@ pub(crate) enum RepairRouteRefusal {
     PreviewPacketNotComplete {
         language: String,
         reason: String,
+        /// The observed TypeScript calls skip the changed input.
+        missed_input: bool,
+        /// The blocker is a static limit raised from the changed production
+        /// code, which no test change clears (#17693).
+        production_side_limit: bool,
+        /// The finding reads `static_unknown` with no structured static limit:
+        /// its Next step says whether a test notices the change is not
+        /// established and asks for a hand check, so the line must not ask for
+        /// a new or stronger assertion (#19440).
+        exposure_not_established: bool,
+        /// The finding is `no_static_path` and its own Next step asks for
+        /// inspection of existing test calls first and a new test only when
+        /// none observes the change (#18347).
+        inspect_first: bool,
     },
     /// The finding's file belongs to a language adapter whose findings the
     /// seam inventory behind `ripr repair` cannot bind (#9102). The
@@ -485,6 +516,28 @@ fn one_line_spot(spot: &str) -> String {
 }
 
 impl RepairRouteRefusal {
+    /// The refusal for a premise that could not be read: commit once first
+    /// when `HEAD` is unborn (#16959; rerunning `ripr check` would refuse the
+    /// same way, and the first-commit check cannot start a repair),
+    /// name the missing repository when the root is outside any Git
+    /// repository (#17728; a rerun there refuses the same way too), else
+    /// `fallback`.
+    pub(crate) fn unreadable_premise(root: &Path, fallback: Self) -> Self {
+        if !matches!(
+            crate::analysis::probe_head_ref_state(root, None),
+            crate::analysis::HeadRefState::Unborn
+        ) {
+            if crate::analysis::root_is_outside_git(root, None) {
+                return Self::NoGitRepository;
+            }
+            return fallback;
+        }
+        let root_arg = shell_arg(&bound_root(&root.to_string_lossy()));
+        Self::UnbornHead {
+            check: crate::domain::unborn_first_commit_check_command(&root_arg),
+        }
+    }
+
     /// The one-line advisory for the check triage screen (#8729).
     /// `full_gate_command` is the bound `ripr repair <finding-id>` command
     /// for this navigation. The seam-budget arm names its own recovery instead: the full
@@ -500,19 +553,88 @@ impl RepairRouteRefusal {
             Self::GapRouteUnavailable { reason } | Self::SeamRouteUnavailable { reason } => format!(
                 "no repair start offered: {reason}; inspect the current workspace and rerun `ripr check`"
             ),
+            Self::UnbornHead { check } => format!(
+                "no repair start offered: this repository has no commits yet, and a repair start needs a committed base; commit once first (`{check}` analyzes your `git add`-ed files but cannot start a repair)"
+            ),
+            Self::NoGitRepository => "no repair start offered: this root is not inside a Git \
+                 repository, and a repair start needs a committed base; commit the project \
+                 without the change first (`git init`, then commit), make the change, then run \
+                 `ripr check` there without `--diff` and use the start it prints"
+                .to_string(),
             Self::AnalysisIncomplete { limitation } => format!(
                 "no repair start offered: the analysis is incomplete ({limitation}), so a repair started now could not be verified afterward; resolve that, rerun `ripr check`, or add the missing test by hand from the packet above"
+            ),
+            Self::PatchHasNoRevisions => "no repair start offered: this check read a patch, \
+                 not Git revisions, so it cannot vouch for the uncommitted files a repair start \
+                 needs committed; commit them, then run `ripr check` without `--diff` and use \
+                 the start it prints"
+                .to_string(),
+            Self::PatchNeedsBase { language } => format!(
+                "no repair start offered: this check read a patch (`--diff`) without a base, \
+                 and the `ripr agent repair --gap-id` start for this {language} finding binds \
+                 to the Git base the change was analyzed against; rerun `ripr check --base <base>` \
+                 without `--diff` and use the start it prints"
             ),
             Self::NoCanonicalGap => {
                 "no repair start offered: this finding has no gap ID, so there is \
                  no gap to start a repair from; follow the Next step above"
                     .to_string()
             }
-            Self::PreviewPacketNotComplete { language, reason } => format!(
+            Self::PreviewPacketNotComplete {
+                language,
+                reason,
+                production_side_limit: true,
+                ..
+            } => format!(
                 "no repair start offered: ripr has no complete repair packet for this {language} \
-                 finding ({reason}); add or strengthen the test by hand as the Next step above \
-                 says, then rerun `ripr check`"
+                 finding ({reason}); a test change cannot clear that limit, so check the changed \
+                 code by hand instead of adding a test (`ripr check --format human-full` prints \
+                 the Static limitation guidance)"
             ),
+            Self::PreviewPacketNotComplete {
+                language,
+                reason,
+                inspect_first: true,
+                ..
+            } => format!(
+                "no repair start offered: ripr has no complete repair packet for this \
+                 {language} finding ({reason}); inspect existing test calls as the Next step \
+                 above says; add a test only if none observes this change, then rerun `ripr check`"
+            ),
+            Self::PreviewPacketNotComplete {
+                language,
+                reason,
+                missed_input,
+                exposure_not_established,
+                ..
+            } => {
+                let action = if language == "Python" {
+                    "follow the Safe next action above"
+                } else if *missed_input {
+                    "add the missing input described in the Next step above"
+                } else if *exposure_not_established {
+                    "whether a test notices this change is not established, so check it by hand \
+                     as the Next step above says before adding or strengthening a test"
+                } else {
+                    "add or strengthen the test by hand as the Next step above says"
+                };
+                format!(
+                    "no repair start offered: ripr has no complete repair packet for this \
+                     {language} finding ({reason}); {action}, then rerun `ripr check`"
+                )
+            }
+            // #17401: TypeScript, JavaScript and Python can start from a gap
+            // (`ripr agent repair --gap-id`), so the Rust-only spot list is
+            // not why this finding has no start; say what is missing.
+            Self::NoSeamInventory { language, .. }
+                if matches!(language.as_str(), "TypeScript" | "JavaScript" | "Python") =>
+            {
+                format!(
+                    "no repair start offered: ripr has no startable repair packet for this \
+                     {language} finding yet; add the missing check by hand as the steps above \
+                     say, then rerun `ripr check`"
+                )
+            }
             Self::NoSeamInventory { language, file } => format!(
                 "no repair start offered: {}",
                 super::task_first::no_seam_inventory_reason_plain(language, file)
@@ -531,7 +653,7 @@ impl RepairRouteRefusal {
                  `{full_gate_command}` may print the underlying error"
             ),
             Self::LookupBudgetSpent => format!(
-                "no repair start offered: looking it up in this finding's file ran out of the \
+                "no repair start offered: looking it up ran out of the \
                  check time budget (`--timeout`), so it was stopped; the finding above is \
                  complete, and `{full_gate_command}` looks the start up without that budget"
             ),
@@ -576,9 +698,7 @@ impl RepairRouteRefusal {
             Self::SeamGrippedFindingNot => "no repair start offered: `ripr check` reads a gap \
                  or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds \
                  its tests already notice changes there (exposed), so it has no gap to start \
-                 from. The two read different evidence (your changed lines versus the surrounding \
-                 code as a whole) and ripr does not start a repair on conflicting evidence; follow the \
-                 Next step above"
+                 from; follow the Next step above"
                 .to_string(),
             Self::SeveralBindingSeams => "no repair start offered: several gaps bind this finding \
                  and the check screen never picks one; `ripr repair` needs the ID of the gap \
@@ -663,6 +783,8 @@ pub(crate) struct FindingNavigation {
     explain_prefix: String,
     context_prefix: String,
     list_prefix: String,
+    /// [`Self::worktree_list_command`]; `None` for legacy navigation.
+    worktree_list_command: Option<String>,
     stub_prefix: String,
     repair_suffix: String,
     /// The analyzed root as the printed commands spell it (`.` for legacy).
@@ -673,6 +795,10 @@ pub(crate) struct FindingNavigation {
     /// The repair route the check pipeline computed for its selected
     /// finding (#8166 Slice C). Absent means no route is printed.
     repair_route: Option<RepairRoute>,
+    /// The start of the gap the selected finding leads ahead of, when the
+    /// selected finding has none (#21212). Its own field, so the selected
+    /// finding keeps its refusal.
+    displaced_repair_route: Option<RepairRoute>,
     /// The gap-bound repair start for a TypeScript finding (#9103). Absent
     /// unless the check pipeline validated the finding's repair packet.
     gap_repair_route: Option<GapRepairRoute>,
@@ -687,17 +813,24 @@ pub(crate) struct FindingNavigation {
     finding_routes_withheld: bool,
 }
 
+/// The ` --was CONDITION` a stub command ends with, or nothing.
+pub(crate) fn stub_was_args(was: Option<&str>) -> String {
+    was.map_or_else(String::new, |was| format!(" --was {}", shell_arg(was)))
+}
+
 impl FindingNavigation {
     pub(crate) fn legacy() -> Self {
         Self {
             explain_prefix: "ripr explain".to_string(),
             context_prefix: "ripr context".to_string(),
             list_prefix: "ripr check".to_string(),
+            worktree_list_command: None,
             stub_prefix: "ripr agent stub".to_string(),
             repair_suffix: String::new(),
             root_display: ".".to_string(),
             stub_routes: Vec::new(),
             repair_route: None,
+            displaced_repair_route: None,
             gap_repair_route: None,
             repair_route_refusal: None,
             finding_routes_withheld: false,
@@ -745,8 +878,19 @@ impl FindingNavigation {
     /// finding.
     pub(crate) fn repair_route_for(&self, finding_id: &str) -> Option<&RepairRoute> {
         self.repair_route
-            .as_ref()
-            .filter(|route| route.finding_id == finding_id)
+            .iter()
+            .chain(self.displaced_repair_route.iter())
+            .find(|route| route.finding_id == finding_id)
+    }
+
+    /// Carry the start of the gap the selected finding leads ahead of (#21212).
+    pub(crate) fn with_displaced_repair_route(mut self, route: Option<RepairRoute>) -> Self {
+        self.displaced_repair_route = route;
+        self
+    }
+
+    pub(crate) fn displaced_repair_route(&self) -> Option<&RepairRoute> {
+        self.displaced_repair_route.as_ref()
     }
 
     /// The gap-bound repair route for `finding_id`, when one was computed.
@@ -822,16 +966,30 @@ impl FindingNavigation {
     /// runnable test (#5355). It reads the working tree at the same root.
     /// `kind` is the finding's probe family, so the stub targets the seam
     /// the finding reported when its line holds several (#5471).
-    pub(crate) fn stub_seam_command(&self, seam_id: &str) -> String {
-        format!("{} --seam-id {}", self.stub_prefix, shell_arg(seam_id))
-    }
-
-    pub(crate) fn stub_command(&self, file: &str, line: usize, kind: &str) -> String {
+    /// `was` is the old condition the stub's inputs depend on (#21814).
+    pub(crate) fn stub_command(
+        &self,
+        file: &str,
+        line: usize,
+        kind: &str,
+        was: Option<&str>,
+    ) -> String {
         format!(
-            "{} --at {} --kind {}",
+            "{} --at {} --kind {}{}",
             self.stub_prefix,
             shell_arg(&format!("{file}:{line}")),
-            shell_arg(kind)
+            shell_arg(kind),
+            stub_was_args(was)
+        )
+    }
+
+    /// [`Self::stub_command`] for a seam `--at` cannot pick out of its line.
+    pub(crate) fn stub_seam_command(&self, seam_id: &str, was: Option<&str>) -> String {
+        format!(
+            "{} --seam-id {}{}",
+            self.stub_prefix,
+            shell_arg(seam_id),
+            stub_was_args(was)
         )
     }
 
@@ -841,6 +999,27 @@ impl FindingNavigation {
     /// fresh scope: `ripr check` has no `--from`.
     pub(crate) fn list_command(&self) -> String {
         format!("{} --json", self.list_prefix)
+    }
+
+    /// The `ripr check` rerun that reads the working tree with this run's
+    /// root, explicit base, file scope and mode, for a repair that changes
+    /// what the working tree holds (#20830). `None` when the run's inputs are
+    /// unknown (library rendering).
+    pub(crate) fn worktree_list_command(&self) -> Option<&str> {
+        self.worktree_list_command.as_deref()
+    }
+
+    /// The analyzed root as the printed commands spell it.
+    pub(crate) fn root_display(&self) -> &str {
+        &self.root_display
+    }
+
+    /// The `ripr check --format human-full` command for the same scope, where
+    /// `explain` sends a reader for the full preview actionability record it
+    /// trims (#18348). Like [`list_command`](Self::list_command) it re-runs
+    /// the original scope, since `ripr check` has no `--from`.
+    pub(crate) fn full_record_command(&self) -> String {
+        format!("{} --format human-full", self.list_prefix)
     }
 }
 
@@ -882,6 +1061,10 @@ pub(crate) fn finding_navigation_with_worktree(
         explain_prefix: format!("ripr explain {args}"),
         context_prefix: format!("ripr context {args}"),
         list_prefix: format!("ripr check {list_args}"),
+        worktree_list_command: Some(format!(
+            "ripr check {}",
+            navigation_args(input, None, mode_explicit, true)
+        )),
         stub_prefix: format!(
             "ripr agent stub --root {}",
             shell_arg(&bound_root(&input.root.display().to_string()))
@@ -893,6 +1076,7 @@ pub(crate) fn finding_navigation_with_worktree(
         root_display: bound_root(&input.root.display().to_string()),
         stub_routes: Vec::new(),
         repair_route: None,
+        displaced_repair_route: None,
         gap_repair_route: None,
         repair_route_refusal: None,
         finding_routes_withheld: false,

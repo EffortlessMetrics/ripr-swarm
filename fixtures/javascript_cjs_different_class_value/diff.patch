@@ -1,0 +1,11 @@
+diff --git a/shop/src/cart.js b/shop/src/cart.js
+--- a/shop/src/cart.js
++++ b/shop/src/cart.js
+@@ -1,6 +1,6 @@
+ class Cart {
+   total(n) {
+-    if (n > 50) {
++    if (n >= 50) {
+       return n - 5;
+     }
+     return n;

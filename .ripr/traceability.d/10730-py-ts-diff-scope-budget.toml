@@ -7,6 +7,8 @@ id = "RIPR-SPEC-0361"
 name = "preview diff-scope line budgets"
 spec = "docs/specs/RIPR-SPEC-0361-preview-diff-scope-line-budgets.md"
 tests = [
+  "crates/ripr/src/output/limited_check/tests.rs::text_lookalike_keeps_the_generic_envelope",
+  "crates/ripr/src/ripr_error/tests.rs::public_check_classifies_an_oversized_patch_as_a_supported_limitation",
   "crates/ripr/src/analysis/pipeline/tests.rs::diff_changed_python_line_limit_defaults_when_unset",
   "crates/ripr/src/analysis/pipeline/tests.rs::diff_changed_python_line_limit_parses_positive_override",
   "crates/ripr/src/analysis/pipeline/tests.rs::diff_changed_python_line_limit_rejects_invalid_values",

@@ -35,7 +35,7 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Changed behavior appears to influence call effect: Meters(self.0 + rhs.0 + 1)
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
-  - discriminator no: No assertion found on related tests
+  - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches call effect: Meters(self.0 + rhs.0 + 1) (line 17)
   - related test src/lib.rs:26 adding_raw_units_extends_the_length uses strong exact value oracle: assert_eq!(Meters(1).add(2u32), Meters(3)); misses: no established call path to the changed code; linked by name only
   - source assertion argument value 3 at line 27

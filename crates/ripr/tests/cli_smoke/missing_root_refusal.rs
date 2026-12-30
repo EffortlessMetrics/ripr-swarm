@@ -245,3 +245,144 @@ fn first_pr_with_external_target_link_writes_an_explicit_out_dir() -> TestResult
     }
     Ok(())
 }
+
+/// Commands with no report envelope of their own. Under their JSON spelling
+/// a missing `--root` is the shared `cli_refusal` document on stdout, as
+/// `cache status` already was (#15260), instead of empty stdout. The spelling
+/// the user runs, its shared-wording name, and the arguments that would
+/// otherwise pass argv parsing (`--root` is appended last).
+const JSON_CASES: &[(&str, &[&str])] = &[
+    ("agent card", &["agent", "card", "--seam-id", "x", "--json"]),
+    (
+        "agent start",
+        &["agent", "start", "--seam-id", "x", "--json"],
+    ),
+    ("agent stub", &["agent", "stub", "--seam-id", "x", "--json"]),
+    ("agent status", &["agent", "status", "--json"]),
+    (
+        "agent review-summary",
+        &["agent", "review-summary", "--json"],
+    ),
+    (
+        "agent repair --phase before",
+        &["agent", "repair", "--seam-id", "x", "--json"],
+    ),
+    (
+        "agent receipt",
+        &[
+            "agent",
+            "receipt",
+            "--seam-id",
+            "x",
+            "--verify-json",
+            "v.json",
+            "--json",
+        ],
+    ),
+    (
+        "swarm ingest",
+        &["swarm", "ingest", "--result", "r.json", "--json"],
+    ),
+    ("swarm queue", &["swarm", "queue", "--json"]),
+    ("feedback export", &["feedback", "export", "--json"]),
+    (
+        "feedback record",
+        &[
+            "feedback",
+            "record",
+            "--snapshot",
+            "s",
+            "--reason",
+            "useful_actionable",
+            "--json",
+        ],
+    ),
+    ("repair", &["repair", "--json"]),
+    ("continue", &["continue", "--json"]),
+    // `status` names the command typed, not the shared `agent status` body.
+    ("status", &["status", "--json"]),
+    ("pilot", &["pilot", "--format", "json"]),
+];
+
+#[test]
+fn json_commands_refuse_a_missing_root_with_one_cli_refusal_document() -> TestResult {
+    let base = unique_temp_workspace("missing-root-json-refusal");
+    std::fs::create_dir_all(&base)?;
+    let _cleanup = Cleanup(base.clone());
+    let missing = base.join("nonexistent");
+    let missing_text = missing.to_str().ok_or("fixture root is not UTF-8")?;
+
+    for (name, args) in JSON_CASES {
+        let mut argv: Vec<&str> = args.to_vec();
+        argv.extend(["--root", missing_text]);
+        let output = spawn_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&base),
+            &argv,
+            &[],
+            None,
+            Some(b""),
+        )?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{name}: {stderr}");
+        let expected = format!("{name} root {missing_text} is not a directory;");
+        assert!(stderr.contains(&expected), "{name}: {stderr}");
+        // One document: `from_str` rejects trailing content.
+        let document: serde_json::Value = serde_json::from_str(&stdout).map_err(|error| {
+            format!("{name}: stdout is one JSON refusal document ({error}): {stdout:?}")
+        })?;
+        assert_eq!(document["status"], "refused", "{name}: {document}");
+        assert_eq!(
+            document["error"]["code"], "input_unusable",
+            "{name}: {document}"
+        );
+        assert_eq!(
+            document["error"]["token"], missing_text,
+            "{name}: {document}"
+        );
+        let message = document["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(&expected), "{name}: {document}");
+        let next = document["error"]["next"]["command"]
+            .as_str()
+            .unwrap_or_default();
+        let first_word = name.split(' ').next().unwrap_or_default();
+        assert!(
+            next.starts_with(&format!("ripr {first_word}")) && next.ends_with("--help"),
+            "{name}: next names the command's help: {document}"
+        );
+
+        // Without the JSON spelling stdout stays empty and the prose is
+        // unchanged. `agent receipt` has no human spelling.
+        if *name == "agent receipt" {
+            continue;
+        }
+        let human_argv: Vec<&str> = argv
+            .iter()
+            .copied()
+            .filter(|arg| *arg != "--json")
+            .collect();
+        let human_argv: Vec<&str> = if *name == "pilot" {
+            vec!["pilot", "--root", missing_text]
+        } else {
+            human_argv
+        };
+        let human = spawn_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&base),
+            &human_argv,
+            &[],
+            None,
+            Some(b""),
+        )?;
+        let human_stderr = String::from_utf8_lossy(&human.stderr);
+        assert_eq!(human.status.code(), Some(2), "{name}: {human_stderr}");
+        assert!(human.stdout.is_empty(), "{name}: human stdout stays empty");
+        assert!(human_stderr.contains(&expected), "{name}: {human_stderr}");
+    }
+    assert!(
+        !missing.exists(),
+        "a refused root must not be created by any command"
+    );
+    Ok(())
+}

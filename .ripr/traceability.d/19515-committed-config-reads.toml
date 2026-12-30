@@ -1,0 +1,17 @@
+# Committed-diff config authority for TypeScript readers (#19515).
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::committed_diff_jest_config_follows_head_not_worktree_test_match",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::committed_diff_package_json_jest_follows_head_not_worktree",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::worktree_only_jest_config_is_ignored_in_committed_diff_mode",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::committed_jest_config_deleted_on_disk_still_reads_from_head",
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_exclude_tests.rs::worktree_run_still_reads_working_tree_jest_config",
+  "crates/ripr/src/analysis/language/typescript/bounded_read/tests.rs::read_config_uses_committed_bytes_when_overlay_is_active",
+  "crates/ripr/src/analysis/language/typescript/bounded_read/tests.rs::read_config_absent_at_head_fails_closed_without_worktree_fallback",
+  "crates/ripr/src/analysis/language/typescript/bounded_read/tests.rs::config_regular_file_present_honors_head_when_worktree_deleted",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/bounded_read.rs",
+  "crates/ripr/src/analysis/committed_source.rs",
+]

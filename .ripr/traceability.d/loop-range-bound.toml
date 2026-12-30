@@ -6,9 +6,14 @@ spec = "docs/specs/RIPR-SPEC-0370-loop-range-bound-change.md"
 tests = [
   "crates/ripr/tests/loop_range_bound.rs::a_pin_on_an_empty_range_never_grades_the_changed_bound_exposed",
   "crates/ripr/tests/loop_range_bound.rs::a_bound_or_computed_pin_never_grades_the_changed_bound_exposed",
+  "crates/ripr/tests/loop_range_bound.rs::producer_credits_a_pin_that_walks_the_loop_with_differing_ranges",
+  "crates/ripr/tests/loop_range_bound.rs::producer_keeps_the_empty_range_pin_a_gap",
+  "crates/ripr/tests/loop_range_bound.rs::an_exclusive_inclusive_change_with_a_discriminating_pin_is_exposed",
 ]
 code = [
   "crates/ripr/src/analysis/syntax/loop_accumulator.rs",
+  "crates/ripr/src/analysis/syntax/ra/probe_shapes.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/loop_range_bound.rs",
 ]
 metrics = [
   "unit_test_pass_rate",

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 //! #11738: reading the candidate rows first answers exactly what the
 //! row-by-row reading of both versions answered, and a test that passes on
 //! the candidate never reads the baseline body.
@@ -153,7 +154,7 @@ fn candidate_first_answer_equals_the_row_by_row_reading_of_both_versions() -> Re
             let expected =
                 reference_test_fails_on_both_diff_versions(test, owner, before, after, &index);
             assert_eq!(
-                test_fails_on_both_diff_versions(test, owner, before, after, &index),
+                test_fails_on_both_diff_versions(test, owner, before, after, &index, |_| true),
                 expected,
                 "{before:?} -> {after:?} in\n{}",
                 case.source
@@ -185,7 +186,8 @@ fn a_test_that_passes_on_the_candidate_never_reads_the_baseline_body() -> Result
         owner,
         Some("x + 2"),
         Some("x + 1"),
-        &index
+        &index,
+        |_| true
     ));
     assert_eq!(reads() - start, 1, "only the candidate body is read");
     // The replaced reading also read the baseline body.

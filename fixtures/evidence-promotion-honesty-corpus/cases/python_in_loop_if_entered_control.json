@@ -1,0 +1,20 @@
+{
+  "id": "python_in_loop_if_entered_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_in_loop_if_entered_control",
+  "vector": "in_loop_if_reached_by_an_observed_element_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

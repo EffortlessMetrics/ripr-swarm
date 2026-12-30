@@ -1,0 +1,24 @@
+# A returned boundary comparison is not credited through an owner argument ripr does not read (#18858).
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "crates/ripr/src/analysis/classify/activation/unread_argument/tests.rs::a_dereferenced_let_binding_is_one_definite_value",
+  "crates/ripr/src/analysis/classify/activation/unread_argument/tests.rs::a_field_index_or_cast_of_a_let_binding_is_one_definite_value",
+  "crates/ripr/src/analysis/classify/activation/unread_argument/tests.rs::a_bare_rebound_name_is_one_definite_value",
+  "crates/ripr/src/analysis/classify/activation/unread_argument/tests.rs::a_variable_no_let_binds_is_not_definite",
+  "crates/ripr/src/analysis/classify/activation/unread_argument/tests.rs::an_argument_mixing_a_let_binding_with_another_variable_is_not_definite",
+  "crates/ripr/src/analysis/classify/activation/unread_argument/tests.rs::an_argument_that_reads_no_variable_is_not_definite",
+  "crates/ripr/src/analysis/classify/activation/unread_argument/tests.rs::the_reason_names_the_parameter_and_the_argument",
+  "crates/ripr/tests/unread_boundary_argument.rs::dereferenced_reference_binding_is_not_credited",
+  "crates/ripr/tests/unread_boundary_argument.rs::table_row_name_rebound_in_the_loop_body_is_not_credited",
+  "crates/ripr/tests/unread_boundary_argument.rs::table_row_name_rebound_to_a_computed_value_is_not_credited",
+  "crates/ripr/tests/unread_boundary_argument.rs::field_index_and_cast_of_a_binding_are_not_credited",
+  "crates/ripr/tests/unread_boundary_argument.rs::binding_copied_out_of_a_reference_is_not_credited",
+  "crates/ripr/tests/unread_boundary_argument.rs::literal_and_let_bound_boundary_inputs_stay_exposed",
+  "crates/ripr/tests/unread_boundary_argument.rs::table_row_at_the_boundary_stays_exposed",
+  "crates/ripr/tests/unread_boundary_argument.rs::readable_input_off_the_boundary_keeps_its_named_gap",
+  "crates/ripr/tests/unread_boundary_argument.rs::readable_boundary_call_beside_an_unread_one_stays_exposed",
+  "crates/ripr/tests/unread_boundary_argument.rs::non_boundary_edit_keeps_the_return_value_reading",
+]
+fixtures = ["fixtures/returned_comparison_unread_argument"]
+code = ["crates/ripr/src/analysis/classify/activation/unread_argument.rs"]

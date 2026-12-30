@@ -122,12 +122,20 @@ fn empty_diff_and_tests_only_ranges_name_the_real_cause_and_command()
         on_base_err.contains("analyzed the last commit (--base HEAD~1)"),
         "{on_base_err}"
     );
+    // #18038 supersedes the #13036 hint for a tests-only range: the
+    // `evidence_only_change` disclosure names the files and carries the same
+    // base route, and the summary says no production behavior was examined.
     assert!(
-        tests_only_out.contains("choose a base before that change"),
+        tests_only_out.contains("rerun with a base before that change"),
         "{tests_only_out}"
     );
     assert!(
-        tests_only_out.contains("No findings: ripr checked no changed behavior"),
+        tests_only_out
+            .contains("Nothing to check: every changed source file in scope is test code"),
+        "{tests_only_out}"
+    );
+    assert!(
+        !tests_only_out.contains("No findings: ripr checked no changed behavior"),
         "{tests_only_out}"
     );
     Ok(())
@@ -199,7 +207,7 @@ fn discarded_last_commit_retry_prints_no_deletion_note() -> Result<(), Box<dyn s
     let _ = std::fs::remove_dir_all(&root);
 
     assert!(
-        bare_out.contains("0 changed file(s)"),
+        bare_out.contains("Counts: 0 changed files, "),
         "fixture must reach the empty diff: {bare_out}"
     );
     assert!(
@@ -259,6 +267,137 @@ fn adopted_last_commit_retry_prints_its_buffered_disclosures()
     assert!(
         rename < label,
         "the buffered note prints before the last-commit label: {bare_err}"
+    );
+    Ok(())
+}
+
+// #16960: on a clean tree whose last commit touched only non-source files,
+// stderr states one coherent outcome instead of "Nothing was analyzed"
+// followed by "analyzed the last commit"; and a formatting-only Rust commit
+// (`&mut*self.value` -> `&mut *self.value`) produces no findings.
+#[test]
+fn clean_tree_non_source_and_formatting_only_last_commit_are_coherent()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_temp_workspace("check-clean-tree-16960");
+    std::fs::create_dir_all(root.join("src"))?;
+    init_git_fixture_repo(&root)?;
+    super::run_git(&root, &["checkout", "-B", "main"])?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"sm\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub struct Guard { value: u32 }\nimpl Guard {\n    pub fn get_mut(&mut self) -> &mut u32 {\n        &mut*(&mut self.value)\n    }\n}\n",
+    )?;
+    std::fs::write(root.join("README.md"), "initial\n")?;
+    commit_all(&root, "initial")?;
+
+    // Case 1: last commit touches only non-source files.
+    std::fs::write(root.join("README.md"), "updated\n")?;
+    std::fs::write(root.join("NOTES.txt"), "notes\n")?;
+    commit_all(&root, "docs only")?;
+    let root_arg = root.display().to_string();
+
+    let non_source = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+    let non_source_err = String::from_utf8_lossy(&non_source.stderr).into_owned();
+
+    // Case 2: last commit is a Rust formatting-only edit (`&mut*` -> `&mut *`).
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub struct Guard { value: u32 }\nimpl Guard {\n    pub fn get_mut(&mut self) -> &mut u32 {\n        &mut *(&mut self.value)\n    }\n}\n",
+    )?;
+    commit_all(&root, "rustfmt spacing")?;
+
+    let fmt_only = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+    let fmt_only_out = String::from_utf8_lossy(&fmt_only.stdout).into_owned();
+    let fmt_only_err = String::from_utf8_lossy(&fmt_only.stderr).into_owned();
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert!(
+        non_source_err
+            .contains("checked the last commit (--base HEAD~1) because the working tree is clean"),
+        "non-source clean-tree fallback must state which range was checked: {non_source_err}"
+    );
+    assert!(
+        non_source_err.contains("2 non-source file(s)"),
+        "non-source clean-tree fallback must name what the commit contained: {non_source_err}"
+    );
+    assert!(
+        !non_source_err.contains("analyzed the last commit"),
+        "must not print 'analyzed the last commit' after 'Nothing was analyzed': {non_source_err}"
+    );
+
+    assert!(
+        fmt_only_err.contains("analyzed the last commit (--base HEAD~1)"),
+        "formatting-only Rust commit should still report the last-commit fallback: {fmt_only_err}"
+    );
+    assert!(
+        fmt_only_out.contains("No findings: ripr checked no changed behavior"),
+        "formatting-only `&mut*` -> `&mut *` commit must produce no findings: {fmt_only_out}"
+    );
+    Ok(())
+}
+
+// #20297: on a fresh clone the last commit is often docs or a version bump, so
+// the first check has nothing to show. The last line names an earlier commit
+// that has, as a command that works when it is copied.
+#[test]
+fn a_last_commit_without_source_names_an_earlier_one_to_check()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_temp_workspace("check-earlier-source-commit");
+    std::fs::create_dir_all(root.join("src"))?;
+    init_git_fixture_repo(&root)?;
+    // Renamed, not added: a leftover `master` would be offered as the base.
+    super::run_git(&root, &["branch", "-M", "main"])?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"sm\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    let source = |bound: &str| format!("pub fn gate(x: u64) -> bool {{\n    x > {bound}\n}}\n");
+    std::fs::write(root.join("src/lib.rs"), source("100"))?;
+    commit_all(&root, "initial")?;
+    std::fs::write(root.join("src/lib.rs"), source("200"))?;
+    commit_all(&root, "raise the bound")?;
+    let root_arg = root.display().to_string();
+    let source_last = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+
+    std::fs::create_dir_all(root.join("tests"))?;
+    std::fs::write(root.join("tests/t.rs"), "#[test]\nfn t() {}\n")?;
+    commit_all(&root, "tests only")?;
+    std::fs::write(root.join("README.md"), "updated\n")?;
+    commit_all(&root, "docs only")?;
+    let docs_last = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+    let named = run_ripr(&["check", "--root", &root_arg, "--quiet", "--base", "HEAD~3"]);
+    let json = run_ripr(&["check", "--root", &root_arg, "--quiet", "--json"]);
+
+    // A new branch without a commit: a plain rerun reads uncommitted edits.
+    super::run_git(&root, &["checkout", "-b", "feature"])?;
+    let new_branch = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+    let _ = std::fs::remove_dir_all(&root);
+
+    let stderr =
+        |output: &std::process::Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    let stdout =
+        |output: &std::process::Output| String::from_utf8_lossy(&output.stdout).into_owned();
+    let note = "is the newest earlier commit that changed source";
+    let docs_err = stderr(&docs_last);
+    let last_line = docs_err.lines().last().unwrap_or_default();
+    assert!(last_line.contains(note), "{docs_err}");
+    assert!(last_line.contains(" --base HEAD~3 ("), "{docs_err}");
+    assert!(
+        stdout(&named).contains("Changed behavior: x > 200"),
+        "{}",
+        stdout(&named)
+    );
+
+    for quiet in [&source_last, &json, &new_branch] {
+        assert!(!stderr(quiet).contains(note), "{}", stderr(quiet));
+    }
+    assert!(
+        stdout(&new_branch).contains("edit a tracked source file or commit a change, then re-run"),
+        "{}",
+        stdout(&new_branch)
     );
     Ok(())
 }

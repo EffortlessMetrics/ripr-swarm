@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the connective-swap gate (#16203): a condition whose only edit
 //! swaps `and` for `or` is discriminated only by a call where its operands
 //! disagree.

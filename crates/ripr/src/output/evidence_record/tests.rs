@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis::is_test_surface_path;
 use crate::domain::DiscriminatorShape;
@@ -39,7 +40,10 @@ use crate::domain::{
     Confidence, FlowSinkFact, FlowSinkKind, MissingDiscriminatorFact, OracleKind, ValueContext,
     ValueFact,
 };
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+mod limitation_routes;
 
 fn stage(state: StageState, summary: &str) -> StageEvidence {
     StageEvidence::new(state, Confidence::Medium, summary)
@@ -111,6 +115,7 @@ fn sample_classified(activate_state: StageState, class: SeamGripClass) -> Classi
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,
@@ -178,6 +183,7 @@ fn sample_cross_language_surface_classified(
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,
@@ -251,6 +257,7 @@ fn sample_call_presence_classified() -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: SeamGripClass::ActivationUnknown,
@@ -1123,7 +1130,7 @@ fn evidence_record_carries_identity_path_guidance_and_calibration_placeholder() 
     );
     assert_eq!(
         json["canonical_item"]["recommended_repair"],
-        "Add or strengthen `assert_eq!(discounted_total(/* boundary input where amount >= discount_threshold */), /* expected */)` for `discount_threshold (equality boundary)` in `tests/pricing_tests.rs` as `discounted_total_boundary_discriminator`."
+        "Add or strengthen `assert_eq!(discounted_total(/* boundary input where amount >= discount_threshold */), /* expected */)` for `discount_threshold (equality boundary)` in `tests/pricing_tests.rs` as `discounted_total_boundary_test`."
     );
     assert_eq!(
         json["canonical_item"]["related_test"]["name"],
@@ -1531,6 +1538,11 @@ fn typed_stage_aliases_keep_the_stage_wire_values() {
             "opaque_helper_call",
         ),
         ("reach", K::DynamicDispatch, "dynamic_dispatch"),
+        (
+            "activate",
+            K::RustMacroReachUnresolved,
+            K::RustMacroReachUnresolved.as_str(),
+        ),
     ] {
         assert_eq!(
             StageLimitationCategory::from_kind(stage, kind).as_str(),
@@ -1841,7 +1853,18 @@ fn member_boundary_operand_route_requires_identifier_member_tokens() {
         );
     }
 
-    for token in ["1.0", "call.name()", "owner_name", ".field", "owner."] {
+    for token in [
+        "1.0",
+        "call.name()",
+        "owner_name",
+        ".field",
+        "owner.",
+        "owner.name.",
+        "(row.field",
+        "row.field)",
+        "((row.field))",
+        "row.my-field",
+    ] {
         assert!(
             !token_has_member_access(token),
             "non-member operand token should not match: {token}"
@@ -2603,6 +2626,72 @@ fn evidence_record_normalizes_static_limitation_categories() {
         (
             "activate",
             "unknown",
+            "operand comes from a cross file definition",
+            "cross_file_constant_unresolved",
+        ),
+        (
+            "activate",
+            "unknown",
+            "operand is an unresolved constant",
+            "cross_file_constant_unresolved",
+        ),
+        (
+            "activate",
+            "unknown",
+            "constant boundary has no literal",
+            "cross_file_constant_unresolved",
+        ),
+        (
+            "activate",
+            "unknown",
+            "macro expansion hides literal",
+            "macro_generated_value",
+        ),
+        (
+            "observe",
+            "unknown",
+            "opaque fixture hides field",
+            "opaque_helper_call",
+        ),
+        (
+            "propagate",
+            "unknown",
+            "opaque dispatch target",
+            "dynamic_dispatch",
+        ),
+        (
+            "propagate",
+            "unknown",
+            "side effect is unobserved",
+            "side_effect_sink_unknown",
+        ),
+        (
+            "propagate",
+            "unknown",
+            "effect sink is unobserved",
+            "side_effect_sink_unknown",
+        ),
+        (
+            "activate",
+            "unknown",
+            "no literal activation values",
+            "activation_value_unresolved",
+        ),
+        (
+            "classification",
+            "unknown",
+            "missing fact",
+            "opaque_static_evidence",
+        ),
+        (
+            "observe",
+            "opaque",
+            "missing fact",
+            "opaque_static_evidence",
+        ),
+        (
+            "activate",
+            "unknown",
             "macro generated value hides literal",
             "macro_generated_value",
         ),
@@ -2941,4 +3030,103 @@ fn evidence_record_carries_supplied_canonical_gap_identity() {
         json["canonical_item"]["raw_spans"][0]["file"],
         "src/pricing.rs"
     );
+}
+
+/// #17620: human surfaces show the public `ripr repair` spelling of the exact
+/// seam-bound start, and leave every other command as it is.
+#[test]
+fn public_repair_start_spelling_rewrites_only_the_seam_bound_template() {
+    assert_eq!(
+        public_repair_start_spelling(
+            "ripr agent repair --root . --seam-id e29865ec602d0f36 --phase before"
+        )
+        .as_deref(),
+        Some("ripr repair e29865ec602d0f36 --root .")
+    );
+    assert_eq!(
+        public_repair_start_spelling(
+            "ripr agent repair --root 'my repo' --seam-id seam-b --phase before"
+        )
+        .as_deref(),
+        Some("ripr repair seam-b --root 'my repo'")
+    );
+    assert_eq!(
+        public_repair_start_spelling("ripr agent repair --root . --seam-id seam_b --phase before")
+            .as_deref(),
+        Some("ripr repair seam_b --root .")
+    );
+    for unchanged in [
+        "ripr agent repair --gap-id gap:ts:x --base main --root . --phase before",
+        "ripr agent repair --root . --store s --seam-id abc --phase before",
+        "ripr agent repair --root . --seam-id abc --phase after",
+        "ripr agent repair --root . --seam-id 'a b' --phase before",
+        "ripr agent repair --root  --seam-id abc --phase before",
+        "ripr agent repair --root . --seam-id  --phase before",
+        "ripr check --root .",
+        "",
+    ] {
+        assert_eq!(public_repair_start_spelling(unchanged), None, "{unchanged}");
+        assert_eq!(displayed_repair_start(unchanged), unchanged);
+    }
+}
+
+/// #19062: the record's repair start follows the configuration the start
+/// gate reads. A class turned off under `[severity.seams]`, or for the seam's
+/// file by an `[[overrides]]` row, withholds `canonical_item.repair_command`;
+/// no configuration, the default one, and an override for another file keep
+/// it. `gap_state` stays as it was.
+#[test]
+fn configured_off_class_or_file_withholds_the_record_repair_start() -> Result<(), String> {
+    let entry = sample_classified(StageState::Yes, SeamGripClass::WeaklyGripped);
+    let command = |config: Option<&crate::config::RiprConfig>| {
+        evidence_record_for(&entry, None)
+            .with_repair_start_gate(&entry, config)
+            .canonical_item
+            .repair_command
+    };
+    let Some(start) = command(None) else {
+        return Err("the sample seam must carry a repair start without configuration".to_string());
+    };
+    let parse = crate::config::tests_only_parse;
+    let keeps = [
+        ("default", parse("")?),
+        (
+            "override for another file",
+            parse("[[overrides]]\npath = \"other/**\"\nseverity.seams.weakly_gripped = \"off\"\n")?,
+        ),
+        (
+            "another class off",
+            parse("[severity.seams]\nungripped = \"off\"\n")?,
+        ),
+    ];
+    for (label, config) in &keeps {
+        if command(Some(config)).as_deref() != Some(start.as_str()) {
+            return Err(format!("{label}: the record must keep its repair start"));
+        }
+    }
+    let withholds = [
+        (
+            "class off",
+            parse("[severity.seams]\nweakly_gripped = \"off\"\n")?,
+        ),
+        (
+            "override for the seam's file",
+            parse("[[overrides]]\npath = \"src/**\"\nseverity.seams.weakly_gripped = \"off\"\n")?,
+        ),
+    ];
+    for (label, config) in &withholds {
+        let record = evidence_record_for(&entry, None).with_repair_start_gate(&entry, Some(config));
+        if record.canonical_item.repair_command.is_some() {
+            return Err(format!(
+                "{label}: the record must withhold the repair start"
+            ));
+        }
+        if record.canonical_item.gap_state != "actionable" {
+            return Err(format!(
+                "{label}: gap_state must stay actionable, got {}",
+                record.canonical_item.gap_state
+            ));
+        }
+    }
+    Ok(())
 }

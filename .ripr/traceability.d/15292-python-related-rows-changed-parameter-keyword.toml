@@ -1,0 +1,10 @@
+# Registers the changed-parameter keyword preference in Python related-test
+# order (#15292) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword",
+]
+fixtures = [
+  "fixtures/python_related_test_changed_parameter_keyword",
+]

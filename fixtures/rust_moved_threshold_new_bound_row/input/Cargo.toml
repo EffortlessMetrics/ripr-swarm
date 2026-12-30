@@ -1,0 +1,4 @@
+[package]
+name = "rust_moved_threshold_new_bound_row_fixture"
+version = "0.0.0"
+edition = "2024"

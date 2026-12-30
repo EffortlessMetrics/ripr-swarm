@@ -9,6 +9,10 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const LEGEND: &str = "Stages (static evidence)";
 const POINTER: &str = "Terms: rerun with `--legend`";
+/// Heading of the full legend block, printed once above `Start here:`
+/// (#10481, #17835). A run that prints this block omits the `POINTER`
+/// line: it would tell the reader to rerun for the legend already shown.
+const BLOCK: &str = "\n  Evidence terms:\n";
 const FANOUT_DRIFT: &str = "ripr: --output-dir input drift: diff, config, source, suppression, date or rendering environment changed; retry on stable inputs";
 
 fn workspace(label: &str) -> TestResult<(std::path::PathBuf, DeclaredHunkScratch)> {
@@ -55,21 +59,65 @@ fn legend_prints_on_the_first_run_then_collapses_to_a_pointer() -> TestResult {
 
     let first = check(&project, &[])?;
     assert!(first.contains(LEGEND), "{first}");
+    assert!(first.contains(BLOCK), "{first}");
+    // The full block closes the report header, above the action block, so
+    // the run ends on the finding's routes and not on twelve lines of
+    // definitions (#17835), and the run prints no pointer telling the reader
+    // to rerun for the legend it already shows.
     assert!(!first.contains(POINTER), "{first}");
+    let evidence_at = first
+        .find("  Evidence: reach ")
+        .ok_or("first run lost the Evidence line")?;
+    let next_at = first
+        .find("\nNext: ")
+        .ok_or("first run lost the Next: routes")?;
+    let block_at = first
+        .find(BLOCK)
+        .ok_or("first run lost the Evidence terms block")?;
+    let start_at = first
+        .find("\nStart here:\n")
+        .ok_or("first run lost the Start here block")?;
+    assert!(
+        block_at < start_at && start_at < evidence_at && evidence_at < next_at,
+        "{first}"
+    );
+    // What an 80x24 terminal still shows when the command returns: the last
+    // 24 rows hold the routes, and no legend line.
+    let rows: Vec<String> = first
+        .lines()
+        .flat_map(|line| {
+            let chars: Vec<char> = line.chars().collect();
+            if chars.is_empty() {
+                return vec![String::new()];
+            }
+            chars
+                .chunks(80)
+                .map(|row| row.iter().collect::<String>())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let last_screen = rows[rows.len().saturating_sub(24)..].join("\n");
+    assert!(!last_screen.contains("Stages (static"), "{last_screen}");
+    assert!(!last_screen.contains("Summary terms:"), "{last_screen}");
+    assert!(last_screen.contains("Next: "), "{last_screen}");
     assert!(marker.is_file(), "first run must record the legend as seen");
 
     let second = check(&project, &[])?;
     assert!(!second.contains(LEGEND), "{second}");
     assert!(second.contains(POINTER), "{second}");
-    // Only the eleven legend lines became one line; the finding is unchanged.
+    assert!(!second.contains(BLOCK), "{second}");
+    // Later runs drop the Evidence terms block (its heading and eleven
+    // legend lines) and gain the one pointer line; the finding is unchanged.
     assert_eq!(
-        first.lines().count() - 10,
+        first.lines().count() - 11,
         second.lines().count(),
-        "legend must collapse by exactly ten lines"
+        "later runs must swap the twelve-line legend block for one pointer line"
     );
 
     let forced = check(&project, &["--legend"])?;
     assert!(forced.contains(LEGEND), "{forced}");
+    assert!(forced.contains(BLOCK), "{forced}");
+    // `--legend` itself never says "rerun with `--legend`".
     assert!(!forced.contains(POINTER), "{forced}");
     // #15336: the forced legend does not gloss the reached buckets as proof
     // that a test reaches the change.
@@ -179,7 +227,7 @@ fn fanout_members_keep_the_full_legend_and_record_no_first_run() -> TestResult {
     for label in ["first", "second"] {
         let human = fanout_human(&project, label, |label| run_fanout(&project, label))?;
         assert!(human.contains(LEGEND), "{label}: {human}");
-        assert!(!human.contains(POINTER), "{label}: {human}");
+        assert!(human.contains(BLOCK), "{label}: {human}");
     }
     assert!(
         !project.join("target/ripr/legend-seen").exists(),
@@ -244,7 +292,7 @@ fn a_directory_at_the_marker_path_is_not_proof_the_legend_was_shown() -> TestRes
     for _ in 0..2 {
         let out = check(&project, &[])?;
         assert!(out.contains(LEGEND), "{out}");
-        assert!(!out.contains(POINTER), "{out}");
+        assert!(out.contains(BLOCK), "{out}");
     }
     assert!(marker.is_dir());
     Ok(())
@@ -274,7 +322,7 @@ fn an_unwritable_output_tree_shows_the_full_legend_every_run() -> TestResult {
         );
         let out = String::from_utf8(output.stdout)?;
         assert!(out.contains(LEGEND), "{out}");
-        assert!(!out.contains(POINTER), "{out}");
+        assert!(out.contains(BLOCK), "{out}");
     }
     assert!(project.join("target/ripr").is_file());
     Ok(())

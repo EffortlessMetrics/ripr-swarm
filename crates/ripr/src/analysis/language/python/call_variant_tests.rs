@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the strip-side and `round`-digits gate (#16203): the edit is
 //! discriminated only by an argument the two versions treat differently.
 
@@ -768,6 +769,24 @@ fn a_list_the_body_changes_where_the_text_reader_stops_short_keeps_a_sort_direct
 }
 
 #[test]
+fn a_format_spec_fill_quote_does_not_hide_an_append_that_keeps_sort_direction_exposed()
+-> Result<(), String> {
+    // `{0:'>2}` uses `'` as the fill character, not a nested string. The
+    // later `"` in `"'\"` must not trip the same-quote hide, or the append
+    // is missed and the sort-direction flip is discounted (#20753).
+    let source = "def top(xs):\n    audit = f\"{0:'>2}\", \"'\\\"\", xs.append(9)\n    return sorted(xs)[0]\n";
+    let finding = classify_source(
+        source,
+        3,
+        "    return sorted(xs)[0]",
+        "    return sorted(xs, reverse=True)[0]",
+        "from src.text import top\n\n\ndef test_top():\n    assert top([4]) == 4\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn a_list_the_body_changes_before_the_sort_keeps_its_reading() -> Result<(), String> {
     // `low([4])` sorts `[4, 9]`, where the direction decides the result.
     let finding = classify(
@@ -1054,6 +1073,8 @@ fn a_call_shaped_line_inside_a_multiline_string_is_not_read_as_a_call() -> Resul
         test_harnesses: Vec::new(),
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let changed_line = |text: &str| crate::analysis::diff::ChangedLine {
         line: 3,
@@ -1254,4 +1275,33 @@ fn a_parametrized_dict_keeps_a_get_fallback_change_exposed() -> Result<(), Strin
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
+}
+
+#[test]
+fn a_dropped_next_default_is_one_call_variant() {
+    for new in ["next(t3)", "next(t3, )"] {
+        assert!(
+            matches!(
+                call_variant("    next(t3, None)", &format!("    {new}")),
+                Some(CallVariant::NextDefault { .. })
+            ),
+            "{new}"
+        );
+    }
+    // A default that is computed, a changed default and another name are not
+    // the dropped-default shape.
+    for (old, new) in [
+        ("next(t3, f())", "next(t3)"),
+        ("next(t3, None)", "next(t3, 0)"),
+        ("next(t3, None)", "next(t2)"),
+        ("x = next(t3, None)", "x = next(t3)"),
+    ] {
+        assert!(
+            !matches!(
+                call_variant(old, new),
+                Some(CallVariant::NextDefault { .. })
+            ),
+            "{old} -> {new}"
+        );
+    }
 }

@@ -49,7 +49,7 @@ impl Cart {{
 fn free_fn_diff() -> String {
     one_line_diff(
         3,
-        "    if x >= 100 { 100 } else { x }",
+        "    if x >= 99 { 100 } else { x }",
         "    if x > 100 { 100 } else { x }",
     )
 }
@@ -57,7 +57,7 @@ fn free_fn_diff() -> String {
 fn method_diff() -> String {
     one_line_diff(
         5,
-        "    pub fn limit(&self, x: u32) -> u32 { if x >= 100 { 100 } else { x } }",
+        "    pub fn limit(&self, x: u32) -> u32 { if x >= 99 { 100 } else { x } }",
         "    pub fn limit(&self, x: u32) -> u32 { if x > 100 { 100 } else { x } }",
     )
 }
@@ -469,7 +469,7 @@ fn mixed_diff() -> String {
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -3,1 +3,1 @@
--    if x >= 100 { 100 } else { x }
+-    if x >= 99 { 100 } else { x }
 +    if x > 100 { 100 } else { x }
 @@ -8,1 +8,1 @@
 -    x + 2
@@ -764,10 +764,10 @@ fn two_impl_diff() -> String {
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -5,1 +5,1 @@
--    pub fn limit(&self, x: u32) -> u32 { if x >= 100 { 100 } else { x } }
+-    pub fn limit(&self, x: u32) -> u32 { if x >= 99 { 100 } else { x } }
 +    pub fn limit(&self, x: u32) -> u32 { if x > 100 { 100 } else { x } }
 @@ -9,1 +9,1 @@
--    pub fn other(&self, x: u32) -> u32 { if x >= 50 { 50 } else { x } }
+-    pub fn other(&self, x: u32) -> u32 { if x >= 49 { 50 } else { x } }
 +    pub fn other(&self, x: u32) -> u32 { if x > 50 { 50 } else { x } }
 "
     .to_string()
@@ -908,10 +908,10 @@ fn two_module_diff() -> String {
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -5,1 +5,1 @@
--            if x >= 100 { 100 } else { x }
+-            if x >= 99 { 100 } else { x }
 +            if x > 100 { 100 } else { x }
 @@ -12,1 +12,1 @@
--        if x >= 100 { 100 } else { x }
+-        if x >= 99 { 100 } else { x }
 +        if x > 100 { 100 } else { x }
 "
     .to_string()
@@ -1022,10 +1022,10 @@ fn trait_diff() -> String {
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -4,1 +4,1 @@
--        if x >= 100 { 100 } else { x }
+-        if x >= 99 { 100 } else { x }
 +        if x > 100 { 100 } else { x }
 @@ -7,1 +7,1 @@
--pub fn cap(x: u32) -> u32 { if x >= 100 { 100 } else { x } }
+-pub fn cap(x: u32) -> u32 { if x >= 99 { 100 } else { x } }
 +pub fn cap(x: u32) -> u32 { if x > 100 { 100 } else { x } }
 "
     .to_string()
@@ -1065,7 +1065,7 @@ pub fn outer(x: u32) -> u32 {{
 fn nested_fn_diff() -> String {
     one_line_diff(
         4,
-        "        if x >= 100 { 100 } else { x }",
+        "        if x >= 99 { 100 } else { x }",
         "        if x > 100 { 100 } else { x }",
     )
 }

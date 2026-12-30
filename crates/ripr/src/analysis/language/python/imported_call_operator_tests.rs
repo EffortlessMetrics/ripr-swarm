@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! An operator swap around a call to an imported workspace function (#9619):
 //! credited only through an exact assertion the new operator provably fails,
 //! and only for certain bindings.
@@ -67,6 +68,8 @@ fn classify_with(
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };

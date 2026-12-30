@@ -1,0 +1,25 @@
+{
+  "id": "javascript_cjs_matching_class_value",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_cjs_matching_class_value",
+  "vector": "commonjs_matching_class_value",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ],
+  "control": "must_stay_exposed"
+}

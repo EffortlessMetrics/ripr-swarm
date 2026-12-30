@@ -1,0 +1,8 @@
+[package]
+name = "binding_return_uncalled_closure_pin_control_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "binding_return_uncalled_closure_pin_control_fixture"
+path = "src/lib.rs"

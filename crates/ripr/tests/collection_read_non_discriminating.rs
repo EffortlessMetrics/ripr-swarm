@@ -343,6 +343,43 @@ fn twin_history_edges_getter_chain_guard_and_same_line() -> Result<(), String> {
             "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear(); d.items.push(20); assert_eq!(c.items, d.items);",
             true,
         ),
+        // #18003 narrowing: a reset inside a guard may not run, so the
+        // twin's earlier owner call can still feed the read.
+        (
+            "conditional_reset_stays_refused",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nif left() {\nd.items.clear();\nd.items.push(20);\n}\nassert_eq!(c.items, d.items);",
+            false,
+        ),
+        // #19220: a clear erases the twin's earlier owner call; the owner then
+        // runs again, so both sides hold only the owner's value.
+        (
+            "cleared_then_rerun_twin_is_not_independent",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            false,
+        ),
+        (
+            "owner_reset_then_rerun_twin_is_not_independent",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd = Bag::new();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            false,
+        ),
+        // The histories really differ after the clear.
+        (
+            "cleared_then_different_rerun_keeps_credit",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(21);\nassert_eq!(c.items, d.items);",
+            true,
+        ),
+        // A clear that may not run does not erase the earlier call.
+        (
+            "conditional_clear_then_rerun_keeps_credit",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nif left() {\nd.items.clear();\n}\nd.add(20);\nassert_eq!(c.items, d.items);",
+            true,
+        ),
+        // Clearing a different field leaves the compared field's history.
+        (
+            "cleared_other_field_keeps_credit",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.tag.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            true,
+        ),
         (
             "different_guards_stay_refused",
             "let mut c = Bag::new();\nlet mut d = Bag::new();\nif left() {\nc.items.push(1);\n}\nif right() {\nd.items.push(1);\n}\nc.add(20);\nd.add(20);\nassert_eq!(c.items, d.items);",
@@ -364,8 +401,90 @@ fn twin_history_edges_getter_chain_guard_and_same_line() -> Result<(), String> {
             false,
         ),
     ];
+    // #19220 review: an owner that also changes other state (a counter its
+    // next run reads), or another method run before the clear, is not erased
+    // by `items.clear()`, so the history does not restart there and the pair
+    // keeps today's reading.
+    let counting = "#[derive(Clone)]\npub struct Bag { pub items: Vec<u32>, pub count: u32 }\nimpl Bag {\n    pub fn new() -> Self { Bag { items: Vec::new(), count: 0 } }\n    pub fn bump(&mut self) { self.count += 1; }\n    pub fn add(&mut self, x: u32) -> &mut Self {\n        self.items.push(x + self.count);\n        self.count += 1;\n        self\n    }\n}\n";
+    let counting_diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6,5 +6,5 @@ impl Bag {\n     pub fn add(&mut self, x: u32) -> &mut Self {\n-        self.items.push(x + self.count + 1);\n+        self.items.push(x + self.count);\n         self.count += 1;\n         self\n     }\n";
+    let counting_cases = [
+        (
+            "owner_with_other_state_does_not_restart",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            true,
+        ),
+        (
+            "other_method_before_clear_does_not_restart",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.bump();\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            true,
+        ),
+    ];
+    // A constructor that pushes after building the value is not shown to
+    // start the field empty, so a clear does not restart the history.
+    let seeded = "#[derive(Clone)]\npub struct Bag { pub items: Vec<u32> }\nimpl Bag {\n    pub fn new() -> Self { let mut s = Bag { items: Vec::new() }; s.items.push(9); s }\n    pub fn history(&self) -> &[u32] { &self.items }\n    pub fn add(&mut self, x: u32) -> &mut Self {\n        self.items.push(x);\n        self\n    }\n}\n";
+    let seeded_cases = [(
+        "seeded_constructor_does_not_restart",
+        "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+        true,
+    )];
+    // A constructor whose literal is followed by a seeding call
+    // (`Bag { .. }.seeded()`) is not one literal, so a clear does not
+    // restart the history.
+    let chained_seed = "#[derive(Clone)]\npub struct Bag { pub items: Vec<u32> }\nimpl Bag {\n    pub fn new() -> Self { Bag { items: Vec::new() }.seeded() }\n    pub fn seeded(mut self) -> Self { self.items.push(9); self }\n    pub fn add(&mut self, x: u32) -> &mut Self {\n        self.items.push(x);\n        self\n    }\n}\n";
+    let chained_seed_cases = [(
+        "constructor_seeding_after_its_literal_does_not_restart",
+        "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+        true,
+    )];
+    // An owner that touches only the field, beside a method that changes
+    // other state. A chained call after the owner (`d.add(20).bump()`) runs
+    // that method, so the statement is not erased by the clear.
+    let bumping = "#[derive(Clone)]\npub struct Bag { pub items: Vec<u32>, pub count: u32 }\nimpl Bag {\n    pub fn new() -> Self { Bag { items: Vec::new(), count: 0 } }\n    pub fn bump(&mut self) -> &mut Self { self.count += 1; self }\n    pub fn add(&mut self, x: u32) -> &mut Self {\n        self.items.push(x);\n        self\n    }\n}\n";
+    let bumping_cases = [
+        (
+            "chained_owner_call_does_not_restart",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20).bump();\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            true,
+        ),
+        // The issue shape still refuses on this owner.
+        (
+            "field_only_owner_cleared_then_rerun_is_not_independent",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            false,
+        ),
+        // A clear honoured on one side only (the other is guarded) does not
+        // make matching histories differ: the pair stays refused.
+        (
+            "guarded_clear_on_one_side_stays_refused",
+            "let mut c = Bag::new();\nc.add(20);\nif left() {\nc.items.clear();\n}\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            false,
+        ),
+    ];
     let mut wrong = Vec::new();
-    for (name, body, credited) in cases {
+    let all_cases = cases
+        .into_iter()
+        .map(|(name, body, credited)| (production, diff, name, body, credited))
+        .chain(
+            counting_cases
+                .into_iter()
+                .map(|(name, body, credited)| (counting, counting_diff, name, body, credited)),
+        )
+        .chain(
+            seeded_cases
+                .into_iter()
+                .map(|(name, body, credited)| (seeded, diff, name, body, credited)),
+        )
+        .chain(
+            bumping_cases
+                .into_iter()
+                .map(|(name, body, credited)| (bumping, diff, name, body, credited)),
+        )
+        .chain(
+            chained_seed_cases
+                .into_iter()
+                .map(|(name, body, credited)| (chained_seed, diff, name, body, credited)),
+        );
+    for (production, diff, name, body, credited) in all_cases {
         let source = format!(
             "{production}\n#[cfg(test)]\nmod tests {{\nuse super::*;\n#[test]\nfn bag_observed() {{\n{body}\n}}\n}}\n"
         );

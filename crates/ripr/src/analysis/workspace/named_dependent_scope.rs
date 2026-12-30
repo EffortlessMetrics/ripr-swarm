@@ -14,10 +14,10 @@ use crate::analysis::syntax::parse_clean_source_file;
 /// if summarized now. Invalid UTF-8 and parser rejection match [`crate::analysis::facts::build`]'s
 /// adapter summarize path without extracting file facts.
 pub(crate) fn withheld_source_disables_crate_root_routing(_path: &Path, bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return true;
-    };
-    parse_clean_source_file(text).is_none()
+    // Read the file as the index and rustc do: a leading byte-order mark is
+    // dropped, so it is not a parse error that disables routing.
+    let source = crate::analysis::facts::rust_source_text(bytes);
+    source.not_utf8 || parse_clean_source_file(&source.text).is_none()
 }
 
 /// Lexical superset: `include !`, `# [ path ..]`, comments in the attribute
@@ -48,6 +48,13 @@ pub(crate) fn composes_modules(bytes: &[u8]) -> bool {
             return false;
         }
         next = skip_attribute_head_comments(bytes, after_space(next + 1));
+        // The parser accepts a leading path separator and raw identifiers.
+        if bytes.get(next..next + 2) == Some(b"::") {
+            next = skip_attribute_head_comments(bytes, next + 2);
+        }
+        if bytes.get(next..next + 2) == Some(b"r#") {
+            next += 2;
+        }
         word_at(next, b"path") || word_at(next, b"cfg_attr")
     })
 }

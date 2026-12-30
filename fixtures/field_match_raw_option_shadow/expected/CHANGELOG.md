@@ -449,3 +449,25 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — field_match_raw_option_shadow (36)
+
+Reason:
+RIPR-SPEC-0229: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless field_match_raw_option_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — field_match_raw_option_shadow (37)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless field_match_raw_option_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

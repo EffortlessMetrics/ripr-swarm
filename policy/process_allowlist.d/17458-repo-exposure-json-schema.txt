@@ -1,0 +1,2 @@
+crates/ripr/tests/repo_exposure_json_schema.rs|Command::new|1|repo-exposure-json-schema|#17458: runs the built ripr binary's `check --format repo-exposure-json` and `pilot` over temp packages (in and outside Git) to validate the real output against the published schema; no network or credential operation.
+crates/ripr/tests/repo_exposure_json_schema.rs|use std::process::Command|1|repo-exposure-json-schema|#17458: imports Command only for the bounded binary invocation described above.

@@ -87,7 +87,11 @@ matching ledger record because one canonical behavioral gap can have several
 seam records. It must not derive an ID from rendered location or test text.
 Matching records are grouped into stable-deduplicated anchored `file`/`owner`
 scopes; each scope is recomputed and the resulting seams are deduplicated by
-domain seam identity. `--changed-test` accepts a
+domain seam identity. For a Rust record with an explicit owner, a matching gap
+or seam ID must also belong to that owner or to a resolved immediate caller.
+A contradictory same-file owner yields `gap_scope_unresolved` for its record.
+
+`--changed-test` accepts a
 repository-relative test file or an unambiguous `path::test_node` selector
 within that file. An unknown or ambiguous node is a named limitation
 (`changed_test_unresolved`, `changed_test_owner_unresolved`, or
@@ -271,7 +275,7 @@ a whole-workspace classification whose test evidence is stale.
 
 ### Stored payload integrity
 
-File-fact, full/compact classified, classified-shard and corpus-fingerprint
+File-fact, full classified, classified-shard and corpus-fingerprint
 entries require a matching domain-separated SHA-256 digest of their unsigned
 typed serialized body, including every served completeness/provenance field.
 Matching current entries with missing or invalid digests are corruption;
@@ -279,6 +283,14 @@ decoded identity mismatches invalidate first. Undecodable JSON remains decode
 corruption. Previous unsigned generations cold-recompute. Invalid file facts
 must not contribute known-file inventory; an invalid shard rejects the whole
 set, and corrupt monolithic entries must not select a sharded substitute.
+
+Full classified-cache loads check for cancellation after reads,
+decodes, and digest verification, before using the phase result. This includes
+a digest failure that would otherwise report corruption. Checkpoints also run
+between shards and before admitting a hit. A cancelled lookup propagates the
+analysis abort and discards any provisional shard prefix. The checkpoints are
+cooperative. Synchronous read, decode, and digest work can finish before the
+next checkpoint.
 
 JSON formatting is not part of this semantic digest. Composer state skipped
 by serialization is recomputed. The checksum is not writer authentication:

@@ -16,7 +16,8 @@ Linked ADRs:
 
 Linked plan:
 
-- plans/use-case-specs/implementation-plan.md (planned)
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) (historical mapping)
+- [Current execution plan](../../plans/rust-one-shot-evidence-to-repair.md) (RIPR-PLAN-0062)
 
 Linked issues:
 
@@ -300,31 +301,35 @@ Classification is `edited_forbidden_file` with
 `requires_human_review = true`; the attempt is excluded from every
 route-quality success count.
 
-### Orphan receipt (planned)
+### Orphan receipt
 
-A receipt exists on disk but no current gap matches its seam. The
-planned `orphan_receipt` outcome surfaces it for cleanup instead of
-silently dropping it or matching it to the wrong gap.
+When a supplied ledger contains no matching gap, receipt checking reports
+`orphan_receipt`. A missing ledger produces an unavailable cross-reference.
+Projecting these check outcomes through ingest, ledger and scorecard has
+its own evidence requirement.
 
 ## Test Mapping
 
-- None yet. This spec is a use-case contract over mechanisms that
-  already carry focused tests (agent receipt, receipt lifecycle,
-  targeted test outcome, swarm ingest, gap decision ledger).
-  Traceability entries are added when the outcome-vocabulary and
-  route-metrics implementation slices land.
+Run `cargo test -p ripr --lib receipt_check_orphan_when_gap_absent_from_ledger`
+for the ledger cross-reference. RIPR-SPEC-0080 owns the standalone
+route-quality report and its zero-denominator handling.
+
+- `crates/ripr/src/app/receipt/tests.rs::receipt_check_orphan_when_gap_absent_from_ledger`
+  and `receipt_check_refuses_receipt_for_a_different_gap` cover orphan and
+  mismatched receipt checks. Route-quality totals require separate proof
+  through ingestion, the ledger and the scorecard.
 
 ## Implementation Mapping
 
 - docs/specs/RIPR-SPEC-0073-receipts-outcomes-route-quality-use-case.md
   — this document.
-- plans/use-case-specs/implementation-plan.md (planned) — the
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) — the
   "receipt outcome quality" slice: emit the closed outcome
   vocabulary end to end (swarm ingest → gap decision ledger →
   scorecard), including the planned `not_attempted`,
   `orphan_receipt`, `receipt_stale`, and `receipt_gap_mismatch`
   attempt-outcome states.
-- plans/use-case-specs/implementation-plan.md (planned) — the
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) — the
   "route metrics" slice: extend the evidence-quality scorecard and
   trend schemas with the route-quality metrics named above, fed only
   by receipt-backed outcomes.

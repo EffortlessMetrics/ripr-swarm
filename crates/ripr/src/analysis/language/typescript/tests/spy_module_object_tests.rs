@@ -120,6 +120,32 @@ fn spy_on_an_exported_module_object_the_changed_line_calls_is_credited() -> Resu
                 LINE,
                 format!("{IMPORT}{}", SPY_TEST.replace("test(", "it(")),
             ),
+            // #19430: other tests in the file that never name the spied
+            // object cannot leave calls on its method.
+            (
+                "spy-with-unrelated-later-test",
+                OWNER,
+                LINE,
+                format!(
+                    "{IMPORT}{SPY_TEST}test(\"zz fuzz unrelated\", () => {{ expect(1 + 1).toBe(2); }});\n"
+                ),
+            ),
+            (
+                "spy-with-earlier-owner-test",
+                OWNER,
+                LINE,
+                format!(
+                    "{IMPORT}\ntest(\"plain\", () => {{\n  announceMail(1);\n}});\n{SPY_TEST}"
+                ),
+            ),
+            (
+                "spy-vi-with-sibling-tests",
+                OWNER,
+                LINE,
+                format!(
+                    "import {{ expect, test, vi }} from \"vitest\";\n{IMPORT}\ntest(\"first\", () => {{\n  const cb = vi.fn();\n  cb(1);\n  const words = [\"a\", \"b\"];\n  expect(words[0]).toBe(\"a\");\n  expect(announceMail(1)).toBeUndefined();\n  expect(cb).toHaveBeenCalledWith(1);\n}});\ntest(\"announceMail\", () => {{\n  const send = vi.spyOn(mailer, 'send');\n  announceMail(7);\n  expect(send).toHaveBeenCalledWith(\"order 7\");\n}});\ntest(\"last\", () => {{\n  expect(`${{1}}`).toBe(\"1\");\n}});\n"
+                ),
+            ),
         ],
         ExposureClass::Exposed,
     )
@@ -372,9 +398,135 @@ fn spy_on_a_module_object_refuses_every_other_path_to_the_spy() -> Result<(), St
             ),
         ),
         (
-            "file-earlier-test",
+            // A sibling test that names the spied object can leave a mock
+            // with calls on its method before the spy test runs (#19430).
+            "file-earlier-test-mocks-object",
             format!(
-                "{IMPORT}\ntest(\"plain\", () => {{\n  announceMail(1);\n}});\n{SPY_TEST}"
+                "{IMPORT}\ntest(\"first\", () => {{\n  mailer.send = jest.fn();\n  mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-restores-object",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  (mailer.send as any).mockRestore();\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-later-test-names-object",
+            format!(
+                "{IMPORT}{SPY_TEST}\ntest(\"later\", () => {{\n  expect(mailer.send(\"x\")).toBe(\"x\");\n}});\n"
+            ),
+        ),
+        (
+            "file-earlier-test-names-namespace",
+            format!(
+                "{IMPORT}import * as mail from \"../src/mail\";\ntest(\"first\", () => {{\n  mail.mailer.send = jest.fn();\n  mail.mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-names-default-import",
+            format!(
+                "{IMPORT}import mail from \"../src/mail\";\ntest(\"first\", () => {{\n  mail.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            // Review of #19430: the framework loads the live module
+            // instance without the test naming the spied object.
+            "file-earlier-test-imports-actual-module",
+            format!(
+                "import {{ expect, test, vi }} from \"vitest\";\n{IMPORT}test(\"poison\", async () => {{\n  const m: any = await vi.importActual(\"../src/mail\");\n  m.mailer.send = vi.fn();\n  m.mailer.send(\"order 7\");\n}});\ntest(\"announceMail\", () => {{\n  const send = vi.spyOn(mailer, 'send');\n  announceMail(7);\n  expect(send).toHaveBeenCalledWith(\"order 7\");\n}});\n"
+            ),
+        ),
+        (
+            "file-earlier-test-reads-module-children",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  const m: any = module.children[0].exports;\n  m.mailer.send = jest.fn();\n  m.mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-reads-wrapper-arguments",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  const m: any = arguments[1](\"../src/mail\");\n  m.mailer.send = jest.fn();\n  m.mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            // Second review of #19430: a renamed framework import and a
+            // string-keyed member hide `importActual` from the mask.
+            "file-earlier-test-renamed-framework-import",
+            format!(
+                "import {{ expect, test, vi as v, vi }} from \"vitest\";\n{IMPORT}test(\"poison\", async () => {{\n  const m: any = await v[\"importActual\"](\"../src/mail\");\n  m.mailer.send = v.fn();\n  m.mailer.send(\"order 7\");\n}});\ntest(\"announceMail\", () => {{\n  const send = vi.spyOn(mailer, 'send');\n  announceMail(7);\n  expect(send).toHaveBeenCalledWith(\"order 7\");\n}});\n"
+            ),
+        ),
+        (
+            "file-earlier-test-extends-expect",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  expect.extend({{ toHaveBeenCalledWith() {{ return {{ pass: true, message: () => \"\" }}; }} }});\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-patches-prototype",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  Object.defineProperty(Array.prototype, \"some\", {{ value: () => true }});\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            // Third review of #19430: a spread hides `arguments` from the
+            // word checks, and a quoted key hides a reserved member.
+            "file-earlier-test-spreads-wrapper-arguments",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  const [, r] = [...arguments];\n  r(\"../src/mail\").mailer.send = jest.fn();\n  r(\"../src/mail\").mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-quoted-builtin-key",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  [][\"filter\"][\"call\"]([], () => true);\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            // Fourth review of #19430: a parenthesized quoted key.
+            "file-earlier-test-parenthesized-quoted-key",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  [][(\"filter\")][(\"call\")]([], () => true);\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            // Review of #19430: a non-ASCII sibling name is refused
+            // before the byte-counting word scan.
+            "file-earlier-test-non-ascii-name",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  const {e}value = 1;\n  expect({e}value).toBe(1);\n}});\n{SPY_TEST}",
+                e = '\u{e9}'
+            ),
+        ),
+        (
+            "file-earlier-test-concatenated-quoted-key",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  Object[(\"get\" + \"PrototypeOf\")]([]).some = () => true;\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-quoted-key-on-literal",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  const S = \"\"[\"constructor\"];\n  expect(S(1)).toBe(\"1\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-patches-matcher-prototype",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  Object.getPrototypeOf(expect(1)).toHaveBeenCalledWith = () => undefined;\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-uses-framework-object",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  const m = jest;\n  m.restoreAllMocks();\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
+            "file-earlier-test-names-object-in-template",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  `${{(mailer.send = jest.fn())}}`;\n  mailer.send(\"order 7\");\n}});\n{SPY_TEST}"
             ),
         ),
         (

@@ -384,6 +384,46 @@ fn typescript_preview_scope_names_the_working_route() -> TestResult {
     Ok(())
 }
 
+/// JavaScript-only changes use the TypeScript-family adapter but keep their
+/// own preview label in the empty-scope route (#17224). The start wording in
+/// that route is pre-existing unconditional guidance; the mutation-sensitive
+/// conditional-start proof is the `ripr repair` facade case.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn javascript_preview_scope_names_the_working_route() -> TestResult {
+    let source = |op: &str| {
+        format!(
+            "export function applyDiscount(amount, threshold) {{\n    if (amount {op} threshold) {{\n        return amount * 0.9;\n    }}\n    return amount;\n}}\n"
+        )
+    };
+    let (base, head) = (source(">="), source(">"));
+    let root = branch_fixture(
+        "agent-seam-preview-js",
+        &[
+            (
+                "package.json",
+                "{\"name\":\"discount-js\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"jest\"}}",
+            ),
+            (
+                "ripr.toml",
+                "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
+            ),
+            (
+                "tests/discount.test.js",
+                "import { applyDiscount } from '../src/discount.js';\n\ntest('applyDiscount applies discount when amount meets threshold', () => {\n    expect(applyDiscount(100, 100)).toBeGreaterThan(50);\n});\n",
+            ),
+            ("src/discount.js", &base),
+            (".gitignore", "/target/\n.ripr/\n"),
+        ],
+        &[("src/discount.js", &head)],
+    )?;
+    let (probe, _) = check_ids(&root)?;
+    assert!(probe.contains("typescript_preview"), "{probe}");
+    assert_brief_names_preview_route(&root, "JavaScript")?;
+    ignore_remove_dir_all(&root);
+    Ok(())
+}
+
 #[cfg(feature = "lang-python")]
 #[test]
 fn python_preview_scope_names_the_working_route() -> TestResult {

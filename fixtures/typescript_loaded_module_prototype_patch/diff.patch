@@ -1,0 +1,11 @@
+diff --git a/src/cart.ts b/src/cart.ts
+--- a/src/cart.ts
++++ b/src/cart.ts
+@@ -4,6 +4,6 @@
+     this.list = list;
+   }
+   first() {
+-    return this.list[0];
++    return this.list[1];
+   }
+ }

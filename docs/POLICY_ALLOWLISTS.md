@@ -19,6 +19,7 @@ undocumented override.
 | `policy/ci-lane-whitelist.toml` | Lane definitions and base LEM | `cargo xtask check-ci-lane-whitelist` |
 | `policy/ci-risk-packs.toml` | Changed-path → risk-pack mapping | `cargo xtask check-ci-lane-whitelist` |
 | `policy/test-time-budget.toml` | Per-test time budget, advisory/enforced decision and baseline of tests over budget | `cargo xtask slow-test-report` (advisory unless `mode = "enforced"`) |
+| `policy/unreached-sources.txt` | `path\|reason` list of `.rs` files under a package `src/` that no module tree reaches, kept on purpose (#17737); entries that are reached or untracked fail | `cargo xtask check-workspace-shape` |
 | `policy/ripr-soft-gate.toml` | Soft-gate threshold and calibration | `cargo xtask check-pr` |
 
 ## Related policy ledgers

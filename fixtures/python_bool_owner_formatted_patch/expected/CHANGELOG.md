@@ -123,3 +123,27 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_bool_owner_formatted_patch (11)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_bool_owner_formatted_patch --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_bool_owner_formatted_patch (12)
+
+Reason:
+RIPR-SPEC-0319: the mocked_module text no longer claims the changed code is mocked (#21410)
+
+Command:
+`cargo xtask goldens bless python_bool_owner_formatted_patch --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

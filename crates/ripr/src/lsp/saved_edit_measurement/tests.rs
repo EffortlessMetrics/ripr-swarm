@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 
 fn sample_receipt(label: &str) -> SavedEditSequenceReceipt {

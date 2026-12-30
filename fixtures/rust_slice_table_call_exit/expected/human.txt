@@ -6,26 +6,7 @@ Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
-
-Start here:
-  State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
-  File: ./src/lib.rs:18
-  Static exposure: unknown (severity: warning, confidence 0.66)
-  Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
-  Gap ID (for scripts): gap:rust:src/lib.rs:mean_latency:predicate_boundary:predicate:samples.len==0
-  Changed behavior: samples.len() == 0
-  Missing check (1 of 2): Changed boundary input is unresolved: slice length `samples.len()` is
-    outside the bounded eager immutable literal table family; not every input cardinality is
-    established; activation/infection is unknown
-  Related test (1 of 6 matched rows): src/lib.rs:57 mean_lies_between_min_and_max
-  Next step: Open the related test, check whether it reaches the changed code, and inspect other
-    existing tests. Trace their inputs through the local or computed operand (including default and
-    empty cases) to see which side of the changed condition they exercise, then name an input that
-    would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or
-    tighten a test only if this finds a gap; compare old and new code with the project's configured
-    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
-  Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -37,6 +18,26 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: ripr cannot tell from reading the code whether tests would notice this
+  Safe next action: look at the reason below before adding a test
+  File: ./src/lib.rs:18
+  Static exposure: unknown (severity: warning, confidence 0.66)
+  Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
+  Gap ID (for scripts): gap:rust:src/lib.rs:mean_latency:predicate_boundary:predicate:samples.len==0
+  Changed behavior: samples.len() == 0
+  Missing check (1 of 3): Changed boundary input is unresolved: slice length `samples.len()` is
+    outside the bounded eager immutable literal table family; not every input cardinality is
+    established; activation/infection is unknown
+  Related test (1 of 6 matched rows): src/lib.rs:57 mean_lies_between_min_and_max
+  Next step: Open the related test, check whether it reaches the changed code, and inspect other
+    existing tests. Trace their inputs through the local or computed operand (including default and
+    empty cases) to see which side of the changed condition they exercise, then name an input that
+    would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or
+    tighten a test only if this finds a gap; compare old and new code with the project's configured
+    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+  Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion weak
     - reach yes: Related tests appear to reach mean_latency: mean_lies_between_min_and_max
     - propagation yes: Changed behavior appears to influence returned value: 0
     - 18 more detail line(s) in --format human-full
@@ -46,8 +47,8 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/rust_slice_table_call_exit/input --diff <cwd>/fixtures/rust_slice_table_call_exit/diff.patch --mode fast probe:src_lib.rs:predicate:2639b14d
   ripr context --root <cwd>/fixtures/rust_slice_table_call_exit/input --diff <cwd>/fixtures/rust_slice_table_call_exit/diff.patch --mode fast --at probe:src_lib.rs:predicate:2639b14d
   no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_slice_table_call_exit/input --at src/lib.rs:18 --kind predicate
+No test stub here: the condition selected here gives the same answer as the old one for every input, so no test of it can tell the two apart
+Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.
 
 More:
   Full evidence: rerun with --format human-full

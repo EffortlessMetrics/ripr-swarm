@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0248"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/rounding_mode_tests.rs::rounding_reads_named_callbacks_and_unicode_imports",
+  "crates/ripr/src/analysis/language/typescript/tests/rounding_mode_tests.rs::rounding_keeps_credit_for_additional_or_uncertain_inputs",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs::named_callback_parts",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs::every_owner_reference_is_a_call",
+]

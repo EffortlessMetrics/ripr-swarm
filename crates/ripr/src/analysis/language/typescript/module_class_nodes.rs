@@ -289,9 +289,7 @@ fn this_escapes(text: &str, members: &BTreeSet<&str>, callable: &BTreeSet<String
                 // name, never a keyword (`if (c) (this.m) &&= f`) or a `)`.
                 let argument = before.strip_suffix('(').is_some_and(|callee| {
                     let callee = callee.trim_end();
-                    let start = callee
-                        .rfind(|ch: char| !is_javascript_identifier_char(ch))
-                        .map_or(0, |offset| offset + 1);
+                    let start = callee.trim_end_matches(is_javascript_identifier_char).len();
                     let word = &callee[start..];
                     !word.is_empty()
                         && !word.starts_with(|ch: char| ch.is_ascii_digit())
@@ -452,7 +450,7 @@ fn word_at_any(text: &str, word: &str) -> bool {
 /// bracket access with the method's name as a literal key can write the
 /// member (`this["write"] = ...`), and masked text cannot tell a read from a
 /// write there, so any such mention refuses the method.
-fn mentions_literal_key(source: &str, name: &str) -> bool {
+pub(super) fn mentions_literal_key(source: &str, name: &str) -> bool {
     ['"', '\'', '`'].iter().any(|quote| {
         source
             .match_indices(&format!("{quote}{name}{quote}"))

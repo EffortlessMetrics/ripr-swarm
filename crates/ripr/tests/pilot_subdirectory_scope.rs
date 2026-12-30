@@ -208,8 +208,25 @@ fn recovery_words(command: &str, root: &Path) -> Result<Vec<String>, String> {
 }
 
 fn agent_status(root: &Path, cwd: &Path) -> Result<Value, String> {
+    agent_status_below(root, cwd, None)
+}
+
+/// `ripr pilot` in `root`, finding no Git repository at or above `ceiling`.
+fn pilot_below(root: &Path, ceiling: &Path) -> Result<Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .env("GIT_CEILING_DIRECTORIES", ceiling)
+        // `--root .`: the temp dir may sit inside a checkout.
+        .args(["pilot", "--root", "."])
+        .output()
+        .map_err(|error| error.to_string())
+}
+
+/// [`agent_status`] that finds no Git repository at or above `ceiling`.
+fn agent_status_below(root: &Path, cwd: &Path, ceiling: Option<&Path>) -> Result<Value, String> {
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(cwd)
+        .envs(ceiling.map(|ceiling| ("GIT_CEILING_DIRECTORIES", ceiling)))
         .args(["agent", "status", "--json", "--root"])
         .arg(root)
         .output()
@@ -227,6 +244,23 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     let repo = Repo::create(NO_TEST)?;
     let foreign = Repo::create(NO_TEST)?;
     let src = repo.root.join("src");
+
+    // Seed the recovery destination with a real ranking from an older edit
+    // at the same HEAD. A no-op recovery would still leave a nonempty report.
+    let destination = repo.root.join("target/ripr/pilot");
+    let saved_summary = destination.join("pilot-summary.json");
+    let head = repo.git_output(&["rev-parse", "HEAD"])?;
+    repo.write(
+        "src/lib.rs",
+        "//! Pricing helpers.\n\n/// Scale a unit price for a four-pack.\npub fn bundle_price(x: i32) -> i32 {\n    x * 4\n}\n",
+    )?;
+    let previous = pilot(&repo, &repo.root, &[], None, &destination)?;
+    let previous_seam = &previous.summary["top_actionable_seams"][0];
+    assert_eq!(previous_seam["file"], "src/lib.rs");
+    assert_eq!(previous_seam["line"], 5);
+    assert_eq!(previous_seam["owner"], "src/lib.rs::bundle_price");
+    let stale_bytes = std::fs::read(&saved_summary).map_err(|error| error.to_string())?;
+    repo.write("src/lib.rs", NEW_SRC)?;
 
     // Correct-root positive control: the same changed predicate is a real gap.
     let correct_out = repo.root.join("correct-out");
@@ -265,12 +299,10 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
         narrow_out.join("pilot-summary.json").is_file(),
         "the default artifact path must bind under the explicitly selected narrow root"
     );
-    assert!(
-        !repo
-            .root
-            .join("target/ripr/pilot/pilot-summary.json")
-            .exists(),
-        "the narrow run must not write its summary at the unselected workspace root"
+    assert_eq!(
+        std::fs::read(&saved_summary).map_err(|error| error.to_string())?,
+        stale_bytes,
+        "the narrow run must not replace the workspace-root report"
     );
     assert_eq!(
         narrow.summary["root"], narrow.summary["analysis_scope"]["selected_root"],
@@ -320,7 +352,7 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
     assert!(
         limitation["detail"].as_str().is_some_and(|detail| detail
             .contains("path-dependency graph is unavailable")
-            && detail.contains("reverse-dependency scope expansion did not run")),
+            && detail.contains("code and tests outside this directory were not analyzed")),
         "typed producer detail must name the failed scope/package attribution: {limitation:#}"
     );
     let recovery = limitation["recovery_command"].as_str().ok_or_else(|| {
@@ -502,12 +534,14 @@ fn pilot_explicit_subdirectory_root_reports_incomplete_instead_of_clean() -> Res
             .map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    assert!(
-        recovered_summary["top_actionable_seams"]
-            .as_array()
-            .is_some_and(|seams| !seams.is_empty()),
-        "executed recovery must rank the original nonempty gap: {recovered_summary:#}"
-    );
+    let seams = recovered_summary["top_actionable_seams"]
+        .as_array()
+        .ok_or("recovered pilot summary lacks ranked seams")?;
+    assert_eq!(seams.len(), 1, "{recovered_summary:#}");
+    assert_eq!(seams[0]["file"], "src/lib.rs");
+    assert_eq!(seams[0]["line"], 2, "recovery reused the old ranking");
+    assert_eq!(seams[0]["owner"], "src/lib.rs::dbl");
+    assert_eq!(repo.git_output(&["rev-parse", "HEAD"])?, head);
     assert!(recovered_summary.get("analysis_status").is_none());
     assert!(
         !foreign
@@ -796,6 +830,12 @@ fn pilot_correct_root_genuinely_clean_control_reports_clean() -> Result<(), Stri
 #[test]
 fn pilot_incomplete_nonempty_ranking_keeps_count_and_loop_limits() -> Result<(), String> {
     let repo = Repo::create(NO_TEST)?;
+    // Called code no test reaches is a gap with no repair start, so the
+    // manual follow-up is printed. The caller returns nothing to test.
+    repo.write(
+        "src/lib.rs",
+        &format!("{NEW_SRC}\npub fn show(x: i32) {{\n    println!(\"{{}}\", dbl(x));\n}}\n"),
+    )?;
     std::fs::create_dir(repo.root.join("broken")).map_err(|error| error.to_string())?;
     repo.write("broken/Cargo.toml", "[package\n")?;
     repo.write(
@@ -871,5 +911,422 @@ fn pilot_changed_build_script_keeps_complete_package_attribution() -> Result<(),
         run.summary
     );
     assert_eq!(run.summary["actionable_seams_total_is_lower_bound"], false);
+    Ok(())
+}
+
+/// #20892: pilot does not rank a build script, so a change there is not "no
+/// test to add"; the close names a `ripr check` that reports it. A run that
+/// analyzed no Rust gives the same command, and with Rust disabled the scope
+/// line does not say Rust gaps were ranked.
+#[test]
+fn pilot_build_script_change_points_to_the_check_that_reports_it() -> Result<(), String> {
+    const CLEAN: &str = "so there is no test to add";
+    const POINTER: &str = "but it did not check your changed Rust code: run `ripr check --root ";
+    let repo = Repo::create(NO_TEST)?;
+    let out = repo.root.join("target/build-script-close");
+    let args = ["--root".to_string(), repo.path(&repo.root)];
+    let run = || pilot(&repo, &repo.root, &args, Some(&out), &out);
+
+    repo.write("src/lib.rs", "pub fn a() {}\n")?;
+    repo.write("build.rs", "fn main() {}\n")?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "build script"])?;
+
+    // Control: a comment in a file pilot analyzes keeps the ordinary close.
+    repo.write("src/lib.rs", "// note\npub fn a() {}\n")?;
+    let control = run()?;
+    assert!(control.stdout.contains(CLEAN), "{}", control.stdout);
+    assert!(!control.stdout.contains(POINTER), "{}", control.stdout);
+    repo.write("src/lib.rs", "pub fn a() {}\n")?;
+
+    repo.write("build.rs", "fn main() {\n    println!(\"x\");\n}\n")?;
+    let changed = run()?;
+    for text in [&changed.stdout, &changed.md] {
+        assert!(!text.contains(CLEAN), "{text}");
+        assert!(text.contains(POINTER), "{text}");
+    }
+    let command = changed
+        .stdout
+        .split_once(POINTER)
+        .and_then(|(_, rest)| rest.split_once("` and follow"))
+        .map(|(arguments, _)| format!("ripr check --root {arguments}"))
+        .ok_or_else(|| changed.stdout.clone())?;
+    let words = printed_words::printed_words(&command)?;
+    let check = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.root)
+        .args(&words[1..])
+        .output()
+        .map_err(|error| error.to_string())?;
+    let check = String::from_utf8_lossy(&check.stdout);
+    assert!(check.contains("build.rs:"), "{command}: {check}");
+
+    // The library is gone, so the run analyzes no Rust at all.
+    repo.git(&["rm", "-q", "src/lib.rs"])?;
+    repo.git(&[
+        "commit",
+        "-q",
+        "--no-gpg-sign",
+        "-m",
+        "no library",
+        "--",
+        "src/lib.rs",
+    ])?;
+    let nothing = run()?;
+    assert_eq!(
+        nothing.summary["analysis_scope"]["limited_scope"], "no_source_analyzed",
+        "{:#}",
+        nothing.summary
+    );
+    for text in [&nothing.stdout, &nothing.md] {
+        assert!(text.contains(POINTER), "{text}");
+        assert!(text.contains("If this is the wrong directory"), "{text}");
+    }
+
+    repo.write("ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
+    let disabled = run()?;
+    for text in [&disabled.stdout, &disabled.md] {
+        assert!(!text.contains("rank first"), "{text}");
+        assert!(text.contains("Rust is not enabled"), "{text}");
+        assert!(!text.contains(POINTER), "{text}");
+    }
+    Ok(())
+}
+
+/// #20253: a run that analyzed no Rust is not a clean result, and says why.
+/// No Git and no manifest unless a case adds one.
+#[test]
+fn pilot_that_analyzed_no_code_is_not_a_clean_result() -> Result<(), String> {
+    const CLEAN: &str = "No gap was found, so there is no test to add";
+    const NOT_RANKED: &str = "pilot found no library or program source among";
+    const GENERATED: &str = "Rust skipped as generated or vendored: src/lib.rs";
+    const CHECKED: &str = "Rust code it checked";
+    const SOURCE: &str = "pub fn a() -> u8 {\n    1\n}\n";
+    const GENERATED_SOURCE: &str =
+        "// @generated by tool. DO NOT EDIT.\npub fn a() -> u8 {\n    1\n}\n";
+    const OPT_IN: &[u8] = b"[analysis]\nproduction_like_targets = [\"tests/gen_x.rs\"]\n";
+    const TEST: &str = "#[test]\nfn exact() {\n    assert_eq!(subscope::a(), 1);\n}\n";
+    struct Case {
+        name: &'static str,
+        files: Vec<(&'static str, &'static [u8])>,
+        /// The reason pilot gives when it analyzed no Rust.
+        reason: Option<&'static str>,
+        /// Whether that run carries the incomplete marker.
+        marked: bool,
+        gaps: usize,
+        clean: bool,
+    }
+    fn case(name: &'static str, files: &[(&'static str, &'static [u8])]) -> Case {
+        Case {
+            name,
+            files: files.to_vec(),
+            reason: Some(NOT_RANKED),
+            marked: true,
+            gaps: 0,
+            clean: false,
+        }
+    }
+    let cases = [
+        case("stray", &[("x.rs", SOURCE.as_bytes())]),
+        case(
+            "examples-only",
+            &[
+                ("Cargo.toml", CARGO_TOML.as_bytes()),
+                ("examples/e.rs", SOURCE.as_bytes()),
+            ],
+        ),
+        case(
+            "xtask-only",
+            &[
+                ("Cargo.toml", b"[workspace]\nmembers = [\"xtask\"]\n"),
+                ("xtask/Cargo.toml", CARGO_TOML.as_bytes()),
+                ("xtask/src/main.rs", b"fn main() {}\n"),
+            ],
+        ),
+        Case {
+            reason: Some(GENERATED),
+            ..case(
+                "generated-only",
+                &[
+                    ("Cargo.toml", CARGO_TOML.as_bytes()),
+                    ("src/lib.rs", GENERATED_SOURCE.as_bytes()),
+                ],
+            )
+        },
+        Case {
+            reason: Some("Rust skipped as generated or vendored: src/api_generated.rs"),
+            ..case(
+                "skipped-by-name",
+                &[
+                    ("Cargo.toml", CARGO_TOML.as_bytes()),
+                    ("src/api_generated.rs", SOURCE.as_bytes()),
+                ],
+            )
+        },
+        case(
+            "stray-and-typescript",
+            &[
+                ("x.rs", SOURCE.as_bytes()),
+                ("a.ts", b"export const a = 1;\n"),
+            ],
+        ),
+        // #21095: an opted-in test target is ranked, so its generated marker
+        // is the reason nothing was; without the marker it is ranked.
+        Case {
+            reason: Some("Rust skipped as generated or vendored: tests/gen_x.rs"),
+            ..case(
+                "opted-in-generated",
+                &[
+                    ("Cargo.toml", CARGO_TOML.as_bytes()),
+                    ("tests/gen_x.rs", GENERATED_SOURCE.as_bytes()),
+                    ("ripr.toml", OPT_IN),
+                ],
+            )
+        },
+        Case {
+            reason: None,
+            marked: false,
+            gaps: 1,
+            ..case(
+                "opted-in-hand-written",
+                &[
+                    ("Cargo.toml", CARGO_TOML.as_bytes()),
+                    ("tests/gen_x.rs", SOURCE.as_bytes()),
+                    ("ripr.toml", OPT_IN),
+                ],
+            )
+        },
+        // The parse-limit disclosure already marks the run.
+        Case {
+            reason: None,
+            marked: false,
+            ..case("stray-declined", &[("x.rs", b"\xff\xfepub fn a() {}\n")])
+        },
+        Case {
+            reason: None,
+            marked: false,
+            ..case(
+                "rust-disabled",
+                &[
+                    ("x.rs", SOURCE.as_bytes()),
+                    ("ripr.toml", b"[languages]\nenabled = [\"python\"]\n"),
+                ],
+            )
+        },
+        Case {
+            reason: None,
+            marked: false,
+            gaps: 1,
+            ..case("under-src", &[("src/x.rs", SOURCE.as_bytes())])
+        },
+        Case {
+            reason: None,
+            marked: false,
+            clean: true,
+            ..case(
+                "covered",
+                &[
+                    ("Cargo.toml", CARGO_TOML.as_bytes()),
+                    ("src/lib.rs", SOURCE.as_bytes()),
+                    ("tests/t.rs", TEST.as_bytes()),
+                ],
+            )
+        },
+        Case {
+            reason: None,
+            marked: false,
+            clean: true,
+            ..case(
+                "empty-lib",
+                &[("Cargo.toml", CARGO_TOML.as_bytes()), ("src/lib.rs", b"")],
+            )
+        },
+    ];
+    let base = Repo {
+        root: std::env::temp_dir().join(format!("ripr-pilot-nothing-{}", std::process::id())),
+    };
+    for Case {
+        name,
+        files,
+        reason,
+        marked,
+        gaps,
+        clean,
+    } in cases
+    {
+        let root = base.root.join(name);
+        for (path, bytes) in &files {
+            let path = root.join(path);
+            let parent = path.parent().ok_or("fixture path has a parent")?;
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            std::fs::write(path, bytes).map_err(|error| error.to_string())?;
+        }
+        let output = pilot_below(&root, &base.root)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{name}: {stdout}");
+        let out = root.join("target/ripr/pilot");
+        let md = std::fs::read_to_string(out.join("pilot-summary.md")).map_err(|error| {
+            format!(
+                "{name}: {error}: {stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })?;
+        let summary: Value = serde_json::from_str(
+            &std::fs::read_to_string(out.join("pilot-summary.json"))
+                .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        assert_eq!(
+            summary["top_actionable_seams"].as_array().map(Vec::len),
+            Some(gaps),
+            "{name}: {summary:#}"
+        );
+        assert_eq!(
+            summary["analysis_scope"]["limited_scope"].as_str(),
+            marked.then_some("no_source_analyzed"),
+            "{name}: {summary:#}"
+        );
+        assert_eq!(
+            summary["analysis_status"].as_str(),
+            marked.then_some("incomplete"),
+            "{name}: {summary:#}"
+        );
+        // Markdown puts the path in a code span; compare it as terminal text.
+        let md_text = md.replace(": `src/lib.rs`", ": src/lib.rs");
+        for text in [stdout.as_ref(), md_text.as_str()] {
+            for known in [NOT_RANKED, GENERATED] {
+                assert_eq!(
+                    text.contains(known),
+                    reason == Some(known),
+                    "{name}: {text}"
+                );
+            }
+            if reason.is_some() {
+                assert!(!text.contains(CHECKED), "{name}: {text}");
+                assert!(!text.contains("No gap was found"), "{name}: {text}");
+                assert!(!text.contains("Actionable seams"), "{name}: {text}");
+            }
+        }
+        assert_eq!(
+            md.contains("vendored: `src/lib.rs`"),
+            reason == Some(GENERATED),
+            "{name}: {md}"
+        );
+        assert_eq!(stdout.contains(CLEAN), clean, "{name}: {stdout}");
+        if name == "stray-and-typescript" {
+            assert!(stdout.contains("typescript: 1 file"), "{stdout}");
+        }
+        assert_eq!(
+            stdout.contains("handwritten_files") && md.contains("handwritten_files"),
+            name == "skipped-by-name",
+            "{name}: {stdout}"
+        );
+        if name == "stray-declined" {
+            assert!(stdout.contains("declined by a parse limit"), "{stdout}");
+            assert!(!stdout.contains("No gap was found"), "{stdout}");
+        }
+        if let Some(reason) = reason {
+            assert_eq!(summary["actionable_seams_total_is_lower_bound"], true);
+            assert!(summary["next"]["after_snapshot_command"].is_null());
+            assert!(summary["next"]["outcome_command"].is_null());
+            // Status messages are Markdown: the path is a code span.
+            let status_reason = reason.split_once("vendored: ").map_or_else(
+                || reason.to_string(),
+                |(start, path)| format!("{start}vendored: `{path}`"),
+            );
+            let status = agent_status_below(&root, &root, Some(&base.root))?;
+            assert!(status["next_command"].is_null(), "{status:#}");
+            // #21095: outside Git the TypeScript route is blocked, and status
+            // gives pilot's own next step until the root is a work tree.
+            let blocked = |status: &Value| {
+                status["warnings"].as_array().and_then(|warnings| {
+                    warnings
+                        .iter()
+                        .find(|warning| warning["kind"] == "pilot_check_blocked_no_repair_target")
+                        .and_then(|warning| warning["message"].as_str().map(str::to_string))
+                })
+            };
+            let message = blocked(&status);
+            assert_eq!(
+                message.is_some(),
+                name == "stray-and-typescript",
+                "{name}: {status:#}"
+            );
+            if let Some(message) = message {
+                let step = message
+                    .split_once("cannot run yet: ")
+                    .map(|(_, step)| step)
+                    .ok_or("the warning carries pilot's step")?;
+                assert!(step.contains("--diff PATH"), "{message}");
+                assert!(stdout.contains(step), "{step}: {stdout}");
+                let repo = Repo { root: root.clone() };
+                repo.git(&["init", "-q"])?;
+                assert_eq!(
+                    blocked(&agent_status_below(&root, &root, Some(&base.root))?),
+                    None
+                );
+            }
+            assert!(
+                status["warnings"]
+                    .as_array()
+                    .is_some_and(|warnings| warnings.iter().any(|warning| {
+                        warning["kind"] == "pilot_found_no_code_to_analyze"
+                            && warning["message"]
+                                .as_str()
+                                .is_some_and(|message| message.contains(&status_reason))
+                    })),
+                "{name}: {status:#}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #21095: a blocked `ripr check` route must not hide pilot's other reasons.
+/// With Rust left out of `[languages]` and no Git repository, status gives
+/// both steps; inside a repository only the language step is left of the two.
+#[test]
+fn status_outside_git_still_says_rust_is_switched_off() -> Result<(), String> {
+    let repo = Repo {
+        root: std::env::temp_dir().join(format!("ripr-status-rust-off-{}", std::process::id())),
+    };
+    std::fs::create_dir_all(repo.root.join("src")).map_err(|error| error.to_string())?;
+    for (path, text) in [
+        ("Cargo.toml", CARGO_TOML),
+        ("src/lib.rs", "pub fn a() -> u8 {\n    1\n}\n"),
+        ("a.py", "def f(x):\n    return x + 1\n"),
+        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+    ] {
+        repo.write(path, text)?;
+    }
+    let kinds = || -> Result<Vec<String>, String> {
+        let output = pilot_below(&repo.root, &std::env::temp_dir())?;
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let status = agent_status_below(&repo.root, &repo.root, Some(&std::env::temp_dir()))?;
+        assert!(status["next_command"].is_null(), "{status:#}");
+        Ok(status["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|warning| warning["kind"].as_str().map(str::to_string))
+            .collect())
+    };
+    let outside = kinds()?;
+    for kind in [
+        "pilot_check_blocked_no_repair_target",
+        "pilot_rust_excluded_no_repair_target",
+    ] {
+        assert!(outside.iter().any(|found| found == kind), "{outside:?}");
+    }
+    repo.git(&["init", "-q"])?;
+    let inside = kinds()?;
+    assert!(
+        inside
+            .iter()
+            .any(|found| found == "pilot_rust_excluded_no_repair_target")
+            && !inside
+                .iter()
+                .any(|found| found == "pilot_check_blocked_no_repair_target"),
+        "{inside:?}"
+    );
     Ok(())
 }

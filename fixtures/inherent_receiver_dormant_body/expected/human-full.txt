@@ -36,7 +36,7 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Changed behavior appears to influence match arm result: Some(*value)
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
-  - discriminator no: No assertion found on related tests
+  - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches match arm result: Some(*value) (line 6)
   - related test src/lib.rs:12 decoy uses strong exact value oracle: assert_eq!(value.as_object(), Some(7)); misses: no established call path to the changed code; linked by name only
   - source assertion argument value 7 at line 13

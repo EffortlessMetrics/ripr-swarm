@@ -54,6 +54,9 @@ pub(super) struct AgentBriefOptions {
     pub(super) working_set: AgentBriefWorkingSet,
     pub(super) json: bool,
     pub(super) max_seams: usize,
+    /// Write the document here instead of stdout; a relative path resolves
+    /// against the root (#20525).
+    pub(super) out: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +68,9 @@ pub(super) struct AgentPacketOptions {
     pub(super) gap_ledger: Option<PathBuf>,
     pub(super) gap_id: Option<String>,
     pub(super) json: bool,
+    /// Write the document here instead of stdout; a relative path resolves
+    /// against the root (#20525).
+    pub(super) out: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +79,9 @@ pub(super) struct AgentCardOptions {
     /// `--root` was typed, so the root is used as given (#8872).
     pub(super) root_explicit: bool,
     pub(super) seam_id: String,
+    /// Diff base for the card's witness pass: the `--base` given to
+    /// `ripr repair` (#17670). `None` resolves the default base.
+    pub(super) base: Option<String>,
     /// Emit the versioned `RepairCardV1` JSON document instead of the compact
     /// human summary. The card is the default handoff; the JSON document is
     /// the machine-readable form of the same typed fields.
@@ -85,6 +94,8 @@ pub(super) struct AgentStubOptions {
     /// `--root` was typed, so the root is used as given (#8767).
     pub(super) root_explicit: bool,
     pub(super) selector: crate::app::test_stub::TestStubSelector,
+    /// `--was`: the condition the changed comparison replaced (#21814).
+    pub(super) was: Option<String>,
     /// Apply the stub to the working tree instead of only printing it.
     pub(super) write: bool,
     pub(super) json: bool,
@@ -101,6 +112,9 @@ pub(super) struct AgentVerifyOptions {
     /// must close between two `check-findings-json` snapshots.
     pub(super) gap_id: Option<String>,
     pub(super) json: bool,
+    /// Write the document here instead of stdout; a relative path resolves
+    /// against the root (#20525).
+    pub(super) out: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -568,10 +582,17 @@ fn parse_agent_repair_command(args: &[String]) -> Result<AgentCommand, String> {
     // printed. It is exclusive with `--seam-id` and belongs to the before
     // phase: the after and verify phases select the recorded attempt. It is
     // the unbound start for both languages; the governed Python repair-trust
-    // binding (RIPR-SPEC-0176) stays seam-scoped.
+    // binding (RIPR-SPEC-0176) stays seam-scoped. A Rust producer gap id is
+    // the same canonical identity `--seam-id` already resolves (#16327), so
+    // it is normalized to that existing seam repair route below rather than
+    // admitted to the TypeScript/Python snapshot loop.
     if seam_id.is_some() && gap_id.is_some() {
         return Err("agent repair takes either --seam-id or --gap-id".to_string());
     }
+    let rust_gap = gap_id.as_deref().is_some_and(|gap| {
+        gap.strip_prefix("gap:rust:")
+            .is_some_and(|rest| !rest.is_empty())
+    });
     if let Some(gap) = gap_id.as_deref() {
         if phase != AgentRepairPhase::Before {
             return Err(
@@ -579,25 +600,31 @@ fn parse_agent_repair_command(args: &[String]) -> Result<AgentCommand, String> {
                     .to_string(),
             );
         }
-        if !crate::app::gap_bound_repair::is_gap_bound_subject(gap) {
+        if !rust_gap && !crate::app::gap_bound_repair::is_gap_bound_subject(gap) {
             return Err(match crate::app::task_first::non_rust_item_language(gap) {
                 Some(language) if !matches!(language, "TypeScript" | "Python") => format!(
-                    "agent repair --gap-id `{gap}` is not a TypeScript or Python gap: {}",
+                    "agent repair --gap-id `{gap}` is not a Rust, TypeScript, or Python gap: {}",
                     crate::app::task_first::no_seam_inventory_reason(language, "")
                 ),
+                _ if gap.starts_with("probe:") => format!(
+                    "agent repair --gap-id `{gap}` is a finding id, not a gap id: `ripr explain` and `ripr context` take it, `agent repair` does not. Use the start command `ripr check` prints for that finding (a `ripr agent repair --gap-id <gap> --base <ref> ...` line for a ready TypeScript or Python gap, or a `ripr repair <id> ...` line for a Rust finding); when it prints no start, follow the manual route it prints, then rerun `ripr check`"
+                ),
                 _ => format!(
-                    "agent repair --gap-id accepts only a canonical TypeScript preview gap (`{GAP_BOUND_REPAIR_GAP_PREFIX}<id>`) or Python gap (`{PYTHON_GAP_BOUND_PREFIX}<file>:...`) as `ripr check` prints it; got `{gap}`"
+                    "agent repair --gap-id accepts a canonical Rust gap (`gap:rust:<file>:...`), TypeScript preview gap (`{GAP_BOUND_REPAIR_GAP_PREFIX}<id>`), or Python gap (`{PYTHON_GAP_BOUND_PREFIX}<file>:...`) as `ripr check` prints it; got `{gap}`"
                 ),
             });
         }
-        if base.is_none() {
+        if !rust_gap && base.is_none() {
             return Err(
-                "agent repair --gap-id requires --base <ref>; the gap's findings are diff-scoped, so the base the check ran against must be recorded; pass `--base <ref>` with the ref you gave `ripr check`"
+                "agent repair --gap-id requires --base <ref> for a TypeScript or Python gap; those findings are diff-scoped, so the base the check ran against must be recorded; pass `--base <ref>` with the ref you gave `ripr check`"
                     .to_string(),
             );
         }
     } else if base.is_some() {
         return Err("agent repair --base is only valid with --gap-id".to_string());
+    }
+    if rust_gap {
+        seam_id = gap_id.take();
     }
 
     // The trust flags are a pair and belong to the before phase only: the
@@ -633,7 +660,7 @@ fn parse_agent_repair_command(args: &[String]) -> Result<AgentCommand, String> {
         (None, None) => None,
     };
 
-    if gap_id.is_some() && python_repair_trust.is_some() {
+    if (gap_id.is_some() || rust_gap) && python_repair_trust.is_some() {
         return Err(
             "agent repair --gap-id does not take the Python repair-trust flags; a gap-bound start carries no Python trust binding; drop the Python repair-trust flags, or use `--seam-id` instead of `--gap-id`"
                 .to_string(),
@@ -875,11 +902,31 @@ pub(super) fn parse_agent_start_options(args: &[String]) -> Result<AgentStartOpt
     })
 }
 
+/// The one `--out PATH` value of `agent brief`, `agent packet` and `agent
+/// verify`. An empty path would otherwise resolve to the root directory.
+fn parse_agent_document_out(
+    args: &[String],
+    index: usize,
+    repeated: bool,
+    command: &str,
+) -> Result<PathBuf, String> {
+    refuse_repeated_flag(repeated, command, "--out")?;
+    let value = expect_value(args, index, "--out")?;
+    if value.trim().is_empty() {
+        return Err(crate::cli::usage_refusal::empty_value(
+            "--out",
+            &format!("{command} --out requires a non-empty path; pass a value right after --out"),
+        ));
+    }
+    Ok(PathBuf::from(value))
+}
+
 pub(super) fn parse_agent_brief_options(args: &[String]) -> Result<AgentBriefOptions, String> {
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut working_set: Option<WorkingSetCandidate> = None;
     let mut json = false;
+    let mut out: Option<PathBuf> = None;
     let mut line_ranges = false;
     let mut max_seams = DEFAULT_AGENT_BRIEF_MAX_SEAMS;
     let mut max_seams_explicit = false;
@@ -929,6 +976,15 @@ pub(super) fn parse_agent_brief_options(args: &[String]) -> Result<AgentBriefOpt
                 )?;
             }
             "--json" => json = true,
+            "--out" => {
+                i += 1;
+                out = Some(parse_agent_document_out(
+                    args,
+                    i,
+                    out.is_some(),
+                    "agent brief",
+                )?);
+            }
             "--line-ranges" => line_ranges = true,
             "--max-seams" => {
                 refuse_repeated_flag(max_seams_explicit, "agent brief", "--max-seams")?;
@@ -971,6 +1027,7 @@ pub(super) fn parse_agent_brief_options(args: &[String]) -> Result<AgentBriefOpt
         working_set,
         json,
         max_seams,
+        out,
     })
 }
 
@@ -981,6 +1038,7 @@ pub(super) fn parse_agent_packet_options(args: &[String]) -> Result<AgentPacketO
     let mut gap_ledger: Option<PathBuf> = None;
     let mut gap_id: Option<String> = None;
     let mut json = false;
+    let mut out: Option<PathBuf> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -1033,6 +1091,15 @@ pub(super) fn parse_agent_packet_options(args: &[String]) -> Result<AgentPacketO
                 gap_id = Some(value.to_string());
             }
             "--json" => json = true,
+            "--out" => {
+                i += 1;
+                out = Some(parse_agent_document_out(
+                    args,
+                    i,
+                    out.is_some(),
+                    "agent packet",
+                )?);
+            }
             other => return Err(unknown_argument("agent packet", other)),
         }
         i += 1;
@@ -1082,6 +1149,7 @@ pub(super) fn parse_agent_packet_options(args: &[String]) -> Result<AgentPacketO
         gap_ledger,
         gap_id,
         json,
+        out,
     })
 }
 
@@ -1134,6 +1202,7 @@ pub(super) fn parse_agent_card_options(args: &[String]) -> Result<AgentCardOptio
         root,
         root_explicit,
         seam_id,
+        base: None,
         json,
     })
 }
@@ -1151,6 +1220,7 @@ pub(super) fn parse_agent_stub_options(args: &[String]) -> Result<AgentStubOptio
     let mut root_explicit = false;
     let mut selector: Option<TestStubSelector> = None;
     let mut kind: Option<String> = None;
+    let mut was: Option<String> = None;
     let mut write = false;
     let mut json = false;
 
@@ -1174,6 +1244,19 @@ pub(super) fn parse_agent_stub_options(args: &[String]) -> Result<AgentStubOptio
                     return Err("agent stub takes --kind once".to_string());
                 }
                 kind = Some(expect_value(args, i, "--kind")?.to_string());
+            }
+            "--was" => {
+                i += 1;
+                if was.is_some() {
+                    return Err("agent stub takes --was once".to_string());
+                }
+                let value = expect_value(args, i, "--was")?.trim();
+                if !crate::analysis::test_stub::is_condition(value) {
+                    return Err(format!(
+                        "--was expects the old Rust condition, such as 'value >= 10', or `false` when the change added the condition, got {value:?}"
+                    ));
+                }
+                was = Some(value.to_string());
             }
             "--seam-id" | "--at" => {
                 let flag = args[i].clone();
@@ -1213,10 +1296,21 @@ pub(super) fn parse_agent_stub_options(args: &[String]) -> Result<AgentStubOptio
         Some(kind) => selector.with_kind(&kind)?,
         None => selector,
     };
+    if was.is_some()
+        && let TestStubSelector::At {
+            kind: Some(kind), ..
+        } = &selector
+        && kind != "predicate"
+    {
+        return Err(format!(
+            "--was names the old side of a changed condition, so it takes --kind predicate, not {kind}"
+        ));
+    }
     Ok(AgentStubOptions {
         root,
         root_explicit,
         selector,
+        was,
         write,
         json,
     })
@@ -1229,6 +1323,7 @@ pub(super) fn parse_agent_verify_options(args: &[String]) -> Result<AgentVerifyO
     let mut after: Option<PathBuf> = None;
     let mut gap_id: Option<String> = None;
     let mut json = false;
+    let mut out: Option<PathBuf> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -1267,6 +1362,15 @@ pub(super) fn parse_agent_verify_options(args: &[String]) -> Result<AgentVerifyO
                 gap_id = Some(value.to_string());
             }
             "--json" => json = true,
+            "--out" => {
+                i += 1;
+                out = Some(parse_agent_document_out(
+                    args,
+                    i,
+                    out.is_some(),
+                    "agent verify",
+                )?);
+            }
             other => return Err(unknown_argument("agent verify", other)),
         }
         i += 1;
@@ -1287,6 +1391,7 @@ pub(super) fn parse_agent_verify_options(args: &[String]) -> Result<AgentVerifyO
         after,
         gap_id,
         json,
+        out,
     })
 }
 

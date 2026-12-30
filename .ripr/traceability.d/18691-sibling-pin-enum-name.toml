@@ -1,0 +1,9 @@
+# A sibling-variant pin's shared enum qualifier observes no family's row (#18691).
+[[extend]]
+id = "RIPR-SPEC-0106"
+tests = [
+  "crates/ripr/tests/error_sibling_pin_type_name_18691.rs::a_sibling_variant_pin_reads_the_same_for_every_type_name",
+  "crates/ripr/tests/error_sibling_pin_type_name_18691.rs::a_long_enum_name_no_longer_lets_a_sibling_pin_observe_the_return_value",
+  "crates/ripr/tests/error_sibling_pin_type_name_18691.rs::readings_without_a_sibling_pin_also_match_across_type_names",
+  "crates/ripr/tests/error_sibling_pin_type_name_18691.rs::an_exact_pin_at_the_changed_exit_keeps_its_return_value_credit",
+]

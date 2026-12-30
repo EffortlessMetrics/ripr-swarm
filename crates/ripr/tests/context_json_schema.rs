@@ -141,8 +141,15 @@ fn packets_for(label: &str, scope: &[&str]) -> Result<Vec<(String, Value)>, Stri
             .ok_or_else(|| format!("{label}: a check finding has no id"))?;
         let mut args = vec!["context", "--json", "--at", id];
         args.extend_from_slice(scope);
-        let packet = ripr_json(&args)?;
+        // One run serves both readings: the parsed packet and the bytes the
+        // compact form is compared with.
         let pretty = ripr_stdout(&args)?;
+        let packet: Value = serde_json::from_slice(&pretty).map_err(|error| {
+            format!(
+                "ripr {args:?} JSON did not parse: {error}\nstdout:\n{}",
+                String::from_utf8_lossy(&pretty)
+            )
+        })?;
         let mut compact_args = vec!["context", "--format", "json-compact", "--at", id];
         compact_args.extend_from_slice(scope);
         let compact = ripr_stdout(&compact_args)?;
@@ -235,6 +242,36 @@ fn git_packets() -> Result<Vec<(String, Value)>, String> {
 
 fn conforms(document: &Value, schema: &Value, label: &str) -> Result<(), String> {
     published_schema::check(document, schema, schema, label)
+}
+
+/// `severity.findings.exposed = "off"` (#17602): the exposed finding's
+/// context packet carries `severity: "off"` and still conforms to the
+/// published schema, as does the fixture's other (warning) packet.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn context_packet_admits_a_finding_configured_off() -> Result<(), String> {
+    let schema = published_schema::read(CONTEXT_SCHEMA)?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/exposed_severity_off_omits_annotations");
+    let root = fixture.join("input").display().to_string();
+    let diff = fixture.join("diff.patch").display().to_string();
+    let packets = packets_for(
+        "exposed_severity_off_omits_annotations",
+        &["--root", root.as_str(), "--diff", diff.as_str()],
+    )?;
+    for (label, packet) in &packets {
+        conforms(packet, &schema, label)?;
+    }
+    let severities: BTreeSet<&str> = packets
+        .iter()
+        .filter_map(|(_, packet)| packet["severity"].as_str())
+        .collect();
+    if !severities.contains("off") || !severities.contains("warning") {
+        return Err(format!(
+            "expected one `off` and one `warning` packet, got severities {severities:?}"
+        ));
+    }
+    Ok(())
 }
 
 /// The variants a packet reaches, named for the coverage check.
@@ -438,8 +475,10 @@ fn published_context_schema_rejects_documents_it_forbids() -> Result<(), String>
         ("an unknown classification", |doc| {
             doc["classification"] = json!("covered")
         }),
-        ("a severity a finding cannot carry", |doc| {
-            doc["severity"] = json!("off")
+        // `off` is a configured severity for `exposed` (#17602); `error` is
+        // outside the vocabulary for every class.
+        ("a severity outside the vocabulary", |doc| {
+            doc["severity"] = json!("error")
         }),
         ("a confidence above one", |doc| {
             doc["confidence"] = json!(1.5)
@@ -512,4 +551,26 @@ fn published_context_schema_rejects_documents_it_forbids() -> Result<(), String>
         }
     }
     Ok(())
+}
+
+/// A removed-code packet carries `base_line` (#18014); the schema declares it
+/// as a positive integer and still refuses a line below one.
+#[test]
+fn published_context_schema_admits_base_line_of_removed_code() -> Result<(), String> {
+    let schema = published_schema::read(CONTEXT_SCHEMA)?;
+    let packets = fixture_packets()?;
+    let removed = packets
+        .iter()
+        .find(|(_, packet)| packet["source_currentness"] == "base_deleted")
+        .map(|(_, packet)| packet.clone())
+        .ok_or("no packet is base_deleted")?;
+    let mut with_line = removed.clone();
+    with_line["base_line"] = json!(3);
+    conforms(&with_line, &schema, "a removed-code packet with base_line")?;
+    let mut below_one = removed;
+    below_one["base_line"] = json!(0);
+    match conforms(&below_one, &schema, "a base_line of zero") {
+        Ok(()) => Err("the schema accepted a base_line of zero".to_string()),
+        Err(_) => Ok(()),
+    }
 }

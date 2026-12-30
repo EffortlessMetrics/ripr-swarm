@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::new_test_target"))]
 use super::{NewTestKind, ProposedTargetPreflight, preflight_new_test_target};
 use std::fs;
 use std::path::{Path, PathBuf};

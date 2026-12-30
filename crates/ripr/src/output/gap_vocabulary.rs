@@ -22,7 +22,10 @@
 //! invent one.
 
 use crate::analysis::seams::SeamGripClass;
-use crate::domain::StageState;
+use crate::domain::{
+    ExposureClass, Finding, PYTHON_HELPER_ONLY_REACH_MARKER, PYTHON_UNCONFIRMED_ORACLE_MARKER,
+    StageState, is_untied_strong_oracle,
+};
 
 /// The canonical sentence for the shared missing-discriminator state.
 /// `ripr check` renders it as the `WeaklyExposed` classification hint.
@@ -31,6 +34,104 @@ use crate::domain::StageState;
 /// [`MISSING_DISCRIMINATOR_LABEL`] without inferring that a test reaches it.
 pub(crate) const MISSING_DISCRIMINATOR_SENTENCE: &str =
     "a related test reaches this change but does not observe the exact changed value";
+
+/// The weak-class hint for a finding whose related test ripr could not read
+/// far enough to grade ([`existing_check_unread`]). It says what is unknown
+/// instead of [`MISSING_DISCRIMINATOR_SENTENCE`]'s "does not observe".
+pub(crate) const EXISTING_CHECK_UNREAD_SENTENCE: &str =
+    "a related test reaches this change, but ripr could not tell whether it would notice it";
+
+/// The manual step for a Python finding with no repair card and no more
+/// specific step.
+pub(crate) const ADD_TEST_BY_HAND: &str = "add or strengthen a test by hand";
+
+/// The manual step for a finding whose existing tests may already notice the
+/// change: look before writing a test.
+pub(crate) const CHECK_EXISTING_TESTS_FIRST: &str =
+    "check by hand whether a test observes this change, and add one only if none does";
+
+/// Whether a `weakly_exposed` TypeScript or Python finding is weak because ripr could
+/// not follow an existing check, not because it read the check as too weak:
+/// a strong oracle it could not tie to the changed line, an assertion whose
+/// expected value it could not resolve, an exact check on a value the owner
+/// computes itself (#22023), or a Python assertion it could not confirm
+/// (#22151). Wording only: the class, counts and
+/// repair readiness never read this.
+pub(crate) fn existing_check_unread(finding: &Finding) -> bool {
+    existing_check_not_followed(finding)
+        || (finding.class == ExposureClass::WeaklyExposed
+            && strong_assertion_unconfirmed(&finding.missing))
+}
+
+/// [`existing_check_unread`] without the Python case: there ripr read the
+/// assertion and only could not judge it, so the finding still counts as an
+/// unconfirmed gap for agents (#22151).
+fn existing_check_not_followed(finding: &Finding) -> bool {
+    finding.class == ExposureClass::WeaklyExposed
+        && (is_untied_strong_oracle(finding)
+            || unresolved_expected_value_site(finding).is_some()
+            || finding
+                .evidence
+                .iter()
+                .any(|line| line.starts_with("typescript_boundary_local_checks: ")))
+}
+
+/// The manual step of a Python finding without a repair card: the generic one,
+/// except that a strong assertion ripr only could not confirm is looked at
+/// before a test is written (#22151). A more specific step stays.
+pub(crate) fn python_manual_step(missing: &[String], step: &'static str) -> &'static str {
+    if step == ADD_TEST_BY_HAND && strong_assertion_unconfirmed(missing) {
+        CHECK_EXISTING_TESTS_FIRST
+    } else {
+        step
+    }
+}
+
+/// Whether the producer wrote that it could neither confirm nor rule out a
+/// strong Python assertion (#22151).
+fn strong_assertion_unconfirmed(missing: &[String]) -> bool {
+    missing
+        .iter()
+        .any(|line| line.contains(PYTHON_UNCONFIRMED_ORACLE_MARKER))
+}
+
+/// The `file:line` of the assertion whose expected value ripr could not
+/// resolve, from the producer's own limitation line.
+pub(crate) fn unresolved_expected_value_site(finding: &Finding) -> Option<&str> {
+    finding.evidence.iter().find_map(|line| {
+        line.strip_prefix("typescript_limitation_sample: ")
+            .and_then(|rest| {
+                rest.strip_prefix("typescript_dynamic_assertion_unresolved at ")
+                    .or_else(|| rest.strip_prefix("typescript_match_object_scalar_unresolved at "))
+            })
+            .map(str::trim)
+            .filter(|site| !site.is_empty())
+    })
+}
+
+/// Whether every related Python test reaches the changed code only through
+/// helper calls, a chain whose assertions ripr does not grade. Read back from
+/// the missing line the classifier writes only on a weak Python finding.
+pub(crate) fn reached_only_through_helpers(missing: &[String]) -> bool {
+    missing
+        .iter()
+        .any(|line| line.contains(PYTHON_HELPER_ONLY_REACH_MARKER))
+}
+
+/// Whether a weak finding says only that ripr could not follow the existing
+/// tests: [`existing_check_not_followed`] or [`reached_only_through_helpers`].
+pub(crate) fn existing_tests_not_followed(finding: &Finding) -> bool {
+    existing_check_not_followed(finding)
+        || (finding.class == ExposureClass::WeaklyExposed
+            && reached_only_through_helpers(&finding.missing))
+}
+
+/// Why a [`reached_only_through_helpers`] finding has no repair card.
+pub(crate) const HELPER_ONLY_REASON: &str = "the related tests reach this code only through helper calls, and ripr does not follow those to their assertions";
+
+/// A computed Python boundary with an existing strong test may already be checked.
+pub(crate) const INSPECT_BOUNDARY_INPUTS: &str =
+    "inspect the related test inputs and run the focused test";
 
 /// The canonical label for the named missing discriminator value, as
 /// opposed to the state sentence above.

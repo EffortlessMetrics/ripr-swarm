@@ -2,25 +2,11 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_macro_table_arrow_local_shadow/input
 
-Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 2 no test path. 2 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked on 1 candidate line: 2 no test path
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
-
-Start here:
-  State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below and the existing tests before adding a test
-  File: ./src/lib.rs:2
-  Static exposure: no path (severity: warning, confidence 0.48)
-  Why no path: no related test was found that reaches this change
-  Gap ID (for scripts): gap:rust:src/lib.rs:gate:predicate_boundary:predicate:n==10
-  Changed behavior: n >= 10
-  Missing check: No detected boundary input for the changed predicate
-  Next step: ripr found no static test path to this change — this is not a coverage assessment. A
-    test may already exercise it through macros, helper-call chains, or integration tests that
-    ripr's static model does not yet trace. If none does, add a co-located test that reaches and
-    observes the changed behavior so an assertion can notice if it is wrong
-  Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
+  Counts: 1 changed file, 2 changed lines
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -32,6 +18,20 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: a possible test gap (no test path found)
+  Next step: ripr found no static test path to this change — this is not a coverage assessment. A
+    test may already exercise it through macros, helper-call chains, or integration tests that
+    ripr's static model does not yet trace. If none does, add a co-located test that reaches and
+    observes the changed behavior so an assertion can notice if it is wrong
+  File: ./src/lib.rs:2
+  Static exposure: no path (severity: warning, confidence 0.48)
+  Why no path: no related test was found that reaches this change
+  Gap ID (for scripts): gap:rust:src/lib.rs:gate:predicate_boundary:predicate:n==10
+  Changed behavior: n >= 10
+  Missing check: No detected boundary input for the changed predicate
+  Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
     - reach no: No static test path found for the changed owner
     - infection unknown: No tests were found, so activation/infection cannot be estimated
     - 4 more detail line(s) in --format human-full
@@ -40,16 +40,16 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_macro_table_arrow_local_shadow/input --diff <cwd>/fixtures/rust_macro_table_arrow_local_shadow/diff.patch --mode fast probe:src_lib.rs:predicate:ea84cf5e
   ripr context --root <cwd>/fixtures/rust_macro_table_arrow_local_shadow/input --diff <cwd>/fixtures/rust_macro_table_arrow_local_shadow/diff.patch --mode fast --at probe:src_lib.rs:predicate:ea84cf5e
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_macro_table_arrow_local_shadow/input --at src/lib.rs:2 --kind predicate
+No test stub here: the condition selected here gives the same answer as the old one for every input, so no test of it can tell the two apart
+Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:2 (no path); kind: return_value; reason: No relevant oracle was detected
+    - ./src/lib.rs:2 (no path)
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Hidden classes:
     no path = no test path was found
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
 
 Note: ripr found no static test path for any of the 2 changed expression(s) in this diff. Scope
   analyzed: 1 changed Rust file(s), 2 changed expression(s), and 0 statically linked related

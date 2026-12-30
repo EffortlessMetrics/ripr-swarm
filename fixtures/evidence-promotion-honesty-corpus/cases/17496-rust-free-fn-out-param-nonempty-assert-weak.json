@@ -1,0 +1,24 @@
+{
+  "id": "rust_free_fn_out_param_nonempty_assert_weak_stays_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_free_fn_out_param_nonempty_assert_weak",
+  "vector": "free_fn_out_param_only_nonempty_checked",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 2
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

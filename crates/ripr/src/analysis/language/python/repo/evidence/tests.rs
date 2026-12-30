@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::discovery::{CAP_RECOVERY_ROUTES, RepoWorkingSetCapSource};
 use super::*;
 use std::path::PathBuf;
@@ -647,5 +648,45 @@ fn repeated_identical_statements_in_owner_get_sequential_finding_and_probe_ids()
     assert_eq!(&evidence.findings[1].probe.id.0, id1);
     assert_eq!(&evidence.findings[2].probe.id.0, id2);
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+/// #18735: repo-mode behavior items compute result selectors like check mode.
+#[test]
+fn build_behavior_item_matches_check_mode_subscript_alignment() -> Result<(), String> {
+    use super::super::super::owners_tests::{extract_owners, extract_tests};
+    use super::super::super::{classify_change_with_old, related_test_candidates};
+    use crate::domain::ExposureClass;
+    use std::path::Path;
+
+    const SOURCE: &str =
+        "class View:\n    def payload(self):\n        return {\"changed\": 1, \"stable\": 7}\n";
+    const TEST_CHANGED: &str = "from app.view import View\n\n\ndef test_payload():\n    response = View().payload()\n    assert response[\"changed\"] == 2\n";
+    let path = Path::new("app/view.py");
+    let owners = extract_owners(path, SOURCE);
+    let owner = owners
+        .iter()
+        .find(|candidate| candidate.qualified_name == "View.payload")
+        .ok_or("expected the payload owner")?;
+    let after = "        return {\"changed\": 2, \"stable\": 7}";
+    let before = "        return {\"changed\": 1, \"stable\": 7}";
+
+    let tests = extract_tests(Path::new("tests/test_view.py"), TEST_CHANGED);
+    let candidates = related_test_candidates(owner, &tests);
+    let check = classify_change_with_old(path, 3, after, Some(before), &owners, &tests)
+        .ok_or("expected a check-mode finding")?;
+    let owner_bundle = (
+        candidates,
+        Vec::new(),
+        crate::analysis::language::python::sink_alignment::owner_global_names(SOURCE, owner),
+    );
+    let behavior_ctx = BehaviorItemContext {
+        owner_source: SOURCE,
+        owner_bundle: &owner_bundle,
+        owners: &owners,
+    };
+    let item = build_behavior_item(path, owner, 3, after, &tests, &behavior_ctx);
+    assert_eq!(check.class, ExposureClass::Exposed);
+    assert_eq!(item.oracle_alignment, "direct");
     Ok(())
 }

@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0094"
+spec_path = "docs/specs/RIPR-SPEC-0094-observation-unverified-guard-generalization.md"
+content_digest = "sha256:e71b1b19ee523acdb69ed82cdeeaad56444f6ded225b545e1ab32605c97ff2c8"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "A mock observer can confirm an effect while a whole-object return assertion without a matching token remains unverified. The guard is family specific. The expanded confirmation and name-only relation cases still require the full honesty corpus to be replayed."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:fe43a11f84ef9f108d7fa22758197a5c95446f4eb57404f8c9d8ee1f5f52c42b"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "terminal_text"))]
 use super::{json_terminal_safe, single_line, terminal_safe};
 
 #[test]
@@ -36,5 +37,29 @@ fn json_terminal_safe_keeps_the_document_parseable() -> Result<(), String> {
     assert!(!safe.contains('\u{e0069}') && !safe.contains('\u{200b}'));
     let back: serde_json::Value = serde_json::from_str(&safe).map_err(|e| e.to_string())?;
     assert_eq!(back, value);
+    Ok(())
+}
+
+/// GitHub's runner reads `##[command]` anywhere in a log line.
+#[test]
+fn bracket_workflow_commands_are_inert_anywhere_in_a_line() -> Result<(), String> {
+    for text in [
+        "##[error]x",
+        "found `##[add-mask]a` here",
+        "a\n  ####[group]x",
+    ] {
+        let safe = terminal_safe(text.to_string());
+        assert!(!safe.contains("##["), "{safe:?}");
+        assert_eq!(safe.replace("\\u{23}", "#"), text);
+        assert_eq!(terminal_safe(safe.clone()), safe);
+        let document = serde_json::json!({ "text": text });
+        let json = json_terminal_safe(document.to_string());
+        assert!(!json.contains("##["), "{json}");
+        let back: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        assert_eq!(back, document);
+    }
+    for plain in ["## [title](x)", "#[test]", "# #[cfg(test)]"] {
+        assert_eq!(terminal_safe(plain.to_string()), plain);
+    }
     Ok(())
 }

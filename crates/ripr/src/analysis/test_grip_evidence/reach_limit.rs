@@ -30,6 +30,7 @@ use crate::analysis::seams::RepoSeam;
 use crate::domain::{Confidence, StageEvidence, StageState, StaticLimitKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Where an unresolved trait-dispatch path starts: a test that names the
 /// self type, or a test-reached production function that does.
@@ -72,20 +73,48 @@ pub(in crate::analysis::test_grip_evidence) struct TypeMentionIndex {
     mentions: BTreeMap<String, (TypeMention, u8)>,
     /// Owner id to the trait method it may run from.
     dispatch_reached: BTreeMap<String, DispatchRoot>,
-    /// First use of each gated trait's call syntax. The key's type is
-    /// `None` for a test, a test-file helper or a generic function
-    /// (`fn render<T: Display>`), whose use may run the trait for any type.
-    /// Other test-reached production code counts only for a type the same
-    /// body names: a `Display` impl writing a `char` with `{:?}` runs
-    /// `char`'s `Debug`, not every type's. A gated trait with no matching
-    /// entry never dispatches.
-    trait_uses: BTreeMap<(GatedTrait, Option<String>), TraitUse>,
+    /// First uses of each gated trait's call syntax. A test, a test-file
+    /// helper or a generic function (`fn render<T: Display>`) is an
+    /// any-type use: it may run the trait for any type. Other test-reached
+    /// production code counts only for a type the same body names or
+    /// holds: a `Display` impl writing a `char` with `{:?}` runs `char`'s
+    /// `Debug`, not every type's. A gated trait with no matching use never
+    /// dispatches.
+    trait_uses: BTreeMap<GatedTrait, TraitUses>,
     /// Type-shaped identifiers in each struct or enum definition, by type
     /// name: what `self.field` or a `match self` binding may hold.
     field_types: BTreeMap<String, BTreeSet<String>>,
+    /// [`Self::held_types`] answers by self type. `field_types` is complete
+    /// before the first function is read, so an answer never changes; a
+    /// large workspace asks for the same few receiver types from thousands
+    /// of bodies. Emptied when the build ends, its only reader.
+    held_types: BTreeMap<String, Arc<BTreeSet<String>>>,
     /// Whether a test expects a panic (`#[should_panic]`, `catch_unwind`),
     /// so production failure messages may format on a passing run.
     panics_expected: bool,
+}
+
+/// The `types` argument of [`TypeMentionIndex::add_trait_uses_for`] for a use
+/// that may run the trait for any type.
+const ANY_TYPE: Option<std::iter::Empty<&'static str>> = None;
+
+#[cfg(test)]
+thread_local! {
+    /// Field walks [`TypeMentionIndex::held_types`] has computed on this
+    /// thread (not served from its memo).
+    static HELD_TYPE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The first uses of one gated trait's call syntax.
+#[derive(Default)]
+struct TraitUses {
+    /// A use that may run the trait for any type (a test, a test-file
+    /// helper, a generic function). Once set it answers every lookup, so
+    /// per-type uses are no longer recorded.
+    any_type: Option<TraitUse>,
+    /// A use by test-reached production code, by each type its body names
+    /// or holds.
+    by_type: BTreeMap<String, TraitUse>,
 }
 
 /// Where test-reached code first uses a gated trait's call syntax.
@@ -115,13 +144,12 @@ impl TypeMentionIndex {
         }
         for test in tests {
             index.add_test_mentions(test);
-            index.add_trait_uses(
-                &test.body,
+            index.add_trait_uses_for(
+                &gated_trait_uses(&test.body, expects_panic(test)),
                 &test.name,
                 &test.file,
                 test.start_line,
-                true,
-                expects_panic(test),
+                ANY_TYPE,
             );
             test_files.insert(test.file.as_path());
         }
@@ -130,7 +158,13 @@ impl TypeMentionIndex {
         for file in test_files {
             if let Some(facts) = context.index.files().get(file) {
                 let imports = use_items(&facts.data().source);
-                index.add_trait_uses(&imports, "use", file, 1, true, false);
+                index.add_trait_uses_for(
+                    &gated_trait_uses(&imports, false),
+                    "use",
+                    file,
+                    1,
+                    ANY_TYPE,
+                );
             }
         }
         let reach = &context.transitive_reach;
@@ -220,6 +254,7 @@ impl TypeMentionIndex {
                 break;
             }
         }
+        index.held_types = BTreeMap::new();
         index
     }
 
@@ -264,50 +299,59 @@ impl TypeMentionIndex {
 
     fn add_function_trait_uses(&mut self, function: &FunctionSummary) {
         let test_code = is_test_file(&function.file) || is_generic_signature(&function.body);
-        let failure_paths_run = self.panics_expected;
-        self.add_trait_uses(
-            &function.body,
-            &function.name,
-            &function.file,
-            function.start_line,
-            test_code,
-            failure_paths_run,
-        );
-        if test_code || gated_trait_uses(&function.body, failure_paths_run).is_empty() {
+        let uses = gated_trait_uses(&function.body, self.panics_expected);
+        if uses.is_empty() {
+            return;
+        }
+        if test_code {
+            self.add_trait_uses_for(
+                &uses,
+                &function.name,
+                &function.file,
+                function.start_line,
+                ANY_TYPE,
+            );
             return;
         }
         // Syntax used on `self`, `Self`, a parameter or a field
         // (`self.to_string()`, `format!("{:?}", self.inner)`,
         // `item.kind.to_string()`) runs it for the types those values
         // hold, which the body never names.
-        let mut roots: Vec<String> = identifiers(&function.body)
-            .into_iter()
-            .map(|(token, _)| token)
-            .filter(|token| self.field_types.contains_key(token))
+        let named = identifiers(&function.body);
+        let mut roots: Vec<&str> = named
+            .iter()
+            .map(|(token, _)| token.as_str())
+            .filter(|token| self.field_types.contains_key(*token))
             .collect();
         let words = words(&function.body);
-        if words.contains("self") || words.contains("Self") {
-            roots.extend(impl_self_type_name(&function.id.0));
-        }
-        let held: BTreeSet<String> = roots
-            .iter()
-            .flat_map(|root| self.held_types(root))
+        let self_type = (words.contains("self") || words.contains("Self"))
+            .then(|| impl_self_type_name(&function.id.0))
+            .flatten();
+        roots.extend(self_type.as_deref());
+        let held: Vec<Arc<BTreeSet<String>>> = roots
+            .into_iter()
+            .map(|root| self.held_types(root))
             .collect();
-        if held.is_empty() {
-            return;
-        }
+        let types = named
+            .iter()
+            .map(|(token, _)| token.as_str())
+            .chain(held.iter().flat_map(|held| held.iter().map(String::as_str)));
         self.add_trait_uses_for(
-            &function.body,
+            &uses,
             &function.name,
             &function.file,
             function.start_line,
-            held.into_iter().map(Some).collect(),
-            failure_paths_run,
+            Some(types),
         );
     }
 
     /// `self_type` and the types its fields hold, a few levels deep.
-    fn held_types(&self, self_type: &str) -> BTreeSet<String> {
+    fn held_types(&mut self, self_type: &str) -> Arc<BTreeSet<String>> {
+        if let Some(known) = self.held_types.get(self_type) {
+            return Arc::clone(known);
+        }
+        #[cfg(test)]
+        HELD_TYPE_WALKS.with(|walks| walks.set(walks.get() + 1));
         let mut held = BTreeSet::from([self_type.to_string()]);
         let mut frontier = vec![self_type.to_string()];
         for _ in 0..HELD_TYPE_DEPTH {
@@ -321,49 +365,46 @@ impl TypeMentionIndex {
             }
             frontier = next;
         }
+        let held = Arc::new(held);
+        self.held_types
+            .insert(self_type.to_string(), Arc::clone(&held));
         held
     }
 
-    fn add_trait_uses(
+    /// Records `uses` at `site` for any type (`types` is `None`) or for each
+    /// of `types`. The first use recorded for a key stands. A per-type use
+    /// of a trait that already has an any-type use is not recorded:
+    /// [`Self::trait_use`] reads the any-type use first and it is never
+    /// removed, so that entry could not be read.
+    fn add_trait_uses_for<'t>(
         &mut self,
-        body: &str,
+        uses: &[(GatedTrait, &'static str)],
         site: &str,
         file: &std::path::Path,
         line: usize,
-        test_code: bool,
-        failure_paths_run: bool,
+        types: Option<impl Iterator<Item = &'t str> + Clone>,
     ) {
-        let types: Vec<Option<String>> = if test_code {
-            vec![None]
-        } else {
-            identifiers(body)
-                .into_iter()
-                .map(|(token, _)| Some(token))
-                .collect()
+        let trait_use = |syntax| TraitUse {
+            syntax,
+            site: site.to_string(),
+            file: file.to_path_buf(),
+            line,
         };
-        self.add_trait_uses_for(body, site, file, line, types, failure_paths_run);
-    }
-
-    fn add_trait_uses_for(
-        &mut self,
-        body: &str,
-        site: &str,
-        file: &std::path::Path,
-        line: usize,
-        types: Vec<Option<String>>,
-        failure_paths_run: bool,
-    ) {
-        let uses = gated_trait_uses(body, failure_paths_run);
-        for (gated, syntax) in uses {
-            for type_name in &types {
-                self.trait_uses
-                    .entry((gated, type_name.clone()))
-                    .or_insert_with(|| TraitUse {
-                        syntax,
-                        site: site.to_string(),
-                        file: file.to_path_buf(),
-                        line,
-                    });
+        for &(gated, syntax) in uses {
+            let recorded = self.trait_uses.entry(gated).or_default();
+            let Some(types) = types.clone() else {
+                recorded.any_type.get_or_insert_with(|| trait_use(syntax));
+                continue;
+            };
+            if recorded.any_type.is_some() {
+                continue;
+            }
+            for type_name in types {
+                if !recorded.by_type.contains_key(type_name) {
+                    recorded
+                        .by_type
+                        .insert(type_name.to_string(), trait_use(syntax));
+                }
             }
         }
     }
@@ -380,10 +421,13 @@ impl TypeMentionIndex {
         let Some(gated) = GatedTrait::of_owner(owner_id) else {
             return Ok(None);
         };
-        let self_type = impl_self_type_name(owner_id);
-        self.trait_uses
-            .get(&(gated, None))
-            .or_else(|| self.trait_uses.get(&(gated, self_type)))
+        let recorded = self.trait_uses.get(&gated).ok_or(())?;
+        recorded
+            .any_type
+            .as_ref()
+            .or_else(|| {
+                impl_self_type_name(owner_id).and_then(|self_type| recorded.by_type.get(&self_type))
+            })
             .map(|found| Some((gated, found)))
             .ok_or(())
     }

@@ -332,7 +332,11 @@ fn sorted_strings(values: &[&'static str]) -> Vec<&'static str> {
     sorted
 }
 
-fn command_row(entry: &CommandCatalogEntry, metadata_row: &CommandMetadata) -> CommandJsonRow {
+fn command_row(
+    entry: &CommandCatalogEntry,
+    metadata_row: &CommandMetadata,
+    workflows: &[WorkflowCatalogEntry],
+) -> CommandJsonRow {
     let help_body = crate::cli::help::help_text_for(entry.path);
     let shared_body = help_body.is_some_and(|body| {
         crate::cli::command_catalog::catalog()
@@ -345,6 +349,36 @@ fn command_row(entry: &CommandCatalogEntry, metadata_row: &CommandMetadata) -> C
             > 1
     });
     let leaf_help = crate::cli::help_leaf::leaf_help(entry.path);
+    // Gate's human page is shared. Its check section refers to evaluator
+    // definitions for common flags, so retain their value and repeatability
+    // metadata from the whole page, scoped to the invoked parser's section.
+    let gate_owner = match entry.path {
+        "gate" | "gate evaluate" => Some("gate evaluate"),
+        "gate check" => Some("gate check"),
+        _ => None,
+    };
+    let mut flags = leaf_help
+        .as_deref()
+        .or(help_body)
+        .map_or_else(Vec::new, |body| {
+            crate::cli::help_flags::flags_for(gate_owner.unwrap_or(entry.path), body)
+        });
+    if let (Some(owner), Some(body)) = (gate_owner, help_body) {
+        let names = crate::cli::suggest::known_flags(owner, body);
+        flags.retain(|flag| names.contains(&flag.name.as_str()));
+    }
+    let mut workflow_ids: Vec<_> = workflows
+        .iter()
+        .filter(|workflow| {
+            workflow
+                .steps
+                .iter()
+                .chain(workflow.optional_steps)
+                .any(|step| step.command == entry.id)
+        })
+        .map(|workflow| workflow.id)
+        .collect();
+    workflow_ids.sort_unstable();
     CommandJsonRow {
         id: entry.id,
         path: entry.path,
@@ -362,7 +396,7 @@ fn command_row(entry: &CommandCatalogEntry, metadata_row: &CommandMetadata) -> C
         aliases: sorted_strings(entry.aliases),
         summary: metadata_row.summary,
         task: metadata_row.task,
-        workflows: sorted_strings(metadata_row.workflows),
+        workflows: workflow_ids,
         operation: metadata_row.operation.as_str(),
         cost: metadata_row.cost.as_str(),
         effects: EffectsJson {
@@ -381,14 +415,10 @@ fn command_row(entry: &CommandCatalogEntry, metadata_row: &CommandMetadata) -> C
         state_target: metadata_row.state_target,
         accepts_json_flag: metadata_row.accepts_json_flag.spelling(),
         writes_json_artifacts: metadata_row.writes_json_artifacts,
-        flags: match (leaf_help.as_deref(), help_body) {
-            (Some(scoped), _) => crate::cli::help_flags::flags_for(entry.path, scoped),
-            (None, Some(body)) => crate::cli::help_flags::flags_for(entry.path, body),
-            (None, None) => Vec::new(),
-        },
+        flags,
         flags_scope: if help_body.is_none() {
             "no_help_body"
-        } else if leaf_help.is_some() {
+        } else if leaf_help.is_some() || gate_owner.is_some() {
             "leaf_section"
         } else if shared_body {
             "shared_help_body"
@@ -513,7 +543,7 @@ fn build_document(
                 .iter()
                 .find(|row| row.id == entry.id)
                 .ok_or_else(|| format!("help --json lost command row {:?}", entry.id))?;
-            Ok(command_row(entry, metadata_row))
+            Ok(command_row(entry, metadata_row, workflows))
         })
         .collect::<Result<Vec<_>, String>>()?;
     commands.sort_by(|left, right| left.id.cmp(right.id));

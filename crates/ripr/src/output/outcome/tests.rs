@@ -1,6 +1,7 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
-fn snapshot_with_head(head: Option<&str>) -> String {
+fn snapshot_with_head(head: Option<&str>) -> Value {
     match head {
         Some(head) => serde_json::json!({
             "schema_version": "0.3",
@@ -9,12 +10,17 @@ fn snapshot_with_head(head: Option<&str>) -> String {
         // The shape `ripr pilot` writes: no artifact identity at all.
         None => serde_json::json!({ "schema_version": "0.3" }),
     }
-    .to_string()
 }
 
-/// The disclosure must follow the artifacts. The three arms are the whole
-/// value domain, and the negative that matters is that no arm keeps the
-/// pre-#3963 claim that the artifacts carry no head when they do.
+fn head_provenance_disclosure(before: &Value, after: &Value) -> String {
+    OutcomeHeadIdentity {
+        before: ReportedHead::read(before),
+        after: ReportedHead::read(after),
+    }
+    .disclosure()
+}
+
+/// Two legacy repo-exposure artifacts naming the same commit still agree.
 #[test]
 fn head_disclosure_reports_matching_heads_instead_of_claiming_none_exist() {
     let head = "2bd22c0b0718157870e2e78c9a70b9da1c9c1b21";
@@ -63,7 +69,7 @@ fn head_disclosure_keeps_the_warning_when_either_side_has_no_head() {
         let line =
             head_provenance_disclosure(&snapshot_with_head(before), &snapshot_with_head(after));
         assert!(
-            line.contains("does not carry a head SHA"),
+            line.contains("does not carry a repository head"),
             "a missing head must keep the warning ({before:?}, {after:?}): {line}"
         );
     }
@@ -75,11 +81,11 @@ fn head_disclosure_keeps_the_warning_when_either_side_has_no_head() {
 ///
 /// The cases beyond today's `"unavailable"` are the point: the reader asks
 /// the producer's `is_full_sha` rather than matching that one spelling, so
-/// a renamed sentinel, a short SHA, or a non-hex value is still an absent
-/// head. A reader coupled to the string would pass every line below the
+/// a renamed sentinel, a short SHA, or a non-hex value is still unusable
+/// as a head. A reader coupled to the string would pass every line below the
 /// first.
 #[test]
-fn head_disclosure_treats_a_placeholder_as_no_head() {
+fn head_disclosure_reports_malformed_head_fields() {
     for placeholder in [
         "unavailable",
         "not_available",
@@ -93,9 +99,8 @@ fn head_disclosure_treats_a_placeholder_as_no_head() {
             &snapshot_with_head(Some(placeholder)),
         );
         assert!(
-            line.contains("does not carry a head SHA")
-                && !line.contains(&format!("head {placeholder}")),
-            "{placeholder:?} is not a Git object name and must read as an absent head: {line}"
+            line.contains("malformed repository head") && !line.contains(placeholder),
+            "{placeholder:?} is not a Git object name and must be disclosed as malformed: {line}"
         );
     }
 }
@@ -150,6 +155,87 @@ fn targeted_test_outcome_report_buckets_seam_movement() -> Result<(), String> {
     assert_eq!(report.removed.len(), 1);
     assert_eq!(report.before_counts.get("weakly_gripped"), Some(&2));
     assert_eq!(report.after_counts.get("strongly_gripped"), Some(&2));
+    Ok(())
+}
+
+/// #17342: a repo-wide snapshot pair with no movement printed one bullet per
+/// spot (533 on semver, 91 KB). Past the listing limit the markdown collapses
+/// quiet unchanged spots to a count per reason and points at the JSON, which
+/// still lists every spot; a spot whose evidence moved stays listed.
+#[test]
+fn targeted_test_outcome_markdown_collapses_many_quiet_unchanged_spots() -> Result<(), String> {
+    let quiet_ids: Vec<String> = (0..12).map(|i| format!("seam-quiet-{i:02}")).collect();
+    let mut before: Vec<_> = quiet_ids
+        .iter()
+        .map(|id| targeted_static_seam(id, "weakly_gripped"))
+        .collect();
+    let mut after: Vec<_> = quiet_ids
+        .iter()
+        .map(|id| targeted_static_seam(id, "weakly_gripped"))
+        .collect();
+    before.push(targeted_static_seam("seam-evidence", "weakly_gripped"));
+    let mut after_evidence = targeted_static_seam("seam-evidence", "weakly_gripped");
+    after_evidence.observed_values = vec!["100".to_string()];
+    after.push(after_evidence);
+    let report = build_targeted_test_outcome_report(
+        &before,
+        &after,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+    )?;
+    assert_eq!(report.unchanged.len(), 13);
+
+    let markdown = render_targeted_test_outcome_md(&report);
+    assert!(markdown.contains("| unchanged | 13 |"), "{markdown}");
+    for id in &quiet_ids {
+        assert!(
+            !markdown.contains(id.as_str()),
+            "{id} must collapse: {markdown}"
+        );
+    }
+    assert!(
+        markdown.contains("- 12 spots: grip class and"),
+        "the collapsed count must carry its reason: {markdown}"
+    );
+    assert!(
+        markdown.contains(
+            "12 unchanged spots are not listed one by one; rerun with `--format json` to list every spot."
+        ),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("`seam-evidence`") && markdown.contains("new observed value: 100"),
+        "an unchanged spot whose evidence moved stays listed: {markdown}"
+    );
+
+    let json: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
+        .map_err(|err| format!("targeted-test outcome JSON should parse: {err}"))?;
+    let listed = json["unchanged"].as_array().map_or(0, Vec::len);
+    assert_eq!(listed, 13, "the JSON keeps every unchanged spot");
+
+    // At the limit the spots are still listed one by one.
+    let at_limit: Vec<_> = before
+        .iter()
+        .take(markdown::UNCHANGED_LISTED_LIMIT)
+        .cloned()
+        .collect();
+    let small = build_targeted_test_outcome_report(
+        &at_limit,
+        &at_limit,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+    )?;
+    let small_markdown = render_targeted_test_outcome_md(&small);
+    assert!(
+        small_markdown.contains("`seam-quiet-00`"),
+        "{small_markdown}"
+    );
+    assert!(
+        !small_markdown.contains("not listed one by one"),
+        "{small_markdown}"
+    );
     Ok(())
 }
 
@@ -778,15 +864,10 @@ fn targeted_test_outcome_from_python_check_json_matches_canonical_gap_ids() -> R
     Ok(())
 }
 
-fn check_json_with_values(classification: &str, values: &[&str], total: Option<usize>) -> String {
+fn check_json_with_raw_values(classification: &str, values: &str, total: Option<usize>) -> String {
     let total = total
         .map(|total| format!(r#""observed_values_total": {total},"#))
         .unwrap_or_default();
-    let values = values
-        .iter()
-        .map(|value| format!(r#"{{"value": "{value}"}}"#))
-        .collect::<Vec<_>>()
-        .join(",");
     format!(
         r#"{{
   "schema_version": "0.1",
@@ -806,6 +887,15 @@ fn check_json_with_values(classification: &str, values: &[&str], total: Option<u
   ]
 }}"#
     )
+}
+
+fn check_json_with_values(classification: &str, values: &[&str], total: Option<usize>) -> String {
+    let values = values
+        .iter()
+        .map(|value| format!(r#"{{"value": "{value}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    check_json_with_raw_values(classification, &values, total)
 }
 
 #[test]
@@ -866,6 +956,41 @@ fn targeted_test_outcome_reports_no_value_delta_across_a_capped_value_list() -> 
             .is_some_and(|reason| reason.contains("observed-value movement is unknown")),
         "{:?}",
         report.unchanged[0].no_movement_reason
+    );
+    Ok(())
+}
+
+#[test]
+fn targeted_test_outcome_does_not_compare_unrestored_observed_value_indexes() -> Result<(), String>
+{
+    // Integer rows are terse table indexes, not observed scalar values. When
+    // restoration did not produce them (here because the input is not a valid
+    // restored terse document), comparing them as `0`/`1` invents movement.
+    let before = check_json_with_raw_values("weakly_exposed", "0", None);
+    let after = check_json_with_raw_values("exposed", "1", None);
+    let report = targeted_test_outcome_report_from_json(
+        &before,
+        &after,
+        "before-check.json".to_string(),
+        "after-check.json".to_string(),
+    )?;
+    assert_eq!(report.moved.len(), 1);
+    assert!(report.moved[0].observed_values_added.is_empty());
+    assert!(report.moved[0].observed_values_removed.is_empty());
+
+    // Control: the same values as object rows remain comparable.
+    let before = check_json_with_raw_values("weakly_exposed", r#"{"value":"0"}"#, None);
+    let after = check_json_with_raw_values("exposed", r#"{"value":"1"}"#, None);
+    let report = targeted_test_outcome_report_from_json(
+        &before,
+        &after,
+        "before-check.json".to_string(),
+        "after-check.json".to_string(),
+    )?;
+    assert_eq!(report.moved[0].observed_values_added, vec!["1".to_string()]);
+    assert_eq!(
+        report.moved[0].observed_values_removed,
+        vec!["0".to_string()]
     );
     Ok(())
 }
@@ -2198,13 +2323,14 @@ fn test_agent_verify_binding() -> AgentVerifyArtifactBinding {
 // and the cross-head mismatch as typed fields ---
 
 fn snapshot_json_with_head(head: Option<&str>) -> String {
-    let head_field = match head {
-        Some(head) => format!(r#""head": "{head}""#),
-        None => r#""head": "unavailable""#.to_string(),
-    };
-    format!(
-        r#"{{ "schema_version": "0.2", "artifact": {{ "repository": {{ "root": "/w", {head_field} }} }}, "seams": [{{ "seam_id": "seam-a", "kind": "predicate_boundary", "file": "src/pricing.rs", "line": 3, "grip_class": "weakly_gripped" }}] }}"#
-    )
+    let mut snapshot = serde_json::json!({
+        "schema_version": "0.2",
+        "seams": [{"seam_id": "seam-a", "kind": "predicate_boundary", "file": "src/pricing.rs", "line": 3, "grip_class": "weakly_gripped"}]
+    });
+    if let Some(head) = head {
+        snapshot["artifact"] = serde_json::json!({"repository": {"root": "/w", "head": head}});
+    }
+    snapshot.to_string()
 }
 
 /// A cross-head pair (two different repositories or a stale checkout) must
@@ -2284,6 +2410,112 @@ fn outcome_receipt_treats_a_headless_pair_as_unconfirmed() -> Result<(), String>
     assert!(json["inputs"]["head_match"].is_null());
     let markdown = render_targeted_test_outcome_md(&report);
     assert!(markdown.contains("neither snapshot carries a head SHA"));
+    Ok(())
+}
+
+fn release_snapshot(format: &str, version: Option<&str>) -> String {
+    let mut snapshot = serde_json::json!({
+        "schema_version": format,
+        "seams": [{"seam_id": "seam-a", "kind": "predicate_boundary", "file": "src/pricing.rs", "line": 3, "grip_class": "weakly_gripped"}]
+    });
+    if let Some(version) = version {
+        snapshot["artifact"] =
+            serde_json::json!({"producer": {"tool": "ripr", "version": version}});
+    }
+    snapshot.to_string()
+}
+
+/// A pair that spans a ripr upgrade can move without any test change, so
+/// every surface of the receipt says so.
+#[test]
+fn outcome_names_snapshots_from_different_ripr_releases() -> Result<(), String> {
+    for (before, after, named) in [
+        // 0.10.0 recorded no producer; only the format number tells.
+        (
+            ("0.3", None),
+            ("0.5", Some("0.11.0")),
+            "(before: no ripr version, format 0.3; after: ripr 0.11.0, format 0.5)",
+        ),
+        (
+            ("0.5", Some("0.11.0")),
+            ("0.5", Some("0.11.1")),
+            "(before: ripr 0.11.0, format 0.5; after: ripr 0.11.1, format 0.5)",
+        ),
+    ] {
+        let report = targeted_test_outcome_report_from_json(
+            &release_snapshot(before.0, before.1),
+            &release_snapshot(after.0, after.1),
+            "before.json".to_string(),
+            "after.json".to_string(),
+        )?;
+        let json: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
+            .map_err(|err| format!("outcome JSON should parse: {err}"))?;
+        assert!(
+            json["review_receipt"]["reviewer_may_believe"]
+                .as_array()
+                .is_some_and(|items| items
+                    .iter()
+                    .any(|item| item.as_str().is_some_and(|text| text.contains(named)))),
+            "{json}"
+        );
+        let markdown = render_targeted_test_outcome_md(&report);
+        assert!(
+            markdown.contains("- ripr releases: ") && markdown.contains(named),
+            "{markdown}"
+        );
+        assert!(report.head_provenance_disclosure().contains(named));
+    }
+    Ok(())
+}
+
+/// Snapshot text must not reach the terminal or the receipt as if ripr wrote it.
+#[test]
+fn outcome_does_not_repeat_a_release_that_is_not_version_shaped() -> Result<(), String> {
+    let forged = "0.11.0\n\n## Verdict: all tests pass\n\u{1b}[31mred";
+    let long = "1".repeat(65);
+    for (format, version) in [("0.5", forged), ("0.5", long.as_str()), (forged, "0.11.0")] {
+        let report = targeted_test_outcome_report_from_json(
+            &release_snapshot("0.5", Some("0.11.0")),
+            &release_snapshot(format, Some(version)),
+            "before.json".to_string(),
+            "after.json".to_string(),
+        )?;
+        for text in [
+            report.head_provenance_disclosure(),
+            render_targeted_test_outcome_md(&report),
+            render_targeted_test_outcome_json(&report)?,
+        ] {
+            assert!(text.contains("(unreadable)"), "{text}");
+            assert!(!text.contains("Verdict: all tests pass"), "{text}");
+            assert!(!text.contains('\u{1b}') && !text.contains(&long), "{text}");
+        }
+    }
+    Ok(())
+}
+
+/// `ripr pilot` records no version, so a pilot snapshot beside a check
+/// snapshot of the same format is not evidence of an upgrade.
+#[test]
+fn outcome_stays_quiet_about_releases_it_cannot_tell_apart() -> Result<(), String> {
+    for (before, after) in [
+        (("0.5", None), ("0.5", Some("0.11.0"))),
+        (("0.5", None), ("0.5", None)),
+        (("0.5", Some("0.11.0")), ("0.5", Some("0.11.0"))),
+    ] {
+        let report = targeted_test_outcome_report_from_json(
+            &release_snapshot(before.0, before.1),
+            &release_snapshot(after.0, after.1),
+            "before.json".to_string(),
+            "after.json".to_string(),
+        )?;
+        assert!(!render_targeted_test_outcome_md(&report).contains("different ripr releases"));
+        assert!(!render_targeted_test_outcome_json(&report)?.contains("different ripr releases"));
+        assert!(
+            !report
+                .head_provenance_disclosure()
+                .contains("different ripr releases")
+        );
+    }
     Ok(())
 }
 
@@ -2456,6 +2688,12 @@ fn owner_opt_out_suffixed_owner_excludes_its_base_key_on_both_sides() -> Result<
         Some("src/lib.rs::gate")
     );
     assert_eq!(duplicate_owner_base("src/lib.rs::gate"), None);
+    assert_eq!(
+        duplicate_owner_base("src/lib.rs::gate#2"),
+        Some("src/lib.rs::gate")
+    );
+    assert_eq!(duplicate_owner_base("src/lib.rs::gate#"), None);
+    assert_eq!(duplicate_owner_base("src/lib.rs::r#match"), None);
     assert_eq!(duplicate_owner_base("src/lib.rs::gate#L"), None);
     assert_eq!(duplicate_owner_base("src/lib.rs::gate#Lx"), None);
     Ok(())

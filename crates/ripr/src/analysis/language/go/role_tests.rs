@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::go"))]
 use std::path::Path;
 
 use super::parser::{Limit, MAX_BYTES};

@@ -2,19 +2,24 @@
 //!
 //! Cargo's executable and ordinary registry-cache integrity are instrument
 //! assumptions. This does not certify arbitrary CLI configuration or a compiler.
+mod provider_pass;
+pub(crate) use provider_pass::ProviderPass;
 mod registry;
+#[cfg(test)]
+use registry::eligible_json_root;
+pub(crate) use registry::locked_audited_version;
+#[cfg(test)]
+pub(crate) use registry::verified_bolero_identity;
+#[cfg(all(test, unix))]
+use registry::verified_json_identity;
 #[cfg(test)]
 use registry::{JSON_MEMBER_BUDGET, json_manifest_digests};
 use registry::{
     JsonRootDeclaration, json_member_declares, json_member_manifests, json_root_declaration,
 };
-pub(crate) use registry::{
-    LiteralJsonIdentity, eligible_json_root, eligible_proptest_root, locked_at_audited_version,
-    verified_bolero_identity, verified_json_identity, verified_proptest_identity_result,
-};
 
 #[cfg(test)]
-pub(crate) use registry::verified_proptest_identity;
+pub(crate) use registry::{locked_at_audited_version, verified_proptest_identity};
 
 /// Previously parsed manifests, scoped to a drop-in authority. Every query
 /// still reads the current bounded bytes; only the pure parses are reusable.
@@ -27,7 +32,7 @@ pub(crate) struct JsonRootEligibilityMemo {
 type MemberManifests = Option<Vec<Vec<u8>>>;
 
 impl JsonRootEligibilityMemo {
-    /// Same verdict as [`eligible_json_root`], reusing a parse only for
+    /// Same verdict as [`registry::eligible_json_root`], reusing a parse only for
     /// byte-identical current inputs.
     pub(crate) fn eligible(&self, root: &Path) -> bool {
         // Read before locking or consulting the memo. Absence and read errors
@@ -102,6 +107,7 @@ pub(crate) struct AnyhowIdentity {
     pub(crate) semantic_digest: String,
     pub(crate) validation_digest: String,
     pub(crate) library_root: PathBuf,
+    pub(crate) config_digest: String,
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -594,18 +600,33 @@ fn metadata_probe(root: &Path) -> Option<Vec<u8>> {
     metadata_probe_result(root).ok()
 }
 
-fn metadata_command(root: &Path, output: std::fs::File) -> std::process::Command {
-    let mut command = std::process::Command::new("cargo");
+/// The one full-metadata argv. `platform` narrows the resolved graph to one
+/// target triple and changes nothing else.
+fn metadata_command(
+    root: &Path,
+    platform: Option<&str>,
+    output: std::fs::File,
+) -> std::process::Command {
+    let mut command = cargo_command(root, output);
+    command.args([
+        "metadata",
+        "--offline",
+        "--locked",
+        "--format-version",
+        "1",
+        "--manifest-path",
+        "Cargo.toml",
+    ]);
+    if let Some(platform) = platform {
+        command.args(["--filter-platform", platform]);
+    }
     command
-        .args([
-            "metadata",
-            "--offline",
-            "--locked",
-            "--format-version",
-            "1",
-            "--manifest-path",
-            "Cargo.toml",
-        ])
+}
+
+fn cargo_command(root: &Path, output: std::fs::File) -> std::process::Command {
+    let mut command = std::process::Command::new("cargo");
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
+    command
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stdout(output)
@@ -654,6 +675,103 @@ fn read_metadata_probe_output(path: &Path) -> Result<Vec<u8>, MetadataProbeFailu
 }
 
 fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
+    metadata_probe_answer(root).map(|answer| answer.bytes)
+}
+
+/// A resolved graph and the platform it was narrowed to, if any. A confirming
+/// probe repeats exactly this question, so equal bytes confirm the answer.
+#[derive(Debug, PartialEq, Eq)]
+struct MetadataAnswer {
+    bytes: Vec<u8>,
+    platform: Option<String>,
+}
+
+fn metadata_probe_answer(root: &Path) -> Result<MetadataAnswer, MetadataProbeFailure> {
+    metadata_with_host_fallback(
+        |platform| platform_metadata_probe(root, platform),
+        || {
+            let version = cargo_probe(root, |output| {
+                let mut command = cargo_command(root, output);
+                command.arg("-vV");
+                command
+            })
+            .ok()?;
+            host_platform(&version)
+        },
+    )
+}
+
+/// The resolved graph for one platform, or for every platform, with no
+/// fallback.
+fn platform_metadata_probe(
+    root: &Path,
+    platform: Option<&str>,
+) -> Result<Vec<u8>, MetadataProbeFailure> {
+    cargo_probe(root, |output| metadata_command(root, platform, output))
+}
+
+/// The workspace members alone: their manifests, read by Cargo, with no
+/// resolved graph and so no need for any downloaded package.
+fn workspace_metadata_probe(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
+    cargo_probe(root, |output| {
+        let mut command = metadata_command(root, None, output);
+        command.arg("--no-deps");
+        command
+    })
+}
+
+/// Ask for every platform first, then for the host alone when Cargo itself
+/// refuses. Unfiltered offline metadata needs each locked package on disk,
+/// including those only another platform uses, and a build never downloads
+/// them. So a project that builds and tests offline can still be refused.
+///
+/// The narrower graph drops only edges and packages no host build uses. The
+/// identity checks that follow are unchanged: the lockfile entry and checksum,
+/// the owner's own declarations (listed for every platform either way, and
+/// refused when conditional) and its resolved edge. When the host answer is
+/// missing too, the first refusal is the one reported.
+fn metadata_with_host_fallback(
+    mut probe: impl FnMut(Option<&str>) -> Result<Vec<u8>, MetadataProbeFailure>,
+    host: impl FnOnce() -> Option<String>,
+) -> Result<MetadataAnswer, MetadataProbeFailure> {
+    let refused = match probe(None) {
+        Err(failure @ MetadataProbeFailure::UnsuccessfulExit(Some(_))) => failure,
+        settled => {
+            return settled.map(|bytes| MetadataAnswer {
+                bytes,
+                platform: None,
+            });
+        }
+    };
+    host()
+        .and_then(|host| {
+            Some(MetadataAnswer {
+                bytes: probe(Some(&host)).ok()?,
+                platform: Some(host),
+            })
+        })
+        .ok_or(refused)
+}
+
+/// The `host:` line of `cargo -vV`, when it reads as one target triple.
+fn host_platform(version: &[u8]) -> Option<String> {
+    let host = std::str::from_utf8(version)
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))?
+        .trim();
+    (host.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+    .then(|| host.to_string())
+}
+
+/// Run one bounded Cargo query and return its captured stdout.
+fn cargo_probe(
+    root: &Path,
+    command: impl FnOnce(std::fs::File) -> std::process::Command,
+) -> Result<Vec<u8>, MetadataProbeFailure> {
     if crate::config::repository_toolchain_path_pin(root).is_some() {
         return Err(MetadataProbeFailure::ToolchainPathPin);
     }
@@ -668,8 +786,7 @@ fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
         .open(&path)
         .map_err(|error| MetadataProbeFailure::CaptureCreate(error.kind()))?;
     let result = (|| {
-        let command = metadata_command(root, output);
-        let mut child = crate::process_owner::OwnedProcess::spawn(command)
+        let mut child = crate::process_owner::OwnedProcess::spawn(command(output))
             .map_err(|error| MetadataProbeFailure::Launch(error.kind()))?;
         let start = std::time::Instant::now();
         loop {
@@ -726,6 +843,7 @@ pub(crate) fn verified_anyhow_identity(package_root: &Path) -> Option<AnyhowIden
     }
     Some(AnyhowIdentity {
         semantic_digest: digest(format!("SPEC-0197-7a:{package_id}:{CHECKSUM}").as_bytes()),
+        config_digest: digest(&serde_json::to_vec(&after).ok()?),
         validation_digest: digest(&serde_json::to_vec(&(after, digest(&bytes))).ok()?),
         library_root,
     })

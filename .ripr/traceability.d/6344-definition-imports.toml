@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = ["crates/ripr/src/analysis/language/python/owners_tests.rs", "crates/ripr/src/analysis/language/python/test_activation.rs"]
+tests = ["crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::decorators_use_imports_that_reached_the_definition", "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::an_optional_import_at_test_entry_withholds_only_that_tests_credit", "crates/ripr/src/analysis/language/python/tests.rs::patched_heuristic_relation_stays_a_direct_call_gap"]

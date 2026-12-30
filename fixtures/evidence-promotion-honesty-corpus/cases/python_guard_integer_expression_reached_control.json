@@ -1,0 +1,20 @@
+{
+  "id": "python_guard_integer_expression_reached_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_guard_integer_expression_reached_control",
+  "vector": "input_at_a_bound_spelled_as_integer_arithmetic_reaches_the_else_arm_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_default_static_method.rs|Command::new|1|typescript-preview|#18991: the integration test runs the worktree-built ripr binary on isolated temporary TypeScript files to check static method calls through default and named class imports. It uses no shell, network or user repository.

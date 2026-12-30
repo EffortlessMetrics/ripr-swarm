@@ -1,0 +1,20 @@
+# A helper-built expected value read through a view of the collection (#20422).
+[[extend]]
+id = "RIPR-SPEC-0228"
+tests = [
+  "crates/ripr/tests/helper_expected_view_20422.rs::an_expected_value_the_owner_builds_is_not_credited_through_a_view",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal/collection_view.rs",
+]
+fixtures = [
+  "fixtures/helper_expected_slice_view",
+  "fixtures/literal_expected_slice_view",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/helper_expected_slice_view",
+  "fixtures/literal_expected_slice_view",
+]

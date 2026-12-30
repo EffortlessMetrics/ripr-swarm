@@ -1,0 +1,17 @@
+{
+  "subject_id": "authored-spec0106-2",
+  "origin": "authored",
+  "version_label": "authored 2026-12-21 for RIPR-SPEC-0106 example 2, a pin of the variant a one-line swap removed (#18663, #20011)",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "4d9e5a765b7847cd0b71af7a72afb09fdf760ee31a8a064885ce02ef6aea1132"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "b05ceb8ef02569579cda200ba5f99b8d41c11d0e637c30854bdb1ce671311d56"
+    }
+  ]
+}
