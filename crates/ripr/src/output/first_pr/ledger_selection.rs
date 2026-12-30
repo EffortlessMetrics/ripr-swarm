@@ -174,6 +174,22 @@ pub(super) fn select_from_gap_ledger(
         if (confirmed_record.is_some() || !supplied_ledger)
             && let Some(edited) = evidence_predates_edit(gap_ledger, root, options, &top_gap)
         {
+            // #21572: a caller's own ledger that `ripr` did not build from a
+            // repo-exposure report cannot be rebuilt from one: the command
+            // would overwrite their records with other ones.
+            if supplied_ledger
+                && !uses_check_output_gap_ledger(root)
+                && exposure_report_of(gap_ledger).is_none()
+            {
+                return Selection::blocked(
+                    "stale_artifact",
+                    format!(
+                        "The supplied gap decision ledger `{}` predates the last edit to `{edited}`, so its repair instruction may already be done; produce that ledger again the way it was made, then rerun first-pr to see whether the gap is still open.",
+                        display_path(Path::new(&options.gap_ledger))
+                    ),
+                    None,
+                );
+            }
             return Selection::blocked(
                 "stale_artifact",
                 format!(
@@ -676,13 +692,17 @@ fn evidence_predates_edit(
     if !selected_head_is_live(root, options) {
         return None;
     }
-    let exposure = (string_path(gap_ledger, &["inputs", "source_kind"]).as_deref()
-        == Some("repo_exposure"))
-    .then(|| string_path(gap_ledger, &["inputs", "records"]))
-    .flatten();
+    let exposure = exposure_report_of(gap_ledger);
     let mut evidence = vec![options.gap_ledger.as_str()];
     evidence.extend(exposure.as_deref());
     edited_after_evidence(root, &evidence, top_gap)
+}
+
+/// The repo-exposure report a ledger says it was built from.
+fn exposure_report_of(gap_ledger: &Value) -> Option<String> {
+    (string_path(gap_ledger, &["inputs", "source_kind"]).as_deref() == Some("repo_exposure"))
+        .then(|| string_path(gap_ledger, &["inputs", "records"]))
+        .flatten()
 }
 
 fn ledger_reports_timeout(value: &Value) -> bool {
