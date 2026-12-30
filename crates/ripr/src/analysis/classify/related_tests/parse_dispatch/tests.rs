@@ -1,7 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 use super::{
     ParseFree, macro_operands, operand_expression, owner_module_path, parse_sites,
-    receiver_value_is_known, spells_from_str_of, turbofish_names_only,
+    receiver_value_is_known, spells_from_str_of, std_macros_only, turbofish_names_only,
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{SharedFactSlice, TestSummary};
@@ -293,6 +293,64 @@ fn helper_parameters_need_every_route_to_be_a_read_call() {
     ] {
         assert!(!parse_free(Some(helper), body, "want"), "{helper} {body}");
     }
+}
+
+fn test_scope(body: &str) -> TestSummary {
+    body_of("t", 1, body)
+}
+
+#[test]
+fn std_macros_only_accepts_bare_and_std_or_core_roots() {
+    for body in [
+        "#[test]\nfn t() { assert_eq!(1, 1); }",
+        "#[test]\nfn t() { std::assert_eq!(1, 1); }",
+        "#[test]\nfn t() { ::std::assert_eq!(1, 1); }",
+        "#[test]\nfn t() { core::assert_eq!(1, 1); }",
+        "#[test]\nfn t() { ::core :: assert_ne ! (1, 2); }",
+        "#[test]\nfn t() { debug_assert!(true); ::std::debug_assert_eq!(1, 1); }",
+    ] {
+        assert!(std_macros_only(&[test_scope(body)], None), "{body}");
+    }
+}
+
+#[test]
+fn std_macros_only_reads_shadowing_from_the_whole_integration_file() {
+    let test_body =
+        "#[test]\nfn t() {\n    core::assert_eq!(\"75\".parse::<Size>(), Ok(Size(150)));\n}\n";
+    let file = format!(
+        "use app::Size;\nmod core {{ pub use ::std::stringify as assert_eq; }}\n{test_body}"
+    );
+    assert!(!std_macros_only(&[body_of("t", 1, test_body)], Some(&file)));
+}
+
+#[test]
+fn std_macros_only_refuses_other_namespaced_macros_and_imports() {
+    for body in [
+        "#[test]\nfn t() { my_mod::assert_eq!(1, 1); }",
+        "#[test]\nfn t() { other::std::assert_eq!(1, 1); }",
+        "#[test]\nfn t() { ::other::assert_eq!(1, 1); }",
+        "#[test]\nfn t() { self::assert_eq!(1, 1); }",
+        "#[test]\nfn t() { super::assert_eq!(1, 1); }",
+        "#[test]\nfn t() { crate::assert_eq!(1, 1); }",
+        "use other::assert_eq;\n#[test]\nfn t() { assert_eq!(1, 1); }",
+        "#[test]\nfn t() { my_assert_eq!(1, 1); }",
+    ] {
+        assert!(!std_macros_only(&[test_scope(body)], None), "{body}");
+    }
+}
+
+#[test]
+fn macro_operands_reads_std_qualified_assertion_names() {
+    let operands = macro_operands("::std::assert_eq!(a.parse::<T>(), b);");
+    assert_eq!(
+        operands.map(|(name, _)| name),
+        Some("::std::assert_eq".to_string())
+    );
+    let spaced = macro_operands(":: std :: assert_eq ! (parsed, want);");
+    assert_eq!(
+        spaced.map(|(name, ops)| (name, ops.len())),
+        Some(("::std::assert_eq".to_string(), 2))
+    );
 }
 
 #[test]
