@@ -93,7 +93,7 @@ pub(super) fn constructor_call_rows(
             false,
             0,
             false,
-            super::CaseReading::Run,
+            super::CaseReading::RUN,
         );
         // A call the rows cannot read, an input name they cannot bind, or a
         // factory, subclass or passed class that may build another instance,
@@ -417,7 +417,11 @@ fn dataclass_inputs(
         }
         let (name, rest) = trimmed.split_once(':')?;
         let name = name.trim();
-        if !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') || name.is_empty() {
+        if !name
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            || name.is_empty()
+        {
             return None;
         }
         let (annotation, default) = match rest.split_once('=') {
@@ -732,7 +736,7 @@ fn imports_marker_module_as(module: &Mod, lines: &[&str]) -> bool {
 /// How many times `line` spells `word` as a whole identifier, inside
 /// strings and comments too.
 fn identifier_spellings(line: &str, word: &str) -> usize {
-    let is_identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_identifier = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     line.match_indices(word)
         .filter(|(at, _)| {
             !line[..*at].chars().next_back().is_some_and(is_identifier)
@@ -762,7 +766,7 @@ fn renames_field_marker(module: &Mod, lines: &[&str]) -> bool {
                 && target
                     .trim()
                     .chars()
-                    .all(|ch| ch.is_alphanumeric() || ch == '_')
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 && !target.trim().is_empty()
         });
         assigns
@@ -972,7 +976,7 @@ fn inert_base(module: &Mod, source: &str, class: &str, base: &Expr) -> bool {
 
 /// How many times `name` appears in `text` as a whole identifier.
 fn identifier_mentions(text: &str, name: &str) -> usize {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name)
         .filter(|(start, _)| {
             let end = start + name.len();
@@ -1488,7 +1492,7 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
             let receiver_start = receiver_text
                 .char_indices()
                 .rev()
-                .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_'))
+                .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
                 .map_or(0, |(position, ch)| position + ch.len_utf8());
             let receiver = &receiver_text[receiver_start..];
             let qualified = format!("{receiver}.{ident}");
@@ -1939,7 +1943,7 @@ fn reads_value_built_elsewhere(test: &PythonTest, names: &[String]) -> bool {
     }
     bound_names(statements, &mut bound);
     let bytes = body.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     let mut index = 0;
     while index < bytes.len() {
         if !is_ident(bytes[index]) || (index > 0 && !bytes[index - 1].is_ascii()) {
@@ -1967,7 +1971,7 @@ fn reads_value_built_elsewhere(test: &PythonTest, names: &[String]) -> bool {
         if matches!(ident, "self" | "cls") {
             let rest = &body[dot + 1..];
             let attribute_end = rest
-                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .unwrap_or(rest.len());
             if !rest[attribute_end..].trim_start().starts_with('(') {
                 return true;

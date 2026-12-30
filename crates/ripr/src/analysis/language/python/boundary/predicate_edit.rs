@@ -252,7 +252,7 @@ pub(in crate::analysis::language::python) fn whole_condition_gap(
             false,
             0,
             false,
-            CaseReading::All,
+            CaseReading::ALL,
         );
         calls.0.extend(rows);
         calls.1 |= gaps;

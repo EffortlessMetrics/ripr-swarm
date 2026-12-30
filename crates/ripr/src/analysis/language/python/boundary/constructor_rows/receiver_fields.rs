@@ -478,7 +478,7 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
             false,
             0,
             false,
-            CaseReading::All,
+            CaseReading::ALL,
         );
         let [build] = built.as_slice() else {
             continue;

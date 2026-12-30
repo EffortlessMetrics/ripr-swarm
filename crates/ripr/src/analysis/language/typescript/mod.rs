@@ -172,6 +172,7 @@ mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod strictness_edit;
 mod tap;
+mod then_handler_rejected;
 mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
@@ -237,6 +238,7 @@ mod local_constant_tests;
 mod local_initializer;
 mod lookup_table_guard;
 mod loop_bound_guard;
+mod loop_exit_guard;
 mod loose_literal_guard;
 mod match_object_guard;
 #[cfg(test)]
@@ -295,6 +297,7 @@ mod prototype_methods_tests;
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
 mod vitest_config_selection;
+mod workspace_test_loads;
 pub(crate) use package::detect_framework_for_root;
 #[cfg(test)]
 mod ambient_declaration_tests;
@@ -314,6 +317,7 @@ mod paths;
 mod probe_shape;
 mod pure_reads;
 mod rebound_export_names;
+mod reindented_lines;
 #[cfg(test)]
 mod rejection_equality_tests;
 mod related_tests;
@@ -359,6 +363,7 @@ mod symbol_key_clone_guard;
 mod symbol_key_clone_guard_tests;
 mod table_forms;
 mod table_loop_rows;
+mod table_row_guards;
 mod table_rows;
 mod ternary_arm_guard;
 #[cfg(test)]
@@ -417,6 +422,7 @@ mod typed_loose_equality_guard;
 mod types;
 mod vitest_context;
 mod workspace_packages;
+mod zone_callbacks;
 
 mod vitest_reexport;
 
@@ -474,6 +480,7 @@ pub(crate) use literal_arm_return_guard::*;
 pub(crate) use literal_matcher_guard::*;
 pub(crate) use lookup_table_guard::*;
 pub(crate) use loop_bound_guard::*;
+pub(crate) use loop_exit_guard::*;
 pub(crate) use loose_literal_guard::*;
 pub(crate) use match_object_guard::*;
 pub(crate) use mock_payload_guard::*;
@@ -1060,6 +1067,7 @@ impl TypeScriptAdapter {
             workspace_read_budget,
         );
         let source_cache = workspace_read.sources;
+        let workspace_test_loads = workspace_test_loads::WorkspaceTestLoads::build(&source_cache);
         let consumed_sources = workspace_read.consumed;
         // #17556: a file named like a test (`src/scripts/test.js`) that a
         // readable Jest config excludes is production code, so its edits are
@@ -1496,9 +1504,15 @@ impl TypeScriptAdapter {
                         .any(|import| import.source == "vitest")
                 });
                 let unselected = if loads_node_test {
-                    node_test_selection.unselected(&options.root, relative, &source_cache)
+                    node_test_selection.unselected(&options.root, relative, &workspace_test_loads)
                 } else if loads_vitest {
-                    vitest_config_selection.unselected(&options.root, relative, &source_cache, true)
+                    vitest_config_selection.unselected(
+                        &options.root,
+                        relative,
+                        &source_cache,
+                        true,
+                        &workspace_test_loads,
+                    )
                 } else if !tests.is_empty()
                     && tests.iter().all(|test| {
                         test.imports_in_file.iter().all(|import| {
@@ -1513,6 +1527,7 @@ impl TypeScriptAdapter {
                         relative,
                         &source_cache,
                         false,
+                        &workspace_test_loads,
                     )
                 } else {
                     None
@@ -2049,12 +2064,19 @@ impl TypeScriptAdapter {
                 .unwrap_or_default();
             // Comment text is no probe, and the body rows of a block comment
             // are comment text whatever they start with (#15913).
-            let added_without_code = deleted_lines::added_lines_without_code(
-                changed,
-                source_by_normalized
-                    .get(&normalized_path(&changed.path))
-                    .map(|source| source.as_str()),
-            );
+            let new_source = source_by_normalized
+                .get(&normalized_path(&changed.path))
+                .map(|source| source.as_str());
+            let old_source = new_source.and_then(|source| {
+                comment_whitespace_only::reconstruct_old_source(
+                    source,
+                    &changed.added_lines,
+                    &changed.removed_lines,
+                )
+            });
+            let added_without_code = deleted_lines::added_lines_without_code(changed, new_source);
+            let removed_without_code =
+                deleted_lines::removed_lines_without_code(changed, old_source.as_deref());
             let is_probe_candidate = |line: usize, text: &str| {
                 !should_ignore_typescript_changed_line(text)
                     && !added_without_code.contains(&line)
@@ -2132,6 +2154,7 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            let first_finding_of_file = findings.len();
             // #20251: an unexported name renamed throughout this file.
             let renamed_lines = private_rename::private_rename_lines(
                 changed,
@@ -2143,11 +2166,29 @@ impl TypeScriptAdapter {
             // #18988 evaluates one owner before and after its guard changes.
             // Other owners may change independently, but no insertion,
             // deletion or ambiguous pairing may move the owner's lines.
-            let replacements_only = counterparts.len() == changed.added_lines.len()
-                && counterparts.len() == changed.removed_lines.len()
-                && counterparts
+            let code_added_count = changed
+                .added_lines
+                .iter()
+                .filter(|added| !added_without_code.contains(&added.line))
+                .count();
+            let code_removed_count = changed
+                .removed_lines
+                .iter()
+                .filter(|removed| !removed_without_code.contains(&removed.line))
+                .count();
+            let executable_counterparts: Vec<_> = counterparts
+                .iter()
+                .filter(|(added_line, removed)| {
+                    !added_without_code.contains(added_line)
+                        && !removed_without_code.contains(&removed.line)
+                })
+                .map(|(&added_line, removed)| (added_line, removed))
+                .collect();
+            let replacements_only = executable_counterparts.len() == code_added_count
+                && executable_counterparts.len() == code_removed_count
+                && executable_counterparts
                     .iter()
-                    .all(|(&line, removed)| line == removed.line);
+                    .all(|(line, removed)| *line == removed.line);
             let mut old_file: Option<Option<old_owner::OldFile>> = None;
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             let mut type_lines: Option<Option<type_only_lines::TypeOnlyLines>> = None;
@@ -2427,9 +2468,28 @@ impl TypeScriptAdapter {
                                 && owner.start_line <= owner.end_line
                                 && counterparts
                                     .range(owner.start_line..=owner.end_line)
+                                    .filter(|(line, _)| !added_without_code.contains(line))
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.owner_brace_structure_changed = changed
+                                .added_lines
+                                .iter()
+                                .filter(|line| {
+                                    owner.start_line <= line.line && line.line <= owner.end_line
+                                })
+                                .any(|line| {
+                                    probe_shape::is_brace_structure_changed_line(&line.text)
+                                })
+                                || changed
+                                    .removed_lines
+                                    .iter()
+                                    .filter(|line| {
+                                        owner.start_line <= line.line && line.line <= owner.end_line
+                                    })
+                                    .any(|line| {
+                                        probe_shape::is_brace_structure_changed_line(&line.text)
+                                    });
                             context.old_owner = old_file
                                 .get_or_insert_with(|| {
                                     let source = source_by_normalized.get(&changed_norm)?;
@@ -2454,6 +2514,7 @@ impl TypeScriptAdapter {
                                 throw_reach::removed_lines_keep_names(
                                     &owner.name,
                                     &changed.removed_lines,
+                                    &removed_without_code,
                                 );
                             context.several_owner_lines_changed = rewritten_owner::rewritten_body(
                                 owner,
@@ -2476,6 +2537,12 @@ impl TypeScriptAdapter {
                                 .clone_from(&removed_throw_candidates);
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
+                            context.changed_lines = changed
+                                .added_lines
+                                .iter()
+                                .map(|added| added.line)
+                                .chain(changed.removed_lines.iter().map(|line| line.new_side_line))
+                                .collect();
                             context.ref_write = ref_write_facts(
                                 owner,
                                 &all_tests,
@@ -2840,6 +2907,22 @@ impl TypeScriptAdapter {
                 test_index_consumed = true;
                 finding.evidence.extend(discovery_evidence.clone());
                 findings.push(finding);
+            }
+            // #21326: a line the diff only re-indented is not the change.
+            if let Some(kept) = source_by_normalized.get(&changed_norm).and_then(|source| {
+                reindented_lines::drop_reindented_line_findings(
+                    changed,
+                    source,
+                    &counterparts,
+                    &mut findings,
+                    first_finding_of_file,
+                )
+            }) {
+                minted_owners = kept
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(now, before)| Some((now, minted_owners.remove(before)?)))
+                    .collect();
             }
         }
         let mut changed_files_by_language = Vec::new();

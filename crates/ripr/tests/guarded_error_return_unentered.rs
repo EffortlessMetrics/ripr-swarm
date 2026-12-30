@@ -215,6 +215,30 @@ fn a_call_that_enters_the_guard_keeps_the_exposed_reading() -> Result<(), String
     {
         return Err(format!("an entering call keeps `exposed`: {found:?}"));
     }
+    // #20277 review control: without the `discount(-1, 1)` pin, which
+    // leaves at the first guard, no assertion names the new `Negative`
+    // variant, so the reveal stage reads `observation_unverified` and the
+    // finding reads `weakly_exposed`. That reading comes before and apart
+    // from the earlier-exit withholding (it is the same with withholding
+    // turned off), so this control pins that the repair above, not a lost
+    // pin, is what keeps `exposed` when both tests are present.
+    let alone = tests.replace(
+        "#[test]\nfn negative() {\n    assert_eq!(discount(-1, 1), Err(PriceError::Negative));\n}\n",
+        "",
+    );
+    if alone == tests {
+        return Err("the control must drop the negative() test".to_string());
+    }
+    let found = readings(&alone, 12)?;
+    if found.is_empty()
+        || found
+            .iter()
+            .any(|(class, named)| *named || *class != ExposureClass::WeaklyExposed)
+    {
+        return Err(format!(
+            "the entering call alone reads `weakly_exposed`: {found:?}"
+        ));
+    }
     Ok(())
 }
 
@@ -230,30 +254,48 @@ fn a_changed_error_return_in_a_guard_the_tests_enter_names_nothing() -> Result<(
 #[test]
 fn shared_refusals_keep_the_exposed_reading_for_error_returns() -> Result<(), String> {
     type Tweak = fn(&str) -> String;
-    let rows: [(&str, Tweak); 3] = [
-        ("a mutable parameter", |source| {
-            source.replace("price: i64", "mut price: i64")
-        }),
-        ("a compound guard", |source| {
-            source.replace(
-                "if price > 1_000_000 {",
-                "if price > 1_000_000 && qty > 0 {",
-            )
-        }),
-        ("a rebound parameter", |source| {
-            source.replace(
-                "    }\n    if price > 1_000_000 {",
-                "    } let price = price + 0;\n    if price > 1_000_000 {",
-            )
-        }),
+    // #20277: with a compound guard the unentered-guard reading refuses, but
+    // every exact pin's call (`discount(-1, 1)`) leaves at the first guard,
+    // and no test enters `if price > 1_000_000 && qty > 0`, so no test
+    // catches the edit: `weakly_exposed` is the honest reading there. The
+    // mutable and rebound parameters keep `exposed` because the earlier-exit
+    // reader refuses them too.
+    let rows: [(&str, Tweak, ExposureClass); 3] = [
+        (
+            "a mutable parameter",
+            |source| source.replace("price: i64", "mut price: i64"),
+            ExposureClass::Exposed,
+        ),
+        (
+            "a compound guard",
+            |source| {
+                source.replace(
+                    "if price > 1_000_000 {",
+                    "if price > 1_000_000 && qty > 0 {",
+                )
+            },
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "a rebound parameter",
+            |source| {
+                source.replace(
+                    "    }\n    if price > 1_000_000 {",
+                    "    } let price = price + 0;\n    if price > 1_000_000 {",
+                )
+            },
+            ExposureClass::Exposed,
+        ),
     ];
-    for (label, tweak) in rows {
+    for (label, tweak, expected) in rows {
         let found = readings_with(MISSING_TESTS, 12, &tweak)?;
         if found
             .iter()
-            .any(|(class, named)| *named || *class != ExposureClass::Exposed)
+            .any(|(class, named)| *named || *class != expected)
         {
-            return Err(format!("{label} must stay exposed and unnamed: {found:?}"));
+            return Err(format!(
+                "{label} must read {expected:?} and unnamed: {found:?}"
+            ));
         }
     }
     Ok(())

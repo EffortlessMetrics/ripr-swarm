@@ -1358,7 +1358,7 @@ pub(super) fn evidence(
                 method_call,
                 skip,
                 false,
-                CaseReading::All,
+                CaseReading::ALL,
             );
             guard.settled_unread |= raises && gaps && unread;
             for row in &rows {
