@@ -1387,6 +1387,7 @@ pub(in crate::analysis) fn classification_incomplete_finding(probe: &Probe) -> F
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::UnresolvedSubject,
         base_line: None,
+        base_file: None,
     }
 }
 
