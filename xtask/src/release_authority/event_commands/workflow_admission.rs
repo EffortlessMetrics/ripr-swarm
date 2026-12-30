@@ -22,6 +22,7 @@ mod bootstrap;
 mod crates_io;
 mod github_publish;
 mod journal;
+mod probe;
 mod route;
 
 pub(crate) use crates_io::StartedCratesIoExecution;
@@ -393,6 +394,14 @@ fn observe_workflow(flags: &Flags<'_>, out: &Path) -> Result<(), String> {
         verified.durable.receipt.live,
         false,
     )
+}
+
+pub(super) fn verify_probe(args: &[String]) -> Result<(), String> {
+    probe::verify(args)
+}
+
+pub(super) fn render_probe_consumed(args: &[String]) -> Result<(), String> {
+    probe::render_consumed(args)
 }
 
 pub(super) fn verify_ship_inputs(args: &[String]) -> Result<(), String> {

@@ -1,0 +1,2 @@
+crates/ripr/tests/whole_tree_constant_boundary.rs|Command::new|2|cli-tests|Runs the built ripr binary (check --candidate-tree, check --base, baseline create) and git (init, add, commit, rev-parse, checkout) inside an isolated temp repository with a private RIPR_CACHE_DIR to prove a whole-tree check reads a same-file constant boundary as it reads the literal. No shell, network, or user-repository mutation.
+crates/ripr/tests/whole_tree_constant_boundary.rs|use std::process::Command|1|cli-tests|Import for the two spawn sites described above.
