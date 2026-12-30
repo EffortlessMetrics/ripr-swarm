@@ -2,7 +2,9 @@
 //! (`store(&mut self.rows, key, value + 1)`) read `exposed` when the test's
 //! local had the callee's name (`let mut store = Cache::new()`), because the
 //! callee token `store` matched the local in `store.len()`. A local is not the
-//! function: the same test with the local renamed read `weakly_exposed`.
+//! function: the same test with the local renamed read `weakly_exposed`. A
+//! local bound to the changed owner's own result (`let size = p.grow()`) is
+//! the observed value and keeps its credit under any name.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
@@ -67,16 +69,9 @@ fn store(rows: &mut HashMap<String, u32>, key: &str, value: u32) {
 const BEFORE: &str = "        store(&mut self.rows, key, value);";
 const AFTER: &str = "        store(&mut self.rows, key, value + 1);";
 
-/// The class of the changed `store(..)` call on line 10 under a unit test
-/// whose body is `body`.
-fn class_of(body: &str) -> Result<ExposureClass, String> {
-    let lib = format!(
-        "{LIB_HEAD}{AFTER}\n{LIB_TAIL}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn checks() {{\n        {body}\n    }}\n}}\n"
-    );
-    let patch = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,3 +9,3 @@\n     pub fn insert(&mut self, key: &str, value: u32) {{\n-{BEFORE}\n+{AFTER}\n     }}\n"
-    );
-    let repo = TempRepo::create(&lib, &patch)?;
+/// The class of the one finding on `line` for `lib` changed by `patch`.
+fn class_at(lib: &str, patch: &str, line: usize, label: &str) -> Result<ExposureClass, String> {
+    let repo = TempRepo::create(lib, patch)?;
     let report = check_workspace(CheckInput {
         root: repo.root.clone(),
         base: None,
@@ -89,12 +84,24 @@ fn class_of(body: &str) -> Result<ExposureClass, String> {
     let changed: Vec<_> = report
         .findings
         .iter()
-        .filter(|finding| finding.probe.location.line == 10)
+        .filter(|finding| finding.probe.location.line == line)
         .collect();
     match changed.as_slice() {
         [finding] => Ok(finding.class.clone()),
-        other => Err(format!("{body}: {} findings on line 10", other.len())),
+        other => Err(format!("{label}: {} findings on line {line}", other.len())),
     }
+}
+
+/// The class of the changed `store(..)` call on line 10 under a unit test
+/// whose body is `body`.
+fn class_of(body: &str) -> Result<ExposureClass, String> {
+    let lib = format!(
+        "{LIB_HEAD}{AFTER}\n{LIB_TAIL}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn checks() {{\n        {body}\n    }}\n}}\n"
+    );
+    let patch = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,3 +9,3 @@\n     pub fn insert(&mut self, key: &str, value: u32) {{\n-{BEFORE}\n+{AFTER}\n     }}\n"
+    );
+    class_at(&lib, &patch, 10, body)
 }
 
 fn body(local: &str, read: &str) -> String {
@@ -132,5 +139,45 @@ fn the_changed_fixture_parses_as_one_changed_call() -> Result<(), String> {
         class_of(&body("shop", "len()"))?,
         ExposureClass::WeaklyExposed
     );
+    Ok(())
+}
+
+/// The changed `self.size() + 1` on line 7 of `grow`, under a test that binds
+/// `grow()`'s result to a local named `local` and pins it.
+fn owner_result_class(local: &str) -> Result<ExposureClass, String> {
+    let lib = format!(
+        "pub struct P {{
+    pub size: i64,
+}}
+impl P {{
+    pub fn size(&self) -> i64 {{ self.size }}
+    pub fn grow(&self) -> i64 {{
+        self.size() + 1
+    }}
+}}
+#[cfg(test)]
+mod tests {{
+    use super::*;
+    #[test]
+    fn t() {{
+        let {local} = P {{ size: 2 }}.grow();
+        assert_eq!({local}, 3);
+    }}
+}}
+"
+    );
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6,3 +6,3 @@\n     pub fn grow(&self) -> i64 {\n-        self.size()\n+        self.size() + 1\n     }\n";
+    class_at(&lib, patch, 7, local)
+}
+
+#[test]
+fn a_local_holding_the_owners_result_keeps_its_credit_whatever_its_name() -> Result<(), String> {
+    // A local named after the callee but bound to the changed owner's own
+    // result (`let size = p.grow()`) is the observed value, so it confirms as
+    // any other name for that result does.
+    let named = owner_result_class("size")?;
+    let renamed = owner_result_class("got")?;
+    assert_eq!(named, renamed, "the local's name decided the reading");
+    assert_eq!(named, ExposureClass::Exposed);
     Ok(())
 }

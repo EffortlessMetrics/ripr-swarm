@@ -5102,6 +5102,7 @@ fn analyze_related_assertions(
                 !name.is_empty() && owner_call_name::calls_owner(&probe.expression, name)
             }),
         call_head_tokens: &call_head_tokens,
+        owner_result_locals: &[],
         arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
         arm_result_remapped: arm_selector.is_some_and(ArmSelector::result_remapped)
             && matches!(probe.family, ProbeFamily::MatchArm),
@@ -5528,6 +5529,19 @@ fn analyze_related_assertions(
             .filter(|token| !loop_names.contains(token))
             .cloned()
             .collect();
+        let owner_result_locals: Vec<String> = match_context
+            .call_head_tokens
+            .iter()
+            .filter(|token| {
+                oracle_binds_sink_identity(
+                    token,
+                    &test.body,
+                    match_context.owner_callee,
+                    return_admission.owner_is_free_function,
+                )
+            })
+            .cloned()
+            .collect();
         let match_context = RevealMatchContext {
             probe_tokens: if loop_names.is_empty() {
                 match_context.probe_tokens
@@ -5542,6 +5556,7 @@ fn analyze_related_assertions(
                 .owner_callee
                 .is_some_and(|owner| super::arm_selection::test_shadows_owner(test, owner)),
             proximity_token_withheld,
+            owner_result_locals: &owner_result_locals,
             ..match_context
         };
         // Refusing credit must not manufacture the singleton-test fallback
@@ -7305,6 +7320,10 @@ struct RevealMatchContext<'a> {
     /// where it calls that name too; a test local of the same name
     /// (`store.len()`) is a different entity.
     call_head_tokens: &'a [String],
+    /// #22721: the `call_head_tokens` the current test binds as locals from
+    /// a call of the owner (`let size = P { size: 2 }.grow()`). Such a local
+    /// holds the owner's result, so it confirms like any other name for it.
+    owner_result_locals: &'a [String],
     /// RIPR-SPEC-0229: the changed arm's pattern and the owner-call input
     /// position its `match` reads, when established. An assertion whose
     /// compared operand is a direct owner call passing an input that
@@ -8660,6 +8679,7 @@ fn assertion_matches_probe_detail_with_literals(
         owner_callee,
         owner_recurses,
         call_head_tokens,
+        owner_result_locals,
         arm_selector,
         arm_inputs_readable,
         arm_pattern_pinned,
@@ -8712,7 +8732,12 @@ fn assertion_matches_probe_detail_with_literals(
             && (owner_callee != Some(token)
                 || owner_recurses
                 || owner_call_name::names_owner_outside_its_calls(text, token))
+            // #22721: a callee name the changed line only calls confirms
+            // through a call of that name, or through a test local bound to
+            // the owner's own result (`let size = p.grow()`), not through an
+            // unrelated local that shares it (`store.len()`).
             && (!call_head_tokens.iter().any(|head| head == token)
+                || owner_result_locals.iter().any(|local| local == token)
                 || owner_call_name::calls_name(text, token))
     };
     let token_match = probe_tokens
@@ -9051,6 +9076,7 @@ fn assertion_matches_probe_detail(
             owner_callee,
             owner_recurses: false,
             call_head_tokens: &[],
+            owner_result_locals: &[],
             arm_selector: None,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,
