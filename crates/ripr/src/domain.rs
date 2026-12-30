@@ -199,6 +199,8 @@ pub(crate) use ripr_contract::domain::input_boundary_fact;
 pub(crate) use ripr_contract::domain::intervention_study_codes;
 pub(crate) use ripr_contract::domain::is_pytest_verify_command;
 pub(crate) use ripr_contract::domain::is_unselected_input_reason;
+#[cfg(feature = "go-identity-preview")]
+pub use ripr_contract::domain::language::PreviewLanguageId;
 #[cfg(feature = "lang-perl")]
 pub(crate) use ripr_contract::domain::perl_fact_packet_guidance;
 pub(crate) use ripr_contract::domain::pytest_verify_interpreter;
@@ -210,6 +212,10 @@ pub(crate) use ripr_contract::domain::python_pytest_verify_display_for;
 /// goes beside. The finding's verify command then names the whole test file
 /// and no pytest node, because the new test has no name yet (#22006).
 pub(crate) const PYTHON_NEW_TEST_BESIDE: &str = "suggested_new_test_beside: ";
+/// Evidence line that names a function the change adds and no test calls. The
+/// test that [`PYTHON_NEW_TEST_BESIDE`] names then tests another function of
+/// the module and is no related test of the finding (#21206).
+pub(crate) const PYTHON_NEW_FUNCTION: &str = "new_function_without_test: ";
 
 /// Alternate cwd for the Windows Python project route. The legacy command
 /// continues to use the workspace root.
@@ -225,6 +231,7 @@ pub(crate) use ripr_contract::domain::test_activation;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::ts_oracle_kind_matches_seam;
 pub use ripr_contract::domain::verify_command_is_unbounded_repo_exposure_snapshot_compare;
+pub(crate) use ripr_contract::domain::verify_config_path_is_package_local;
 pub(crate) use ripr_contract::domain::why_capped_line;
 pub(crate) use ripr_contract::domain::{
     CanonicalSourceRole, FactCurrentnessV1, PROJECT_FACTS_SCHEMA_VERSION, ProjectFactsV1,

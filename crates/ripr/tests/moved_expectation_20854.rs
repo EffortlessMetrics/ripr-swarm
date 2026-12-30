@@ -164,6 +164,31 @@ fn a_name_that_leads_to_the_moved_value_does_not_confirm() -> Result<(), String>
     Ok(())
 }
 
+/// Two items named EXPECTED prevent a unique workspace lookup. The
+/// separate test file supplies its own static before the nested constant.
+#[test]
+fn a_test_file_static_distinguishes_a_moved_value_from_a_literal() -> Result<(), String> {
+    let moved = r"use app::*;
+static /* local */ EXPECTED: bool = WANT;
+pub mod decoy { pub const EXPECTED: bool = true; }
+
+#[test]
+fn t() {
+    assert_eq!(over(10), EXPECTED);
+}
+";
+    assert_eq!(
+        boundary_class(WANT_OLD, WANT_NEW, moved)?,
+        ExposureClass::WeaklyExposed
+    );
+    let fixed = moved.replace(" = WANT;", " = true;");
+    assert_eq!(
+        boundary_class(WANT_OLD, WANT_NEW, &fixed)?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
 #[test]
 fn the_order_of_two_tests_does_not_restore_the_credit() -> Result<(), String> {
     // `even` and `odd` call each other, and only `even` calls the moved `zed`.
