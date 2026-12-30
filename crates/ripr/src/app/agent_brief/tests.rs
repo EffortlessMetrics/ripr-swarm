@@ -1802,7 +1802,7 @@ fn agent_brief_selector_normalizes_windows_style_paths() {
     );
 }
 
-fn weak_at(file: &str, line: usize, owner: &str) -> ClassifiedSeam {
+pub(super) fn weak_at(file: &str, line: usize, owner: &str) -> ClassifiedSeam {
     classified(
         file,
         line,

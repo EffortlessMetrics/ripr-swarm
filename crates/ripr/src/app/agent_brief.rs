@@ -5,6 +5,7 @@ use crate::analysis::seams::{SeamGripClass, SeamKind};
 use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence};
 use crate::analysis::{ClassifiedSeam, RepoSeam};
 use crate::config::{ConfigSeverity, RiprConfig};
+use crate::output::review_comments::is_test_like_path;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -977,6 +978,7 @@ impl<'a> AgentBriefChangedScope<'a> {
     pub(crate) fn contains(&self, seam: &RepoSeam) -> bool {
         matching_changed_line(seam, &self.working_set).is_some()
             || matching_changed_owner(seam, &self.working_set).is_some()
+            || matching_enclosing_outer_changed_owner(seam, &self.working_set).is_some()
     }
 
     /// True when a test whose header is `start_line` in `file` could raise
@@ -1060,6 +1062,9 @@ impl<'a> AgentBriefChangedScope<'a> {
 struct NormalizedAgentBriefWorkingSet<'a> {
     changed_lines: Vec<(String, &'a AgentBriefLine)>,
     changed_owners: Vec<(String, &'a AgentBriefChangedOwner)>,
+    /// Enclosing owners whose span contains a changed line but that are not
+    /// the innermost changed owner for any line (#21632).
+    enclosing_outer_owners: Vec<(String, &'a AgentBriefChangedOwner)>,
     files: Vec<String>,
     edited_test_headers: Option<BTreeSet<(String, usize)>>,
 }
@@ -1098,9 +1103,21 @@ impl<'a> NormalizedAgentBriefWorkingSet<'a> {
             .iter()
             .map(|file| normalized_path(file))
             .collect();
-        let changed_owners = working_set
+        let changed_owners: Vec<(String, &'a AgentBriefChangedOwner)> = working_set
             .changed_owners
             .iter()
+            .map(|owner| (normalized_path(&owner.file), owner))
+            .collect();
+        let enclosing_outer_owners = working_set
+            .enclosing_owners
+            .iter()
+            .filter(|enclosing| {
+                let enclosing_file = normalized_path(&enclosing.file);
+                !is_test_like_path(&enclosing.file)
+                    && !changed_owners.iter().any(|(owner_file, owner)| {
+                        owner_file == &enclosing_file && owner.owner == enclosing.owner
+                    })
+            })
             .map(|owner| (normalized_path(&owner.file), owner))
             .collect();
         let edited_test_headers = working_set.edited_function_headers.as_ref().map(|headers| {
@@ -1113,6 +1130,7 @@ impl<'a> NormalizedAgentBriefWorkingSet<'a> {
         Self {
             changed_lines,
             changed_owners,
+            enclosing_outer_owners,
             files,
             edited_test_headers,
         }
@@ -1215,6 +1233,19 @@ fn matching_changed_owner<'a>(
     let seam_file = normalized_path(seam.file());
     working_set
         .changed_owners
+        .iter()
+        .find_map(|(owner_file, owner)| {
+            (owner_file == &seam_file && owner.owner == seam.owner()).then_some(*owner)
+        })
+}
+
+fn matching_enclosing_outer_changed_owner<'a>(
+    seam: &RepoSeam,
+    working_set: &'a NormalizedAgentBriefWorkingSet<'a>,
+) -> Option<&'a AgentBriefChangedOwner> {
+    let seam_file = normalized_path(seam.file());
+    working_set
+        .enclosing_outer_owners
         .iter()
         .find_map(|(owner_file, owner)| {
             (owner_file == &seam_file && owner.owner == seam.owner()).then_some(*owner)
@@ -1648,5 +1679,7 @@ fn display_path(path: &Path) -> String {
     normalized_path(path)
 }
 
+#[cfg(test)]
+mod enclosing_outer_first_stage_tests;
 #[cfg(test)]
 mod tests;
