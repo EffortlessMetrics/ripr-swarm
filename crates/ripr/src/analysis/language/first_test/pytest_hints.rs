@@ -29,6 +29,10 @@ pub(super) fn pytest_config_suggests_unindexed_tests(root: &Path) -> bool {
 }
 
 fn read_bounded(path: &Path) -> Option<String> {
+    if let Some(text) = crate::analysis::committed_source::committed_text_at(path, MAX_CONFIG_BYTES)
+    {
+        return text.ok();
+    }
     let metadata = std::fs::metadata(path).ok()?;
     if metadata.len() > MAX_CONFIG_BYTES {
         return None;

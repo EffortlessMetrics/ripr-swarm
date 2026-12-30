@@ -1,5 +1,6 @@
 //! Workspace walk completeness for the first-test advice gate (#21966).
 
+use crate::analysis::committed_source::read_dir_at;
 use std::path::{Path, PathBuf};
 
 fn skip_discovery_dir_name(name: &str) -> bool {
@@ -66,7 +67,7 @@ fn shallow_tree_may_hold_python_tests(dir: &Path) -> bool {
     const MAX_DEPTH: usize = 4;
     let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
     while let Some((current, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&current) else {
+        let Ok(entries) = read_dir_at(&current) else {
             return true;
         };
         for entry in entries.flatten() {
@@ -102,7 +103,7 @@ pub(in crate::analysis::language) fn typescript_pruned_dirs_may_hold_tests(root:
     const MAX_DEPTH: usize = 4;
     let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = read_dir_at(&dir) else {
             return true;
         };
         for entry in entries.flatten() {
@@ -151,7 +152,7 @@ fn shallow_tree_may_hold_typescript_tests(dir: &Path) -> bool {
     const MAX_DEPTH: usize = 4;
     let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
     while let Some((current, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&current) else {
+        let Ok(entries) = read_dir_at(&current) else {
             return true;
         };
         for entry in entries.flatten() {

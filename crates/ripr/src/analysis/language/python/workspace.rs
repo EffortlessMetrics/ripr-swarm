@@ -81,7 +81,7 @@ pub(super) fn visit_workspace_with_handwritten(
     walk_stats: &mut PythonWorkspaceWalkStats,
     sink: &mut dyn FnMut(PathBuf),
 ) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(dir) else {
         walk_stats.unlisted_entries = walk_stats.unlisted_entries.saturating_add(1);
         return;
     };
