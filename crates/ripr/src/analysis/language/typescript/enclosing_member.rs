@@ -74,18 +74,57 @@ pub(super) fn handed_out_functions(
     let Some(lines) = owner_source_lines(owner, workspace_root) else {
         return Vec::new();
     };
-    let code = mask_comments_and_strings_text(&lines.join("\n"));
-    names.retain(|name| only_handed_out(&code, name));
+    let text = lines.join("\n");
+    let code = mask_comments_and_strings_text(&text);
+    names.retain(|name| only_handed_out(&code, name) && !in_interpolation(&text, name));
     names
 }
 
-/// Whether the test's text holds every name, in code or in a string
-/// (`app['setLimit']`).
+/// Whether the test's text holds every name as a whole word, in code or in a
+/// string (`app['setLimit']`), not in a comment.
 pub(super) fn names_all(test: &TypeScriptTest, names: &[String]) -> bool {
     let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
-    names
-        .iter()
-        .all(|name| body.contains(name.as_str()) || test.body_text.contains(name.as_str()))
+    names.iter().all(|name| {
+        written_outside_comments(body, name) || written_outside_comments(&test.body_text, name)
+    })
+}
+
+/// A text whose comments cannot be told apart (a quote inside a regular
+/// expression) is read whole.
+fn written_outside_comments(text: &str, name: &str) -> bool {
+    match super::committed_snapshot::blank_comments(text) {
+        Some(code) => has_word(&code, name),
+        None => has_word(text, name),
+    }
+}
+
+fn has_word(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        !text[..at].ends_with(is_javascript_identifier_char)
+            && !text[at + name.len()..].starts_with(is_javascript_identifier_char)
+    })
+}
+
+/// Whether a `${ ... }` of the raw text holds the name. The masked text blanks
+/// templates whole, so a call there would go unseen.
+fn in_interpolation(text: &str, name: &str) -> bool {
+    text.match_indices("${").any(|(at, _)| {
+        let inside = &text[at + 2..];
+        let mut depth = 0usize;
+        let end = inside.find(|ch| match ch {
+            '{' => {
+                depth += 1;
+                false
+            }
+            '}' if depth == 0 => true,
+            '}' => {
+                depth -= 1;
+                false
+            }
+            _ => false,
+        });
+        has_word(&inside[..end.unwrap_or(inside.len())], name)
+    })
 }
 
 fn only_handed_out(code: &str, name: &str) -> bool {
@@ -98,6 +137,7 @@ fn only_handed_out(code: &str, name: &str) -> bool {
         {
             continue;
         }
+        let value_ends = ends_value(after);
         let (before, after) = (before.trim_end(), after.trim_start());
         let word = split_word(before.trim_end_matches('*')).1;
         let own_key = before.strip_suffix(':').is_some_and(|key| {
@@ -110,8 +150,7 @@ fn only_handed_out(code: &str, name: &str) -> bool {
         });
         if matches!(word, "function" | "const") {
             declared += 1;
-        } else if own_key
-            || own_member
+        } else if (own_key || own_member) && value_ends
             || (after.starts_with([',', '}']) && in_braces(before) && !before.ends_with("={"))
         {
             listed += 1;
@@ -122,6 +161,16 @@ fn only_handed_out(code: &str, name: &str) -> bool {
         }
     }
     declared == 1 && listed > 0
+}
+
+/// Whether the value ends before `after`: `add` in `add: add,`, not in
+/// `add: add()` or `add: add.bind(app)`.
+fn ends_value(after: &str) -> bool {
+    let next = after.trim_start();
+    next.is_empty()
+        || next.starts_with([',', '}', ';'])
+        || after[..after.len() - next.len()].contains('\n')
+            && next.starts_with(is_javascript_identifier_char)
 }
 
 /// `= value`, not `==` or `=>`.

@@ -1,6 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 
-use super::{function_names_at, only_handed_out};
+use super::{function_names_at, in_interpolation, only_handed_out, written_outside_comments};
 
 #[test]
 fn the_changed_line_is_named_by_the_functions_that_hold_it() {
@@ -57,6 +57,7 @@ fn a_function_the_owner_only_hands_out_needs_a_test_that_names_it() {
         "function f() { function* add() {} return { add } }",
         "function f(app) { function add() {} app.add = add }",
         "function f() { const add = (a) => { go(a) }; return { add, addAll: 1 } }",
+        "function f(app) { function add() {}\n  app.add = add\n  return app }",
     ] {
         assert!(only_handed_out(code, "add"), "{code}");
     }
@@ -70,6 +71,9 @@ fn a_function_the_owner_only_hands_out_needs_a_test_that_names_it() {
         "function f() { function add() {} return add }",
         "function f() { function add() {} return <a run={add} /> }",
         "function f() { function add() {} return { add } && add == 1 }",
+        "function f() { function add() {} return { add: add() } }",
+        "function f(app) { function add() {} app.add = add() }",
+        "function f(app) { function add() {} app.add = add.bind(app) }",
         // Never handed out, or declared twice.
         "function f() { function add() {} }",
         "function f() { function add() {} { function add() {} } return { add } }",
@@ -77,5 +81,23 @@ fn a_function_the_owner_only_hands_out_needs_a_test_that_names_it() {
         "function f() { function addAll() {} return { addAll } }",
     ] {
         assert!(!only_handed_out(code, "add"), "{code}");
+    }
+}
+
+#[test]
+fn a_name_in_a_template_placeholder_is_a_use() {
+    assert!(in_interpolation("go(`a ${add()} b`)", "add"));
+    assert!(in_interpolation("go(`${[{ size }].map(add)}`)", "add"));
+    assert!(!in_interpolation("go(`add ${size} add`, add)", "add"));
+    assert!(!in_interpolation("go(`${addAll()}`)", "add"));
+}
+
+#[test]
+fn a_test_names_a_function_by_its_whole_name_outside_comments() {
+    for text in ["app.add(1)", "app['add'](1)", "/'/.test(add(1))"] {
+        assert!(written_outside_comments(text, "add"), "{text}");
+    }
+    for text in ["app.addAll(1)", "go() // add\n", "/* add */ go()"] {
+        assert!(!written_outside_comments(text, "add"), "{text}");
     }
 }
