@@ -6,6 +6,7 @@
 //! module holds, and the diff leaves its lines alone: a constant the diff
 //! changes has another value on the old version.
 
+use super::super::const_argument::names_the_file_constant;
 use super::body_owner::Declared;
 use super::{
     BTreeMap, Operand, OperandFiles, Rc, Reading, RefCell, Scope, Version, count_name_tokens,
@@ -39,8 +40,12 @@ impl Constants {
         let mut read = Self::default();
         if let Some((source, changed)) = files.owner_source.zip(files.owner_file_changed_lines) {
             for constant in &FileConstants::of(source, changed).held {
-                // The name in another file may be another constant.
-                if test.file == owner.file || !in_test(&constant.name) {
+                // In the test, the name is this constant only where the file
+                // says so.
+                if !in_test(&constant.name)
+                    || test.file == owner.file
+                        && names_the_file_constant(test, source, &constant.name)
+                {
                     let held = (constant.declared.clone(), constant.value.clone());
                     read.0.insert(constant.path.clone(), held);
                 }

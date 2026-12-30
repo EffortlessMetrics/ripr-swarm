@@ -38,7 +38,8 @@ pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_displa
 pub(in crate::analysis) use from_str_flow::{FromStrFlow, evaluate_from_str_flow};
 mod disjunction_boundary;
 pub(in crate::analysis) use disjunction_boundary::{
-    refine_changed_guard, seam_boundary_no_call_decides,
+    holds_other_names, reads_code_outside_the_index, refine_changed_guard,
+    seam_boundary_no_call_decides,
 };
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
