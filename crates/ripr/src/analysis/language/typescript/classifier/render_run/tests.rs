@@ -340,9 +340,15 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
     // The file shares `S`, and the test file or a helper takes it.
     assert_eq!(run(&shared, HEAD, ""), Ok(true));
     assert_eq!(run(&shared, &head, ""), unknown);
-    assert!(run(&shared, HEAD, "import { patch } from './patch';\n").is_err());
+    assert!(
+        run(&shared, HEAD, "import { patch } from './patch';\n").is_err(),
+        "helper"
+    );
     let star = HEAD.replace("{ C }", "* as file");
-    assert!(run(&shared, &star, "const C = file.C;\n").is_err());
+    assert_eq!(
+        run(&shared, &star, "const C = file.C;\n"),
+        Err("missing export")
+    );
     // The component's file writes to it.
     for write in [
         "S.n = 50;",
