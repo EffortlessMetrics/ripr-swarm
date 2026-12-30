@@ -73,7 +73,7 @@ No new propagation rule, no repair-route change, no mutation-outcome claim.
 ## Test Mapping
 
 - `crates/ripr/src/analysis/classify/decision.rs` — `recommended_next_step` tests.
-- `crates/ripr/src/lsp/hover.rs` — `seam_hover_tests`.
+- `crates/ripr/src/lsp/hover/seam_hover_tests.rs` — `seam_hover_tests`.
 - `crates/ripr/src/analysis/repair_route.rs` — gate matches the repair-route decision.
 - `fixtures/collection_push_contents_check_next_step/` — end-to-end golden.
 

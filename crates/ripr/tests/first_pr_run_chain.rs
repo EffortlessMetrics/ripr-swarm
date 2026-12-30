@@ -254,7 +254,15 @@ fn default_first_pr_stays_analysis_free_with_an_unchanged_disclosure() -> Result
     assert!(output.status.success());
     let stdout = stdout_of(&output);
     assert!(stdout.starts_with(DEFAULT_DISCLOSURE), "{stdout}");
-    assert!(!stdout.contains("run-chain"), "{stdout}");
+    assert!(!stdout.contains("run-chain step"), "{stdout}");
+    // #20681: the run that stops at a missing artifact names the flag that
+    // makes the artifacts.
+    assert!(
+        stdout.contains(
+            "Or let first-pr run these steps: add `--run-chain` to the `ripr first-pr` command you just ran."
+        ),
+        "{stdout}"
+    );
     // Nothing was analyzed: no chain artifact exists, only the packet.
     assert!(!root.join("target/ripr/reports/repo-exposure.json").exists());
     assert!(
@@ -354,7 +362,62 @@ fn a_ledger_with_a_repair_start_skips_the_cards_and_ends_in_a_top_gap() -> Resul
     assert!(stdout.contains("State: top gap"), "{stdout}");
     let packet = packet(&root)?;
     assert_eq!(packet["selected"]["gap_id"], "gap:pr:demo:add", "{packet}");
+    // #17514: the cards will not be written, so a link that puts their
+    // directory outside the checkout does not block the run.
+    #[cfg(unix)]
+    {
+        let outside = root.with_extension("outside");
+        fs::create_dir_all(&outside).map_err(|err| err.to_string())?;
+        std::os::unix::fs::symlink(&outside, root.join("target/ripr/review"))
+            .map_err(|err| err.to_string())?;
+        let linked = ripr(&root, &["first-pr", "--base", "main", "--run-chain"])?;
+        assert!(linked.status.success(), "{linked:?}");
+        assert!(!outside.join("comments.json").exists());
+    }
     Ok(())
+}
+
+/// #17514: an artifact that exists is read, not written, so a link that puts
+/// its directory outside the checkout blocks the chain only when a step would
+/// write there.
+#[cfg(unix)]
+#[test]
+fn a_linked_directory_blocks_the_chain_only_when_a_step_writes_there() -> Result<(), String> {
+    let root = fresh_repo("linked-cards")?;
+    let args = ["first-pr", "--base", "main", "--run-chain"];
+    let first = ripr(&root, &args)?;
+    assert!(first.status.success(), "{first:?}");
+    let review = root.join("target/ripr/review");
+    let outside = root.with_extension("outside");
+    fs::rename(&review, &outside).map_err(|err| err.to_string())?;
+    std::os::unix::fs::symlink(&outside, &review).map_err(|err| err.to_string())?;
+    let cards = outside.join("comments.json");
+    let before = fs::read(&cards).map_err(|err| err.to_string())?;
+
+    let existing = ripr(&root, &args)?;
+    assert!(existing.status.success(), "{existing:?}");
+    assert!(
+        stdout_of(&existing).contains("run-chain: nothing to run"),
+        "{existing:?}"
+    );
+    assert_eq!(fs::read(&cards).map_err(|err| err.to_string())?, before);
+
+    // Without the cards the chain would write them through the link, and it
+    // refuses before its first step.
+    fs::remove_file(&cards).map_err(|err| err.to_string())?;
+    let ledger = root.join("target/ripr/reports/gap-decision-ledger.json");
+    fs::remove_file(&ledger).map_err(|err| err.to_string())?;
+    let missing = ripr(&root, &args)?;
+    assert!(!missing.status.success(), "{missing:?}");
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        stderr.contains("resolves outside the workspace"),
+        "{stderr}"
+    );
+    assert!(!ledger.exists() && !cards.exists(), "{missing:?}");
+
+    fs::remove_dir_all(&outside).map_err(|err| err.to_string())?;
+    fs::remove_dir_all(&root).map_err(|err| err.to_string())
 }
 
 #[cfg(feature = "lang-python")]
@@ -596,7 +659,7 @@ fn python_repo(label: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(feature = "lang-typescript")]
-fn typescript_repo(label: &str) -> Result<PathBuf, String> {
+fn typescript_repo(label: &str, base_guard: &str) -> Result<PathBuf, String> {
     preview_repo(
         label,
         (
@@ -605,7 +668,9 @@ fn typescript_repo(label: &str) -> Result<PathBuf, String> {
         ),
         "src/mod.ts",
         "src/mod.test.ts",
-        "export function add(a: number, b: number): number {\n  return a + b;\n}\n",
+        &format!(
+            "export function add(a: number, b: number): number {{\n{base_guard}  return a + b;\n}}\n"
+        ),
         "export function add(a: number, b: number): number {\n  if (a > 10) {\n    return a;\n  }\n  return a + b;\n}\n",
     )
 }
@@ -703,7 +768,16 @@ fn run_chain_in_a_python_repo_runs_the_check_output_route() -> Result<(), String
 #[test]
 #[cfg(feature = "lang-typescript")]
 fn run_chain_in_a_typescript_repo_runs_the_check_output_route() -> Result<(), String> {
-    assert_preview_chain(&typescript_repo("ts-chain")?, "typescript")
+    let old = "  if (a >= 10) {\n    return a;\n  }\n";
+    assert_preview_chain(&typescript_repo("ts-chain", old)?, "typescript")
+}
+
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn run_chain_keeps_an_unsupported_inserted_guard_advisory() -> Result<(), String> {
+    let root = typescript_repo("ts-inserted", "")?;
+    let classes = ["infection_unknown", "reachable_unrevealed"];
+    assert_advisory_chain(root, "typescript", &classes)
 }
 
 #[cfg(feature = "lang-typescript")]
@@ -719,6 +793,11 @@ fn assert_unknown_preview_chain(extension: &str, language: &str) -> Result<(), S
         "export function add(a, b) {\n  return validate(a) + b;\n}\nfunction validate(a) {\n  if (a > 0) {\n    return a;\n  }\n  throw new Error('positive only');\n}\n",
         "export function add(a, b) {\n  return validate(a) + b;\n}\nfunction validate(a) {\n  if (a >= 0) {\n    return a;\n  }\n  throw new Error('positive only');\n}\n",
     )?;
+    assert_advisory_chain(root, language, &["static_unknown"])
+}
+
+#[cfg(feature = "lang-typescript")]
+fn assert_advisory_chain(root: PathBuf, language: &str, classes: &[&str]) -> Result<(), String> {
     let output = ripr(&root, &["first-pr", "--base", "main", "--run-chain"])?;
     assert!(output.status.success(), "{}", stdout_of(&output));
     let check: Value = serde_json::from_str(
@@ -727,8 +806,11 @@ fn assert_unknown_preview_chain(extension: &str, language: &str) -> Result<(), S
     )
     .map_err(|e| e.to_string())?;
     let findings = check["findings"].as_array().ok_or("missing findings")?;
-    assert_eq!(findings.len(), 1, "{check}");
-    assert_eq!(findings[0]["classification"], "static_unknown");
+    assert_eq!(findings.len(), classes.len(), "{check}");
+    for (finding, class) in findings.iter().zip(classes) {
+        assert_eq!(finding["classification"], *class, "{check}");
+        assert!(finding.get("typescript_repair_packet").is_none());
+    }
     assert_eq!(findings[0]["language"], language);
     assert_eq!(
         findings[0]["preview_actionability"]["repair_packet_ready"],
@@ -754,7 +836,21 @@ fn assert_unknown_preview_chain(extension: &str, language: &str) -> Result<(), S
         result["selected"]["reason_code"],
         "source_currentness_unavailable"
     );
-    assert!(stdout_of(&output).contains(reason));
+    // #20681: the finding's own limit leads and is printed once, and the
+    // state does not read as a broken artifact.
+    let stdout = stdout_of(&output);
+    assert_eq!(stdout.matches(reason).count(), 1, "{stdout}");
+    assert!(stdout.contains("State: manual review needed\n"), "{stdout}");
+    assert!(
+        stdout
+            .contains("Recovery reason: The check has no finding that comes with a ready repair."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("not the same as nothing left to do"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("add `--run-chain`"), "{stdout}");
     assert!(!stdout_of(&output).contains("projected no records"));
     // The advisory row does not manufacture a current no-action success.
     let checked = ripr(&root, &["first-pr", "--base", "main", "--check"])?;

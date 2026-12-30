@@ -5,5 +5,5 @@ tests = [
   "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::error_path_repair_targets_the_test_that_asserts_an_exception",
 ]
 fixtures = [
-  "fixtures/python_error_message_repair_targets_exception_test",
+  "fixtures/python_error_message_repair_card_names_exception_test",
 ]

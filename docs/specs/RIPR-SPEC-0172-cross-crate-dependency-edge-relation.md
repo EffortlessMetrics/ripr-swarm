@@ -417,53 +417,53 @@ The competitor and owner-crate foreign-import rules above still apply.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_ambiguous_owner_when_cross_crate_dependent_test_calls_owner_then_edge_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_forward_dev_dependency_edge_when_cross_crate_test_calls_owner_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_nested_use_path_import_when_cross_crate_test_calls_owner_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_brace_list_use_import_when_cross_crate_test_calls_owner_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_qualified_call_through_dependency_name_when_no_import_exists_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_ambiguous_owner_when_test_crate_has_no_edge_to_owner_crate_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_reverse_dependency_edge_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_build_only_dependency_edge_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_import_from_another_dependency_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_aliased_import_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_comment_only_call_evidence_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_string_literal_call_evidence_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_local_let_binding_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_method_call_form_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_local_same_name_definition_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_competing_edge_connected_candidate_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_unattributed_same_name_definition_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_nested_package_owner_when_test_depends_only_on_outer_crate_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_nested_package_owner_when_test_depends_on_the_nested_crate_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_custom_cargo_test_target_path_when_edge_connects_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_limited_graph_when_cross_crate_test_calls_ambiguous_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_unavailable_graph_when_cross_crate_test_calls_ambiguous_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::forward_dependency_declarations_keep_section_and_declared_name`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_imported_from_owner_crate_admits_across_crates`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_fails_closed_without_owner_identity`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_refuses_foreign_type_names_and_quoted_paths`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_admits_past_local_and_standard_globs`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_admits_the_sole_glob_of_the_owner_dependency`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_refuses_renames_and_ambiguous_glob_spellings`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_follows_one_named_reexport_hop`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_refuses_unresolved_reexport_chains`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_needs_a_library_edge_and_a_whole_test_package`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_follows_one_crate_local_hop_to_the_dependency`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_unresolved_crate_local_chains`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_path_remaps_with_complete_index`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_include_token_spacing_with_complete_index`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_forwarded_include_identifiers`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_reads_guards_after_character_literals`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_aliased_include_imports`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_reads_test_extern_after_character_literal`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_extern_crate_token_spacing_with_complete_index`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_library_extern_crate_token_spacing`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_ignores_quoted_lexical_guard_text`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_preserves_unrelated_macro_definitions`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::inherent_type_path_call_admits_on_narrowed_index_with_whole_owner_package`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::inherent_type_path_call_on_narrowed_index_fails_closed`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::manifests_with_unindexed_files_names_partial_packages`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_ambiguous_owner_when_cross_crate_dependent_test_calls_owner_then_edge_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_forward_dev_dependency_edge_when_cross_crate_test_calls_owner_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_nested_use_path_import_when_cross_crate_test_calls_owner_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_brace_list_use_import_when_cross_crate_test_calls_owner_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_qualified_call_through_dependency_name_when_no_import_exists_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_ambiguous_owner_when_test_crate_has_no_edge_to_owner_crate_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_reverse_dependency_edge_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_build_only_dependency_edge_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_import_from_another_dependency_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_aliased_import_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_comment_only_call_evidence_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_string_literal_call_evidence_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_local_let_binding_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_method_call_form_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_local_same_name_definition_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_competing_edge_connected_candidate_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_unattributed_same_name_definition_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_nested_package_owner_when_test_depends_only_on_outer_crate_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_nested_package_owner_when_test_depends_on_the_nested_crate_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_custom_cargo_test_target_path_when_edge_connects_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_limited_graph_when_cross_crate_test_calls_ambiguous_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_unavailable_graph_when_cross_crate_test_calls_ambiguous_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::forward_dependency_declarations_keep_section_and_declared_name`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_imported_from_owner_crate_admits_across_crates`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_fails_closed_without_owner_identity`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_refuses_foreign_type_names_and_quoted_paths`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_admits_past_local_and_standard_globs`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_admits_the_sole_glob_of_the_owner_dependency`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_refuses_renames_and_ambiguous_glob_spellings`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_follows_one_named_reexport_hop`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_refuses_unresolved_reexport_chains`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_needs_a_library_edge_and_a_whole_test_package`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_follows_one_crate_local_hop_to_the_dependency`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_unresolved_crate_local_chains`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_path_remaps_with_complete_index`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_include_token_spacing_with_complete_index`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_forwarded_include_identifiers`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_reads_guards_after_character_literals`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_aliased_include_imports`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_reads_test_extern_after_character_literal`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_extern_crate_token_spacing_with_complete_index`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_library_extern_crate_token_spacing`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_ignores_quoted_lexical_guard_text`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_preserves_unrelated_macro_definitions`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::inherent_type_path_call_admits_on_narrowed_index_with_whole_owner_package`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::inherent_type_path_call_on_narrowed_index_fails_closed`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::manifests_with_unindexed_files_names_partial_packages`
 - `crates/ripr/src/analysis/syntax/ra/tests.rs::impl_context_names_the_self_type_only_for_plain_named_impls`
 - `crates/ripr/tests/nested_workspace_package_identity.rs::a_member_of_a_workspace_below_the_root_keeps_its_own_test`
 - `crates/ripr/tests/nested_workspace_package_identity.rs::the_same_crate_path_in_two_workspaces_names_two_packages`
@@ -624,6 +624,30 @@ absent manifest authority answers no.
 - `crates/ripr/tests/declared_test_target_crate_name.rs::a_file_no_test_target_declares_stays_uncredited`
 - `crates/ripr/tests/declared_test_target_crate_name.rs::a_member_package_declared_test_never_reads_as_the_root_package`
 
+## A package listed among its own dev-dependencies (#21463)
+
+A package may list itself among its dev-dependencies, usually to turn its own
+features on for its tests (`demo = { path = ".", features = ["builder"] }`).
+The entry binds the library's own name to the library itself, so a workspace
+member's integration test keeps every relation and credit it has without the
+entry. Before, any entry keyed by the library's name was read as another crate
+that shadows it, and the test then named nothing.
+
+The entry is the package itself when it is a `path` entry, or a
+`workspace = true` entry that inherits one, whose directory is the package's
+own directory and whose package name is the package's own. A `[patch]` does not
+matter, because it redirects registry and git entries only. When any table a
+test target sees, `[target.*]` forms included, binds the name to something
+else (another path, a version, `git`, `registry`, another `package`), the name
+still names nothing here. An entry that gives the package a second import name
+(`me = { package = "demo", path = "." }`) is not read.
+
+- `crates/ripr/src/analysis/facts/member_crates/tests.rs::a_package_listed_among_its_own_dev_dependencies_names_its_library`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_direct_call_keeps_its_credit`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_test_away_from_the_boundary_gains_nothing`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_private_function_reads_alike_with_and_without_the_entry`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::another_package_under_the_same_name_is_not_credited`
+
 ## A function its crate does not export relates no integration test (#15932)
 
 An integration test under `tests/` is another crate than the library it
@@ -664,6 +688,34 @@ not here.
 - `crates/ripr/tests/crate_private_owner.rs::the_crate_s_own_test_still_relates`
 - `crates/ripr/tests/crate_private_owner.rs::a_test_named_after_an_unexported_function_is_not_related`
 - `crates/ripr/tests/crate_private_owner.rs::an_unexported_inherent_method_relates_no_integration_test`
+
+## A file-root function shadows the owner in nested test modules (#10855)
+
+A test file may declare its own function with the owner's name at the file
+root and call it from a nested module:
+
+```rust
+fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 90 }
+mod tests {
+    use super::*;
+    #[test]
+    fn t() { assert_eq!(discounted_total(100, 100), 90); }
+}
+```
+
+The call names the file's own function, so the test relates to no owner in
+another file. A glob import reaches a private function of a module the test is
+nested in, so `use super::*;`, `use super::super::*;` and, in an integration
+test, `use crate::*;` all count, as do `use super::name;` and the paths
+`super::name(..)` and `crate::name(..)`. An explicit import of the library's
+function, or a call spelled through the library, keeps its relation. A private
+function of a module the test is not nested in is not reachable by a glob and
+withholds nothing.
+
+Limit (missed credit, never a wrong one): a test body that glob-imports the
+library (`use mylib::*;`) beside a file-root function of the same name does
+call the library, but the call stays unresolved. So does a call beside a
+same-named function that a `cfg` disables.
 
 ## A call spelled through another crate is not a call of the workspace function (#16078)
 
@@ -769,3 +821,57 @@ namesake of a public entry there is outside this rule.
 
 - unit_test_pass_rate
 - golden_fixture_pass_rate
+
+Optional admitted SCIP references (#8116) must bind the actual callee token,
+including its start and end columns in the document's declared position encoding.
+A pointer reference or another same-named occurrence on that line does not
+establish the invocation's identity. Conflicting bindings at the call, unknown
+position encodings and multiple same-named calls on one source line, including
+one written with type arguments (`score::<u32>(3)`), preserve the conservative
+fallback. Semantic identity alone does not establish oracle grip.
+
+Admitted SCIP relation consumers must retain the exact validated decoded index
+and companion project root in one owned snapshot. They must not reread either
+file after admission and treat the replacement as admitted authority. A fresh
+admission independently rejects changed digests or a project root escape.
+
+The enrichment constructor must also compare the retained raw Rust source
+commitments captured with the analysis index to the admitted manifest digests.
+Observed mismatches, failed captures and conflicting captures refuse enrichment.
+Documents outside the captured analysis subset contribute no binding authority;
+a broader valid SCIP index need not force unrelated source capture. Both the
+call document and definition document must remain in the matched subset. Later
+live edits cannot replace a matching retained capture. The facts-only admission
+API retains its original scope independently of this analysis binding contract.
+
+Binding authority additionally requires the exact coordinate text retained in
+FileFacts to match the committed raw source digest. A document whose index text
+was normalized (including UTF-8 BOM stripping) is excluded from reference and
+definition authority until a source-coordinate mapping is owned. Matching raw
+capture alone does not establish coordinate identity. Both adapters supply the
+actual retained source iterator; no live reread can replace it. Ordinary matching
+UTF-8/16/32 position controls and post-admission mutation behavior remain intact.
+
+Definition authority must match an actual retained `ast::Fn` name-token range,
+converted with the document's declared UTF-8/16/32 encoding, and the exact
+function range starting at its `fn` token. A terminal name, SCIP symbol kind or
+unique function count alone cannot identify the owner: a callable constant or
+another same-line function can have the same name. Exact function spans
+separate supported sibling owners; unrelated term definitions contribute no
+function authority.
+
+The consumer obtains that function range only from `SourceText` sharing the
+actual retained `FileData.source` allocation. Owned, lexical or equal-text
+foreign allocations have no range authority. Attached cached `FileFacts` link
+function spans into their newly decoded parent allocation and preserve this
+proof; detached/inline bodies remain unknown. Both production consumers require
+this range. No new cache schema or public analysis option is introduced.
+
+Document keys use strict lexical UTF8 workspace/project-relative paths. Live
+owner-file canonicalization, symlink changes and lossy filename projection may
+not redirect a captured owner to another admitted document. Escaping or
+unrepresentable keys withhold enrichment within this adapter; general path
+behavior is unchanged. Two admitted documents whose paths normalize to one key
+(`test.rs` and `./test.rs`) both lose reference and definition authority. An
+absolute file is compared with the workspace root as supplied and as
+canonicalized, because Windows canonicalization adds a verbatim prefix.

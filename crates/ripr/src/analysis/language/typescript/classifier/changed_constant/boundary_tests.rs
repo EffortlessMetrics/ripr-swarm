@@ -206,19 +206,24 @@ fn an_input_off_both_constants_is_not_exposed_and_names_a_discriminator() -> Res
 }
 
 #[test]
-fn a_negative_ordering_constant_does_not_false_credit_at_the_new_bound() -> Result<(), String> {
-    // Tightening `x > -2` to `x > -1` moves the between-constants band; `-1`
-    // is beside the new bound. Moved-constant naming for negative literals is
-    // still `weakly_exposed` today — acceptable until the reader cites the
-    // signed boundary input without over-crediting.
-    let finding = run(
-        "const-negative",
-        "  if (x > -2) {",
-        "  if (x > -1) {",
-        "number",
-        "  expect(pick(-1)).toBe(\"b\");",
-    )?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+fn a_negative_ordering_constant_is_credited_where_only_the_new_code_passes() -> Result<(), String> {
+    // Tightening `x > -2` to `x > -1` changes the answer at `-1` alone, from
+    // "a" to "b" (#22299). No literal reader names that input.
+    for (arguments, expected, class) in [
+        ("-1", "b", ExposureClass::Exposed),
+        ("-1", "a", ExposureClass::WeaklyExposed),
+        ("-2", "b", ExposureClass::WeaklyExposed),
+        ("0", "a", ExposureClass::WeaklyExposed),
+    ] {
+        let finding = run(
+            "const-negative",
+            "  if (x > -2) {",
+            "  if (x > -1) {",
+            "number",
+            &format!("  expect(pick({arguments})).toBe(\"{expected}\");"),
+        )?;
+        assert_eq!(finding.class, class, "pick({arguments}) is {expected}");
+    }
     Ok(())
 }
 

@@ -254,3 +254,326 @@ def find(t):
     assert_eq!(class, ExposureClass::Exposed);
     Ok(())
 }
+
+const COUNT_IN_LOOP: &str = "def count(xs):
+    c = 0
+    for x in xs:
+        if x < 0:
+            c += 11
+        c += 1
+    return c
+";
+const COUNT_IN_LOOP_OLD: &str = "            c += 10";
+
+#[test]
+fn an_in_loop_if_no_observed_element_satisfies_does_not_credit() -> Result<(), String> {
+    // No element of `[1, 2]` is `< 0`, so `c += 11` never runs.
+    let class = classify_at(
+        COUNT_IN_LOOP,
+        5,
+        COUNT_IN_LOOP_OLD,
+        &test_of("count", "assert count([1, 2]) == 2"),
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    // An empty sequence never enters the loop at all.
+    let class = classify_at(
+        COUNT_IN_LOOP,
+        5,
+        COUNT_IN_LOOP_OLD,
+        &test_of("count", "assert count([]) == 0"),
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn an_in_loop_if_an_observed_element_satisfies_keeps_credit() -> Result<(), String> {
+    for assertion in [
+        // `-5` satisfies `x < 0`, so the changed line runs and is pinned.
+        "assert count([1, -5]) == 13",
+        // One entering element among several is enough.
+        "assert count([1, 2]) == 2\n    assert count([3, -1]) == 13",
+    ] {
+        let class = classify_at(
+            COUNT_IN_LOOP,
+            5,
+            COUNT_IN_LOOP_OLD,
+            &test_of("count", assertion),
+        )?;
+        assert_eq!(class, ExposureClass::Exposed, "{assertion}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_in_loop_if_enumerated_reversed_and_equality_read_the_same() -> Result<(), String> {
+    let enumerated = "def count(xs):
+    c = 0
+    for i, x in enumerate(xs):
+        if 0 > x:
+            c += 11
+        c += 1
+    return c
+";
+    let class = classify_at(
+        enumerated,
+        5,
+        COUNT_IN_LOOP_OLD,
+        &test_of("count", "assert count([1, 2]) == 2"),
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    let words = "def count(xs):
+    c = 0
+    for x in xs:
+        if x == \"neg\":
+            c += 11
+        c += 1
+    return c
+";
+    let class = classify_at(
+        words,
+        5,
+        COUNT_IN_LOOP_OLD,
+        &test_of("count", "assert count([\"a\", \"b\"]) == 2"),
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn an_in_loop_if_the_reader_cannot_read_keeps_credit() -> Result<(), String> {
+    // A statement before the `if` may rebind the element first.
+    let rebound_first = "def count(xs):
+    c = 0
+    for x in xs:
+        y = x
+        if x < 0:
+            c += 11
+        c += 1
+    return c
+";
+    let class = classify_at(
+        rebound_first,
+        6,
+        COUNT_IN_LOOP_OLD,
+        &test_of("count", "assert count([1, 2]) == 2"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    // The loop body changes the sequence it iterates.
+    let mutated = "def count(xs):
+    c = 0
+    for x in xs:
+        if x < 0:
+            c += 11
+        xs.append(-1)
+    return c
+";
+    let class = classify_at(
+        mutated,
+        5,
+        COUNT_IN_LOOP_OLD,
+        &test_of("count", "assert count([1, 2]) == 22"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    // A condition this reader does not decide: a call, an `or`, a kind the
+    // ordering reader cannot order, and a comparison against a parameter.
+    for owner in [
+        "def count(xs):\n    c = 0\n    for x in xs:\n        if x.bit_length() > 5:\n            c += 11\n        c += 1\n    return c\n",
+        "def count(xs):\n    c = 0\n    for x in xs:\n        if x < 0 or x > 100:\n            c += 11\n        c += 1\n    return c\n",
+        "def count(xs):\n    c = 0\n    for x in xs:\n        if x < 0:\n            c += 11\n        c += 1\n    return c\n",
+    ] {
+        let assertion = if owner.contains("bit_length") {
+            "assert count([1, 2]) == 2"
+        } else {
+            "assert count([\"a\", \"b\"]) == 2"
+        };
+        let class = classify_at(owner, 5, COUNT_IN_LOOP_OLD, &test_of("count", assertion))?;
+        assert_eq!(class, ExposureClass::Exposed, "{owner}");
+    }
+    let param_bound = "def count(xs, t):
+    c = 0
+    for x in xs:
+        if x == t:
+            c += 11
+        c += 1
+    return c
+";
+    let class = classify_at(
+        param_bound,
+        5,
+        COUNT_IN_LOOP_OLD,
+        &test_of("count", "assert count([1, 2], 9) == 2"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    // The changed line sits in the `if` arm's `else`, not the arm itself.
+    let else_arm = "def count(xs):
+    c = 0
+    for x in xs:
+        if x < 0:
+            c += 1
+        else:
+            c += 11
+    return c
+";
+    let class = classify_at(
+        else_arm,
+        7,
+        "            c += 10",
+        &test_of("count", "assert count([1, 2]) == 22"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    // A non-literal row binds no elements to decide over.
+    let class = classify_at(
+        COUNT_IN_LOOP,
+        5,
+        COUNT_IN_LOOP_OLD,
+        &test_of("count", "assert count(values) == 2"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn an_in_loop_if_with_a_non_ascii_name_is_read_without_a_panic() -> Result<(), String> {
+    // The comparison scan walks bytes, so a name such as `límite` must not be
+    // split inside a character. Its value is not a literal: credit stays.
+    let owner = "def count(xs, límite):
+    c = 0
+    for x in xs:
+        if x < límite:
+            c += 11
+        c += 1
+    return c
+";
+    let class = classify_at(
+        owner,
+        5,
+        COUNT_IN_LOOP_OLD,
+        &test_of("count", "assert count([1, 2], 0) == 2"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn an_in_loop_if_after_any_change_to_the_sequence_keeps_credit() -> Result<(), String> {
+    // Each owner changes the list it iterates without writing `xs.` or `xs[`,
+    // so `-5` reaches the arm and the test pins the changed line.
+    let plain = "    for x in xs:\n        if x < 0:\n            c += 11\n        c += 1\n";
+    let helper = "\n\ndef add(v):\n    v.append(-5)\n";
+    for (preamble, line, tail, module) in [
+        ("    add(xs)\n", 6, "", helper),
+        ("    ys = xs\n    ys.append(-5)\n", 7, "", ""),
+        ("    list.append(xs, -5)\n", 6, "", ""),
+        ("    (xs).append(-5)\n", 6, "", ""),
+        ("    xs [0] = -5\n", 6, "", ""),
+        // The name is not the only argument, or the callee is a method that
+        // shares a builtin's name.
+        ("    print(xs, add(xs))\n", 6, "", helper),
+        ("    c = 0 * bag.len(xs)\n", 6, "", ""),
+        // Inside the loop body, after the `if`.
+        ("", 5, "        add(xs)\n", helper),
+    ] {
+        let owner =
+            format!("def count(xs):\n    c = 0\n{preamble}{plain}{tail}    return c\n{module}");
+        let class = classify_at(
+            &owner,
+            line,
+            COUNT_IN_LOOP_OLD,
+            &test_of("count", "assert count([1]) == 13"),
+        )?;
+        assert_eq!(class, ExposureClass::Exposed, "{owner}");
+    }
+    // Inside another loop, a change after this loop runs before its next pass.
+    let nested = "def count(xs):
+    c = 0
+    while c < 9:
+        for x in xs:
+            if x < 0:
+                c += 11
+            c += 1
+        xs.append(-5)
+    return c
+";
+    let class = classify_at(
+        nested,
+        6,
+        "                c += 10",
+        &test_of("count", "assert count([1]) == 14"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn an_in_loop_if_beside_a_read_only_builtin_still_does_not_credit() -> Result<(), String> {
+    for preamble in [
+        "    n = len(xs)\n",
+        "    print( xs )\n",
+        "    ys = sorted(xs)\n",
+        "    # xs.append(-5)\n",
+        // Other names that contain `xs`, and an attribute of that name.
+        "    boxs = maxs(self.xs)\n",
+    ] {
+        let owner = format!(
+            "def count(xs):\n    c = 0\n{preamble}    for x in xs:\n        if x < 0:\n            c += 11\n        c += len(xs)\n    return c\n"
+        );
+        let class = classify_at(
+            &owner,
+            6,
+            COUNT_IN_LOOP_OLD,
+            &test_of("count", "assert count([1]) == 1"),
+        )?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{owner}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_loop_through_a_rebound_builtin_keeps_credit() -> Result<(), String> {
+    // `enumerate` here yields the negated elements, and `len` appends one.
+    for (rebound, preamble, iterable, line) in [
+        (
+            "def enumerate(v):\n    return [(0, -x) for x in v]\n",
+            "",
+            "enumerate(xs)",
+            8,
+        ),
+        (
+            "def len(v):\n    v.append(-5)\n",
+            "    len(xs)\n",
+            "enumerate(xs)",
+            9,
+        ),
+    ] {
+        let owner = format!(
+            "{rebound}\ndef count(xs):\n    c = 0\n{preamble}    for i, x in {iterable}:\n        if x < 0:\n            c += 11\n        c += 1\n    return c\n"
+        );
+        let class = classify_at(
+            &owner,
+            line,
+            COUNT_IN_LOOP_OLD,
+            &test_of("count", "assert count([1]) == 12"),
+        )?;
+        assert_eq!(class, ExposureClass::Exposed, "{owner}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_search_loop_after_any_change_to_the_sequence_keeps_credit() -> Result<(), String> {
+    // The list is emptied first, so the fall-through runs and is pinned.
+    for (preamble, line) in [("    drop(xs)\n", 5), ("    ys = xs\n    ys.clear()\n", 6)] {
+        let owner = format!(
+            "def find(xs, key):\n{preamble}    for x in xs:\n        if x == key:\n            return x\n    return -2\n\n\ndef drop(v):\n    v.clear()\n"
+        );
+        let class = classify_at(
+            &owner,
+            line + 1,
+            FIND_AFTER_OLD,
+            &test_of("find", "assert find([1, 2], 2) == -2"),
+        )?;
+        assert_eq!(class, ExposureClass::Exposed, "{owner}");
+    }
+    Ok(())
+}

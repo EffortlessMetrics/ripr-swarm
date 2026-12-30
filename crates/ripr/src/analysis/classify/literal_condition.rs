@@ -24,6 +24,7 @@
 //!
 //! Every other shape is `None` and keeps today's reading.
 
+use super::activation::UnreadItems;
 use super::unary_tail::{
     SoleReplacedLine, another_definition_may_answer_the_name, base_item_is_the_restored_owner,
     sole_replaced_line,
@@ -104,9 +105,9 @@ pub(in crate::analysis) fn literal_condition_change(
         index,
         modules,
         line,
-        &current_line,
-        &old_line,
-    ) || another_definition_may_answer_the_name(owner, index)
+        (&current_line, &old_line),
+        UnreadItems::Refuse,
+    ) || another_definition_may_answer_the_name(owner, index, UnreadItems::Refuse)
     {
         return None;
     }

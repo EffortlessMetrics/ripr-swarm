@@ -12,7 +12,7 @@
 # and domain logic should not acquire hidden network dependencies.
 
 .github/workflows/droid-security-scan.yml|curl|1|ci/droid|Droid action bootstrap downloads a pinned GitHub CLI archive when the self-hosted runner does not provide gh.
-.github/workflows/publish-extension.yml|curl|4|release/ci|Release workflow fetches the published server manifest and archives from GitHub Releases to verify their digests before packaging or publishing the extension, and each marketplace job fetches the VSIX its channel already serves for the version to compare bytes before the token step (ripr#1646).
+.github/workflows/publish-extension.yml|curl|4|release/ci|Release workflow fetches the published server manifest and archives from GitHub Releases to verify their digests before publishing the extension, and each marketplace job fetches the VSIX its channel already serves for the version to compare bytes before the token step (ripr#1646).
 .github/workflows/server-archive-qualification.yml|curl|2|ci/release-qualification|Read-only qualification uses bounded unauthenticated public GitHub API reads for active tag-ruleset proof and terminal workflow-job denominator capture; both retain response evidence, use no token, and cannot publish or mutate repository state.
 .github/workflows/workflow-lint.yml|curl|1|ci/workflow-lint|Download the fixed official jactionlint 2.5.0 archive and verify its pinned SHA-256 before execution; subsequent correctness lint is offline and receives no API token.
 crates/ripr/src/analysis/syntax/ra.rs|curl|2|analysis/syntax|False-positive substring of ra_ap_syntax `ItemList::{l,r}_curly_token` used to bound inline cfg-test module bodies for InlineUnit region identity (#4784); no network.
