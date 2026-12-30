@@ -103,9 +103,61 @@ pub(crate) fn rendered_call_is_jest_rejection(rendered: &str) -> bool {
 /// chai and AVA assertions render their own call and are not (#17786).
 pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) -> bool {
     match &assertion.rendered_call {
-        Some(rendered) => rendered_call_is_jest_rejection(rendered),
+        Some(rendered) => {
+            rendered_call_is_jest_rejection(rendered)
+                // `expect(x).not.toBeTruthy()`, or a truthiness check read as `toBe`.
+                || assertion.matcher.starts_with("toBe") && rendered.starts_with("expect(...).")
+        }
         None => !is_execution_context_assertion_matcher(&assertion.matcher),
     }
+}
+
+/// The built-in cleanup function a changed line calls as a statement:
+/// `clearInterval(id)`, `window.removeEventListener("x", f)`.
+fn cleanup_call(line: &str) -> Option<&'static str> {
+    const CLEANUPS: [&str; 5] = [
+        "cancelAnimationFrame",
+        "clearInterval",
+        "clearTimeout",
+        "clearImmediate",
+        "removeEventListener",
+    ];
+    let callee = line.trim().split('(').next()?;
+    let is_path = callee
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.' | '?'));
+    let called = callee.rsplit('.').next()?;
+    CLEANUPS
+        .into_iter()
+        .find(|name| is_path && line.contains('(') && *name == called)
+}
+
+/// The missing-evidence line for a changed cleanup call whose strongest
+/// related check is a spy on something else (#20706). `None` for any other
+/// change or check, and when a test names the call, since it may spy on it.
+pub(crate) fn cleanup_missing_summary(
+    owner_name: &str,
+    oracle_kind: &OracleKind,
+    probe_family: &ProbeFamily,
+    mock_payload_oracle: Option<&str>,
+    changed_lines: [Option<&str>; 2],
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+) -> Option<String> {
+    if !matches!(oracle_kind, OracleKind::MockExpectation)
+        || !matches!(probe_family, ProbeFamily::SideEffect)
+    {
+        return None;
+    }
+    let oracle = mock_payload_oracle?;
+    let call = changed_lines.into_iter().flatten().find_map(cleanup_call)?;
+    let named = candidates
+        .iter()
+        .any(|candidate| candidate.test.body_text.contains(call));
+    (!named).then(|| {
+        format!(
+            "Related test reaches `{owner_name}`, but `{oracle}` does not name the changed `{call}(...)` call. Check that a test fails when `{call}` is not called, for example by running the cleanup and asserting that nothing fires afterwards."
+        )
+    })
 }
 
 pub(crate) fn weak_oracle_missing_summary(
@@ -1843,6 +1895,10 @@ pub(crate) fn expect_assertion_from_expression(
         // synchronous throw form, and the packet projection cannot tell that
         // the test waits for a promise (#20219).
         Some(format!("await expect(...).rejects.{matcher}()"))
+    } else if negated && async_modifier.is_none() && matches!(matcher, "toBeTruthy" | "toBeFalsy") {
+        // `not` turns the answer around, and on a `boolean` function the
+        // answer is the whole value (`asked_answer`, #21991).
+        Some(format!("expect(...).not.{matcher}()"))
     } else {
         None
     };
