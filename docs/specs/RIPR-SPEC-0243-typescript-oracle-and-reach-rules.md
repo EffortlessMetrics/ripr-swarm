@@ -2727,7 +2727,12 @@ replacement made by a helper in another file, a class constructor called with
 the module, a function called where it is written, `for (const o of [x])` and
 `[x].forEach(..)`, `(0, x)`, a module loaded by a computed path
 (`require(path.join(..))`), and a restore before a sibling test's call (that
-sibling loses its relation). The fact is text-level and can only withhold.
+sibling loses its relation). An index write on the module loaded in place
+(`require("./m")[key] = fake`) is read like one on its name, and a call
+`replace("./m", { owner: fake })` like `Object.assign(require("./m"), { owner:
+fake })`, whoever wrote `replace` (#22786). `text.replace("./m", to)` is a
+text's own method unless `to` is an object literal. A helper of another name is
+not read this way. The fact is text-level and can only withhold.
 
 **Rule 5. A default import anchors only a default-exported owner.** A bare
 call `local(` through `import local from "<owner module>"` has a declaration
