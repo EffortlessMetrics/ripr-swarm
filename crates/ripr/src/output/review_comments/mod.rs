@@ -25,7 +25,7 @@ mod publish_plan;
 mod render;
 mod scope;
 mod suppression;
-pub(crate) mod weakened_tests;
+pub(crate) mod test_weakening;
 
 pub(crate) use config_scope::{
     CONFIG_CHANGED_FILES, CONFIG_EXCLUDED_FILES, GITATTRIBUTES_EXCLUDED_FILES, ReviewConfigScope,
@@ -182,7 +182,7 @@ pub(crate) fn render_review_comments_json_for_subject(
     // #21179: with only tests changed there is no changed behavior to judge, so
     // the lost assertions are the one thing the reader has to look at.
     warnings
-        .extend(test_changes.and_then(|changes| weakened_tests::warning(&changes.weakened_tests)));
+        .extend(test_changes.and_then(|changes| test_weakening::warning(&changes.weakened_tests)));
     if suppressed_repo_fallback {
         warnings.push(
             "repo-actionable fallback seams were suppressed because PR guidance requires a changed working-set match"

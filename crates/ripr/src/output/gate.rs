@@ -2095,7 +2095,7 @@ fn weakened_tests_warnings(pr_guidance: &Value) -> impl Iterator<Item = &str> {
         .flatten()
         .filter_map(|warning| warning["message"].as_str())
         .filter(|message| {
-            super::review_comments::weakened_tests::is_weakened_tests_warning(message)
+            super::review_comments::test_weakening::is_weakened_tests_warning(message)
         })
 }
 
