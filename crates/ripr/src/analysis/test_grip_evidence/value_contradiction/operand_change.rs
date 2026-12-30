@@ -180,9 +180,21 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     // The changed expression on each version, when both parse alone.
     reading.edit =
         change.and_then(|(before, after)| parse_operand(before).zip(parse_operand(after)));
-    let collapses =
-        || parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0)) == Some(true);
-    let mut hides = collapses();
+    let collapses = |reading: &Reading<'_>| {
+        parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0))
+    };
+    let mut hides = collapses(&reading);
+    // #22965: the integer fold reads no loop, no `match` and no `if let`, so an
+    // owner that returns a number from inside one is run as a body. No other
+    // reading evaluates that owner either.
+    if hides.is_none() && reading.owner.is_some() {
+        reading.owner = None;
+        reading.body_owner = baseline
+            .as_deref()
+            .and_then(|baseline| versions(files, reading.receiver.as_deref(), current, baseline));
+        hides = collapses(&reading);
+    }
+    let mut hides = hides == Some(true);
     if !hides && files.returned_value_change {
         // #20831: `assert_eq!(f(3), "0sec")` beside a changed `return "0sec"`
         // that only `f(0)` takes: the call and the expected text are the same

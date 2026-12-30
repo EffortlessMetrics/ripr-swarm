@@ -980,6 +980,17 @@ fn end(
             }
             None
         }
+        ast::Expr::LoopExpr(turns) if turns.label().is_none() => {
+            let block = ast::Expr::BlockExpr(turns.loop_body()?);
+            for _ in 0..MAX_TURNS {
+                match end_with(reading, version, &block, names, Bound::new())? {
+                    exit @ Exit::Returned(_) => return Some(exit),
+                    Exit::Broken => return Some(Exit::Through),
+                    Exit::Tail(_) | Exit::Through | Exit::Continued => {}
+                }
+            }
+            None
+        }
         ast::Expr::BreakExpr(stop) => {
             (stop.lifetime().is_none() && stop.expr().is_none()).then_some(Exit::Broken)
         }

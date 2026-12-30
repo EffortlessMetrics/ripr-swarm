@@ -7816,6 +7816,16 @@ it settle; where they do not, it is not read. `next()` on a local iterator and `
 take their value out before the rest of the statement is read. A call that may be
 skipped, in a closure, a branch or the right side of `&&`, is not read.
 
+### A return before the changed condition (#22965)
+
+A test at the boundary of a changed condition shows nothing when the function has
+returned before it. The run on both versions reads an owner that returns a number from
+inside a `for`, `while`, `loop`, `match`, `if let`, `let .. else` or block, as it
+already read one that returns a text. One value on both versions, for arguments at
+which the condition itself answers differently, withholds the credit. A `loop` is
+followed for a bounded number of turns, and one that ends with a value is not read. A
+loop over a value that is not read keeps the earlier reading.
+
 ### Sets, maps and queues (#22920)
 
 The run on both versions holds `HashSet`, `BTreeSet`, `HashMap` and `BTreeMap` by their

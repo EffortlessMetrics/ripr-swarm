@@ -1,0 +1,25 @@
+{
+  "id": "22965-rust-condition-after-an-earlier-return-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/condition_after_an_earlier_return_agreeing",
+  "vector": "a_condition_behind_a_return_the_call_takes",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

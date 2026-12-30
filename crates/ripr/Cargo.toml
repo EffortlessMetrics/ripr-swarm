@@ -135,6 +135,7 @@ test = [
   { name = "context_json_schema", path = "tests/context_json_schema.rs", test = false },
   { name = "context_packet_totals", path = "tests/context_packet_totals.rs", test = false },
   { name = "crate_alias_inline_owner", path = "tests/crate_alias_inline_owner.rs", test = false },
+  { name = "condition_after_an_earlier_return", path = "tests/condition_after_an_earlier_return.rs", test = false },
   { name = "crate_private_owner", path = "tests/crate_private_owner.rs", test = false },
   { name = "crate_qualified_entry_reach", path = "tests/crate_qualified_entry_reach.rs", test = false },
   { name = "crate_qualified_free_call_pin", path = "tests/crate_qualified_free_call_pin.rs", test = false },

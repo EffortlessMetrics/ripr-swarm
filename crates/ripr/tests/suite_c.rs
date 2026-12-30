@@ -134,6 +134,8 @@ mod computed_return_tail_13037;
 mod computed_return_tail_crate_qualified;
 #[path = "concat_literal_return.rs"]
 mod concat_literal_return;
+#[path = "condition_after_an_earlier_return.rs"]
+mod condition_after_an_earlier_return;
 #[path = "condition_granularity.rs"]
 mod condition_granularity;
 #[path = "condition_same_result_21006.rs"]

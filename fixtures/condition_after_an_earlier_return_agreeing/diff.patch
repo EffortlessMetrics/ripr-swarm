@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,7 +4,7 @@
+             return 1;
+         }
+     }
+-    if n > 10 {
++    if n >= 10 {
+         1
+     } else {
+         2
