@@ -1,4 +1,5 @@
 use super::assertion_selection::PythonAssertionFocus;
+use super::boundary::{BoundaryActivation, PythonBoundaryEvidence};
 use super::coarse_projection::{EditShape, owner_call_only_in_coarse_projection};
 use super::effect_alignment::{
     ChangedEffect, EffectReads, calls_owner_through_module, expected_computed_through_owner,
@@ -11,10 +12,11 @@ use super::owners_tests::collect_imports_from_statements;
 use super::probe_shape::classify_probe_shape;
 use super::related_tests::TestLookup;
 use super::related_tests::{
-    exception_body_calls, exception_body_observes_token, oracle_operand_calls,
-    oracle_operand_name_count, oracle_operand_names, oracle_operand_protocol_entry,
-    owner_method_bound_locals, owner_method_result_locals, owner_module_callees,
-    owner_result_locals, setup_bound_receivers,
+    PythonRelatedCandidate, exception_body_calls, exception_body_observes_token,
+    oracle_operand_calls, oracle_operand_name_count, oracle_operand_names,
+    oracle_operand_protocol_entry, owner_method_bound_locals, owner_method_result_locals,
+    owner_module_callees, owner_result_locals, setup_bound_receivers,
+    strong_test_calls_free_function_owner,
 };
 use super::source_facts::parse_module_result;
 use super::wrapped_call::owner_call_only_inside_opaque_wrapper;
@@ -148,6 +150,79 @@ impl SinkAlignment {
             self.oracle_alignment.as_str(),
             "direct" | "alias" | "changed_sink_token"
         )
+    }
+
+    /// When the boundary reader names one strong call on the edited comparison,
+    /// credit that row's exact return check even if its test omits a module
+    /// import or the owner's name is too short for identity tokens (#22370).
+    pub(super) fn when_boundary_witnesses_call(
+        alignment: Self,
+        boundary: Option<&PythonBoundaryEvidence>,
+        owner: &PythonOwner,
+        related: &[RelatedTest],
+        candidates: &[PythonRelatedCandidate<'_>],
+        prep: &AlignmentPrep<'_>,
+    ) -> Self {
+        if alignment.observes() {
+            return alignment;
+        }
+        let Some(evidence) = boundary else {
+            return alignment;
+        };
+        if !matches!(evidence.activation, BoundaryActivation::Observed) {
+            return alignment;
+        }
+        let strong_rows = related
+            .iter()
+            .filter(|row| row.oracle_strength.rank() >= OracleStrength::Strong.rank())
+            .count();
+        if strong_rows != 1 {
+            return alignment;
+        }
+        let Some((file, line, _)) = evidence.observed_calls.on_boundary().next() else {
+            return alignment;
+        };
+        let Some(row) = related.iter().find(|row| {
+            row.file == *file
+                && row.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                && candidates.iter().any(|candidate| {
+                    candidate.relation.uses_oracle()
+                        && candidate.test.file == row.file
+                        && candidate.test.line == row.line
+                        && (candidate.test.line == *line
+                            || candidate
+                                .test
+                                .assertions
+                                .iter()
+                                .any(|assertion| assertion.line == *line))
+                })
+        }) else {
+            return alignment;
+        };
+        let Some(oracle) = row.oracle.as_deref() else {
+            return alignment;
+        };
+        let Some(test) = prep.lookup.matching(row).find(|test| {
+            test.line == row.line
+                && super::test_activation::activation_control(test).is_none()
+                && (strong_test_imports_owner_from_module(&[row], &prep.lookup, owner)
+                    || strong_test_calls_free_function_owner(test, owner, oracle))
+        }) else {
+            return alignment;
+        };
+        Self {
+            changed_sink: alignment.changed_sink,
+            observed_sink: Some(oracle.to_string()),
+            oracle_alignment: "direct".to_string(),
+            alignment_reason: "strong_oracle_observes_owner_name".to_string(),
+            superseded_alignment_reason: None,
+            credited: Some(CreditedAssertion {
+                test_name: row.name.clone(),
+                test_file: row.file.clone(),
+                text: oracle.to_string(),
+                kind: row.oracle_kind.clone(),
+            }),
+        }
     }
 
     /// The same read-out with a non-delegatable reason: a related row has

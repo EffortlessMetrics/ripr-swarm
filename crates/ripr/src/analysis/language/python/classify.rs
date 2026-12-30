@@ -2311,11 +2311,12 @@ fn classify_change_for_owner_inner<'a>(
     // A matched assertion whose exact Python input flips the None result
     // already witnesses this edit. A textual argument reader can miss that
     // input (e.g. a string escape); keep its independently observed rows.
+    let credited_for_none_pins = alignment.credited.clone();
     let line_boundary = match_gap.or(boundary).filter(|evidence| {
         matches!(evidence.activation, BoundaryActivation::Observed)
             || !none_pins
                 .as_ref()
-                .zip(alignment.credited.as_ref())
+                .zip(credited_for_none_pins.as_ref())
                 .is_some_and(|(pins, credit)| pins.credits(credit, &related_candidates))
     });
     // Fail closed (#15287): a boundary no strong related call is established to
@@ -2355,7 +2356,7 @@ fn classify_change_for_owner_inner<'a>(
                         .to_string(),
             })
         });
-    let boundary = line_boundary.or(compound_atom_boundary);
+    let boundary = line_boundary.clone().or(compound_atom_boundary);
     let boundary_gap_for_missing = boundary_gap.clone().or_else(|| {
         compound_atom_downgrade
             .as_ref()
@@ -3027,6 +3028,15 @@ fn classify_change_for_owner_inner<'a>(
         && guarded_arm_gap
             .as_ref()
             .is_some_and(|gap| gap.discriminator.is_empty());
+
+    let alignment = SinkAlignment::when_boundary_witnesses_call(
+        alignment,
+        line_boundary.as_ref(),
+        owner,
+        &related,
+        &related_candidates,
+        alignment_prep,
+    );
 
     let (class, reach_state, observe_state, discriminate_state, mut missing) = if static_limit
         .is_some()

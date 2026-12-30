@@ -214,6 +214,26 @@ fn rows_after_earlier_guards_drop_sent_away_calls() -> Result<(), String> {
 }
 
 #[test]
+fn syntactic_call_without_import_counts_as_free_function_identity() {
+    let source = format!("{HASHLIB_PREFIX}    if n < 10:\n        return 'in'\n    return 'out'\n");
+    let owner = extract_owners(Path::new("demo.py"), &source)
+        .into_iter()
+        .find(|o| o.name == "f")
+        .expect("f");
+    let tests = extract_tests(
+        Path::new("tests/test_demo.py"),
+        "def test_in():\n    assert f(10, \"ab\") == 'in'\n",
+    );
+    let test = &tests[0];
+    let assertion = "assert f(10, \"ab\") == 'in'";
+    assert!(
+        super::super::related_tests::strong_test_calls_free_function_owner(test, &owner, assertion),
+        "relation={:?}",
+        super::super::related_tests::related_test_relation(test, &owner)
+    );
+}
+
+#[test]
 fn unreadable_guard_on_another_parameter_keeps_exposed() -> Result<(), String> {
     let cases: &[(&str, &str)] = &[
         (

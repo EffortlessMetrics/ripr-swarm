@@ -5307,6 +5307,22 @@ pub(super) fn strong_test_imports_owner_from_module(
     })
 }
 
+/// A test calls the free-function owner by bare name and nothing in the test
+/// binds that name to a rival module (#22370). Conftest re-exports and same-
+/// package tests often omit an explicit `from ... import` while still exercising
+/// the owner syntactically.
+pub(super) fn strong_test_calls_free_function_owner(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    assertion_text: &str,
+) -> bool {
+    owner.owner_kind == Some(OwnerKind::Function)
+        && owner.qualified_name == owner.name
+        && related_test_relation(test, owner) == Some(PythonRelationKind::SyntacticCall)
+        && !bare_name_bound_to_other_module(test, owner)
+        && contains_call_name(assertion_text, &owner.name)
+}
+
 /// Whether `import` brings the owner's own name into the test: the named
 /// import, or `from module import *` for a public owner the module's
 /// `__all__` exports. A leading underscore keeps a name out of a star import,
