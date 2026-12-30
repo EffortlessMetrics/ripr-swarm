@@ -1199,6 +1199,13 @@ impl ClassifiedProbeEvidence {
         // assert the owner only where it and its base side return the same
         // value. Withholding only.
         let infect = match (context.owner_fn, context.owner_baseline.as_ref()) {
+            // A pin of the removed constant is matched by the owner's name
+            // alone, so a test must be seen calling the owner first.
+            (Some(_), Some(crate::analysis::classify::OwnerBaseline::RemovedConstant(_)))
+                if reach.state != StageState::Yes =>
+            {
+                infect
+            }
             (Some(owner), Some(baseline))
                 if (matches!(infect.state, StageState::Yes)
                     && (!assertion_rebinding.after_module_resolution
@@ -2169,6 +2176,7 @@ impl ClassifiedProbeEvidence {
             crate::analysis::classify::early_err_may_share_its_value(
                 context.probe,
                 owner,
+                &context.related_tests,
                 context.index,
                 context.owner_file_changed_lines.as_deref(),
             )
@@ -2589,6 +2597,13 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
+        // #5334: tests that only a helper-built value connects to the change.
+        let is_helper_value_only = |test: &TestSummary| {
+            context
+                .helper_value_only
+                .iter()
+                .any(|only| std::ptr::eq(*only, test))
+        };
         // #20124: read only where the probe's line is the owner's sole change.
         let arm_float_change = context
             .owner_fn
@@ -2956,6 +2971,7 @@ impl ClassifiedProbeEvidence {
                         observation
                     }
                 },
+                reach_only: &is_helper_value_only,
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
                 },
@@ -3793,6 +3809,19 @@ impl ClassifiedProbeEvidence {
             && let Some(agreement) = context.deleted_guard_agreement.as_ref()
         {
             StageEvidence::new(StageState::Weak, Confidence::Medium, agreement.summary())
+        } else {
+            discriminate
+        };
+        // #21007: an assertion on the returned value passes with any panic
+        // text, so it does not discriminate an edit of that text alone.
+        let discriminate = if context.unread_panic_text
+            && matches!(discriminate.state, StageState::Yes | StageState::Weak)
+        {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                crate::analysis::classify::PanicTextChange::summary(),
+            )
         } else {
             discriminate
         };
