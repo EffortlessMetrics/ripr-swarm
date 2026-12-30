@@ -2,7 +2,7 @@
 //! effective build and producer inputs that it actually used. No host Go settings
 //! or toolchain are consulted. Re-observe the inputs before reusing stored facts.
 
-use super::go_package::selection::{
+use super::selection::{
     Limits, Selection, SelectionError, SourcePolicy, Workspace, select_snapshot,
 };
 use ripr_contract::cache_integrity::semantic_body_digest;
@@ -73,7 +73,7 @@ impl Receipt {
 }
 
 /// No current receipt can be issued.
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum ReceiptError {
     /// The selector refused the current input.
     Selection(SelectionError),
@@ -143,9 +143,11 @@ pub fn observe_worktree(
     policy: &impl SourcePolicy,
     inputs: FactInputs<'_>,
 ) -> Result<(Selection, Receipt), ReceiptError> {
-    let selection =
-        super::go_package::selection::select_worktree(root, manifest, workspace, limits, policy)
-            .map_err(ReceiptError::Selection)?;
+    let selection = super::selection::select_worktree(root, manifest, workspace, limits, policy)
+        .map_err(ReceiptError::Selection)?;
     let key = receipt(&selection, inputs)?;
     Ok((selection, key))
 }
+
+#[cfg(test)]
+mod tests;

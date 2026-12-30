@@ -1,8 +1,7 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::go_package"))]
 //! #6509. Receipts are compared after a fresh project selection.
-use ripr::analysis::go_fact_receipt::{
-    BuildContext, ConsumedEnrichment, FactInputs, ReceiptError, observe_snapshot,
-};
-use ripr::analysis::go_package::selection::{Limits, SourceAdmission, SourcePolicy, Workspace};
+use super::super::selection::{Limits, SourceAdmission, SourcePolicy, Workspace};
+use super::{BuildContext, ConsumedEnrichment, FactInputs, ReceiptError, observe_snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LIMITS: Limits = Limits {
@@ -66,6 +65,20 @@ fn selected_context_and_consumed_enrichment_partition_the_same_project() -> Resu
     };
     let (selected, original) = observe(SYNTAX, &policy)?;
     assert_eq!(selected.packages, ["."]);
+    assert!(original.is_current(original.cache_key().as_bytes()));
+    assert!(!original.is_current(original.portable_key().as_bytes()));
+    let (_, relocated) = observe_snapshot(
+        &tmp.path().join("relocated"),
+        &files,
+        "m/go.mod",
+        Workspace::RootFile,
+        LIMITS,
+        &policy,
+        SYNTAX,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(relocated.portable_key(), original.portable_key());
+    assert!(!relocated.is_current(original.cache_key().as_bytes()));
     let plain_tags = BTreeSet::new();
     let cgo_tags = BTreeSet::from(["cgo".to_owned()]);
     let other_tags = BTreeSet::from(["integration".to_owned()]);
@@ -171,7 +184,7 @@ fn selected_context_and_consumed_enrichment_partition_the_same_project() -> Resu
 #[test]
 fn worktree_receipts_require_the_same_root_and_current_inputs()
 -> Result<(), Box<dyn std::error::Error>> {
-    use ripr::analysis::go_fact_receipt::observe_worktree;
+    use super::observe_worktree;
     use std::{fs, path::Path};
     let tmp = tempfile::tempdir()?;
     let first = tmp.path().join("first");

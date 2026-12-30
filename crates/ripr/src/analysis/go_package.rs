@@ -17,6 +17,7 @@ use std::ops::Range;
 
 use sha2::{Digest, Sha256};
 
+pub(crate) mod fact_receipt;
 mod manifest;
 pub(crate) mod selection;
 pub use manifest::{ModuleDeclaration, ModuleLimitation};
