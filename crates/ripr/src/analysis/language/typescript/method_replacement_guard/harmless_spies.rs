@@ -16,10 +16,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingIdentifier,
-    BindingPattern, BindingProperty, CallExpression, ComputedMemberExpression, Expression,
-    ExpressionStatement, FormalParameter, IdentifierReference, ImportDeclaration,
-    ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement, StaticMemberExpression,
-    VariableDeclarationKind, VariableDeclarator,
+    BindingPattern, BindingProperty, CallExpression, ComputedMemberExpression, Declaration,
+    Expression, ExpressionStatement, FormalParameter, IdentifierReference,
+    ImportDeclaration, ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement,
+    StaticMemberExpression, VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -98,6 +98,52 @@ fn source_has_get_own_property_descriptor(source: &str) -> bool {
 }
 
 #[derive(Default)]
+struct GetOwnPropertyDescriptorCall {
+    found: bool,
+}
+
+fn expression_names_get_own_property_descriptor(expression: &Expression<'_>) -> bool {
+    match expression.get_inner_expression() {
+        Expression::StaticMemberExpression(member)
+            if member.property.name == "getOwnPropertyDescriptor"
+                && matches!(
+                    member.object.get_inner_expression(),
+                    Expression::Identifier(object) if object.name == "Object"
+                ) =>
+        {
+            true
+        }
+        Expression::ComputedMemberExpression(member)
+            if matches!(
+                member.object.get_inner_expression(),
+                Expression::Identifier(object) if object.name == "Object"
+            ) && matches!(
+                member.expression.get_inner_expression(),
+                Expression::StringLiteral(key) if key.value == "getOwnPropertyDescriptor"
+            ) =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+impl<'a> Visit<'a> for GetOwnPropertyDescriptorCall {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if expression_names_get_own_property_descriptor(&call.callee) {
+            self.found = true;
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+fn program_has_get_own_property_descriptor_call(program: &Program<'_>) -> bool {
+    let mut scan = GetOwnPropertyDescriptorCall::default();
+    scan.visit_program(program);
+    scan.found
+}
+
+#[derive(Default)]
 struct RunnerSpyMention {
     found: bool,
 }
@@ -120,7 +166,10 @@ fn program_mentions_runner_spy(program: &Program<'_>) -> bool {
 }
 
 fn spies_from_program(program: &Program<'_>, source: &str) -> Option<Spies> {
-    if source_has_get_own_property_descriptor(source) || !program_mentions_runner_spy(program) {
+    if source_has_get_own_property_descriptor(source)
+        || program_has_get_own_property_descriptor_call(program)
+        || !program_mentions_runner_spy(program)
+    {
         return None;
     }
     let mut spies = Spies::default();
@@ -130,6 +179,13 @@ fn spies_from_program(program: &Program<'_>, source: &str) -> Option<Spies> {
             Statement::VariableDeclaration(decl) => {
                 for declarator in &decl.declarations {
                     spies.note_spy_on_runner_aliases(declarator);
+                }
+            }
+            Statement::ExportNamedDeclaration(export) => {
+                if let Some(Declaration::VariableDeclaration(decl)) = export.declaration.as_ref() {
+                    for declarator in &decl.declarations {
+                        spies.note_spy_on_runner_aliases(declarator);
+                    }
                 }
             }
             _ => {}
@@ -346,7 +402,9 @@ impl Spies {
     }
 
     /// Unnamed class-member replacement signal for [`spy_may_replace_unnamed_member`].
-    /// Unlike [`Self::may_replace_any_member`], `resetAllMocks()` alone does not set this.
+    /// `resetAllMocks()` counts here only when a variable-member spy targets a
+    /// non-harmless receiver (not `console` and similar); console-only resets
+    /// stay out of this predicate.
     fn may_replace_unnamed_member_for_method_guard(&self) -> bool {
         self.replaces_unnamed
             || self.used_as_value.contains("spyOn")
@@ -359,6 +417,17 @@ impl Spies {
                 .found
                 .iter()
                 .any(|spy| spy.member.is_none() && !self.is_harmless(spy))
+            || (self.resets_all_mocks && self.has_unnamed_spy_on_non_other_object())
+    }
+
+    fn has_unnamed_spy_on_non_other_object(&self) -> bool {
+        self.found.iter().any(|spy| {
+            spy.member.is_none()
+                && spy
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| !self.is_other_object(target))
+        })
     }
 
     /// Notes a [`REPLACES`] call that [`spied_member`] does not know.

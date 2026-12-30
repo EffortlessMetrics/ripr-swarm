@@ -105,6 +105,24 @@ fn reset_all_mocks_with_only_console_spies_does_not_replace_unnamed_class_member
 }
 
 #[test]
+fn reset_all_mocks_after_call_through_variable_spy_on_class_may_replace_unnamed_members() {
+    let source = "import { vi } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  vi.spyOn(c, name);\n}\nvi.resetAllMocks();\n";
+    assert!(may_replace(source), "{source}");
+}
+
+#[test]
+fn a_computed_get_own_property_descriptor_call_disables_spy_analysis() {
+    let source = "import { vi } from 'vitest';\nclass Cart { apply() { return 1; } }\nconst c = new Cart();\nvi.spyOn(c, 'apply');\nObject['getOwnPropertyDescriptor'](c, 'apply');\n";
+    assert!(!may_replace(source), "{source}");
+}
+
+#[test]
+fn an_exported_top_level_vi_alias_after_tests_is_seen_before_callbacks() {
+    let source = "import { vi, it } from 'vitest';\nit('x', () => {\n  for (const name of ['log'] as const) {\n    v.spyOn(console, name).mockImplementation(() => {});\n  }\n});\nexport const v = vi;\n";
+    assert!(!may_replace(source), "{source}");
+}
+
+#[test]
 fn a_late_vi_import_alias_is_seen_before_calls() {
     let source = "class Cart { apply() { return 1; } }\nconst c = new Cart();\nfor (const name of ['apply'] as const) {\n  v.spyOn(c, name).mockReturnValue(90);\n}\nimport { vi as v } from 'vitest';\n";
     assert!(may_replace(source), "{source}");

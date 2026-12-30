@@ -4,4 +4,4 @@
   spy may replace any member of the receiver; spies on unrelated objects such as
   `console` and call-through-only variable-name spies still keep credit. Files
   with a live `Object.getOwnPropertyDescriptor` call still disable harmless-spy
-  analysis (unchanged conservative behavior) (#22418).
+  analysis, including `Object["getOwnPropertyDescriptor"]` (#22418).
