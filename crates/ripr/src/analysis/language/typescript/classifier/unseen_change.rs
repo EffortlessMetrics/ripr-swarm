@@ -19,8 +19,8 @@ use super::{
 };
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
-    BeforeEdit, Load, Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen,
-    names_from_around, results_differ, versions_that_return,
+    BeforeEdit, Load, MAX_ASSERTIONS, Observed, ObservingFile, OwnerVersions, ReturnsExpected,
+    change_is_unseen, names_from_around, results_differ, versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -175,6 +175,12 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             },
         })
     });
+    let asked = candidates.iter().filter(|one| one.relation.uses_oracle());
+    if asked.map(|one| one.test.assertions.len()).sum::<usize>() > MAX_ASSERTIONS {
+        return None;
+    }
+    // Each test file once: its path, its text and that text without literals.
+    let mut texts: Vec<(&Path, String, String)> = Vec::new();
     let mut files: Vec<ObservingFile> = Vec::new();
     let mut mentions: Vec<OwnerMentions<'_>> = Vec::new();
     for candidate in candidates {
@@ -182,6 +188,15 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             continue;
         }
         let test = candidate.test;
+        if test.assertions.is_empty() {
+            continue;
+        }
+        if !texts.iter().any(|(path, ..)| *path == test.file) {
+            let source = analyzed_test_source(root, &test.file)?;
+            let code = ts_mask_literals_and_comments(&source);
+            texts.push((&test.file, source, code));
+        }
+        let (_, source, code) = texts.iter().find(|(path, ..)| *path == test.file)?;
         for assertion in &test.assertions {
             // Any other strong kind (a mock call, a rejection) is not a
             // returned value or a callback's error. A weaker assertion can
@@ -204,8 +219,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             };
             // ripr records no expected side for a negated matcher, or for a
             // name that a table around the test binds.
-            let unrecorded =
-                unrecorded_expected(&analyzed_test_source(root, &test.file)?, assertion);
+            let unrecorded = unrecorded_expected(source, code, assertion);
             if assertion.has_dynamic_matcher_arg
                 && assertion.dynamic_expected_text.is_none()
                 && unrecorded.is_none()
@@ -239,7 +253,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 None => {
                     files.push(ObservingFile {
                         path: test.file.clone(),
-                        source: analyzed_test_source(root, &test.file)?,
+                        source: source.clone(),
                         receivers: unshadowed_owner_namespace_receivers(
                             test,
                             owner,
@@ -548,14 +562,17 @@ fn places<'a>(
 
 /// The argument of `expect(..).not.toBe(..)`, or of `expect(..).toBe(want)`
 /// with no text recorded, as the test writes it.
-fn unrecorded_expected(source: &str, assertion: &TypeScriptAssertion) -> Option<String> {
+fn unrecorded_expected(
+    source: &str,
+    code: &str,
+    assertion: &TypeScriptAssertion,
+) -> Option<String> {
     let start = usize::try_from(assertion.observed_start?).ok()?;
     let observed = assertion.observed_expression.as_deref()?;
     let end = start + observed.len();
     if source.get(start..end)? != observed {
         return None;
     }
-    let code = ts_mask_literals_and_comments(source);
     let after = code.get(end..)?;
     let open = after.find('(')?;
     let is_negated = after
