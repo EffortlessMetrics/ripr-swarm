@@ -509,6 +509,40 @@ fn packet_without_check_summary_is_incomplete_and_warns() {
 }
 
 #[test]
+fn pr_config_preserves_the_loaded_identity_without_starting_an_exporter() -> Result<(), String> {
+    let root = temp_repo("ripr-pr-language-config")?;
+    let text = "[analysis]\nmode = \"deep\"\n[perl]\nproducer = \"perl-lsp\"\n";
+    write_repo_file(&root, "ripr.toml", text)?;
+    let loaded = crate::config::load_for_root(&root)?;
+    let projected = pr_check_config(&root)?;
+    fs::remove_dir_all(&root).map_err(|err| err.to_string())?;
+    assert_eq!(loaded.active_perl_producer(), Some("perl-lsp"));
+    assert_eq!(projected.active_perl_producer(), None);
+    assert_eq!(projected.analysis(), RiprConfig::default().analysis());
+    assert_eq!(
+        crate::config::loaded_config_identity(&projected),
+        Some(crate::config::config_text_identity(text))
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_language_coverage_cannot_claim_complete_evidence() {
+    let warning = coverage_warning(None);
+    let packet = scoped_pr_evidence_packet(
+        &options(),
+        &["src/lib.rs".to_string()],
+        Some(&json!({"summary": {}, "findings": []})),
+        warning.as_deref(),
+        &[],
+        true,
+    );
+    assert_eq!(packet["status"], "incomplete");
+    assert_eq!(packet["summary"]["routing_reason"], "analysis incomplete");
+    assert_eq!(packet["summary"]["severe_gaps"], 0);
+}
+
+#[test]
 fn error_packet_is_contract_valid_and_actionable() {
     let changed = vec!["src/lib.rs".to_string()];
     let packet = pr_evidence_error_packet(
@@ -624,7 +658,7 @@ fn write_pr_evidence_writes_error_packet_when_check_fails() -> Result<(), String
     let generation_error = match write_pr_evidence_with_runner(
         &repo,
         &options,
-        |_repo, _options| {
+        |_repo, _options, _config| {
             Err("ripr check for PR evidence failed; retry command: ripr pr-evidence --base HEAD~1 --head HEAD --root .".to_string())
         },
     ) {
@@ -650,9 +684,12 @@ fn write_pr_evidence_writes_error_packet_when_check_fails() -> Result<(), String
 
     // A successful check with unreadable JSON takes the conversion error
     // path. Its recovery advice must survive the one-line packet warning.
-    let Err(conversion) =
-        write_pr_evidence_with_runner(&repo, &options, |_, _| Ok("not JSON".to_string()))
-    else {
+    let Err(conversion) = write_pr_evidence_with_runner(&repo, &options, |_, _, _| {
+        Ok(PrCheck {
+            json: "not JSON".to_string(),
+            coverage_warning: None,
+        })
+    }) else {
         return Err("invalid check output did not fail closed".to_string());
     };
     assert!(conversion.contains("not valid JSON"), "{conversion}");
@@ -693,7 +730,7 @@ fn rerun_replaces_packet_files_without_rewriting_them_in_place() -> Result<(), S
         ..options()
     };
     let run = |error: &'static str| -> Result<(), String> {
-        match write_pr_evidence_with_runner(&repo, &options, |_repo, _options| {
+        match write_pr_evidence_with_runner(&repo, &options, |_repo, _options, _config| {
             Err(error.to_string())
         }) {
             Ok(()) => Err("producer failure did not fail closed".to_string()),
@@ -801,7 +838,7 @@ fn a_linked_diff_file_is_replaced_and_its_target_is_kept() -> Result<(), String>
         ..options()
     };
     // The runner is reached only once the diff is written.
-    let result = write_pr_evidence_with_runner(&repo, &options, |_repo, _options| {
+    let result = write_pr_evidence_with_runner(&repo, &options, |_repo, _options, _config| {
         Err("runner reached".to_string())
     });
     match result {
