@@ -225,7 +225,8 @@ one segment, two under `analysis` and three under `analysis::language` and
 `analysis::classify`. `none` builds only the shared helpers. An unknown value
 is a build error. Cargo prints a `partial lib tests` warning on every such
 build: it is focused proof of the named areas, not the whole lib suite, which
-still runs unset in hosted CI and the merge queue. Changing the variable
+still runs unset in hosted CI and the merge queue. The docs gate alone sets it,
+for the two `docs/CI.md` contracts in the `cli` area (#20606). Changing the variable
 rebuilds only `ripr`, not its dependencies.
 
 A new lib test file that uses another gated test module needs its own area gate

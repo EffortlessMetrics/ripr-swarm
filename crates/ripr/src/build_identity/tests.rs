@@ -94,6 +94,33 @@ fn live_cache_identity_is_stable_and_names_the_version() {
 }
 
 #[test]
+fn linked_language_identity_preserves_each_availability_bit_in_order() {
+    for mask in 0u8..32 {
+        let available = std::array::from_fn(|index| mask & (0b1_0000 >> index) != 0);
+        let key = with_linked_languages("same-source".to_owned(), available);
+        assert_eq!(key, format!("same-source+linked-languages-v1:{mask:05b}"));
+    }
+}
+
+#[test]
+fn live_cache_identity_tracks_the_linked_contract_in_wire_order() {
+    use LanguageId::{JavaScript, Perl, Python, Rust, TypeScript};
+
+    // Independent of the facade cfgs, including with --features ripr-contract/lang-perl.
+    let order = [Rust, TypeScript, JavaScript, Python, Perl];
+    assert_eq!(LanguageId::ALL, order);
+    let bits: String = order
+        .into_iter()
+        .map(|language| if language.is_available() { '1' } else { '0' })
+        .collect();
+    let identity = cache_identity();
+    assert!(
+        identity.contains(&format!("+linked-languages-v1:{bits}+languages:")),
+        "{identity}"
+    );
+}
+
+#[test]
 fn every_analysis_feature_set_has_a_distinct_cache_identity() {
     // Keep the source and schema identities fixed while challenging all
     // feature sets, including default versus default + lang-perl.
