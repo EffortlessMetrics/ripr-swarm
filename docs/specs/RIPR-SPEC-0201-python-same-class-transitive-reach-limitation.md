@@ -238,6 +238,17 @@ relates through that dunder (#13776, example 7):
    `Parameter.__init__`, which calls `Option._parse_decls`, #21252). A name
    that two of those bases define is no hop. The test must build or call the
    owner's own class, as in item 3.
+
+   When none of this relates a test, two more readings are asked (#22647).
+   The first asks the same for each class of the file that descends from the
+   owner's class and inherits the method: `String(...)` runs `Field.__init__`,
+   which calls `Field._normalize`. The second takes a test that uses a
+   top-level function or class of the file whose code may build the owner's
+   class or such a subclass (`@lru_cache`), makes a check, and calls a method
+   by the name of one that leads to the owner (`.cache_info()`), unless
+   building the object already runs it. It does not read which object that
+   call is made on. Both are reach only, and a test that may replace a method
+   on the way relates through neither.
 3. A test relates when its own relation to a caller is oracle-eligible: it
    calls the caller on a receiver bound to the class (`Parser().parse(...)`),
    or constructs the class for `__init__` (`constructor_call`). For a caller

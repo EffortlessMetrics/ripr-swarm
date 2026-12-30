@@ -873,6 +873,7 @@ fn extract_source_facts_with(
             .into_iter()
             .map(|(class, ancestors)| (class, ancestors.map(std::sync::Arc::new)))
             .collect();
+    let mut class_descendants = std::collections::BTreeMap::new();
     for owner in snapshot
         .owners
         .iter_mut()
@@ -880,6 +881,15 @@ fn extract_source_facts_with(
     {
         let class = owner.class_path.rsplit('.').next().unwrap_or_default();
         owner.class_facts.ancestors = class_ancestors.get(class).cloned().flatten();
+        owner.class_facts.descendants = class_descendants
+            .entry(class.to_string())
+            .or_insert_with(|| {
+                std::sync::Arc::new(super::file_class_ancestry::descendants_of(
+                    class,
+                    &class_ancestors,
+                ))
+            })
+            .clone();
     }
     // #18358: a name dispatch is read only where `getattr` is the builtin.
     if snapshot

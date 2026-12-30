@@ -78,6 +78,12 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// unknown: the class may then descend from any class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::analysis::language::python) ancestors: Option<Arc<Vec<String>>>,
+    /// For a method owner: the classes of its file that descend from its
+    /// class, each with its own [`Self::ancestors`]. One whose bases cannot be
+    /// read is left out. Read only for reach.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) descendants:
+        Arc<Vec<super::super::file_class_ancestry::Descendant>>,
     /// Method names the body calls as `super().name(...)` (#21252), sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(in crate::analysis::language::python) super_callees: Vec<String>,

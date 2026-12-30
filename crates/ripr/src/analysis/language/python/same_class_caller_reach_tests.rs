@@ -347,6 +347,209 @@ fn given_the_subclass_does_not_run_the_base_method_when_its_method_changes_then_
     Ok(())
 }
 
+const FIELD_PY: &str = "class Field:
+    def __init__(self, validate=None):
+        self.validators = self._normalize(validate)
+
+    def _normalize(self, processors):
+        return [processors] if processors else []
+
+    def describe(self):
+        return self._hint()
+
+    def _hint(self):
+        return 'field ' + str(len(self.validators))
+
+
+class String(Field):
+    pass
+
+
+class Text(String):
+    kind = 'text'
+";
+
+/// marshmallow's tests build `fields.String(validate=...)`; `Field.__init__`
+/// calls the changed method and no test names `Field` (#22647).
+#[test]
+fn given_a_test_builds_an_inheriting_class_when_the_base_method_changes_then_it_relates()
+-> Result<(), String> {
+    for class in ["String", "Text"] {
+        let builds = format!(
+            "from pkg.parser import {class}\n\n\ndef test_validators():\n    assert {class}(len).validators == [len]\n"
+        );
+        let finding = finding_at(
+            FIELD_PY,
+            &builds,
+            "return [processors] if processors else []",
+        )?;
+        assert_related_through(&finding, &format!("{class}.__init__"));
+        let calls = format!(
+            "from pkg import parser\n\n\ndef test_describe():\n    field = parser.{class}()\n    assert field.describe() == 'field 0'\n"
+        );
+        let finding = finding_at(
+            FIELD_PY,
+            &calls,
+            "return 'field ' + str(len(self.validators))",
+        )?;
+        assert_related_through(&finding, &format!("{class}.describe"));
+    }
+    Ok(())
+}
+
+#[test]
+fn given_the_inheriting_class_does_not_run_the_base_method_then_unrelated() -> Result<(), String> {
+    let calls = "from pkg.parser import String\n\n\ndef test_describe():\n    field = String()\n    assert field.describe() == 'field 0'\n";
+    let hint = "return 'field ' + str(len(self.validators))";
+    let with = |old: &str, new: &str| {
+        assert_eq!(FIELD_PY.matches(old).count(), 1, "{old}");
+        FIELD_PY.replace(old, new)
+    };
+    for (label, source, tests) in [
+        (
+            "the class defines the method itself",
+            with(
+                "class String(Field):\n    pass",
+                "class String(Field):\n    def _hint(self):\n        return 'field 0'",
+            ),
+            calls.to_string(),
+        ),
+        (
+            "the class defines the caller itself",
+            with(
+                "class String(Field):\n    pass",
+                "class String(Field):\n    def describe(self):\n        return 'field 0'",
+            ),
+            calls.to_string(),
+        ),
+        (
+            "its bases cannot be read",
+            with("class String(Field):", "class String(Field, mixin()):"),
+            calls.to_string(),
+        ),
+        (
+            "it is no subclass",
+            with("class String(Field):", "class String(Other):"),
+            calls.to_string(),
+        ),
+        (
+            "the test calls nothing that leads there",
+            FIELD_PY.to_string(),
+            calls.replace("field.describe()", "field.name()"),
+        ),
+        (
+            "the test replaces the method",
+            FIELD_PY.to_string(),
+            calls.replace(
+                "    assert",
+                "    field._hint = lambda: 'field 0'\n    assert",
+            ),
+        ),
+        (
+            "the class is another module's",
+            FIELD_PY.to_string(),
+            calls.replace("from pkg.parser import", "from other.fields import"),
+        ),
+    ] {
+        let finding = finding_at(&source, &tests, hint)?;
+        assert!(finding.related_tests.is_empty(), "{label}: {finding:?}");
+    }
+    Ok(())
+}
+
+const CACHE_PY: &str = "class Wrapper:
+    def __init__(self, func, size):
+        self.func = func
+        self.size = size
+
+    def cache_info(self):
+        return (self.size, self._state())
+
+    def _state(self):
+        return 0
+
+
+class Decorator:
+    def __init__(self, size):
+        self.size = size
+
+    def __call__(self, func):
+        return Wrapper(func, self.size)
+
+
+def cached(func=None, size=8):
+    if func is None:
+        return Decorator(size)
+    return Decorator(size)(func)
+
+
+def unrelated():
+    return 1
+";
+
+/// anyio's `@lru_cache` hands the test an object whose class it never names
+/// (#22647).
+#[test]
+fn given_the_module_builds_the_object_when_its_helper_changes_then_the_test_relates()
+-> Result<(), String> {
+    for used in [
+        "    @cached\n    def double(x):\n        return x * 2\n",
+        "    @cached(size=8)\n    def double(x):\n        return x * 2\n",
+        "    double = cached(len)\n",
+    ] {
+        let tests = format!(
+            "from pkg.parser import cached\n\n\ndef test_info():\n{used}    assert double.cache_info() == (8, 0)\n"
+        );
+        let finding = finding_at(CACHE_PY, &tests, "return 0")?;
+        assert_related_through(&finding, "Wrapper.cache_info");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_nothing_shows_that_the_test_holds_the_object_then_unrelated() -> Result<(), String> {
+    let tests = "from pkg.parser import cached, unrelated\n\n\ndef test_info():\n    double = cached(len)\n    assert double.cache_info() == (8, 0)\n";
+    for (label, source, tests) in [
+        (
+            "the function it uses builds nothing",
+            CACHE_PY.to_string(),
+            tests.replace("double = cached(len)", "double = unrelated()"),
+        ),
+        (
+            "no method that leads there is called",
+            CACHE_PY.to_string(),
+            tests.replace("double.cache_info() == (8, 0)", "double.size == 8"),
+        ),
+        (
+            "nothing is checked",
+            CACHE_PY.to_string(),
+            tests.replace(
+                "    assert double.cache_info() == (8, 0)",
+                "    double.cache_info()",
+            ),
+        ),
+        (
+            "the test replaces the helper",
+            CACHE_PY.to_string(),
+            tests.replace("    assert", "    double._state = lambda: 0\n    assert"),
+        ),
+        (
+            "the function is another module's",
+            CACHE_PY.to_string(),
+            tests.replace("from pkg.parser", "from other.cache"),
+        ),
+        (
+            "the module never builds the class",
+            CACHE_PY.replace("return Wrapper(func, self.size)", "return func"),
+            tests.to_string(),
+        ),
+    ] {
+        let finding = finding_at(&source, &tests, "return 0")?;
+        assert!(finding.related_tests.is_empty(), "{label}: {finding:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn given_prefixed_getattr_dispatch_when_dispatched_helper_changes_then_related()
 -> Result<(), String> {
