@@ -566,7 +566,7 @@ impl UnparsedManifestContext {
 /// directory. Supports literal segments and `*` wildcards inside a segment;
 /// returns `None` for syntax it does not model (`**`, `?`, classes, braces,
 /// absolute or `..` paths) so the caller fails closed.
-fn member_pattern_selects(pattern: &str, relative: &str) -> Option<bool> {
+pub(in crate::analysis) fn member_pattern_selects(pattern: &str, relative: &str) -> Option<bool> {
     let pattern = pattern.replace('\\', "/");
     let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
     if pattern.is_empty()
