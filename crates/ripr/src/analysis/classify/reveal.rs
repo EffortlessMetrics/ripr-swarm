@@ -5021,9 +5021,13 @@ fn analyze_related_assertions(
         .flat_map(changed_number_values)
         .collect();
     changed_floats.sort_by(f64::total_cmp);
-    // #22721: tokens the changed line names only as a call head (`store(..)`).
+    // #22721: function tokens the changed line names only as a call head
+    // (`store(..)`). A capitalized head is a tuple struct or variant
+    // constructor (`Size(n * 1000, n)`), whose type name an assertion names
+    // through a path (`Size::kb(2)`), so it keeps main's reading.
     let call_head_tokens: Vec<String> = probe_tokens
         .iter()
+        .filter(|token| token.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_'))
         .filter(|token| {
             std::iter::once(probe.expression.as_str())
                 .chain(probe.before.as_deref())
