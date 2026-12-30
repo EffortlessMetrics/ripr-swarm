@@ -4603,6 +4603,25 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     run_git_checked(&dir, &["reset", "--hard", &second])?;
     assert_eq!(probe(&second), WorktreeCommitMatch::Matches);
 
+    // #19107: the comparison is bounded by the time the caller has left.
+    // With none left, git is not started and the answer is "not verified",
+    // on the same clean tree that matched just above and matches again with
+    // time in hand.
+    let spawns = crate::git::test_process_spawns();
+    let out_of_time = worktree_tracked_content_matches_commit(&dir, &second, Some(Duration::ZERO));
+    assert!(
+        matches!(
+            &out_of_time,
+            WorktreeCommitMatch::Unverified(reason) if reason.contains("ran out of time")
+        ),
+        "{out_of_time:?}"
+    );
+    assert_eq!(crate::git::test_process_spawns(), spawns);
+    assert_eq!(
+        worktree_tracked_content_matches_commit(&dir, &second, Some(Duration::from_mins(1))),
+        WorktreeCommitMatch::Matches
+    );
+
     for unresolved in ["HEAD", "--output=README", "abc123", ""] {
         assert!(
             matches!(probe(unresolved), WorktreeCommitMatch::Unverified(_)),
