@@ -24,11 +24,13 @@ mod owner_result_binding;
 mod panic_outcome;
 mod reach_limit;
 mod related_tests;
+mod run_elsewhere;
 pub(crate) mod shared_grips;
 mod smoke_owner_result;
 mod snapshot_owner_binding;
 pub(crate) mod summary;
 mod whole_value_field_pin;
+pub(in crate::analysis) use run_elsewhere::{an_unread_example_runs, runs_from_another_file};
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
 pub(in crate::analysis) use value_contradiction::{
@@ -69,7 +71,8 @@ pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::{
-    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+    OperandFiles, RelatedTests, TestCases, a_test_may_tell_apart, asserted_operand_hides_change,
+    rebinds_a_read_name, tests_agree_on_the_change,
 };
 
 pub(crate) use related_tests::CompactGripContext;

@@ -88,6 +88,21 @@ pub(super) fn with_test_file_constants(
         .collect()
 }
 
+/// Whether the text of `test`'s file settles that `name` in the test is the
+/// file's one constant of that name, by the rule in the module documentation.
+/// The constant's type and value are the caller's to read.
+pub(super) fn names_the_file_constant(test: &TestSummary, source: &str, name: &str) -> bool {
+    if test.generated.is_some() || !is_constant_name(name) {
+        return false;
+    }
+    let reading = FileReading::of(&test.file, source);
+    reading.items.as_ref().is_some_and(|items| {
+        items
+            .test_scope(test)
+            .is_some_and(|scope| items.declaration(&scope, name).is_some())
+    })
+}
+
 /// An identifier in const style: an upper-case letter first, then upper-case
 /// letters, digits and underscores.
 fn is_constant_name(text: &str) -> bool {
@@ -147,13 +162,13 @@ thread_local! {
 }
 
 impl FileReading {
-    fn of(path: &Path, source: &Arc<str>) -> Rc<Self> {
+    fn of(path: &Path, source: &str) -> Rc<Self> {
         FILE_READINGS.with(|readings| {
             let mut readings = readings.borrow_mut();
             // The text decides: a long-lived process sees a file change.
             if let Some(hit) = readings
                 .iter()
-                .find(|reading| reading.path == path && reading.source == *source)
+                .find(|reading| reading.path == path && *reading.source == *source)
             {
                 return Rc::clone(hit);
             }
@@ -163,7 +178,7 @@ impl FileReading {
             }
             let reading = Rc::new(Self {
                 path: path.to_path_buf(),
-                source: Arc::clone(source),
+                source: Arc::from(source),
                 items: FileItems::read(source),
             });
             readings.push(Rc::clone(&reading));
@@ -279,7 +294,8 @@ impl FileItems {
         })
     }
 
-    fn constant(&self, scope: &TestScope, name: &str) -> Option<String> {
+    /// The one constant `name` means in `scope`.
+    fn declaration(&self, scope: &TestScope, name: &str) -> Option<ast::Const> {
         let only = self.declarations.get(name)?.as_ref()?;
         let item = ast::Const::cast(only.syntax().parent()?)?;
         if item.attrs().next().is_some() {
@@ -288,9 +304,12 @@ impl FileItems {
         let holder = item.syntax().parent()?;
         let visible = holder == scope.home
             || (scope.reads_file_items && ast::SourceFile::can_cast(holder.kind()));
-        if !visible || self.imports.iter().any(|import| has_word(import, name)) {
-            return None;
-        }
+        let imported = self.imports.iter().any(|import| has_word(import, name));
+        (visible && !imported).then_some(item)
+    }
+
+    fn constant(&self, scope: &TestScope, name: &str) -> Option<String> {
+        let item = self.declaration(scope, name)?;
         let (Some(ty), Some(ast::Expr::Literal(literal))) = (item.ty(), item.body()) else {
             return None;
         };
