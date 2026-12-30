@@ -101,8 +101,10 @@ impl AttributedArchive {
         let target = owned_root.join("package-target");
         // The published `ripr` is packaged from a publish stage (#14198), so
         // the qualified archive is too (#15204): the stage is a clone of the
-        // admitted commit with inline test modules stripped, and the archive
-        // inventory below accepts only committed blobs or their exact strip.
+        // admitted commit with the publish transform applied (inline test
+        // modules stripped, unpublished comments blanked; #20334), and the
+        // archive inventory below accepts only committed blobs or their exact
+        // transform.
         let stage = publish_stage_for(&source, owned_root)?;
         let workspace = stage.as_deref().unwrap_or_else(|| source.root());
         let manifest = workspace.join("Cargo.toml");
@@ -945,7 +947,7 @@ impl InstalledCandidate {
             "executable_sha256": format!("{:x}", Sha256::digest(&self.executable_bytes)),
             "archive": self.archive.path, "executable": self.binary,
             "archive_source": archive_source,
-            "archive_entry_contract": "ordinary product archive entries are committed blobs, or under the stripped source root exactly the inline-test strip of one; product dirty Cargo VCS evidence requires the stage marker naming the admitted commit and the exact strip; companions outside the strip root retain committed ordinary bytes and no marker or strip evidence even when the shared workspace is dirty",
+            "archive_entry_contract": "ordinary product archive entries are committed blobs, or under the stripped source root exactly the publish-stage transform of one (inline tests stripped, unpublished comments blanked); product dirty Cargo VCS evidence requires the stage marker naming the admitted commit and the exact transform; companions outside the strip root retain committed ordinary bytes and no marker or strip evidence even when the shared workspace is dirty",
             "installed_executable": self.installed_binary,
             "compiler_artifact": self.producer.artifact,
             "compiler_installed_bytes_equal_at_capture": true,
@@ -1164,8 +1166,9 @@ fn last_stderr_line(stderr: &[u8]) -> Option<String> {
     Some(line.chars().skip(skip).collect())
 }
 
-/// Stage the admitted commit for packaging when its stripped source root holds
-/// inline test modules; otherwise package the admitted checkout itself.
+/// Stage the admitted commit for packaging when the publish transform changes
+/// a file under its stripped source root; otherwise package the admitted
+/// checkout itself.
 fn publish_stage_for(
     source: &AdmittedSource,
     owned_root: &Path,
@@ -1178,16 +1181,16 @@ fn publish_stage_for(
         }
         let text = std::str::from_utf8(blob)
             .map_err(|error| format!("committed {path} is not UTF-8: {error}"))?;
-        let stripped = crate::publish_stage::strip_inline_test_modules(text)
+        let stripped = crate::publish_stage::publish_transform(text)
             .map_err(|error| format!("committed {path}: {error}"))?;
-        strippable |= stripped.modules > 0;
+        strippable |= stripped.changed();
     }
     if !strippable {
         return Ok(None);
     }
     if source.package_prefix() != "crates/ripr/" {
         return Err(format!(
-            "inline test modules under {root} belong to a package outside crates/ripr/"
+            "publish-transform changes under {root} belong to a package outside crates/ripr/"
         ));
     }
     let stage = owned_root.join("publish-stage");
@@ -1554,17 +1557,17 @@ impl<'a> ArchiveRules<'a> {
         self.package_prefix.is_empty() || strip_root.starts_with(self.package_prefix)
     }
 
-    /// The publish-stage strip of the committed blob at `committed_path`,
-    /// when it is under the stripped source root and removes a module.
+    /// The publish-stage transform of the committed blob at `committed_path`,
+    /// when it is under the stripped source root and changes the blob.
     fn committed_strip(&self, committed_path: &str) -> Option<String> {
         let root = format!("{}/", crate::publish_stage::STRIPPED_SOURCE_ROOT);
         if !(committed_path.starts_with(&root) && committed_path.ends_with(".rs")) {
             return None;
         }
         let text = std::str::from_utf8(self.committed(committed_path)?).ok()?;
-        crate::publish_stage::strip_inline_test_modules(text)
+        crate::publish_stage::publish_transform(text)
             .ok()
-            .filter(|stripped| stripped.modules > 0)
+            .filter(crate::publish_stage::Stripped::changed)
             .map(|stripped| stripped.text)
     }
 }

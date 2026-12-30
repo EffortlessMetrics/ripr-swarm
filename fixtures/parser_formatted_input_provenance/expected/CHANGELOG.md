@@ -452,7 +452,7 @@ Updated:
 ## Pending — parser_formatted_input_provenance (36)
 
 Reason:
-RIPR-SPEC-0158: the unresolved-boundary step no longer promises that literal inputs settle it (#20570)
+RIPR-SPEC-0227: a result-side is_some()/is_none() check of a direct parse_note call now observes the changed predicate at smoke strength instead of assertion_not_observing (#21130); no classification changes
 
 Command:
 `cargo xtask goldens bless parser_formatted_input_provenance --reason "..."`

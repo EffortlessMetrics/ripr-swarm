@@ -21,6 +21,7 @@ Linked plan:
 Linked issues:
 
 - #6894 (spot-check completeness compares calibrate's `mutants_total` with its own lists)
+- #21669 (a missed mutant can carry an exposed finding under a strict ambiguous join)
 
 Linked PRs:
 
@@ -37,9 +38,9 @@ Support-tier impact:
 Policy impact:
 
 - Register this spec in `.ripr/traceability.d/RIPR-SPEC-0456.toml`.
-- No schema version bump. No new wire shape: the spot-check receipt stays
-  `ripr-mutation-spot-check-v2`; invalid input is refused before a receipt is
-  written.
+- The receipt stays `ripr-mutation-spot-check-v2`. New diff reports add a
+  separate `best_class` diagnostic and a nullable class on each diff audit
+  row. Invalid input is refused before a receipt is written.
 
 ## Problem
 
@@ -77,6 +78,27 @@ The population gate runs after calibration parsing and before optional
 `--rust-diff-mode` mutant replay and report construction. Invalid input must
 not incur the diff-mode checks for a receipt that cannot be written.
 
+### Rule 4: strict and best-class views share one population
+
+Rust diff mode and the shared Stryker, mutmut and cosmic-ray diff join keep
+the strict verdict, owner, exclusions and agreement scores. Separately count
+each caught or missed mutant with a complete analysis once under the first
+recognized class found on its mutated lines in the same file. The diagnostic
+order is `exposed`, `weakly_exposed`, `infection_unknown`,
+`propagation_unknown`, `static_unknown`, `reachable_unrevealed`,
+`no_static_path`. Multiple owners or repeated finding rows cannot increase
+the count. A Python transitive reach limitation still precludes a
+`no_static_path` reading. Missing, incomplete and unrecognized readings
+remain outside the class table. Both views account for every located
+record through their counts and exclusions.
+
+The missed share among mutants carrying any `exposed` finding divides the
+missed count in that row by its caught plus missed counts. A zero denominator
+gives no rate. Separately count records with the normalized mutation-tool
+outcome `missed` in that section, including those with no class. A mutmut
+edit with an `unlocatable_*` outcome remains excluded. Class selection
+changes no strict score, claim family, Rust span join or recall denominator.
+
 ## Required Evidence
 
 - An exact one-record population is admitted through the same production
@@ -87,13 +109,17 @@ not incur the diff-mode checks for a receipt that cannot be written.
 - A duplicate merged by calibration is refused with both counts.
 - A same-count substituted population is refused and names the missing and
   unexpected mutant.
+- The four diff routes exercise report construction using producer inputs.
+  A mixed missed mutant stays ambiguous in strict scoring and contributes
+  once to both the numerator and denominator of the exposed row.
 
 ## Non-Goals
 
 - Changing calibration import or duplicate-merge semantics; ambiguity remains
   fail-closed at this consumer.
 - Changing cargo-mutants execution, mutation semantics, corpus population,
-  dispositions, verdict families, score thresholds or receipt schema.
+  strict dispositions, verdict families or score thresholds, apart from
+  the `feature_disabled` outcome below.
 - Treating unsupported or unscoreable mutants as absent: they remain classified
   records when the calibration carries them.
 
@@ -110,7 +136,31 @@ not incur the diff-mode checks for a receipt that cannot be written.
    refusal names the missing expected mutant and the unexpected classified
    mutant.
 
+## Mutants the run did not compile (#20627)
+
+cargo-mutants reports a mutant under a disabled cargo feature as missed,
+because the change is never built. The harness reads the features from the
+`cargo` command cargo-mutants recorded and from the package manifest, and the
+`cfg` predicates on the mutated code, on its file and on the `mod` items that
+load the file. When one of them is false, the mutant's outcome becomes
+`feature_disabled`: it stays a classified record, a pairing that would have
+been scored becomes `unscoreable_outcome`, and diff mode and the pilot section
+read the same outcome. Each repository entry reports `feature_disabled_mutants`
+with a count and the predicates.
+
+The recorded outcome stands when the feature set cannot be read (no recorded
+command, `--workspace` or several packages, or a path or workspace
+dev-dependency that may turn a feature on), when `--all-features` was used, and
+for any `cfg` that features do not decide.
+
 ## Test Mapping
+
+- `xtask/src/reports/mutation_spot_check/tests/best_class_report.rs` exercises
+  rule 4, including duplicate findings, distinct mutants on one line,
+  missing diffs, unknowns, incomplete analysis and empty denominators.
+- `xtask/src/reports/mutation_spot_check/feature_gate/tests.rs`: gated items,
+  gated files and nested modules, the feature flags of the recorded command,
+  and the cases that keep the recorded outcome.
 
 - `xtask/src/reports/mutation_spot_check.rs::tests::spot_check_repo_rejects_an_incomplete_mutants_json_population`:
   the production caller refuses example 2 and admits example 1.
@@ -121,6 +171,11 @@ not incur the diff-mode checks for a receipt that cannot be written.
 
 ## Implementation Mapping
 
+- `xtask/src/reports/mutation_spot_check/synthetic_diff.rs` retains the
+  selected class on ambiguous joins. `best_class.rs` owns the diagnostic
+  order, counts and Markdown.
+- `xtask/src/reports/mutation_spot_check/feature_gate.rs`: the
+  `feature_disabled` outcome.
 - `xtask/src/reports/mutation_spot_check.rs`:
   `classify_complete_records`, `require_mutant_population_complete`,
   `mutant_names`, and the `spot_check_repo` admission call before optional

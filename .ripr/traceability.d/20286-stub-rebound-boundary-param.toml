@@ -1,0 +1,6 @@
+# A boundary stub writes no parameter value when the compared name was rebound, mutated or names a body-local constant before the comparison (#20286).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/analysis/test_stub/tests.rs::boundary_input_needs_the_parameter_itself_at_the_comparison",
+]

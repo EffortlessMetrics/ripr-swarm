@@ -44,7 +44,7 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
         "DONE",
         "STOP and report",
         "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
@@ -60,6 +60,51 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
         !AGENT_BLOCK.contains("with `gaps=0`") && !AGENT_BLOCK.contains("Analyzer limit"),
         "a STOP rule keyed on gaps=0 or human-only wording came back (#17745)"
     );
+}
+
+/// #20247: the block asks for the value the change is meant to produce and
+/// says to stop when the code returns something else. "What the changed code
+/// does now" had an agent copy a wrong boundary into a passing test, and the
+/// only guard was another test failing, which is unlikely on the lines ripr
+/// reports: no test appears to check them.
+#[test]
+fn block_asks_for_the_intended_value_and_stops_on_a_mismatch() {
+    for needle in [
+        "pinning what the change is meant to do",
+        "not copied from a run",
+        "does not intend, or another test fails, STOP and report it",
+        "STOP and report it",
+        "do not pin it",
+    ] {
+        assert!(AGENT_BLOCK.contains(needle), "block lost {needle:?}");
+    }
+    assert!(
+        !AGENT_BLOCK.contains("does now"),
+        "the block asks for whatever the changed code returns again"
+    );
+    for languages in [
+        AgentLanguages {
+            rust: false,
+            python: true,
+            ..AgentLanguages::RUST
+        },
+        AgentLanguages {
+            rust: false,
+            typescript: true,
+            ..AgentLanguages::RUST
+        },
+    ] {
+        let block = languages.block();
+        for needle in [
+            "Pin what the change is meant to do",
+            "not copied from a run",
+            "returns a value the change does not intend",
+            "STOP and report it, do not pin it",
+        ] {
+            assert!(block.contains(needle), "preview block lost {needle:?}");
+        }
+        assert!(!block.contains("does now"), "{block}");
+    }
 }
 
 #[test]
@@ -344,14 +389,17 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
         "a missing `verify=` line",
         "empty scope, no changed behavior, partial analysis",
         "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
         "`unanalyzed=`: `git add -N` a file only if your change needs it",
         "Never force-add ignored generated files.",
         "the change may be unintended",
-        "after 3 exact-assert tests",
+        "after one more exact-assert test, or after your third `ripr check`",
+        // #20723: agents ran 3 to 5 checks; tests first and a stated run budget cut that to 2.
+        "2 `ripr check` runs in total is normal, 3 is the limit",
+        "DETAIL  Optional, most gaps do not need it.",
         "exits 2 or 3",
         "same root, `--base` and `--worktree` on the saved source",
     ] {
@@ -670,4 +718,56 @@ fn parse_accepts_each_target_all_and_dedups() -> Result<(), String> {
         .ok_or("unknown target must be refused")?;
     assert!(err.contains("copilot") && err.contains("cursor"), "{err}");
     Ok(())
+}
+
+/// #20570: on ten well-tested projects the existing tests already failed on
+/// every seeded edit, yet the block had the agent write a test before it ran
+/// them. Every variant runs the suite before the loop starts.
+#[test]
+fn every_block_runs_the_existing_tests_before_the_loop() {
+    for block in [
+        AGENT_BLOCK.to_string(),
+        AgentLanguages {
+            rust: false,
+            python: true,
+            ..AgentLanguages::RUST
+        }
+        .block(),
+        AgentLanguages {
+            rust: false,
+            typescript: true,
+            ..AgentLanguages::RUST
+        }
+        .block(),
+    ] {
+        let before_loop = block.split("Loop (max").next().unwrap_or("");
+        assert!(
+            before_loop.contains("on the change first: a test that fails already notices it"),
+            "{block}"
+        );
+    }
+    // A mixed project keeps the Rust block, whose step runs only `cargo test`;
+    // the preview note names its own tests.
+    for mixed in [
+        AgentLanguages {
+            python: true,
+            ..AgentLanguages::RUST
+        },
+        AgentLanguages {
+            typescript: true,
+            ..AgentLanguages::RUST
+        },
+    ] {
+        let block = mixed.block();
+        let note = block
+            .split("Python/TypeScript files here are a preview")
+            .nth(1)
+            .unwrap_or("");
+        assert!(
+            note.contains(
+                "run the Python/TypeScript tests on the change too: a test that fails already"
+            ),
+            "{block}"
+        );
+    }
 }

@@ -114,15 +114,24 @@ const OPERATORS: [OperatorTrait; 24] = [
 ];
 
 /// The operator reading of an owner.
-pub(super) struct OperatorOwner<'a> {
+pub(in crate::analysis) struct OperatorOwner<'a> {
     /// Self type of the operator impl (`Money`).
     impl_type: &'a str,
-    token: &'static str,
+    pub(in crate::analysis) token: &'static str,
     unary: bool,
     access: Option<IndexAccess>,
     /// File-level refusals are the same for every test of the owner's file,
     /// so they are computed once per owner on first use.
     file_level_clear: std::cell::OnceCell<bool>,
+}
+
+/// The token of a standard binary operator trait method (`add` -> `+`), when
+/// `method` names one.
+pub(in crate::analysis) fn binary_std_operator_token(method: &str) -> Option<&'static str> {
+    OPERATORS
+        .iter()
+        .find(|row| !row.unary && row.method == method)
+        .map(|row| row.token)
 }
 
 /// The operator trait `trait_ty` names (`Add`, `Add<Money>`, `std::ops::Add`),
@@ -153,7 +162,7 @@ fn shape(owner: &FunctionSummary) -> Option<(&'static OperatorTrait, &str)> {
 
 /// The operator reading of `owner`, or `None` when it is not the method of a
 /// plain impl of a standard operator trait that is the type's only impl of it.
-pub(super) fn operator_owner<'a>(
+pub(in crate::analysis) fn operator_owner<'a>(
     owner: &'a FunctionSummary,
     index: &RustIndex,
 ) -> Option<OperatorOwner<'a>> {
