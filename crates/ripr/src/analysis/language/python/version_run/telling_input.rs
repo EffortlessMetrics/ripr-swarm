@@ -18,6 +18,11 @@ const MAX_STARTS: usize = 8;
 const MAX_RUNS: usize = 600;
 /// Calls that may give no answer: a loop that never ends costs a whole run.
 const MAX_UNREAD: usize = 60;
+/// Steps of all runs together for an edit of several lines, which share them:
+/// each line is its own search. A line edited alone has no such limit.
+const MAX_STEPS: usize = 2_000_000;
+/// Literals taken from the changed lines, more than `MAX_RUNS` can try.
+const MAX_LITERALS: usize = 400;
 /// Lists inside lists that are varied.
 const MAX_DEPTH: usize = 3;
 /// The longest input or value a message shows.
@@ -31,6 +36,28 @@ pub(super) struct TellingInput {
     pub(super) results: String,
 }
 
+/// What one version does with an input.
+enum Answer {
+    Value(Value),
+    Raised(String),
+}
+
+impl Answer {
+    fn verb(&self) -> &'static str {
+        match self {
+            Self::Value(_) => "returns",
+            Self::Raised(_) => "raises",
+        }
+    }
+
+    fn text(&self) -> Option<String> {
+        match self {
+            Self::Value(value) => value.repr(),
+            Self::Raised(name) => Some(name.clone()),
+        }
+    }
+}
+
 pub(super) fn telling_input(
     owner: &PythonOwner,
     (old, new): (&Module<'_>, &Module<'_>),
@@ -40,6 +67,11 @@ pub(super) fn telling_input(
     let literals = literals(changed_lines);
     let mut runs = 0;
     let mut unread = 0;
+    // The old line and the new one.
+    let mut steps = match changed_lines.len() {
+        0..=2 => usize::MAX,
+        lines => MAX_STEPS / lines,
+    };
     for (positional, keywords) in given.iter().take(MAX_STARTS) {
         for at in 0..positional.len() + keywords.len() {
             let (name, tested) = match at.checked_sub(positional.len()) {
@@ -59,20 +91,45 @@ pub(super) fn telling_input(
                     None => *positional.get_mut(at)? = value.clone(),
                     Some(at) => keywords.get_mut(at)?.1 = value.clone(),
                 }
-                let answer = |module| {
-                    Run::new(module).call(&owner.name, positional.clone(), keywords.clone())
+                let mut answer = |module| {
+                    let mut run = Run::new(module);
+                    let value = run.call(&owner.name, positional.clone(), keywords.clone());
+                    steps = steps.saturating_sub(run.steps);
+                    match (value, run.raised) {
+                        (Some(value), _) => Some(Answer::Value(value)),
+                        (None, Some(raised)) => Some(Answer::Raised(raised.name)),
+                        (None, None) => None,
+                    }
                 };
-                let (Some(before), Some(after)) = (answer(old), answer(new)) else {
+                let answers = (answer(old), answer(new));
+                if steps == 0 {
+                    return None;
+                }
+                let (Some(before), Some(after)) = answers else {
                     unread += 1;
                     if unread > MAX_UNREAD {
                         return None;
                     }
                     continue;
                 };
-                if before.equals(&after) != Some(false) {
+                let apart = match (&before, &after) {
+                    (Answer::Value(before), Answer::Value(after)) => {
+                        before.equals(after) == Some(false)
+                    }
+                    (Answer::Raised(before), Answer::Raised(after)) => before != after,
+                    _ => true,
+                };
+                if !apart {
                     continue;
                 }
-                let texts = (value.repr(), before.repr(), after.repr(), {
+                let (verb, then) = (before.verb(), after.verb());
+                // `returns 1 with the old line and 2 with the new one`.
+                let then = if verb == then {
+                    String::new()
+                } else {
+                    format!("{then} ")
+                };
+                let texts = (value.repr(), before.text(), after.text(), {
                     let mut given = Vec::new();
                     given.extend(positional.iter().map(Value::repr));
                     given.extend(
@@ -95,7 +152,7 @@ pub(super) fn telling_input(
                 return Some(TellingInput {
                     input: format!("{name} == {value}"),
                     results: format!(
-                        "`{call}` returns `{before}` with the old line and `{after}` with the new one"
+                        "`{call}` {verb} `{before}` with the old line and {then}`{after}` with the new one"
                     ),
                 });
             }
@@ -109,8 +166,8 @@ fn literals(lines: &[&str]) -> Vec<Value> {
     let mut found: Vec<Value> = Vec::new();
     for (token, _) in lines
         .iter()
-        .flat_map(|line| lex(line, Mode::Module))
-        .flatten()
+        // Inside an open bracket the lexer repeats its error for ever.
+        .flat_map(|line| lex(line, Mode::Module).map_while(Result::ok))
     {
         let value = match token {
             Tok::Int { value } => value.to_string().parse().ok().map(Value::Int),
@@ -124,6 +181,9 @@ fn literals(lines: &[&str]) -> Vec<Value> {
             && found.iter().all(|known| known.equals(&value) != Some(true))
         {
             found.push(value);
+            if found.len() == MAX_LITERALS {
+                break;
+            }
         }
     }
     found
@@ -256,17 +316,24 @@ fn lists(items: &[Value], literals: &[Value], depth: usize) -> Vec<Vec<Value>> {
     let mut lists = vec![Vec::new()];
     if let Some(first) = items.first() {
         let others = nearby(first, literals, depth);
-        lists.push([items, std::slice::from_ref(first)].concat());
-        lists.extend(others.iter().map(|other| vec![other.clone()]));
+        let around = |before: &[Value], after: &[Value]| [before, after].concat();
+        lists.push(around(items, std::slice::from_ref(first)));
+        // No more than all runs together could try.
         lists.extend(
             others
                 .iter()
-                .map(|other| [items, std::slice::from_ref(other)].concat()),
-        );
-        lists.extend(
-            others
-                .iter()
-                .map(|other| [std::slice::from_ref(other), items].concat()),
+                .map(|other| vec![other.clone()])
+                .chain(
+                    others
+                        .iter()
+                        .map(|other| around(items, std::slice::from_ref(other))),
+                )
+                .chain(
+                    others
+                        .iter()
+                        .map(|other| around(std::slice::from_ref(other), items)),
+                )
+                .take(MAX_RUNS),
         );
     }
     let mut reversed = items.to_vec();

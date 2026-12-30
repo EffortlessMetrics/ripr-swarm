@@ -7,23 +7,29 @@
 //! gives it a test's calls.
 //!
 //! Everything outside the model is `None`: a loop, a comprehension, `try`,
-//! `with`, `raise`, an attribute, an import, a write to anything but a local
+//! `with`, an attribute, an import, a write to anything but a local
 //! name, and any operation whose result here could differ from Python's.
 //! Values cannot be changed in place, so two names for one list are no
 //! concern. Text is ASCII, where Python's case and whitespace rules agree
 //! with Rust's.
 
+use super::module_callees::own_scope_expressions;
 use super::module_constants::{ModuleBindingFacts, body_bound_names, walk_expr};
 use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod builtins;
 mod equal_answers;
+mod raised;
 mod telling_input;
+mod unnoticed;
 mod witness;
 
 pub(super) use equal_answers::{equal_answers, forwarded_answers_alike};
 pub(super) use witness::WitnessSite;
+
+// The checks of a test, beside the answers of its calls.
+pub(super) use unnoticed::unnoticed_edit;
 
 /// Expressions and statements one version may run for one test.
 const STEP_LIMIT: usize = 20_000;
@@ -120,8 +126,25 @@ impl Value {
                     return Some(false);
                 }
                 let mut same = true;
-                for (key, value) in left {
-                    same &= match entry(right, key)? {
+                let mut held_by_key = None;
+                for ((key, value), beside) in left.iter().zip(right) {
+                    // Most dicts keep their order, and no key is held twice.
+                    // Only a dict in another order is worth an index.
+                    let held = if key.equals(&beside.0) == Some(true) {
+                        Some(&beside.1)
+                    } else {
+                        let index = match &mut held_by_key {
+                            Some(index) => index,
+                            None => held_by_key.insert(
+                                right
+                                    .iter()
+                                    .map(|(key, value)| Some((Key::of(key)?, value)))
+                                    .collect::<Option<BTreeMap<_, _>>>()?,
+                            ),
+                        };
+                        index.get(&Key::of(key)?).copied()
+                    };
+                    same &= match held {
                         Some(held) => held.equals(value)?,
                         None => false,
                     };
@@ -150,7 +173,7 @@ impl Value {
             Self::Int(value) => value.to_string(),
             Self::Float(value) => float_text(*value)?,
             Self::Str(text) => {
-                if text.contains(['\'', '\\', '\n', '\t', '\r']) {
+                if text.contains(|sign: char| matches!(sign, '\'' | '\\') || sign.is_control()) {
                     return None;
                 }
                 format!("'{text}'")
@@ -180,6 +203,58 @@ impl Value {
 /// `repr` of a float written without an exponent.
 fn float_text(value: f64) -> Option<String> {
     (value == 0.0 || (1e-4..1e15).contains(&value.abs())).then(|| format!("{value:?}"))
+}
+
+/// Whether evaluating the expression makes its function a generator. The
+/// defaults of a lambda are evaluated where it is written.
+fn yields(expression: &Expr) -> bool {
+    match expression {
+        Expr::Yield(_) | Expr::YieldFrom(_) => true,
+        Expr::Lambda(lambda) => {
+            let arguments = &lambda.args;
+            let mut found = false;
+            arguments
+                .posonlyargs
+                .iter()
+                .chain(&arguments.args)
+                .chain(&arguments.kwonlyargs)
+                .filter_map(|argument| argument.default.as_deref())
+                .for_each(|default| walk_expr(default, &mut |inner| found |= yields(inner)));
+            found
+        }
+        _ => false,
+    }
+}
+
+/// A key of a dict literal. Two keys Python takes for one (`1`, `1.0`, `True`)
+/// are equal here too, so a long table needs no comparison of every pair.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    None,
+    Text(String),
+    Whole(i128),
+    /// The bits of a number with a fraction, or beyond `i128`.
+    Float(u64),
+}
+
+impl Key {
+    /// `None` for a list, a tuple or a dict.
+    fn of(value: &Value) -> Option<Self> {
+        match value {
+            Value::None => Some(Self::None),
+            Value::Bool(value) => Some(Self::Whole(i128::from(*value))),
+            Value::Int(value) => Some(Self::Whole(*value)),
+            Value::Float(value)
+                if value.fract() == 0.0
+                    && (i128::MIN as f64..-(i128::MIN as f64)).contains(value) =>
+            {
+                Some(Self::Whole(*value as i128))
+            }
+            Value::Float(value) => Some(Self::Float(value.to_bits())),
+            Value::Str(text) => Some(Self::Text(text.clone())),
+            Value::List(_) | Value::Tuple(_) | Value::Dict(_) => None,
+        }
+    }
 }
 
 /// The value `key` holds, after comparing it with every key. Python raises for
@@ -281,6 +356,10 @@ struct Run<'m, 'a> {
     /// The constants, functions and built-ins read so far; the caller asks
     /// whether a test changes one.
     read: BTreeSet<String>,
+    /// What a test's own code may call besides; `None` for the function's.
+    test: Option<unnoticed::Calls<'m, 'a>>,
+    /// The error that ended the run.
+    raised: Option<raised::Raised>,
 }
 
 impl<'m, 'a> Run<'m, 'a> {
@@ -292,6 +371,8 @@ impl<'m, 'a> Run<'m, 'a> {
             nesting: 0,
             copied: 0,
             read: BTreeSet::new(),
+            test: None,
+            raised: None,
         }
     }
 
@@ -310,6 +391,14 @@ impl<'m, 'a> Run<'m, 'a> {
         let function = *self.module.functions.get(name)?;
         let arguments = &function.args;
         if arguments.vararg.is_some() || arguments.kwarg.is_some() || self.calls >= MAX_CALLS {
+            return None;
+        }
+        // A `yield` anywhere makes every call return a generator.
+        let mut generator = false;
+        own_scope_expressions(&function.body, &mut |expression| {
+            generator |= yields(expression);
+        });
+        if generator {
             return None;
         }
         let mut names = Names::new();
@@ -406,6 +495,10 @@ impl<'m, 'a> Run<'m, 'a> {
                     };
                 }
                 Stmt::Pass(_) => {}
+                Stmt::Raise(raise) => {
+                    self.raise(raise, names, locals);
+                    return None;
+                }
                 _ => return None,
             }
         }
@@ -469,11 +562,10 @@ impl<'m, 'a> Run<'m, 'a> {
             Expr::Tuple(tuple) => self.values(&tuple.elts, names).map(Value::Tuple),
             Expr::Dict(dict) => {
                 let mut entries: Vec<(Value, Value)> = Vec::new();
+                let mut seen = BTreeSet::new();
                 for (key, value) in dict.keys.iter().zip(&dict.values) {
                     let key = self.value(key.as_ref()?, names)?;
-                    if matches!(key, Value::List(_) | Value::Dict(_) | Value::Tuple(_))
-                        || entry(&entries, &key)?.is_some()
-                    {
+                    if !seen.insert(Key::of(&key)?) {
                         return None;
                     }
                     let value = self.value(value, names)?;
@@ -515,6 +607,9 @@ impl<'m, 'a> Run<'m, 'a> {
                 builtins::arithmetic(&binary.op, left, right)
             }
             Expr::Compare(compare) => {
+                if let Some(same) = self.compared_type(compare, names)? {
+                    return Some(Value::Bool(same));
+                }
                 let mut left = self.value(&compare.left, names)?;
                 for (op, right) in compare.ops.iter().zip(&compare.comparators) {
                     // `in {1, 2}`: a set is read only where it is searched.
@@ -582,7 +677,10 @@ impl<'m, 'a> Run<'m, 'a> {
                     }
                 }
             }
-            Expr::Call(call) => self.call_expression(call, names),
+            Expr::Call(call) => match self.test_call(call, names)? {
+                Some(value) => Some(value),
+                None => self.call_expression(call, names),
+            },
             _ => None,
         }
     }

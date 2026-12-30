@@ -204,8 +204,8 @@ fn an_owner_body_the_reading_cannot_follow_keeps_its_verdict() -> Result<(), Str
         (
             "a shared element that is a call",
             &[
-                "        return [\"gold\", abs(n)]",
-                "    return [\"base\", abs(n)]",
+                "        return [\"gold\", ord(chr(n))]",
+                "    return [\"base\", ord(chr(n))]",
             ],
             "assert tier(5)[1] == 5",
         ),

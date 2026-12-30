@@ -513,6 +513,15 @@ fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
             "eligible(10)\n    assert eligible(20) == True",
             Some("test_split"),
         ),
+        // On one line too: the test passes on both versions (#22250).
+        (
+            "eligible(10); assert eligible(20) == True",
+            Some("test_split"),
+        ),
+        (
+            "eligible(10); eligible(15)\n    assert eligible(20) == True",
+            Some("test_split"),
+        ),
         ("assert eligible(20) == True", Some("test_split")),
     ] {
         let finding = python_boundary_finding(&format!("def test_split():\n    {body}\n"), None)?;

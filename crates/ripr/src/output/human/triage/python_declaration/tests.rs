@@ -1,7 +1,10 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
 use super::is_python_declaration;
 use crate::config::RiprConfig;
-use crate::domain::{ExposureClass, Finding, LanguageId, LanguageStatus, SourceLocation};
+use crate::domain::{
+    ExposureClass, Finding, LanguageId, LanguageStatus, ProbeFamily, SourceCurrentness,
+    SourceLocation, SymbolId,
+};
 use crate::output::human::triage::select_human_triage;
 use crate::output::human::triage::tests::{test_finding, test_output};
 
@@ -101,4 +104,27 @@ fn another_language_is_not_read_as_python() {
     finding.language = Some(LanguageId::TypeScript);
 
     assert!(!is_python_declaration(&finding));
+}
+
+#[test]
+fn a_changed_raise_comes_before_the_message_it_shows() {
+    let pair = |message: &str, raise: &str| {
+        let mut found = vec![python(4, "function", message), python(5, "function", raise)];
+        for finding in &mut found {
+            finding.class = ExposureClass::WeaklyExposed;
+            finding.source_currentness = SourceCurrentness::CandidateCurrent;
+            finding.probe.owner = Some(SymbolId("python:app/core.py::area".to_string()));
+        }
+        found[1].probe.family = ProbeFamily::ErrorPath;
+        found
+    };
+    let message = "    msg = \"width is below zero\"";
+    assert_eq!(selected(pair(message, "    raise TypeError(msg)")), Some(5));
+    // The `raise` shows another value, or the line sets no plain local.
+    for (line, raise) in [
+        (message, "    raise TypeError(other_msg)"),
+        ("    if msg == \"strict\":", "    raise TypeError(msg)"),
+    ] {
+        assert_eq!(selected(pair(line, raise)), Some(4), "{line} / {raise}");
+    }
 }

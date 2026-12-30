@@ -2405,6 +2405,7 @@ fn classify_change_for_owner_inner<'a>(
         })
         .flatten();
     let mut term_downgraded = false;
+    let mut asks_for_check = false;
     // Guarded-arm activation gate (#7392): a return-value change inside a
     // guarding `if` arm executes only when the guarding comparisons accept a
     // call's inputs. When every strong related call provably fails the guard,
@@ -2904,6 +2905,29 @@ fn classify_change_for_owner_inner<'a>(
             old_line_text: old_line_text?,
         };
         super::version_run::equal_answers(owner, site, &related_candidates, (owners, all_tests))
+    });
+    // #22250: a test may call the function with an input that tells the
+    // versions apart and check something the result does not decide.
+    let inactive_term = inactive_term.or_else(|| {
+        if static_limit.is_some()
+            || boundary_gap.is_some()
+            || guarded_arm_gap.is_some()
+            || unvaried_table.is_some()
+            || band_gap.is_some()
+            || strongest_strength < OracleStrength::Strong.rank()
+            // `x >= 3` made `x > 2`: the boundary rule asks for the bound.
+            || old_line_text
+                .is_some_and(|old| super::boundary::integer_equivalent_rewrite(line_text, old))
+        {
+            return None;
+        }
+        super::version_run::unnoticed_edit(
+            owner,
+            (no_behavior.old_source?, owner_source?),
+            line,
+            &related_candidates,
+            (owners, all_tests),
+        )
     });
     // #9226: an integer-literal edit on a line the imported-symbol limit would
     // abstain on. The callee is not evaluated, so a strong exact oracle that
@@ -3640,14 +3664,22 @@ fn classify_change_for_owner_inner<'a>(
         && let Some(term) = &inactive_term
     {
         term_downgraded = true;
+        asks_for_check = term.unchecked;
         (
             ExposureClass::WeaklyExposed,
             StageState::Yes,
             StageState::Yes,
             StageState::Weak,
             vec![format!(
-                "A strong Python oracle reaches `{}`, but {}. Add a test input where `{}`.",
-                owner.name, term.reason, term.discriminator,
+                "A strong Python oracle reaches `{}`, but {}. {} `{}`.",
+                owner.name,
+                term.reason,
+                if term.unchecked {
+                    "Assert"
+                } else {
+                    "Add a test input where"
+                },
+                term.discriminator,
             )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
@@ -4977,6 +5009,16 @@ fn classify_change_for_owner_inner<'a>(
         },
         alignment_prep,
     );
+    // #22250: this row's test lacks the input, but another test passes it. The
+    // finding asks for a check, which is no boundary an input can reach.
+    if asks_for_check {
+        for row in related
+            .iter_mut()
+            .filter(|row| row.miss == Some(crate::domain::RelatedTestMiss::MissingInput))
+        {
+            row.miss_support = None;
+        }
+    }
     // The rows just said which strong assertion ripr could not judge. The
     // reason must not claim that same assertion misses the output (#22151).
     if missing.first() == Some(&output_not_observed_missing(owner))

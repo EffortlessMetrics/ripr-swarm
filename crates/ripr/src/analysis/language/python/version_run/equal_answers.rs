@@ -79,6 +79,7 @@ pub(in super::super) fn equal_answers(
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     observed_values.dedup();
     Some(PythonTermEvidence {
+        unchecked: false,
         discriminator: telling.input,
         observed_values,
         reason: format!(
@@ -599,7 +600,7 @@ fn compared(body: &[Stmt]) -> BTreeSet<usize> {
 }
 
 /// `self.assertEqual(...)` and its kind.
-fn asserts(call: &ast::ExprCall) -> bool {
+pub(super) fn asserts(call: &ast::ExprCall) -> bool {
     matches!(call.func.as_ref(), Expr::Attribute(method)
         if method.attr.as_str().starts_with("assert")
             && matches!(method.value.as_ref(), Expr::Name(name) if name.id.as_str() == "self"))

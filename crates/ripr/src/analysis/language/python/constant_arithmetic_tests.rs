@@ -313,20 +313,6 @@ fn interpolation_shapes_the_rule_cannot_decide_keep_exposed() -> Result<(), Stri
 #[test]
 fn shapes_the_evaluator_cannot_decide_keep_the_exposed_verdict() -> Result<(), String> {
     let cases: &[(&str, &str, &str, &str)] = &[
-        // A module constant the expression reads.
-        (
-            "K = 2\n\n\ndef f(a):\n    return a * 2 + K\n",
-            "    return a * 3 + K",
-            "f",
-            "    assert f(0) == 2\n",
-        ),
-        // A call the evaluator does not model.
-        (
-            "def f(a):\n    return abs(a * 2)\n",
-            "    return abs(a * 3)",
-            "f",
-            "    assert f(0) == 0\n",
-        ),
         // `2` and `2.0` are equal but print differently.
         (
             "def f(a):\n    return a * 2\n",
@@ -341,26 +327,12 @@ fn shapes_the_evaluator_cannot_decide_keep_the_exposed_verdict() -> Result<(), S
             "f",
             "    assert f(1) == 0\n",
         ),
-        // The parameter is rebound before the changed line.
-        (
-            "def f(a):\n    a = a + 1\n    return a * 2\n",
-            "    return a * 3",
-            "f",
-            "    assert f(-1) == 0\n",
-        ),
         // The old version raises for the test input.
         (
             "def f(x):\n    return 10 / (x - 1)\n",
             "    return 10 / (x - 2)",
             "f",
             "    assert f(1) == -10.0\n",
-        ),
-        // A string argument the arithmetic does not model.
-        (
-            "def f(x):\n    return x * 2\n",
-            "    return x * 3",
-            "f",
-            "    assert f(\"\") == \"\"\n",
         ),
         // A recursive owner can pass the line a value no test spells.
         (
@@ -377,7 +349,44 @@ fn shapes_the_evaluator_cannot_decide_keep_the_exposed_verdict() -> Result<(), S
             "    assert f(1) == 3\n",
         ),
     ];
-    for (source, new_line, name, asserts) in cases {
+    // The tests of these rows pass with the old and the new code, and ripr
+    // runs them whole to see that (#22250).
+    let unnoticed: &[(&str, &str, &str, &str)] = &[
+        // A module constant the expression reads.
+        (
+            "K = 2\n\n\ndef f(a):\n    return a * 2 + K\n",
+            "    return a * 3 + K",
+            "f",
+            "    assert f(0) == 2\n",
+        ),
+        // A call the evaluator does not model.
+        (
+            "def f(a):\n    return abs(a * 2)\n",
+            "    return abs(a * 3)",
+            "f",
+            "    assert f(0) == 0\n",
+        ),
+        // The parameter is rebound before the changed line.
+        (
+            "def f(a):\n    a = a + 1\n    return a * 2\n",
+            "    return a * 3",
+            "f",
+            "    assert f(-1) == 0\n",
+        ),
+        // A string argument the arithmetic does not model.
+        (
+            "def f(x):\n    return x * 2\n",
+            "    return x * 3",
+            "f",
+            "    assert f(\"\") == \"\"\n",
+        ),
+    ];
+    let rows = cases.iter().map(|row| (row, ExposureClass::Exposed)).chain(
+        unnoticed
+            .iter()
+            .map(|row| (row, ExposureClass::WeaklyExposed)),
+    );
+    for ((source, new_line, name, asserts), expected) in rows {
         let finding = classify_edit(
             source,
             source
@@ -388,11 +397,7 @@ fn shapes_the_evaluator_cannot_decide_keep_the_exposed_verdict() -> Result<(), S
             new_line,
             &format!("from src.lib import {name}\n\n\ndef test_it():\n{asserts}"),
         )?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{source:?} -> {new_line:?}"
-        );
+        assert_eq!(finding.class, expected, "{source:?} -> {new_line:?}");
     }
     Ok(())
 }
