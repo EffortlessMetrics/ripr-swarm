@@ -1,0 +1,14 @@
+[[behavior]]
+id = "RIPR-SPEC-0369"
+name = "tokio::select! is read at every audited tokio 1.x release"
+spec = "docs/specs/RIPR-SPEC-0369-verus-macro-region-and-verification-prelude-globs.md"
+tests = [
+  "crates/ripr/tests/tokio_select_versions_20595.rs::a_select_of_a_read_tokio_release_leaves_other_assertions_readable",
+  "crates/ripr/tests/tokio_select_versions_20595.rs::a_select_of_a_release_nobody_read_keeps_the_crate_unread",
+]
+code = [
+  "crates/ripr/src/analysis/facts/drop_in.rs",
+]
+metrics = [
+  "unit_test_pass_rate",
+]
