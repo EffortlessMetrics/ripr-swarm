@@ -132,7 +132,7 @@ fn chooses_between_values(initializer: &ast::Expr) -> bool {
     let chooses = |name: Option<ast::NameRef>| {
         name.is_some_and(|name| {
             matches!(
-                name.text().as_ref(),
+                name.text(),
                 "unwrap_or"
                     | "unwrap_or_else"
                     | "unwrap_or_default"
@@ -166,9 +166,10 @@ fn called_name(call: &ast::CallExpr) -> Option<ast::NameRef> {
 }
 
 /// Whether `initializer` calls a workspace function by a name whose function
-/// may change something: a method with `&mut self`, or a free function whose
-/// body calls anything, invokes a macro or holds an `unsafe` block. Calls are
-/// matched by name alone, which only keeps a probe.
+/// may change something: a method with `&mut self`, or any function whose body
+/// calls anything (`self.seen.set(k)` writes through `&self`), invokes a macro
+/// or holds an `unsafe` block. Calls are matched by name alone, which only
+/// keeps a probe.
 fn calls_a_changing_workspace_function(index: &RustIndex, initializer: &ast::Expr) -> bool {
     let mut methods = BTreeSet::new();
     let mut functions = BTreeSet::new();
@@ -184,11 +185,7 @@ fn calls_a_changing_workspace_function(index: &RustIndex, initializer: &ast::Exp
         return false;
     }
     index.functions().iter().any(|function| {
-        let (method, called) = (
-            methods.contains(&function.name),
-            functions.contains(&function.name),
-        );
-        (method || called)
+        (methods.contains(&function.name) || functions.contains(&function.name))
             && owner_tree(function)
                 .and_then(|tree| tree.syntax().descendants().find_map(ast::Fn::cast))
                 .is_none_or(|item| {
@@ -198,7 +195,7 @@ fn calls_a_changing_workspace_function(index: &RustIndex, initializer: &ast::Exp
                         .is_some_and(|receiver| {
                             receiver.amp_token().is_some() && receiver.mut_token().is_some()
                         });
-                    mutable_receiver || (called && may_change_state(&item))
+                    mutable_receiver || may_change_state(&item)
                 })
     })
 }

@@ -196,6 +196,7 @@ fn an_initializer_that_changes_something_else_keeps_the_finding() -> Result<(), 
         ("s: &mut S", "s.bump(2)", true),
         ("s: &mut S", "s.peek(2)", false),
         ("s: &mut S", "S::bump(s, 2)", true),
+        ("s: &S", "s.mark(2)", true),
         // A function that sets a `thread_local`, and one built from plain
         // parts.
         ("_v: u32", "note(2)", true),
@@ -219,7 +220,7 @@ fn an_initializer_that_changes_something_else_keeps_the_finding() -> Result<(), 
     ] {
         let source = |tail: &str| {
             format!(
-                "use std::sync::Mutex;\nuse std::sync::atomic::{{AtomicU32, Ordering}};\n\nfn step(v: &mut u32) -> u32 {{\n    *v += 1;\n    7\n}}\n\nfn same(v: u32) -> u32 {{\n    v\n}}\n\npub struct W(u32);\n\nfn wrapped(v: u32) -> W {{\n    W(v)\n}}\n\nthread_local! {{\n    static LAST: std::cell::Cell<u32> = const {{ std::cell::Cell::new(0) }};\n}}\n\nfn note(v: u32) -> u32 {{\n    LAST.with(|last| last.set(v));\n    7\n}}\n\npub struct S {{\n    n: u32,\n}}\n\nimpl S {{\n    pub fn bump(&mut self, by: u32) -> u32 {{\n        self.n += by;\n        7\n    }}\n\n    pub fn peek(&self, by: u32) -> u32 {{\n        self.n + by\n    }}\n}}\n\npub fn read({parameters}) -> u32 {{\n{tail}}}\n"
+                "use std::sync::Mutex;\nuse std::sync::atomic::{{AtomicU32, Ordering}};\n\nfn step(v: &mut u32) -> u32 {{\n    *v += 1;\n    7\n}}\n\nfn same(v: u32) -> u32 {{\n    v\n}}\n\npub struct W(u32);\n\nfn wrapped(v: u32) -> W {{\n    W(v)\n}}\n\nthread_local! {{\n    static LAST: std::cell::Cell<u32> = const {{ std::cell::Cell::new(0) }};\n}}\n\nfn note(v: u32) -> u32 {{\n    LAST.with(|last| last.set(v));\n    7\n}}\n\npub struct S {{\n    n: u32,\n    seen: std::cell::Cell<u32>,\n}}\n\nimpl S {{\n    pub fn bump(&mut self, by: u32) -> u32 {{\n        self.n += by;\n        7\n    }}\n\n    pub fn peek(&self, by: u32) -> u32 {{\n        self.n + by\n    }}\n\n    pub fn mark(&self, by: u32) -> u32 {{\n        self.seen.set(by);\n        7\n    }}\n}}\n\npub fn read({parameters}) -> u32 {{\n{tail}}}\n"
             )
         };
         let old = "    0\n";
