@@ -136,7 +136,9 @@ mod variant_field_pattern;
 mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
+pub(in crate::analysis) use activation::assertion_call_leaves_before_line;
 pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
+pub(in crate::analysis) use activation::prime_rebound_scans;
 #[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
 pub(in crate::analysis) use activation::{
@@ -173,8 +175,9 @@ pub(in crate::analysis) use binding_return_flow::{
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, adaptor_tail_return_pairing_probe, assertion_is_discriminating,
     every_owner_call_casts_an_argument, has_same_test_boundary_oracle_pairing,
-    observed_owner_call_rows_on_line, same_test_pairing_missing_summary,
-    threshold_move_oracle_pairs, unpaired_return_gate, wrapper_return_boundary_pinned,
+    moved_constant_oracle_pairs, observed_owner_call_rows_on_line,
+    same_test_pairing_missing_summary, threshold_move_oracle_pairs, unpaired_return_gate,
+    wrapper_return_boundary_pinned,
 };
 pub(in crate::analysis) use builder_override::{
     constructor_starts_empty, function_returns_value, getter_plainly_reads,
@@ -391,7 +394,7 @@ pub(in crate::analysis) use reveal::{
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
 };
-pub(in crate::analysis) use reveal::{LineReach, line_reach};
+pub(in crate::analysis) use reveal::{LineReach, callee_for_function, line_reach};
 pub(in crate::analysis) use reveal::{
     MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
     owner_returns_record, predicate_initialized_field,

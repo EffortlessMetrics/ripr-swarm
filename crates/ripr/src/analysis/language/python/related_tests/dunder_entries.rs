@@ -152,6 +152,11 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// Only the value-reference limitation reads this, never a credit gate.
     #[serde(default)]
     pub(in crate::analysis::language::python) literal_setattr_callback: bool,
+    /// For a module-level function: whether code in its file reads an
+    /// attribute of its name (`Encoder().encode` beside `def encode`), so a
+    /// call of the function may run a method of that name (#22526).
+    #[serde(default)]
+    pub(in crate::analysis::language::python) name_read_as_attribute: bool,
     /// For a function owner: the names its own body binds (parameters, locals,
     /// walrus targets). None when unknown, which keeps every consumer closed.
     pub(in crate::analysis::language::python) bound_names: Option<Vec<String>>,
@@ -770,7 +775,7 @@ fn right_atom_end(
     let first = rest.chars().next()?;
     if first.is_ascii_digit() {
         let len = rest
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '.' || ch == '_'))
             .unwrap_or(rest.len());
         return Some(start + len);
     }

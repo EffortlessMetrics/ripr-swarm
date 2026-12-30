@@ -1,0 +1,51 @@
+{
+  "cases": [
+    {
+      "id": "masterminds-semver-less-equal",
+      "repository": "https://github.com/Masterminds/semver",
+      "parent": "fa798760a0f6fea2b75487106bf42a919134d049",
+      "parent_tree": "aa507bc324e34fe5d1183fdffb2f410997aeba30",
+      "head": "f1b17e8202e84e45fcb8cf0b68b49acb2bd7cb16",
+      "head_tree": "6076f6e02b338e989a818763c6de6d87a5a309b5",
+      "license": "MIT",
+      "license_file": "LICENSE.txt",
+      "module": "github.com/Masterminds/semver/v3",
+      "changed_owner": "constraintLessThanEqual",
+      "test": "TestConstraintsCheck",
+      "control": "TestRewriteRange",
+      "coverage_role": "A regression in same-package, table-driven version range checks. The new assertion reaches the same public Constraints.Check route as the existing tests.",
+      "files": [
+        {
+          "path": "change.patch",
+          "bytes": 854,
+          "sha256": "cd3a007e98e334f3af84afcb26a17488abf917cb44c6dbe969748eb633a7d18d"
+        },
+        {
+          "path": "input/LICENSE.txt",
+          "bytes": 1078,
+          "sha256": "2db9097f7b3750c1c9426996d21fe443d339131fb758c2167d2d5fabe8e6cbf9"
+        },
+        {
+          "path": "input/constraints.go",
+          "bytes": 13420,
+          "sha256": "0f7fdb4b61cf226d50addc8a9480a53ef95d104a0b9099721757dd1d07613208"
+        },
+        {
+          "path": "input/constraints_test.go",
+          "bytes": 18932,
+          "sha256": "b940226b8a40b115b5db699e163653c7a2c3040cce2b873cc62b5dc4a13c3723"
+        },
+        {
+          "path": "input/go.mod",
+          "bytes": 49,
+          "sha256": "0c22bf64508de083dc1e895935cffd9188ca546af08244e2f0b7a21e9ea023e4"
+        },
+        {
+          "path": "input/version.go",
+          "bytes": 14892,
+          "sha256": "8bd003b30bb5a4cbd7cc96eb9b38c99fb1eee8920709e9d5dfcbd8a593377fbd"
+        }
+      ]
+    }
+  ]
+}

@@ -51,6 +51,7 @@ use super::probe_shape::{
     canonical_python_gap_for, classify_probe_shape_with_old, python_flow_sink_for,
     python_infection_evidence, python_propagation_evidence,
 };
+use super::raised_response::raised_literal_credits;
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
     cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
@@ -253,6 +254,10 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// module that can replace the imported pytest framework. Only the bounded
     /// class-only exception reading consumes this positive admission fact.
     pub(super) pytest_import_unshadowed: bool,
+    /// The changed line edits one literal of a `raise HTTPException(...)` in a
+    /// route handler, and the workspace scan found a value only that raise can
+    /// answer (`raised_response::raised_literal_edit`, #20407).
+    pub(super) raised_literal: Option<&'a super::raised_response::RaisedLiteralEdit>,
     /// Only the tests that execute this exact module entry line as main.
     pub(super) entry_test_indices: &'a [usize],
     /// The changed line raises a class its module imports plainly, and the
@@ -1088,7 +1093,19 @@ fn classify_change_for_owner_inner<'a>(
                 );
                 if default.is_empty() {
                     let imported = imported_call_credits(&edit, owner, owners, all_tests);
-                    if imported.is_empty() {
+                    if let Some(raised) = no_behavior.raised_literal {
+                        // A status or detail a request test pins (#20407).
+                        imported_call = true;
+                        raised_literal_credits(raised, owner, &related_candidates)
+                            .into_iter()
+                            .map(|read| {
+                                if read.pins_new {
+                                    module_constant.current_pins.push(read.credit.assertion);
+                                }
+                                read.credit
+                            })
+                            .collect()
+                    } else if imported.is_empty() {
                         // A one-`return` owner read through a chain of
                         // one-`return` callers a test pins (#9226).
                         call_chain_credits(&edit, owner, owners, all_tests)
@@ -1143,6 +1160,8 @@ fn classify_change_for_owner_inner<'a>(
             .iter_mut()
             .find(|candidate| std::ptr::eq(candidate.test, credit.test))
         {
+            // A request keeps its relation: that is how the test gets there.
+            Some(candidate) if candidate.relation == PythonRelationKind::ApiClientRouteCall => {}
             Some(candidate) => candidate.relation = PythonRelationKind::ModuleValueCall,
             None => related_candidates.push(PythonRelatedCandidate {
                 test: credit.test,
@@ -5401,6 +5420,7 @@ fn classify_change_for_owner_inner<'a>(
         // Resolved above, before the probe moved into the finding (#3281).
         source_currentness,
         base_line: None,
+        base_file: None,
     };
     if focus.feeds_only_a_raise() && finding.canonical_gap.is_some() {
         // One name whether or not a check is missing. A gap that changes its
@@ -5549,7 +5569,7 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
 /// leaves the row order as it was. A continuation line of a longer statement
 /// stores nothing as far as this line shows, so all its attributes read.
 fn self_attribute_names(line: &str) -> Vec<String> {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let targets_end = assignment_targets_end(line);
     let code = attribute_code_mask(line);
     let mut names = Vec::new();
@@ -5707,7 +5727,7 @@ fn assignment_targets_end(line: &str) -> Option<usize> {
     let bytes = line.as_bytes();
     let first_word = line
         .trim_start()
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .split(|c: char| !crate::analysis::is_name_letter(c) && c != '_')
         .next();
     if matches!(first_word, Some("return" | "yield" | "assert" | "raise")) {
         return None;
@@ -5783,7 +5803,7 @@ fn scan_line_code(line: &str, mut visit: impl FnMut(usize, u8, usize) -> bool) {
 
 /// Whether `text` holds `name` as a whole identifier, not inside a longer one.
 fn text_names_identifier(text: &str, name: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices(name).any(|(index, _)| {
         !text[..index].chars().next_back().is_some_and(is_ident)
             && !text[index + name.len()..]

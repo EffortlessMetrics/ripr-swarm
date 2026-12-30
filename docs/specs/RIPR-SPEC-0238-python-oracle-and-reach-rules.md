@@ -1582,6 +1582,41 @@ This order is the existing behavior and is normative:
    - When the limit stays because of a store, it names the file and line of
      the store.
 
+   - `missing_import_graph` does not apply to an edit of one literal,
+     `status_code` or `detail`, of a `raise HTTPException(...)` in a route
+     handler when a request test pins its old or new value (#20407). The class
+     is the one FastAPI or Starlette exports. The test sends one request, to
+     that route, and an unconditional equality compares `status_code`,
+     `json()["detail"]` or the whole `json()` body `{"detail": ...}` of its
+     response with the value. Nothing else may answer the request with the
+     pinned value: not the framework (400, 401, 403, 422 and the like), and
+     no other production code that spells it, computes a status or a detail,
+     mounts another application, or passes the request to a dependency from
+     outside the workspace. The handler has no decorator but its routes and
+     is defined at the top level of its module. No code gives the class
+     another name or a subclass or edits the route table, and no test adds a
+     handler, a middleware or a route to the application. The application is
+     bound once, in the handler's module, to a plain `FastAPI(...)` or
+     `APIRouter(...)`, and is used only in listed forms: route decorators,
+     `include_router` of a workspace router, `add_middleware` and
+     `add_exception_handler`, a test client, `uvicorn.run` and attributes
+     that answer nothing. A middleware is one of the framework's that pass a
+     status through, or a workspace `BaseHTTPMiddleware` or function that
+     returns the response of `call_next` or one it constructs. It gives
+     `call_next` the request it received and otherwise only reads its
+     `client`, `cookies`, `headers`, `method`, `query_params`, `state` or
+     `url`, because a changed `scope` leads to another route or to none. An
+     exception handler's answers are held to the same reading. For a pinned
+     404, which the
+     framework also answers for a path without a route, the test file and the
+     `conftest.py` files construct the framework's `TestClient`, or
+     `httpx.AsyncClient`, over that application with no path in `base_url`,
+     and only send requests with it. A library function that the handler
+     calls and that answers the request by itself is not seen. Another
+     handler of the same router is exempt when nothing names it and its path
+     or method cannot match the request. The credited assertion is reported as
+     a `module_value_read` of `status_code` or `detail`.
+
 ### Sink alignment
 
 The credit branches are, in order: `direct` by owner identity token;
@@ -3055,6 +3090,14 @@ mutant calibrates the rule; ripr reports only the static shape.
     control nothing.
     `pytest.xfail(...)` in setup code counts like a skip (#18278): it raises
     before the test body runs.
+    A hook counts only for the tests it runs before (#21955): `setup_function`
+    for tests outside a class, `setUp` and `setUpClass` in no class that
+    pytest runs by itself (`class TestA:` without a base), and `asyncSetUp` and
+    `setUpTestData` in no such class and no direct `unittest.TestCase`. A
+    class with any other base keeps all of these. `setup`,
+    `asyncSetUpClass` and `asyncSetUpModule` run before no test. A hook that
+    the file, or a conftest above it, also names outside its `def` counts for
+    its whole class or file, because another hook may call it.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a
@@ -3811,13 +3854,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     same test or another. The same holds for a comparison of a computed value
     (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
     changed default. The message names one call with its value, and asks for a
-    nearby input that returned two different values. When ripr finds no such
+    nearby input that returned two different values. The search varies one
+    argument, by the literals of the line and the other arguments, and once more
+    with a `bool` argument turned over. When ripr finds no such
     input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
     stays: the edit may change no result, and then no test could notice it.
 
     The function's assignments, `if` statements and expressions over numbers,
     ASCII text, lists, tuples and dicts are run, with calls of plain functions of
-    its module. The credit stays when any call, argument or statement is not read
+    its module, and of `floor`, `ceil`, `trunc`, `fabs` and `sqrt` of the
+    standard module `math`. A `raise` that names its class ends a run as a return
+    does (#20310): two runs end alike when they raise one class with equal
+    arguments, so `if value < 0: raise ValueError("negative")` made `value <= 0`
+    is not credited by `pytest.raises(ValueError, match="negative")` around
+    `f(-10)`. The credit stays when any call, argument or statement is not read
     (a loop of the function, a list or dict of its module, a method, an imported
     call), when the function may be reached another way (a
     helper, a fixture, a module-level call, another function of its module), when
@@ -3827,7 +3877,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     its copy only where the test does nothing but compare. A rewrite that keeps
     a comparison on every integer (`x >= 3` made `x > 2`) follows the pinned-bound
     rule of RIPR-SPEC-0028 instead. The tests are
-    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
+    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`
+    and `crates/ripr/tests/python_rebound_operand_20310.rs`.
 
 ### Verdict ladder
 
