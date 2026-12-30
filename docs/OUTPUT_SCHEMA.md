@@ -2849,7 +2849,9 @@ Field contract:
   changed-surface diff, and `diff_incomplete_full_repo_limited` when
   `analysis_outcome` is present and incomplete (for example
   `unsupported_input` or `partial_with_limitations`). Mirrors
-  `runtime_status.state`.
+  `runtime_status.state`. A run without any analysis outcome prints no
+  report: `ripr diff` refuses it with the
+  envelope of `schemas/ripr/diff-refusal.schema.json`.
 - `root`, `base`, `head`, `mode` — workspace root (slash-stable display path),
   resolved base revision, head revision, and analysis mode (`instant`, `draft`, `fast`,
   `deep` or `ready`; default `draft`).

@@ -188,16 +188,11 @@ impl RefreshExecution<'_> {
             .lock()
             .ok()
             .and_then(|snapshot| snapshot.as_ref()?.delivery_selection.clone());
-        let previous_omissions = previous_selection
-            .as_ref()
-            .map(|selection| selection.document_omissions())
-            .unwrap_or_default();
         for uri in uris {
             let diagnostics = rollback_push_diagnostics(
                 &uri,
                 previous_diagnostics.get(&uri).unwrap_or(&[]),
                 previous_selection.as_deref(),
-                previous_omissions.get(uri.as_str()),
                 backend.document_quarantine(&uri).is_some(),
             );
             // Rollback restores the pre-refresh client state, whose version
