@@ -21,8 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// with. `counterparts` is the file's one pairing
 /// (`ChangedFile::aligned_counterparts`); `new_source` is the candidate file
 /// when it was read; `findings` holds the findings so far so a repeated
-/// probe id gets an ordinal suffix. `classify` classifies a line at a
-/// resolved owner. The work is linear in the diff: each removed run is read
+/// probe id gets an ordinal suffix. `classify` classifies a line, given by its
+/// new-side and old-side numbers, at a resolved owner. The work is linear in the diff: each removed run is read
 /// once, in old-file order.
 pub(super) fn deleted_line_findings(
     changed: &ChangedFile,
@@ -30,7 +30,7 @@ pub(super) fn deleted_line_findings(
     new_source: Option<&str>,
     owners: &[TypeScriptOwner],
     findings: &[Finding],
-    mut classify: impl FnMut(usize, &str, &TypeScriptOwner) -> Option<Finding>,
+    mut classify: impl FnMut((usize, usize), &str, &TypeScriptOwner) -> Option<Finding>,
 ) -> Vec<Finding> {
     let paired: BTreeSet<usize> = counterparts.values().map(|removed| removed.line).collect();
     let runs = removed_runs(changed, new_source);
@@ -117,7 +117,11 @@ pub(super) fn deleted_line_findings(
                 format!("{indent}{operator} {body}")
             });
         let classified_text = continued.as_deref().unwrap_or(&removed.text);
-        let Some(mut finding) = classify(removed.new_side_line, classified_text, owner) else {
+        let Some(mut finding) = classify(
+            (removed.new_side_line, removed.line),
+            classified_text,
+            owner,
+        ) else {
             continue;
         };
         // Same-text evidence is the only movement evidence; without it the
@@ -159,7 +163,7 @@ pub(super) fn recorded_removed_lines(
         new_source,
         owners,
         &[],
-        |line, text, owner| {
+        |(line, _), text, owner| {
             if !is_skipped(line) && (owner.start_line..=owner.end_line).contains(&line) {
                 classified.insert((line, text.trim().to_string()));
             }

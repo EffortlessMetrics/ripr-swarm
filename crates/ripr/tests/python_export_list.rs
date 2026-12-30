@@ -275,3 +275,52 @@ fn an_export_edit_that_may_do_more_keeps_its_finding() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// tox adds an entry beside most new imports (#21499).
+#[test]
+fn a_module_listed_for_lazy_import_is_not_a_finding() -> Result<(), String> {
+    let list = |items: &str| format!("__lazy_modules__ = [\n    \"os\",\n{items}]\n\nimport os\n");
+    let more = list("    \"copy\",\n");
+    for (name, old, new) in [
+        ("an added entry", list(""), more.clone()),
+        ("a removed entry", more.clone(), list("")),
+        ("the first list", "import os\n".to_string(), more.clone()),
+    ] {
+        let found = edit(&old, &new)?;
+        assert!(found.is_empty(), "{name}: {found:?}");
+    }
+    for (name, new) in [
+        (
+            "code that reads the list",
+            format!("{more}print(__lazy_modules__)\n"),
+        ),
+        ("a computed entry", list("    os.name,\n")),
+        (
+            "a list with a second name",
+            more.replace("__lazy_modules__ =", "__lazy_modules__ = LIMIT ="),
+        ),
+        ("another list", more.replace("__lazy_modules__", "MODULES")),
+    ] {
+        let old = new
+            .replace("    \"copy\",\n", "")
+            .replace("    os.name,\n", "");
+        let found = edit(&old, &new)?;
+        assert_eq!(found.len(), 1, "{name}: {found:?}");
+    }
+    Ok(())
+}
+
+/// packaging #1611: `__dir__` lists the same names again, so it does not act
+/// on a new one. Any other reader keeps the finding.
+#[test]
+fn a_dir_function_that_returns_the_list_does_not_make_an_entry_a_finding() -> Result<(), String> {
+    let with = |list: &str, reader: &str| format!("{list}\n\n{reader}\n");
+    let dir = "def __dir__() -> list[str]:\n    return __all__";
+    assert_eq!(
+        edit(&with(ONE, dir), &with(TWO, dir))?,
+        Vec::<String>::new()
+    );
+    let other = "def __dir__() -> list[str]:\n    return __all__ + [\"x\"]";
+    assert_eq!(edit(&with(ONE, other), &with(TWO, other))?.len(), 1);
+    Ok(())
+}

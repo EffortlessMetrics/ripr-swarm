@@ -85,6 +85,11 @@ const PRODUCTION_ALLOWLIST: &[(&str, &str, &str)] = &[
     ),
     (
         "ripr",
+        "src/analysis/language/rust/program_tests.rs",
+        "unconditional `mod program_tests;` in language/rust/mod.rs; names the program-run limit",
+    ),
+    (
+        "ripr",
         "src/analysis/language/typescript/related_tests.rs",
         "unconditional pub(crate) module in typescript/mod.rs; production related-test lookup for TypeScript analysis",
     ),
@@ -759,7 +764,7 @@ src/analysis/test_grip_evidence/related_tests/visibility.rs
         for (package, path) in [
             ("ripr-contract", "src/domain/causal_delta_kani.rs"),
             ("ripr-contract", "src/domain/probe_kani.rs"),
-            ("ripr", "src/bounded_input_kani.rs"),
+            ("ripr-contract", "src/bounded_input_kani.rs"),
             ("ripr", "src/analysis/diff/parse/hunk_kani.rs"),
             ("ripr", "src/kani_smoke.rs"),
             ("ripr", "src\\terminal_text_kani.rs"),
