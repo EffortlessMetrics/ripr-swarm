@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/python_condition_earlier_arm_takes_input/input
 config: <cwd>/fixtures/python_condition_earlier_arm_takes_input/input/ripr.toml
 
-Summary: 2 changed behaviors checked: 0 appear noticed by tests, 2 partly noticed, 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked: 2 partly noticed
 
 Changed file(s) by language: python = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+  Counts: 1 changed file, 2 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -35,8 +35,7 @@ Start here:
   Changed behavior: elif n > 5:
   Missing check: A strong Python oracle reaches `size`, but static evidence does not place a related
     test input at the changed predicate boundary. The related test call `assert size(5) == "mid"` at
-    line 5 places n equal to 5 but does not reach the changed predicate `n > 5`: an earlier arm (`n
-    > 3`) takes it
+    line 5 does not reach the added condition `n > 5`: an earlier arm (`n > 3`) takes it
   Related test: tests/test_shop.py:4 test_size
   Suggested test file: tests/test_shop.py
   Suggested test: test_size
@@ -52,14 +51,14 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_condition_earlier_arm_takes_input/input --diff <cwd>/fixtures/python_condition_earlier_arm_takes_input/diff.patch --mode fast probe:src_shop.py:python_preview:aed3df7b
   ripr context --root <cwd>/fixtures/python_condition_earlier_arm_takes_input/input --diff <cwd>/fixtures/python_condition_earlier_arm_takes_input/diff.patch --mode fast --at probe:src_shop.py:python_preview:aed3df7b
-  no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
+  no repair start offered: see the Safe next action above for why and what to do
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output (Python preview: 1).
-    - src/shop.py:5 (weak); kind: return_value; reason: A strong Python oracle reaches `size`, but the earlier arms of the chain take every number that meets the changed arm's own condition; no test input can run the changed line…
+    - src/shop.py:5 (weak)
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

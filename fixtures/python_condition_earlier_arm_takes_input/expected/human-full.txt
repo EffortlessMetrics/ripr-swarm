@@ -49,7 +49,7 @@ Evidence
   - local flow reaches unknown sink: elif n > 5: (line 4) — ripr could not classify where the changed value ends up; propagation confidence is limited
   shared evidence: E4, E5, E6
 Weakness
-  - A strong Python oracle reaches `size`, but static evidence does not place a related test input at the changed predicate boundary. The related test call `assert size(5) == "mid"` at line 5 places n equal to 5 but does not reach the changed predicate `n > 5`: an earlier arm (`n > 3`) takes it
+  - A strong Python oracle reaches `size`, but static evidence does not place a related test input at the changed predicate boundary. The related test call `assert size(5) == "mid"` at line 5 does not reach the added condition `n > 5`: an earlier arm (`n > 3`) takes it
 Repair placement
   suggested file: tests/test_shop.py
   suggested test: test_size
