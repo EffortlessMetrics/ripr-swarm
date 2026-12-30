@@ -2813,9 +2813,11 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
 fn name_only_test_cannot_supply_the_oracle_for_reach_from_another_test() -> Result<(), String> {
     let probe = probe(ProbeFamily::ReturnValue, "compute_score(input)");
     // Token-confirmed and strong on its own: #4404's single-assertion
-    // binding does not stop it, only its relation can.
+    // binding does not stop it, only its relation can. It confirms through
+    // `input`: the changed line names `compute_score` only as a call head,
+    // which a bare mention does not confirm (#22721).
     let confirmed_exact = oracle(
-        "assert_eq!(compute_score, 42);",
+        "assert_eq!(input, 42);",
         OracleKind::ExactValue,
         OracleStrength::Strong,
     );
