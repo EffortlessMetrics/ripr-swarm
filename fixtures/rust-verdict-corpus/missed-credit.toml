@@ -542,7 +542,7 @@ reason = "Tests discriminate the change and, since #19010, relate through the as
 
 [[entry]]
 case = "spec0118-unit-helper-chain"
-reason = "Tests discriminate the change but ripr abstains because the test reaches the owner only through a path ripr cannot bind statically (no test path found, or tests share only a name token or file with the owner) (#12769; parent #12766). Delete this entry when the row credits."
+reason = "Tests discriminate the change and, since #21087, relate through the check helper and the owner's caller, but ripr abstains at propagation_unknown because the changed private function's value reaches the assertion only through its caller (#12769; parent #12766). Delete this entry when the row credits."
 
 [[entry]]
 case = "spec0168-ex01-loop-body-in-unsafe-block"
