@@ -495,7 +495,10 @@ fn new_import_config_or_extension_changes_strong_producer_result() -> Result<(),
     ] {
         fs::write(root.join(name), bytes).map_err(|e| e.to_string())?;
         let fresh = check(&root)?;
-        assert_eq!(fresh["summary"]["weakly_exposed"], 1, "{name}: {fresh}");
+        // The result is no longer strong. The test reaches `_pad` only through
+        // `render`, so what remains is "cannot tell" (RIPR-SPEC-0201).
+        assert_eq!(fresh["summary"]["static_unknown"], 1, "{name}: {fresh}");
+        assert_eq!(fresh["summary"]["exposed"], 0, "{name}: {fresh}");
         assert_eq!(fresh["summary"]["findings"], 1, "{name}: {fresh}");
         assert_eq!(git(&root, &["rev-parse", "HEAD"])?, head);
         assert_eq!(

@@ -646,7 +646,16 @@ changed call's when all of these hold:
   changed call in a callback, or when the earlier test uses the owner in a
   callback or hands it on as a value: a component that the earlier test left
   mounted can render again in this one, and its listener or timer can fire.
-  Nor does it when tests can run at the same time: the test file, or a
+  One earlier use is harmless (#22584): `render(<Panel position="bottom" />)`
+  with the text itself, as the whole argument of the `render` of
+  `@testing-library/react` or `@testing-library/preact`, directly in a `test`.
+  It asks that, in both texts, the call stands directly in a
+  `useEffect` or `useLayoutEffect` that is a statement of the component, whose
+  list holds the value and the instance and nothing else; that the instance is
+  the one name taken from a `useState`; and that the component neither throws
+  nor calls `use` or a suspense hook. That effect ends before `render` returns
+  and runs again only for another value, which that element never gets.
+  Nor does a clear help when tests can run at the same time: the test file, or a
   `vitest.*`, `vite.*`, `bunfig.toml` or `package.json` file in a directory
   above it, says `concurrent`;
 - `receiver` holds the one instance the owner makes of an imported class

@@ -3,5 +3,21 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_error_path_advice.rs::a_changed_rejection_with_no_error_assertion_asks_for_one",
   "crates/ripr/tests/typescript_error_path_advice.rs::a_related_error_assertion_is_checked_before_another_test_is_asked_for",
+  "crates/ripr/tests/typescript_error_path_advice.rs::changed_rejection_without_error_assertions_name_jest_node_and_ava",
+  "crates/ripr/tests/typescript_error_path_advice.rs::a_return_value_change_still_asks_for_an_exact_value_assertion",
+  "crates/ripr/src/analysis/language/typescript/tests/throws_payload_form_tests.rs::the_broad_error_next_step_names_the_runner_form",
+  "crates/ripr/tests/typescript_error_path_advice.rs::error_path_full_report_surfaces_agree_on_error_not_equality",
+  "crates/ripr/tests/typescript_error_path_advice.rs::a_changed_literal_rejection_avoids_exact_value_equality_advice",
+  "crates/ripr/tests/typescript_error_path_advice.rs::ava_harness_generated_test_binds_t_and_executes",
+  "crates/ripr/tests/typescript_error_path_advice.rs::literal_rejection_smoke_fixture_runs_with_catch_before_assertion",
+  "crates/ripr/tests/typescript_error_path_advice.rs::handled_error_path_summaries_describe_what_the_caller_observes",
+  "crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_smoke_error_path_avoids_value_equality_shape",
+  "crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_handled_error_path_encourages_return_value_equality",
+  "crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_exposed_error_path_suggests_no_extra_assertion",
+  "crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_error_path_keeps_the_advice_of_an_error_check",
 ]
-code = ["crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::error_path_recommendation"]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::error_path_recommendation",
+  "crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::error_path_discriminate_summary",
+  "crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::error_path_missing_summary",
+]
