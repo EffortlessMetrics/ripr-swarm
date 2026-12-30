@@ -2123,10 +2123,19 @@ impl TypeScriptAdapter {
                 .get(&changed_norm)
                 .map(|source| {
                     let on_disk: Vec<&str> = source.lines().collect();
+                    // Code that the diff only moved or re-indented is old: the
+                    // line that opens a block around it is the change.
+                    let removed: std::collections::BTreeSet<&str> = changed
+                        .removed_lines
+                        .iter()
+                        .map(|removed| removed.text.trim())
+                        .filter(|text| text.contains(char::is_alphanumeric))
+                        .collect();
                     let new_lines = changed
                         .added_lines
                         .iter()
                         .filter(|added| !counterparts.contains_key(&added.line))
+                        .filter(|added| !removed.contains(added.text.trim()))
                         // A diff that does not match the file reads no line.
                         .filter(|added| {
                             added

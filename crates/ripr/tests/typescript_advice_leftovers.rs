@@ -359,3 +359,34 @@ fn a_new_signature_with_a_wrapped_default_value_keeps_its_lines() -> Result<(), 
     assert_eq!(lines.into_iter().collect::<Vec<_>>(), [1, 2, 3, 4, 6, 7]);
     Ok(())
 }
+
+/// `sent.push(items[0]);` only moved into the new `} else {`, so the line that
+/// opens the block is the change and keeps its finding.
+#[test]
+fn a_new_else_around_old_code_keeps_its_finding() -> Result<(), String> {
+    let source = "export function send(items: string[], ready: boolean): string[] {
+  const sent: string[] = [];
+  if (ready) {
+    sent.push('ready');
+  } else {
+    sent.push(items[0]);
+  }
+  return sent;
+}
+";
+    let hunk = "@@ -5,2 +5,3 @@
++  } else {
++    sent.push(items[0]);
+   }
+-  sent.push(items[0]);
+";
+    let report = check(&[], "src/owner.ts", source, hunk)?;
+    let lines: Vec<u64> = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("no findings: {report}"))?
+        .iter()
+        .filter_map(|finding| finding["probe"]["line"].as_u64())
+        .collect();
+    assert!(lines.contains(&5), "{lines:?}");
+    Ok(())
+}
