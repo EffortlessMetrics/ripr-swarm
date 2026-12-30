@@ -54,6 +54,7 @@ export async function applyConfigurationChange(
   currentController:
     | Pick<RiprClientController,
       'start' | 'stop' | 'initializedSettingWasUnset' | 'setTraceFromConfig' | 'notifyConfigurationChanged'>
+      & Partial<Pick<RiprClientController, 'idleWithoutProject' | 'showNoAnalyzableProject'>>
     | undefined,
   output: Pick<vscode.OutputChannel, 'appendLine'>
 ): Promise<void> {
@@ -64,7 +65,7 @@ export async function applyConfigurationChange(
     )
   ) {
     try {
-      await restartServerOnce(currentController);
+      await restartServerForChangedSettings(currentController, output);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       output.appendLine(`ripr server restart after configuration change failed: ${message}`);
@@ -102,13 +103,14 @@ export async function restartServerOnce(
   currentController:
     | (Pick<RiprClientController, 'start' | 'stop'> & Partial<Pick<RiprClientController, 'resetCrashRecoveryForExplicitRestart'>>)
     | undefined,
-  startSettleBudgetMs = DEFAULT_LIFECYCLE_SETTLE_BUDGET_MS
+  startSettleBudgetMs = DEFAULT_LIFECYCLE_SETTLE_BUDGET_MS,
+  options: { settingsChanged?: boolean } = {}
 ): Promise<void> {
   // Every caller is an intentional restart (command, configuration change,
   // root switch); crash retries re-enter through controller.start(), not here.
   // An open crash circuit must not survive a user-driven fix.
   currentController?.resetCrashRecoveryForExplicitRestart?.();
-  await lifecycleCoordinator.restart(currentController, startSettleBudgetMs);
+  await lifecycleCoordinator.restart(currentController, startSettleBudgetMs, options);
 }
 
 export async function stopServerOnce(
@@ -162,7 +164,8 @@ export async function pauseRemovedWorkspaceRootOnce(
 export async function handleWorkspaceFoldersChanged(
   currentController: RiprClientController | undefined,
   event: Pick<vscode.WorkspaceFoldersChangeEvent, 'added' | 'removed'>,
-  output: Pick<vscode.LogOutputChannel, 'appendLine'>
+  output: Pick<vscode.LogOutputChannel, 'appendLine'>,
+  folders?: readonly vscode.WorkspaceFolder[]
 ): Promise<void> {
   if (currentController?.sessionRootRemoved(event.removed)) {
     output.appendLine('ripr selected workspace folder was removed; pausing until explicit root recovery.');
@@ -190,9 +193,14 @@ export async function handleWorkspaceFoldersChanged(
     return;
   }
   output.appendLine(
-    `ripr workspace folder added (${event.added.length}); starting the server if none is running.`
+    `ripr workspace folder added (${event.added.length}); starting the server if none is running and a project is open.`
   );
   try {
+    if (currentController?.idleWithoutProject()) {
+      // The added folder starts the server only if it brings a project.
+      await startServerOnActivationIfAnalyzable(currentController, output, folders);
+      return;
+    }
     await startServerOnce(currentController);
   } catch (error) {
     output.appendLine(`ripr server start after workspace folder change failed: ${String(error)}`);
@@ -202,11 +210,11 @@ export async function handleWorkspaceFoldersChanged(
 const NO_ANALYZABLE_PROJECT_LOG =
   'ripr: no analyzable project marker in the workspace (Cargo.toml, ripr.toml, a Python project file, tsconfig.json, jsconfig.json, deno.json, or deno.jsonc); staying idle. Run ripr: Restart Server to start anyway.';
 
-/** Activation-only gate (#5315): skip server download/start when nothing is analyzable. */
+/** Automatic-start gate (#5315): skip server download/start when nothing is analyzable. */
 export async function startServerOnActivationIfAnalyzable(
   currentController: (Pick<RiprClientController, 'start'>
     & Partial<Pick<RiprClientController, 'showNoAnalyzableProject'>>) | undefined,
-  output: vscode.LogOutputChannel,
+  output: Pick<vscode.LogOutputChannel, 'appendLine'>,
   folders: readonly vscode.WorkspaceFolder[] = vscode.workspace.workspaceFolders ?? []
 ): Promise<void> {
   const hasProject = await workspaceHasAnalyzableProject(folders, () => {
@@ -221,6 +229,27 @@ export async function startServerOnActivationIfAnalyzable(
     return;
   }
   await startServerOnce(currentController);
+}
+
+/**
+ * Apply a settings change that needs a server restart. A window that stayed
+ * idle because it holds no project stays idle: settings are often saved for
+ * the user, not the folder, and must not start (or download) a server in
+ * every other open window.
+ */
+export async function restartServerForChangedSettings(
+  currentController:
+    | (Pick<RiprClientController, 'start' | 'stop'>
+      & Partial<Pick<RiprClientController, 'idleWithoutProject' | 'showNoAnalyzableProject'>>)
+    | undefined,
+  output: Pick<vscode.LogOutputChannel, 'appendLine'>,
+  folders?: readonly vscode.WorkspaceFolder[]
+): Promise<void> {
+  if (currentController?.idleWithoutProject?.()) {
+    await startServerOnActivationIfAnalyzable(currentController, output, folders);
+    return;
+  }
+  await restartServerOnce(currentController, undefined, { settingsChanged: true });
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {

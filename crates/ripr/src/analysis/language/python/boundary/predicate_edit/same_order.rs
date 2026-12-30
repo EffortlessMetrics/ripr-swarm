@@ -85,6 +85,7 @@ pub(in crate::analysis::language::python) fn evidence(
             method,
             usize::from(method),
             false,
+            None,
         );
         if gaps {
             return None;

@@ -263,13 +263,16 @@ fn a_pin_neither_real_version_returns_is_not_exposed_when_the_guard_also_changed
 }
 
 /// Real values at `owner(9)`: old `Ok(10)`, new `Err(1)`. A pin of `Ok(10)`
-/// passes before and fails after, so it notices the change; the old tail read
-/// through the new guard is `Err(1)` and used to refuse it.
+/// passes before and fails after, but the new owner leaves through the new
+/// guard before the tail runs (#20277): the pin sees the guard's change, and
+/// undoing the tail alone still fails it. So the tail reads `weakly_exposed`,
+/// like `discount(-1, 1)` in #20277, and no longer `exposed` (#21320).
 #[test]
-fn a_pin_of_the_old_value_is_exposed_when_the_guard_also_changed() -> Result<(), String> {
+fn a_pin_of_the_old_value_is_not_tail_credit_when_the_new_guard_takes_the_call()
+-> Result<(), String> {
     assert_eq!(
         class(&tail_and_guard("assert_eq!(owner(9), Ok(10));"), NEW_TAIL)?,
-        ExposureClass::Exposed
+        ExposureClass::WeaklyExposed
     );
     // `Ok(8)` is returned by neither version.
     assert_eq!(
@@ -343,20 +346,21 @@ fn a_scalar_guard_return_pin_is_not_exposed_when_the_guard_also_changed() -> Res
 
 /// A doc comment deleted above the unchanged signature is placed at the
 /// owner's first line but was never an owner line: the old owner is still
-/// shown whole, so the old-value pin keeps its credit and a value neither
-/// version returns is still refused.
+/// shown whole, so each pin reads as it does without the doc line.
 #[test]
 fn a_doc_line_removed_above_the_owner_keeps_the_old_owner_shown() -> Result<(), String> {
     let with_doc = |mut shape: Shape| {
         shape.removed_above = Some("/// Doc.");
         shape
     };
+    // #21320: the new guard takes `owner(9)` before the tail, as without the
+    // doc line.
     assert_eq!(
         class(
             &with_doc(tail_and_guard("assert_eq!(owner(9), Ok(10));")),
             NEW_TAIL
         )?,
-        ExposureClass::Exposed
+        ExposureClass::WeaklyExposed
     );
     assert_eq!(
         class(

@@ -370,6 +370,9 @@ mod dataclass_default;
 mod deleted_lines;
 mod derived_expectation;
 mod direct_none;
+mod django_routes;
+#[cfg(test)]
+mod django_routes_tests;
 mod doctest_eval;
 mod doctest_tests;
 mod forwarder_rows;
@@ -388,6 +391,7 @@ mod imported_mixins;
 mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
+mod library_decorators;
 mod line_index;
 mod local_receivers;
 mod loop_entry;
@@ -441,6 +445,7 @@ mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
 mod export_list;
+mod file_class_ancestry;
 mod forwarded_param;
 mod generated_machine;
 mod hypothesis;
@@ -471,11 +476,14 @@ mod parametrize;
 mod parse_budget;
 mod plain_case_bases;
 mod positional_only_marker;
+mod print_readers;
 mod probe_shape;
 mod property_read;
 mod raised_local;
 mod raised_message;
+mod raised_response;
 mod reexports;
+mod reindented_lines;
 mod related_tests;
 mod replaced_checks;
 mod repo;
@@ -515,6 +523,7 @@ use discriminators::{
     python_return_dict_field_discriminator, python_string_literal_value, split_python_assignment,
     top_level_python_segments,
 };
+pub(crate) use no_behavior::def_line_has_parameter_default;
 use no_behavior::{
     BracketEvidence, header_param_line_defaults, is_annotation_only_header_line_change,
     is_python_import_line, is_python_structural_line, is_structural_def_header_text,
@@ -581,6 +590,7 @@ mod result_unread_store;
 mod same_class_callees;
 mod static_limits;
 mod str_affix_guard;
+mod stream_write;
 mod string_transform;
 mod template_registration;
 mod term_activation;
@@ -691,7 +701,7 @@ fn stamp_related_tests_changed_in_diff(
 
 /// Whether `text` holds `name` as a whole Python identifier.
 fn mentions_python_name(text: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     !name.is_empty()
         && text.match_indices(name).any(|(start, _)| {
             let end = start + name.len();
@@ -904,6 +914,10 @@ struct PythonOwner {
     foreign_writes: module_value::ForeignWrites,
     /// Owner admitted through a decided interpreter-version condition.
     version_conditional: bool,
+    /// Whether a module-level `if` or `try` decides which definition this
+    /// owner's name is bound to (`conditional_defs.rs`, #20409).
+    #[serde(default)]
+    conditional: conditional_defs::ConditionalDefinition,
     /// The click group this top-level function is registered on as a
     /// subcommand, and the name a test passes to the group to reach it
     /// (`cli_subcommand.rs`, #9226). `None` unless the file proves it.
@@ -1099,6 +1113,12 @@ struct PythonTest {
     /// Every argname the test's and its classes' pytest parametrize marks
     /// name, repeats kept: a repeat is a collection error (#10867).
     parametrize_argnames: Vec<String>,
+    /// `(argname, callee)` for each argname pytest hands the test directly
+    /// and some row of its parametrize table builds with a plain call
+    /// (`Duration(years=1)`), unless the body rebinds it. Read only as
+    /// reach, never as an oracle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parametrized_constructions: Vec<(String, String)>,
     /// Literal `@pytest.mark.parametrize` cases, when statically certain (#4559).
     parametrize: Option<parametrize::PythonParametrizeCases>,
     /// Parameters Hypothesis `@given(...)` supplies (#6601); never fixtures.
@@ -1108,6 +1128,11 @@ struct PythonTest {
     /// name is not a selectable pytest function node.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     doctest_example: bool,
+    /// Something outside the body may skip or wrap this test (#20409). Set by
+    /// the workspace pass, and only for a test that spells the name of a
+    /// changed definition that may not exist.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    may_be_skipped: bool,
     assertions: Vec<PythonAssertion>,
     /// Whether RIPR can say this test has no assertion, or only that it
     /// recognized none (#5571).
@@ -1139,6 +1164,11 @@ struct PythonTest {
     /// pass (`collection_config.rs`); `false` until then.
     #[serde(skip)]
     warning_may_fail: bool,
+    /// The Django views the test's client requests lead to, as file and
+    /// qualified name (`Price.get` for a class). Filled by the workspace pass
+    /// (`django_routes.rs`, #22527); empty until then.
+    #[serde(skip)]
+    django_views: Vec<(PathBuf, String)>,
 }
 
 impl PythonTest {
@@ -1567,7 +1597,7 @@ fn significant_change_tokens(line_text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     for ch in line_text.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             current.push(ch);
         } else {
             push_identifier(&mut out, &mut current, STOP);
@@ -2274,6 +2304,9 @@ impl PythonAdapter {
             &mut all_tests,
             &module_attribute_writes,
         );
+        print_readers::mark_output_reads(&mut all_tests, &workspace_read.sources, |file| {
+            changed_paths.contains(&normalized_path(file))
+        });
         collection_config::apply_collection_config(
             &mut all_tests,
             &workspace_read.sources,
@@ -2347,6 +2380,15 @@ impl PythonAdapter {
         // an application that includes its router, is identified through
         // these aliases (#14144, #14145).
         route_apps::apply_route_app_aliases(&mut all_owners, &route_apps_by_file);
+        // Django keeps its routes apart from the views (#22527).
+        django_routes::attach_django_views(
+            &mut all_tests,
+            &changed_files
+                .iter()
+                .map(|changed| changed.path.as_path())
+                .collect(),
+            &workspace_read.sources,
+        );
         // A rival route in an unread file cannot be ruled out, so a partial
         // walk or read refuses the route-response credit, as does any source
         // that reshapes responses or registers unrecorded routes (#13869).
@@ -2592,6 +2634,7 @@ impl PythonAdapter {
                     .map(|(file, _)| file.as_path())
                     .collect()
             });
+        let library_use = std::cell::OnceCell::new();
         for changed in &python_changed_files {
             let mut foreign = foreign_index.excluding(&changed.path);
             let module_import_unshadowed = import_identity::module_import_unshadowed(
@@ -2660,6 +2703,7 @@ impl PythonAdapter {
                 &changed.path,
                 &workspace_read.sources,
                 &|file, name| foreign_of(file).may_rebind(name, file),
+                &library_use,
             );
             for owner in all_owners
                 .iter_mut()
@@ -2677,6 +2721,24 @@ impl PythonAdapter {
             &all_tests,
         );
         let glob_doctests = std::cell::OnceCell::new();
+        let typing_shadowed =
+            type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
+        for changed in &python_changed_files {
+            if typing_shadowed {
+                conditional_defs::withdraw_decided_by_a_shadowed_typing(
+                    &mut all_owners,
+                    &changed.path,
+                );
+            }
+            conditional_defs::mark_tests_that_may_be_skipped(
+                &mut all_tests,
+                &all_owners,
+                &changed.path,
+                &workspace_read.sources,
+                &fixture_side_by_file,
+                unreadable_conftest,
+            );
+        }
         // Doctest examples (RIPR-SPEC-0238 rule 26) are tests that live in a
         // changed owner file; they need the file's old source to prove the
         // example held before the edit.
@@ -2778,6 +2840,10 @@ impl PythonAdapter {
                 .iter()
                 .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
                 .count();
+        let production_changes = python_changed_files
+            .iter()
+            .filter(|changed| !is_test_file(&changed.path))
+            .count();
         let prior_length_writes = boundary::PreviousLength::earlier_writes(
             &python_changed_files,
             &workspace_read.sources,
@@ -3107,6 +3173,8 @@ impl PythonAdapter {
                     || (!counterparts.contains_key(&added.line)
                         && opens_added_definition(&changed.added_lines, added))
             });
+            // One slot per added line: the results below keep each line's context.
+            let raised_literals = vec![std::cell::OnceCell::new(); changed.added_lines.len()];
             let mut additions = Vec::new();
             // Header span per owner, computed once per changed file.
             let mut header_spans: BTreeMap<usize, Option<(usize, usize)>> = BTreeMap::new();
@@ -3167,7 +3235,25 @@ impl PythonAdapter {
                         line_is_direct_header_parameter(source, def_line, added.line)
                             && is_annotation_only_header_line_change(old, &added.text)
                     });
+                let raised_literal = raised_literals[added_index].get_or_init(|| {
+                    if production_changes != 1 || !unshadowed_modules.contains(&changed.path) {
+                        return None;
+                    }
+                    raised_response::raised_literal_edit(
+                        &module_value::ModuleEdit {
+                            file: &changed.path,
+                            line: added.line,
+                            line_text: &added.text,
+                            old_line_text,
+                            new_source: workspace_read.sources.get(&changed.path)?,
+                        },
+                        owner_for_changed_line(&changed.path, added.line, &all_owners)?,
+                        &all_owners,
+                        &workspace_read.sources,
+                    )
+                });
                 let no_behavior = PythonNoBehaviorContext {
+                    raised_literal: raised_literal.as_ref(),
                     old_source: old_source.as_deref(),
                     previous_length: boundary::PreviousLength::may_pair(changed, &added.text)
                         .then_some(boundary::PreviousLength {
@@ -3473,6 +3559,20 @@ impl PythonAdapter {
                 );
                 publish_production_finding(&mut findings, finding);
             }
+            // #21333: a line the diff only re-indented is not the change.
+            if let (Some(new_source), Some(old_source)) = (
+                workspace_read.sources.get(&changed.path),
+                old_source.as_deref(),
+            ) {
+                reindented_lines::drop_reindented_line_findings(
+                    changed,
+                    new_source,
+                    old_source,
+                    &counterparts,
+                    &mut findings,
+                    file_start,
+                );
+            }
         }
         new_function_test::place_each(
             &mut findings,
@@ -3698,6 +3798,9 @@ mod known_equality_helpers_tests;
 mod collection_config_tests;
 
 #[cfg(test)]
+mod collection_config_nested_project_tests;
+
+#[cfg(test)]
 mod conftest_admission_tests;
 
 #[cfg(test)]
@@ -3741,6 +3844,9 @@ mod literal_fixture_tests;
 
 #[cfg(test)]
 mod param_fixture_tests;
+
+#[cfg(test)]
+mod case_keywords_tests;
 
 #[cfg(test)]
 mod dunder_class_method_relation_tests;
@@ -3891,6 +3997,8 @@ mod tests;
 
 #[cfg(test)]
 mod import_adds_binding_tests;
+#[cfg(test)]
+mod library_decorators_tests;
 #[cfg(test)]
 mod loop_walk_tests;
 #[cfg(test)]

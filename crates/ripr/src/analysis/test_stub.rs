@@ -1815,7 +1815,7 @@ fn value_name(value: &str) -> &str {
 /// Whether `binding` is still the owner's parameter where the comparison at
 /// `offset` reads it (no `mut`, rebinding, assignment or local item of the
 /// name before it), and `value`, when it names something rather than being
-/// a literal, is not an item or binding of the owner's own body. Fails
+/// a literal, is not an item, import or binding of the owner's own body. Fails
 /// closed when the source does not parse or no `fn` holds the offset.
 fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) -> bool {
     let Some(parse) = parse_clean_source_file(source) else {
@@ -1923,7 +1923,8 @@ fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) 
                     })
             })
     };
-    stable(binding) && (literal || stable(value))
+    stable(binding)
+        && (literal || (stable(value) && !match_inputs::only_a_body_glob_names(&owner, value)))
 }
 
 /// True when `name` is a crate-root `pub const` in `source`. Nested-module,
@@ -3203,8 +3204,8 @@ fn escape(text: &str) -> String {
 
 mod boundary_reads;
 mod expected_value;
-pub(in crate::analysis) use expected_value::condition_value;
 use expected_value::{Replaced, Siblings, expected_value, logical_extent, siblings};
+pub(in crate::analysis) use expected_value::{TEXT_METHODS, condition_value_with_text_methods};
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;
