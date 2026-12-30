@@ -7416,7 +7416,10 @@ The pin keeps its credit when the test shows that the local is not zero:
 
 - the changed expression is the whole returned value (or the payload of a
   returned `Some` or `Ok`), and at zero it would be another number than the
-  test expects: `idx * 64` pinned to 192, or `100 + idx` pinned to 105; or
+  test expects: `idx * 64` pinned to 192, or `100 + idx` pinned to 105. A
+  parameter is read as the number the method call passes for it, unless the
+  body can give its name another value: `x + n` pinned to 13 by `b.off(10)`,
+  which a zero would make 10; or
 - the local is a plain copy of a field (`let idx = self.idx;`, or
   `let St { idx, .. } = self;`), and the test calls the method on a struct
   literal that gives the field a non-zero number.

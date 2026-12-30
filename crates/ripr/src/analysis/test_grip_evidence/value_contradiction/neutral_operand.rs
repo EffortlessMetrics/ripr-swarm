@@ -6,7 +6,7 @@
 //! binds from `self` is not one of them, so a pin on the result does not show
 //! that the two versions differ there. The pin keeps its credit when the test
 //! shows that the local is not zero: the expected value cannot come from a zero
-//! (`idx * 64` pinned to 192), or the test builds the receiver with a non-zero
+//! (`idx * 64` pinned to 192, `x + n` called with 10 and pinned to 13), or the test builds the receiver with a non-zero
 //! number in that field. Withhold only: an owner of any other shape keeps
 //! today's reading.
 
@@ -26,7 +26,14 @@ pub(in crate::analysis) struct NeutralStateOperand {
     locals: Vec<(String, Option<String>)>,
     /// The changed expression, when it is the value every call returns.
     whole_value: Option<String>,
+    /// The owner's parameters after `self`, in order. `None` for one that a
+    /// call's argument does not settle: a pattern, a `mut` one, or a name the
+    /// body binds again.
+    parameters: Vec<Option<String>>,
 }
+
+/// The numbers that names in an expression stand for.
+type Numbers<'a> = [(&'a str, i128)];
 
 impl NeutralStateOperand {
     /// `None` unless the one difference between `before` and `after` is an
@@ -59,13 +66,20 @@ impl NeutralStateOperand {
         Some(Self {
             locals,
             whole_value: returns_only(root, after).then(|| after.to_string()),
+            parameters: settled_parameters(root),
         })
     }
 
-    /// Whether a call that returns `expected` shows that no such local is
-    /// zero: `idx * 64` pinned to 192. `unwrapped` when the assertion compares
+    /// Whether `call` returning `expected` shows that no such local is zero:
+    /// `idx * 64` pinned to 192, or `x + n` pinned to 13 by `b.off(10)`, which
+    /// a zero would make 10. `unwrapped` when the assertion compares
     /// the payload of the returned `Some` or `Ok`.
-    pub(in crate::analysis) fn pin_excludes_zero(&self, expected: &str, unwrapped: bool) -> bool {
+    pub(in crate::analysis) fn pin_excludes_zero(
+        &self,
+        call: Option<&str>,
+        expected: &str,
+        unwrapped: bool,
+    ) -> bool {
         let Some(returned) = self.whole_value.as_deref().and_then(single_expression) else {
             return false;
         };
@@ -82,12 +96,35 @@ impl NeutralStateOperand {
             (None, None) if !unwrapped => (returned, expected),
             _ => return false,
         };
-        let Some(expected) = value(&expected, None) else {
+        let Some(expected) = value(&expected, &[]) else {
             return false;
         };
-        self.locals
+        let arguments = self.literal_arguments(call);
+        self.locals.iter().all(|(name, _)| {
+            let mut numbers = arguments.clone();
+            numbers.push((name.as_str(), 0));
+            value(&returned, &numbers).is_some_and(|zero| zero != expected)
+        })
+    }
+
+    /// The parameters that the method call `call` fills with a number.
+    fn literal_arguments(&self, call: Option<&str>) -> Vec<(&str, i128)> {
+        let Some(ast::Expr::MethodCallExpr(call)) = call.and_then(single_expression) else {
+            return Vec::new();
+        };
+        let arguments: Vec<_> = call
+            .arg_list()
+            .into_iter()
+            .flat_map(|list| list.args())
+            .collect();
+        if arguments.len() != self.parameters.len() {
+            return Vec::new();
+        }
+        self.parameters
             .iter()
-            .all(|(name, _)| value(&returned, Some(name)).is_some_and(|zero| zero != expected))
+            .zip(&arguments)
+            .filter_map(|(name, argument)| Some((name.as_deref()?, value(argument, &[])?)))
+            .collect()
     }
 
     /// Whether the receiver of `call` is a struct literal that spells a
@@ -125,11 +162,36 @@ impl NeutralStateOperand {
                             .field_name()
                             .is_some_and(|name| name.text() == field)
                     })
-                    .and_then(|spelled| value(&spelled.expr()?, None))
+                    .and_then(|spelled| value(&spelled.expr()?, &[]))
                     .is_some_and(|number| number != 0)
             })
         })
     }
+}
+
+/// The parameters after `self` of the function in `owner`, each by its name
+/// when the body cannot give that name another value.
+fn settled_parameters(owner: &SyntaxNode) -> Vec<Option<String>> {
+    let bound: Vec<_> = owner
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter_map(|pattern| Some(pattern.name()?.text().to_string()))
+        .collect();
+    owner
+        .descendants()
+        .find_map(ast::Fn::cast)
+        .and_then(|function| function.param_list())
+        .into_iter()
+        .flat_map(|list| list.params())
+        .map(|parameter| {
+            let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
+                return None;
+            };
+            let name = pattern.name()?.text().to_string();
+            let once = bound.iter().filter(|other| **other == name).count() == 1;
+            (once && pattern.mut_token().is_none() && pattern.pat().is_none()).then_some(name)
+        })
+        .collect()
 }
 
 /// The receiver field that `name` is a plain copy of, in an owner that binds
@@ -231,28 +293,29 @@ fn payload(expression: &ast::Expr) -> Option<(&'static str, ast::Expr)> {
     Some((wrapper, without_parentheses(inner)))
 }
 
-/// The number `expression` is, with the local `zero` read as 0. An operand
+/// The number `expression` is, with each name in `numbers` read as its number. An operand
 /// that is not read is no obstacle where a zero decides the result.
-fn value(expression: &ast::Expr, zero: Option<&str>) -> Option<i128> {
+fn value(expression: &ast::Expr, numbers: &Numbers<'_>) -> Option<i128> {
     match expression {
-        ast::Expr::ParenExpr(inner) => value(&inner.expr()?, zero),
+        ast::Expr::ParenExpr(inner) => value(&inner.expr()?, numbers),
         // Every cast keeps a number this small.
         ast::Expr::CastExpr(cast) => {
-            value(&cast.expr()?, zero).filter(|number| (0..=127).contains(number))
+            value(&cast.expr()?, numbers).filter(|number| (0..=127).contains(number))
         }
         ast::Expr::PrefixExpr(negated) if negated.op_kind() == Some(ast::UnaryOp::Neg) => {
-            value(&negated.expr()?, zero)?.checked_neg()
+            value(&negated.expr()?, numbers)?.checked_neg()
         }
         ast::Expr::Literal(literal) => match literal.kind() {
             ast::LiteralKind::IntNumber(number) => i128::try_from(number.value().ok()?).ok(),
             _ => None,
         },
-        ast::Expr::PathExpr(path) => zero
-            .is_some_and(|zero| path.syntax().text() == zero)
-            .then_some(0),
+        ast::Expr::PathExpr(path) => numbers
+            .iter()
+            .find(|(name, _)| path.syntax().text() == *name)
+            .map(|(_, number)| *number),
         ast::Expr::BinExpr(operation) => {
-            let left = value(&operation.lhs()?, zero);
-            let right = value(&operation.rhs()?, zero);
+            let left = value(&operation.lhs()?, numbers);
+            let right = value(&operation.rhs()?, numbers);
             match (operation.op_token()?.text(), left, right) {
                 ("*", Some(0), _) | ("*", _, Some(0)) => Some(0),
                 ("/" | "%" | "<<" | ">>", Some(0), _) => Some(0),

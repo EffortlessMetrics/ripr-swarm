@@ -293,6 +293,158 @@ mod tests {{
     Ok(())
 }
 
+/// `St::off(&self, x: i32)` with the binding, tail and test of each row, run
+/// with `cargo test` on both versions like the rows above.
+const ARGUMENT_ROWS: [StateRow; 13] = [
+    state(
+        "sum",
+        "let n = self.n;",
+        ("x - n", "x + n"),
+        "assert_eq!(St::new(3).off(10), 13);",
+        true,
+    ),
+    state(
+        "difference",
+        "let n = self.n;",
+        ("x + n", "x - n"),
+        "assert_eq!(St::new(3).off(10), 7);",
+        true,
+    ),
+    state(
+        "bound_receiver",
+        "let n = self.n;",
+        ("x - n", "x + n"),
+        "let s = St::new(3);\n        assert_eq!(s.off(10), 13);",
+        true,
+    ),
+    state(
+        "bound_result",
+        "let n = self.n;",
+        ("x - n", "x + n"),
+        "let got = St::new(3).off(10);\n        assert_eq!(got, 13);",
+        true,
+    ),
+    state(
+        "length",
+        "let n = self.v.len() as i32;",
+        ("x - n", "x + n"),
+        "assert_eq!(St::new(0).off(10), 12);",
+        true,
+    ),
+    state(
+        "zero",
+        "let n = self.n;",
+        ("x - n", "x + n"),
+        "assert_eq!(St::new(0).off(10), 10);",
+        false,
+    ),
+    state(
+        "zero_argument_too",
+        "let n = self.n;",
+        ("x - n", "x + n"),
+        "assert_eq!(St::new(0).off(0), 0);",
+        false,
+    ),
+    // The parameter is not 10 where the sum reads it.
+    state(
+        "shadowed",
+        "let n = self.n;\n        let x = x + 3;",
+        ("x - n", "x + n"),
+        "assert_eq!(St::new(0).off(10), 13);",
+        false,
+    ),
+    state(
+        "rebound_in_a_block",
+        "let n = self.n;\n        let (x, _) = (x + 3, 0);",
+        ("x - n", "x + n"),
+        "assert_eq!(St::new(0).off(10), 13);",
+        false,
+    ),
+    state(
+        "named_argument",
+        "let n = self.n;",
+        ("x - n", "x + n"),
+        "let at = 13;\n        assert_eq!(St::new(0).off(at), 13);",
+        false,
+    ),
+    state(
+        "computed_argument",
+        "let n = self.n;",
+        ("x - n", "x + n"),
+        "assert_eq!(St::new(0).off(10 + 3), 13);",
+        false,
+    ),
+    state(
+        "negative_argument",
+        "let n = self.n;",
+        ("x - n", "x + n"),
+        "assert_eq!(St::new(3).off(-10), -7);",
+        true,
+    ),
+    state(
+        "early_exit",
+        "let n = self.n;\n        if n == 0 {\n            return 13;\n        }",
+        ("x - n", "x + n"),
+        "assert_eq!(St::new(0).off(10), 13);",
+        false,
+    ),
+];
+
+#[test]
+fn a_calls_own_number_shows_that_the_state_is_not_zero() -> Result<(), String> {
+    for row in &ARGUMENT_ROWS {
+        for (table, returns, wrap) in [("argument", "i32", ""), ("some", "Option<i32>", "Some")] {
+            let wrapped = |tail: &str| match wrap {
+                "" => tail.to_string(),
+                _ => format!("{wrap}({tail})"),
+            };
+            let (old, new) = (wrapped(row.old), wrapped(row.new));
+            let (mut binding, mut test) = (row.binding.to_string(), row.test.to_string());
+            if !wrap.is_empty() {
+                binding = binding.replace("return 13", "return Some(13)");
+                let at = test.rfind(", ").ok_or("the test must compare")?;
+                test = format!(
+                    "{}, Some({}));",
+                    &test[..at],
+                    test[at + 2..].trim_end_matches(");")
+                );
+            }
+            let source = format!(
+                "pub struct St {{
+    n: i32,
+    v: Vec<i32>,
+}}
+impl St {{
+    pub fn new(n: i32) -> Self {{
+        St {{ n, v: vec![1, 2] }}
+    }}
+    pub fn off(&self, x: i32) -> {returns} {{
+        {binding}
+        {new}
+    }}
+}}
+#[cfg(test)]
+mod tests {{
+    use super::*;
+    #[test]
+    fn f() {{
+        {test}
+    }}
+}}
+"
+            );
+            let class = class_of(table, row.name, &source, &old, &new)?;
+            assert_eq!(
+                class == "exposed",
+                row.exposed,
+                "{table} {}: {class}",
+                row.name
+            );
+        }
+    }
+    Ok(())
+}
+
 fn return_value_class(row: &Row) -> Result<String, String> {
     let returns = if row.before_tail.is_empty() {
         "usize"

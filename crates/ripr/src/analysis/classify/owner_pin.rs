@@ -10570,7 +10570,7 @@ impl OwnerReturnPin {
             .as_ref()
             .and_then(|change| change.neutral_operand.as_ref());
         if neutral_operand.is_some_and(|operand| {
-            !operand.pin_excludes_zero(expected, unwrapped)
+            !operand.pin_excludes_zero(call_text, expected, unwrapped)
                 && !operand.receiver_excludes_zero(call_text, &|name| match receiver_let_bindings(
                     test, name,
                 )?
