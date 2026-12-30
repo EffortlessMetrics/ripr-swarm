@@ -3,6 +3,7 @@ mod cargo_input_identity;
 mod cargo_targets;
 mod classify;
 mod discover;
+mod enclosing;
 mod enclosing_package;
 mod module_graph;
 mod named_dependent_scope;
@@ -40,6 +41,7 @@ pub(crate) use cargo_targets::{
     explicit_target_roots_are_covered, linked_production_roots, manifest_side_module_identity,
 };
 pub(crate) use discover::is_regular_source_below_root;
+pub(crate) use enclosing::enclosing_workspace;
 pub(crate) use enclosing_package::{EnclosingCargoPackage, enclosing_cargo_package};
 pub(crate) use module_graph::{
     apply_module_graph_evidence, apply_module_graph_evidence_inside_workspace,
@@ -84,6 +86,7 @@ pub(crate) use named_dependent_scope::{
 #[cfg(test)]
 pub(crate) use project_root::resolve_workspace_root;
 pub(crate) use project_root::{ImplicitRootReason, resolve_project_root};
+pub(crate) use project_root::{enclosing_cargo_package_above, owning_manifest_dir};
 pub(crate) use select::{
     module_parent_candidates, select_rust_files_for_mode_with_dependent_packages,
     with_module_context_files,

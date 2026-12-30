@@ -37,6 +37,10 @@ const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 /// Paths per `git ls-tree` invocation, keeping argument lists bounded.
 const LS_TREE_CHUNK: usize = 256;
 
+/// Paths per `ls-files` call in [`untracked_among`], small enough for the
+/// Windows command-line limit.
+const OPEN_PATHS_CHUNK: usize = 64;
+
 /// Committed content for the tracked paths that differ from `HEAD`.
 #[derive(Debug, Default)]
 pub(crate) struct CommittedSourceOverlay {
@@ -1344,6 +1348,41 @@ pub(crate) fn untracked_and_ignored_routed_paths(
         .filter(|path| !undeclared_rust_module::is_undeclared_rust_module(root, path))
         .collect();
     Ok((untracked, ignored))
+}
+
+/// The members of `paths` Git reports as untracked and not ignored (#20388).
+///
+/// `paths` are root-relative and `/`-separated. Git is asked about exactly
+/// these names, taken literally, and only a name it returns counts: a
+/// tracked, ignored, missing or submodule path is not returned, and a read
+/// that fails is an error, so an unknown answer never reads as untracked. No
+/// paths means no Git process.
+pub(crate) fn untracked_among(
+    root: &Path,
+    paths: &BTreeSet<String>,
+    git_timeout: Option<Duration>,
+) -> Result<BTreeSet<String>, CoreError> {
+    let mut untracked = BTreeSet::new();
+    let asked = paths.iter().map(String::as_str).collect::<Vec<_>>();
+    for chunk in asked.chunks(OPEN_PATHS_CHUNK) {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ];
+        args.extend(chunk);
+        for record in git_bytes(root, &args, git_timeout)?.split(|byte| *byte == 0) {
+            if let Ok(path) = utf8_path(record)
+                && paths.contains(&path)
+            {
+                untracked.insert(path);
+            }
+        }
+    }
+    Ok(untracked)
 }
 
 /// Whether an ignored Rust file exists that the gitignored-files note leaves

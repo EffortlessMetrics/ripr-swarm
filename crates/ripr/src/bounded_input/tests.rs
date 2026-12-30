@@ -140,3 +140,23 @@ fn make_fifo(name: &str) -> Result<std::path::PathBuf, String> {
     assert!(made.success(), "mkfifo failed");
     Ok(fifo)
 }
+
+#[cfg(unix)]
+#[test]
+fn a_prefix_reader_opens_only_a_regular_file() -> Result<(), String> {
+    let fifo = make_fifo("open-prefix-fifo")?;
+    for path in [fifo.as_path(), Path::new("/dev/zero"), Path::new("/")] {
+        assert_eq!(
+            super::open_repository_file(path)
+                .map(|_| ())
+                .map_err(|err| err.kind()),
+            Err(std::io::ErrorKind::InvalidInput),
+            "{}",
+            path.display()
+        );
+    }
+    let regular = temp_file("open-prefix-regular", b"text")?;
+    super::open_repository_file(&regular)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
