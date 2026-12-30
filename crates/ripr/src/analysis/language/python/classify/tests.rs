@@ -5075,8 +5075,8 @@ fn message_only_change_stays_exposed_when_a_pattern_rejects_the_old_message() ->
 #[test]
 fn message_only_change_fails_open_on_unreadable_patterns_and_assertions() -> Result<(), String> {
     for tests in [
-        // Regex syntax is not evaluated.
-        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=\"negative.*value\"):\n        check(-1)\n",
+        // Syntax the pattern reader does not evaluate.
+        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=r'\\bnegative'):\n        check(-1)\n",
         // A non-literal pattern.
         "import pytest\nfrom src.subject import check\n\nPATTERN = build()\n\ndef test_negative():\n    with pytest.raises(ValueError, match=PATTERN):\n        check(-1)\n",
         // A comparison of the whole message is read by other rules.
@@ -5855,7 +5855,7 @@ fn local_message_change_stays_exposed_when_a_pattern_rejects_the_old_message() -
 #[test]
 fn local_message_change_fails_open_on_unreadable_patterns() -> Result<(), String> {
     for tests in [
-        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=\"negative.*value\"):\n        check(-1)\n",
+        "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError, match=r'\\bnegative'):\n        check(-1)\n",
         "import pytest\nfrom src.subject import check\n\nPATTERN = build()\n\ndef test_negative():\n    with pytest.raises(ValueError, match=PATTERN):\n        check(-1)\n",
         "import pytest\nfrom src.subject import check\n\ndef test_negative():\n    with pytest.raises(ValueError) as exc:\n        check(-1)\n    assert str(exc.value) == \"negative value: must be at most zero\"\n",
     ] {
