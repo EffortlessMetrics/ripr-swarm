@@ -397,7 +397,7 @@ fn a_query_for_the_changed_text_is_not_an_unread_check() -> Result<(), String> {
 fn a_page_without_the_changed_helper_is_no_check_of_it() -> Result<(), String> {
     for (component, class) in [("Legend", "weakly_exposed"), ("Sum", "static_unknown")] {
         let test = format!(
-            "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport {{ Legend, Sum, total }} from './total';\nit('adds up', () => {{\n  expect(total(2)).toBeGreaterThan(0);\n  render(<{component} />);\n  expect(screen.getByRole('note')).toBeInTheDocument();\n}});\n"
+            "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport {{ Legend, Sum, total }} from './total';\nit('adds up', () => {{\n  expect(total(2)).toBeGreaterThan(0);\n  render(<{component} />);\n  expect(screen.getByRole('note')).toBeSorted();\n}});\n"
         );
         let finding = edit(
             "src/total.tsx",

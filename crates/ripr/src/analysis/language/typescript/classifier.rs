@@ -15001,7 +15001,11 @@ fn classify_resolved_owner_once(
                 verdict.class = ExposureClass::WeaklyExposed;
                 verdict.discriminate_state = StageState::Weak;
                 verdict.missing = vec![missing.clone()];
-                verdict.next_step = Some(ts_render_unseen_next_step(owner));
+                // A changed hook argument has its own way to be run.
+                verdict.next_step = Some(hook_edit.as_ref().map_or_else(
+                    || ts_render_unseen_next_step(owner),
+                    |edit| edit.step.to_string(),
+                ));
                 verdict.input_not_shown = true;
             }
         }

@@ -457,6 +457,7 @@ fn the_missing_line_names_the_member_to_assert() -> Result<(), String> {
 }
 
 // #21733: identifying a React wrapper gives no credit for observing an update.
+// RIPR-SPEC-0471 gives it when the test's answer on both versions can be worked out.
 const HOOK_TEST: &str = "import { renderHook, act } from '@testing-library/react';
 import { expect, test } from 'vitest';
 import { useX } from '../src/m';
@@ -468,6 +469,10 @@ test('x', () => {
 });";
 
 fn hook_edit(imports: &str, statement: &str) -> Result<Value, String> {
+    hook_edit_with(imports, statement, HOOK_TEST)
+}
+
+fn hook_edit_with(imports: &str, statement: &str, test: &str) -> Result<Value, String> {
     let source = format!(
         "{imports}\nimport {{ useState }} from 'react';\nexport const useX = () => {{
   const [isOpen, setIsOpen] = useState(false);
@@ -475,21 +480,25 @@ fn hook_edit(imports: &str, statement: &str) -> Result<Value, String> {
   return {{ isOpen, open }};
 }};"
     );
-    finding(&source, "true", "false", HOOK_TEST)
+    finding(&source, "true", "false", test)
 }
 
 #[test]
-fn callback_argument_is_an_effect_without_credit_for_the_state_assertion() -> Result<(), String> {
+fn a_callback_argument_is_credited_only_by_a_test_that_sees_the_state() -> Result<(), String> {
     for (imports, callee) in [
         ("import { useCallback } from 'react';", "useCallback"),
         ("import { useCallback as keep } from 'react';", "keep"),
         ("import React from 'react';", "React.useCallback"),
         ("import * as R from 'react';", "R.useCallback"),
     ] {
-        let row = hook_edit(
-            imports,
-            &format!("const open = {callee}(() => setIsOpen(true), []);"),
-        )?;
+        let statement = format!("const open = {callee}(() => setIsOpen(true), []);");
+        let seen = hook_edit(imports, &statement)?;
+        assert_eq!(seen["classification"], "exposed", "{seen}");
+        assert_eq!(seen["probe"]["family"], "side_effect", "{seen}");
+        assert!(seen["static_limit_kind"].is_null(), "{seen}");
+        // `false` and `true` are both defined.
+        let blind = HOOK_TEST.replace("toBe(true)", "toBeDefined()");
+        let row = hook_edit_with(imports, &statement, &blind)?;
         assert_eq!(row["classification"], "weakly_exposed", "{row}");
         assert_eq!(row["probe"]["family"], "side_effect", "{row}");
         assert!(row["static_limit_kind"].is_null(), "{row}");
