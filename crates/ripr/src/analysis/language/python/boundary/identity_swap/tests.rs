@@ -98,6 +98,28 @@ fn one_shared_object_does_not_tell_identity_from_equality() -> Result<(), String
                 .to_string(),
             "assert f(\"A-B\") == 1",
         ),
+        // These hand a string back as it is.
+        (branch("str(level) is \"y\""), "assert f(\"y\") == 1"),
+        (branch("format(level) is \"y\""), "assert f(\"y\") == 1"),
+        (branch("f\"{level}\" is \"y\""), "assert f(\"y\") == 1"),
+        (
+            branch("level.replace(\"x\", \"\") is \"y\""),
+            "assert f(\"y\") == 1",
+        ),
+        (
+            "def f(level):\n    low = str(level)\n    if low is \"y\":\n        return 1\n    return 2\n"
+                .to_string(),
+            "assert f(\"y\") == 1",
+        ),
+        // There is one empty string.
+        (branch("level.lower() is \"\""), "assert f(\"\") == 1"),
+        (
+            format!(
+                "{}\n\ndef h(*, t):\n    return f(t)\n",
+                branch("level is \"build\"")
+            ),
+            "from m import h\n    assert f(\"build\") == 1\n    assert h(t=\"build\") == 1",
+        ),
         // A display holds the test's own constants.
         (branch("level[0] is \"y\""), "assert f([\"y\"]) == 1"),
         (branch("level[0] is \"yes\""), "assert f([\"yes\"]) == 1"),
@@ -179,10 +201,7 @@ fn an_equal_value_that_may_be_another_object_keeps_the_credit() -> Result<(), St
             "assert f(\"Y\") == 1\n    assert f(\"n\") == 2",
         ),
         (branch("str(level) is \"5\""), "assert f(5) == 1"),
-        (
-            branch("level.replace(\"-\", \"\") is \"y\""),
-            "assert f(\"-y\") == 1",
-        ),
+        (branch("f\"{level}\" is \"5\""), "assert f(5) == 1"),
         (branch("level is \"5\""), "assert f(f\"{5}\") == 1"),
         (
             "def f(level):\n    low = level.lower()\n    if low is \"y\":\n        return 1\n    return 2\n"

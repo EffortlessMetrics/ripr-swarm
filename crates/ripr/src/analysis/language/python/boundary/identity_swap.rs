@@ -17,8 +17,9 @@
 //! - a flag unpacked from `range(<n>)`, `A, B, C = range(3)`;
 //! - a string of at most one Latin-1 character, which CPython shares when it is
 //!   read from another string (`text[0]`, `text.split(":")[0]`, `chr(97)`), but
-//!   not when `text.lower()`, `text.replace(..)`, `str(5)` or an f-string builds
-//!   it (#21963);
+//!   not when `text.lower()`, `str(5)` or an f-string builds it (#21963).
+//!   `str(text)`, `format(text)` and `f"{text}"` hand a string back as it is,
+//!   and so may `text.replace(..)`;
 //! - an element of a parameter that every strong call binds to a display of
 //!   literals, `f(["y"])`;
 //! - a name-like string, a string of at most one Latin-1 character or a small
@@ -75,17 +76,18 @@ const BUILTIN_TYPES: [&str; 12] = [
 
 /// String methods that build a new object even for one character.
 /// `"y:1".split(":")[0]`, `chr(121)` and `" y ".strip()` give the shared one.
-const BUILDING_METHODS: [&str; 7] = [
+const BUILDING_METHODS: [&str; 6] = [
     "capitalize",
     "casefold",
     "lower",
-    "replace",
     "swapcase",
     "title",
     "upper",
 ];
 
-const BUILDING_FUNCTIONS: [&str; 3] = ["format", "repr", "str"];
+/// Builtins that return a string argument itself and build a new string only
+/// from something else.
+const COPYING_FUNCTIONS: [&str; 2] = ["format", "str"];
 
 /// Evidence that no strong related call can tell the two spellings apart.
 /// `only_direct_calls` answers whether no other path reaches the owner.
@@ -142,7 +144,9 @@ pub(in crate::analysis::language::python) fn same_object_gap(
         Some(Operand::Name(name)) => name.clone(),
         Some(Operand::Literal(value)) => value.clone(),
         Some(Operand::TypeOf) => "type(...)".to_string(),
-        Some(Operand::PartOf(_) | Operand::Built) | None => "the other operand".to_string(),
+        Some(Operand::PartOf(_) | Operand::Built | Operand::Copied(_)) | None => {
+            "the other operand".to_string()
+        }
     };
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
@@ -169,8 +173,12 @@ enum Operand {
     TypeOf,
     /// `name[...]`, a subscript or slice of a plain name.
     PartOf(String),
-    /// A call or f-string that builds a new string: `name.lower()`, `str(x)`.
+    /// A call or f-string that always builds a new string: `name.lower()`,
+    /// `f"{name}-1"`.
     Built,
+    /// `str(name)`, `format(name)` or `f"{name}"`: new text for a number, and
+    /// `name` itself for a string. `None` for an argument that is no name.
+    Copied(Option<String>),
 }
 
 struct Swap {
@@ -302,7 +310,9 @@ fn operand_after(tokens: &[Token]) -> Option<Operand> {
         let whole = tokens
             .get(close + 1)
             .is_none_or(|(tok, _)| ends_comparison(tok) && !matches!(tok, Tok::Lpar));
-        return whole.then(|| called(&tokens[..end])).flatten();
+        return whole
+            .then(|| called(&tokens[..end], &tokens[end + 1..close]))
+            .flatten();
     }
     operand(&tokens[..end])
 }
@@ -320,7 +330,7 @@ fn operand_before(tokens: &[Token]) -> Option<Operand> {
             .rposition(|(tok, _)| ends_comparison(tok))
             .map_or(0, |at| at + 1);
         return (start == tokens.len())
-            .then(|| called(&head[from..]))
+            .then(|| called(&head[from..], &tokens[open + 1..start - 1]))
             .flatten();
     }
     operand(&tokens[start..])
@@ -339,12 +349,17 @@ fn closing(tokens: &[Token]) -> Option<usize> {
     })
 }
 
-/// The operand a call of the callee `tokens` ends with gives.
-fn called(tokens: &[Token]) -> Option<Operand> {
+/// The operand a call of the callee `tokens` with `arguments` gives.
+fn called(tokens: &[Token], arguments: &[Token]) -> Option<Operand> {
     match tokens {
         [(Tok::Name { .. }, name)] if name == "type" => Some(Operand::TypeOf),
-        [(Tok::Name { .. }, name)] if BUILDING_FUNCTIONS.contains(&name.as_str()) => {
-            Some(Operand::Built)
+        [(Tok::Name { .. }, name)] if name == "repr" => Some(Operand::Built),
+        [(Tok::Name { .. }, name)] if COPYING_FUNCTIONS.contains(&name.as_str()) => {
+            let copied = match arguments {
+                [(Tok::Name { .. }, argument)] => Some(argument.clone()),
+                _ => None,
+            };
+            Some(Operand::Copied(copied))
         }
         [.., (Tok::Dot, _), (Tok::Name { .. }, method)]
             if BUILDING_METHODS.contains(&method.as_str()) =>
@@ -357,7 +372,12 @@ fn called(tokens: &[Token]) -> Option<Operand> {
 
 fn operand(tokens: &[Token]) -> Option<Operand> {
     match tokens {
-        [(Tok::String { .. }, value)] if value.starts_with(['f', 'F']) => Some(Operand::Built),
+        [(Tok::String { .. }, value)] if value.starts_with(['f', 'F']) => {
+            Some(match only_replacement_field(value) {
+                Some(field) => Operand::Copied(leading_name(field)),
+                None => Operand::Built,
+            })
+        }
         [(Tok::String { .. } | Tok::Int { .. }, value)] => Some(Operand::Literal(value.clone())),
         [(Tok::Minus, _), (Tok::Int { .. }, value)] => Some(Operand::Literal(format!("-{value}"))),
         [(Tok::Name { .. }, name), part @ ..]
@@ -378,6 +398,24 @@ fn operand(tokens: &[Token]) -> Option<Operand> {
         }
         _ => None,
     }
+}
+
+/// `{name}` of `f"{name}"`: the one field of an f-string without other text.
+fn only_replacement_field(spelled: &str) -> Option<&str> {
+    let field = spelled
+        .trim_start_matches(['f', 'F'])
+        .trim_matches(['"', '\''])
+        .strip_prefix('{')?
+        .strip_suffix('}')?;
+    (!field.contains(['{', '}'])).then_some(field)
+}
+
+/// `name` of `name`, `name!s` or `name:>3`.
+fn leading_name(field: &str) -> Option<String> {
+    let end = field.find(['!', ':']).unwrap_or(field.len());
+    let name = field.get(..end)?.trim();
+    (!name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_'))
+        .then(|| name.to_string())
 }
 
 /// What the strong related calls pass the owner.
@@ -410,9 +448,10 @@ impl Scope<'_> {
             Some(Operand::Literal(value)) => {
                 !inputs.warning_may_fail
                     && (one_character(value) || cached_literal(value))
-                    && (self.reads_literals(other, inputs)
+                    && (empty_text(value)
+                        || self.reads_literals(other, inputs)
                         || self.reads_shared_part(value, other, inputs)
-                        || one_character(value) && self.shares_a_character(other))
+                        || one_character(value) && self.shares_a_character(other, inputs))
             }
             Some(Operand::Name(name)) if self.unpacked_from_range(name) => {
                 // A caller may hand in `1.0`, which equals the flag.
@@ -425,7 +464,8 @@ impl Scope<'_> {
                 _ => false,
             },
             Some(Operand::Name(name)) => self.compares_by_identity(name),
-            Some(Operand::TypeOf | Operand::PartOf(_) | Operand::Built) | None => false,
+            Some(Operand::TypeOf | Operand::PartOf(_) | Operand::Built | Operand::Copied(_))
+            | None => false,
         }
     }
 
@@ -471,23 +511,65 @@ impl Scope<'_> {
     /// Whether `other` gives the shared object for one character whatever the
     /// tests pass. A parameter gives what they pass, and `text.lower()` or a
     /// local bound to it is new.
-    fn shares_a_character(&self, other: &Option<Operand>) -> bool {
+    fn shares_a_character(&self, other: &Option<Operand>, inputs: &Inputs<'_>) -> bool {
         match other {
             Some(Operand::Built) => false,
+            Some(Operand::Copied(name)) => !self.copies_a_number(name.as_deref(), inputs),
             Some(Operand::PartOf(name)) => !self.owner.term_facts.is_stable_parameter(name),
             Some(Operand::Name(name)) => {
-                !self.owner.term_facts.is_stable_parameter(name) && !self.binds_new_text(name)
+                !self.owner.term_facts.is_stable_parameter(name)
+                    && !self.binds_new_text(name, inputs)
             }
             Some(Operand::TypeOf | Operand::Literal(_)) | None => true,
         }
     }
 
+    /// Whether every strong call binds the parameter `name` to a number, from
+    /// which `str(name)` builds a new string.
+    fn copies_a_number(&self, name: Option<&str>, inputs: &Inputs<'_>) -> bool {
+        name.is_some_and(|name| {
+            self.owner.term_facts.is_stable_parameter(name)
+                && !inputs.rows.is_empty()
+                && inputs.rows.iter().all(|row| {
+                    row.bindings.get(name).is_some_and(|binding| {
+                        binding
+                            .value
+                            .trim_start_matches('-')
+                            .starts_with(|ch: char| ch.is_ascii_digit())
+                    })
+                })
+        })
+    }
+
+    /// Whether `value` is itself a call or f-string that builds a new string.
+    fn builds_text(&self, value: &Expr, inputs: &Inputs<'_>) -> bool {
+        let copies_a_number = |argument: &Expr| match argument {
+            Expr::Name(read) => self.copies_a_number(Some(read.id.as_str()), inputs),
+            _ => false,
+        };
+        match value {
+            Expr::JoinedStr(text) => match text.values.as_slice() {
+                [Expr::FormattedValue(only)] => copies_a_number(&only.value),
+                _ => true,
+            },
+            Expr::Call(call) => match call.func.as_ref() {
+                Expr::Name(name) if name.id.as_str() == "repr" => true,
+                Expr::Name(name) if COPYING_FUNCTIONS.contains(&name.id.as_str()) => {
+                    matches!(call.args.as_slice(), [only] if copies_a_number(only))
+                }
+                Expr::Attribute(method) => BUILDING_METHODS.contains(&method.attr.as_str()),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     /// `name = text.lower()` anywhere in the owner.
-    fn binds_new_text(&self, name: &str) -> bool {
+    fn binds_new_text(&self, name: &str, inputs: &Inputs<'_>) -> bool {
         let mut found = false;
         visit_statements(self.body, &mut |stmt| {
             if let Stmt::Assign(assign) = stmt {
-                found |= builds_text(&assign.value)
+                found |= self.builds_text(&assign.value, inputs)
                     && assign.targets.iter().any(
                         |target| matches!(target, Expr::Name(target) if target.id.as_str() == name),
                     );
@@ -514,6 +596,7 @@ impl Scope<'_> {
                                 .args
                                 .args
                                 .iter()
+                                .chain(&function.args.kwonlyargs)
                                 .any(|parameter| parameter.def.arg == read.id)
                     }
                     argument => is_shared_literal(argument),
@@ -829,19 +912,6 @@ fn is_display_of_literals(argument: &Expr) -> bool {
     }
 }
 
-/// Whether `value` is itself a call or f-string that builds a new string.
-fn builds_text(value: &Expr) -> bool {
-    match value {
-        Expr::JoinedStr(_) => true,
-        Expr::Call(call) => match call.func.as_ref() {
-            Expr::Name(name) => BUILDING_FUNCTIONS.contains(&name.id.as_str()),
-            Expr::Attribute(method) => BUILDING_METHODS.contains(&method.attr.as_str()),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
 /// `name = object()` as the only binding of `name` in `body`.
 fn binds_new_object(body: &[Stmt], name: &str) -> bool {
     count_bindings(body, name) == 1
@@ -854,6 +924,12 @@ fn binds_new_object(body: &[Stmt], name: &str) -> bool {
                             && call.keywords.is_empty()
                             && expr_full_name(&call.func).as_deref() == Some("object")))
         })
+}
+
+/// `""`, of which CPython keeps one copy however it is made.
+fn empty_text(literal: &str) -> bool {
+    literal.starts_with(['"', '\''])
+        && python_string_literal_value(literal).is_some_and(|text| text.is_empty())
 }
 
 /// A plain string of at most one Latin-1 character.
