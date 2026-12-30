@@ -945,6 +945,27 @@ fn a_helper_of_the_test_runs_with_the_version_under_test() {
 }
 
 #[test]
+fn a_line_reads_only_the_names_it_takes_from_around_it() {
+    let read = |line: &str| {
+        let file =
+            "import { tidy } from \"./tidy\";\nexport function f(x: any) {\n  return tidy(x);\n}\n";
+        names_from_around(Path::new("m.ts"), file, line).map(|names| names.join(" "))
+    };
+    for (line, names) in [
+        ("return xs.filter((v: any) => v > 1);", Some("xs")),
+        ("return { size: xs.size, n };", Some("xs n")),
+        (
+            "const top = Math.max(...tidy(xs)); f(top as Top);",
+            Some("xs"),
+        ),
+        ("result.push(undefined, gone);", Some("result gone")),
+        ("if (gone) {", None),
+    ] {
+        assert_eq!(read(line).as_deref(), names, "{line}");
+    }
+}
+
+#[test]
 fn a_fallback_no_input_uses_is_unseen() {
     let read = |source: &str, old: &str, new: &str, observed: &str| {
         let test = format!(

@@ -20,7 +20,7 @@ use super::{
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
     BeforeEdit, Load, Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen,
-    results_differ, versions_that_return,
+    names_from_around, results_differ, versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -58,21 +58,28 @@ pub(super) struct ReplacedLine<'a> {
     pub(super) before_edit: Option<&'a str>,
 }
 
-/// Whether the old line could stand in the new owner: every name it reads is
-/// still there. Then the old line decides, also when a test tells it from the
-/// new one.
-pub(super) fn still_runs(old_line: &str, owner: &TypeScriptOwner) -> bool {
-    let Some(source) = owner
-        .source_text
-        .as_deref()
-        .map(ts_mask_literals_and_comments)
-    else {
+/// Whether the old line could stand in the new owner: every name it reads from
+/// around it is still there. Then the old line decides, also when a test tells
+/// it from the new one. So does a line whose names are not read.
+pub(super) fn still_runs(
+    old_line: &str,
+    owner: &TypeScriptOwner,
+    sources: Option<&HashMap<PathBuf, String>>,
+) -> bool {
+    let (Some(text), Some(file)) = (
+        owner
+            .source_text
+            .as_deref()
+            .map(ts_mask_literals_and_comments),
+        sources.and_then(|sources| sources.get(&owner.file)),
+    ) else {
         return true;
     };
-    ts_mask_literals_and_comments(old_line)
-        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-        .filter(|word| !word.is_empty())
-        .all(|word| !identifier_offsets(&source, word).is_empty())
+    names_from_around(&owner.file, file, old_line).is_none_or(|names| {
+        names
+            .iter()
+            .all(|name| !identifier_offsets(&text, name).is_empty())
+    })
 }
 
 /// `return helper(result, same);` without its call, and the text of both:

@@ -291,6 +291,23 @@ pub(super) fn is_matcher(mut expression: &Expression<'_>) -> bool {
     }
 }
 
+/// The names a line reads, and those it declares itself. A type is no value.
+#[derive(Default)]
+pub(super) struct LineNames {
+    pub(super) read: Vec<String>,
+    pub(super) own: Vec<String>,
+}
+
+impl<'a> Visit<'a> for LineNames {
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        self.read.push(name.name.to_string());
+    }
+    fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
+        self.own.push(name.name.to_string());
+    }
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+}
+
 impl<'a> Visit<'a> for FileFacts {
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         *self.references.entry(name.name.to_string()).or_default() += 1;
