@@ -352,6 +352,7 @@ fn stub_nearest_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), C
         selector,
         write: false,
         nearest: true,
+        was: None,
         json: false,
     })
 }
@@ -581,7 +582,7 @@ fn revalidation_cannot_bypass_the_off_target_refusal() -> Result<(), String> {
         .map_err(|error| format!("first write must succeed: {error:?}"))?;
     let resolve = |at: &str| {
         let selector = TestStubSelector::parse_at(at).and_then(|s| s.with_kind("predicate"))?;
-        resolve_test_stub(&root, &RiprConfig::default(), &selector)
+        crate::app::test_stub::resolve_test_stub(&root, &RiprConfig::default(), &selector)
             .map(|resolution| (selector, resolution))
             .map_err(|error| format!("{error:?}"))
     };
@@ -595,6 +596,7 @@ fn revalidation_cannot_bypass_the_off_target_refusal() -> Result<(), String> {
         selector,
         write: true,
         nearest: false,
+        was: None,
         json: false,
     };
     let result = revalidate_then_gate(&options, present, || {
