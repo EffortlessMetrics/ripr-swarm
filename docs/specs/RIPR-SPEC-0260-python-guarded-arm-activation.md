@@ -885,7 +885,7 @@ text is display only and never feeds a decision:
   `python_len_guard_unentered_weakly_exposed` and
   `python_len_guard_entered_control` pin the pairs end to end.
 
-- `crates/ripr/tests/python_added_condition.rs` (#21599) covers an added
+- `crates/ripr/tests/python_if_condition_added.rs` (#21599) covers an added
   condition that is false for every observed input, and the controls: an
   input that makes it true, a body of moved old code, an `else` arm and a
   recursive owner. Fixtures `python_added_condition_never_true` and
