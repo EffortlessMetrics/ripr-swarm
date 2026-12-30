@@ -77,7 +77,7 @@ does_not_prove = "It does not demonstrate product analyzer behavior outside the 
 
 [[pack]]
 id = "analysis-fixture"
-paths = ["crates/ripr/src/analysis/**", "fixtures/**"]
+paths = ["crates/ripr/src/analysis/**", "crates/ripr-contract/src/analysis/**", "fixtures/**"]
 required_commands = ["cargo test --workspace", "cargo xtask fixtures", "cargo xtask goldens check", "cargo xtask check-fixture-contracts"]
 advisory_commands = ["cargo xtask dogfood", "cargo xtask golden-drift"]
 ci_lane = "routed-rust-small"

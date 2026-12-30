@@ -133,7 +133,7 @@ impl Raised {
 
 /// The type that `item`, an `impl` of `file`, implements the standard trait
 /// `path` for, when all of the `impl` is built as written.
-pub(super) fn implementing_type(
+pub(in crate::analysis::classify) fn implementing_type(
     item: &ast::Impl,
     file: &Path,
     path: &[&str],
@@ -157,7 +157,11 @@ pub(super) fn implementing_type(
 
 /// The module whose names `test` reads. `None` when the test itself may bind
 /// `name`, the first of the path it calls.
-pub(super) fn asking_module(test: &TestSummary, name: &str, names: &Names) -> Option<Rc<Module>> {
+pub(in crate::analysis::classify) fn asking_module(
+    test: &TestSummary,
+    name: &str,
+    names: &Names,
+) -> Option<Rc<Module>> {
     let function = names.function_at(&test.file, &test.name, test.start_line..=test.end_line)?;
     let here = names.module_of(&test.file, &item_list(function.syntax())?)?;
     (function.generic_param_list().is_none() && !block_may_bind(&function, name)).then_some(here)

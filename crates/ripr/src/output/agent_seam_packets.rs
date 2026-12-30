@@ -1906,16 +1906,26 @@ fn non_empty(value: &str) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.to_string())
 }
 
-/// Whether the repair adds a Python test beside the route's related test and
-/// leaves that one as it is (#22006).
+/// Whether the repair adds a Python test beside the one the route names and
+/// leaves that one as it is (#22006, #21206).
 fn adds_python_test_beside_related(record: &GapRecord) -> bool {
-    record.language == "python"
-        && record
-            .projection_eligibility
-            .get("agent_packet")
-            .is_some_and(|projection| {
-                projection.reason == crate::output::gap_decision_ledger::PYTHON_NEW_ERROR_TEST
-            })
+    use crate::output::gap_decision_ledger::PYTHON_NEW_ERROR_TEST;
+    agent_packet_reason(record) == Some(PYTHON_NEW_ERROR_TEST) || adds_first_python_test(record)
+}
+
+/// Whether the repair adds the first test of a new Python function (#21206).
+/// The test the route names then tests another function of the module.
+fn adds_first_python_test(record: &GapRecord) -> bool {
+    agent_packet_reason(record)
+        == Some(crate::output::gap_decision_ledger::PYTHON_NEW_FUNCTION_TEST)
+}
+
+fn agent_packet_reason(record: &GapRecord) -> Option<&str> {
+    record
+        .projection_eligibility
+        .get("agent_packet")
+        .filter(|_| record.language == "python")
+        .map(|projection| projection.reason.as_str())
 }
 
 fn uses_rust_test_insertion(record: &GapRecord, allowed: &[String]) -> bool {
@@ -2326,6 +2336,10 @@ fn gap_record_packet_context(
                     "Related test anchor (leave unchanged): `{related_test}`."
                 ));
             }
+        } else if adds_first_python_test(record) {
+            context.push(format!(
+                "Put the new test beside `{related_test}`, which tests another function (leave unchanged)."
+            ));
         } else if adds_python_test_beside_related(record) {
             context.push(format!(
                 "Related test anchor (leave unchanged): `{related_test}`."

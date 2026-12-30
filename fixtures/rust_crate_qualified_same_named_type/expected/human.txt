@@ -42,9 +42,8 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/rust_crate_qualified_same_named_type/input --diff <cwd>/fixtures/rust_crate_qualified_same_named_type/diff.patch --mode fast probe:src_a.rs:predicate:4e378913
   ripr context --root <cwd>/fixtures/rust_crate_qualified_same_named_type/input --diff <cwd>/fixtures/rust_crate_qualified_same_named_type/diff.patch --mode fast --at probe:src_a.rs:predicate:4e378913
   no repair start offered: ripr found 1 spot in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
-Write a test for it:
-  Inputs from the changed code: base = 10
-  ripr agent stub --root <cwd>/fixtures/rust_crate_qualified_same_named_type/input --at src/a.rs:4 --kind predicate
+No test stub here: the condition selected here gives the same answer as the old one for every input, so no test of it can tell the two apart
+Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.
 
 More:
   Full evidence: rerun with --format human-full
