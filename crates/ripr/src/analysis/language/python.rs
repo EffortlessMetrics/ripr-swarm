@@ -2301,6 +2301,14 @@ impl PythonAdapter {
         fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
             crate::analysis::disk_spelling::exists_exactly(&options.root.join(path))
         });
+        let package_star_exports =
+            module_constants::package_star_export_modules(&workspace_read.sources);
+        if !package_star_exports.is_empty() {
+            module_constants::expand_star_import_module_reach(
+                &mut module_attribute_writes,
+                &package_star_exports,
+            );
+        }
         module_constants::apply_foreign_module_attribute_writes(
             &mut all_tests,
             &module_attribute_writes,
