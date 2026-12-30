@@ -140,7 +140,7 @@ suite('Passive stale status presentation (#5319)', () => {
     // malformed place is ignored.
     for (const [runStatus, input] of [
       ['stale', {}],
-      ['limited_partial_scope', {}],
+      ['limited_incomplete_input', {}],
       ['full', { dirtyRoutedDocuments: ['src/prefix.rs'] }]
     ] as const) {
       assert.deepStrictEqual(
@@ -148,6 +148,17 @@ suite('Passive stale status presentation (#5319)', () => {
         statusForRunStatus(runStatus, input)
       );
     }
+    // A run that covered part of a large change names the first finding of
+    // that part, and keeps the step that covers more.
+    const retryRecovery = 'raise RIPR_PARTIAL_DIFF_LINE_BUDGET to at least 1028';
+    assert.strictEqual(
+      statusForRunStatus('limited_partial_scope', { retryRecovery, startHere }).nextStep,
+      `Look at src/prefix.rs:203 first, of the part ripr analyzed. ${retryRecovery}`
+    );
+    assert.strictEqual(
+      statusForRunStatus('limited_partial_scope', { retryRecovery, dirtyRoutedDocuments: ['src/prefix.rs'], startHere }).kind,
+      'stale'
+    );
     assert.deepStrictEqual(
       statusForRunStatus('full', { startHere: { file: ' ', line: 3 } }),
       statusForRunStatus('full', {})

@@ -4577,7 +4577,7 @@ export function statusForRunStatus(
     startHere?: AnalysisStatusStartHere;
   } = {}
 ): RiprStatusState {
-  const status = withStartHere(presentRunStatus(runStatus, input), input.startHere);
+  const status = withStartHere(runStatus, presentRunStatus(runStatus, input), input.startHere);
   // #2962: the validated unavailable-language rows ride on every status, not
   // only the `languageNotEnabled` presentation, so Diagnose Setup still prints
   // their availability state and remediation when a stale, deferred, cache,
@@ -4594,14 +4594,19 @@ export function statusForRunStatus(
 /**
  * #21212: the Problems list is sorted by severity and line, so the topmost row
  * is often one ripr could not classify. Name the finding `ripr check` leads
- * with in front of the next step. A stale, incomplete or otherwise degraded run
- * keeps its recovery as the only step.
+ * with in front of the next step. A run that covered only part of a large
+ * change names it too, as `ripr check` does: its findings hold, and many files
+ * have one. A stale or otherwise degraded run keeps its recovery as the only
+ * step.
  */
 function withStartHere(
+  runStatus: string | undefined,
   status: RiprStatusState,
   startHere: AnalysisStatusStartHere | undefined
 ): RiprStatusState {
-  const trusted = status.kind === 'analysisReady'
+  const partial = status.kind === 'analysisLimited' && runStatus === 'limited_partial_scope';
+  const trusted = partial
+    || status.kind === 'analysisReady'
     || status.kind === 'analysisDeferred'
     || status.kind === 'analysisFiltered'
     || status.kind === 'analysisStaticLimit';
@@ -4613,7 +4618,7 @@ function withStartHere(
   ) {
     return status;
   }
-  const place = `Look at ${startHere.file}:${startHere.line} first.`;
+  const place = `Look at ${startHere.file}:${startHere.line} first${partial ? ', of the part ripr analyzed' : ''}.`;
   return { ...status, nextStep: status.nextStep ? `${place} ${status.nextStep}` : place };
 }
 
