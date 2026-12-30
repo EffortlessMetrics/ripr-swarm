@@ -74,6 +74,8 @@ mod mcp_workspace_config;
 mod member_reexport_owner_call;
 #[path = "metamorphic_relations.rs"]
 mod metamorphic_relations;
+#[path = "method_constant_boundary.rs"]
+mod method_constant_boundary;
 #[path = "method_entry_shared_name_reach.rs"]
 mod method_entry_shared_name_reach;
 #[path = "method_field_assignment_read.rs"]

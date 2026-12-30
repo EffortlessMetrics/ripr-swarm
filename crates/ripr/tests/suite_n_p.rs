@@ -70,6 +70,8 @@ mod overwritten_local_boundary_pairing;
 mod own_crate_test_helper_hop;
 #[path = "owner_call_input_separation.rs"]
 mod owner_call_input_separation;
+#[path = "owner_module_constant.rs"]
+mod owner_module_constant;
 #[path = "owner_pin_execution.rs"]
 mod owner_pin_execution;
 #[path = "owner_pin_helper_wrapped_call.rs"]
