@@ -1454,7 +1454,7 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
         }
     }
     // The gap is still there, so a baseline diff of that gate report must
-    // not call the reviewed entry resolved or stale.
+    // not call the reviewed entry resolved, stale or suppressed (#21191).
     const DELTA: &str = "target/ripr/reports/restated-delta.json";
     for args in [
         &[
@@ -1494,10 +1494,11 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
     let delta = read_json(&root.join(DELTA))?;
     if delta["delta"]["resolved"] != 0
         || delta["delta"]["stale_baseline_entry"] != 0
-        || delta["delta"]["suppressed"] != 1
+        || delta["delta"]["suppressed"] != 0
+        || delta["delta"]["still_present"] != 1
     {
         return Err(format!(
-            "a gap the ledger still records must not read as resolved baseline debt: {delta:#}"
+            "a gap the ledger still records must read as still present, not as resolved baseline debt: {delta:#}"
         ));
     }
     Ok(())
