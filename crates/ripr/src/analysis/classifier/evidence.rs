@@ -1943,6 +1943,30 @@ impl ClassifiedProbeEvidence {
         // (#6778). Keep this owner walk local to the probe; unused proximity
         // gates still do not build the graph.
         let owner_reach = std::cell::OnceCell::new();
+        // Reveal and pairing ask the same question about the same assertions,
+        // and one answer types every receiver in the text: keep it.
+        let other_receiver_reads = std::cell::RefCell::new(BTreeMap::new());
+        let reads_other_receiver = |test: &TestSummary, assertion: &OracleFact| {
+            let Some(owner) = context.owner_fn else {
+                return false;
+            };
+            let key = (
+                test.file.clone(),
+                test.start_line,
+                assertion.line,
+                assertion.text.to_string(),
+            );
+            if let Some(known) = other_receiver_reads.borrow().get(&key) {
+                return *known;
+            }
+            let text =
+                assertion_text_with_local_initializers(context.index, test, &assertion.text, owner);
+            let read = owner_reach
+                .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                .assertion_reads_other_receiver_method(owner, test, assertion, &text);
+            other_receiver_reads.borrow_mut().insert(key, read);
+            read
+        };
         let pushed_path = std::cell::OnceCell::<Option<String>>::new();
         let assigned_path = std::cell::OnceCell::<Option<String>>::new();
         let written_field = std::cell::OnceCell::new();
@@ -2788,19 +2812,7 @@ impl ClassifiedProbeEvidence {
                         )
                     })
                 },
-                assertion_reads_other_receiver_method: &|test, assertion| {
-                    context.owner_fn.is_some_and(|owner| {
-                        let text = assertion_text_with_local_initializers(
-                            context.index,
-                            test,
-                            &assertion.text,
-                            owner,
-                        );
-                        owner_reach
-                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                            .assertion_reads_other_receiver_method(owner, test, assertion, &text)
-                    })
-                },
+                assertion_reads_other_receiver_method: &reads_other_receiver,
                 closed_constant_call: &|test, assertion, path| {
                     context.owner_fn.is_some_and(|owner| {
                         owner_reach
@@ -3390,18 +3402,7 @@ impl ClassifiedProbeEvidence {
         // `v.over(10)` on a `V` that has its own `over` runs no part of
         // `S::over`, so its input and its check pair with nothing (#22672).
         let pairing_admitted = |test: &TestSummary, assertion: &OracleFact| {
-            assertion_admitted(test, assertion)
-                && !context.owner_fn.is_some_and(|owner| {
-                    let text = assertion_text_with_local_initializers(
-                        context.index,
-                        test,
-                        &assertion.text,
-                        owner,
-                    );
-                    owner_reach
-                        .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                        .assertion_reads_other_receiver_method(owner, test, assertion, &text)
-                })
+            assertion_admitted(test, assertion) && !reads_other_receiver(test, assertion)
         };
         // #9329: the asserting entry's check helper never names the owner,
         // so only the name defeats gate it.
