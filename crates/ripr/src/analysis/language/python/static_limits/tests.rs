@@ -46,7 +46,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
-        rival_definition_modules: Vec::new(),
+        rival_definition_modules: Default::default(),
         used_otherwise: false,
         used_beyond_raises: false,
         module_constants: Vec::new(),
@@ -640,6 +640,7 @@ fn unevaluated_approx_band_limit_names_pytests_default_rel_and_abs() -> Result<(
         owner,
         super::super::approx_band::PythonBandSource {
             text: owner_source,
+            old_text: None,
             sole_line_replacement: false,
         },
         &candidates,
