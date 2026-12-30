@@ -11,10 +11,10 @@
 use super::classifier::{
     argument_stands_alone_as_literal, is_boundary_literal, object_literal_field_value,
 };
-use super::clause_witness::{condition_value, held_value, HeldValue};
+use super::clause_witness::{HeldValue, condition_value, held_value};
 use super::guard_entry_guard::{
-    call_excludes_arm, call_meets_all, exit_call_count, implicit_throw_call, object_property_text,
-    parameter_annotations, parameter_default_texts, CallInputs, GuardCondition,
+    CallInputs, GuardCondition, call_excludes_arm, call_meets_all, exit_call_count,
+    implicit_throw_call, object_property_text, parameter_annotations, parameter_default_texts,
 };
 use super::*;
 use oxc_ast::ast::{Expression, SimpleAssignmentTarget, Statement, VariableDeclarationKind};
