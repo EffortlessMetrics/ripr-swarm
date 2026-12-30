@@ -1398,7 +1398,11 @@ check and for an exact comparison written in a form ripr grades relational); a p
 limitation keeps the generic wording, #10622; that Next step is emitted only
 when one related test both supplied an observed boundary value and holds a
 weak oracle, so a boundary input and a weak check that sit in different tests
-keep the generic wording, #10671), and sends the reader
+keep the generic wording, #10671; that test's weak row must be among the
+listed related-test rows, at most eight, so a supplying test that falls past
+that cap also keeps the generic wording even though it holds a weak oracle,
+because the step would speak of an assertion no output lists), and sends the
+reader
 to the Next step above and the `ripr check` rerun, carrying the refusal kind
 and missing list as typed fields rather than parsing the reason text (the
 shared `repair route not ready` label that `ripr repair`, `ripr continue` and
