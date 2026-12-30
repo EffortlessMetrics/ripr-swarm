@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
-use super::names_owner_outside_its_calls;
+use super::{calls_owner, names_owner_outside_its_calls};
 
 #[test]
 fn the_head_of_an_owner_call_is_not_a_mention() {
@@ -38,6 +38,15 @@ fn a_longer_word_containing_the_owner_is_not_a_mention() {
         "assert_eq!(maximum(&[3]), 3);",
         "max"
     ));
+}
+
+#[test]
+fn a_changed_expression_that_recurses_calls_its_owner() {
+    assert!(calls_owner("n + cut(n - 1)", "cut"));
+    assert!(calls_owner("3 * self::cut(n - 2)", "cut"));
+    assert!(!calls_owner("a.iter().copied().max().unwrap_or(1)", "max"));
+    assert!(!calls_owner("cutoff(n)", "cut"));
+    assert!(!calls_owner("// cut(1)\nn", "cut"));
 }
 
 fn text_owner(text: &str) -> &'static str {

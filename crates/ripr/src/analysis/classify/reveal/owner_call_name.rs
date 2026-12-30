@@ -37,6 +37,27 @@ pub(super) fn names_owner_outside_its_calls(text: &str, owner: &str) -> bool {
     false
 }
 
+/// True when `text` holds a free call of `owner` (`owner(..)`, not
+/// `.owner(..)`): a changed expression that recurses into its owner, whose
+/// name there is the owner itself and still a token of the change.
+pub(super) fn calls_owner(text: &str, owner: &str) -> bool {
+    let masked = mask_comments_and_strings(text);
+    let bytes = masked.as_bytes();
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut from = 0;
+    while let Some(found) = masked[from..].find(owner) {
+        let start = from + found;
+        let end = start + owner.len();
+        from = end;
+        let whole_word = (start == 0 || !is_word(bytes[start - 1]))
+            && bytes.get(end).is_none_or(|byte| !is_word(*byte));
+        if whole_word && !masked[..start].trim_end().ends_with('.') && calls_at(&masked[end..]) {
+            return true;
+        }
+    }
+    false
+}
+
 /// True when `rest`, the text right after a name, opens that name's call:
 /// optional whitespace, an optional turbofish `::<..>`, then `(`.
 fn calls_at(rest: &str) -> bool {
