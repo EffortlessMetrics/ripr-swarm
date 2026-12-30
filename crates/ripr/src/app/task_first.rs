@@ -4602,7 +4602,12 @@ fn repair_route_lookup(
     if let Some(refusal) = seam_commit_step_refusal(output, &uncommitted_files) {
         return CheckRepairRoute::Refused(refusal);
     }
-    if let Some(refusal) = subdirectory_refusal() {
+    // A commit step already checks for a nested root in `path_commit_refusal`
+    // before the edit cage verifies the root independently. Only a start
+    // without a commit step needs a separate root check here (#21209).
+    if uncommitted_files.is_empty()
+        && let Some(refusal) = subdirectory_refusal()
+    {
         return refusal;
     }
     // #16518: the commit step must record the files as the user has them.

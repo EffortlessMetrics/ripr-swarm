@@ -1,0 +1,10 @@
+diff --git a/pick.py b/pick.py
+index 35589c5..872aaa6 100644
+--- a/pick.py
++++ b/pick.py
+@@ -1,4 +1,4 @@
+ def f(xs, strict=False):
+-    if len(xs) > 2:
++    if len(xs) > 2 or strict:
+         return 'no'
+     return 'ok'
