@@ -129,10 +129,60 @@ fn a_field_the_constructor_may_not_decide_is_not_read() -> Result<(), String> {
         "def test_full():\n    other = Account(5)\n    assert Account(100).can_withdraw(100) is True\n",
         // The local is bound twice.
         "def test_full():\n    acct = Account(100)\n    acct = make()\n    assert acct.can_withdraw(100) is True\n",
-        // The receiver comes from a fixture.
-        "import pytest\n\n\n@pytest.fixture\ndef acct():\n    return Account(100)\n\n\ndef test_full(acct):\n    assert acct.can_withdraw(100) is True\n",
     ];
     for tests in tests {
+        assert_ne!(
+            classify(&owner, &format!("{IMPORTS}{tests}"))?,
+            ExposureClass::Exposed,
+            "{tests}"
+        );
+    }
+    Ok(())
+}
+
+const FIXTURE: &str =
+    "import pytest\n\n\n@pytest.fixture\ndef acct():\n    return Account(100)\n\n\n";
+
+#[test]
+fn a_literal_built_fixture_places_the_field_at_the_boundary() -> Result<(), String> {
+    let owner = account("");
+    let on = "def test_full(acct):\n    assert acct.can_withdraw(100) is True\n";
+    let off = "def test_half(acct):\n    assert acct.can_withdraw(50) is True\n";
+    assert_eq!(
+        classify(&owner, &format!("{IMPORTS}{FIXTURE}{on}"))?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        classify(&owner, &format!("{IMPORTS}{FIXTURE}{off}"))?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_fixture_receiver_the_test_may_change_is_not_read() -> Result<(), String> {
+    let owner = account("");
+    let fixtures_and_tests = [
+        // The test writes the field, hands the object on, or reads it
+        // another way.
+        format!(
+            "{FIXTURE}def test_full(acct):\n    acct.balance = 7\n    assert acct.can_withdraw(100) is True\n"
+        ),
+        format!(
+            "{FIXTURE}def test_full(acct):\n    touch(acct)\n    assert acct.can_withdraw(100) is True\n"
+        ),
+        // The test rebinds the parameter.
+        format!(
+            "{FIXTURE}def test_full(acct):\n    acct = make()\n    assert acct.can_withdraw(100) is True\n"
+        ),
+        // The fixture is shared by more tests than one (module scope), or
+        // builds from a value the reader does not see.
+        "import pytest\n\n\n@pytest.fixture(scope=\"module\")\ndef acct():\n    return Account(100)\n\n\ndef test_full(acct):\n    assert acct.can_withdraw(100) is True\n".to_string(),
+        "import pytest\n\n\n@pytest.fixture\ndef acct():\n    return Account(START)\n\n\ndef test_full(acct):\n    assert acct.can_withdraw(100) is True\n".to_string(),
+        // The fixture changes the object before handing it on.
+        "import pytest\n\n\n@pytest.fixture\ndef acct():\n    a = Account(100)\n    a.balance = 5\n    return a\n\n\ndef test_full(acct):\n    assert acct.can_withdraw(100) is True\n".to_string(),
+    ];
+    for tests in &fixtures_and_tests {
         assert_ne!(
             classify(&owner, &format!("{IMPORTS}{tests}"))?,
             ExposureClass::Exposed,
