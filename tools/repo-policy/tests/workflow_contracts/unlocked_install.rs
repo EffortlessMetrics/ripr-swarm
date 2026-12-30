@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -71,7 +71,23 @@ printf '%s|%s|%s\n' "$1" "$PWD" "$*" >> "$TRACE"
 case "$1" in
   xtask)
     [ "$CASE" != package_failure ] || exit 17
-    if [ "$CASE" = timeout ]; then exec /bin/sleep 30; fi
+    if [ "$CASE" = timeout ]; then
+      # Expire only after this call is on the trace: SIGALRM is GNU timeout's own
+      # timer signal, and timeout leads this process group (field 5 of stat). It
+      # is asleep once it waits on the shell. The one second lets a step that
+      # does not wait for this command record the commands it goes on to run.
+      read -r _ _ _ _ group _ < /proc/$$/stat
+      /bin/sleep 1
+      state=
+      until [ "$state" = S ]; do
+        # A step that ended early leaves timeout exited, unreaped while this
+        # stub holds its output pipe. Exit so the assertions can report it.
+        read -r _ _ state _ < "/proc/$group/stat" || exit 70
+        [ "$state" != Z ] || exit 70
+      done
+      kill -ALRM "$group"
+      exec /bin/sleep 90
+    fi
     ;;
   pkgid)
     [ "$CASE" != identity_failure ] || exit 19
@@ -108,11 +124,19 @@ printf 'tar|%s|%s\n' "$PWD" "$*" >> "$TRACE"
 
     fn run(&self, script: &str, case: &str, pipefail: bool) -> TestResult<Output> {
         // GNU timeout bounds the shell and its stub children together. This is
-        // the same Linux test prerequisite as rust_only_routing.rs.
-        let mut command = Command::new("/usr/bin/timeout");
+        // the same Linux test prerequisite as rust_only_routing.rs, and where an
+        // image's `timeout` is another implementation GNU's is `gnutimeout`. The
+        // 60 s is a hang guard for every case: the timeout case expires by
+        // signal, so no case depends on how fast the runner starts it (#11602).
+        let gnu = Path::new("/usr/bin/gnutimeout");
+        let mut command = Command::new(if gnu.exists() {
+            gnu
+        } else {
+            Path::new("/usr/bin/timeout")
+        });
         command.args([
             "--kill-after=1s",
-            if case == "timeout" { "1s" } else { "10s" },
+            "60s",
             "/bin/bash",
             "--noprofile",
             "--norc",

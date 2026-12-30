@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` now credits a correct boundary test of any part of a condition. When `n >= 50` became `n > 50` in `if a > 0 && n > 50`, `assert_eq!(f(1, 50), 2)` read as weak and RIPR asked for the test that was already there (#21351). The limit may also be a named constant, and `ripr check` no longer takes the `0` of `a > 0` for the changed boundary when the changed part is `n > LIMIT` (#21321).

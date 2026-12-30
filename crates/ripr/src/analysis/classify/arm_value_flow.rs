@@ -186,7 +186,7 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
 /// meaning: `fn Some(..)`, `const None: ..`, `use wrap as Ok`,
 /// `macro_rules! format`, or a `use` of a variant's name from anywhere but
 /// std's `Option` and `Result`.
-fn std_names_are_rebound(index: &RustIndex) -> bool {
+pub(super) fn std_names_are_rebound(index: &RustIndex) -> bool {
     index
         .files()
         .values()
@@ -196,7 +196,7 @@ fn std_names_are_rebound(index: &RustIndex) -> bool {
 /// The same question for the owner's file before the diff: a removed
 /// `use .. as None` gave the old arms another value than they spell. Only a
 /// removed line can hold a name the current file does not.
-fn old_file_rebinds_std_names(changed: &ChangedFile, index: &RustIndex) -> bool {
+pub(super) fn old_file_rebinds_std_names(changed: &ChangedFile, index: &RustIndex) -> bool {
     !changed.removed_lines.is_empty()
         && find_file_facts(index, &changed.path)
             .and_then(|facts| reconstruct_old_source(&facts.source, changed))
@@ -268,7 +268,7 @@ fn is_boundary(character: char) -> bool {
 /// another function: it holds a `cfg`, a `mod`, a glob, another `fn <owner>`,
 /// or the name anywhere but in a call. A removed `assert_eq` that is no call
 /// may have made the assertion another one.
-fn may_have_bound_the_call(removed: &str, owner: &str) -> bool {
+pub(super) fn may_have_bound_the_call(removed: &str, owner: &str) -> bool {
     let text = mask_comments_and_strings(removed);
     if ["cfg(", "cfg_attr(", "cfg!", "cfg_if!", "cfg_select!", "::*"]
         .iter()

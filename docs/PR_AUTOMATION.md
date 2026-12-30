@@ -364,6 +364,7 @@ cargo xtask lsp-performance-report
 cargo xtask markdown-links
 cargo xtask merge-queue capture [--repo <owner/name>] [--out <dir>] [--input <path>] [--prior <path>]
 cargo xtask merge-queue conflicts <new-output-directory> [--input <saved-queue-pages.json>]
+cargo xtask merge-queue health [--hours <n>] [--out <dir>] [--input <saved.json>]
 cargo xtask metrics
 cargo xtask module-health [--threshold <n>]
 cargo xtask mutation-calibration [root] --mutants-json <path>
@@ -569,8 +570,9 @@ Local `precommit` also runs `goldens check` when the diff against
 `origin/main` touches output-surface code (`crates/ripr/src/output/`,
 `crates/ripr-contract/src/domain/`, `lsp.rs`, `docs/OUTPUT_SCHEMA.md`,
 `policy/output_contracts.txt`), production analysis source under
-`crates/ripr/src/analysis/` (test modules excluded) or a fixture `expected/`
-file. Renderer wording changes make stale goldens the usual way main goes red
+`crates/ripr/src/analysis/` or `crates/ripr-contract/src/analysis/` (test
+modules excluded), or a fixture `expected/` file. Renderer wording changes
+make stale goldens the usual way main goes red
 (#8421), and analysis-only diffs that flip a fixture already on main were the
 most common golden failure in the merge queue on 2026-12-20 (#19956). Other
 diffs print a skip line and do not pay for the fixture run. Real drift fails
@@ -826,6 +828,10 @@ identity as separate facts under `--out` (default
 
 For conflicting queued PR heads, the operator can inspect a frozen
 [main-versus-head report](CI.md#inspect-queued-heads-against-main).
+
+`merge-queue health` reports merges, additions, removals by reason, queue
+length, rebuilt groups and run times over a recent window. See
+[how to read it](CI.md#read-the-queue-health-report).
 
 `suggested-fixes` writes `target/ripr/reports/suggested-fixes.patch` and
 `target/ripr/reports/suggested-fixes.md` with safe deterministic repair
