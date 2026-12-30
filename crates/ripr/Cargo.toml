@@ -543,6 +543,7 @@ test = [
   { name = "scoped_drill_in", path = "tests/scoped_drill_in.rs", test = false },
   { name = "self_type_respelling", path = "tests/self_type_respelling.rs", test = false },
   { name = "setter_field_read_21911", path = "tests/setter_field_read_21911.rs", test = false },
+  { name = "settled_test_crates", path = "tests/settled_test_crates.rs", test = false },
   { name = "shared_cfg_gate_owner_pin", path = "tests/shared_cfg_gate_owner_pin.rs", test = false },
   { name = "short_circuit_operand", path = "tests/short_circuit_operand.rs", test = false },
   { name = "short_circuit_or_tail", path = "tests/short_circuit_or_tail.rs", test = false },

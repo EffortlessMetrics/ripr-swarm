@@ -16,7 +16,7 @@ fn fresh(
     matches_context: bool,
     features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, features, true)
+    owner_pin_assertions_with_matches(source, trusted, matches_context, features, &[], true)
 }
 
 /// The memo's reading with a count of the fresh readings it paid for.
@@ -28,7 +28,7 @@ fn memoized(
     matches_context: bool,
     features: Option<&BTreeSet<String>>,
 ) -> Arc<OwnerPinAssertions> {
-    memo.reading(source, trusted, matches_context, features, || {
+    memo.reading(source, trusted, matches_context, features, &[], || {
         reads.set(reads.get() + 1);
         fresh(source, trusted, matches_context, features)
     })
@@ -229,7 +229,15 @@ fn the_public_route_reads_through_the_memo_it_is_given() {
         fresh(GATED, TRUSTED_MACRO_NAMES, false, None)
     };
     for _ in 0..2 {
-        let reading = reading_through(Some(&memo), GATED, TRUSTED_MACRO_NAMES, false, None, read);
+        let reading = reading_through(
+            Some(&memo),
+            GATED,
+            TRUSTED_MACRO_NAMES,
+            false,
+            None,
+            &[],
+            read,
+        );
         assert_eq!(
             shown(&reading),
             shown(&fresh(GATED, TRUSTED_MACRO_NAMES, false, None))
@@ -237,7 +245,7 @@ fn the_public_route_reads_through_the_memo_it_is_given() {
     }
     assert_eq!((reads.get(), memo.len()), (1, 1));
     for _ in 0..2 {
-        reading_through(None, GATED, TRUSTED_MACRO_NAMES, false, None, read);
+        reading_through(None, GATED, TRUSTED_MACRO_NAMES, false, None, &[], read);
     }
     assert_eq!((reads.get(), memo.len()), (3, 1));
 }
@@ -251,7 +259,7 @@ fn threads_that_miss_together_get_one_kept_reading() {
             .map(|_| {
                 let (memo, barrier) = (&memo, &barrier);
                 scope.spawn(move || {
-                    memo.reading(GATED, TRUSTED_MACRO_NAMES, false, None, || {
+                    memo.reading(GATED, TRUSTED_MACRO_NAMES, false, None, &[], || {
                         barrier.wait();
                         fresh(GATED, TRUSTED_MACRO_NAMES, false, None)
                     })
@@ -270,6 +278,7 @@ fn threads_that_miss_together_get_one_kept_reading() {
         TRUSTED_MACRO_NAMES,
         false,
         None,
+        &[],
         OwnerPinAssertions::default,
     );
     assert!(readings.iter().all(|reading| Arc::ptr_eq(reading, &kept)));

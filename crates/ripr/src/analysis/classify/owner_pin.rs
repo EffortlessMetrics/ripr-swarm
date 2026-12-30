@@ -75,6 +75,7 @@ mod refusal_memo;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
+mod settled_crates;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod single_exit_unwrap;
@@ -704,6 +705,11 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// computed once per run over the once-built module-name set.
     /// The index is immutable, so the memo never goes stale.
     unit_struct_facts: OnceLock<UnitStructFacts>,
+    /// #23036: per test crate, whether its name means the crate in every
+    /// module of the workspace (see `settled_crates`).
+    settled_crates: SyncMemo<BTreeMap<&'static str, Arc<bool>>>,
+    /// The files `include!` pastes that the index does not hold.
+    pasted_sources: OnceLock<Vec<String>>,
     /// #21430: per (name, test file), the answer of [`unit_struct_value`],
     /// which reads every file that spells the name.
     unit_struct_values: SyncMemo<BTreeMap<(String, PathBuf), bool>>,
@@ -3066,6 +3072,7 @@ impl OwnerPinSyntax {
                 NON_RETURNING_MACROS,
                 false,
                 index.member_crates.default_test_features(file).as_ref(),
+                &settled_crates::settled_crates(index, self, source),
             )
         })
     }
@@ -3261,14 +3268,16 @@ impl OwnerPinSyntax {
         };
         self.by_file
             .get_or_build(&test.file, || {
+                let view = expanded_assertion_view(&facts.source, facts.tests.iter());
                 owner_pin_assertions_with_default_features(
-                    &expanded_assertion_view(&facts.source, facts.tests.iter()),
+                    &view,
                     &assertion_context_macros(),
                     false,
                     index
                         .member_crates
                         .default_test_features(&test.file)
                         .as_ref(),
+                    &settled_crates::settled_crates(index, self, &view),
                 )
             })
             .refusal_trusting_comparison_macros(
@@ -3399,14 +3408,16 @@ impl OwnerPinSyntax {
             // A gate the package's default features switch on is
             // compiled by a plain `cargo test`, so it does not refuse
             // (#8780).
+            let view = expanded_assertion_view(&facts.source, facts.tests.iter());
             owner_pin_assertions_with_default_features(
-                &expanded_assertion_view(&facts.source, facts.tests.iter()),
+                &view,
                 &assertion_context_macros(),
                 matches_context,
                 index
                     .member_crates
                     .default_test_features(&test.file)
                     .as_ref(),
+                &settled_crates::settled_crates(index, self, &view),
             )
         })
     }
@@ -5420,7 +5431,7 @@ impl AssertionRefusal {
                     "ripr could not identify the test function uniquely".into()
                 }
                 AssertionContextRefusal::AsyncTest => {
-                    "the test is `async`, and ripr does not model its executor".into()
+                    "the test is `async`, and ripr could not confirm which executor runs it".into()
                 }
                 AssertionContextRefusal::TestRebound => {
                     "an import in this file may rebind `test` (for example `use .. as test`), so `#[test]` may not be the built-in attribute and may change whether or how the test runs".into()
