@@ -41,7 +41,8 @@ pub(crate) fn read_required_input(
 ///
 /// Like [`read_repository_artifact`] it refuses anything that is not a regular
 /// file (following links) before opening it: opening a FIFO waits for a writer
-/// that never comes.
+/// that never comes. Only the Python readers need it so far.
+#[cfg(any(feature = "lang-python", test))]
 pub(crate) fn open_repository_file(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
     let path = path.as_ref();
     if !std::fs::metadata(path)?.is_file() {
