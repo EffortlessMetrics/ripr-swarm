@@ -91,6 +91,7 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
         matches!(
             context.probe.family,
             ProbeFamily::ReturnValue
+                | ProbeFamily::ErrorPath
                 | ProbeFamily::FieldConstruction
                 | ProbeFamily::MatchArm
                 | ProbeFamily::SideEffect

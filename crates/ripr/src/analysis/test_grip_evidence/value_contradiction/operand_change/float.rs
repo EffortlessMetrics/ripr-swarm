@@ -153,6 +153,8 @@ impl Float {
             ("ceil", []) => value.ceil(),
             ("round", []) => value.round(),
             ("trunc", []) => value.trunc(),
+            // Std leaves the last digit of a higher power open.
+            ("powi", [Operand::Int { value: 2, .. }]) => value * value,
             _ => return None,
         };
         Some(Operand::Float(Self::new(result, self.ty)))

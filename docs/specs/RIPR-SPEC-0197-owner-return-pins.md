@@ -6682,6 +6682,17 @@ test notices when they all agree with both versions.
 
 The tests are `crates/ripr/tests/check_cases_21474.rs`.
 
+### An error on the line of a guard that moved (#21535)
+
+`if n < 5 { return Err(E::Low); }` changed to `n <= 5` has a finding for the
+condition and one for the returned error. The error is the same on both versions,
+so a test that asserts it for 1 observes nothing of the change. The finding for
+the error is therefore asked the same question as the others: it loses its
+credit when every related test has one value on both versions of the whole owner
+while another input tells them apart. A test of 5 keeps it.
+
+The tests are `crates/ripr/tests/unchanged_error_21535.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

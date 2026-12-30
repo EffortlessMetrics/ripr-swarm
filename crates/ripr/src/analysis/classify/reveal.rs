@@ -6079,13 +6079,14 @@ fn analyze_related_assertions(
                     // arithmetic that collapses both versions to one.
                     // A boolean test of the value (`.is_positive()`) is
                     // capped the same way, by the fold and not by spelling.
-                    // #20831, #20934, #20956, #20986: a changed returned
-                    // value, a changed field of it, a changed arm and a
-                    // changed write are held to it too.
+                    // #20831, #20934, #20956, #20986, #21535: a changed
+                    // returned value, a changed field of it, a changed arm,
+                    // a changed write and a returned error are held to it too.
                     || (matches!(
                         probe.family,
                         ProbeFamily::Predicate
                             | ProbeFamily::ReturnValue
+                            | ProbeFamily::ErrorPath
                             | ProbeFamily::FieldConstruction
                             | ProbeFamily::MatchArm
                             | ProbeFamily::SideEffect

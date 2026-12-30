@@ -445,10 +445,18 @@ impl Declared {
     /// Values of this type to try an owner on.
     pub(super) fn samples(&self, seeds: &Seeds) -> Vec<Operand> {
         match self {
-            Self::Scalar(Scalar::Int(_)) => seeds
+            // The limits of the type are where `checked_add` and `wrapping_add`
+            // part, so they are tried after the numbers the code spells.
+            Self::Scalar(Scalar::Int(ty)) => seeds
                 .numbers
                 .iter()
-                .filter_map(|value| self.hold(integer(*value, None)?))
+                .copied()
+                .chain(
+                    super::readable_range(ty)
+                        .into_iter()
+                        .flat_map(<[i128; 2]>::from),
+                )
+                .filter_map(|value| self.hold(integer(value, None)?))
                 .collect(),
             Self::Scalar(Scalar::Bool) => vec![Operand::Bool(false), Operand::Bool(true)],
             Self::Float(width) => seeds.floats(*width),
@@ -631,7 +639,7 @@ fn end(
 }
 
 /// #20986: run `expr` when it writes: `x = ..`, `self.k += ..`, `*count -= ..`,
-/// `v.push(..)`, `text.push_str(..)` or `v.clear()`. The outer `None` when it is
+/// `v.push(..)`, `v.insert(0, ..)`, `text.push_str(..)` or `v.clear()`. The outer `None` when it is
 /// no write, `Some(false)` when it is one that is not read.
 fn write(
     reading: &Reading<'_>,
@@ -664,7 +672,7 @@ fn write(
         }
         ast::Expr::MethodCallExpr(call) => {
             let method = call.name_ref()?.text().to_string();
-            if !matches!(method.as_str(), "push" | "push_str" | "clear") {
+            if !matches!(method.as_str(), "push" | "push_str" | "insert" | "clear") {
                 return None;
             }
             let read = || {
@@ -681,6 +689,16 @@ fn write(
                             return None;
                         };
                         Operand::Text(text + &more)
+                    }
+                    ("insert", Operand::Vector(mut values), Some(at)) => {
+                        let Operand::Int { value: at, .. } = eval(Some(at), names)? else {
+                            return None;
+                        };
+                        let given = eval(arguments.next(), names)?;
+                        // Past the end it panics.
+                        let at = usize::try_from(at).ok().filter(|at| *at <= values.len())?;
+                        values.insert(at, given);
+                        Operand::Vector(values)
                     }
                     ("clear", Operand::Vector(_), None) => Operand::Vector(Vec::new()),
                     ("clear", Operand::Text(_), None) => Operand::Text(String::new()),
@@ -1172,6 +1190,9 @@ pub(super) fn container_method(
         {
             Some(Operand::Bool(values.iter().any(|value| value.same(sought))))
         }
+        ("eq_ignore_ascii_case", Operand::Text(text), [Operand::Text(other)]) => {
+            Some(Operand::Bool(text.eq_ignore_ascii_case(other)))
+        }
         ("starts_with", Operand::Text(text), [Operand::Text(part)]) => {
             Some(Operand::Bool(text.starts_with(part.as_str())))
         }
@@ -1200,6 +1221,10 @@ pub(super) fn container_method(
         ("is_empty", Operand::Vector(values), []) => Some(Operand::Bool(values.is_empty())),
         ("iter" | "into_iter" | "to_vec" | "as_slice", Operand::Vector(_), []) => {
             Some(receiver.clone())
+        }
+        // A negative index does not compile, so it is not read.
+        ("get", Operand::Vector(values) | Operand::List(values), [Operand::Int { value, .. }]) => {
+            Some(maybe(values.get(usize::try_from(*value).ok()?)))
         }
         ("first", Operand::Vector(values), []) => Some(maybe(values.first())),
         ("last", Operand::Vector(values), []) => Some(maybe(values.last())),
