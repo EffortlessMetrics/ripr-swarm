@@ -452,10 +452,10 @@ its input is missing.
 ## Advisory unknown findings in the first-pr ledger (#12930)
 
 The check-output ledger retains a TypeScript or JavaScript preview finding as
-an advisory static limitation when its classification is `weakly_exposed` or
-`static_unknown`, no repair packet is present, `repair_packet_ready` is explicitly
-false, and the producer provides a nonempty reason. An `already_observed` state
-is excluded. The record preserves the original language and reason; it provides
+an advisory static limitation for `weakly_exposed`, `static_unknown` or
+`infection_unknown` (#21930) when the producer supplies a nonempty reason,
+sets `repair_packet_ready` to false and emits no packet. Exclude `already_observed`.
+The record preserves the original language and reason and provides
 no repair route, verification command, receipt, or gate/agent/badge authority.
 Unknown language, missing explanation, and exposed/no-path findings do not enter
 this limitation route.
