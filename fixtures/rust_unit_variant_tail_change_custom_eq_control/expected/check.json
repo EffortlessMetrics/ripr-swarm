@@ -39,21 +39,21 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"unknown","confidence":"low","summary":"Propagation is not statically obvious from syntax-first analysis"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: the related assertion compares the returned value with a hand-written `PartialEq` that may treat the old and new values as equal, so it cannot tell the changed behavior apart; match the value with `matches!` or compare the changed field directly (observation_unverified)"}
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"weak","confidence":"medium"}
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach max_level: max_level_is_debug", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: the related assertion compares the returned value with a hand-written `PartialEq` that may treat the old and new values as equal, so it cannot tell the changed behavior apart; match the value with `matches!` or compare the changed field directly (observation_unverified)", "local flow reaches unknown sink: the returned variant's `==` may not tell it from another; propagation unknown (line 15)", "related test tests/api.rs:4 max_level_is_debug uses weak exact value oracle: assert_eq!(max_level(), Level::Debug);", "source enum variant value Level::Debug at line 5"],
+      "evidence_path": ["reach yes: Related tests appear to reach max_level: max_level_is_debug", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches unknown sink (line 15)", "related test tests/api.rs:4 max_level_is_debug uses strong exact value oracle: assert_eq!(max_level(), Level::Debug);", "source enum variant value Level::Debug at line 5"],
       "flow_sinks": [
-        {"kind":"unknown","text":"the returned variant's `==` may not tell it from another; propagation unknown","line":15}
+        {"kind":"unknown","text":"unknown sink","line":15}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: the related assertion compares the returned value with a hand-written `PartialEq` that may treat the old and new values as equal, so it cannot tell the changed behavior apart; match the value with `matches!` or compare the changed field directly (observation_unverified)", "Propagation is not statically obvious from syntax-first analysis", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach max_level: max_level_is_debug"],
-      "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Propagation is not statically obvious from syntax-first analysis", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach max_level: max_level_is_debug", "Strong oracle found: exact value or pattern assertion"],
+      "missing": ["No clear propagation path from changed behavior to an observable sink"],
       "assertion_texts": {
         "5": "assert_eq!(max_level(), Level::Debug);"
       },
@@ -83,18 +83,16 @@
           "name": "max_level_is_debug",
           "file": "tests/api.rs",
           "line": 4,
-          "oracle_strength": "weak",
+          "oracle_strength": "strong",
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(max_level(), Level::Debug);",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "relation_confidence": "high"
         }
       ],
       "stop_reasons": ["propagation_evidence_unknown"],
       "oracle_kind": "exact_value",
-      "oracle_strength": "weak",
+      "oracle_strength": "strong",
       "recommended_next_step": "Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "suggested_next_action": "Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "language": "rust",

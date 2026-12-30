@@ -4102,43 +4102,6 @@ Limits kept: a changed `bool` arm and a constant or field arm are still
 `propagation_unknown`, a match arm keeps its own reading, and
 `assert!(f(x) == Enum::Variant)` stays `weakly_exposed` when the changed line
 computes the variant (`a.cmp(&b)`, #20467).
-### A returned type with a hand-written equality (#21902)
-
-`assert_eq!(tier(1), Tier::Bronze)` runs the `==` of `Tier`. When that is a
-hand-written `impl PartialEq for Tier`, it may take the old and the new value
-for one (`matches!(self, Tier::Silver) == matches!(o, Tier::Silver)` for `Gold`
-and `Bronze`), and the assertion then holds on both versions.
-
-For a `return_value`, `match_arm`, `predicate`, `field_construction` or
-`error_path` probe whose owner's declared return type names such a type (bare,
-or inside `Option`, `Result`, a tuple or another generic), an `assert_eq!`,
-`assert_ne!` or `assert!(.. == ..)` that compares the type is graded weak and
-does not confirm. The discriminator summary says why and names the two ways
-out: `matches!`, or a comparison of the changed field.
-
-The credit stays when `eq` reads as different for the values the change swaps:
-
-- the changed line's old and new returned values; for a changed `if` condition,
-  the value of its branch against each value returned after it; otherwise every
-  two values of the type;
-- an enum `eq` of one expression made of `matches!`, `match`,
-  `mem::discriminant`, a cast of a fieldless enum, `==` on those, `!`, `&&`,
-  `||` and `if` is evaluated on the two variants, in both orders;
-- a struct `eq` counts a field when it is one side of an `&&` chain as
-  `self.f == other.f` and the field's own type has no hand-written `eq`. One
-  counted field that differs is enough.
-
-Any other `eq` (a helper call, a statement, a payload comparison) is unread, and
-an unread `eq` withholds. So does the `==` of a type that the owner's own file
-declares without deriving `PartialEq` when no `impl PartialEq` for it is found:
-a macro, a type alias or `use PartialEq as X` may write it. There an operand
-must spell a value of the type, since the type may have no `==` at all. An assertion is not withheld when one side is another
-type: a literal, a cast, `format!`, a plain field, or a getter that returns a
-primitive. `matches!`, a `match`, a derived `PartialEq`, an
-`impl PartialEq<Other>`, and a type the workspace does not declare keep the
-reading they had. Limits kept: a type that only embeds such a type (a derived
-struct with a `Tier` field) and a type alias as the return type keep their
-credit, and the repository seam report does not apply this rule.
 
 ### Guard returns the closed subset separates (#14387)
 

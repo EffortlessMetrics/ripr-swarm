@@ -108,8 +108,6 @@ mod returned_closure_pin;
 mod returned_comparison_boundary;
 #[path = "returned_element_field_pin.rs"]
 mod returned_element_field_pin;
-#[path = "returned_equality_21902.rs"]
-mod returned_equality_21902;
 #[path = "returned_render_buffer.rs"]
 mod returned_render_buffer;
 #[path = "returned_variant_arm_21796.rs"]

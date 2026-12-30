@@ -2607,15 +2607,6 @@ impl ClassifiedProbeEvidence {
                 || returned_value_pinned(test, assertion)
                 || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
-        // #21902: read once per probe; almost no owner returns such a type.
-        let returned_equality = context.owner_fn.and_then(|owner| {
-            crate::analysis::classify::ReturnedEquality::establish(
-                context.probe,
-                owner,
-                context.owner_sole_change.as_deref(),
-                context.index,
-            )
-        });
         let returned_value_missed = |test: &TestSummary, assertion: &OracleFact| {
             context
                 .owner_fn
@@ -2740,11 +2731,6 @@ impl ClassifiedProbeEvidence {
                     },
                 ),
                 owner_return_pin: &owner_return_pin_admits,
-                returned_equality_decides: &|test, assertion| {
-                    returned_equality
-                        .as_ref()
-                        .is_some_and(|equality| equality.decides(&test.body, &assertion.text))
-                },
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
