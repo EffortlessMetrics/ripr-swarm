@@ -4043,7 +4043,7 @@ suite('Extension Smoke', () => {
     assert.strictEqual(manualReview.nextCommand, 'ripr check --root . --base origin/main --format human-full');
 
     const mismatchedManualReview = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
-      'target/ripr/reports/start-here.json': firstPrPacket({ ...manualReviewPacket(), selected: { state: 'blocked_artifact' } })
+      'target/ripr/reports/start-here.json': firstPrPacket({ ...manualReviewPacket(), selected: { state: 'blocked_artifact' }, commands: {} })
     }));
     assert.strictEqual(mismatchedManualReview.state, 'malformed');
 
