@@ -17,7 +17,7 @@ use super::{
     owner_mentions::{
         Read, another_test_may_run_owner, built_in_members, calls_only_the_owner,
         expected_moves_with_owner, identifier_offsets, other_names_of_owner,
-        owner_call_left_unread,
+        owner_call_left_unread, runs_only_by_name,
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
@@ -305,10 +305,10 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     }
     // A member is named by no other name, and a class that is only made does
     // not run it.
-    let other_names = if owner.class_name.is_none() || owner.name == "constructor" {
-        other_names_of_owner(owner, &versions.new_source)
-    } else {
+    let other_names = if runs_only_by_name(owner) {
         Vec::new()
+    } else {
+        other_names_of_owner(owner, &versions.new_source)
     };
     for (file, named) in files.iter().zip(&mut mentions) {
         named.names.extend(other_names.iter().map(String::as_str));

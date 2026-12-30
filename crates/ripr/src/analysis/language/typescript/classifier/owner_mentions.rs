@@ -239,6 +239,7 @@ pub(super) fn another_test_may_run_owner(
         .iter()
         .map(|(path, reads)| (normalized_path(path), reads.as_slice()))
         .collect();
+    let by_name = runs_only_by_name(owner);
     sources.iter().any(|(path, text)| {
         let is_types_only = [".spec-d.", ".test-d."]
             .iter()
@@ -258,6 +259,9 @@ pub(super) fn another_test_may_run_owner(
         {
             return true;
         }
+        if by_name && identifier_offsets(&code_with_ascii_spaces(text), &owner.name).is_empty() {
+            return false;
+        }
         let given = handed.given_to(path, text);
         let path = normalized_path(path);
         let reads = judged.iter().find(|(judged, _)| *judged == path);
@@ -270,6 +274,7 @@ pub(super) fn another_test_may_run_owner(
                         && !(handed.callers_only_compute() && only_runs(text, &names))
                         && !replaces_module(owner, &path, text, sources, handed.a_caller_requires())
                 }
+                Some((_, reads)) if by_name => owner_call_left_unread(text, &[&owner.name], reads),
                 Some((_, reads)) => {
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     owner_call_left_unread(text, &names, reads)
@@ -277,6 +282,20 @@ pub(super) fn another_test_may_run_owner(
             },
         }
     })
+}
+
+/// Whether code that runs the owner names it: a test that only makes an object
+/// of the class runs no other member. The language calls a few by itself.
+pub(super) fn runs_only_by_name(owner: &TypeScriptOwner) -> bool {
+    const CALLED_BY_THE_LANGUAGE: [&str; 6] = [
+        "constructor",
+        "toString",
+        "valueOf",
+        "toJSON",
+        "then",
+        "next",
+    ];
+    owner.class_name.is_some() && !CALLED_BY_THE_LANGUAGE.contains(&owner.name.as_str())
 }
 
 /// Where `code` names a member `name` of an array, a `Map` or a `Set` that a

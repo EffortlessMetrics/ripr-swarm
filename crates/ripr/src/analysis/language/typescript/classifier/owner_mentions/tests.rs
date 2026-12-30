@@ -511,3 +511,28 @@ fn a_member_of_a_built_in_field_is_not_the_owners() {
         assert!(!read(field, call), "{field} {call}");
     }
 }
+
+#[test]
+fn a_test_that_only_makes_an_object_runs_no_other_member() {
+    let runs = |member: &str, body: &str| {
+        let owner = TypeScriptOwner {
+            name: member.to_string(),
+            class_name: Some("Box".to_string()),
+            ..super::super::super::tests::test_owner(member, "src/m.ts")
+        };
+        let judged = PathBuf::from("tests/m.test.ts");
+        let module = format!("export class Box {{\n  {member}(n) {{ return n; }}\n}}\n");
+        let test = format!("import {{ Box }} from '../src/m';\n{body}\n");
+        let sources = HashMap::from([
+            (PathBuf::from("src/m.ts"), module),
+            (PathBuf::from("tests/o.test.ts"), test.clone()),
+            (judged.clone(), test),
+        ]);
+        another_test_may_run_owner(&owner, &[(judged.as_path(), Vec::new())], &sources, None)
+    };
+    let made = "let box: Box;\nbeforeEach(() => { box = new Box(); });";
+    assert!(!runs("add", made));
+    assert!(runs("add", &format!("{made}\nbox.add(1);")));
+    // The language calls these by itself.
+    assert!(runs("toString", made));
+}
