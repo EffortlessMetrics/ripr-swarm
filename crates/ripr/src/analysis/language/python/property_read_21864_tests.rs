@@ -1,6 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
-//! Exact `@property` reads through parametrized construction, module-qualified
-//! construction and literal instance fixtures (#21864).
+//! Exact `@property` reads through module-qualified construction and literal
+//! instance fixtures (#21864).
 
 use super::classify::classify_change_with_source;
 use super::fixtures_tests::workspace;
@@ -86,14 +86,6 @@ fn literal_module_import_construction_is_exposed() -> Result<(), String> {
     let source = owner_source("10");
     let test_src = "from m import Box\n\n\ndef test_room():\n    assert Box(12).room == 10\n";
     assert_exposed(&classify_box(test_src, &source)?, "literal from-import")?;
-    Ok(())
-}
-
-#[test]
-fn parametrized_constructor_arguments_are_exposed() -> Result<(), String> {
-    let source = owner_source("10");
-    let test_src = "import pytest\nfrom m import Box\n\n\n@pytest.mark.parametrize((\"w\", \"want\"), [(12, 10), (40, 36)])\ndef test_room(w, want):\n    assert Box(w).room == want\n";
-    assert_exposed(&classify_box(test_src, &source)?, "parametrize")?;
     Ok(())
 }
 

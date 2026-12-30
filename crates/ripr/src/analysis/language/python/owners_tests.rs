@@ -1533,27 +1533,14 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     );
                 }
-                let parametrize = pytest_cases
-                    .or_else(|| {
-                        super::hypothesis::example_cases(
-                            source,
-                            &function.args,
-                            &function.decorator_list,
-                            &definition_imports,
-                        )
-                    })
-                    .or_else(|| {
-                        (super::parametrize::has_pinable_pytest_import(&definition_imports)
-                            && simple_literal_parametrize(&function.decorator_list))
-                        .then(|| {
-                            super::parametrize::simple_literal_parametrize_cases(
-                                source,
-                                &function.decorator_list,
-                                parametrize_scope,
-                            )
-                        })
-                        .flatten()
-                    });
+                let parametrize = pytest_cases.or_else(|| {
+                    super::hypothesis::example_cases(
+                        source,
+                        &function.args,
+                        &function.decorator_list,
+                        &definition_imports,
+                    )
+                });
                 let imports = test_imports(file, imports, &function.body);
                 let assertion_admission = assertion_admission(
                     &PythonTestFunction {
@@ -1743,27 +1730,14 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     );
                 }
-                let parametrize = pytest_cases
-                    .or_else(|| {
-                        super::hypothesis::example_cases(
-                            source,
-                            &function.args,
-                            &function.decorator_list,
-                            &definition_imports,
-                        )
-                    })
-                    .or_else(|| {
-                        (super::parametrize::has_pinable_pytest_import(&definition_imports)
-                            && simple_literal_parametrize(&function.decorator_list))
-                        .then(|| {
-                            super::parametrize::simple_literal_parametrize_cases(
-                                source,
-                                &function.decorator_list,
-                                parametrize_scope,
-                            )
-                        })
-                        .flatten()
-                    });
+                let parametrize = pytest_cases.or_else(|| {
+                    super::hypothesis::example_cases(
+                        source,
+                        &function.args,
+                        &function.decorator_list,
+                        &definition_imports,
+                    )
+                });
                 let imports = test_imports(file, imports, &function.body);
                 let assertion_admission = assertion_admission(
                     &PythonTestFunction {

@@ -140,47 +140,6 @@ pub(super) fn parametrize_cases(
     })
 }
 
-/// Whether the test module has one canonical `import pytest` root with no
-/// competing alias, so literal parametrize argvalues are read as pytest's own
-/// mark when the root pin is unsettled (#21864).
-pub(super) fn has_pinable_pytest_import(imports: &[PythonImport]) -> bool {
-    let mut pytest_roots = imports.iter().filter(|import| {
-        import.alias == "pytest" && import.imported == "pytest" && import.source_module.is_empty()
-    });
-    let Some(first) = pytest_roots.next() else {
-        return false;
-    };
-    pytest_roots.next().is_none()
-        && !imports.iter().any(|other| {
-            other.alias == first.alias
-                && (other.imported != first.imported || other.source_module != first.source_module)
-        })
-}
-
-/// Literal argvalues of one `@pytest.mark.parametrize` when the pytest root of
-/// the mark could not be pinned but the decorator arguments are only literal
-/// constants (#21864).
-pub(super) fn simple_literal_parametrize_cases(
-    source: &str,
-    decorators: &[Expr],
-    scope: ParametrizeScope<'_>,
-) -> Option<PythonParametrizeCases> {
-    let [Expr::Call(call)] = decorators else {
-        return None;
-    };
-    let decorator = decorator_cases(source, call, scope)?;
-    (!decorator.rows.is_empty()).then_some(PythonParametrizeCases {
-        cases: decorator
-            .rows
-            .iter()
-            .map(|row| row.iter().cloned().collect())
-            .collect(),
-        dropped_expected_failures: decorator.expected_failures > 0,
-        inline_only: false,
-        may_have_more: false,
-    })
-}
-
 /// How a parametrize argname reaches the test, read from `indirect=`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Routing {

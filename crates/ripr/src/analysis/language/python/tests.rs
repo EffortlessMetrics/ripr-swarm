@@ -1159,21 +1159,6 @@ fn parametrize_cases_follow_the_routing_read_of_the_mark() {
 }
 
 #[test]
-fn simple_literal_parametrize_records_cases_with_canonical_pytest_import() {
-    let source = "import pytest\nfrom m import Box\n\n@pytest.mark.parametrize((\"w\", \"want\"), [(12, 10), (40, 36)])\ndef test_room(w, want):\n    assert Box(w).room == want\n";
-    let tests = extract_tests(Path::new("tests/test_m.py"), source);
-    assert_eq!(
-        tests[0].parametrize.as_ref().map(|cases| cases.cases.len()),
-        Some(2),
-        "canonical pytest import should still record literal rows when the mark pin is unsettled (#21864)"
-    );
-    let ambiguous = "import mylib as pytest\n\n@pytest.mark.parametrize(\"account\", [1, 2])\ndef test_a(account):\n    pass\n"
-        .to_string();
-    let tests = extract_tests(Path::new("tests/test_account.py"), &ambiguous);
-    assert_eq!(tests[0].parametrize, None);
-}
-
-#[test]
 fn extract_tests_recognizes_pytest_parametrize_and_unittest() {
     let tests = extract_tests(
         Path::new("tests/test_pricing.py"),
