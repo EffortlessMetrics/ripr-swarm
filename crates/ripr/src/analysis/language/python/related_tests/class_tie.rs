@@ -10,6 +10,7 @@ use super::{
     PythonRelatedCandidate, imports_owner_class, imports_owner_module, is_dunder_name,
     strongest_rank, test_may_reach_owner_class,
 };
+use crate::analysis::language::python::admission::PYTEST_BUILTIN_FIXTURES;
 use crate::analysis::language::python::{PythonOwner, PythonTest, normalized_path};
 use crate::domain::OwnerKind;
 use std::collections::BTreeMap;
@@ -30,15 +31,22 @@ fn called_method_class(owner: &PythonOwner) -> Option<&str> {
         .map(|(class, _)| class)
 }
 
+/// A fixture of pytest itself. `request` can hand over any fixture.
+fn builtin_fixture(name: &str) -> bool {
+    name != "request" && PYTEST_BUILTIN_FIXTURES.contains(&name)
+}
+
 /// Whether the test's file, or a fixture it uses, names the class or its
-/// module. A fixture ripr did not read may build the class, so it counts.
+/// module. A fixture ripr did not read may build the class, so it counts; a
+/// parametrized value or a fixture of pytest itself is not one.
 fn test_has_tie(test: &PythonTest, owner: &PythonOwner, class: &str) -> bool {
     test.file == owner.file
         || test_may_reach_owner_class(test, owner, class)
-        || test
-            .fixtures
-            .iter()
-            .any(|name| !test.fixture_defs.iter().any(|def| def.name == *name))
+        || test.fixtures.iter().any(|name| {
+            !test.direct_parametrized.contains(name)
+                && !builtin_fixture(name)
+                && !test.fixture_defs.iter().any(|def| def.name == *name)
+        })
         || test.fixture_defs.iter().any(|def| {
             let mut view = test.clone();
             view.body_text = def.body_text.clone();

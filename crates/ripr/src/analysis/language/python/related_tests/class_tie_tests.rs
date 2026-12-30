@@ -54,6 +54,19 @@ fn the_test_file_that_imports_the_class_is_named() -> Result<(), String> {
     Ok(())
 }
 
+/// A parametrized value and pytest's own fixtures do not build the class.
+#[test]
+fn a_parametrized_value_is_no_fixture() -> Result<(), String> {
+    let other = "import pytest\nfrom core.values import Values\n\n\n@pytest.mark.parametrize(\"event\", [\"x\", \"y\"])\ndef test_values(event, tmp_path):\n    t = Values(tmp_path)\n    assert t.process(event) is True\n";
+    let finding = finding(&[("libs/a/tests/test_values.py", other), OWN])?;
+    let missing = finding.missing.first().cloned().unwrap_or_default();
+    assert!(
+        missing.contains("run the tests in `libs/b/tests/test_tool.py`"),
+        "{missing}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_related_test_that_may_hold_the_class_keeps_its_place() -> Result<(), String> {
     for (path, source) in [

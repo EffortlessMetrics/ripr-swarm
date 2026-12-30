@@ -3,6 +3,7 @@
 id = "RIPR-SPEC-0224"
 tests = [
   "crates/ripr/src/analysis/language/python/related_tests/class_tie_tests.rs::the_test_file_that_imports_the_class_is_named",
+  "crates/ripr/src/analysis/language/python/related_tests/class_tie_tests.rs::a_parametrized_value_is_no_fixture",
   "crates/ripr/src/analysis/language/python/related_tests/class_tie_tests.rs::a_related_test_that_may_hold_the_class_keeps_its_place",
   "crates/ripr/src/analysis/language/python/related_tests/class_tie_tests.rs::a_test_whose_file_imports_the_class_is_listed_first",
 ]
