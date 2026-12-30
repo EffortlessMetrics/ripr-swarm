@@ -7144,6 +7144,11 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
     // #17977: a file-level statement that only exports the owner under its
     // own name is the declaration's export, not a second use.
     let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
+    // #22779: `module.exports = function (n) {` names the function by its
+    // export alone.
+    if owner.commonjs_whole_function && owner.name == "default" {
+        return word_occurrences(&source, "exports") == 1;
+    }
     word_occurrences(&source, &owner.name) == 1 + exported
 }
 

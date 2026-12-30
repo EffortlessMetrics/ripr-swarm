@@ -33,3 +33,4 @@ one expression keeps it as before.
 
 - `crates/ripr/tests/typescript_assigned_function_body.rs::a_line_inside_an_assigned_function_reads_as_in_a_declared_one`
 - `crates/ripr/tests/typescript_assigned_function_body.rs::an_assigned_function_is_credited_only_while_it_is_the_export`
+- `crates/ripr/tests/typescript_assigned_function_body.rs::a_same_result_earns_no_credit_however_the_function_is_written`

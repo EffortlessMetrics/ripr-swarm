@@ -359,7 +359,7 @@ impl<'a> HandedOn<'a> {
         let module = files.get_mut(own_at)?;
         let own = vec![owner.name.clone()];
         let gained = match sources.get(&owner.file) {
-            Some(text) => module.take_names(&code_with_ascii_spaces(text), own, &[]),
+            Some(text) => module.take_names(&code_of_owner_file(text, owner), own, &[]),
             None => {
                 module.names.extend(own.iter().cloned());
                 own
@@ -528,6 +528,35 @@ impl<'a> HandedOn<'a> {
         names.extend(other);
         Given::Names(names)
     }
+}
+
+/// The code of the owner's file. The target of the assignment that writes the
+/// owner (`exports.up = function (n) {`, #22779) is no use of it.
+fn code_of_owner_file(source: &str, owner: &TypeScriptOwner) -> String {
+    let mut code = code_with_ascii_spaces(source);
+    let line = code
+        .split_inclusive('\n')
+        .take(owner.start_line.saturating_sub(1))
+        .map(str::len)
+        .sum::<usize>();
+    let target = format!("exports.{}", owner.name);
+    let written = code
+        .get(line..)
+        .and_then(|code| code.find(&target))
+        .map(|at| line + at..line + at + target.len())
+        .filter(|written| {
+            code.get(line..written.start).is_some_and(|before| {
+                matches!(before.trim(), "" | "module.") && !before.contains('\n')
+            }) && code
+                .get(written.end..)
+                .and_then(|after| after.trim_start().strip_prefix('='))
+                .is_some_and(|after| !after.starts_with(['=', '>']))
+        });
+    if let Some(written) = written {
+        let blank = " ".repeat(written.len());
+        code.replace_range(written, &blank);
+    }
+    code
 }
 
 impl HandedFile {

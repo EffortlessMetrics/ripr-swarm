@@ -177,6 +177,36 @@ fn a_line_inside_an_assigned_function_reads_as_in_a_declared_one() -> Result<(),
     }
 }
 
+/// A result that is the same on both versions, for an edit of the returned
+/// expression itself: `up(0)` for `n * 3` becoming `n * 4`.
+#[test]
+fn a_same_result_earns_no_credit_however_the_function_is_written() -> Result<(), String> {
+    let product = "  return @@;\n";
+    let either = "  return n > 100 @@ n === 7;\n";
+    let mut misses = Vec::new();
+    for (body, old, new, check, credited) in [
+        (product, "n * 3", "n * 4", "expect(up(0)).toBe(0);", false),
+        (either, "&&", "||", "expect(up(0)).toBe(false);", false),
+        (product, "n * 3", "n * 4", "expect(up(2)).toBe(8);", true),
+        (either, "&&", "||", "expect(up(7)).toBe(true);", true),
+    ] {
+        for (before, after, load) in WRITTEN {
+            let source = format!("{before}{body}{after}");
+            let test = format!("{load}\ntest(\"t\", () => {{\n  {check}\n}});\n");
+            match class_of(&source, old, new, &test) {
+                Ok(class) if (class == "exposed") == credited => {}
+                Ok(class) => misses.push(format!("{before}{old} to {new}, {check}: got {class}")),
+                Err(error) => misses.push(format!("{before}{check}: {error}")),
+            }
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("\n"))
+    }
+}
+
 /// Every one of these but the last three passes on both versions, because the
 /// tested `up` is not the assigned function, or because the input gives both
 /// the same result.
