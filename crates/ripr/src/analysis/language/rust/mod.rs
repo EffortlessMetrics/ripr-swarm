@@ -4453,6 +4453,11 @@ impl RustAdapter {
                         .whole
                         .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
                 )
+                .with_workspace_texts(
+                    diff_coverage
+                        .whole
+                        .then(|| classify::WorkspaceTexts::from_changed_files(changed_files)),
+                )
                 // #21350: generated files too; a re-export may stand in one.
                 .with_edited_files(classify::EditedFiles::from_changed_files(
                     changed_files,

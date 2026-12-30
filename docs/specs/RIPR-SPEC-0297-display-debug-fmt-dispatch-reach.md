@@ -23,6 +23,7 @@ Linked issues:
 - #8999 (dogfood: test asserting the exact Debug string is not linked to the
   changed `impl Debug::fmt`)
 - #5334 (pinned text of a returned error)
+- #22858 (a new text that one check needs)
 
 Linked PRs:
 
@@ -341,6 +342,57 @@ Recorded limits, which keep the reading they had:
   macro may declare a `Result`;
 - a free `to_string` function is anywhere in the workspace.
 
+### A new text that one check needs (#22858)
+
+A test often spells out a message that is written many calls away, behind a
+trait object or in a program it starts. No call is followed here. When the
+changed line holds the only copy of the text, a passing check that needs the
+text ran that line and fails without it, so the finding reads `exposed`.
+
+The changed line is read when all of this holds:
+
+- The finding's expression, or the body of its match arm, holds exactly one string
+  literal, and that literal stands whole on added lines. A line with `if`,
+  `match`, a loop, `&&` or `||` is not read, and a changed condition never is.
+- The line hands on nothing but the text: no number, no `true` or `false`, and no second
+  argument or field. In `Er::new(404, "..")` the check of the text says nothing about
+  the number. The arguments of a printing macro such as `format!` or `write!` count as text.
+- The literal has a run of at least three words and twelve bytes between its `{}` fields
+  and escapes, and the run is no message of the standard library or a common crate.
+
+The check is one of these, as a statement of its own in the body of a test that
+always runs. A program check may also stand in a `for` loop over a written, filled array. The check is not in a branch,
+another loop or a closure, not behind an early exit
+and not under a `cfg` that a test build may leave out, and the test is not ignored:
+
+- `assert_eq!` with the literal on one side, or `==` in `assert!`;
+- `assert!(value.contains(".."))`, `starts_with` or `ends_with`, also joined with `&&`;
+- an inline `insta` snapshot (`@".."`);
+- `#[should_panic(expected = "..")]`;
+- `.stdout(..)` or `.stderr(..)` behind `.assert()` in a file that names `assert_cmd`,
+  with the text itself or a `predicates` function that requires it.
+
+A check for a part of the output does not credit a line with a `{}` field, because it
+says nothing about the value of the field.
+
+Every other source of the text is ruled out:
+
+- no removed line of the diff holds it, whatever its spacing or quotes;
+- no other place in the Rust files of the workspace outside test functions holds it, and no other
+  string there holds two or more of its neighbouring words, which a template could complete;
+- in the test it stands only where a check expects it, and the test's other strings
+  leave at least two of its words out;
+- no data file or template of the workspace holds it. A workspace too large to
+  search counts as one that does.
+
+The test is listed first, with the relation `helper_owner_call`.
+
+Recorded limits, which keep the reading they had: a check through a project's own
+output builder, `snapbox`, a snapshot file, a row of a table, a constant that holds
+the text, and a run that does not see the whole diff or workspace. Not seen: a dependency
+outside the listed messages that prints the same words, and a generated name whose
+words are the text.
+
 ### A helper whose one caller is a `fmt` (#8999)
 
 A changed helper (`sanitize_label`) that `writeln!(f, "{}", sanitize_label(l))`
@@ -552,6 +604,10 @@ removes reach; it never raises a class.
   struct-literal test, a direct call or a same-file unit test reads as without
   the helper test).
 
+- `crates/ripr/tests/distinct_text.rs`: the credited checks and lines of #22858, and
+  the ones that stay open because the check may not run, the text has another
+  source or the line changes more than the text.
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/classify/display_text_flow.rs`:
@@ -590,6 +646,9 @@ removes reach; it never raises a class.
   `related_tests/module_helper.rs` for which `fn` a bare call means.
 - `crates/ripr/src/analysis/classifier.rs`: the closed rule, comparing the
   reading with the helper typing off before any finding takes it.
+- `crates/ripr/src/analysis/classify/distinct_text.rs`: `evaluate_distinct_text`, with
+  the checks of a test in `distinct_text/expected.rs` and the other sources of a
+  text in `distinct_text/sources.rs`.
 
 ## Metrics
 

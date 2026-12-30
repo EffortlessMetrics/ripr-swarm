@@ -18,9 +18,9 @@ use super::classify::{
     TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests_of,
     associated_const_binding, binding_return_assertion_runs, confidence_score,
     evaluate_binding_return_flow, evaluate_const_flow, evaluate_display_text_flow,
-    evaluate_from_str_flow, find_related_tests_with_candidate_index, is_assertion_shaped_owner,
-    relation_establishes_reach, same_file_binding_helpers, same_file_const_readers,
-    same_file_functions_named, shares_module_scope,
+    evaluate_distinct_text, evaluate_from_str_flow, find_related_tests_with_candidate_index,
+    is_assertion_shaped_owner, relation_establishes_reach, same_file_binding_helpers,
+    same_file_const_readers, same_file_functions_named, shares_module_scope,
 };
 use super::probes::parser_expression_for_probe;
 use super::rust_index::{FunctionSummary, RustIndex, TestSummary, find_file_facts};
@@ -760,6 +760,27 @@ fn classify_with_owner(
         put_first(&mut related_tests, tests, RelationReason::DirectOwnerCall);
         Some(flow)
     });
+    // #22858: a test that requires a text only the changed line holds ran that
+    // line, however far the call is.
+    let distinct_text_flow = changed_file
+        .zip(candidate_index.workspace_texts())
+        .filter(|_| workspace_complete)
+        .and_then(|(changed, texts)| {
+            let (flow, test) = evaluate_distinct_text(
+                probe,
+                changed,
+                index,
+                candidate_index.owner_pin_syntax(),
+                texts,
+                workspace_root,
+            )?;
+            put_first(
+                &mut related_tests,
+                vec![test],
+                RelationReason::HelperOwnerCall,
+            );
+            Some(flow)
+        });
     // RIPR-SPEC-0133: detect assertion-shaped owners (oracles) here, where the
     // full index is available; the context carries the verdict so guidance can
     // be reframed. The exposure class is never changed by this flag.
@@ -794,6 +815,7 @@ fn classify_with_owner(
     context.binding_return_flow = binding_return_flow;
     context.display_text_flow = display_text_flow;
     context.from_str_flow = from_str_flow;
+    context.distinct_text_flow = distinct_text_flow;
     // #14852: a returned constant replaced by a different constant, read
     // from the owner's base-side body in the diff (never `probe.before`).
     context.constant_tail_change = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
@@ -1246,6 +1268,11 @@ fn classify_with_owner(
         .from_str_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_from_str_flow(flow));
+    let class = context
+        .distinct_text_flow
+        .as_ref()
+        .filter(|_| class != ExposureClass::Exposed)
+        .map_or(class, |flow| evidence.apply_distinct_text_flow(flow));
     // #5334: every test a helper-reading probe relates here is related by the
     // helper value alone, so the change is at most weakly exposed.
     let class = if saw_helper_value && class == ExposureClass::Exposed {

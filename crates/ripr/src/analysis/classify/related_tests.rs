@@ -289,6 +289,7 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// #18826: every changed file's added and removed line counts; `None`
     /// (not computed) credits no rendering.
     changed_line_counts: Option<super::ChangedLineCounts>,
+    workspace_texts: Option<std::sync::Arc<super::WorkspaceTexts>>,
     /// Changed single-line constants with their old and new declarations
     /// (RIPR-SPEC-0048), for the value-flow check.
     changed_consts: super::ChangedConsts,
@@ -513,6 +514,20 @@ impl RelatedTestCandidateIndex {
 
     pub(in crate::analysis) fn changed_line_counts(&self) -> Option<&super::ChangedLineCounts> {
         self.changed_line_counts.as_ref()
+    }
+
+    /// Record the lines the whole diff removes (#22858); `None` when the diff
+    /// the adapter saw is not the whole diff.
+    pub(in crate::analysis) fn with_workspace_texts(
+        mut self,
+        texts: Option<super::WorkspaceTexts>,
+    ) -> Self {
+        self.workspace_texts = texts.map(std::sync::Arc::new);
+        self
+    }
+
+    pub(in crate::analysis) fn workspace_texts(&self) -> Option<&super::WorkspaceTexts> {
+        self.workspace_texts.as_deref()
     }
 
     /// Record the diff's changed constants for the value-flow check.
