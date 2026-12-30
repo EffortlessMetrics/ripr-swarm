@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_pairs.py:4 test_pairs uses strong exact value oracle: assert sum(pairs(3, 5)[0]) == 8; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `pairs`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `pairs`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_pairs` (tests/test_pairs.py:4); if it still passes, check that a test runs `pairs`, and add an assertion that fails when the line is wrong
   - missing discriminator return value == <expected value>: changed Python returned-value at line 2 lacks a concrete repair discriminator
 
 Next step
@@ -85,4 +85,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_one_element_collapse_reorder/input --diff <cwd>/fixtures/python_one_element_collapse_reorder/diff.patch --mode fast probe:pairs.py:python_preview:aa9c21b6
   ripr context --root <cwd>/fixtures/python_one_element_collapse_reorder/input --diff <cwd>/fixtures/python_one_element_collapse_reorder/diff.patch --mode fast --at probe:pairs.py:python_preview:aa9c21b6
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

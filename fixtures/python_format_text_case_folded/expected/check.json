@@ -61,7 +61,7 @@
         {"kind":"return_value","text":"return '%s has %d Items' % (kind, n)","line":2}
       ],
       "evidence": ["owner: label", "owner_kind: function", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_label.py", "suggested_test_name: test_label", "suggested_test_node_id: tests/test_label.py::test_label", "suggested_verify_command: python -m pytest tests/test_label.py::test_label", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_label)", "test_verify_command: python -m pytest tests/test_label.py::test_label (test_label)", "related_test_relation: syntactic_call (test_label)", "test_oracle: exact_value strong (test_label)"],
-      "missing": ["A strong Python oracle reaches `label`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `label`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_label` (tests/test_label.py:4); if it still passes, check that a test runs `label`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {
