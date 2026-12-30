@@ -2,6 +2,11 @@
 //! `RIPR_GIT_TIMEOUT`. A FIFO `.gitattributes` makes `git status` block; the
 //! probe used a fixed one-minute deadline, so `RIPR_GIT_TIMEOUT=2 ripr doctor`
 //! still waited 60 s.
+//!
+//! #22208: when the index entry is newer than a tracked file's mtime, `git
+//! status` trusts `stat` and may skip opening `.gitattributes`, so the FIFO
+//! never blocks. The test backdates tracked files before commit and rewrites
+//! one after commit so content comparison is required.
 
 // `mkfifo` is POSIX-only.
 #![cfg(unix)]
@@ -9,7 +14,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Well under the old one-minute probe deadline, generous over the 2 s one.
 const BUDGET: Duration = Duration::from_secs(40);
@@ -22,6 +27,15 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         if let Ok(()) = std::fs::remove_dir_all(&self.0) {}
     }
+}
+
+fn backdate_tracked_file(path: &Path, age: Duration) -> Result<(), String> {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("open {}: {error}", path.display()))?
+        .set_modified(SystemTime::now() - age)
+        .map_err(|error| format!("set_modified {}: {error}", path.display()))
 }
 
 fn run(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
@@ -52,6 +66,12 @@ fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     std::fs::write(root.join("src/lib.rs"), "pub fn f() {}\n")
         .map_err(|error| error.to_string())?;
+    // Racily-clean index timestamps (#22208): without a post-commit change,
+    // `git status` may never open `.gitattributes` when these mtimes predate
+    // the index.
+    let backdate = Duration::from_secs(10);
+    backdate_tracked_file(&root.join("Cargo.toml"), backdate)?;
+    backdate_tracked_file(&root.join("src/lib.rs"), backdate)?;
     run(&root, "git", &["init", "-q", "-b", "main"])?;
     run(&root, "git", &["add", "-A"])?;
     run(
@@ -68,6 +88,8 @@ fn doctor_probe_honours_the_configured_git_timeout() -> Result<(), String> {
         ],
     )?;
     run(&root, "mkfifo", &[".gitattributes"])?;
+    std::fs::write(root.join("src/lib.rs"), "pub fn g() {}\n")
+        .map_err(|error| error.to_string())?;
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(&root)
