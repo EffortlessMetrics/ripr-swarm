@@ -111,7 +111,6 @@ mod refusal_miss;
 mod related_tests;
 #[cfg(test)]
 pub(in crate::analysis) use related_tests::find_related_tests;
-pub(in crate::analysis) use related_tests::test_name_has_word;
 mod removed_owner_lines;
 mod reveal;
 mod self_copy_comparison;
@@ -247,8 +246,6 @@ pub(in crate::analysis) use gap_admission::{
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
 pub(in crate::analysis) use helper_transfer::ChangedRustFiles;
-#[cfg(test)]
-pub(in crate::analysis) use helper_transfer::HelperHop;
 pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
 #[cfg(test)]
 pub(in crate::analysis) use helper_transfer::resolve_chain;

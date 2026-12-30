@@ -5486,7 +5486,7 @@ fn test_name_word_token(token: &str, common_words: &BTreeSet<String>) -> Option<
 /// `format!("_{test_name}_").contains(&format!("_{word}_"))` without the two
 /// allocations per (test, token) pair: some occurrence of `word`, overlapping
 /// ones included, is bounded by `_` or the name's ends on both sides.
-pub(in crate::analysis) fn test_name_has_word(test_name: &str, word: &str) -> bool {
+fn test_name_has_word(test_name: &str, word: &str) -> bool {
     let bytes = test_name.as_bytes();
     let mut from = 0;
     while let Some(found) = test_name.get(from..).and_then(|rest| rest.find(word)) {
