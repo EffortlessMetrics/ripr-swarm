@@ -531,8 +531,8 @@ impl<'a> HandedOn<'a> {
     }
 
     /// Whether `text`, which loads a file nobody read, such as a build, can
-    /// run the owner there: it names the owner or a caller, or calls whatever
-    /// the module holds (`dist[name](1)`, `Object.values(dist)`).
+    /// run the owner there: it names the owner or a caller, or goes through
+    /// all that the module holds.
     pub(super) fn may_name_a_user(&self, path: &Path, text: &str) -> bool {
         let text = Text::new(path, text, &self.packages, &self.places);
         let names_one = |file: &HandedFile| {
@@ -558,6 +558,12 @@ impl<'a> HandedOn<'a> {
         let mut names = BTreeSet::new();
         for file in loaded.iter().filter_map(|&at| self.files.get(at)) {
             if file.unread {
+                return Given::Unread;
+            }
+            if !file.names.is_empty()
+                && !text.whole_module_names(&file.stems).is_empty()
+                && calls_any_member(text.code())
+            {
                 return Given::Unread;
             }
             names.extend(
@@ -694,7 +700,9 @@ fn is_passed_on(code: &str, module: &str) -> bool {
     })
 }
 
-/// `code` calls a member of a loaded module without its name.
+/// `code` goes through the members of a loaded module, so it can call one
+/// without its name: `Object.values(m)`, or `m[name](1)` beside
+/// `Object.keys(m)`.
 fn calls_any_member(code: &str) -> bool {
     let is_loaded = |module: &str| {
         let module = module.trim_start_matches("await ").trim_start();
@@ -713,17 +721,21 @@ fn calls_any_member(code: &str) -> bool {
                 })
             })
     };
-    let given = ["Object.values(", "Object.entries("].iter().any(|call| {
-        code.match_indices(call)
-            .any(|(at, _)| is_loaded(code.get(at + call.len()..).unwrap_or_default().trim_start()))
-    });
-    given
-        || code.match_indices("](").any(|(at, _)| {
-            let before = code.get(..at).unwrap_or_default();
-            before
-                .rsplit_once('[')
-                .is_some_and(|(module, _)| is_loaded(last_word(module)))
+    let lists = |calls: &[&str]| {
+        calls.iter().any(|call| {
+            code.match_indices(call).any(|(at, _)| {
+                is_loaded(code.get(at + call.len()..).unwrap_or_default().trim_start())
+            })
         })
+    };
+    lists(&["Object.values(", "Object.entries("])
+        || lists(&["Object.keys(", " in "])
+            && code.match_indices("](").any(|(at, _)| {
+                let before = code.get(..at).unwrap_or_default();
+                before
+                    .rsplit_once('[')
+                    .is_some_and(|(module, _)| is_loaded(last_word(module)))
+            })
 }
 
 /// The objects that `code` exports and that hold every function of the

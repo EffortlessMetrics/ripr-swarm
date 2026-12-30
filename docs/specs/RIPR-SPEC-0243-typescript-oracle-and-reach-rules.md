@@ -4876,13 +4876,19 @@ that function on the inputs that the related assertions write. The finding reads
   const h = f`, `export { f as h }`), or a module-level declaration that calls
   it (`function g(n) { return f(n) + 1; }`). Callers of callers are followed
   through named, default and whole-module imports, and through packages and
-  path aliases of the workspace. A module that uses the owner in a statement
+  path aliases of the workspace. A module object that a file copies onto an
+  object it exports (`Object.assign(toolkit, compat)`) gives a test only the
+  names the test writes, or all of them where it lists the members
+  (`Object.values(toolkit)`) (#21242). A module that uses the owner in a statement
   without a name (`app.get("/", () => f(1))`) counts for every test that loads
   it. Those test files do not use such a name outside a judged expression
   either. No test file loads a file that discovery leaves out, such as a
-  build, or a relative path that it completes as it runs
-  (`` import(`./${name}`) ``), or a `.vue`, `.svelte` or `.astro` component,
-  itself or through another module. Not followed is a path with no quoted start
+  build, and there names the owner, a caller or a name no file that was read
+  has, or lists the members. None does that with a relative path that it completes as it runs
+  (`` import(`./${name}`) ``), and none loads a `.vue`, `.svelte` or `.astro` component,
+  itself or through another module. A quoted `"."`, `".."` or `"..."` that
+  nothing loads is text, `"dist/index.js"` stands for an index file of `dist`
+  alone, and a `*.test-d.ts` or `*.spec-d.ts` file runs nothing. Not followed is a path with no quoted start
   (`require(file)`, `path.join(..)`). Not followed are an alias that only a
   Vite or Vitest configuration gives, a directory whose `package.json` names an
   entry other than its index file, a global set by a file no test loads by
