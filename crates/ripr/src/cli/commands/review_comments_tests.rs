@@ -1179,6 +1179,14 @@ fn review_comments_no_preview_disclosure_without_enabled_preview_language_change
      -> Result<serde_json::Value, String> {
         let root = unique_command_test_dir(label);
         std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
+        // The root is a project of its own. Without a manifest it would be a
+        // stray directory of the Cargo project around the test directory, and
+        // `review-comments` refuses that (#21182).
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"no_preview\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .map_err(|err| format!("write Cargo.toml: {err}"))?;
         if let Some(config_text) = config_text {
             std::fs::write(root.join("ripr.toml"), config_text)
                 .map_err(|err| format!("write ripr.toml: {err}"))?;
