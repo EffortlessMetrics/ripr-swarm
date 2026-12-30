@@ -15,6 +15,7 @@ use crate::app::Mode;
 use crate::app::agent_brief::AgentBriefSelectedSeam;
 use crate::app::causal_projection::CausalDeltaArtifact;
 use crate::config::RiprConfig;
+use crate::domain::EvidenceState;
 use crate::output::agent_seam_packets;
 use crate::output::agent_seam_packets::missing_discriminator_records_for as missing_records_for;
 use crate::output::evidence_record::{
@@ -488,6 +489,9 @@ pub(super) fn review_recommendation_json(
     // Derive gap_state for every card using the canonical decision from evidence_record.
     let gap_state = card_gap_state(entry, &missing);
 
+    let read_against_diff =
+        gap_state == EvidenceState::Actionable.as_str() && seam.boundary_read_against_diff();
+
     // receipt_command: only for actionable cards; reuses canonical_receipt_command_for.
     let receipt_command = canonical_receipt_command_for(entry, gap_state, &root_display);
 
@@ -537,7 +541,7 @@ pub(super) fn review_recommendation_json(
             "prompt": limitation_prompt(navigation_target.as_ref()),
             "command": portable_agent_brief_command(&root_display, seam_id, WORKFLOW_AGENT_BRIEF_ARTIFACT),
         })
-    } else if gap_state == "actionable" && seam.boundary_read_against_diff() {
+    } else if read_against_diff {
         // #20561: `agent brief` and `agent verify` read this seam from the
         // head source alone and would name another value than this card. Both
         // places carry the check that reads the same diff instead.
@@ -661,10 +665,7 @@ pub(super) fn review_recommendation_json(
     if let (Some(cmd), Some(object)) = (receipt_command, recommendation.as_object_mut()) {
         object.insert("receipt_command".to_string(), json!(cmd));
     }
-    if gap_state == "actionable"
-        && seam.boundary_read_against_diff()
-        && let Some(object) = recommendation.as_object_mut()
-    {
+    if read_against_diff && let Some(object) = recommendation.as_object_mut() {
         object.insert(
             "boundary_read_from".to_string(),
             json!(BOUNDARY_READ_FROM_DIFF),

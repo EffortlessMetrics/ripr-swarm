@@ -455,13 +455,13 @@ fn a_card_read_against_its_diff_keeps_its_own_verify_command() -> Result<(), Str
         if let Some(read_from) = read_from {
             card["boundary_read_from"] = serde_json::Value::from(read_from);
         }
-        let guidance = serde_json::json!({ "comments": [card], "summary_only": [] });
+        let guidance = serde_json::json!({ "comments": [], "summary_only": [card] });
         let report = build_pr_review_front_panel_report(PrReviewFrontPanelInput {
             pr_guidance_path: Some("comments.json".to_string()),
             pr_guidance_json: Some(Ok(guidance.to_string())),
             gate_decision_path: None,
             gate_decision_json: None,
-            ..suppressed_panel_input(None)
+            ..suppressed_panel_input(Some(r#"{"status":"actionable"}"#.to_string()))
         });
         let verify = report
             .top_issue
@@ -469,7 +469,9 @@ fn a_card_read_against_its_diff_keeps_its_own_verify_command() -> Result<(), Str
             .and_then(|issue| issue.verify_command.as_deref())
             .ok_or_else(|| format!("{read_from:?}: the panel names no verify command"))?;
         if (verify == recheck) != own || verify.contains("ripr agent verify") == own {
-            return Err(format!("{read_from:?}: unexpected verify command `{verify}`"));
+            return Err(format!(
+                "{read_from:?}: unexpected verify command `{verify}`"
+            ));
         }
     }
     Ok(())
