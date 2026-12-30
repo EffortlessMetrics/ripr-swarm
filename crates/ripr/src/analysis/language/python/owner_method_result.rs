@@ -442,6 +442,7 @@ impl MethodResultReads {
             // The bound-receiver guard's reading: also a keyword or call-form
             // write and a replacement inside a helper the test calls (#19495).
             || super::bound_receiver_guard::test_replaces_method(test, method)
+            || super::bound_receiver_guard::setup_replaces_owner(test, owner)
         {
             return None;
         }

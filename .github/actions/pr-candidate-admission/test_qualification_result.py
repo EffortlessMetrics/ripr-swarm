@@ -152,14 +152,21 @@ class QualificationResultTests(unittest.TestCase):
 inventory = runpy.run_path(str(Path(__file__).with_name("qualification_inventory.py")))
 ledger = b"""[[allow]]
 covered_by = ["cargo test -p xtask --bin xtask --locked --offline portable_consumer", "cargo xtask check-file-policy"]
-covered_by_unix = ["cargo test -p ripr --locked --offline --test portable_consumer_packet"]
+covered_by_unix = ["cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::"]
 covered_by_windows = ["cargo test -p xtask --test windows"]
 [[allow]]
-covered_by = ["cargo test -p ripr --lib", "cargo test -p ripr --test portable_consumer_packet"]
+covered_by = ["cargo test -p ripr --lib", "cargo test -p ripr --test suite_n_p"]
 """
 
 
-def inventories(root, env, mutate=lambda doc: None, gate_mutate=lambda doc: None):
+PACKET_TESTS = (
+    "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
+    "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact",
+)
+
+
+def inventories(root, env, mutate=lambda doc: None, gate_mutate=lambda doc: None, *,
+                fresh=True, packet_tests=PACKET_TESTS, **worker_settings):
     digest = inventory["digest"]
     policy = root / "policy"
     policy.mkdir()
@@ -168,29 +175,37 @@ def inventories(root, env, mutate=lambda doc: None, gate_mutate=lambda doc: None
                LEDGER_SHA=digest(ledger), LOCK_SHA="7" * 64)
     gate = [(1, "cargo test -p xtask --bin xtask --locked --offline portable_consumer", "all"),
             (1, "cargo test -p xtask --test windows", "windows")]
-    ripr = [(1, "cargo test -p ripr --locked --offline --test portable_consumer_packet", "unix"),
-            (5, "cargo test -p ripr --lib", "all"), (5, "cargo test -p ripr --test portable_consumer_packet", "all")]
+    ripr = [(1, "cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::", "unix"),
+            (5, "cargo test -p ripr --lib", "all"), (5, "cargo test -p ripr --test suite_n_p", "all")]
     native = {"rust-build-meta":{"target-directory":"/build","build-script-out-dirs":{"ripr":"out"}},
               "rust-binaries":{}}
     files = {}
-    for key, kind in [("ripr", "lib"), ("ripr::portable_consumer_packet", "test")]:
+    for key, kind in [("ripr", "lib"), ("ripr::suite_n_p", "test")]:
         name = key.split("::")[-1]
         native["rust-binaries"][key] = {"kind":kind, "binary-name":name,
                                          "binary-path":"/deps/"+name, "package-id":"ripr"}
         files["/deps/"+name] = {"sha256":"3"*64}
     binaries = json.dumps(native).encode()
     files["target/nextest/ci/prepared/binaries.json"] = {"sha256":digest(binaries)}
-    package = dict(transfer="16:" + "b" * 64, sha256="c" * 64)
+    files.update({"/lib.so": {"sha256": "d" * 64}, "/extra.so": {"sha256": "e" * 64}})
+    package = dict(sha256="c" * 64, units=[dict(fresh=True)])
+    settings = dict(RIPR_PACKED_CRATE_ROOT="/ws/crates/ripr", RIPR_LIB_TEST_AREAS="")
+    gate_subject = dict(job="rust-gates", workspace="/ws", build_settings=settings)
+    gate_cli = dict(subject=gate_subject, product=package, libraries={"/lib.so": files["/lib.so"]})
+    raw = json.dumps(gate_cli, sort_keys=True, separators=(",", ":")).encode()
+    package.update(transfer="16:" + digest(raw), library_paths=["/lib.so"], units=[dict(fresh=fresh)])
     env["CLI_BINDING"] = package["transfer"] + ":" + package["sha256"]
-    producer = json.dumps(dict(files=files, ripr_library_cfgs=[], package_cli=package)).encode()
+    worker = dict(gate_subject, job="rust-test-shard", build_settings={**settings, **worker_settings})
+    producer = json.dumps(dict(files=files, ripr_library_cfgs=[], package_cli=package,
+                               subject=worker, native_libraries=["/lib.so", "/extra.so"])).encode()
     (policy / "binaries.json").write_bytes(binaries)
     (policy / "producer.json").write_bytes(producer)
     env["PRODUCER"] = digest(producer)
     listed = root / "policy-list" / "nextest" / "ci"
     listed.mkdir(parents=True)
-    portable = sorted(inventory["PACKET"]["ripr"][2])
+    suite = [*packet_tests, "other_module::unrelated_case"]
     (listed / "list-all.txt").write_text("ripr case\n" + "".join(
-        f"ripr::portable_consumer_packet {case}\n" for case in portable))
+        f"ripr::suite_n_p {case}\n" for case in suite))
     (listed / "run-context.txt").write_text(
         f"repository={REPO}\ncheckout_sha={HEAD}\nrun_id=123\nrun_attempt=1\nprofile=ci\n"
         f"shard=1/2\nproducer_sha256={env['PRODUCER']}\nnextest_exit=0\n")
@@ -206,12 +221,12 @@ def inventories(root, env, mutate=lambda doc: None, gate_mutate=lambda doc: None
                        status="prepared_verified" if prepared else "full_proof_pending")
         rows = [dict(line=n, command=c, declared_host=h,
                      selected=None if h == "windows" else ["case"]) for n, c, h in declared]
-        rows[0]["selected"] = sorted(inventory["PACKET"][side][2])
+        rows[0]["selected"] = list(packet_tests) if prepared else sorted(inventory["PACKET"][side][2])
         if prepared:
-            rows[2]["selected"] = portable.copy()
+            rows[2]["selected"] = suite.copy()
         products = [dict(kind=k, target=t, product=dict(package="ripr", executable="/deps/" + t,
                           sha256="3" * 64, build_script_out_dir="/build/out", library_cfgs=[]))
-                    for k, t in [("lib", "ripr"), ("test", "portable_consumer_packet")]] if prepared else None
+                    for k, t in [("lib", "ripr"), ("test", "suite_n_p")]] if prepared else None
         doc = dict(context=context, rows=rows, products=products, cargo="cargo 1", rustc="rustc 1", host="linux")
         if prepared:
             mutate(doc)
@@ -224,13 +239,14 @@ def inventories(root, env, mutate=lambda doc: None, gate_mutate=lambda doc: None
 
 
 class InventoryTests(unittest.TestCase):
-    def check_pair(self, mutate=lambda doc: None, oversized=None, damage=None, gate_mutate=lambda doc: None, **overrides):
+    def check_pair(self, mutate=lambda doc: None, oversized=None, damage=None, gate_mutate=lambda doc: None,
+                   packet_tests=PACKET_TESTS, **overrides):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "issued").mkdir()
             env = dict(packet()[2], PLAN_TREE="c" * 40, PLAN_SHA="e" * 64, PRODUCER="d" * 64,
                        ONE="11", TWO="12", ARTIFACT_ID="10", VERIFIED="verified:13")
-            inventories(root, env, mutate, gate_mutate)
+            inventories(root, env, mutate, gate_mutate, packet_tests=packet_tests)
             if damage:
                 filename, missing = damage
                 path = root / "policy" / filename
@@ -249,9 +265,25 @@ class InventoryTests(unittest.TestCase):
             with self.subTest(filename=filename, missing=missing), self.assertRaises(ValueError):
                 self.check_pair(damage=("../policy-list/nextest/ci/" + filename, missing))
         for index, names in [(1, ["other"]), (1, ["case", "extra"]), (2, ["case"]),
-                             (2, sorted(inventory["PACKET"]["ripr"][2])[:1])]:
+                             (2, list(PACKET_TESTS))]:
             with self.subTest(index=index, names=names), self.assertRaises(ValueError):
                 self.check_pair(lambda doc: doc["rows"][index].update(selected=names))
+
+    def test_packet_subjects_are_required_even_when_list_and_receipt_agree(self):
+        for names in (PACKET_TESTS[:1], ["neighbor::" + s for s in PACKET_TESTS],
+                      [s + "_neighbor" for s in PACKET_TESTS]):
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, "wrong packet subjects"):
+                self.check_pair(packet_tests=names)
+
+    def test_packet_has_one_declaration_across_both_inventories(self):
+        for host in ("unix", "linux", "windows", "macos"):
+            for command in ("cargo test -p ripr --test portable_consumer_packet",
+                            "cargo test -p xtask --bin xtask portable_consumer",
+                            "cargo test -p ripr --offline  --locked --test suite_n_p portable_consumer_packet::",
+                            "cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::"):
+                mixed = ledger + f'[[allow]]\ncovered_by_{host} = ["{command}"]\n'.encode()
+                with self.subTest(host=host, command=command), self.assertRaisesRegex(ValueError, "packet"):
+                    inventory["partition"](mixed)
 
     def test_incompatible_native_filters_and_repeated_listings_must_agree(self):
         observed = {}

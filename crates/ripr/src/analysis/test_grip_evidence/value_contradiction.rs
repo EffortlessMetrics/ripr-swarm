@@ -438,6 +438,9 @@ pub(in crate::analysis) struct PointerReturnChange {
     /// name or glob-import beyond its parent (#16447), the both-versions
     /// comparison is not trusted.
     integer_names_trusted: bool,
+    /// #21280: the owner takes a `char`, so its texts and each call are read
+    /// with `char` values as code points.
+    reads_chars: bool,
     /// #19662: the comparison reads module integer consts as their
     /// literals. Before that reading such an owner kept no pin behind a
     /// collapsing step, so it credits a call only where both versions were
@@ -458,13 +461,20 @@ impl PointerReturnChange {
         }
         // #19705: byte literals are read as their `u8` integers on both
         // versions, and at each call in [`Self::refuses_call`].
-        let current = byte_literal::read_byte_literals(owner.body.as_str())
+        let reads_chars = char_literal::takes_char(owner.body.as_str());
+        let current: SourceText = read_quoted_literals(owner.body.as_str(), reads_chars)
             .map_or_else(|| owner.body.clone(), Into::into);
+        let after = read_quoted_literals(after, reads_chars).unwrap_or_else(|| after.to_string());
+        // `'a'` is read as `97u32`, which the owner may spell elsewhere too.
+        if current.matches(after.as_str()).count() != 1 {
+            return None;
+        }
         Some(Self {
             current,
-            before: byte_literal::read_byte_literals(before).unwrap_or_else(|| before.to_string()),
-            after: byte_literal::read_byte_literals(after).unwrap_or_else(|| after.to_string()),
+            before: read_quoted_literals(before, reads_chars).unwrap_or_else(|| before.to_string()),
+            after,
             baseline: OnceLock::new(),
+            reads_chars,
             integer_names_trusted,
             reads_module_constants: false,
         })
@@ -613,7 +623,7 @@ impl PointerReturnChange {
         call: &str,
         test_body: Option<&str>,
     ) -> Option<(Vec<String>, String, String)> {
-        let read_call = byte_literal::read_byte_literals(call);
+        let read_call = read_quoted_literals(call, self.reads_chars);
         let call = read_call.as_deref().unwrap_or(call);
         let open = call.find('(')?;
         let inside = super::delimited_contents_at(call, open)?;
@@ -650,6 +660,17 @@ impl PointerReturnChange {
         let unchanged = fold_call_arguments(baseline, arguments, &owner_name, &outer_path)?;
         Some((changed, unchanged))
     }
+}
+
+/// `text` with its byte literals read as integers (#19705), and with
+/// `reads_chars` its `char` values as code points (#21280). `None` when it
+/// holds none.
+fn read_quoted_literals(text: &str, reads_chars: bool) -> Option<String> {
+    let bytes = byte_literal::read_byte_literals(text);
+    let chars = reads_chars
+        .then(|| char_literal::read_chars(bytes.as_deref().unwrap_or(text)))
+        .flatten();
+    chars.or(bytes)
 }
 
 /// #17347: [`change_is_invisible_to_every_assertion`] after the module
@@ -1026,8 +1047,10 @@ fn change_is_invisible_given(
     // #19705: a byte literal in the owner or in a test is the `u8` integer
     // it spells; the reading below runs once on the rewritten texts, with
     // the same receiver readings.
+    // #21280: so is a `char` the owner takes, read as its code point.
     if let Some((owner, before, after, tests)) =
         byte_literal::read_in_change(owner, before, after, tests)
+            .or_else(|| char_literal::read_in_change(owner, before, after, tests))
     {
         let tests: Vec<&TestSummary> = tests.iter().collect();
         return change_is_invisible_given(
@@ -2031,6 +2054,35 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
     constructors: Option<&ReceiverConstructors>,
     index: Option<&RustIndex>,
 ) -> RangeChangeVisibility {
+    // #21280: a `char` the owner takes is read as its code point.
+    if let Some((read_owner, baseline, _, read_tests)) =
+        char_literal::read_in_change(owner, baseline, "", tests)
+    {
+        let read_tests: Vec<&TestSummary> = read_tests.iter().collect();
+        // The call is named as the test spells it: `f(',')`, not `f(44u32)`.
+        let spelled = |call: String| {
+            changed_condition::call_as_written(&call, &owner.name, tests).unwrap_or(call)
+        };
+        return match owner_change_visibility_at_receiver(
+            &read_owner,
+            &baseline,
+            &read_tests,
+            owner_has_other_callers,
+            constructors,
+            index,
+        ) {
+            RangeChangeVisibility::ExactInputSeparates(call) => {
+                RangeChangeVisibility::ExactInputSeparates(spelled(call))
+            }
+            RangeChangeVisibility::InexactInputSeparates(call) => {
+                RangeChangeVisibility::InexactInputSeparates(spelled(call))
+            }
+            RangeChangeVisibility::EveryAssertedInputAgrees(call) => {
+                RangeChangeVisibility::EveryAssertedInputAgrees(spelled(call))
+            }
+            RangeChangeVisibility::NotEstablished => RangeChangeVisibility::NotEstablished,
+        };
+    }
     let current = owner.body.as_str();
     if current == baseline {
         return RangeChangeVisibility::NotEstablished;
@@ -3024,20 +3076,18 @@ fn count_name_tokens(text: &str, name: &str) -> usize {
         .count()
 }
 
-/// Bounded witness inputs for a unary primitive integer owner.
+/// Bounded witness inputs for a unary primitive integer owner. A divisor or
+/// a saturation can hide a change below the small ones.
 pub(in crate::analysis) const SEPARATION_WIDE_GRID: [i128; 16] = [
     0, 1, 2, 3, 5, 6, 7, 10, 16, 31, 64, 100, 255, 1000, 4096, 65536,
 ];
 
 /// Whether `current` and `baseline` fold to different values at some call
-/// over a grid of integer arguments (every parameter takes each of
-/// [`SEPARATION_SMALL_GRID`]; a single parameter also takes the wider
-/// [`SEPARATION_WIDE_GRID`], so a change a divisor or a saturation hides below
-/// the small values still counts as a real difference). More than
-/// [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
+/// over a grid of integer arguments: every parameter takes each value of the
+/// [`separation_grid`], fixed values and the ones either version spells. More
+/// than [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
 fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) -> bool {
-    const SEPARATION_SMALL_GRID: [i128; 8] = [0, 1, 2, 3, 5, 6, 7, 10];
-    const SEPARATION_MAX_PARAMETERS: usize = 3;
+    const SEPARATION_MAX_PARAMETERS: usize = 4;
     // #15272: a receiver field either version reads is an input like a
     // parameter. The fields lead, in sorted order, and the owner's own
     // parameters follow.
@@ -3059,11 +3109,7 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
     {
         return false;
     }
-    let grid: &[i128] = if parameters == 1 {
-        &SEPARATION_WIDE_GRID
-    } else {
-        &SEPARATION_SMALL_GRID
-    };
+    let grid = separation_grid::separation_grid(parameters, current, baseline);
     let mut arguments = vec![grid[0]; parameters];
     let mut counters = vec![0usize; parameters];
     loop {
@@ -3531,32 +3577,16 @@ fn owner_call_arguments(operand: &str, owner_name: &str) -> Option<Vec<String>> 
     if !before.is_empty() {
         return None;
     }
-    let inside = super::delimited_contents_at(trimmed, open)?;
+    let masked = crate::analysis::extract::mask_comments_and_strings(trimmed);
+    let inside = super::delimited_range(&masked, open)?;
     // The call must consume the whole operand: `owner(1).abs()` or
     // `owner(1) + 1` asserts a value the fold of `owner(1)` never computed,
     // so a trailing expression leaves the pair not evaluable instead of
     // contradicting against a transformed result.
-    let bytes = trimmed.as_bytes();
-    let mut depth = 0i32;
-    let mut close = None;
-    for (offset, byte) in bytes[open..].iter().enumerate() {
-        match byte {
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    close = Some(open + offset);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let close = close?;
-    if !trimmed[close + 1..].trim().is_empty() {
+    if inside.end + 1 != trimmed.len() {
         return None;
     }
-    Some(super::split_top_level_commas(&inside))
+    Some(super::split_top_level_commas(&trimmed[inside]))
 }
 
 /// The arguments of the one owner call `operand` spells, bare, wrapped or
@@ -4007,6 +4037,7 @@ pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 pub(in crate::analysis) use evaluated_std_call::std_call_change_is_invisible;
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
+pub(in crate::analysis) use let_bound_argument::with_let_bound_values;
 mod literal_range_input;
 pub(in crate::analysis) use literal_range_input::{
     literal_range_call_may_pin, literal_range_operands_vary,
@@ -4016,6 +4047,7 @@ mod operand_change;
 mod owner_fold;
 mod recursive_owner;
 mod row_argument;
+mod separation_grid;
 mod transformed_call;
 mod tuple_guard;
 mod tuple_pair;
@@ -4028,6 +4060,12 @@ pub(in crate::analysis) use operand_change::{
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 pub(in crate::analysis) use zero_factor::every_call_zeroes_a_factor_of_the_product;
+
+mod changed_condition;
+mod char_literal;
+pub(in crate::analysis) use changed_condition::{
+    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
+};
 
 #[cfg(test)]
 mod fold_plan;
@@ -5963,10 +6001,10 @@ fn fold_expression_with_width(
 /// Whether a branch-local return-value seam is statically reached by the
 /// oracle's call (#14496). `None` when the seam is not the tail expression or
 /// `return` statement of a single `if` branch of the owner, the oracle does not
-/// name a bare owner call with literal arguments, the owner rebinds or mutates
-/// a parameter, or a condition does not fold. `Some(false)` only when every
-/// condition on the path folds and one of them is not the taken branch, so a
-/// caller can withhold credit without guessing.
+/// name a bare owner call with literal arguments (integers, `true`, `false`),
+/// the owner rebinds or mutates a parameter, or a condition does not fold.
+/// `Some(false)` only when every condition on the path folds and one of them
+/// is not the taken branch, so a caller can withhold credit without guessing.
 ///
 /// The call shape is the bare `owner(..)` form, read through a `let` the
 /// assertion pins when there is one, or through a single-identifier wrapper
@@ -5980,13 +6018,34 @@ pub(super) fn seam_branch_reached_by_call(
     oracle_text: &str,
     test: &TestSummary,
 ) -> Option<bool> {
+    seam_branch_reached_in(
+        owner,
+        seam_expression,
+        seam_line,
+        oracle_text,
+        test.body.as_str(),
+    )
+}
+
+/// [`seam_branch_reached_by_call`] over a test body given as text.
+fn seam_branch_reached_in(
+    owner: &FunctionSummary,
+    seam_expression: &str,
+    seam_line: usize,
+    oracle_text: &str,
+    test_body: &str,
+) -> Option<bool> {
     // The assertion may pin a local the call was bound to
     // (`let got = owner(..); assert_eq!(got, 50)`), so resolve the compared
     // operands through their `let` initializers before looking for the call.
-    let call_arguments = single_compared_owner_call(owner, oracle_text, test, true)?;
+    let call_arguments = single_compared_owner_call_in(owner, oracle_text, test_body, true)?;
     let mut values = Vec::with_capacity(call_arguments.len());
     for argument in &call_arguments {
-        values.push(fold_expression(argument, &BTreeMap::new())?);
+        values.push(match argument.trim() {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            text => Value::Int(fold_expression(text, &BTreeMap::new())?),
+        });
     }
     // #11738: the owner's branch structure is read once per owner text.
     let index = branch_index::owner_branch_index(owner.body.as_str());
@@ -6002,6 +6061,34 @@ pub(super) fn seam_branch_reached_by_call(
         .reached(values, seam_expression, seam_body_line)
 }
 
+/// [`seam_branch_reached_by_call`] for an integration test that spells the
+/// owner through its package's own library path with no `use`
+/// (`pkg::owner(..)`, #20682). `qualified_owner_path` gives the path the test
+/// is established to call the owner by; that spelling is read as the bare
+/// call. It is asked only for a seam some `if` arm holds, because finding the
+/// path scans files. `None` when the assertion or the `let` it reads does not
+/// spell that path.
+pub(super) fn seam_branch_reached_by_qualified_call(
+    owner: &FunctionSummary,
+    seam_expression: &str,
+    seam_line: usize,
+    oracle_text: &str,
+    test: &TestSummary,
+    qualified_owner_path: impl FnOnce() -> Option<String>,
+) -> Option<bool> {
+    let seam_body_line = seam_line.checked_sub(owner.start_line)? + 1;
+    if !branch_index::owner_branch_index(owner.body.as_str())
+        .as_ref()
+        .as_ref()?
+        .holds(seam_expression, seam_body_line)
+    {
+        return None;
+    }
+    let path = qualified_owner_path()?;
+    let (oracle_text, test_body) = spell_owner_bare(owner, oracle_text, Some(&path), test)?;
+    seam_branch_reached_in(owner, seam_expression, seam_line, &oracle_text, &test_body)
+}
+
 /// The arguments of the one owner call among the assertion's compared
 /// operands, read through a `let` the assertion pins when there is one.
 /// `None` when no operand or more than one operand calls the owner, or when
@@ -6009,16 +6096,6 @@ pub(super) fn seam_branch_reached_by_call(
 /// 2`), which leaves one compared value unknown (#14496 review). With
 /// `through_wrapper`, a value-transparent single-identifier wrapper
 /// (`wrapper(owner(..))`) counts too.
-fn single_compared_owner_call(
-    owner: &FunctionSummary,
-    oracle_text: &str,
-    test: &TestSummary,
-    through_wrapper: bool,
-) -> Option<Vec<String>> {
-    single_compared_owner_call_in(owner, oracle_text, test.body.as_str(), through_wrapper)
-}
-
-/// [`single_compared_owner_call`] over a test body given as text.
 fn single_compared_owner_call_in(
     owner: &FunctionSummary,
     oracle_text: &str,
@@ -6920,13 +6997,22 @@ fn normalized_expression(text: &str) -> String {
 
 /// Fold one `if` condition with the call's literal argument bindings.
 fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bool> {
+    fold_condition_with_bools(text, environment, None)
+}
+
+/// [`fold_condition`] with `bools` binding the `bool` names it reads.
+fn fold_condition_with_bools(
+    text: &str,
+    environment: &BTreeMap<String, i128>,
+    bools: Option<&BTreeMap<String, bool>>,
+) -> Option<bool> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let tokens = tokenize(&masked)?;
     let mut parser = Parser {
         tokens: &tokens,
         position: 0,
         environment,
-        bools: None,
+        bools,
         range: None,
         literal_range: None,
         uniform: None,

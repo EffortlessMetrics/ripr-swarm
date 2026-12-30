@@ -190,7 +190,7 @@ fn assert_no_static_path(label: &str, files: &Files<'_>) -> Result<(), String> {
         "{label}: no importer reach is established, related: {:?}",
         finding.related_tests
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    assert!(finds_no_call(&finding), "{label}: {:?}", finding.class);
     Ok(())
 }
 

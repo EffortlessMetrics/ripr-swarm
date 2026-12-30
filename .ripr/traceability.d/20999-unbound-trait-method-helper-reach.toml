@@ -1,0 +1,14 @@
+# Registers the unbound trait-method caller allowance (#20999) under RIPR-SPEC-0108.
+[[extend]]
+id = "RIPR-SPEC-0108"
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer/dispatch_caller.rs",
+  "crates/ripr/src/analysis/classify/reach.rs",
+  "crates/ripr/src/analysis/classifier/evidence.rs",
+]
+tests = [
+  "crates/ripr/tests/trait_method_unbound_helper_reach.rs::a_helper_a_standard_trait_method_calls_on_a_local_value_is_undecided",
+  "crates/ripr/tests/trait_method_unbound_helper_reach.rs::a_helper_two_standard_trait_methods_call_is_undecided",
+  "crates/ripr/tests/trait_method_unbound_helper_reach.rs::a_helper_no_standard_trait_method_is_shown_to_call_keeps_no_path",
+  "crates/ripr/tests/trait_method_unbound_helper_reach.rs::a_trait_method_name_two_impls_share_keeps_no_path",
+]

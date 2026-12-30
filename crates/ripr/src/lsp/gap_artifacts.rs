@@ -2664,9 +2664,10 @@ fn command_program_is_allowed(tokens: &[String]) -> bool {
         return true;
     }
     // A producer's test-runner command names package-relative test paths and
-    // node ids only; an option token could load a config, plugin or module,
+    // node ids only, plus the package-local config its own script names; any
+    // other option token could load a config, plugin or module,
     // and an absolute or parent path could run tests outside the package.
-    test_runner_arguments(&words).is_some_and(|arguments| {
+    test_runner_arguments(&without_script_config(&words)).is_some_and(|arguments| {
         arguments
             .iter()
             .all(|word| test_argument_is_package_local(word))
@@ -2709,15 +2710,53 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         | ["pnpm", "exec", binary @ ..]
         | ["bun", "run", binary @ ..]
         | ["yarn", binary @ ..] => match binary {
-            // The one option a producer emits: a single-file Jest run turns
-            // coverage off so a global threshold cannot fail it (#17346).
-            ["jest", "--coverage=false", arguments @ ..]
+            // The two options a producer emits: a single-file Jest run turns
+            // coverage off so a global threshold cannot fail it (#17346), and
+            // names a path Jest would misread as a pattern literally (#20657).
+            [
+                "jest",
+                "--coverage=false",
+                "--runTestsByPath",
+                arguments @ ..,
+            ]
+            | ["jest", "--coverage=false", arguments @ ..]
             | ["jest" | "ava" | "mocha", arguments @ ..]
-            | ["vitest", "run", arguments @ ..] => Some(arguments),
+            | ["vitest", "run", arguments @ ..]
+            | ["vp", "test", "run", arguments @ ..] => Some(arguments),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// The words without the one `--config <path>` the TypeScript producer puts
+/// directly after `jest` or `vitest run` when `scripts.test` names a config
+/// (#17346). A path outside the package stays, and is refused as an option.
+/// For Jest the producer's `--coverage=false` must follow.
+fn without_script_config<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    use crate::domain::verify_config_path_is_package_local as is_local;
+
+    let flag_at = match words {
+        ["npx", "--no-install", binary @ ..]
+        | ["pnpm", "exec", binary @ ..]
+        | ["bun", "run", binary @ ..]
+        | ["yarn", binary @ ..] => {
+            let launcher = words.len() - binary.len();
+            match binary {
+                ["jest", "--config", config, "--coverage=false", ..] if is_local(config) => {
+                    Some(launcher + 1)
+                }
+                ["vitest", "run", "--config", config, ..] if is_local(config) => Some(launcher + 2),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let mut words = words.to_vec();
+    if let Some(at) = flag_at {
+        words.drain(at..at + 2);
+    }
+    words
 }
 
 fn looks_like_command_payload(value: &str) -> bool {
