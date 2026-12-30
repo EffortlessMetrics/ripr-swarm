@@ -382,3 +382,102 @@ pub struct Point {
     assert!(is_exposed(&gated, &make("n"), &make("n + 1"), whole)?);
     Ok(())
 }
+
+/// Literal arguments make both returned values known, so `eq` is run on them:
+/// a pin that only one version meets keeps its credit.
+#[test]
+fn an_equality_is_run_on_the_values_literal_arguments_give() -> Result<(), String> {
+    let money = |eq: &str| {
+        format!(
+            "#[derive(Debug, Clone, Copy)]
+pub struct Money(pub i64);
+impl PartialEq for Money {{
+    fn eq(&self, other: &Money) -> bool {{
+        {eq}
+    }}
+}}
+"
+        )
+    };
+    let plus = |value: &str| {
+        format!(
+            "impl Money {{
+    pub fn plus(self, other: Money) -> Money {{
+        Self({value})
+    }}
+}}"
+        )
+    };
+    let (before, after) = (plus("other.0 - self.0"), plus("other.0 + self.0"));
+    // The old version gives 1 and the new one 5.
+    for (eq, expected, exposed) in [
+        ("self.0 % 10 == other.0 % 10", 15, true),
+        ("self.0 % 4 == other.0 % 4", 5, false),
+        ("self.0 / 5 == other.0 / 5", 7, true),
+        ("self.0 / 10 == other.0 / 10", 7, false),
+        ("self.0.abs() == other.0.abs()", -5, true),
+        ("self.0.cmp(&other.0) == std::cmp::Ordering::Equal", 5, true),
+        ("self.0 - other.0 == 0", 5, true),
+        ("true", 5, false),
+    ] {
+        let items = money(eq);
+        for test in [
+            format!("assert_eq!(Money(2).plus(Money(3)), Money({expected}));"),
+            format!("let two = Money(2); assert_eq!(Money({expected}), two.plus(Money(3)));"),
+        ] {
+            assert_eq!(
+                is_exposed(&items, &before, &after, &test)?,
+                exposed,
+                "{eq}: {test}"
+            );
+        }
+    }
+    // The arguments are not known.
+    assert!(!is_exposed(
+        &money("self.0 % 10 == other.0 % 10"),
+        &before,
+        &after,
+        "for n in [2] { assert_eq!(Money(n).plus(Money(3)), Money(15)); }"
+    )?);
+    Ok(())
+}
+
+/// A type of the same name in another module is another type.
+#[test]
+fn a_twin_type_in_another_module_does_not_stand_for_the_returned_one() -> Result<(), String> {
+    let owner = |value: &str| {
+        format!(
+            "pub fn f(a: Money, b: Money) -> Money {{
+    if a.0 > 100 {{
+        Money({value})
+    }} else {{
+        Money(0)
+    }}
+}}"
+        )
+    };
+    let (before, after) = (owner("a.0 + b.0"), owner("b.0 - a.0"));
+    let own = "#[derive(Clone, Copy, Debug, PartialEq)]\npub struct Money(pub i64);\n";
+    let test = "assert_eq!(f(Money(102), Money(3)), Money(105));";
+    for twin in [
+        "",
+        "mod other { pub struct Money(pub i64); }\n",
+        "mod other { pub struct Money(pub i64); impl PartialEq for Money { fn eq(&self, _: &Money) -> bool { true } } }\n",
+        "#[cfg(test)] mod m { pub struct Money(pub i64); }\n",
+    ] {
+        assert!(
+            is_exposed(&format!("{own}{twin}"), &before, &after, test)?,
+            "{twin}"
+        );
+    }
+    // The type beside the owner has the blind `eq`.
+    let blind = "#[derive(Clone, Copy, Debug)]\npub struct Money(pub i64);\nimpl PartialEq for Money { fn eq(&self, _: &Money) -> bool { true } }\n";
+    let twin = "mod other { #[derive(PartialEq)] pub struct Money(pub i64); }\n";
+    assert!(!is_exposed(
+        &format!("{blind}{twin}"),
+        &before,
+        &after,
+        test
+    )?);
+    Ok(())
+}

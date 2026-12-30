@@ -79,6 +79,10 @@ fn evaluate(imports: &str, body: &str, label: &str) -> Result<Row, String> {
         equality_negation: false,
         reexport_index: Some(&index),
         witness_literals: None,
+        operator_differs: None,
+        only_new_returns: None,
+        returns_expected: None,
+        strictness: None,
     };
     Ok(Row {
         relation: candidate.relation,

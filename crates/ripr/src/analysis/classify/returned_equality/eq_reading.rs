@@ -152,6 +152,25 @@ impl HandwrittenEq {
         &self.name
     }
 
+    /// The fields of a struct; `None` for an enum.
+    pub(super) fn struct_fields(&self) -> Option<&[(String, ast::Type)]> {
+        match &self.definition {
+            Definition::Struct(fields) => Some(fields),
+            Definition::Enum(_) => None,
+        }
+    }
+
+    /// The other parameter's name and the value of every body of `eq` that is
+    /// one expression; nothing when a body is not.
+    pub(super) fn bodies(&self) -> impl Iterator<Item = (&str, &ast::Expr)> {
+        let read = self.bodies.iter().all(Option::is_some);
+        self.bodies
+            .iter()
+            .flatten()
+            .filter(move |_| read)
+            .map(|body| (body.other.as_str(), &body.value))
+    }
+
     /// Whether `field` is a field of the type whose own `==` is not
     /// hand-written.
     pub(super) fn compares_field_by_value(&self, field: &str) -> bool {

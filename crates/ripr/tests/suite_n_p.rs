@@ -94,6 +94,8 @@ mod parse_call_credit;
 mod parser_assertion_provenance;
 #[path = "parser_declined_baseline_native.rs"]
 mod parser_declined_baseline_native;
+#[path = "part_read_21523.rs"]
+mod part_read_21523;
 #[path = "partialeq_assert_dispatch.rs"]
 mod partialeq_assert_dispatch;
 #[path = "path_include_test_loader.rs"]

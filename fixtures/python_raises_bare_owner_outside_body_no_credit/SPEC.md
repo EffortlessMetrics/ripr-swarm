@@ -21,6 +21,13 @@ outside the exception body (in the appended comparison, before the
 `with`, in a `match=` pattern, or inside a body string) does not
 establish that the body observes the changed owner.
 
+The expected static class per finding (machine-checked against
+`expected/check.json` by `check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:src_levels.py:python_preview:v1-818910b7 -> weakly_exposed
+```
+
 ## Must Not
 
 Report `exposed` or `strong_oracle_observes_owner_name` credit for an

@@ -13,6 +13,7 @@
 //! not touched.
 
 mod eq_reading;
+mod known_values;
 
 use crate::analysis::rust_index::{FunctionSummary, RustIndex};
 use crate::analysis::syntax::{
@@ -20,6 +21,7 @@ use crate::analysis::syntax::{
 };
 use crate::domain::{Probe, ProbeFamily};
 use eq_reading::{Definition, HandwrittenEq, last_segment, peeled};
+use known_values::KnownValues;
 use ra_ap_syntax::{
     AstNode, SyntaxNode, TextRange,
     ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName},
@@ -32,6 +34,8 @@ pub(in crate::analysis) struct ReturnedEquality<'a> {
     /// The `impl` was found. Without it the type may have no `==` at all, so
     /// only an operand that spells the type shows that one runs.
     implemented: bool,
+    /// Both versions of an owner that can be run on literal arguments.
+    known: Option<KnownValues>,
     index: &'a RustIndex,
 }
 
@@ -93,9 +97,13 @@ impl<'a> ReturnedEquality<'a> {
                 self_type: self_type.as_deref(),
             };
             if reading.may_agree(probe, owner, old_line, &after) {
+                let known = before(probe, owner, old_line).and_then(|before| {
+                    KnownValues::read(&subject, &owner.name, self_type.as_deref(), &before, &after)
+                });
                 return Some(Self {
                     subject,
                     implemented,
+                    known,
                     index,
                 });
             }
@@ -155,8 +163,16 @@ impl<'a> ReturnedEquality<'a> {
 
     /// One side that is the type decides; so do two sides whose type is not
     /// read when the type is known to have an `==`. A side of another type
-    /// means another `==`.
+    /// means another `==`. Two known values that `eq` tells apart in one version
+    /// and not in the other show the change.
     fn compares(&self, left: &ast::Expr, right: &ast::Expr, locals: &Locals) -> bool {
+        if self
+            .known
+            .as_ref()
+            .is_some_and(|known| known.tell_versions_apart(&self.subject, left, right, locals))
+        {
+            return false;
+        }
         match (self.side(left, locals), self.side(right, locals)) {
             (Side::Subject, _) | (_, Side::Subject) => true,
             (Side::Other, _) | (_, Side::Other) => false,
@@ -390,6 +406,12 @@ impl Returns {
     }
 }
 
+/// The owner with its one changed line put back.
+fn before(probe: &Probe, owner: &FunctionSummary, old_line: Option<&str>) -> Option<Returns> {
+    let at = probe.location.line.checked_sub(owner.start_line)?;
+    Returns::read(&with_line(&owner.body, at, old_line?)?, &owner.name)
+}
+
 /// How the returned values of the two versions compare under `subject`.
 struct Reading<'s> {
     subject: &'s HandwrittenEq,
@@ -412,9 +434,7 @@ impl Reading<'_> {
             return true;
         };
         let any_open = || after.values.iter().any(|value| self.open(value, ty));
-        let before = old_line
-            .and_then(|old| with_line(&owner.body, at, old))
-            .and_then(|body| Returns::read(&body, &owner.name))
+        let before = before(probe, owner, old_line)
             .filter(|before| before.values.len() == after.values.len());
         let changed: Option<Vec<(&ast::Expr, &ast::Expr)>> = before.as_ref().map(|before| {
             before
@@ -651,12 +671,61 @@ fn definition(name: &str, owner: &FunctionSummary, index: &RustIndex) -> Option<
     underived(&found)
 }
 
+/// The declarations of `name` in the owner's file: those of the owner's own
+/// module when it has one, since a type of that name in another module
+/// (`mod other { struct Money(..) }`) is another type.
 fn own_declarations(name: &str, owner: &FunctionSummary, index: &RustIndex) -> Vec<ast::Adt> {
-    index
-        .files()
-        .get(&owner.file)
-        .map(|facts| declarations(name, facts.data().source.as_ref()))
-        .unwrap_or_default()
+    let Some(facts) = index.files().get(&owner.file) else {
+        return Vec::new();
+    };
+    let source = facts.data().source.as_ref();
+    let mut found = declarations(name, source);
+    if found.len() > 1
+        && let Some(module) = module_of_owner(owner, source)
+    {
+        let beside = |adt: &ast::Adt| enclosing_module(adt.syntax()) == Some(module);
+        if found.iter().any(beside) {
+            found.retain(beside);
+        }
+    }
+    found
+}
+
+/// The span of the nearest `mod` around an item, or of the file; `None` inside
+/// a function.
+fn enclosing_module(node: &SyntaxNode) -> Option<TextRange> {
+    for ancestor in node.ancestors().skip(1) {
+        if ast::Fn::can_cast(ancestor.kind()) {
+            return None;
+        }
+        if ast::Module::can_cast(ancestor.kind()) || ast::SourceFile::can_cast(ancestor.kind()) {
+            return Some(ancestor.text_range());
+        }
+    }
+    None
+}
+
+fn module_of_owner(owner: &FunctionSummary, source: &str) -> Option<TextRange> {
+    let file = parse_clean_source_file_memoized(source)?.tree();
+    let mut functions = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            function
+                .name()
+                .is_some_and(|name| name.text() == owner.name.as_str())
+                && covers_line(
+                    function.syntax().text_range(),
+                    source,
+                    owner.start_line.saturating_sub(1),
+                )
+        });
+    let function = functions.next()?;
+    functions
+        .next()
+        .is_none()
+        .then(|| enclosing_module(function.syntax()))?
 }
 
 fn workspace_declarations(name: &str, index: &RustIndex) -> Vec<ast::Adt> {
