@@ -1014,7 +1014,10 @@ fn wired_alias_has_disallowed_identifier_mention(
     })
 }
 
-fn bounded_identifier_mentions<'a>(source: &'a str, ident: &'a str) -> impl Iterator<Item = usize> + 'a {
+fn bounded_identifier_mentions<'a>(
+    source: &'a str,
+    ident: &'a str,
+) -> impl Iterator<Item = usize> + 'a {
     source.match_indices(ident).filter_map(move |(idx, _)| {
         bounded_simple_identifier_token(source, idx, ident.len()).then_some(idx)
     })
@@ -1064,8 +1067,7 @@ fn wired_alias_identifier_mention_is_allowlisted(
 }
 
 fn keyword_suffix_boundary(rest: &str) -> bool {
-    rest
-        .chars()
+    rest.chars()
         .next()
         .is_none_or(|ch| !is_javascript_identifier_char(ch))
 }
@@ -1074,9 +1076,7 @@ fn wired_alias_mention_is_declaration(source: &str, idx: usize) -> bool {
     let before = source[..idx].trim_end();
     if before.ends_with("function") {
         let prefix = before[..before.len().saturating_sub(8)].trim_end();
-        return prefix.is_empty()
-            || prefix.ends_with("export")
-            || prefix.ends_with("async");
+        return prefix.is_empty() || prefix.ends_with("export") || prefix.ends_with("async");
     }
     for keyword in ["const", "let", "var"] {
         if !before.ends_with(keyword) {
