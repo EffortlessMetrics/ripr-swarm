@@ -5,8 +5,9 @@ use super::AssertionStyle::{self, Ava, Chai, Matcher, NodeAssert, NodeTestContex
 use crate::domain::ProbeFamily;
 
 use super::{
-    RelatedCheck, changed_return_reads_structure, is_rejection_assertion, respell, respell_awaited,
-    respell_beside, respell_rejection, style_of_assertion,
+    RelatedCheck, changed_return_reads_structure, is_rejection_assertion,
+    oracle_text_reads_structure, respell, respell_awaited, respell_beside, respell_rejection,
+    style_of_assertion,
 };
 
 #[test]
@@ -693,4 +694,21 @@ fn primitive_returns_keep_identity_beside_primitive_checks() {
             "{expression}"
         );
     }
+}
+
+#[test]
+fn oracle_text_reads_structure_recognizes_structural_matchers() {
+    for text in [
+        "expect(...).toContain(...)",
+        "expect(...).toMatchObject(...)",
+        "expect(...).toHaveProperty(...)",
+        "expect(...).toStrictEqual(...)",
+        "expect(...).toBeInstanceOf(...)",
+        "assert.deepStrictEqual(...)",
+        "t.deepEqual(...)",
+        "expect(...).to.deep.equal(...)",
+    ] {
+        assert!(oracle_text_reads_structure(text), "{text}");
+    }
+    assert!(!oracle_text_reads_structure("expect(...).toBe(...)"));
 }

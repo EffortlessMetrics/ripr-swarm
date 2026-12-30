@@ -310,9 +310,10 @@ fn a_test_of_build_output_gets_no_verify_command() -> Result<(), String> {
         let result = TypeScriptAdapter.analyze_diff(
             &ts_analysis_options(root.clone()),
             &OraclePolicy::default(),
-            &[changed_with_lines(
+            &[replaced_line(
                 "src/index.ts",
-                &[(2, "  if (a >= 10) {")],
+                "  if (a > 10) {",
+                (2, "  if (a >= 10) {"),
             )],
         );
         let _ = std::fs::remove_dir_all(&root);
