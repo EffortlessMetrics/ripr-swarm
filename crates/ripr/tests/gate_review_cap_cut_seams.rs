@@ -210,7 +210,7 @@ fn default_mode_blocks_on_a_gap_the_cap_cuts() -> Result<(), String> {
     let judged_lines = summary
         .lines()
         .filter(|line| {
-            line.contains("summary_cap (not suppressed: past the review list limit at src/lib.rs:")
+            line.contains("summary_cap (not suppressed: past the review list limit at `src/lib.rs:")
                 && line.contains("still judges it")
         })
         .count();

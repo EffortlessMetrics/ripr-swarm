@@ -397,11 +397,9 @@ fn push_suppressed_items(lines: &mut Vec<String>, value: Option<&Value>) {
                     .get("placement")
                     .and_then(Value::as_object)
                     .and_then(|placement| {
-                        Some(format!(
-                            " at {}:{}",
-                            placement.get("path").and_then(Value::as_str)?,
-                            placement.get("line").and_then(Value::as_u64)?
-                        ))
+                        let path = placement.get("path").and_then(Value::as_str)?;
+                        let line = placement.get("line").and_then(Value::as_u64)?;
+                        Some(format!(" at {}", code_span(&format!("{path}:{line}"))))
                     })
                     .unwrap_or_default();
                 format!(
