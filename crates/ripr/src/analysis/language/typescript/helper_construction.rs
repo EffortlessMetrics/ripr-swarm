@@ -59,8 +59,8 @@ pub(crate) fn may_construct_in_helper(source: &str) -> bool {
         let Some(binding) = before.strip_suffix('=') else {
             return false;
         };
-        let line = binding.rsplit('\n').next().unwrap_or_default().trim_start();
-        let name = line.strip_prefix("const ").map(|rest| {
+        let line = binding.rsplit('\n').next().unwrap_or_default();
+        let name = line.rsplit_once("const ").map(|(_, rest)| {
             rest.split(|ch: char| !(ch == '_' || ch == '$' || ch.is_alphanumeric()))
                 .next()
                 .unwrap_or_default()
