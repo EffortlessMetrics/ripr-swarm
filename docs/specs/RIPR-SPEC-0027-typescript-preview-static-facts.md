@@ -728,16 +728,84 @@ which is not a predicate boundary, keep the reading they have without this
 rule.
 `crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
 
+For an inserted numeric return guard (#21930), distinguish guard entry from a changed
+result. Inserting `if (v < 0) return 0;` before `return v * 2;` leaves zero unchanged.
+The preview suggests -1 and also credits a separating assertion at -8. If the old
+return was `v + 1`, -1 enters but both versions return zero. The example moves to -2.
+
+For advice the diff must add just this guard before the only return in the same
+directly exported synchronous function or block arrow with one plain parameter.
+Reconstruct the previous module. Allow blank lines, comments and inert sibling edits.
+Ambiguous exports, reassignments and other exits cannot supply this proof.
+Compare that parameter to a finite decimal literal on either side of `<`, `<=`, `>`
+or `>=`. At an integer bound try it and two integers either side for a plain number.
+For a numeric literal type or union try only explicit integer members among the
+first 64. Withhold examples for unknown call signatures. Require a safe integer
+that enters the guard and yields distinct finite results in the safe range.
+Opposite signs of zero alone never count.
+
+Evaluate actual assertions separately. A direct call checked by `toBe`, `toEqual` or
+`toStrictEqual` must compare the whole result to a numeric literal matching exactly
+one version. The callback may store the input or result in a local `const`. Earlier
+checks must pass on both versions. A before or around hook that could skip or fail
+first leaves the assertion unconfirmed. Include runner globals, namespace and
+awaited imports, and hooks in the bounded setup-file walk even without mocks.
+The independent literal reader (#12459) can credit a single direct check with
+string input or nonnumeric result only if it proves entry and excludes the asserted
+value on every other exit and in the old function. It supplies no example or repair.
+
+Credit the predicate and return separately. A nested exit can preclude a witness.
+For a method, separate export list, awaited async call, multiple arguments or a
+stored old result, a verified split can preserve return evidence alone. Identify
+the separating assertion. Lengths, indexed reads, fields and existing comparisons
+keep their own rules, including threshold changes that also add braces.
+
+Suggest only a new call. Existing checks must pass both versions. An unresolved
+input, indirect check, captured callee, possible alias or stored result can hide
+a duplicate anywhere in the test file. Grouping, signs and erased annotations
+preserve input values. A grouped matcher stays unresolved (#7647). A different
+import alone cannot fill the gap. Both signs of zero count as one proposed input.
+Only the predicate can receive a validated packet. Leave `expected` open.
+Compact agent explain keeps that missing input even beside a different exact check.
+An unentered return ranked first can name the same input in its next step.
+See `crates/ripr/tests/typescript_related_test_reports/added_guard.rs`.
+
+When an existing numeric guard gains or loses braces (#22501), a line match
+can pair the inline statement with either the condition or its return. Count
+one current predicate when the only edit in the file replaces that inline
+statement with a three-line guard or the reverse, both parsed arms return the
+same numeric literal, and the fall-through is unchanged. This rule requires
+a directly exported synchronous function or block arrow with one plain
+parameter. Each guard must compare that parameter with another operand
+using an ordering operator. Keep the parsed guard visible after one or
+more leading block comments on the same line. Comments can be adjacent
+or separated by JavaScript whitespace, including U+FEFF. A commented
+header may carry a missing input without a repair packet. An edited
+return or a second edit keeps its own analysis.
+
+Use the actual conditions of both revisions and the assertion checks above.
+For a real assertion each bound can also be a pure numeric constant
+expression, such as `5 + 5`, evaluated without bindings. A repair example
+still needs two supported decimal literals. An earlier statement, an
+unsafe number, a call or an unevaluated tail can leave the comparison
+unresolved. None makes the unchanged arm an independent edit.
+For `v > 10` becoming `v > 11`, a test at 12 takes the same exit twice.
+A test at 11 can distinguish the two returns. For `v >= 10` becoming
+`v >= 11`, the separating integer is 10. Only a moved limit on a braced
+header with the same operator and operand order can supply a repair example.
+Keep the expected value open and withhold the example if the returns agree.
+See `crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs`.
+
 A constant-only edit (#18978) keeps the operator and the non-constant side of
 the selected comparison and replaces a literal constant (`x > 5` to `x > 4`,
 `=== false` to `=== true`, `=== "replace"` to `=== "add"`). The old and new
-code agree at the new constant, so the boundary is read from both lines. For
+code may agree at the new constant, so the boundary is read from both lines. For
 an ordering comparison of two unsigned decimal constants the answer changes on
 the half-open range between them (`(min, max]` for `>` and `<=`, `[min, max)`
 for `>=` and `<`, mirrored for a constant on the left), and its included end,
 always one of the two constants, is the named boundary and the only witnessing
-literal (`x > 5` to `x > 4` names `x == 5`). For an equality the old and the
-new value each discriminate: either witnesses, and the new value is named. The
+literal (`x > 5` to `x > 4` names `x == 5`). For an equality either the old or the
+new value can flip the comparison. The new value is named. The
 module boundary-input fact is re-pointed at the end only when the range holds
 exactly one integer; otherwise it is dropped, so a test at another input in the
 range is never read as off the boundary. A negative, non-decimal or
@@ -752,6 +820,26 @@ the other constant, when another line of the file was also edited
 (a changed branch result can make both versions return alike), and for a loose
 `==`/`!=` edit unless both constants are numbers or both are strings (`x == 0`
 and `x == false` decide alike).
+
+For one replaced predicate line (#22431), reaching the boundary is only
+part of the check. When both versions can be evaluated on the asserted
+call, an exact primitive assertion earns no credit if neither returns the
+expected value or the assertion expects a promise from a plain result.
+At an input derived from a changed constant, returning the expected value
+on both versions also earns no credit. A rewrite such as `x >= 11` to
+`11 <= x` keeps the same boundary. A passing assertion at 11 can still
+distinguish inclusion from exclusion of that point.
+
+Comparing a wrapped promise directly to a primitive fails on both versions.
+A test can change what the wrapper returns by binding `Promise` or
+assigning the method it calls. A separate test can still distinguish
+the edit. When this check rules out the last witness, report the assertion
+gap and withhold a guided repair. Keep the existing boundary advice when
+the numeric rule has already ruled out the expectation.
+
+For example, changing `x === 10` to `x === 11` can change `f(11)` from
+`'n'` to `'y'`. An expectation of either result distinguishes the edit.
+An expectation of `'zz'` fails twice.
 
 An operator-only edit (#22276) replaces the operator of the selected comparison
 and nothing else on the line, with no other edit in the file. Where both versions
@@ -993,6 +1081,29 @@ boundary without changing the guards (#4104 E):
   initializers, repeated declarations, off-value constants, and constants
   imported from a module the adapter cannot resolve to the owner stay
   fail-closed.
+- **Literal instance fields** (#21925). For a one-line change between
+  `>` and `>=` or between `<` and `<=`, a TypeScript method can compare its
+  only parameter with `this.field`. The module must export a single class
+  with just that method and a field initialized to a nonnegative safe
+  decimal integer.
+  The method starts with the comparison and returns distinct integer
+  literals on its two paths. A direct Vitest `toBe` assertion on a fresh
+  `new Class().method(input)` witnesses the change when the literal input
+  equals the field and the expected value matches one of the two results.
+  Only plain, unaliased imports and up to 16 direct registrations in one
+  test file in the root package qualify. The source scan must be complete,
+  with no runner configuration, nested package or custom test command.
+  For a package selected with `--root`, ripr checks ancestor runner
+  configurations up to the repository boundary or the 16-level limit
+  of RIPR-SPEC-0258. An unresolved boundary withholds credit. For a
+  committed submodule, the superproject must pin that revision and its
+  runner configuration must match the committed files.
+  The tests must agree on the expected value at equality and
+  check the common result at every other input. The preview card and
+  oracle evidence identify the assertion at equality.
+  Constructors, inheritance, getters, writes, static and `#private` fields,
+  aliased receivers and setup code leave the value unconfirmed. That
+  uncertainty does not establish that a test input is missing.
 - **Test-side constants** (#10707, #10706): an owner-call argument that is
   a bare identifier of any spelling (`edge`, `EDGE`) resolves to its integer
   value only when the name provably has one binding, decided on the oxc
@@ -1106,6 +1217,71 @@ boundary without changing the guards (#4104 E):
   length, an asynchronous modifier, a spread or a computed cell gives no
   such credit. `crates/ripr/tests/typescript_inline_array_return.rs` checks
   the braced control and the guarded form.
+- **One-line guarded throw** (#20478): when a replacement line keeps an
+  `else`-less `if (<condition>)` byte for byte and changes only the `throw`
+  it runs (bare, or alone in a one-statement block), the line is classified as
+  the braced spelling of the same owner: family `error_path`, the same oracle,
+  payload, other-throw-site and guard-entry rules, and the finding names the
+  `throw` statement. The `if` must be alone on its line in a function body or
+  block of the owner, the diff must replace that one line of the file, and the
+  guard-entry rule must be able to read the guard (it does not read non-ASCII
+  owner source). An `else` on either line, a brace-less parent, a `case` list,
+  template or comment text, a changed condition and a one-line
+  `Promise.reject` arm keep their previous reading.
+  The one-line form is stricter than the braced form. It keeps `exposed` only
+  when all of these hold, and otherwise the line keeps its previous reading.
+  - Both throws are `throw new X("...")` or `throw X("...")` with exactly one
+    string literal and no other argument.
+  - `X` on both sides is one of `Error`, `TypeError`, `RangeError`,
+    `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`, the built-ins
+    whose first argument is the message. Neither the owner's module nor the
+    test file declares, imports or assigns that name anywhere, and the owner's
+    module does not use `module` or `exports`.
+  - Exactly one of the decoded message and the class differs. A quote,
+    semicolon, spacing, parenthesis, escape or `new`-only respelling, a
+    `cause` or other argument edit, and an edit of both message and class give
+    no credit.
+  - The owner is a declared function or a block-bodied arrow function, neither
+    `async` nor a generator, every parameter is a plain identifier (no
+    destructuring, default, rest or `this`), and no function declaration in
+    the body reuses a parameter name.
+  - The `if` is a direct statement of the body. Before it there are only
+    `const` / `let` declarations of plain names initialized from literals or
+    plain reads of parameters and earlier such names, and `else`-less `if`
+    statements that return or throw.
+  - The changed condition and every earlier one hold only: parameter names;
+    string, number, boolean and `null` literals; `===`, `!==`, `!`, `&&`,
+    `||`, parentheses and `typeof <parameter>`; `<`, `<=`, `>`, `>=` between a
+    number literal and either a parameter whose argument is a number literal or
+    a `.length`; and `<parameter>.length` when its argument is a string or
+    array literal.
+  - One related exact error assertion calls the owner, and nothing else, with
+    literal arguments that provably make the changed condition hold and take
+    no earlier exit. The call is wrapped in `() => ...`, or in an `async`
+    arrow for a rejection matcher.
+  - That same assertion passes on exactly one of the old and new errors:
+    - a string payload is a substring of the message;
+    - a class payload names one of the built-ins above and is read as
+      `instanceof`, so it must tell the old class from the new one (`Error`,
+      `Object` and any other class earn nothing);
+    - a chai class and string payload needs both;
+    - a `toThrow` regex is anchored plain text equal to the message;
+    - a `node:assert` regex is plain text tested against `Name: message`;
+    - a `toThrow` object holds `message` alone;
+    - a `node:assert`, AVA or `toMatchObject` expectation is a built-in
+      `new X("...")` or an object with only literal `name`, `message` and
+      `instanceOf` keys.
+
+  The one-line form starts no guided repair (RIPR-SPEC-0087). A finding read as
+  the braced spelling and short of `exposed` carries
+  `typescript_one_line_guard: no_guided_repair`, on which the packet projection
+  refuses, and neither `typescript_error_message_pin` nor
+  `typescript_error_class_pin`. A line that keeps its previous reading carries
+  no such fact and gets no packet, as before.
+  Receiver calls, methods, `const` function expressions and variable arguments
+  are not read. A comment naming the owner does not count as a second use in
+  the guard-entry rule, for either spelling.
+  `crates/ripr/tests/typescript_inline_guard_throw.rs` checks these rules.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check
   folds the two branch returns of the changed `if` and withholds a boundary
   witness whose numeric expectation equals neither. When the changed line is a
