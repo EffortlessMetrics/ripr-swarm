@@ -2060,6 +2060,34 @@ impl Backend {
         self.client.show_message(MessageType::INFO, message).await;
     }
 
+    /// A workspace-folder event that moved the root authority cleared what
+    /// every open document showed. No open or save follows such an event, so
+    /// without this a file already open kept an empty list, which reads as a
+    /// clean result, until the user happened to save. The interactive refresh
+    /// path analyzes the newly selected root, and for a root that still blocks
+    /// analysis (for example `root_changed` or `workspace_ambiguous`) it only
+    /// publishes the pending marker naming the route back. With no document
+    /// open the first open starts the analysis, as before.
+    async fn refresh_open_documents_after_root_transition(
+        &self,
+        previous: &WorkspaceRootAuthority,
+    ) {
+        let current = self.workspace_root_authority();
+        if current.state == previous.state && current.effective_root == previous.effective_root {
+            return;
+        }
+        let document_open = self
+            .quarantine
+            .documents
+            .lock()
+            .is_ok_and(|documents| !documents.documents.is_empty());
+        if !document_open {
+            return;
+        }
+        self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidOpen)
+            .await;
+    }
+
     /// Warn when a workspace-folder change moves the root into a blocked
     /// state the client has not been told about. Startup is covered by
     /// [`Self::disclose_blocked_startup_root`]; an unchanged blocked state is
@@ -2429,34 +2457,6 @@ impl Backend {
 
     async fn apply_workspace_root_authority(&self, authority: WorkspaceRootAuthority) {
         self.apply_workspace_root_authority_inner(authority, None)
-            .await;
-    }
-
-    /// A workspace-folder event that moved the root authority cleared what
-    /// every open document showed. No open or save follows such an event, so
-    /// without this a file already open kept an empty list, which reads as a
-    /// clean result, until the user happened to save. The interactive refresh
-    /// path analyzes the newly selected root, and for a root that still blocks
-    /// analysis (for example `root_changed` or `workspace_ambiguous`) it only
-    /// publishes the pending marker naming the route back. With no document
-    /// open the first open starts the analysis, as before.
-    async fn refresh_open_documents_after_root_transition(
-        &self,
-        previous: &WorkspaceRootAuthority,
-    ) {
-        let current = self.workspace_root_authority();
-        if current.state == previous.state && current.effective_root == previous.effective_root {
-            return;
-        }
-        let document_open = self
-            .quarantine
-            .documents
-            .lock()
-            .is_ok_and(|documents| !documents.documents.is_empty());
-        if !document_open {
-            return;
-        }
-        self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidOpen)
             .await;
     }
 
