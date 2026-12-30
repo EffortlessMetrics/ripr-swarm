@@ -178,8 +178,8 @@ prose only, like the sibling verify and repair commands.
 pub(super) const AGENT_STUB_HELP: &str = r#"Write a compiling Rust test stub for one gap, ready to fill and run (Rust files only).
 
 Usage: ripr agent stub [--root PATH]
-                       (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write]
-                       [--json]
+                       (--seam-id ID | --at FILE:LINE [--kind FAMILY])
+                       [--was CONDITION] [--write] [--json]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -198,6 +198,12 @@ Options:
                    the file's reported gaps; when existing tests already pin
                    the seam, the refusal says no reported gap is in the
                    function. Pass --kind FAMILY or --seam-id ID instead.
+  --was CONDITION  The old condition a changed comparison replaced, such as
+                   'value >= 10', so the inputs tell the two apart. Pass
+                   `false` when the change added the comparison as a guard
+                   or `||` operand, and `true` for an `&&` operand.
+                   Without it the inputs sit on the new condition's
+                   boundary, which can pass on both versions.
   --write          Apply the stub: insert it into the owner file's inline
                    `#[cfg(test)]` module (or a new one), or create the
                    proposed `tests/` file. Refuses when the file changed
@@ -227,10 +233,11 @@ with `ripr check`. No stub is written for an unsupported language.
 
 The stub calls the changed function with its real receiver and parameters,
 fills a boundary input when the changed comparison names one (for a `&str`
-length boundary such as `s.len() > 3`, a string of that length), copies a
-free function's other inputs from the first call with all-literal arguments
-in an existing test of its inline test module, when the copied values do not
-steer the function away from the changed comparison, fills the input
+length boundary such as `s.len() > 3`, a string of that length), copies
+the other inputs from the first call with all-literal arguments in an existing
+test of its inline test module (a free function, or a method or associated
+function of an inherent impl whose receiver is provably that type), when the copied
+values do not steer it away from the changed comparison, fills the input
 a changed match arm's own pattern names (`Event::Fail`, `2`), builds a method's
 receiver from a constructor when the impl has one (the first literal-argument
 call an existing test in that module makes, else a no-argument `new`, `empty`

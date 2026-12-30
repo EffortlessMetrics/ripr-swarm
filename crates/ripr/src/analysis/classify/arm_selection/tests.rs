@@ -1551,6 +1551,31 @@ fn integer_range_arms_select_by_value() -> Result<(), String> {
     Ok(())
 }
 
+// #20460: exclusive and half-open bounds included. A path bound, a mixed
+// bound and an integer input are not judged.
+#[test]
+fn char_range_arms_select_by_character() {
+    for (pattern, input, expected) in [
+        ("'a'..='f'", "'a'", ArmSelection::Selects),
+        ("'a'..='f'", "'f'", ArmSelection::Selects),
+        ("'a'..='f'", "'g'", ArmSelection::SelectsOther),
+        ("'a'..'f'", "'f'", ArmSelection::SelectsOther),
+        ("'a'..", "'\\u{e9}'", ArmSelection::Selects),
+        ("..='9'", "'a'", ArmSelection::SelectsOther),
+        ("'.'..='/'", "'/'", ArmSelection::Selects),
+        ("'a'..='f'", "97", ArmSelection::Unknown),
+        ("'a'..='f'", "\"a\"", ArmSelection::Unknown),
+        ("'a'..=LAST", "'b'", ArmSelection::Unknown),
+        ("'a'..=9", "'b'", ArmSelection::Unknown),
+    ] {
+        assert_eq!(
+            judge_alternative(&pattern_head(pattern), &input_head(input)),
+            expected,
+            "{pattern} on {input}"
+        );
+    }
+}
+
 /// RIPR-SPEC-0229 example 8: widening `1..=8` to `1..=9`. The input 9
 /// moved from `_ => "many"` to this arm, whose results differ, so it
 /// credits the arm; 5 runs this arm under both patterns and earns
@@ -2171,4 +2196,13 @@ fn a_body_edit_the_arm_may_skip_marks_the_arm_result_remapped() -> Result<(), St
         "Kind::C => if strict { 10 } else { 20 },"
     )?);
     Ok(())
+}
+
+/// #17514: the character in front of a name can be wider than one byte.
+#[test]
+fn a_value_call_is_read_after_a_wide_character() {
+    for text in ["→load(x)", "“load(x)", "\u{2028}load(x)"] {
+        assert!(contains_value_call(text), "{text}");
+    }
+    assert!(!contains_value_call("→Some(x)"));
 }

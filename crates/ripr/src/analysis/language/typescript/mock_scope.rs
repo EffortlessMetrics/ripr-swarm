@@ -96,19 +96,28 @@ fn with_candidates<'a>(
 ) -> OwnerLineContext<'a> {
     OwnerLineContext {
         related_candidates,
+        several_owner_lines_changed: context.several_owner_lines_changed,
         mock_paths: Vec::new(),
         named_limitations_from_ownership: context.named_limitations_from_ownership.clone(),
         named_limitations_from_spy: context.named_limitations_from_spy.clone(),
         single_line_replacement: context.single_line_replacement,
+        versions: context.versions.clone(),
+        result_reading: std::sync::OnceLock::new(),
+        deleted_line: context.deleted_line,
         single_owner_replacement: context.single_owner_replacement,
+        math_patched_elsewhere: context.math_patched_elsewhere,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
+        removed_lines_keep_names: context.removed_lines_keep_names,
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
         tested_callers: context.tested_callers.clone(),
         collection_member_scan: context.collection_member_scan.for_same_run(),
         computed_module_load: context.computed_module_load.clone(),
+        untied_build_output: context.untied_build_output.clone(),
         changed_paths: context.changed_paths.clone(),
+        changed_module: context.changed_module.clone(),
         named_object_sites: context.named_object_sites.clone(),
         unrecognized_runner: context.unrecognized_runner.clone(),
+        ref_write: context.ref_write.clone(),
     }
 }
 

@@ -545,6 +545,10 @@ fn a_pinned_throw_packet_is_spelled_for_the_related_tests_library() -> Result<()
             "expect(...).rejects.toBe(...)",
             "await expect(() => parse(-1)).rejects.toThrow(expected)",
         ),
+        (
+            "await expect(...).rejects.toThrow()",
+            "await expect(() => parse(-1)).rejects.toThrow(expected)",
+        ),
     ] {
         let mut finding = bare_throw_finding("throws TypeError matching 'neg'");
         for line in finding.evidence.iter_mut() {
@@ -2287,6 +2291,100 @@ fn malformed_parameter_pair_facts_do_not_parse() {
         .evidence
         .push(boundary_parameters_fact("amount", 0, "threshold", 1));
     assert!(typescript_boundary_parameters_fact(&finding).is_none());
+}
+
+/// #21888: after `value === 'z'` becomes `value === null`, only `'z'` and
+/// `null` tell the versions apart, so the packet must not ask for one more
+/// check of `login('a')`. Without the analysis fact, or where the argument may
+/// be one of the two, the shape is unchanged.
+#[test]
+fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Result<(), String> {
+    let fact = |index: usize, keyword: &str| {
+        Some(format!(
+            "typescript_boundary_keyword: parameter=value;index={index};operand={keyword};replaced='z'"
+        ))
+    };
+    for (observed, keyword, fact, misses) in [
+        ("login('a')", "null", fact(0, "null"), true),
+        ("login(3)", "undefined", fact(0, "undefined"), true),
+        ("login(false)", "true", fact(0, "true"), true),
+        ("login({})", "null", fact(0, "null"), true),
+        ("login(1.5)", "null", fact(0, "null"), true),
+        ("await login('a')", "null", fact(0, "null"), true),
+        ("login(/* c */ 'a')", "null", fact(0, "null"), true),
+        ("!login('a')", "null", fact(0, "null"), true),
+        ("login('a') === false", "null", fact(0, "null"), true),
+        ("login('a') !== true", "null", fact(0, "null"), true),
+        ("login('a')!", "null", fact(0, "null"), true),
+        ("login('a') as boolean", "null", fact(0, "null"), true),
+        (
+            "login('a') satisfies boolean",
+            "null",
+            fact(0, "null"),
+            true,
+        ),
+        ("login('z') as boolean", "null", fact(0, "null"), false),
+        // The call behind a result local is not in the finding.
+        ("result", "null", fact(0, "null"), false),
+        ("login('z')", "null", fact(0, "null"), false),
+        ("!login('z')", "null", fact(0, "null"), false),
+        ("login(null) === false", "null", fact(0, "null"), false),
+        ("login(nan)", "null", fact(0, "null"), false),
+        ("login(inf)", "null", fact(0, "null"), false),
+        ("login([null][0])", "null", fact(0, "null"), false),
+        ("login('a', null)", "null", fact(1, "null"), false),
+        ("login(undefined)", "null", fact(0, "null"), false),
+        ("login()", "null", fact(0, "null"), false),
+        ("login(...['a'])", "null", fact(0, "null"), false),
+        ("login(...names, 'a')", "null", fact(1, "null"), false),
+        // A comma inside an earlier argument moves the positions.
+        ("login(/a,b/, 'tag', 'z')", "null", fact(2, "null"), false),
+        (
+            "login(m as Map<A, B>, 'a', 'z')",
+            "null",
+            fact(2, "null"),
+            false,
+        ),
+        (
+            "login(`${a ? `p,q` : ''}`, 'y', 'z')",
+            "null",
+            fact(2, "null"),
+            false,
+        ),
+        ("login('a/b', 'c')", "null", fact(1, "null"), true),
+        ("login('a')", "null", None, false),
+    ] {
+        let mut finding = boundary_finding(observed, "'x'", &format!("value == {keyword}"));
+        // `boundary_finding` writes the producer's witness for a bare call only.
+        if observed.contains("login") && parse_static_call_expression(observed).is_none() {
+            finding
+                .evidence
+                .push(format!("typescript_repair_witness: login = {observed}"));
+        }
+        finding.evidence.extend(fact);
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| format!("no record for {observed}"))?;
+        let shape = record
+            .repair_route
+            .as_ref()
+            .and_then(|route| route.assertion_shape.clone())
+            .ok_or_else(|| format!("no shape for {observed}"))?;
+        let wanted = if misses {
+            format!("expect(login(/* boundary input for value == {keyword} */)).toBe(expected)")
+        } else {
+            let call = observed
+                .trim_start_matches('!')
+                .trim_end_matches(" === false");
+            format!("expect({call}).toBe(expected)")
+        };
+        assert_eq!(shape, wanted);
+        assert_eq!(
+            validate_agent_gap_record_packet(&record).is_err(),
+            misses,
+            "{observed} {keyword}"
+        );
+    }
+    Ok(())
 }
 
 /// #20482: `login('abc')` has the boundary's length, but the changed

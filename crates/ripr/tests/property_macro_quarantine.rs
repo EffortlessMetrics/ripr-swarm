@@ -477,8 +477,14 @@ fn property_mentions_respect_known_package_boundaries() -> Result<(), String> {
             assert!(human.contains(
                 "State: ripr cannot tell from reading the code whether tests would notice this"
             ));
-            assert_eq!(human.contains(plain_action), !limited, "{name}: {human}");
-            assert_eq!(human.contains(named_action), limited, "{name}: {human}");
+            // #20589: the digest's own instruction is the action line, so no
+            // line only sends the reader to the reason below.
+            assert!(!human.contains(plain_action), "{name}: {human}");
+            assert!(!human.contains(named_action), "{name}: {human}");
+            let state = human
+                .split_once("whether tests would notice this\n")
+                .map_or("", |(_, rest)| rest);
+            assert!(state.starts_with("  Next step: "), "{name}: {human}");
         }
         assert_eq!(render_check(&report, &OutputFormat::Json)?, json_text);
         scratch.cleanup()?;

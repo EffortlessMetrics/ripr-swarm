@@ -17,7 +17,7 @@ impl StaticLimitKind {
     /// Every kind, so tests and closed consumers (for example the renderer
     /// category set in #14965, which must not shadow a typed token) can walk
     /// the vocabulary. The ordinal test keeps this list in step with the enum.
-    pub const ALL: [StaticLimitKind; 41] = [
+    pub const ALL: [StaticLimitKind; 55] = [
         StaticLimitKind::DynamicDispatch,
         StaticLimitKind::Metaprogramming,
         StaticLimitKind::MissingImportGraph,
@@ -59,6 +59,20 @@ impl StaticLimitKind {
         StaticLimitKind::RustUnownedLiteralReaderUnresolved,
         StaticLimitKind::TestActivationUnresolved,
         StaticLimitKind::RustComputedArmInput,
+        StaticLimitKind::GoBuildContextUnresolved,
+        StaticLimitKind::GoModuleGraphUnresolved,
+        StaticLimitKind::GoInterfaceDispatch,
+        StaticLimitKind::GoFunctionValue,
+        StaticLimitKind::GoCgoBoundary,
+        StaticLimitKind::GoAssemblyOrLinkname,
+        StaticLimitKind::GoConcurrencyObserver,
+        StaticLimitKind::GoDynamicTableOrSubtest,
+        StaticLimitKind::GoTestmainGate,
+        StaticLimitKind::GoExcludedByContext,
+        StaticLimitKind::GoTransitiveHelperUnresolved,
+        StaticLimitKind::GoCustomCmpOptions,
+        StaticLimitKind::GoTestVariantAmbiguous,
+        StaticLimitKind::GoTestRunnerUnavailable,
     ];
 
     /// What to do so ripr can settle this limitation. One imperative
@@ -245,6 +259,51 @@ impl StaticLimitKind {
                 "Make sure one exact assertion calls the owner with inputs that take the changed \
                  arm (add one if none does) and check that it fails on the base revision; more \
                  tests will not change this static result."
+            }
+            StaticLimitKind::GoBuildContextUnresolved => {
+                "Check the file's build tags and filename against the intended build context."
+            }
+            StaticLimitKind::GoModuleGraphUnresolved => {
+                "Check the applicable `go.mod`, `go.work` and local replacement paths."
+            }
+            StaticLimitKind::GoInterfaceDispatch => {
+                "Check which concrete receiver is assigned to the interface at this call."
+            }
+            StaticLimitKind::GoFunctionValue => {
+                "Check the assignment of the function or bound method at the call site."
+            }
+            StaticLimitKind::GoCgoBoundary => {
+                "Check the C declaration and implementation used by the Go caller."
+            }
+            StaticLimitKind::GoAssemblyOrLinkname => {
+                "Check the assembly symbol or the target named by the linkname directive."
+            }
+            StaticLimitKind::GoConcurrencyObserver => {
+                "Check the goroutine and channel operations between the changed value and its \
+                 observer."
+            }
+            StaticLimitKind::GoDynamicTableOrSubtest => {
+                "Check the row inputs and the name passed to `t.Run` for the case in question."
+            }
+            StaticLimitKind::GoTestmainGate => {
+                "Check whether the package's `TestMain` skips, filters or repeats `m.Run`."
+            }
+            StaticLimitKind::GoExcludedByContext => {
+                "Check which GOOS, GOARCH and build tags select the changed file."
+            }
+            StaticLimitKind::GoTransitiveHelperUnresolved => {
+                "Check the calls after the last established edge for a further helper, a cycle or \
+                 a dynamic call."
+            }
+            StaticLimitKind::GoCustomCmpOptions => {
+                "Check the comparison options, the compared types and any `Equal` method they \
+                 reach."
+            }
+            StaticLimitKind::GoTestVariantAmbiguous => {
+                "Rename the internal or external test so each has a distinct runtime name."
+            }
+            StaticLimitKind::GoTestRunnerUnavailable => {
+                "Check which runner or execution wrapper can run tests for the selected target."
             }
         }
     }

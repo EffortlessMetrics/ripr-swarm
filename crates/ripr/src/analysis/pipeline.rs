@@ -465,16 +465,11 @@ fn committed_history_overlay(
     let Some(overlay) = committed_source::probe(&options.root, options.git_timeout)? else {
         return Ok(None);
     };
-    if crate::stderr_diagnostics() {
-        let dirty = overlay.dirty_paths().collect::<Vec<_>>();
-        eprintln!(
-            "{}",
-            terminal_safe(format!(
-                "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
-                dirty.len(),
-                dirty.join(", ")
-            ))
-        );
+    if crate::stderr_diagnostics()
+        && let Some(message) =
+            committed_dirty_disclosure(&overlay.dirty_paths().collect::<Vec<_>>())
+    {
+        eprintln!("{}", terminal_safe(message));
     }
     if let Some(message) =
         committed_paths_missing_disclosure(&overlay.committed_paths_missing_on_disk())
@@ -482,6 +477,18 @@ fn committed_history_overlay(
         eprintln!("{}", terminal_safe(message));
     }
     Ok(Some(std::sync::Arc::new(overlay)))
+}
+
+/// An overlay can exist with no dirty path (ignored files, or an unverified
+/// superproject), and then there is nothing to name.
+fn committed_dirty_disclosure(dirty: &[&str]) -> Option<String> {
+    (!dirty.is_empty()).then(|| {
+        format!(
+            "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
+            dirty.len(),
+            dirty.join(", ")
+        )
+    })
 }
 
 /// Tracked files that exist at HEAD but were deleted from the working tree
@@ -752,21 +759,60 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Which part of the repository the range diff behind a [`GitRangeInput`]
+/// covers, so an empty one is described by no more than it showed.
+#[derive(Clone, Copy)]
+pub(crate) enum GitRangeScope {
+    /// `ripr diff`: the diff is `--relative` to the analyzed root.
+    AnalyzedRoot,
+    /// `ripr pr-evidence`: the diff is not narrowed by `--root`.
+    WholeRepository,
+}
+
+/// The Git range behind the diff file of a run, when ripr itself wrote that
+/// file from Git (`ripr diff`, `ripr pr-evidence`). The caller never passed
+/// `--diff`, so disclosures must not name it (#20513).
+#[derive(Clone)]
+struct GitRangeInput {
+    base: String,
+    head: String,
+    scope: GitRangeScope,
+    /// The `--root` the caller typed, carried into suggested commands.
+    root: Option<String>,
+}
+
 thread_local! {
-    /// The `<base>...<head>` range behind the diff file of the current run, when
-    /// ripr itself wrote that file from Git (`ripr diff`, `ripr pr-evidence`).
-    /// The caller never passed `--diff`, so disclosures must not name it.
-    static GIT_RANGE_INPUT: std::cell::RefCell<Option<String>> =
+    static GIT_RANGE_INPUT: std::cell::RefCell<Option<GitRangeInput>> =
         const { std::cell::RefCell::new(None) };
 }
 
+/// Restores the previous range on drop, so an unwinding `work` cannot leave
+/// this thread describing later runs with a stale range.
+struct RestoreGitRangeInput(Option<GitRangeInput>);
+
+impl Drop for RestoreGitRangeInput {
+    fn drop(&mut self) {
+        GIT_RANGE_INPUT.with(|slot| *slot.borrow_mut() = self.0.take());
+    }
+}
+
 /// Run `work` with its diff file described as the Git range `base...head`.
-pub(crate) fn with_git_range_input<T>(base: &str, head: &str, work: impl FnOnce() -> T) -> T {
-    let range = format!("{base}...{head}");
-    let previous = GIT_RANGE_INPUT.with(|slot| slot.borrow_mut().replace(range));
-    let result = work();
-    GIT_RANGE_INPUT.with(|slot| *slot.borrow_mut() = previous);
-    result
+pub(crate) fn with_git_range_input<T>(
+    base: &str,
+    head: &str,
+    scope: GitRangeScope,
+    root: Option<&str>,
+    work: impl FnOnce() -> T,
+) -> T {
+    let input = GitRangeInput {
+        base: base.to_string(),
+        head: head.to_string(),
+        scope,
+        root: root.map(str::to_string),
+    };
+    let _restore =
+        RestoreGitRangeInput(GIT_RANGE_INPUT.with(|slot| slot.borrow_mut().replace(input)));
+    work()
 }
 
 /// Print one analysis disclosure on stderr, or buffer it under
@@ -1793,6 +1839,16 @@ fn run_pipeline_for_diff_text_with_language_config(
         && truncated_file_sections == 0
         && out_of_scope.count == 0
         && own_artifact_files.is_empty();
+    // #22006: a changed file that is not in `changed_files`, or that the diff
+    // names by one of its two sides only. Read here, where every limitation
+    // is about such a file.
+    let some_files_unread = !limitations.is_empty()
+        || !configured_exclusions.is_empty()
+        || out_of_scope.count > 0
+        || truncated_file_sections > 0
+        || symlink_file_count > 0
+        || submodule_file_count > 0
+        || renamed_file_count > 0;
     let analysis_changed_files = changed_files
         .iter()
         .filter(|file| !pure_rename_paths.contains(&file.path))
@@ -1838,6 +1894,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 &analysis_changed_files,
                 single_file_patch,
                 diff_is_whole,
+                &|| diff::every_changed_file(diff_text, &options.root),
                 languages,
                 rust_config,
                 language_config,
@@ -2164,6 +2221,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     preview_fact_caches.push((adapter_language, result.preview_fact_cache.clone()));
                 }
                 value_origins.extend(result.value_origins);
+                rust_consumed_sources.absorb(result.rust_consumed_sources);
                 findings.extend(result.findings);
                 if vouches_evidence_only(&result.limitations) {
                     evidence_only_languages.push(*language);
@@ -2294,7 +2352,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     &scope_label,
                 ));
             }
-            let (adapter_name, files_name) = advisory.prose_names();
+            let (adapter_name, _) = advisory.prose_names();
             let recovery = match advisory.unavailable_adapter_recovery() {
                 Some(recovery) => recovery,
                 None if javascript_present => format!(
@@ -2306,17 +2364,6 @@ fn run_pipeline_for_diff_text_with_language_config(
                     advisory.language
                 ),
             };
-            let detail = if javascript_present {
-                format!(
-                    "{} changed {files_name} file(s), but the {adapter_name} preview adapter was not enabled or available",
-                    advisory.file_count
-                )
-            } else {
-                format!(
-                    "{} changed {} file(s), but the preview adapter was not enabled or available",
-                    advisory.language, advisory.file_count
-                )
-            };
             limitations.push(
                 AnalysisLimitation::new(
                     AnalysisLimitationKind::LanguageAdapterUnavailable,
@@ -2324,7 +2371,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     AnalysisRecovery::new(AnalysisRecoveryKind::EnableLanguage, recovery)?,
                 )
                 .with_affected_items(advisory.file_count as u64)?
-                .with_detail(detail)?,
+                .with_detail(advisory.unavailable_adapter_detail())?,
             );
         }
     }
@@ -2561,7 +2608,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     {
         let from_stdin = diff_file == std::path::Path::new("-");
         match GIT_RANGE_INPUT.with(|slot| slot.borrow().clone()) {
-            Some(range) => disclose!("{}", empty_git_range_disclosure(&range)),
+            Some(input) => disclose!("{}", empty_git_range_disclosure(&input)),
             None => disclose!("{}", empty_diff_input_disclosure(from_stdin)),
         }
     }
@@ -2719,6 +2766,12 @@ fn run_pipeline_for_diff_text_with_language_config(
         );
     }
 
+    super::import_redirect::withhold_class_pins(
+        &mut findings,
+        &changed_files,
+        &[deleted_paths.as_slice(), binary_paths.as_slice()].concat(),
+        some_files_unread,
+    );
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_changed_files, &findings);
@@ -3165,6 +3218,7 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
                         typescript_repo_scope_excluded_files = result.file_accounting.skipped;
                     }
                     value_origins.extend(result.value_origins);
+                    rust_consumed_sources.absorb(result.rust_consumed_sources);
                     findings.extend(result.findings);
                     // The shared adapter's file total covers the whole
                     // TS/JS family. With both ids selected it is attributed
@@ -4358,12 +4412,50 @@ fn empty_diff_input_disclosure(from_stdin: bool) -> &'static str {
 }
 
 /// Stderr note for an empty Git range that ripr loaded itself (#20513).
-fn empty_git_range_disclosure(range: &str) -> String {
+///
+/// The claim is no wider than the diff that was read, and only a root-scoped
+/// diff can be widened by `--root`. The next step must be able to change the
+/// result: committing does not when the base moves with `HEAD`, or when
+/// `--head` names another ref. It names no example revision, because a root
+/// commit or a depth-1 clone has no parent to resolve.
+fn empty_git_range_disclosure(input: &GitRangeInput) -> String {
+    use crate::agent::loop_commands::shell_arg;
+    let GitRangeInput {
+        base,
+        head,
+        scope,
+        root,
+    } = input;
+    let (under_root, outside_root) = match scope {
+        GitRangeScope::AnalyzedRoot => (
+            " under the analyzed root",
+            root.as_ref().map(
+                |_| " If the changes are outside that root, pass `--root` naming their directory.",
+            ),
+        ),
+        GitRangeScope::WholeRepository => ("", None),
+    };
+    let outside_root = outside_root.unwrap_or_default();
+    let next_step = if head == "HEAD" {
+        let root_arg = root
+            .as_deref()
+            .map(|root| format!(" --root {}", shell_arg(root)))
+            .unwrap_or_default();
+        format!(
+            "this command does not read uncommitted edits, so run `ripr check{root_arg}`, \
+             which reads edits to tracked files, or pass `--base <rev>` naming an earlier \
+             commit to analyze committed changes."
+        )
+    } else {
+        format!(
+            "this command analyzes only commits, so pass `--base <rev>` naming a commit \
+             before `{head}`, or `--head <rev>` naming the commits you meant."
+        )
+    };
     format!(
-        "ripr: the {range} range has no changes, so nothing was analyzed. \
-         This empty result says nothing about whether changed behavior is tested; \
-         this command does not read uncommitted edits, so commit them and rerun, \
-         or run `ripr check`, which reads edits to tracked files."
+        "ripr: the {base}...{head} range has no changes{under_root}, so nothing was \
+         analyzed.{outside_root} This empty result says nothing about whether changed \
+         behavior is tested; {next_step}"
     )
 }
 

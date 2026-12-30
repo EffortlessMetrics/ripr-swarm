@@ -30,8 +30,11 @@ use super::wording_migrations::{LineMigration, WordingMigration, line_rule_match
 const GAP_ID_PREFIX: &str = "gap:typescript:typescript_preview:";
 const PREVIEW_ID_MARK: &str = ":typescript_preview:";
 const NO_GAP_TO_START_FROM: &str = "  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` ";
-const NO_GAP_TO_START_FROM_TAIL: &str = "so it has no gap to start from.";
-const STUB_HEADER: &str = "Write a test for it:";
+const NO_GAP_TO_START_FROM_TAIL: &str = "so it has no gap to start from";
+const STUB_HEADERS: [&str; 2] = [
+    "Write a test for it:",
+    "If no existing test covers it, start one:",
+];
 const NO_STUB_LINE: &str = "No test stub here: ";
 const ROW_REASON: &str = "; reason: ";
 const SAME_AS_ABOVE: &str = "same as above";
@@ -145,7 +148,7 @@ fn without_withheld_stub(lines: Vec<&str>) -> Vec<&str> {
             index += 1;
             continue;
         }
-        if refused && line == STUB_HEADER {
+        if refused && STUB_HEADERS.contains(&line) {
             index += 1;
             while lines.get(index).is_some_and(|next| next.starts_with("  ")) {
                 index += 1;

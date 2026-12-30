@@ -141,7 +141,7 @@ Hidden:
     // the hedge at the end of a long one is no longer cut (4_136 measured).
     within("check (default human)", &human, 4_200);
     within("check --format json", &json, 88_000);
-    within("check --format json-terse", &terse, 38_500);
+    within("check --format json-terse", &terse, 34_500);
     within("check --format github", &github, 3_300);
     Ok(())
 }

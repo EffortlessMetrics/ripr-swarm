@@ -1,6 +1,12 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
 //! RIPR-SPEC-0122 / #20248: the text of one `Hidden:` row.
 
+use super::super::{
+    FindingDrillIn, HumanTriage, HumanTriageState, hidden_rows, render_human_triage,
+};
+use super::hidden_tail;
+use crate::app::CheckDiffProvenance;
+use crate::app::test_stub::{StubRoute, StubRouteDecision};
 use crate::domain::{
     ConfidenceCap, ExposureClass, Finding, SourceCurrentness, StageState, StaticLimitKind,
     StopReason, SymbolId,
@@ -9,33 +15,16 @@ use crate::output::human::render;
 use crate::output::human::tests::{bounded_output_with_findings, sample_finding};
 use std::path::PathBuf;
 
-/// The rendered report with `hidden` behind a headline whose related test is
-/// `headline_tests` (`tests/sample.rs` unless cleared).
-fn report(headline: Finding, mut hidden: Vec<Finding>) -> String {
-    for (index, finding) in hidden.iter_mut().enumerate() {
-        finding.id = format!("hidden:{index}");
-        finding.probe.location.line = 40 + index;
-        // The headline is the finding with the higher confidence.
-        finding.confidence = 0.1;
-    }
-    let mut findings = vec![headline];
-    findings.append(&mut hidden);
-    render(&bounded_output_with_findings(findings))
-}
-
-fn rows(rendered: &str) -> Vec<String> {
-    rendered
-        .lines()
-        .filter(|line| {
-            line.starts_with("    - ")
-                && (line.contains("sample.rs:4") || line.contains("sample.py:4"))
-        })
-        .map(str::to_string)
-        .collect()
+/// What a row says after its kind, beside `selected` shown in full. A gap row
+/// prints it only when it carries a test id (#21212), so these tests read the
+/// text itself; `a_row_with_a_test_id_prints_its_reason_and_test_file` reads
+/// the screen.
+fn row_beside(selected: &Finding, hidden: &Finding) -> String {
+    hidden_tail(hidden, Some(selected)).to_string()
 }
 
 fn row_of(hidden: Finding) -> String {
-    rows(&report(sample_finding(), vec![hidden])).join("\n")
+    row_beside(&sample_finding(), &hidden)
 }
 
 /// A weak finding whose test is not the headline's, so a gap row notes it.
@@ -50,11 +39,9 @@ fn elsewhere() -> Finding {
 #[test]
 fn gap_row_keeps_the_producer_reason_and_adds_a_different_test_file() {
     let row = row_of(elsewhere());
-    assert!(
-        row.ends_with(
-            "(weak); kind: predicate; reason: missing strong oracle; test file: tests/other.rs"
-        ),
-        "{row}"
+    assert_eq!(
+        row,
+        "reason: missing strong oracle; test file: tests/other.rs"
     );
 }
 
@@ -74,20 +61,19 @@ fn suggesting(file: &str) -> Finding {
 #[test]
 fn gap_row_names_the_suggested_file_over_the_related_test() {
     let row = row_of(suggesting("tests/suggested.rs"));
-    assert!(
-        row.ends_with("; reason: missing strong oracle; test file: tests/suggested.rs"),
-        "{row}"
+    assert_eq!(
+        row,
+        "reason: missing strong oracle; test file: tests/suggested.rs"
     );
 }
 
 #[test]
 fn gap_row_beside_the_same_suggested_file_adds_nothing() {
-    let rendered = report(
-        suggesting("tests/suggested.rs"),
-        vec![suggesting("tests/suggested.rs")],
+    let row = row_beside(
+        &suggesting("tests/suggested.rs"),
+        &suggesting("tests/suggested.rs"),
     );
-    let row = rows(&rendered).join("\n");
-    assert!(row.ends_with("; reason: missing strong oracle"), "{row}");
+    assert_eq!(row, "reason: missing strong oracle");
 }
 
 /// A reason can quote a generated expression of any length. The row keeps the
@@ -120,23 +106,21 @@ fn a_reason_quoting_a_huge_expression_keeps_both_ends() {
 /// that related test repeats nothing.
 #[test]
 fn gap_row_on_the_selected_related_test_adds_nothing() {
-    let rendered = report(suggesting("tests/suggested.rs"), vec![sample_finding()]);
+    let selected = suggesting("tests/suggested.rs");
+    let rendered = render(&bounded_output_with_findings(vec![selected.clone()]));
     assert!(
         rendered.contains("Related test: tests/sample.rs")
             && rendered.contains("Suggested test file: tests/suggested.rs"),
         "{rendered}"
     );
-    let row = rows(&rendered).join("\n");
-    assert!(row.ends_with("; reason: missing strong oracle"), "{row}");
+    let row = row_beside(&selected, &sample_finding());
+    assert_eq!(row, "reason: missing strong oracle");
 }
 
 #[test]
 fn gap_row_beside_the_same_test_adds_nothing() {
     let row = row_of(sample_finding());
-    assert!(
-        row.ends_with("(weak); kind: predicate; reason: missing strong oracle"),
-        "{row}"
-    );
+    assert_eq!(row, "reason: missing strong oracle");
 }
 
 #[test]
@@ -149,7 +133,7 @@ fn a_long_hedged_reason_is_printed_whole_on_one_line() {
     finding.missing = vec![reason.clone()];
     let row = row_of(finding.clone());
     let whole = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(row.ends_with(&format!("; reason: {whole}")), "{row}");
+    assert_eq!(row, format!("reason: {whole}"));
 
     // With a note, only the reason's final period goes.
     if let Some(test) = finding.related_tests.first_mut() {
@@ -169,7 +153,7 @@ fn a_long_reason_of_an_unknown_row_is_whole_and_takes_no_note() {
     let reason = "unread input ".repeat(20).trim_end().to_string();
     finding.missing = vec![reason.clone()];
     let row = row_of(finding);
-    assert!(row.ends_with(&format!("; reason: {reason}")), "{row}");
+    assert_eq!(row, format!("reason: {reason}"));
 }
 
 #[test]
@@ -190,7 +174,7 @@ fn exposed_unknown_and_base_side_rows_take_no_note() {
         finding.class = class;
         finding.source_currentness = currentness;
         let row = row_of(finding);
-        assert!(row.ends_with("; reason: missing strong oracle"), "{row}");
+        assert_eq!(row, "reason: missing strong oracle");
     }
 }
 
@@ -201,7 +185,7 @@ fn a_weak_or_no_path_row_with_a_static_limit_takes_no_note() {
         finding.class = class;
         finding.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
         let row = row_of(finding);
-        assert!(row.contains("; reason: "), "{row}");
+        assert!(row.starts_with("reason: "), "{row}");
         assert!(!row.contains("test file"), "{row}");
     }
 }
@@ -216,7 +200,7 @@ fn a_no_path_row_with_untraced_reach_takes_no_note() {
         finding.class = ExposureClass::NoStaticPath;
         finding.stop_reasons = vec![stop];
         let row = row_of(finding);
-        assert!(row.ends_with("; reason: missing strong oracle"), "{row}");
+        assert_eq!(row, "reason: missing strong oracle");
     }
 }
 
@@ -225,7 +209,7 @@ fn a_row_the_digest_calls_an_analyzer_limit_takes_no_note() {
     let mut finding = elsewhere();
     finding.confidence_basis = vec![ConfidenceCap::BoundaryInputNotEstablished];
     let row = row_of(finding);
-    assert!(row.ends_with("; reason: missing strong oracle"), "{row}");
+    assert_eq!(row, "reason: missing strong oracle");
 }
 
 #[test]
@@ -237,7 +221,7 @@ fn a_no_path_row_with_no_nameable_test_takes_no_note() {
         .push("related_test_observer_missing: tests/sample.rs:22".to_string());
     assert!(finding.headline_related_test().is_none());
     let row = row_of(finding);
-    assert!(row.ends_with("; reason: missing strong oracle"), "{row}");
+    assert_eq!(row, "reason: missing strong oracle");
 }
 
 #[test]
@@ -267,29 +251,22 @@ fn owned(mut finding: Finding) -> Finding {
     finding
 }
 
+/// How many rows two findings on different lines take.
+fn row_count(first: Finding, mut second: Finding) -> usize {
+    second.probe.location.line += 1;
+    hidden_rows(&[&first, &second], Some(&sample_finding())).len()
+}
+
 #[test]
 fn near_duplicates_group_only_when_the_whole_row_text_agrees() {
-    let grouped = rows(&report(
-        sample_finding(),
-        vec![owned(elsewhere()), owned(elsewhere())],
-    ));
-    assert_eq!(grouped.len(), 1, "{grouped:?}");
-    assert!(
-        grouped.iter().all(|row| row.contains("2 changed behaviors")
-            && row.ends_with("; test file: tests/other.rs")),
-        "{grouped:?}"
-    );
+    assert_eq!(row_count(owned(elsewhere()), owned(elsewhere())), 1);
 
     // Another test file is another row, and keeps its own note.
     let mut third = sample_finding();
     if let Some(test) = third.related_tests.first_mut() {
         test.file = PathBuf::from("tests/third.rs");
     }
-    let apart = rows(&report(
-        sample_finding(),
-        vec![owned(elsewhere()), owned(third)],
-    ));
-    assert_eq!(apart.len(), 2, "{apart:?}");
+    assert_eq!(row_count(owned(elsewhere()), owned(third)), 2);
 
     // So is a reason that differs only past the old cut.
     let long = |ending: &str| {
@@ -297,35 +274,70 @@ fn near_duplicates_group_only_when_the_whole_row_text_agrees() {
         finding.missing = vec![format!("{}{ending}", "the same opening ".repeat(15))];
         finding
     };
-    let apart = rows(&report(
-        sample_finding(),
-        vec![owned(long("one")), owned(long("two"))],
-    ));
-    assert_eq!(apart.len(), 2, "{apart:?}");
+    assert_eq!(row_count(owned(long("one")), owned(long("one"))), 1);
+    assert_eq!(row_count(owned(long("one")), owned(long("two"))), 2);
+}
+
+/// The screen for `selected` and rows that each carry a test id.
+fn screen_with_test_ids(selected: &Finding, hidden: &[Finding]) -> String {
+    let routes = hidden
+        .iter()
+        .map(|finding| StubRoute {
+            finding_id: finding.id.clone(),
+            decision: StubRouteDecision::SeamStub {
+                seam_id: format!("seam-{}", finding.id),
+            },
+        })
+        .collect();
+    let mut findings = vec![selected.clone()];
+    findings.extend(hidden.iter().cloned());
+    let drill_in =
+        FindingDrillIn::Commands(crate::app::FindingNavigation::legacy().with_stub_routes(routes));
+    let mut text = String::new();
+    render_human_triage(
+        &mut text,
+        &HumanTriage {
+            state: HumanTriageState::TopGap,
+            selected: Some(selected),
+            omitted: hidden.iter().collect(),
+        },
+        &bounded_output_with_findings(findings),
+        &crate::config::RiprConfig::default(),
+        Some(&drill_in),
+        CheckDiffProvenance::CommittedHistory,
+    );
+    text
 }
 
 #[test]
-fn a_repeated_long_reason_keeps_each_rows_own_note() {
+fn a_row_with_a_test_id_prints_its_reason_and_test_file() {
     let reason = "a reason long enough to be written only once in the list";
-    let with = |file: &str, line: &str| {
+    let with = |id: &str, test_file: &str, line: usize| {
         let mut finding = sample_finding();
+        finding.id = id.to_string();
         finding.missing = vec![reason.to_string()];
-        finding.probe.location.file = PathBuf::from(line);
+        finding.probe.location.line = line;
         if let Some(test) = finding.related_tests.first_mut() {
-            test.file = PathBuf::from(file);
+            test.file = PathBuf::from(test_file);
         }
         finding
     };
-    let rows = rows(&report(
-        sample_finding(),
-        vec![
-            with("tests/other.rs", "src/a_sample.rs"),
-            with("tests/third.rs", "src/b_sample.rs"),
+    let screen = screen_with_test_ids(
+        &sample_finding(),
+        &[
+            with("one", "tests/other.rs", 40),
+            with("two", "tests/third.rs", 41),
         ],
-    ));
+    );
+    let first = format!(
+        ":40 (weak); kind: predicate; reason: {reason}; test file: tests/other.rs\n      Test id: seam-one\n"
+    );
+    assert!(screen.contains(&first), "{screen}");
+    // The next row does not write the same reason again, and keeps its note.
     assert!(
-        rows.iter()
-            .any(|row| row.ends_with("; reason: same as above; test file: tests/third.rs")),
-        "{rows:?}"
+        screen.contains(
+            ":41 (weak); kind: predicate; reason: same as above; test file: tests/third.rs\n      Test id: seam-two\n"
+        ),
+        "{screen}"
     );
 }

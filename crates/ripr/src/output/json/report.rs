@@ -68,6 +68,30 @@ pub(crate) enum FindingsBudgetSource {
     Configured,
 }
 
+/// The build that wrote a `--candidate-tree` artifact, in the same place a gate
+/// decision records its own (#21852). `ripr baseline create --from-check` copies
+/// it, so a later `baseline update` can tell a fixed gap from one whose id
+/// another build spells differently. Only that route reads the build back, so
+/// other runs omit it.
+fn producing_build_json(out: &mut String, output: &CheckOutput) {
+    let candidate_tree_run = output
+        .analysis_outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.identity.git_candidate_subject.is_some());
+    if !candidate_tree_run {
+        return;
+    }
+    out.push_str("  \"subject\": {\n");
+    field(
+        out,
+        2,
+        "analyzer_version",
+        crate::build_identity::cache_identity(),
+        false,
+    );
+    out.push_str("  },\n");
+}
+
 /// Additive base/head identity for a live-repository diff (RIPR-SPEC-0116
 /// amendment): `base_commit` (and `merge_base_commit` when the diff started
 /// from a different commit) beside the existing `base` ref, and `head` naming
@@ -205,6 +229,7 @@ pub(crate) fn render_with_config(
         &crate::output::path::display_path(&output.root),
         true,
     );
+    producing_build_json(&mut out, output);
     // RIPR-SPEC-0255 (#7536): name the ripr.toml that governed the run so
     // JSON consumers and stderr-discarding CI logs can tell which file
     // applied. Absent exactly when built-in defaults governed.
@@ -1165,17 +1190,9 @@ fn finding_json_with_config_and_counts(
     // §PR8 (RIPR-SPEC-0088): emit the full work-packet JSON when
     // repair_packet_ready: true. Absent when not actionable (invariant: never
     // emit a partial or implied packet).
-    if let Some(record) = typescript_gap_record_for(finding) {
-        use crate::output::agent_seam_packets::validate_agent_gap_record_packet;
-        if validate_agent_gap_record_packet(&record).is_ok() {
-            json_value_field(
-                out,
-                indent + 1,
-                "typescript_repair_packet",
-                &typescript_repair_packet_json(&record),
-            );
-            out.push_str(",\n");
-        }
+    if let Some(packet) = typescript_repair_packet_value(finding) {
+        json_value_field(out, indent + 1, "typescript_repair_packet", &packet);
+        out.push_str(",\n");
     }
     if let Some(card) = perl_preview_projection_json(finding) {
         json_value_field(out, indent + 1, "perl_preview_card", &card);
@@ -1868,6 +1885,15 @@ fn stage_json(out: &mut String, indent: usize, name: &str, stage: &StageEvidence
         escape(&stage.summary),
         if trailing { "," } else { "" }
     ));
+}
+
+/// The `typescript_repair_packet` of one finding, or `None` unless the shared
+/// validator accepts its `GapRecord`. Check JSON and the LSP diagnostic both
+/// publish this value, so the editor never offers a packet `check` withholds.
+pub(crate) fn typescript_repair_packet_value(finding: &Finding) -> Option<Value> {
+    let record = typescript_gap_record_for(finding)?;
+    crate::output::agent_seam_packets::validate_agent_gap_record_packet(&record).ok()?;
+    Some(typescript_repair_packet_json(&record))
 }
 
 /// Build the `typescript_repair_packet` JSON value for an actionable TypeScript

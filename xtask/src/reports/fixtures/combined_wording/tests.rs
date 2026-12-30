@@ -1,4 +1,4 @@
-use super::super::next_step_lift::POINTER_LINE;
+use super::super::next_step_lift::POINTER_LINES;
 use super::super::wording_migrations::matches_after_migration;
 
 const FINDING: &str = "probe:src_a.ts:typescript_preview:53cdf43e";
@@ -83,6 +83,7 @@ fn a_stub_block_may_go_only_below_the_no_gap_refusal() {
     for stub in [
         "Write a test for it:\n  ripr agent stub --at src/lib.rs:5 --kind return_value\n",
         "Write a test for it:\n  Inputs from the changed code: n = 1\n  ripr agent stub --at src/lib.rs:5\n",
+        "If no existing test covers it, start one:\n  Inputs from the changed code: n = 1\n  ripr agent stub --at src/lib.rs:5\n",
         "No test stub here: the owner is a trait default method\n",
     ] {
         let new = format!("Next: drill in\n{REFUSAL}\n\nHidden:\n");
@@ -155,7 +156,7 @@ fn same_as_above_is_read_as_the_reason_it_repeats() {
 
 #[test]
 fn the_rules_work_together_on_one_golden() {
-    let pointer = POINTER_LINE;
+    let pointer = POINTER_LINES[0];
     let old = format!(
         "Start here:\n  State: a gap\n{pointer}\n  File: ./a.rs:2\n  No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).\n  Next step: Add a\n    test\n  Evidence: reach yes\n\nNext: drill in\n{REFUSAL}\nNo test stub here: x\n\nHidden:\n    - a.rs:1 (weak); kind: x; reason: {LONG}…\n"
     );
