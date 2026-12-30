@@ -3138,11 +3138,12 @@ fn candidate_call_rows(
                                 case_arguments,
                                 elements,
                                 dict_keys,
+                                dict_displays,
                                 unread_name,
                                 _,
                                 lengths,
                             )) = bind_call_arguments(
-                                owner,
+                                called,
                                 constants,
                                 candidate.test,
                                 skip,
@@ -3161,11 +3162,14 @@ fn candidate_call_rows(
                                     })
                                 });
                             case_rows.push(parametrize_case_row(
-                                &candidate.test.file,
-                                line,
-                                &shown,
+                                ParametrizeCaseInputs {
+                                    test: candidate.test,
+                                    file: &candidate.test.file,
+                                    line,
+                                    text: &shown,
+                                },
                                 &bindings,
-                                (&elements, &dict_keys, &lengths),
+                                (&elements, &dict_keys, &dict_displays, &lengths),
                                 &case_arguments,
                                 (index, case),
                             ));
