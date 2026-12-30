@@ -152,6 +152,7 @@ pub(crate) use diff::not_a_work_tree_message;
 pub use diff::records::{
     PathRecordError, StatusRecord, parse_git_path_records, parse_git_status_records,
 };
+pub(crate) use diff::rust_gap_qualified_owner_still_in_file_source;
 pub(crate) use diff::{
     AnalyzedRevisions, ChangedFile, HeadRefState, NoDefaultBaseStep, WorktreeCommitMatch,
     another_base_candidate, artifact_root_gitignore_entry, artifact_root_pathspec,

@@ -6,10 +6,12 @@
 //! identity of a baselined one is new (#20365).
 
 use super::model::GateCandidate;
-use crate::analysis::language::rust_check_gap_file_agnostic_key;
+use crate::analysis::rust_gap_qualified_owner_still_in_file_source;
+use crate::analysis::language::{rust_check_gap_file_agnostic_key, rust_check_gap_location};
 use crate::output::baseline_delta::{canonical_gap_id_from_value, canonical_identity_divergence};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct BaselineIndex {
@@ -28,8 +30,6 @@ pub(super) struct BaselineEntry {
     pub(super) fallback: Option<String>,
     /// The file recorded when the baseline entry was reviewed, for relocation.
     pub(super) recorded_path: Option<String>,
-    /// The reviewed owner at `recorded_path`, for relocation (#20369).
-    pub(super) recorded_owner: Option<String>,
 }
 
 impl BaselineEntry {
@@ -82,17 +82,37 @@ impl BaselineMatch {
     }
 }
 
+/// Head revision sources for relocated-gap joins (#20369).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct BaselineRelocationContext {
+    root: PathBuf,
+}
+
+impl BaselineRelocationContext {
+    pub(super) fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_root(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+        }
+    }
+}
+
 /// Match every candidate, in candidate order.
 pub(super) fn match_baseline(
     candidates: &[GateCandidate],
     baseline: &BaselineIndex,
+    relocation: &BaselineRelocationContext,
 ) -> Vec<BaselineMatch> {
     let mut matches = vec![None; candidates.len()];
     let mut paired_entries = BTreeSet::<usize>::new();
     for group in canonical_groups(candidates, baseline).values() {
         pair_group(group, candidates, baseline, &mut matches, &mut paired_entries);
     }
-    pair_relocated(candidates, baseline, &mut matches, &mut paired_entries);
+    pair_relocated(candidates, baseline, relocation, &mut matches, &mut paired_entries);
     let positions = PositionIndex::new(baseline);
     candidates
         .iter()
@@ -198,14 +218,15 @@ fn pair_group(
 }
 
 /// Join a candidate to a baseline entry at another file when the reviewed gap
-/// moved and its owner no longer appears on the recorded path (#20369).
+/// moved and its `gap:rust:` owner no longer appears in the recorded file at
+/// the evaluated head (#20369).
 fn pair_relocated(
     candidates: &[GateCandidate],
     baseline: &BaselineIndex,
+    relocation: &BaselineRelocationContext,
     matches: &mut [Option<BaselineMatch>],
     paired_entries: &mut BTreeSet<usize>,
 ) {
-    let owners_at_path = owners_at_path(candidates);
     for (index, candidate) in candidates.iter().enumerate() {
         if matches[index] == Some(BaselineMatch::Identity) {
             continue;
@@ -218,10 +239,14 @@ fn pair_relocated(
             if paired_entries.contains(&slot) {
                 continue;
             }
-            let Some(entry_key) = relocation_key_for_entry(entry) else {
+            let Some(entry_gap_id) = relocation_source_gap_id(entry) else {
                 continue;
             };
-            if entry_key != candidate_key || !owner_absent_from_recorded_path(entry, &owners_at_path)
+            let Some(entry_key) = rust_check_gap_file_agnostic_key(entry_gap_id) else {
+                continue;
+            };
+            if entry_key != candidate_key
+                || !owner_left_recorded_file(relocation, entry, entry_gap_id)
             {
                 continue;
             }
@@ -245,51 +270,45 @@ fn relocation_key_for_candidate(candidate: &GateCandidate) -> Option<String> {
         .and_then(rust_check_gap_file_agnostic_key)
 }
 
-fn relocation_key_for_entry(entry: &BaselineEntry) -> Option<String> {
+fn relocation_source_gap_id(entry: &BaselineEntry) -> Option<&str> {
     entry
         .canonical_gap_id
         .as_deref()
-        .and_then(rust_check_gap_file_agnostic_key)
+        .filter(|id| id.starts_with("gap:rust:"))
         .or_else(|| {
             entry
                 .selectors
                 .iter()
                 .find(|id| id.starts_with("gap:rust:"))
                 .map(String::as_str)
-                .and_then(rust_check_gap_file_agnostic_key)
         })
 }
 
-fn candidate_owner(candidate: &GateCandidate) -> Option<&str> {
-    candidate.route_facts.changed_owner.as_deref()
-}
-
-fn owners_at_path(candidates: &[GateCandidate]) -> BTreeMap<&str, BTreeSet<&str>> {
-    let mut owners = BTreeMap::<&str, BTreeSet<&str>>::new();
-    for candidate in candidates {
-        if let (Some(path), Some(owner)) = (
-            candidate.placement.path.as_deref(),
-            candidate_owner(candidate),
-        ) {
-            owners.entry(path).or_default().insert(owner);
-        }
-    }
-    owners
-}
-
-fn owner_absent_from_recorded_path(
+fn owner_left_recorded_file(
+    relocation: &BaselineRelocationContext,
     entry: &BaselineEntry,
-    owners_at_path: &BTreeMap<&str, BTreeSet<&str>>,
+    gap_id: &str,
 ) -> bool {
-    let (Some(path), Some(owner)) = (
+    let (recorded_file, qualified_owner) = match (
         entry.recorded_path.as_deref(),
-        entry.recorded_owner.as_deref(),
-    ) else {
-        return false;
+        rust_check_gap_location(gap_id),
+    ) {
+        (Some(path), Some((_, owner))) => (path, owner),
+        (None, Some((file, owner))) => (file, owner),
+        _ => return false,
     };
-    !owners_at_path
-        .get(path)
-        .is_some_and(|owners| owners.contains(owner))
+    let source = match std::fs::read_to_string(relocation.root.join(recorded_file)) {
+        Ok(text) => text,
+        Err(_) => return false,
+    };
+    matches!(
+        rust_gap_qualified_owner_still_in_file_source(
+            &source,
+            Path::new(recorded_file),
+            qualified_owner,
+        ),
+        Some(false)
+    )
 }
 
 fn fallback_path(fallback: &str) -> Option<String> {
@@ -430,7 +449,6 @@ pub(super) fn baseline_index_from_value(value: &Value) -> BaselineIndex {
                 fallback: fallback.clone(),
                 recorded_path: identity_text(item, "/path")
                     .or_else(|| fallback.as_deref().and_then(fallback_path)),
-                recorded_owner: identity_text(item, "/review/owner"),
             };
             if entry.has_identity() {
                 entries.push(entry);

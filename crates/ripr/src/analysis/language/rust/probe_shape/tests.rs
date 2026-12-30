@@ -428,6 +428,21 @@ fn finding_and_seam_paths_agree_after_stable_path_text() -> Result<(), String> {
 }
 
 #[test]
+fn check_gap_location_splits_file_owner_and_tail() {
+    let id = rust_gap_id_for_seam_shape(
+        "src/a.rs",
+        "src/a.rs::fee",
+        SeamKind::PredicateBoundary,
+        "amount == threshold",
+    )
+    .expect("rust gap id");
+    assert_eq!(
+        super::rust_check_gap_location(&id),
+        Some(("src/a.rs", "fee"))
+    );
+}
+
+#[test]
 fn check_gap_file_agnostic_key_strips_only_the_file_segment() {
     let id = rust_gap_id_for_seam_shape(
         "src/lib.rs",

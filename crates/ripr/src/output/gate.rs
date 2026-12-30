@@ -11,7 +11,7 @@ mod structured_acknowledgements;
 use super::gap_decision_ledger::{self, GapRecord};
 use super::review_comments::SUMMARY_REASON_NO_SAFE_PLACEMENT;
 use crate::domain::DeltaAttribution;
-use baseline_match::{BaselineIndex, BaselineMatch, match_baseline};
+use baseline_match::{BaselineIndex, BaselineMatch, BaselineRelocationContext, match_baseline};
 use causal::CausalDeltaAuthority;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode, GuidanceOrigin};
@@ -506,7 +506,8 @@ pub(crate) fn build_gate_decision_report_for(
     let legacy_acknowledgement_label = acknowledgement_label(&policy, &labels);
     let mut acknowledgement_match_counters = structured_acknowledgements::MatchCounters::default();
     let structured_loaded = structured_acknowledgements.is_some();
-    let baseline_matches = match_baseline(&candidates, &baseline);
+    let baseline_relocation = BaselineRelocationContext::new(&input.root);
+    let baseline_matches = match_baseline(&candidates, &baseline, &baseline_relocation);
     let mut decisions = candidates
         .iter()
         .zip(&baseline_matches)

@@ -107,11 +107,6 @@ fn probe_family_for_seam_kind(seam_kind: SeamKind) -> Option<ProbeFamily> {
     })
 }
 
-/// Re-mint the readable producer gap id (as `ripr check` prints it and
-/// `ripr_list_gaps` lists it) from a seam's own file, owner, kind and source
-/// expression, using the producer's minting and normalization. `None` when the
-/// seam kind names no probe family. A seam and the finding that names it
-/// therefore carry the same id (#8638).
 /// The `gap:rust:` identity with the workspace-relative file segment removed.
 /// Two ids that differ only by file agree here; used when relocating a
 /// baselined gap without changing `canonical_gap_id` hashing (#20369).
@@ -121,6 +116,36 @@ pub(crate) fn rust_check_gap_file_agnostic_key(gap_id: &str) -> Option<String> {
     Some(format!("gap:rust:{rest}"))
 }
 
+const RUST_CHECK_GAP_BEHAVIOR_KINDS: &[&str] = &[
+    "predicate_boundary",
+    "return_value",
+    "error_variant",
+    "field_construction",
+    "side_effect",
+    "match_arm",
+    "call_deletion",
+    "static_unknown",
+];
+
+/// Workspace-relative file and qualified owner from a `gap:rust:` check id.
+pub(crate) fn rust_check_gap_location(gap_id: &str) -> Option<(&str, &str)> {
+    let tail = gap_id.strip_prefix("gap:rust:")?;
+    let (file, after_file) = tail.split_once(':')?;
+    for behavior in RUST_CHECK_GAP_BEHAVIOR_KINDS {
+        let needle = format!(":{behavior}:");
+        if let Some(pos) = after_file.find(needle.as_str()) {
+            let owner = &after_file[..pos];
+            return Some((file, owner));
+        }
+    }
+    None
+}
+
+/// Re-mint the readable producer gap id (as `ripr check` prints it and
+/// `ripr_list_gaps` lists it) from a seam's own file, owner, kind and source
+/// expression, using the producer's minting and normalization. `None` when the
+/// seam kind names no probe family. A seam and the finding that names it
+/// therefore carry the same id (#8638).
 pub(crate) fn rust_gap_id_for_seam_shape(
     seam_file: &str,
     seam_owner: &str,

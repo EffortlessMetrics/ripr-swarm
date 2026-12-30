@@ -29,7 +29,8 @@ mod proof_harness;
 mod repo;
 
 pub(crate) use probe_shape::{
-    producer_gap_names_seam_shape, rust_check_gap_file_agnostic_key, rust_gap_id_for_seam_shape,
+    producer_gap_names_seam_shape, rust_check_gap_file_agnostic_key, rust_check_gap_location,
+    rust_gap_id_for_seam_shape,
 };
 pub(crate) use probes::{
     changed_let_binding, mask_rust_char_literals, mask_rust_comments,
