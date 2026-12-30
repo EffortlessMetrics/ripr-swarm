@@ -2707,7 +2707,10 @@ manual `workflow_dispatch` or scheduled run there)
 compares with the default branch, which the Action fetches and deepens the
 same way (#17884). A manual, scheduled or first-push run on the default branch
 itself compares with `origin/<default branch>`, whatever that branch is called,
-so it has nothing to compare and reports an empty diff (#20395). If `ripr.toml`
+so it has nothing to compare and reports an empty diff (#20395). A push to
+the default branch whose `before` commit the remote no longer has (a force
+push removes it) gets a warning and the same comparison, instead of a failed
+step; a fetch that fails for any other reason still fails the check (#20404). If `ripr.toml`
 sets `analysis.base_ref`, those runs use it instead (with `fetch-base`, the
 default branch is still the one fetched and named). With a base such as a tag or
 `origin/main~1`, use `fetch-depth: 0`. If history is still missing,
@@ -2745,7 +2748,17 @@ check waits one second before running ripr so coarse file times still order
 its writes.
 
 Output: the report goes to the job log and to a file. A text report also goes
-to the job summary (cut at 60 KB). Step outputs are `exit-code` and `report`
+to the job summary (cut at 60 KB). For a `json` or `sarif` report (and their
+`-compact` forms) a following step adds one line read from the report:
+`Analysis complete` with the outcome kind and the number of findings the
+analysis recorded (a bounded report, `"document_complete": false`, is said to
+hold only part of them, and SARIF `results` can list fewer); a bold `No
+changed behavior was checked ... not a clean result` line when the outcome is `no_scope`,
+`no_changed_lines` or `no_behavioral_candidates`; or a bold `Analysis
+incomplete ... this is not a clean result` line when the report says
+`"analysis_complete": false`. An incomplete analysis and `no_scope` also get
+one warning annotation, so neither reads as a clean run (#20396). A report
+without those fields (ripr 0.10.0 and earlier) adds no line. Step outputs are `exit-code` and `report`
 (the file's path, for example to pass a SARIF file to an upload step). Findings
 are advisory: a completed check exits 0 whatever it found. A check that could
 not complete (exit 2, or 3 when ripr declines) fails the step. It also emits one
@@ -4130,9 +4143,12 @@ test binaries that pin agent/public-guide markdown. When its frozen inventory co
 `ripr` binaries `cli_reference_doc`, `troubleshooting_guide`, `user_journeys`,
 `documented_commands` and `generated_review_workflow` (which pins this file's
 `Run RIPR` step) and the `repo-policy` binary `future_clippy`. A `docs/CI.md` change also
-requires the exact passing
-`generated_workflow_env_comments_match_the_gate_contract` libtest result for the
-settings embedded at compile time. Inventories without those paths skip those
+requires the exact passing libtest results of
+`generated_workflow_env_comments_match_the_gate_contract` and
+`ci_doc_describes_only_what_the_generated_workflow_has`, which read the settings
+embedded at compile time. That one command runs last and sets
+`RIPR_LIB_TEST_AREAS=cli`, because the whole `ripr` lib test target can need more
+memory than the 16 GB runner has (#20606). Inventories without those paths skip those
 test builds.
 
 ## Changelog Fold
