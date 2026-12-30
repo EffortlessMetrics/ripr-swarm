@@ -4821,8 +4821,8 @@ fn base_branch_for_head_skips_branch_whose_short_name_is_also_a_tag() -> std::io
     run_git_checked(&dir, &["branch", "usable", "HEAD~1"])?;
     run_git_checked(&dir, &["checkout", "trunk"])?;
 
-    let chosen =
-        base_branch_for_head(&dir, None).map_err(|_| std::io::Error::other("git must answer"))?;
+    let chosen = base_branch_for_head(&dir, None)
+        .map_err(|error| std::io::Error::other(format!("git must answer: {error:?}")))?;
     assert_eq!(
         chosen,
         Some(("usable".to_string(), 1)),
@@ -4850,8 +4850,8 @@ fn base_branch_for_head_finds_nearest_branch_among_many_without_main() -> std::i
     run_git_checked(&dir, &["branch", "anearest", "HEAD"])?;
     run_git_checked(&dir, &["commit", "--allow-empty", "-m", "tip"])?;
 
-    let chosen =
-        base_branch_for_head(&dir, None).map_err(|_| std::io::Error::other("git must answer"))?;
+    let chosen = base_branch_for_head(&dir, None)
+        .map_err(|error| std::io::Error::other(format!("git must answer: {error:?}")))?;
     assert_eq!(
         chosen,
         Some(("anearest".to_string(), 1)),
