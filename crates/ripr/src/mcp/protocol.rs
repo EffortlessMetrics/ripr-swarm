@@ -812,7 +812,11 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
     let old_line = item
         .get("base_line")
         .and_then(Value::as_u64)
-        .map(|line| format!(" (old line {line})"))
+        .map(|line| match item.get("base_file") {
+            // A path is escaped but never clipped, like the location above.
+            Some(file) => format!(" (old line {line} of {})", identity(Some(file))),
+            None => format!(" (old line {line})"),
+        })
         .unwrap_or_default();
     lines.push(format!(
         "readiness: repair_ready={ready} ({}); static_limitation: {static_limitation}; source: {}{old_line}",
@@ -1084,8 +1088,14 @@ pub(super) fn unavailable_recovery(status: &WorkspaceStatus) -> Option<String> {
         Some(code) => (code.as_str(), code.cause(status.root.source)),
         None => ("unknown", "the root could not be validated".to_string()),
     };
+    // A root inside a repository, or a bare one, also needs to say which
+    // directory to restart at (#20434).
+    let shape = match (&status.root.unmarked, status.root.error_code) {
+        (Some(_), Some(code)) => format!(" Next: {}.", status.root.next_step(code)),
+        _ => String::new(),
+    };
     Some(format!(
-        "Workspace unavailable ({code}): {cause}. This server resolves its root once at startup; restart it with `ripr mcp --stdio --root <repository>` pointing at the repository to analyze."
+        "Workspace unavailable ({code}): {cause}. This server resolves its root once at startup; restart it with `ripr mcp --stdio --root <repository>` pointing at the repository to analyze.{shape}"
     ))
 }
 

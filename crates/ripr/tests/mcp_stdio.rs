@@ -48,6 +48,8 @@ mod process_observation;
 #[path = "support/mcp_scope_contract.rs"]
 mod scope_contract;
 
+#[path = "support/mcp_followed_recovery.rs"]
+mod followed_recovery;
 #[cfg(feature = "lang-rust")]
 #[path = "support/mcp_index_reuse.rs"]
 mod index_reuse;
@@ -74,7 +76,7 @@ fn worktree_ripr() -> Command {
 }
 
 fn run_mcp(root: &Path, chunks: &[&[u8]]) -> Result<Output, String> {
-    run_mcp_with_input_custody(root, chunks, false, None)
+    run_mcp_with_input_custody(root, chunks, false, None, None)
 }
 
 fn run_mcp_with_observation_retention(
@@ -82,7 +84,7 @@ fn run_mcp_with_observation_retention(
     chunks: &[&[u8]],
     retention_directory: &Path,
 ) -> Result<Output, String> {
-    run_mcp_with_input_custody(root, chunks, false, Some(retention_directory))
+    run_mcp_with_input_custody(root, chunks, false, Some(retention_directory), None)
 }
 
 fn run_mcp_with_input_custody(
@@ -90,11 +92,18 @@ fn run_mcp_with_input_custody(
     chunks: &[&[u8]],
     hold_input_until_exit: bool,
     retention_directory: Option<&Path>,
+    git_ceiling: Option<&Path>,
 ) -> Result<Output, String> {
     let (executable, executable_sha256) =
         Observation::executable_custody(Path::new(env!("CARGO_BIN_EXE_ripr")))?;
     let launched = Instant::now();
-    let mut child = worktree_ripr()
+    let mut command = worktree_ripr();
+    // A marker-less fixture must not be answered for by an enclosing checkout
+    // (#20434): the cargo config points the temp directory inside this one.
+    if let Some(ceiling) = git_ceiling {
+        command.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
+    let mut child = command
         .args(["mcp", "--stdio", "--root"])
         .arg(root)
         // The default listing must not depend on the caller's environment.
@@ -2582,7 +2591,8 @@ fn unavailable_workspace_evidence_names_restart_before_any_refresh() -> Result<(
             "jsonrpc": "2.0", "id": "survivor", "method": "tools/call",
             "params": { "_meta": current_meta(), "name": "ripr_workspace_status", "arguments": {} }
         }))?);
-        let output = run_mcp(root, &[&requests.concat()])?;
+        let output =
+            run_mcp_with_input_custody(root, &[&requests.concat()], false, None, Some(&temp))?;
         let responses = response_lines_with_root_warning(&output)?;
         if responses.len() != 19 {
             return Err(format!(
@@ -3174,6 +3184,47 @@ fn install_b4_repair_ready_fixture() -> Result<PathBuf, String> {
     )
     .map_err(|error| error.to_string())?;
     commit_fixture(&root, "closed boundary")?;
+    Ok(root)
+}
+
+/// #22115: committed `main` holds `10 <= value`, `journey` narrows to
+/// `11 <= value`, with no `tests/` layout — the shape exercised over MCP
+/// stdio for moved-threshold stub `--was` parity.
+#[cfg(feature = "lang-rust")]
+fn install_moved_threshold_no_tests_fixture() -> Result<PathBuf, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("clock before Unix epoch: {error}"))?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-mcp-stdio-moved-threshold-was-{}-{stamp}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"mcp_moved_threshold_fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\nname = \"mcp_moved_threshold_fixture\"\npath = \"src/lib.rs\"\n\n[workspace]\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join(".gitignore"), "target/\n.ripr/\n")
+        .map_err(|error| error.to_string())?;
+    fixture_git_ok(&root, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+    fixture_git_ok(&root, &["config", "user.name", "ripr fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@ripr.invalid"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    commit_fixture(&root, "open threshold")?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn gate(value: u32) -> bool {\n    11 <= value\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    commit_fixture(&root, "raised threshold")?;
     Ok(root)
 }
 
@@ -6054,6 +6105,8 @@ fn unusable_root_warns_once_on_stderr_and_keeps_stdout_clean() -> Result<(), Str
     let base =
         std::env::temp_dir().join(format!("ripr-mcp-root-warn-{}-{stamp}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
+    // The cargo config points TMPDIR inside this checkout, so the run is
+    // ceilinged at `base` to leave the plain directory in no repository.
     let plain_dir = base.join("plain");
     let git_dir = base.join("repo");
     std::fs::create_dir_all(&plain_dir).map_err(|error| error.to_string())?;
@@ -6071,6 +6124,7 @@ fn unusable_root_warns_once_on_stderr_and_keeps_stdout_clean() -> Result<(), Str
         worktree_ripr()
             .args(["mcp", "--stdio", "--root"])
             .arg(root)
+            .env("GIT_CEILING_DIRECTORIES", &base)
             .stdin(Stdio::null())
             .output()
             .map_err(|error| error.to_string())
@@ -6917,6 +6971,101 @@ fn cli_repair_refusal(root: &Path, finding_id: &str) -> Result<Option<String>, S
         return Ok(None);
     }
     Ok(Some(String::from_utf8_lossy(&output.stderr).into_owned()))
+}
+
+/// #22115: over stdio, `ripr_prepare_repair` on a moved threshold names
+/// input `10` and keeps `--was '10 <= value'` on the manual stub route the
+/// server actually produces — not the new `11` condition without `--was`.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn mcp_prepare_repair_names_was_and_ten_on_moved_threshold() -> Result<(), String> {
+    const REFRESH_TIMEOUT: Duration = Duration::from_mins(3);
+    const REPLY_TIMEOUT: Duration = Duration::from_mins(1);
+    let root = install_moved_threshold_no_tests_fixture()?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), REPLY_TIMEOUT)?;
+    let refresh = session.call_tool(
+        "refresh",
+        "ripr_refresh",
+        json!({ "base": "HEAD~1" }),
+        REFRESH_TIMEOUT,
+    )?;
+    let refresh = structured_tool_success(&refresh, "ripr_refresh moved-threshold")?;
+    if refresh["attempt"]["state"] != "completed" {
+        return Err(format!("refresh must complete: {refresh}"));
+    }
+    let list = session.call_tool("list", "ripr_list_gaps", json!({}), REPLY_TIMEOUT)?;
+    let list = structured_tool_success(&list, "ripr_list_gaps moved-threshold")?;
+    let items = list["items"].as_array().ok_or("list omitted items")?;
+    let item = items
+        .iter()
+        .find(|item| {
+            item["class"].as_str() != Some("exposed")
+                && item["canonical_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("predicate") || id.contains("gate"))
+        })
+        .ok_or_else(|| format!("fixture must yield a non-exposed predicate gap: {list}"))?;
+    let canonical_id = item["canonical_id"]
+        .as_str()
+        .ok_or("item omitted canonical_id")?;
+    let prepare = session.call_tool(
+        "prepare-moved-threshold",
+        "ripr_prepare_repair",
+        json!({ "canonical_id": canonical_id }),
+        REPLY_TIMEOUT,
+    )?;
+    let prepare = structured_prepare_document(&prepare, "ripr_prepare_repair moved-threshold")?;
+    if prepare["repair_packet_ready"] != false {
+        return Err(format!("moved-threshold prepare must refuse: {prepare}"));
+    }
+    let reason = prepare["ineligibility"]["reason"]
+        .as_str()
+        .ok_or_else(|| format!("prepare must name an ineligibility reason: {prepare}"))?;
+    if reason != "seam_gate_refused" {
+        return Err(format!(
+            "moved-threshold uses the shared gate refusal on this fixture, got {reason}: {prepare}"
+        ));
+    }
+    let command = prepare["next"]["stub_route"]["command"]
+        .as_str()
+        .ok_or_else(|| format!("prepare must carry stub_route.command: {prepare}"))?;
+    let expected_command = if cfg!(windows) {
+        "ripr agent stub --at src/lib.rs:2 --kind predicate --was \"10 <= value\""
+    } else {
+        "ripr agent stub --at src/lib.rs:2 --kind predicate --was '10 <= value'"
+    };
+    if command != expected_command {
+        return Err(format!(
+            "prepare must name the exact stub command\nexpected: {expected_command}\ngot: {command}"
+        ));
+    }
+    let stub = worktree_ripr()
+        .current_dir(&root)
+        .args([
+            "agent",
+            "stub",
+            "--at",
+            "src/lib.rs:2",
+            "--kind",
+            "predicate",
+            "--was",
+            "10 <= value",
+        ])
+        .output()
+        .map_err(|error| format!("spawn stub command: {error}"))?;
+    let stdout = String::from_utf8_lossy(&stub.stdout);
+    if !stdout.contains("Inputs from the changed code: value = 10") {
+        return Err(format!(
+            "the stub the server named must suggest input 10, not 11:\n{stdout}\n{}",
+            String::from_utf8_lossy(&stub.stderr)
+        ));
+    }
+    if stdout.contains("value = 11") {
+        return Err(format!("stub must not suggest 11:\n{stdout}"));
+    }
+    Ok(())
 }
 
 /// #8717: `ripr_prepare_repair`, the `ripr_list_gaps` summary and

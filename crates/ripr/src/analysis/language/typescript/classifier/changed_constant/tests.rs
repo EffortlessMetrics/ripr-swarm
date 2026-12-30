@@ -410,6 +410,7 @@ fn a_strictness_input_must_be_able_to_decide() {
             3,
             &line,
             &text,
+            None,
             change.strictness_inputs()?,
         )?;
         Some(edit.inputs().join(" "))

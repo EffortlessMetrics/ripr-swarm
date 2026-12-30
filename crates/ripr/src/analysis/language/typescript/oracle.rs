@@ -2335,6 +2335,24 @@ const RUNNER_EXPECT_MODULES: [&str; 4] =
     ["vitest", "@jest/globals", "@playwright/test", "bun:test"];
 
 impl TypeScriptAssertionBindings {
+    /// The file's own names for assertion APIs, beyond the usual ones.
+    pub(crate) fn assertion_names(&self) -> Vec<&str> {
+        self.assert_objects
+            .iter()
+            .map(|(name, _, _)| name)
+            .chain(self.assert_methods.iter().map(|(name, _, _)| name))
+            .chain(&self.chai_expects)
+            .chain(&self.chai_modules)
+            .chain(&self.runner_expects)
+            .chain(&self.vitest_expects)
+            .chain(&self.vitest_for_context)
+            .chain(&self.ava_like_receiver)
+            .chain(&self.fast_check_namespace)
+            .chain(&self.fast_check_assert_locals)
+            .map(String::as_str)
+            .collect()
+    }
+
     /// Collect the assertion-library bindings of a file from its extracted
     /// `imports` plus top-level `require('<module>').<member>` declarations
     /// (`const expect = require('chai').expect`), which the import extractor
@@ -4775,7 +4793,7 @@ pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Pa
     // Keep ordinary calls and local or member reads off the parser path.
     let actual = actual.trim();
     if !matches!(actual, "true" | "false" | "null")
-        && !actual.starts_with(['{', '[', '\'', '"', '+', '-', '.'])
+        && !actual.starts_with(['{', '[', '(', '\'', '"', '+', '-', '.'])
         && !actual.starts_with(|c: char| c.is_ascii_digit())
     {
         return false;
@@ -4790,9 +4808,31 @@ pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Pa
         };
         array.span.end as usize == text.len()
             && array.elements.len() == 2
-            && literal_container_array(&array)
+            && array.elements.iter().all(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|value| literal_container_value(value) || literal_sum(value, 0))
+            })
     })
     .unwrap_or(false)
+}
+
+/// `1 + 1` or `'a' + 'b'`: arithmetic over primitive literals only, so the value
+/// is fixed too (#20694). The depth limit keeps a very long chain off the stack.
+fn literal_sum(value: &Expression<'_>, depth: usize) -> bool {
+    match value.without_parentheses() {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::BinaryExpression(binary) => {
+            depth < 16
+                && binary.operator.is_arithmetic()
+                && literal_sum(&binary.left, depth + 1)
+                && literal_sum(&binary.right, depth + 1)
+        }
+        _ => false,
+    }
 }
 
 fn literal_container_array(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {

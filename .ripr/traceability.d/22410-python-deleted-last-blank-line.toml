@@ -1,0 +1,7 @@
+# A deleted blank line at the end of the old file is a line of the old source.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/diff/source/tests.rs::a_deleted_blank_line_at_the_end_is_a_line_of_the_old_source",
+  "crates/ripr/src/analysis/language/python/tests.rs::a_deleted_blank_line_at_the_end_keeps_the_findings_of_the_file",
+]
