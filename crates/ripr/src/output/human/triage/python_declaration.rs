@@ -1,6 +1,6 @@
 //! Python lines that declare something instead of doing it (#21460).
 //!
-//! An import, a class or function header, a module-level or class-level
+//! An import, a class or function header, a parameter, a module-level or class-level
 //! statement and the closing line of a statement stand above the code a reader
 //! can write a test for. `Start here` uses this only between findings that tie
 //! on every other key; no finding is hidden or reclassified by it.
@@ -25,6 +25,7 @@ pub(super) fn is_python_declaration(finding: &Finding) -> bool {
         )
     });
     outside_a_function
+        || is_parameter(line)
         || closes_a_header_or_call(line)
         || line.starts_with('@')
         || line.starts_with("import ")
@@ -32,6 +33,34 @@ pub(super) fn is_python_declaration(finding: &Finding) -> bool {
         || line.starts_with("from ") && line.contains(" import ")
         || HEADER_STARTS.iter().any(|start| line.starts_with(start))
             && after_header_colon(line).is_none_or(is_blank)
+}
+
+/// `cert: Certs | None = None,`: a parameter of a header that spans lines. The
+/// code that uses the parameter stands below. An annotated assignment has no
+/// comma outside brackets, a call argument has no annotation and a dictionary
+/// key is seldom a bare name.
+fn is_parameter(line: &str) -> bool {
+    let named = line.trim_start_matches('*');
+    let rest = named.trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
+    let name = named.get(..named.len() - rest.len()).unwrap_or_default();
+    if matches!(name, "" | "else" | "try" | "finally") || !rest.starts_with(": ") {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut quote = None;
+    for ch in rest.chars() {
+        match (quote, ch) {
+            (Some(open), _) if ch == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => depth = depth.saturating_sub(1),
+            (None, '#') => return false,
+            (None, ',') if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `)`, `),`, `):`, `) -> int:` or `) as name:`. In `) + 2`, `][:11]` or
