@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- JavaScript: a function that tests reach only through another CommonJS module (`const parse = require('./parse')`, called by the exported function) now reads `static_unknown` with the calling chain named, like its ES module twin, instead of `no_static_path` with "no related test was found". Named `require` bindings and `module.exports = require(...)` barrels are followed too. Such a chain never reads `exposed` (#20609).
