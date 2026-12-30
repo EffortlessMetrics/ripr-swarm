@@ -117,6 +117,111 @@ fn a_macro_generated_test_reads_like_the_hand_written_test() -> Result<(), Strin
     Ok(())
 }
 
+/// The cost of one generated test must not grow with their number: before
+/// #21249's repair 1,000 of them took over a minute in a release build.
+#[test]
+fn a_file_of_many_generated_tests_is_read_in_bounded_time() -> Result<(), String> {
+    for (generator, name, label) in [
+        (GENERATOR, "gate_case", ["", "", ""]),
+        (LABELLED, "gate_labelled", ["input = ", "want = ", ","]),
+    ] {
+        let [input, want, end] = label;
+        let mut tests = generator.to_string();
+        for at in 0..1000 {
+            let value = at % 9;
+            tests.push_str(&format!(
+                "    {name}!(below_{at}, {input}{value}, {want}false{end});\n"
+            ));
+        }
+        tests.push_str(&format!(
+            "    {name}!(ten_is_open, {input}10, {want}true{end});\n"
+        ));
+        let repo = TempRepo::create(&tests)?;
+        let started = std::time::Instant::now();
+        let finding = repo.predicate()?;
+        let taken = started.elapsed();
+        assert_eq!(finding.class, ExposureClass::Exposed, "{name}");
+        assert!(taken.as_secs() < 60, "{name}: {taken:?}");
+    }
+    Ok(())
+}
+
+const LABELLED: &str = "    macro_rules! gate_labelled {\n        ($name:ident, input = $input:literal, want = $want:expr,) => {\n            #[test]\n            fn $name() {\n                assert_eq!(gate($input), $want);\n            }\n        };\n    }\n\n";
+
+/// #21249: axum's `test!(root, uri = "/", expected = Some(""),)`.
+#[test]
+fn a_test_generated_from_labelled_arguments_reads_like_the_hand_written_test() -> Result<(), String>
+{
+    let cases = |ten: &str| {
+        format!(
+            "{LABELLED}    gate_labelled!(nine, input = 9, want = false,);\n    gate_labelled!(\n        ten,\n        {ten},\n    );\n"
+        )
+    };
+    let read = TempRepo::create(&cases("input = 10, want = true"))?.predicate()?;
+    assert_eq!(read.class, ExposureClass::Exposed, "{read:?}");
+    let mut names: Vec<_> = read
+        .related_tests
+        .iter()
+        .map(|test| (test.name.as_str(), test.line))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, vec![("nine", 18), ("ten", 19)], "{read:?}");
+
+    // Another label does not match the arm, so nothing tests the boundary.
+    let other = TempRepo::create(&cases("given = 10, want = true"))?.predicate()?;
+    assert_ne!(other.class, ExposureClass::Exposed, "{other:?}");
+    Ok(())
+}
+
+/// #21380: a closure in the macro's body binds a name no call resolves
+/// through, so the calls beside it are read. A test that binds the owner's own
+/// name earns nothing for a call of that name.
+#[test]
+fn a_closure_in_the_generated_body_hides_only_the_name_it_binds() -> Result<(), String> {
+    let cases = |body: &str| {
+        let generator = GENERATOR.replace("assert_eq!(gate($input), $want);", body);
+        format!("{generator}    gate_case!(nine, 9, false);\n    gate_case!(ten, 10, true);\n")
+    };
+    let read = TempRepo::create(&cases(
+        "assert_eq!([$input].map(|value| value.to_string()).len(), 1); assert_eq!(gate($input), $want);",
+    ))?
+    .predicate()?;
+    assert_eq!(state(&read.ripr.reach.state), "Yes", "{read:?}");
+    let hidden = TempRepo::create(&cases(
+        "assert_eq!([is_open].map(|gate: fn(u32) -> bool| gate($input)), [$want]);",
+    ))?
+    .predicate()?;
+    assert_ne!(hidden.class, ExposureClass::Exposed, "{hidden:?}");
+    Ok(())
+}
+
+/// #21380: a generated test that calls a local of the owner's name is no test
+/// of the owner, whatever binds the local.
+#[test]
+fn a_generated_test_that_calls_a_local_of_the_owners_name_earns_nothing() -> Result<(), String> {
+    for generator in [GENERATOR, LABELLED] {
+        for body in [
+            "for gate in [|_: u32| true] { assert_eq!(gate($input), $want); }",
+            "(|gate: fn(u32) -> bool| assert_eq!(gate($input), $want))(|_| true);",
+        ] {
+            let call = if generator == LABELLED {
+                "gate_labelled!(ten, input = 10, want = true,);"
+            } else {
+                "gate_case!(ten, 10, true);"
+            };
+            let generator = generator.replace("assert_eq!(gate($input), $want);", body);
+            let read = TempRepo::create(&format!("{generator}    {call}\n"))?.predicate()?;
+            assert!(
+                read.related_tests.iter().all(|test| test.relation_reason
+                    == Some(ripr::domain::RelationReason::WeakTokenSubstring)),
+                "{call} {body}: {read:?}"
+            );
+            assert_ne!(read.class, ExposureClass::Exposed, "{call} {body}");
+        }
+    }
+    Ok(())
+}
+
 const TABLE: &str = "    macro_rules! gate_table {\n        ($($name:ident($input:expr, $want:expr))*) => {\n            $(\n                #[test]\n                fn $name() {\n                    assert_eq!(gate($input), $want);\n                }\n            )*\n        };\n    }\n\n";
 
 #[test]

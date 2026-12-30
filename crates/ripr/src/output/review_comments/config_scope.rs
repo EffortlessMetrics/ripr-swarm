@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 /// Changed Rust files that `[languages.rust] generated_file_patterns` left out.
 pub(crate) const CONFIG_EXCLUDED_FILES: &str = "config_excluded_files";
+/// Changed files `.gitattributes` marks `linguist-generated` or `linguist-vendored`.
+pub(crate) const GITATTRIBUTES_EXCLUDED_FILES: &str = "gitattributes_excluded_files";
 /// `ripr.toml` files that apply to the root and that the reviewed range changes.
 pub(crate) const CONFIG_CHANGED_FILES: &str = "config_changed_files";
 
@@ -20,6 +22,7 @@ const NAMED_FILES: usize = 10;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReviewConfigScope {
     pub(crate) excluded_files: Vec<String>,
+    pub(crate) gitattributes_excluded_files: Vec<String>,
     pub(crate) changed_config_files: Vec<String>,
 }
 
@@ -29,6 +32,10 @@ impl ReviewConfigScope {
     pub(super) fn insert_into(&self, scope: &mut Value) {
         for (key, files) in [
             (CONFIG_EXCLUDED_FILES, &self.excluded_files),
+            (
+                GITATTRIBUTES_EXCLUDED_FILES,
+                &self.gitattributes_excluded_files,
+            ),
             (CONFIG_CHANGED_FILES, &self.changed_config_files),
         ] {
             if !files.is_empty() {
@@ -52,6 +59,17 @@ pub(crate) fn config_scope_warnings(scope: &Value) -> Vec<String> {
         )),
         Listed::Malformed => warnings.push(malformed(CONFIG_EXCLUDED_FILES)),
     }
+    match named_files(scope, GITATTRIBUTES_EXCLUDED_FILES) {
+        Listed::Nothing => {}
+        Listed::Files(files) => warnings.push(format!(
+            "analysis_scope lists {GITATTRIBUTES_EXCLUDED_FILES} (changed, but left out because \
+             `.gitattributes` marks them `linguist-generated` or `linguist-vendored`): {files}; \
+             nothing was judged for them, so the absence of a gate candidate there is not \
+             evidence that their changes are tested; unset the attribute to have them judged, \
+             then rerun"
+        )),
+        Listed::Malformed => warnings.push(malformed(GITATTRIBUTES_EXCLUDED_FILES)),
+    }
     match named_files(scope, CONFIG_CHANGED_FILES) {
         Listed::Nothing => {}
         Listed::Files(files) => warnings.push(format!(
@@ -70,6 +88,12 @@ pub(super) fn config_scope_markdown(scope: &Value) -> Vec<String> {
     if let Listed::Files(files) = named_files(scope, CONFIG_EXCLUDED_FILES) {
         lines.push(format!(
             "- left out by `generated_file_patterns` in `ripr.toml`, not judged: {files}"
+        ));
+    }
+    if let Listed::Files(files) = named_files(scope, GITATTRIBUTES_EXCLUDED_FILES) {
+        lines.push(format!(
+            "- left out by `.gitattributes` (`linguist-generated` / `linguist-vendored`), not \
+             judged: {files}"
         ));
     }
     if let Listed::Files(files) = named_files(scope, CONFIG_CHANGED_FILES) {

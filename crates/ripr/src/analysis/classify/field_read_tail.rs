@@ -92,19 +92,11 @@ pub(in crate::analysis) fn added_field_read_tail(
         tail.line == probe.location.line
             && normalize_semantic_text(&tail.text) == normalize_semantic_text(&probe.expression)
     })?;
-    let added = (owner.start_line..=owner.end_line).all(|at| {
-        changed
-            .added_lines
-            .iter()
-            .any(|line| line.new_side_line == at)
-    });
     let counts = counts?;
-    (added
-        && !counts.may_remove_function(&owner.name)
-        && !counts.may_remove_function("deref")
+    (adds_owner(owner, changed, counts)
         && !index.functions().iter().any(|function| {
-            (function.name == owner.name && belongs_to_a_trait(function))
-                || (function.name == "deref" && may_share_the_type(function, owner))
+            (bare_name(function) == bare_name(owner) && belongs_to_a_trait(function))
+                || (bare_name(function) == "deref" && may_share_the_type(function, owner))
         })
         && tests.iter().any(|test| {
             test.assertions
@@ -112,6 +104,54 @@ pub(in crate::analysis) fn added_field_read_tail(
                 .any(|assertion| pins(test, assertion))
         }))
     .then_some(tail)
+}
+
+/// Whether the diff adds every line of `owner`, and removes no function of
+/// that name, or `deref`, from any file.
+pub(in crate::analysis) fn adds_owner(
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    counts: &ChangedLineCounts,
+) -> bool {
+    (owner.start_line..=owner.end_line).all(|at| {
+        changed
+            .added_lines
+            .iter()
+            .any(|line| line.new_side_line == at)
+    }) && !counts.may_remove_function(&owner.name)
+        && !counts.may_remove_function("deref")
+}
+
+/// Whether the index holds another function a call of `owner` may have named
+/// before the diff (#22220): a free function of its name for a free owner, or
+/// a method of its name on a type of its type's name, or a `deref` on that
+/// type. A re-export, glob, macro or `include!` can put such a function where
+/// a new module now stands, and those routes are not enumerated here. A test
+/// is often named after the function it tests and supplies no call, so it does
+/// not count.
+pub(in crate::analysis) fn has_namesake(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    index.functions().iter().any(|function| {
+        // `Deref` lets a call of the new method have reached its target's.
+        if bare_name(function) == "deref" && may_share_the_type(function, owner) {
+            return true;
+        }
+        bare_name(function) == bare_name(owner)
+            && function.id != owner.id
+            && match (&owner.impl_context, &function.impl_context) {
+                (FunctionImplContext::Free, FunctionImplContext::Impl { .. }) => false,
+                (FunctionImplContext::Free, _) => true,
+                _ => may_share_the_type(function, owner),
+            }
+            && !index
+                .tests()
+                .iter()
+                .any(|test| test.file == function.file && test.start_line == function.start_line)
+    })
+}
+
+/// The function's name without a raw identifier's `r#`.
+fn bare_name(function: &FunctionSummary) -> &str {
+    function.name.strip_prefix("r#").unwrap_or(&function.name)
 }
 
 /// Whether `function` is, or may be, a trait's method: a definition in an

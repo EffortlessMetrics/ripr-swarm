@@ -17,6 +17,9 @@ use ra_ap_syntax::{AstNode, ast};
 use std::path::Path;
 use std::rc::Rc;
 
+/// `std::fmt::Display`, below the crate.
+pub(super) const DISPLAY: &[&str] = &["fmt", "Display"];
+
 /// Aliases of `Result` followed for one signature.
 const MAX_ALIASES: usize = 4;
 
@@ -113,70 +116,83 @@ impl Raised {
         index: &RustIndex,
         names: &Names,
     ) -> Option<()> {
-        let home = names.module_of(file, &item_list(display.syntax())?)?;
-        if !names.is_standard(display, &home, &["fmt", "Display"]) {
-            return None;
-        }
-        // A gated `fmt` has a twin that may print the pinned text.
-        let items = display.assoc_item_list()?;
-        if !names.is_built_in(display, &home)
-            || !items
-                .assoc_items()
-                .all(|item| names.is_built_in(&item, &home))
-        {
-            return None;
-        }
-        let error = names.type_named(&home, &type_path(&display.self_ty()?)?)?;
-
-        let tree = index.source_syntax.get(index, &test.file)?;
-        let mut functions = tree
-            .tree()?
-            .syntax()
-            .descendants()
-            .filter_map(ast::Fn::cast)
-            .filter(|function| {
-                function.name().is_some_and(|name| {
-                    name.text() == test.name.as_str()
-                        && (test.start_line..=test.end_line)
-                            .contains(&tree.line(name.syntax().text_range().start()))
-                })
-            });
-        let (Some(function), None) = (functions.next(), functions.next()) else {
-            return None;
-        };
-        let here = names.module_of(&test.file, &item_list(function.syntax())?)?;
+        let error = implementing_type(display, file, DISPLAY, names)?;
         let (Self::Call(path) | Self::Parse(path)) = self;
-        if function.generic_param_list().is_some() || block_may_bind(&function, path.first()?) {
-            return None;
-        }
+        let here = asking_module(test, path.first()?, names)?;
 
         let runs = match self {
             Self::Parse(path) => {
                 let target = plain_type(names.type_named(&here, path)?)?;
                 standard_from_str(&target, names, index)?
             }
-            Self::Call(path) => match names.path(&here, path, Namespace::Function) {
-                Some(Target::Item(function)) => match &function.item {
-                    ast::Item::Fn(item) => Function {
-                        item: item.clone(),
-                        module: Rc::clone(&function.module),
-                        container: None,
-                    },
-                    _ => return None,
-                },
-                _ => {
-                    let (name, qualifier) = path.split_last()?;
-                    let target = plain_type(names.type_named(&here, qualifier)?)?;
-                    inherent_function(name, &target, &here, names, index)?
-                }
-            },
+            Self::Call(path) => called_function(path, &here, names, index)?,
         };
         (runs.error(names)? == error).then_some(())
     }
 }
 
+/// The type that `item`, an `impl` of `file`, implements the standard trait
+/// `path` for, when all of the `impl` is built as written.
+pub(in crate::analysis::classify) fn implementing_type(
+    item: &ast::Impl,
+    file: &Path,
+    path: &[&str],
+    names: &Names,
+) -> Option<Declared> {
+    let home = names.module_of(file, &item_list(item.syntax())?)?;
+    if !names.is_standard(item, &home, path) {
+        return None;
+    }
+    // A gated function has a twin that may do what the test pins.
+    let items = item.assoc_item_list()?;
+    if !names.is_built_in(item, &home)
+        || !items
+            .assoc_items()
+            .all(|item| names.is_built_in(&item, &home))
+    {
+        return None;
+    }
+    names.type_named(&home, &type_path(&item.self_ty()?)?)
+}
+
+/// The module whose names `test` reads. `None` when the test itself may bind
+/// `name`, the first of the path it calls.
+pub(in crate::analysis::classify) fn asking_module(
+    test: &TestSummary,
+    name: &str,
+    names: &Names,
+) -> Option<Rc<Module>> {
+    let function = names.function_at(&test.file, &test.name, test.start_line..=test.end_line)?;
+    let here = names.module_of(&test.file, &item_list(function.syntax())?)?;
+    (function.generic_param_list().is_none() && !block_may_bind(&function, name)).then_some(here)
+}
+
+/// The free or inherent function that the path of a call from `here` names.
+pub(super) fn called_function(
+    path: &[String],
+    here: &Rc<Module>,
+    names: &Names,
+    index: &RustIndex,
+) -> Option<Function> {
+    match names.path(here, path, Namespace::Function) {
+        Some(Target::Item(function)) => match &function.item {
+            ast::Item::Fn(item) => Some(Function {
+                item: item.clone(),
+                module: Rc::clone(&function.module),
+                container: None,
+            }),
+            _ => None,
+        },
+        _ => {
+            let (name, qualifier) = path.split_last()?;
+            let target = plain_type(names.type_named(here, qualifier)?)?;
+            inherent_function(name, &target, here, names, index)
+        }
+    }
+}
+
 /// A type without parameters: every `impl` of it applies.
-fn plain_type(declared: Declared) -> Option<Declared> {
+pub(super) fn plain_type(declared: Declared) -> Option<Declared> {
     let generic = match &declared.item {
         ast::Item::Struct(item) => item.generic_param_list(),
         ast::Item::Enum(item) => item.generic_param_list(),
@@ -187,7 +203,7 @@ fn plain_type(declared: Declared) -> Option<Declared> {
 }
 
 /// The function a call runs, and where its signature is spelled.
-struct Function {
+pub(super) struct Function {
     item: ast::Fn,
     module: Rc<Module>,
     container: Option<(ast::Impl, Declared)>,
@@ -272,6 +288,24 @@ fn standard_from_str(target: &Declared, names: &Names, index: &RustIndex) -> Opt
 }
 
 impl Function {
+    /// The declaration of the type this function returns, itself or by
+    /// reference.
+    pub(super) fn returned(&self, names: &Names) -> Option<Declared> {
+        if self.item.async_token().is_some() || !names.is_built_in(&self.item, &self.module) {
+            return None;
+        }
+        let mut returned = self.item.ret_type()?.ty()?;
+        while let ast::Type::RefType(reference) = &returned {
+            returned = reference.ty()?;
+        }
+        let path = type_path(&returned)?;
+        match (path.as_slice(), &self.container) {
+            ([own], Some((_, target))) if own == "Self" => Some(target.clone()),
+            _ if Generics::of(&self.item).leave(&path) => names.type_named(&self.module, &path),
+            _ => None,
+        }
+    }
+
     /// The declaration of `E` in the `Result<_, E>` this function returns.
     fn error(&self, names: &Names) -> Option<Declared> {
         if self.item.async_token().is_some() || !names.is_built_in(&self.item, &self.module) {

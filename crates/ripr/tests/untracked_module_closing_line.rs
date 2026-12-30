@@ -10,6 +10,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+#[path = "common/printed_words.rs"]
+mod printed_words;
+
+use printed_words::printed_words;
+
 const ALL_CLEAR: &str = "No findings: ripr checked no changed behavior.";
 
 const NEG: &str = "pub fn neg(x: i32) -> bool {\n    x < 0\n}\n";
@@ -112,20 +117,13 @@ fn closing_line(report: &str) -> Result<&str, String> {
         .ok_or_else(|| format!("no closing line:\n{report}"))
 }
 
-/// Split a printed command as a shell would for these fixtures, whose only
-/// quoting is one pair of single quotes around a whole argument.
-fn words(command: &str) -> Vec<&str> {
-    command
-        .split_whitespace()
-        .map(|word| word.trim_matches('\''))
-        .collect()
-}
-
-/// The two backticked commands on the closing line, split into arguments.
-fn printed_commands(line: &str) -> Result<(Vec<&str>, Vec<&str>), String> {
+/// The two backticked commands on the closing line, decoded to the argv this
+/// host's shell passes (#9272): `--path` prints in the host's quoting form,
+/// single quotes on Unix and double quotes on Windows (#19665).
+fn printed_commands(line: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let mut commands = line.split('`').skip(1).step_by(2);
     match (commands.next(), commands.next()) {
-        (Some(add), Some(rerun)) => Ok((words(add), words(rerun))),
+        (Some(add), Some(rerun)) => Ok((printed_words(add)?, printed_words(rerun)?)),
         _ => Err(format!("expected two commands: {line}")),
     }
 }
@@ -133,14 +131,19 @@ fn printed_commands(line: &str) -> Result<(Vec<&str>, Vec<&str>), String> {
 /// Run the printed staging command, then the printed rerun.
 fn replay(fixture: &Fixture, line: &str, from_parent: bool) -> Result<String, String> {
     let (add, rerun) = printed_commands(line)?;
-    let (Some(("git", add_args)), Some(("ripr", rerun_args))) = (
-        add.split_first().map(|(head, rest)| (*head, rest)),
-        rerun.split_first().map(|(head, rest)| (*head, rest)),
-    ) else {
-        return Err(format!("unexpected commands: {line}"));
+    let (Some(add), Some(rerun)) = (add.split_first(), rerun.split_first()) else {
+        return Err(format!("commands with no words: {line}"));
     };
-    fixture.run("git", add_args, from_parent)?;
-    fixture.run(env!("CARGO_BIN_EXE_ripr"), rerun_args, from_parent)
+    if add.0 != "git" || rerun.0 != "ripr" {
+        return Err(format!("unexpected commands: {line}"));
+    }
+    fixture.run("git", &args_of(add.1), from_parent)?;
+    fixture.run(env!("CARGO_BIN_EXE_ripr"), &args_of(rerun.1), from_parent)
+}
+
+/// The arguments of a decoded command, without the program name.
+fn args_of(tail: &[String]) -> Vec<&str> {
+    tail.iter().map(String::as_str).collect()
 }
 
 #[test]
@@ -210,12 +213,37 @@ fn the_printed_rerun_keeps_an_explicit_base_and_the_file_scope() -> Result<(), S
     let report = fixture.check(&["--base", "HEAD", "--path", "src/**"])?;
     let line = closing_line(&report)?;
     let root = fixture.printed_root();
+    // The rerun keeps the base and the scope, and it ends the line. `src/**`
+    // prints in the host's quoting form, so the command is read as the argv a
+    // shell passes.
     assert!(
-        line.ends_with(&format!(
-            "then re-run `ripr check --root {root} --base HEAD --worktree --path 'src/**'`."
-        )),
+        line.contains("then re-run `") && line.ends_with("`."),
         "{report}"
     );
+    let (_, rerun) = printed_commands(line)?;
+    assert_eq!(
+        rerun,
+        [
+            "ripr",
+            "check",
+            "--root",
+            root.as_str(),
+            "--base",
+            "HEAD",
+            "--worktree",
+            "--path",
+            "src/**",
+        ],
+        "{report}"
+    );
+    // The scope also stays quoted in the host's form: unquoted, it decodes to
+    // the same argv, but a Unix shell would expand the glob.
+    let quoted = if cfg!(windows) {
+        "\"src/**\""
+    } else {
+        "'src/**'"
+    };
+    assert!(line.contains(&format!("--path {quoted}")), "{report}");
 
     // A scope that leaves the new file out still names it: the refusal is
     // root-wide. The replayed rerun keeps that scope and drops the refusal.
