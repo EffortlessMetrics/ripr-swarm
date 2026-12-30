@@ -511,3 +511,31 @@ fn another_line_still_carries_the_pinned_message() {
     assert_eq!(sites.len(), 1);
     assert!(site_may_carry(&sites[0], "old"));
 }
+
+#[test]
+fn control_arms_are_read_once_across_all_calls() {
+    let body = "{ a(); if (x) { b(); { c(); } } else { d(); } e(); while (y) { g(); } h(); }"
+        .chars()
+        .collect::<Vec<_>>();
+    let mut arms = super::BracedControlArms::new(&body);
+    let mut inside = String::new();
+    for (at, ch) in body.iter().enumerate() {
+        if *ch != '(' || body[at + 1] != ')' {
+            continue;
+        }
+        if arms.enclose(at) {
+            inside.push(body[at - 1]);
+        }
+        assert_eq!(arms.read, at);
+    }
+    assert_eq!(inside, "bcdg");
+}
+
+#[test]
+fn a_word_is_matched_only_where_it_starts() {
+    let text = "else if (a) iffy".chars().collect::<Vec<_>>();
+    assert!(super::word_at(&text, 5, "if"));
+    assert!(!super::word_at(&text, 4, "if"));
+    assert!(!super::word_at(&text, 12, "if"));
+    assert!(!super::word_at(&text, 15, "if"));
+}

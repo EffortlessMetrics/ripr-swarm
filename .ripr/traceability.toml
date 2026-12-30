@@ -19534,7 +19534,7 @@ id = "RIPR-SPEC-0226"
 name = "Findings on one line agree on shared facts"
 spec = "docs/specs/RIPR-SPEC-0226-same-line-finding-agreement.md"
 tests = [
-  "crates/ripr/tests/cli_smoke/same_line_owner_tail.rs::retained_split_boundary_tail_keeps_the_predicate_gap_and_exposed_return",
+  "crates/ripr/tests/cli_smoke/same_line_owner_tail.rs::retained_split_boundary_tail_keeps_the_predicate_gap_and_withholds_the_return",
   "crates/ripr/tests/cli_smoke/same_line_owner_tail.rs::same_test_boundary_assertion_exposes_the_same_line_predicate",
   "crates/ripr/tests/cli_smoke/same_line_owner_tail.rs::boundary_calls_without_any_oracle_do_not_expose_the_predicate",
   "crates/ripr/src/analysis/classify/flow/tests.rs::same_line_owner_tail_comparison_reaches_return_sink",
@@ -23116,6 +23116,7 @@ spec = "docs/specs/RIPR-SPEC-0288-agent-stub-rewrite-clarity.md"
 tests = [
   "crates/ripr/src/analysis/test_stub/tests.rs::recomputed_stub_for_the_same_seam_is_flagged_already_present",
   "crates/ripr/src/analysis/test_stub/tests.rs::old_predicate_prompt_preserves_existing_written_stub",
+  "crates/ripr/src/analysis/test_stub/tests.rs::a_written_stub_that_names_the_whole_chain_is_kept",
   "crates/ripr/src/analysis/test_stub/tests.rs::same_named_but_different_test_still_suffixes",
   "crates/ripr/src/cli/commands/agent_stub_tests.rs::second_write_for_the_same_seam_reports_already_written",
   "crates/ripr/src/cli/commands/agent_stub_tests.rs::strongly_gripped_stub_names_the_real_reason",
@@ -24113,6 +24114,13 @@ tests = [
   "crates/ripr/tests/self_type_respelling.rs::a_spelling_the_files_do_not_prove_equivalent_stays_probed",
   "crates/ripr/tests/self_type_respelling.rs::a_name_the_scope_does_not_declare_as_a_plain_type_stays_probed",
   "crates/ripr/tests/self_type_respelling.rs::a_bare_value_path_needs_the_struct_that_owns_the_name",
+  "crates/ripr/tests/typescript_reindented_lines.rs::a_new_condition_is_reported_without_the_body_it_wraps",
+  "crates/ripr/tests/typescript_reindented_lines.rs::a_header_that_spans_lines_still_answers_for_its_body",
+  "crates/ripr/tests/typescript_reindented_lines.rs::an_edited_line_inside_the_wrapped_body_keeps_its_finding",
+  "crates/ripr/tests/typescript_reindented_lines.rs::a_line_that_moves_between_unreported_blocks_keeps_its_finding",
+  "crates/ripr/tests/typescript_reindented_lines.rs::a_new_else_answers_for_the_line_it_took",
+  "crates/ripr/tests/typescript_reindented_lines.rs::reindented_template_text_keeps_its_finding",
+  "crates/ripr/tests/typescript_reindented_lines.rs::a_line_in_a_replaced_handler_keeps_its_finding",
   "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_call_added_to_a_rewrapped_chain_keeps_only_its_line",
   "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::neighbouring_statements_are_compared_one_by_one",
   "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_removed_call_leaves_its_statement_whole",
