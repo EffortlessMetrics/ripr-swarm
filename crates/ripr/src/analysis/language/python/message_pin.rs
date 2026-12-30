@@ -14,8 +14,9 @@
 //! against each. It engages only when static evidence can read everything it
 //! needs: a message-only change of one single-argument literal `raise`, and
 //! for EVERY strong error-variant assertion of every strong related test a
-//! literal pattern made of literal characters (`.` is read as the regex
-//! wildcard). Any regex syntax, non-literal pattern, unreadable message,
+//! pattern written as a literal or as `re.escape("...")` whose syntax
+//! `pattern.rs` reads (#17973, #20809). Other regex syntax (alternatives,
+//! counted groups, look-around), a computed pattern, an unreadable message, a
 //! `str(exc.value) == ...` comparison or other assertion shape fails open and
 //! keeps the existing verdict.
 //!
@@ -84,6 +85,7 @@ use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
 use super::{PythonAssertion, PythonOwner};
 use crate::domain::{OracleKind, OracleStrength};
+use pattern::Pattern;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
@@ -93,6 +95,7 @@ pub(super) mod local_read;
 pub(super) mod membership;
 pub(super) mod other_raise;
 mod owner_run;
+mod pattern;
 
 /// Why a message-only change to a `raise` is not discriminated.
 pub(super) struct MessagePinGap {
@@ -232,7 +235,7 @@ pub(super) fn python_message_pin_gap(
                 return None;
             }
             let pattern = literal_message_pattern(&assertion.text)?;
-            if !pattern_is_literal(&pattern) {
+            if !pattern_is_read(&pattern) {
                 return None;
             }
             let readings = (
@@ -1824,13 +1827,43 @@ pub(super) fn literal_message_pattern(assertion_text: &str) -> Option<String> {
         "assertRaisesRegex" => call.args.get(1).or_else(|| keyword("expected_regex"))?,
         _ => return None,
     };
+    // `re.escape("...")` is the pattern of its text.
+    let (pattern, escaped) = match pattern {
+        Expr::Call(call)
+            if call.keywords.is_empty()
+                && super::expr_full_name(&call.func).as_deref() == Some("re.escape") =>
+        {
+            let [text] = call.args.as_slice() else {
+                return None;
+            };
+            (text, true)
+        }
+        pattern => (pattern, false),
+    };
     let Expr::Constant(constant) = pattern else {
         return None;
     };
     let ast::Constant::Str(text) = &constant.value else {
         return None;
     };
-    Some(text.clone())
+    Some(if escaped {
+        escaped_pattern(text)
+    } else {
+        text.clone()
+    })
+}
+
+/// A pattern that finds exactly `text`, with only its regex characters
+/// escaped.
+fn escaped_pattern(text: &str) -> String {
+    let mut pattern = String::new();
+    for ch in text.chars() {
+        if r"\.^$*+?{}[]|()".contains(ch) {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern
 }
 
 /// Whether `re.search(pattern, message)` holds for a pattern made only of
@@ -1867,53 +1900,22 @@ enum PatternReading {
 }
 
 fn pattern_reading(pattern: &str, message: &str) -> PatternReading {
-    if message.split(HOLE).any(|run| pattern_matches(pattern, run)) {
-        return PatternReading::Matches;
-    }
-    if !pattern_is_literal(pattern) {
+    let Some(pattern) = Pattern::read(pattern) else {
         return PatternReading::Unknown;
-    }
-    let pattern: Vec<char> = pattern.chars().collect();
+    };
     let message: Vec<char> = message.chars().collect();
-    if may_match_text(&pattern, &message) {
+    if pattern.matches(&message) {
+        PatternReading::Matches
+    } else if pattern.may_match_text(&message) {
         PatternReading::Unknown
     } else {
         PatternReading::MissesText
     }
 }
 
-/// Whether some choice of values lets `re.search(pattern, message)` match at
-/// a position that covers at least one literal character of `message`. A
-/// [`HOLE`] stands for any text, including none.
-fn may_match_text(pattern: &[char], message: &[char]) -> bool {
-    let (length, width) = (message.len(), pattern.len());
-    let mut seen = vec![false; (length + 1) * (width + 1) * 2];
-    let mut pending: Vec<(usize, usize, bool)> = (0..=length).map(|at| (at, 0, false)).collect();
-    while let Some((at, read, touched)) = pending.pop() {
-        if read == width {
-            if touched {
-                return true;
-            }
-            continue;
-        }
-        let slot = (at * (width + 1) + read) * 2 + usize::from(touched);
-        if at == length || seen.get(slot).copied().unwrap_or(true) {
-            continue;
-        }
-        if let Some(entry) = seen.get_mut(slot) {
-            *entry = true;
-        }
-        let (Some(&actual), Some(&expected)) = (message.get(at), pattern.get(read)) else {
-            continue;
-        };
-        if actual == HOLE {
-            pending.push((at, read + 1, touched));
-            pending.push((at + 1, read, touched));
-        } else if (expected == '.' && actual != '\n') || expected == actual {
-            pending.push((at + 1, read + 1, true));
-        }
-    }
-    false
+/// Whether [`pattern_reading`] can read a pattern (`pattern.rs`).
+fn pattern_is_read(pattern: &str) -> bool {
+    Pattern::read(pattern).is_some()
 }
 
 /// Whether a pattern is made only of literal characters and the `.`

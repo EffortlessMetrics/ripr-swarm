@@ -387,8 +387,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    that may straddle a value and the literal text fails open. If EVERY
    strong `exact_error_variant` assertion of the strong related tests is a
    `pytest.raises(E, match=...)` or `assertRaisesRegex(E, ...)` with a
-   literal pattern made of literal characters (`.` is read as the regex
-   wildcard) that matches both messages, the patterns pin only the exception
+   pattern, written as a literal or as `re.escape("...")`, that matches both
+   messages (`re.search` reading: characters, `.`, `\d` `\w` `\s` and their
+   opposites, sets, escaped punctuation, counts, anchors and uncounted
+   groups, #17973, #20809), the patterns pin only the exception
    class and the finding is `weakly_exposed` with missing discriminator
    `message "<new message>"`. A literal pattern that matches NEITHER message
    cannot pass against the changed raise before or after the edit. The
@@ -460,7 +462,8 @@ one changed raise only (#12952); the general class-only table row stays weak.
    the test and the owner. In the two-step
    `name = "..."` form, the enclosing-block conditions are read at the
    resolved `raise Exc(name)` line, not the changed assignment. One pattern that matches exactly one of the two
-   messages, regex syntax in a pattern, a non-literal pattern, a comparison of
+   messages, other regex syntax (alternatives, counted groups, look-around,
+   back-references, `\b`, flags), a computed pattern, a comparison of
    `str(exc.value)`, an unreadable interpolated message (a call, subscript or
    operator value, a changed value, or an unreadable `%` / `format`
    specifier), an exception class change and a
