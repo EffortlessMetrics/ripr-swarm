@@ -344,25 +344,37 @@ fn a_receiver_both_versions_agree_on_is_not_credited() -> Result<(), String> {
         .get("findings")
         .and_then(Value::as_array)
         .ok_or("report has no findings")?;
+    // A row changes one line. A finding is matched by it: one whose verdict is
+    // unknown names no owner.
+    let changed: Vec<u64> = (1u64..)
+        .zip(before.lines().zip(after.lines()))
+        .filter(|(_, (old, new))| old != new)
+        .map(|(line, _)| line)
+        .collect();
+    assert_eq!(changed.len(), ROWS.len(), "one changed line per row");
     let mut wrong = Vec::new();
     for (index, (reading, .., test)) in ROWS.iter().enumerate() {
         let owner = format!("owner_{index}");
-        let method = format!("impl C::{owner}");
         let classes: Vec<&str> = findings
             .iter()
             .filter(|finding| {
                 let text = |path: &str| finding.pointer(path).and_then(Value::as_str);
                 matches!(text("/probe/family"), Some("return_value" | "match_arm"))
-                    && text("/canonical_gap/owner") == Some(method.as_str())
+                    && finding.pointer("/probe/line").and_then(Value::as_u64)
+                        == Some(changed[index])
             })
             .filter_map(|finding| finding.get("classification").and_then(Value::as_str))
             .collect();
-        let expected = match reading {
-            Alike => "weakly_exposed",
-            Apart => "exposed",
+        // `(self.k * 2, 1)`: which part of a pinned tuple the change builds is
+        // not worked out, which claims neither a gap nor credit.
+        let expected: &[&str] = match reading {
+            Alike => &["weakly_exposed", "static_unknown"],
+            Apart => &["exposed"],
         };
-        if classes.is_empty() || classes.iter().any(|class| *class != expected) {
-            wrong.push(format!("{owner} {test}: {classes:?}, expected {expected}"));
+        if classes.is_empty() || classes.iter().any(|class| !expected.contains(class)) {
+            wrong.push(format!(
+                "{owner} {test}: {classes:?}, expected {expected:?}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
