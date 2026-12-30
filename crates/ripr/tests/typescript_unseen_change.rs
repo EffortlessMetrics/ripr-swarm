@@ -1419,6 +1419,11 @@ fn inputs_that_hide_an_edit_in_modules_and_tables_earn_no_exact_credit() -> Resu
                 &SUM,
                 file(&body("expect(second(r, 3)).toBe(3);")),
             ),
+            (
+                "an assertion that only its own result lets run",
+                &SUM,
+                file(&body("if (r === 3) expect(r).toBe(3);")),
+            ),
         ],
         "weakly_exposed",
     )
@@ -1460,7 +1465,9 @@ fn inputs_that_show_an_edit_in_modules_and_tables_keep_their_credit() -> Result<
             (
                 "an assertion the result reaches",
                 &SUM,
-                file(&body("if (r === 3) expect(r).toBe(3);")),
+                file(&body(
+                    "if (r === 3) expect(r).toBe(3);\n  else throw new Error();",
+                )),
             ),
             (
                 "an assertion below a return not taken",
