@@ -308,7 +308,18 @@ wrong credits.
    definitions name the crate admits no path-qualified call, and a test
    written by a macro, a property block and a doc example (which has no
    manifest check of its own) stay refused. So does a path-qualified call
-   in a check helper: only a test's own body is read this way. Its oracle kind is exact-value,
+   in a check helper: only a test's own body is read this way.
+   `tokio::join!(..)` and `tokio::try_join!(..)` in a test's own body do not
+   refuse the assertions after them (#20595): both poll their operands and
+   yield the outputs. The file has to keep the `tokio` path as it does for
+   `tokio::spawn`. An operand that spells `return`, `break`, `continue` or
+   `yield`, or a `?` in an `async` block or a closure, refuses. Which output a compared name holds is not
+   followed, so an assertion on the outputs is no pin.
+   `tokio_test::assert_ready!(..)`, or the name imported from there, does not
+   refuse the assertions after it either. One around it is read when the whole
+   compared operand is `assert_ready!(task.poll())`, the other is a constant,
+   and `task` is bound once, to `tokio_test::task::spawn(f(..))`. Any other
+   operand that holds the macro refuses. Its oracle kind is exact-value,
    whole-object or `exact_error_variant`, on a line
    inside the test's own body (or borrowed from a check helper under
    rule 7), in a test without `#[should_panic]`. The
@@ -7427,7 +7438,17 @@ index (`[..1]`), `bytes`, `as_bytes`, `lines`, `split`, `find` and `rfind`. An
 index or a range past the end has no value, because it may panic on one version
 only. `get(&key)` looks up a key and is not read as a position.
 
-The tests are `crates/ripr/tests/part_read_21523.rs`.
+#### Branches that give one value at the boundary (#22524)
+
+`if n >= 5 { Some(n) } else { Some(5) }` returns `Some(5)` for 5 on either
+side of the changed comparison, so `assert_eq!(part(5), Some(5))` cannot notice
+the change and the finding reads `weakly_exposed`. The same holds for an array,
+whose `len` never depends on the branch, and for a local that the assertion
+reads twice (`let r = part(5); assert_eq!(r * r, 9)` with -3 and 3). When one
+read of the local hides the change and another shows it, as in
+`r.abs() + r`, the credit stays.
+
+The tests for both parts are `crates/ripr/tests/part_read_21523.rs`.
 
 ### An asserted operand that reads the owner's value through other code (#17872)
 
