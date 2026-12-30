@@ -1,0 +1,23 @@
+{
+  "id": "python_class_body_if_method_raising_branch_edited",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_class_body_if_method_raising_branch_edited",
+  "vector": "the raising version of a method whose working version the test runs",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

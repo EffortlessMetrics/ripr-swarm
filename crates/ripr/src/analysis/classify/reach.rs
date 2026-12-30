@@ -188,6 +188,31 @@ pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
         .iter()
         .find(|hop| owner_runs_through_language_dispatch(&hop.caller, index))?
         .caller;
+    trait_method_name_is_unshared(caller, index).then_some(caller.name.as_str())
+}
+
+/// [`chain_language_dispatch_caller`] for an owner whose helper chain holds no
+/// such caller (#20999): it stopped before any hop, or it climbs an ordinary
+/// caller, while `D::from_str` calls the changed `is_valid` on a local `D`, or
+/// two trait methods call it. The first established caller, in
+/// index order, that the language may dispatch to and whose name no other
+/// production trait impl shares.
+pub(in crate::analysis) fn unchained_language_dispatch_caller<'a>(
+    owner: &FunctionSummary,
+    index: &'a RustIndex,
+) -> Option<&'a str> {
+    super::helper_transfer::established_callers(owner, index)
+        .into_iter()
+        .find(|caller| {
+            owner_runs_through_language_dispatch(caller, index)
+                && trait_method_name_is_unshared(caller, index)
+        })
+        .map(|caller| caller.name.as_str())
+}
+
+/// Whether `caller`'s name belongs to fewer than two production trait impl
+/// methods, the #11719 bound [`chain_language_dispatch_caller`] describes.
+fn trait_method_name_is_unshared(caller: &FunctionSummary, index: &RustIndex) -> bool {
     let same_name_trait_impls = index
         .functions()
         .iter()
@@ -203,7 +228,7 @@ pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
                 })
         })
         .count();
-    (same_name_trait_impls < 2).then_some(caller.name.as_str())
+    same_name_trait_impls < 2
 }
 
 /// Whether a test could run `owner` without any indexed test body calling it
@@ -252,10 +277,9 @@ pub(in crate::analysis) fn owner_may_be_reached_unseen(
                 )
                 .sum::<usize>(),
         )
-        || index
-            .files()
-            .values()
-            .any(|file| file_includes_external_docs(file.data()))
+        || index.files().iter().any(|(path, file)| {
+            !index.external_docs_read.contains(path) && file_includes_external_docs(file.data())
+        })
 }
 
 /// Attributes that never make a function callable without a source naming
@@ -281,6 +305,13 @@ pub(super) fn owner_attribute_is_inert(path: &str) -> bool {
     INERT_OWNER_ATTRS.contains(&path)
 }
 
+/// Whether `file` is a build script or sits under a `bin` directory: a build
+/// or a subprocess runs such code without any source naming it.
+pub(in crate::analysis) fn file_is_a_program_entry(file: &std::path::Path) -> bool {
+    file.file_name().is_some_and(|name| name == "build.rs")
+        || file.components().any(|part| part.as_os_str() == "bin")
+}
+
 /// RIPR-SPEC-0219: whether a ruled-out owner may be reported as
 /// `(unreferenced in workspace)`. Stricter than
 /// [`owner_may_be_reached_unseen`], and fail closed: the owner's file was
@@ -296,25 +327,11 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
     if owner.name.is_empty() || owner.name == "main" {
         return false;
     }
-    let inert = |attr: &String| {
-        if attr.trim_start().starts_with("//") {
-            return true;
-        }
-        let inner = attr
-            .trim()
-            .trim_start_matches("#!")
-            .trim_start_matches('#')
-            .trim_start_matches('[')
-            .trim_start();
-        let name: String = inner
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
-            .collect();
-        INERT_OWNER_ATTRS.contains(&name.as_str())
-    };
-    if !owner.attrs.iter().all(inert) || !owner.impl_attrs.iter().all(inert) {
+    if !attributes_are_inert(owner) {
         return false;
     }
+    // `fn r#name` is called as `name(..)` too (#20755).
+    let name = owner.name.strip_prefix("r#").unwrap_or(&owner.name);
     let mut own_file_seen = false;
     for file in index.files().values() {
         let own_file = file.path == owner.file;
@@ -324,7 +341,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
                 return false;
             }
         }
-        if !file.source.contains(owner.name.as_str()) {
+        if !file.source.contains(name) {
             continue;
         }
         let mut signature_open = true;
@@ -342,12 +359,118 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
                 }
                 continue;
             }
-            if contains_word(line, &owner.name) {
+            if contains_word(line, name) {
                 return false;
             }
         }
     }
-    own_file_seen
+    own_file_seen && !skipped_source_names(index, name)
+}
+
+/// Whether a Rust file on disk that the index does not hold names `name`
+/// (#20863). Discovery skips some paths a `mod` still mounts
+/// (`src/generated.rs`, `src/fixtures/mod.rs`, a `// @generated` file, a
+/// linked source file), and the code there is compiled. The files are read as
+/// text, so one that names the function counts whether or not it is mounted,
+/// and an unreadable or oversized tree counts as naming it. An index with no
+/// recorded root (hand-built) has no disk to read, and a few-file view
+/// defers to its `uncalled_owner_vouch`.
+fn skipped_source_names(index: &RustIndex, name: &str) -> bool {
+    if index.uncalled_owner_vouch.is_some() {
+        return false;
+    }
+    let Some(root) = index.workspace_root.as_deref() else {
+        return false;
+    };
+    let skipped = index.skipped_rust_sources.get_or_init(|| {
+        crate::analysis::facts::skipped_sources::skipped_rust_sources(index, root)
+            .map(std::sync::Arc::from)
+    });
+    match skipped {
+        Some(sources) => any_source_names(sources, name),
+        None => true,
+    }
+}
+
+/// Whether a Rust file that discovery skips below `root` now names one of
+/// `owners`, functions a stored result calls uncalled, each given with the
+/// file that defines it (#20863). Such files are in no cache key, so a stored
+/// claim is read against the disk again before it is served.
+///
+/// No index is at hand here. The claim was true when stored, so no indexed
+/// file named an owner outside its own definition; the defining files are
+/// therefore the only indexed files a link could repeat with the name in
+/// them, and they stand in for the index. Without them a link to the
+/// defining file would reject the stored result on every load. Every other
+/// indexed file behind a link is read as skipped text here, which is
+/// harmless until it carries the walk past its bounds: then the doubt
+/// rejects the stored result on each load.
+pub(in crate::analysis) fn skipped_source_names_any(
+    owners: &[(&str, &std::path::Path)],
+    root: &std::path::Path,
+) -> bool {
+    if owners.is_empty() {
+        return false;
+    }
+    let mut index = RustIndex::default();
+    let files: std::collections::BTreeSet<&std::path::Path> = owners
+        .iter()
+        .map(|(_, file)| file.strip_prefix(root).unwrap_or(file))
+        .collect();
+    for file in files {
+        index.insert_file(file.to_path_buf(), Default::default(), false);
+    }
+    let Some(sources) = crate::analysis::facts::skipped_sources::skipped_rust_sources(&index, root)
+    else {
+        return true;
+    };
+    // One pass over the text, whatever the number of owners: a whole-word
+    // match is a maximal identifier run equal to the name.
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let words: std::collections::BTreeSet<&str> = sources
+        .iter()
+        .flat_map(|source| source.split(|c: char| !is_ident(c)))
+        .collect();
+    owners.iter().any(|(owner, _)| {
+        let name = owner.rsplit("::").next().unwrap_or(owner);
+        let name = name.strip_prefix("r#").unwrap_or(name);
+        // A Rust identifier may hold a character the split takes for a
+        // separator (a combining mark, U+00B7); such a name is never one
+        // of the words, so it is searched for the way the claim was made.
+        if name.chars().all(is_ident) {
+            words.contains(name)
+        } else {
+            any_source_names(&sources, name)
+        }
+    })
+}
+
+fn any_source_names(sources: &[String], name: &str) -> bool {
+    sources
+        .iter()
+        .any(|source| source.contains(name) && source.lines().any(|line| contains_word(line, name)))
+}
+
+/// Whether every attribute on `owner` and on its `impl` is one of
+/// [`INERT_OWNER_ATTRS`] or a comment.
+pub(super) fn attributes_are_inert(owner: &FunctionSummary) -> bool {
+    let inert = |attr: &String| {
+        if attr.trim_start().starts_with("//") {
+            return true;
+        }
+        let inner = attr
+            .trim()
+            .trim_start_matches("#!")
+            .trim_start_matches('#')
+            .trim_start_matches('[')
+            .trim_start();
+        let name: String = inner
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+            .collect();
+        INERT_OWNER_ATTRS.contains(&name.as_str())
+    };
+    owner.attrs.iter().all(inert) && owner.impl_attrs.iter().all(inert)
 }
 
 fn contains_word(line: &str, word: &str) -> bool {
@@ -422,27 +545,26 @@ impl UnseenReachNames {
         // hand-built facts) is parsed here. Those parses are independent and
         // run on the rayon pool; `build` can also be reached from a
         // classification worker (through a `OnceLock` init), where the scans
-        // run in line, as `memoize_many` does.
-        let external_docs = index
-            .files()
-            .values()
-            .any(|file| file.data().external_docs == Some(true))
-            || {
-                let unanswered: Vec<(&str, bool)> = index
-                    .files()
-                    .values()
-                    .filter(|file| file.data().external_docs.is_none())
-                    .map(|file| {
-                        (
-                            file.data().source.as_ref(),
-                            file.data().macro_candidates.is_some(),
-                        )
-                    })
-                    .collect();
-                includes_external_docs_many(&unanswered)
-                    .into_iter()
-                    .any(|includes| includes)
-            };
+        // run in line, as `memoize_many` does. Docs whose included files are
+        // among `sources` are read like any other text (#21271).
+        let external_docs = index.files().iter().any(|(path, file)| {
+            file.data().external_docs == Some(true) && !index.external_docs_read.contains(path)
+        }) || {
+            let unanswered: Vec<(&str, bool)> = index
+                .files()
+                .values()
+                .filter(|file| file.data().external_docs.is_none())
+                .map(|file| {
+                    (
+                        file.data().source.as_ref(),
+                        file.data().macro_candidates.is_some(),
+                    )
+                })
+                .collect();
+            includes_external_docs_many(&unanswered)
+                .into_iter()
+                .any(|includes| includes)
+        };
         // Each source's tallies are a pure function of its text, and one diff
         // run builds this struct over several overlapping indexes (admission,
         // main, each widened reach index), so the run scope scans each
@@ -562,15 +684,22 @@ impl UnseenReachNames {
     pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
         self.runs_through_language_dispatch(owner)
             || self.external_docs
-            || named_outside_own_body(
-                owner,
-                if is_established_free_function(owner) {
-                    self.named_free.get(&owner.name).copied()
-                } else {
-                    self.named.get(&owner.name).copied()
-                }
-                .unwrap_or(0),
-            )
+            || named_outside_own_body(owner, self.namings_of(owner))
+    }
+
+    /// How often sources name `owner` in a spelling that can denote it.
+    pub(super) fn namings_of(&self, owner: &FunctionSummary) -> usize {
+        if is_established_free_function(owner) {
+            self.named_free.get(&owner.name).copied()
+        } else {
+            self.named.get(&owner.name).copied()
+        }
+        .unwrap_or(0)
+    }
+
+    /// Whether some file pulls in docs the index did not read.
+    pub(super) fn reads_external_docs(&self) -> bool {
+        self.external_docs
     }
 }
 
@@ -1128,20 +1257,21 @@ pub(in crate::analysis) fn names_identifier_outside_fn_definition(
 }
 
 /// How many times `source` names `name` as a whole identifier outside a `fn`
-/// definition (see [`names_identifier_outside_fn_definition`]).
+/// definition (see [`names_identifier_outside_fn_definition`]), leaving out a
+/// comment that cannot run (see [`on_line_comment_that_cannot_run`]).
 fn count_identifier_outside_fn_definition(source: &str, name: &str) -> usize {
-    if name.is_empty() {
+    if name.is_empty() || !source.contains(name) {
         return 0;
     }
-    identifiers_outside_fn_definition(source)
-        .filter(|ident| *ident == name)
+    identifier_namings(source)
+        .filter(|(ident, _)| *ident == name)
         .count()
 }
 
 /// [`count_identifier_outside_fn_definition`] for the spellings that can
 /// reach `owner`: for an established free function only the namings of
 /// [`free_function_namings`] count, otherwise every naming does.
-fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
+pub(super) fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
     if !is_established_free_function(owner) {
         return count_identifier_outside_fn_definition(source, &owner.name);
     }
@@ -1385,15 +1515,20 @@ fn free_function_namings(source: &str) -> impl Iterator<Item = &str> {
     identifier_namings(source).filter_map(|(name, free)| free.then_some(name))
 }
 
-/// Classify each occurrence while its original byte offset is available.
+/// Classify each occurrence while its original byte offset is available. A
+/// mention in a comment that cannot run names no caller of any function
+/// (#19141, #21271), so it is left out.
 fn identifier_namings(source: &str) -> impl Iterator<Item = (&str, bool)> {
     let masked = mask_comments_and_strings(source);
-    identifiers_outside_fn_definition(source).map(move |ident| {
+    identifiers_outside_fn_definition(source).filter_map(move |ident| {
         let at = ident.as_ptr() as usize - source.as_ptr() as usize;
+        let in_code = masked.get(at..at + ident.len()) == Some(ident);
+        if !in_code && on_line_comment_that_cannot_run(source, at) {
+            return None;
+        }
         let free = super::related_tests::name_may_denote_free_function_at(source, at, ident)
-            && (masked.get(at..at + ident.len()) == Some(ident)
-                || reference_shaped_outside_code(source, at, ident));
-        (ident, free)
+            && (in_code || reference_shaped_outside_code(source, at, ident));
+        Some((ident, free))
     })
 }
 
@@ -1583,7 +1718,7 @@ fn invokes_macro_outside(
 /// identifier, then `!`, then an opening delimiter, with comments and
 /// whitespace between tokens skipped. The name is the identifier's whole
 /// text (a raw `r#cfg` keeps its prefix, so it matches no listed name), and
-/// the flag says whether `::` precedes it. Invocations inside another
+/// the flag says whether a `::` path precedes it. Invocations inside another
 /// macro's token tree are read too.
 fn lexed_macro_invocations(body: &str) -> impl Iterator<Item = (String, bool)> {
     use ra_ap_syntax::{SyntaxKind, T};
@@ -1608,11 +1743,15 @@ fn lexed_macro_invocations(body: &str) -> impl Iterator<Item = (String, bool)> {
             if !opens || *name_kind != SyntaxKind::IDENT {
                 return None;
             }
-            let qualified = at >= 2
-                && matches!(
-                    tokens[at - 2].0,
-                    T![::] | T![:] | T![#] | T![$] | T![.] | T![>]
-                );
+            // Inside another macro's arguments `::` arrives as two `:` tokens
+            // (`assert!(dep:: /* c */ cfg!(unix))`). One `:` is a field value
+            // or a type (`on: cfg!(unix)`), so it qualifies nothing (#21613).
+            let before = |back: usize| at.checked_sub(back).map(|at| tokens[at].0);
+            let qualified = match before(2) {
+                Some(T![:]) => before(3) == Some(T![:]),
+                Some(kind) => matches!(kind, T![::] | T![#] | T![$] | T![.]),
+                None => false,
+            };
             Some((name.clone(), qualified))
         })
         .collect();

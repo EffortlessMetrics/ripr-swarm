@@ -48,26 +48,32 @@ later command returned zero.
 
 ## Workspace linker temp redirect
 
-`.cargo/config.toml` in this repository force-redirects the linker temp
-variables `TEMP`, `TMP`, and `TMPDIR` into the workspace-relative `target/`
-directory (`force = true`; PR #397: keep MSVC linker temp files off a full
-system temp drive). An exported `TEMP`/`TMP` does not override it.
+`.cargo/config.toml` supplies workspace-relative `target/` fallbacks for
+`TEMP`, `TMP`, and `TMPDIR`. Supplied environment values take precedence. Agents
+and CI must create and select their owned temp directory before invoking Cargo;
+use the Bash or PowerShell setup in [focused local iteration](../TESTING.md#focused-local-iteration).
 
-In a fresh `git worktree add` checkout that builds with an isolated
-`CARGO_TARGET_DIR`, the workspace-local `target/` does not exist, and MSVC
-`link.exe` fails with `LNK1104: cannot open file '...\target\lnk{GUID}.tmp'`
-while linking the first build scripts — even though objects and `/OUT`
-correctly land in the isolated target. Create the directory before building;
-it is git-ignored and holds only transient linker temps:
+The former `force = true` policy (PR #397) kept MSVC linker files off a full
+system temp drive, but also overrode CI's leased temp directory and an agent's
+explicit selection. Raw Windows Cargo now honors inherited system temp paths.
+The managed setup retains off-system-drive behavior by explicitly setting all
+three variables to a prepared directory on the selected build volume.
+
+With a variable absent, its fallback still points at the checkout's `target/`.
+If an external `CARGO_TARGET_DIR` is selected without preparing that fallback,
+MSVC `link.exe` can fail with `LNK1104` naming `target/lnk*.tmp`. Prepare the
+owned temp environment, or create the fallback before building:
 
 ```bash
 mkdir <worktree>/target
 ```
 
-`ripr doctor --profile source-build` warns when this redirect is present and
-the workspace-local directory is absent (#5280).
+`ripr doctor --profile source-build` warns when an effective workspace-relative
+redirect selects an absent directory (#5280). An environment value selecting a
+different path suppresses the warning for a non-forced entry. The same missing
+configured path still warns, and a forced entry still wins.
 
-The same missing `target/` directory makes `std::env::temp_dir()` point at a
+An effective missing temp directory makes `std::env::temp_dir()` point at a
 path that does not exist. Tests that create scratch crates under `temp_dir()`
 must `create_dir_all` that root before an exclusive `create_dir` of the child;
 a bare `create_dir` fails with ENOENT and names no path (`agent_stub_compiles`,
@@ -175,11 +181,28 @@ using it as evidence. An empty or failed selector is not proof that nothing
 needs testing.
 
 On a host with less than 24 GiB of memory and more than one CPU, local
-`precommit` runs its Clippy and `covered_by` Cargo children with
+`precommit` runs its Clippy, `covered_by` and contract-test Cargo children with
 `CARGO_BUILD_JOBS=1` and says so; set `CARGO_BUILD_JOBS` yourself to override.
 In a 4-core, 15 GB container, whole-workspace Clippy was stopped by the memory
-limit at the default job count and once at two jobs (#13705).
+limit at the default job count and once at two jobs (#13705). A `covered_by`
+build or listing that selects only small `ripr` integration tests
+(`-p ripr --test …`, each at most 2 MiB with the files its root mounts) has one large unit and
+runs with up to four jobs instead on a host with at least 12 GiB
+(RIPR-SPEC-0280 Rule 8, #14201).
 `CARGO_INCREMENTAL=0` keeps `target/` from filling a small disk.
+
+On the same hosts `precommit` lints the `ripr` package in stages instead of
+one `clippy -p ripr --all-targets` call, whose lib-test unit reached 13.0 GB
+and was stopped in a 15 GB container (#14201). It lints every other target
+first, then the lib-test unit in four passes of about 10 to 10.6 GB that
+each hold about a quarter of the gated test source. Together the passes lint every
+file. A `dead_code`, `unused_imports` or `unused_macros` finding is set
+aside only when another pass that compiled the file shows the item in use;
+one the single-unit lint would report is meant to fail the run, and one that
+cannot be settled fails it. This is a local check with the limits listed in
+RIPR-SPEC-0280 Rule 11; hosted qualification lints the whole unit and
+decides. Set `RIPR_PRECOMMIT_WHOLE_CLIPPY=1` to run
+the single call instead (it needs the swap file below).
 
 ### Lib unit tests on a small host
 
@@ -246,14 +269,17 @@ PR-native continuation record's `Validation:` line (see
 
 | Hosted step | Local command | Notes |
 | --- | --- | --- |
-| fmt, policy, dependency/process/network, selected Clippy | `cargo xtask precommit` | Selects Clippy packages from the diff. `check-file-policy` builds test binaries to list `covered_by` tests only when the diff touches Rust source, a manifest, a workspace-wide Rust control file or `policy/`; otherwise the reports say the listing was not run (#13705). When it does build, a library unit-test selector (`cargo test -p <package> --lib <module path>`) is checked against source instead of building the library test target, and its row says `not_listed`. A selector for a package the diff cannot reach (nothing changed in its directory or in a file it compiles through `#[path]`/`include!`) is not built either; its row says `package_unreached_by_local_change` (#14201). Hosted `ci-policy` and `cargo xtask check-file-policy` always build and list. |
+| fmt, policy, dependency/process/network, selected Clippy | `cargo xtask precommit` | Selects Clippy packages from the diff. `check-file-policy` builds test binaries to list `covered_by` tests only when the diff touches Rust source, a manifest, a workspace-wide Rust control file or `policy/`; otherwise the reports say the listing was not run (#13705). When it does build, a library unit-test selector (`cargo test -p <package> --lib <module path>`) is checked against source instead of building the library test target, and its row says `not_listed`. A selector for a package the diff cannot reach (nothing changed in its directory or in a file it compiles through `#[path]`/`include!`) is not built either; its row says `package_unreached_by_local_change` (#14201). Standalone `ci-policy` and `cargo xtask check-file-policy` always build and list. |
+| Staged hosted Linux qualification inventory (#13705) | `ci-policy-native gate` and `ci-policy-native ripr` | The gate leaves packed RIPR selectors pending. The packed job runs `target/debug/xtask` after producer verification. Both summaries, the native job results and the exact plan must agree. Use `cargo xtask ci-policy` for full standalone policy. |
 | Evidence promotion honesty | `cargo xtask check-evidence-promotion-honesty` | Before push, `cargo xtask proof preflight` checks committed evidence against the selected target. Run the full gate when evidence promotion changes. Before requesting `merge-ready` for a corpus or analyzer schema change, run the [composed-PR currentness check](../MERGE_FLOW.md#installed-label-request-procedure). |
 | Strict all-features RIPR Clippy | `cargo clippy -p ripr --all-targets --all-features -- -D warnings` | Lints optional-feature code as well as type-checking it. The default workspace pass below retains disabled-feature branches. The hosted run has no separate `cargo check --workspace --all-targets` step; Strict Clippy builds the same units (#10341). |
 | Strict workspace Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | Hosted always runs the full workspace. |
 | Strict Rust-only ripr library Clippy | `cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings` | `cargo xtask precommit` runs it whenever it lints `ripr` (#19956); run it by hand after `check-fast`, which does not. It catches code used only by a preview language (#14263). The hosted run carries it in shard 2 of `rust-test-shards.yml`; routes that run tests in `rust-gates.yml` run it there. Library only: Rust-only test targets still warn. |
+| ripr contract tests (refusal next step, CLI reference) | `cargo test -p ripr --locked --no-fail-fast --test refusal_next_step --test cli_reference_doc` | `cargo xtask precommit` runs both in one Cargo invocation, after Clippy, when the change set touches `crates/ripr/src/`, `crates/ripr-contract/src/`, `policy/refusal-next-step.d/`, `crates/ripr/Cargo.toml`, `docs/CLI_REFERENCE.md` or either test file (#19956); other change sets record a skipped row in `precommit-v2.md`. They need a dev build of the `ripr` library and binary; Clippy's check build does not produce one, though the `covered_by` listing in `check-file-policy` usually has. A new error message without a next step fails `refusal_next_step`: add the cue, or drop fixed baseline lines with `RIPR_PRUNE_REFUSAL_BASELINE=1 cargo test -p ripr --test refusal_next_step`. A help-text change fails `cli_reference_doc`: regenerate with `RIPR_BLESS_CLI_REFERENCE=1 cargo test -p ripr --test cli_reference_doc`. `check-fast` and hosted `ci-policy` do not run them; the hosted run carries them in the test shards. |
 | Required Rust tests | `cargo nextest run -p <impacted package>` | Hosted runs `cargo nextest run --workspace --profile ci`. A `-p` run is focused proof, not that run; `cargo-nextest` may need installing, and `.config/nextest.toml` lists `--skip` filters for the slow LSP tests. Its default profile ends a hung test as a named `TIMEOUT` after ten minutes. |
 | Doctests | `cargo test --workspace --doc` | Nextest does not run doctests. |
 | Golden, fixture, verdict contracts | `cargo xtask goldens check-with-fixtures`, `cargo xtask verdict-corpus check-all` | The combined command runs both golden and fixture obligations from one evaluation and retains both reports. Run when output, fixtures or analysis change. `cargo xtask precommit` runs `goldens check` when the diff touches an output surface, a fixture expectation or production analysis source (#19956). |
+| Relocation indirect-owner list | `python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check` | Runs inside `precommit`, on [affected H previews](../MERGE_FLOW.md#native-h-admission-and-g-qualification) with the protected helper, and in G’s `ci-policy` (#19956). A new `#[path]` or `include!` of a published source file needs a row in `policy/relocation-indirect-owners.txt`. Use `--write` to regenerate it. Without `python3`, a local `precommit` says the check was not run. |
 | User-text plain-language gate | `cargo xtask check-user-text` | Runs inside `precommit` and the hosted gate (`--tree`). Run it with `main` fetched: a red `new path, 0 at the merge-base` on a new fixture golden is a dependency, not a fixture bug — see [PR automation](../PR_AUTOMATION.md#user-text-ordering-rule-for-new-fixture-goldens). |
 
 Do not report a row as passed unless it ran to a zero native exit status on the
@@ -433,7 +459,8 @@ refuse a different candidate input.
 
 The Windows job executes the production comparison and bless write functions
 with a controlled Python-verify output fixture, including all five golden
-surfaces and CHANGELOG. Two equivalent blesses must preserve bytes; a changed
+surfaces and the legacy CHANGELOG, and requires that no `bless-log/` entry
+was written. Two equivalent blesses must preserve bytes; a changed
 mixed plan and a missing destination must refuse before writes. The job exports
 those preserved files and a candidate-bound SHA-256 receipt. The dependent Linux
 job downloads that run's artifact, independently checks canonical bytes, then

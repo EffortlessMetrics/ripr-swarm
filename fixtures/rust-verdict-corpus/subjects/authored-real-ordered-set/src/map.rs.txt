@@ -1,0 +1,74 @@
+//! A map that keeps its entries in insertion order.
+
+use std::cmp::Ordering;
+
+/// Entries in insertion order, looked up by key.
+#[derive(Debug, Default)]
+pub struct OrderedMap<K, V> {
+    entries: Vec<(K, V)>,
+}
+
+/// The entries on one side of a selected entry.
+#[derive(Debug)]
+pub struct Side<'m, K, V> {
+    pub(crate) entries: &'m [(K, V)],
+}
+
+impl<'m, K, V> Side<'m, K, V> {
+    pub fn keys(&self) -> impl Iterator<Item = &'m K> {
+        self.entries.iter().map(|(key, _)| key)
+    }
+}
+
+impl<K: Eq, V> OrderedMap<K, V> {
+    pub fn new() -> Self {
+        Self { entries: Vec::new() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Adds `key`, or replaces its value and keeps its place.
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+        for (known, slot) in &mut self.entries {
+            if *known == key {
+                return Some(std::mem::replace(slot, value));
+            }
+        }
+        self.entries.push((key, value));
+        None
+    }
+
+    pub fn index_of(&self, key: &K) -> Option<usize> {
+        self.entries.iter().position(|(known, _)| known == key)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
+        self.entries.iter().map(|(key, _)| key)
+    }
+
+    /// Moves the `index`-th smallest entry to `index`, smaller ones before it.
+    pub fn select_nth_by<F>(&mut self, index: usize, mut compare: F) -> (Side<'_, K, V>, (&K, &V), Side<'_, K, V>)
+    where
+        F: FnMut(&K, &V, &K, &V) -> Ordering,
+    {
+        let (low, at, high) = self
+            .entries
+            .select_nth_unstable_by(index, |a, b| compare(&a.0, &a.1, &b.0, &b.1));
+        (Side { entries: low }, (&at.0, &at.1), Side { entries: high })
+    }
+
+    /// Like `select_nth_by`, ordered by the key that `sort_key` returns.
+    pub fn select_nth_by_key<Q, F>(&mut self, index: usize, mut sort_key: F) -> (Side<'_, K, V>, (&K, &V), Side<'_, K, V>)
+    where
+        Q: Ord,
+        F: FnMut(&K, &V) -> Q,
+    {
+        self.select_nth_by(index, |k1, v1, k2, v2| sort_key(k1, v1).cmp(&sort_key(k2, v2)))
+    }
+}

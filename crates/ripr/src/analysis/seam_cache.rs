@@ -134,7 +134,7 @@ impl ClassifiedCacheFamily {
 
 /// Every top-level cache directory ripr owns on disk, including retired families
 /// that older builds may still have written (#19764). Active writers remain
-/// listed only in [`CACHE_LAYER_NAMES`].
+/// listed only in the crate-private `CACHE_LAYER_NAMES`.
 pub fn cache_layer_names() -> &'static [&'static str] {
     static NAMES: OnceLock<&'static [&'static str]> = OnceLock::new();
     NAMES.get_or_init(|| {
@@ -1945,7 +1945,7 @@ type ClassifiedSeamsWithLimit = (Vec<ClassifiedSeam>, Option<CachedSeamLimitInfo
 fn read_classified_cache_file(path: &Path) -> std::io::Result<Vec<u8>> {
     let ceiling = classified_seam_cache_encoded_shard_ceiling_bytes()
         .unwrap_or(CLASSIFIED_SEAM_CACHE_ENCODED_SHARD_CEILING_BYTES);
-    let result = crate::bounded_input::read_with_limit(path, ceiling as u64);
+    let result = crate::bounded_input::read_cache_file_with_limit(path, ceiling as u64);
     #[cfg(test)]
     tests::record_classified_load(|work| work.reads_finished += 1);
     result
@@ -2476,7 +2476,7 @@ impl RepoCorpusFingerprintCache {
         fingerprint: &str,
     ) -> CorpusFingerprintLookup {
         let path = self.entry_path(fingerprint);
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::bounded_input::read_cache_file(&path) {
             Ok(bytes) => bytes,
             Err(_) => return CorpusFingerprintLookup::Missing,
         };
@@ -2522,7 +2522,7 @@ impl RepoCorpusFingerprintCache {
         if let Some(reason) = cache_store_dir_escape_reason(base, &self.dir) {
             return Err(reason);
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create corpus fingerprint cache dir failed: {err}"))?;
         let envelope = CorpusFingerprintEnvelope {
             payload_digest: None,
@@ -2672,7 +2672,8 @@ impl RepoModuleTreeScanCache {
         // An unparseable ceiling env falls back to the default ceiling.
         let ceiling =
             module_tree_scan_cache_max_bytes().unwrap_or(MODULE_TREE_SCAN_CACHE_MAX_BYTES);
-        let Ok(bytes) = crate::bounded_input::read_with_limit(self.entry_path(), ceiling as u64)
+        let Ok(bytes) =
+            crate::bounded_input::read_cache_file_with_limit(self.entry_path(), ceiling as u64)
         else {
             return BTreeMap::new();
         };
@@ -2696,7 +2697,7 @@ impl RepoModuleTreeScanCache {
         {
             return Err(reason);
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create module tree scan cache dir failed: {err}"))?;
         let envelope = ModuleTreeScanEnvelope {
             payload_digest: None,
@@ -3408,6 +3409,97 @@ pub(crate) fn cache_base_untrusted_reason(base: &Path) -> Option<String> {
     if !base.is_dir() {
         return None;
     }
+    let scoped = CACHE_BASE_ANSWERS.with(|answers| answers.borrow().clone());
+    let Some(answers) = scoped else {
+        return ask_git_about_cache_base(base);
+    };
+    // The ask is inside the lock so racing workers cannot all start the same
+    // Git process before the first answer is stored.
+    let mut answers = answers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(reason) = answers.get(base).cloned() {
+        return reason;
+    }
+    let reason = ask_git_about_cache_base(base);
+    answers.insert(base.to_path_buf(), reason.clone());
+    reason
+}
+
+type SharedCacheBaseAnswers = Arc<Mutex<HashMap<PathBuf, Option<String>>>>;
+
+thread_local! {
+    /// `Some` while [`with_one_answer_per_cache_base`] runs on this thread.
+    static CACHE_BASE_ANSWERS: std::cell::RefCell<Option<SharedCacheBaseAnswers>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The cache-base answers open on one thread, in a form a worker it spawns
+/// can install for the work it was handed. The scope itself stays owned by
+/// the caller and still closes when that caller's body returns.
+#[derive(Clone)]
+pub(crate) struct CacheBaseAnswerScope {
+    answers: Option<SharedCacheBaseAnswers>,
+}
+
+/// The scope open on this thread, or an empty one outside
+/// [`with_one_answer_per_cache_base`].
+pub(crate) fn current_cache_base_answer_scope() -> CacheBaseAnswerScope {
+    CacheBaseAnswerScope {
+        answers: CACHE_BASE_ANSWERS.with(|answers| answers.borrow().clone()),
+    }
+}
+
+/// Run `body` with `scope` installed on this thread, restoring whatever scope
+/// was here before. Parallel workers do not inherit thread-locals, so a pass
+/// that hands work to them captures [`current_cache_base_answer_scope`] first.
+pub(crate) fn with_cache_base_answer_scope<T>(
+    scope: &CacheBaseAnswerScope,
+    body: impl FnOnce() -> T,
+) -> T {
+    let Some(answers) = scope.answers.clone() else {
+        return body();
+    };
+    struct Restore(Option<SharedCacheBaseAnswers>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CACHE_BASE_ANSWERS.with(|answers| *answers.borrow_mut() = self.0.take());
+        }
+    }
+    let previous = CACHE_BASE_ANSWERS.with(|slot| slot.borrow_mut().replace(answers));
+    let _restore = Restore(previous);
+    body()
+}
+
+/// Run `body` with Git asked at most once per cache base in this scope.
+///
+/// A cache handle keeps its answer for its lifetime, but a pass that opens a
+/// handle per file asks again for each, at two Git processes or more every
+/// time. The answers are dropped when `body` returns, so a later run in the
+/// same process (the editor server) asks again. A nested call joins the open
+/// scope.
+pub(crate) fn with_one_answer_per_cache_base<T>(body: impl FnOnce() -> T) -> T {
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            CACHE_BASE_ANSWERS.with(|answers| answers.borrow_mut().take());
+        }
+    }
+    let opened = CACHE_BASE_ANSWERS.with(|answers| {
+        let mut answers = answers.borrow_mut();
+        let opened = answers.is_none();
+        if opened {
+            *answers = Some(Arc::new(Mutex::new(HashMap::new())));
+        }
+        opened
+    });
+    // `then`, not `then_some`: a guard built for a nested call would close
+    // the outer scope.
+    let _close = opened.then(|| Close);
+    body()
+}
+
+fn ask_git_about_cache_base(base: &Path) -> Option<String> {
     match crate::git::tracked_files_under(base) {
         Ok(false) => None,
         Ok(true) => Some(format!(
@@ -3684,7 +3776,7 @@ impl RepoFileFactCache {
             return CacheLoad::Miss;
         }
         let path = self.entry_path(key);
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::bounded_input::read_cache_file(&path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
             // A path component that is a file is a missing entry, not a
@@ -3779,7 +3871,7 @@ impl RepoFileFactCache {
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 continue;
             }
-            let bytes = match std::fs::read(&path) {
+            let bytes = match crate::bounded_input::read_cache_file(&path) {
                 Ok(bytes) => bytes,
                 Err(err) => {
                     problems.push(format!("{}: read failed: {err}", path.display()));
@@ -3833,7 +3925,7 @@ impl RepoFileFactCache {
                 message: message.clone(),
             });
         }
-        std::fs::create_dir_all(&self.dir).map_err(|err| FileFactStoreError {
+        crate::atomic_file::create_cache_dir_all(&self.dir).map_err(|err| FileFactStoreError {
             stage: FileFactStoreStage::CreateDir,
             message: format!("create file fact cache dir failed: {err}"),
         })?;
@@ -3973,7 +4065,7 @@ impl RepoSeamCountCache {
 
     pub(crate) fn load_counts(&self, key: &RepoSeamCacheKey) -> CacheLoad<SeamGripClassCounts> {
         let path = self.entry_path(key);
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::bounded_input::read_cache_file(&path) {
             Ok(b) => b,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
             Err(err) => {
@@ -3997,7 +4089,7 @@ impl RepoSeamCountCache {
         key: &RepoSeamCacheKey,
         counts: &SeamGripClassCounts,
     ) -> Result<(), String> {
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create count cache dir failed: {err}"))?;
         let envelope = CountCacheEnvelope::new(key.clone(), counts.clone());
         let bytes = codec::encode_counts(&envelope)?;
@@ -4122,7 +4214,7 @@ const FILE_FACT_HEADER_PREFIX_BYTES: u64 = 8 * 1024;
 fn read_file_fact_header(path: &Path) -> Option<FileFactCacheHeader> {
     use std::io::Read as _;
     let mut prefix = Vec::new();
-    std::fs::File::open(path)
+    crate::bounded_input::open_cache_file(path)
         .ok()?
         .take(FILE_FACT_HEADER_PREFIX_BYTES)
         .read_to_end(&mut prefix)
@@ -4130,7 +4222,10 @@ fn read_file_fact_header(path: &Path) -> Option<FileFactCacheHeader> {
     if let Some(header) = header_from_prefix(split_framed_header(&prefix)) {
         return Some(header);
     }
-    serde_json::from_slice(split_framed_header(&std::fs::read(path).ok()?)).ok()
+    serde_json::from_slice(split_framed_header(
+        &crate::bounded_input::read_cache_file(path).ok()?,
+    ))
+    .ok()
 }
 
 /// The body after a framed entry's digest line, without verifying it: the
@@ -4203,15 +4298,18 @@ impl KnownFilePaths {
         let identity_path = file_fact_identity_path(file);
         self.candidates.get(&identity_path).is_some_and(|entries| {
             entries.iter().any(|entry| {
-                std::fs::read(entry).ok().is_some_and(|bytes| {
-                    codec::decode_file_facts(&bytes).is_ok_and(|decoded| {
-                        let envelope = &decoded.envelope;
-                        envelope.file_fact_cache_schema_version == FILE_FACT_CACHE_SCHEMA_VERSION
-                            && envelope.analyzer_version == identity
-                            && file_fact_paths_equal(&envelope.file_path, file)
-                            && decoded.digest_matches
+                crate::bounded_input::read_cache_file(entry)
+                    .ok()
+                    .is_some_and(|bytes| {
+                        codec::decode_file_facts(&bytes).is_ok_and(|decoded| {
+                            let envelope = &decoded.envelope;
+                            envelope.file_fact_cache_schema_version
+                                == FILE_FACT_CACHE_SCHEMA_VERSION
+                                && envelope.analyzer_version == identity
+                                && file_fact_paths_equal(&envelope.file_path, file)
+                                && decoded.digest_matches
+                        })
                     })
-                })
             })
         })
     }
@@ -5399,8 +5497,10 @@ fn read_workspace_input(path: &Path, lock: bool) -> Vec<u8> {
         MAX_WORKSPACE_MANIFEST_BYTES
     };
     match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => crate::bounded_input::read_with_limit(path, limit)
-            .unwrap_or_else(|_| b"<workspace input unreadable>".to_vec()),
+        Ok(metadata) if metadata.is_file() => {
+            crate::bounded_input::read_cache_file_with_limit(path, limit)
+                .unwrap_or_else(|_| b"<workspace input unreadable>".to_vec())
+        }
         Ok(metadata) if metadata.file_type().is_symlink() => {
             b"<workspace input is a symbolic link>".to_vec()
         }
@@ -5527,6 +5627,9 @@ mod tests;
 
 #[cfg(test)]
 mod generation_transition_tests;
+
+#[cfg(test)]
+mod key_match_tests;
 
 /// #7047: after a successful file-fact store, prune sibling schema directories
 /// that this build can never serve. Kept at the end of the file so the tests

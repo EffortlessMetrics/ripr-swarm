@@ -43,6 +43,21 @@ export function missingRepairQueueLeadLine(relativePath: string): string {
   return `Repair queue: no saved gap report yet (${relativePath}). This is optional; ripr diagnostics, hover and code actions work without it.`;
 }
 
+/**
+ * The Show Status line for a server that has no analysis snapshot yet
+ * (#18817 finding 4). While the first analysis is queued or running, it says
+ * so instead of asking for a save; otherwise it names the two ways to start
+ * one, with the same file wording as the status bar next step, because the
+ * workspace may be Python, TypeScript or JavaScript. `analysisInProgress` is the editor's own typed
+ * status (queued, running or still starting), not a guess from this line.
+ */
+export function noSnapshotWorkspaceStatusLine(analysisInProgress: boolean, refreshCommandTitle: string): string {
+  if (analysisInProgress) {
+    return 'ripr workspace status: No results yet. The first analysis is still running; results appear when it finishes.';
+  }
+  return `ripr workspace status: No analysis yet. Open or save a Rust or enabled preview-language file, or run ${refreshCommandTitle}, to start one.`;
+}
+
 export interface TopLimitationFields {
   status?: string;
   category?: string;
