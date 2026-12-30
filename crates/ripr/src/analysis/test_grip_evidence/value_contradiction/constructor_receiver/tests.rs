@@ -398,6 +398,8 @@ fn a_newly_ok_from_str_arm_does_not_hide_co_changed_size() -> Result<(), String>
 
 const SIZE_COCHANGE_LIB: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 10\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(4)),\n            _ => Err(()),\n        }\n    }\n}\n";
 
+const SIZE_STR_PARSE_LIB: &str = "use std::str::FromStr;\n\npub enum Bad {}\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, Bad> {\n        s.parse()\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 10\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(4)),\n            _ => Err(()),\n        }\n    }\n}\n";
+
 const SIZE_COCHANGE_BASELINE: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 20\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(2)),\n            _ => Err(()),\n        }\n    }\n}\n";
 
 #[test]
@@ -475,6 +477,25 @@ fn co_changed_from_str_parse_receiver_hides_changed_size_through_a_let_binding()
         ),
         Some(InvisibilityReason::SameValueAtEveryAssertedInput),
         "{body}"
+    );
+    Ok(())
+}
+
+#[test]
+fn str_parse_body_delegates_parse_to_from_str() -> Result<(), String> {
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), SIZE_STR_PARSE_LIB)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "size")
+        .ok_or("owner")?;
+    let constructors =
+        ReceiverConstructors::beside_owner(SIZE_STR_PARSE_LIB, owner).ok_or("constructors")?;
+    assert_eq!(
+        constructors.delegates.get("parse").map(String::as_str),
+        Some("from_str")
     );
     Ok(())
 }

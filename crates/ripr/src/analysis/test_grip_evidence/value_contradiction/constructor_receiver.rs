@@ -279,8 +279,10 @@ impl ReceiverConstructors {
             if constructors.contains_key(&name) {
                 continue;
             }
-            if let Some(target) = delegation_target(function, self_type)
-                && constructors.contains_key(&target)
+            if let Some(target) = delegation_target(function, self_type).or_else(|| {
+                str_parse_delegation_target(function, self_type)
+                    .filter(|_| constructors.contains_key("from_str"))
+            }) && constructors.contains_key(&target)
             {
                 delegates.insert(name, target);
             }
@@ -747,6 +749,53 @@ fn delegation_target(function: &ast::Fn, self_type: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// A sole-parameter fn whose whole body is `param.parse()` with a
+/// `Result<Self, _>` or `Result<Type, _>` return type (#22396).
+fn str_parse_delegation_target(function: &ast::Fn, self_type: &str) -> Option<String> {
+    let param_list = function.param_list()?;
+    if param_list.self_param().is_some()
+        || function.generic_param_list().is_some()
+        || function.attrs().next().is_some()
+    {
+        return None;
+    }
+    let parameters: Vec<String> = param_list
+        .params()
+        .filter_map(|param| plain_binding_name(&param.pat()?))
+        .collect();
+    if parameters.len() != 1 {
+        return None;
+    }
+    let body = function.body()?;
+    if body.statements().next().is_some() {
+        return None;
+    }
+    let ast::Expr::MethodCallExpr(call) = body.tail_expr()? else {
+        return None;
+    };
+    if call.name_ref()?.text() != "parse" {
+        return None;
+    }
+    if call
+        .arg_list()
+        .is_some_and(|list| list.args().next().is_some())
+    {
+        return None;
+    }
+    let ast::Expr::PathExpr(receiver) = call.receiver()? else {
+        return None;
+    };
+    if receiver.path()?.segment()?.syntax().text() != parameters[0].as_str() {
+        return None;
+    }
+    let ret = function.ret_type()?.ty()?;
+    let ret = ret.syntax().text().to_string().replace(' ', "");
+    if !(ret.contains(&format!("Result<Self,")) || ret.contains(&format!("Result<{self_type},"))) {
+        return None;
+    }
+    Some("from_str".to_string())
 }
 
 /// The name `pattern` binds when it is one plain identifier: no `mut`, no

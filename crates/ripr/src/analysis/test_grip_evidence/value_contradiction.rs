@@ -2105,6 +2105,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             &read_tests,
             owner_has_other_callers,
             constructors,
+            constructors_baseline,
             index,
         ) {
             RangeChangeVisibility::ExactInputSeparates(call) => {

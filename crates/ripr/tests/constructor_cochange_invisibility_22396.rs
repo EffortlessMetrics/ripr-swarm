@@ -11,6 +11,8 @@ const MANIFEST: &str =
 
 const LIB: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\npub mod demo {\n    pub use super::Size;\n}\n\nimpl Size {\n    pub fn new(n: u32) -> Self {\n        Self(n * 4)\n    }\n\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 10\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(4)),\n            _ => Err(()),\n        }\n    }\n}\n";
 
+const LIB_STR_PARSE: &str = "use std::str::FromStr;\n\npub enum Bad {}\n\npub struct Size(u32);\n\npub mod demo {\n    pub use super::Size;\n}\n\nimpl Size {\n    pub fn new(n: u32) -> Self {\n        Self(n * 4)\n    }\n\n    pub fn parse(s: &str) -> Result<Self, Bad> {\n        s.parse()\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 10\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(4)),\n            _ => Err(()),\n        }\n    }\n}\n";
+
 /// One unified hunk over the whole file, mapping each 1-based `line` from `old`
 /// text to the corresponding line in `new_source`.
 fn whole_file_diff(path: &str, new_source: &str, edits: &[(usize, &str)]) -> String {
@@ -37,6 +39,17 @@ fn from_str_cochange_diff(new_source: &str) -> String {
         &[
             (19, "        self.0 * 20"),
             (27, "            \"m\" => Ok(Self(2)),"),
+        ],
+    )
+}
+
+fn from_str_cochange_diff_str_parse(new_source: &str) -> String {
+    whole_file_diff(
+        "src/lib.rs",
+        new_source,
+        &[
+            (21, "        self.0 * 20"),
+            (29, "            \"m\" => Ok(Self(2)),"),
         ],
     )
 }
@@ -174,6 +187,19 @@ fn a_co_changed_from_str_parse_receiver_hides_the_changed_size_line_on_a_qualifi
 -> Result<(), String> {
     let test = "use cochange::demo;\n\n#[test]\nfn pinned() {\n    assert_eq!(demo::Size::parse(\"m\").unwrap().size(), 40);\n}\n";
     let finding = size_finding(LIB, &from_str_cochange_diff(LIB), test)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(infect_withholds_exposure(&finding));
+    Ok(())
+}
+
+#[test]
+fn a_co_changed_str_parse_receiver_hides_the_changed_size_line() -> Result<(), String> {
+    let test = "use cochange::Size;\n\n#[test]\nfn pinned() {\n    assert_eq!(Size::parse(\"m\").unwrap().size(), 40);\n}\n";
+    let finding = size_finding(
+        LIB_STR_PARSE,
+        &from_str_cochange_diff_str_parse(LIB_STR_PARSE),
+        test,
+    )?;
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
     assert!(infect_withholds_exposure(&finding));
     Ok(())
