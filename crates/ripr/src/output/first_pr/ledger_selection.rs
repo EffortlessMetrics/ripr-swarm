@@ -240,7 +240,17 @@ pub(super) fn select_from_gap_ledger(
                 shell_arg(&options.command_root()),
                 shell_arg(&options.base)
             ));
-            if options.preview_change == PreviewChange::BesideRust {
+            // A ledger an earlier Rust run left behind did not read a
+            // preview-only change either.
+            let unread_code = match options.preview_change {
+                PreviewChange::None => false,
+                PreviewChange::BesideRust => true,
+                PreviewChange::Only => {
+                    string_path(gap_ledger, &["inputs", "source_kind"]).as_deref()
+                        != Some("check_output")
+                }
+            };
+            if unread_code {
                 reason.push_str(
                     " This report read only the Rust files: the changed Python, TypeScript or JavaScript code is listed by that `ripr check` command alone.",
                 );

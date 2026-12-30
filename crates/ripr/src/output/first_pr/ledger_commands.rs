@@ -221,7 +221,9 @@ pub(super) fn changed_preview_code(root: &Path, base: &str, head: &str) -> Previ
         "--no-ext-diff",
         "--no-renames",
         "--relative",
+        "--end-of-options",
         &format!("{base}...{head}"),
+        "--",
     ]);
     let Ok(output) = run_git(root, &args) else {
         return PreviewChange::None;

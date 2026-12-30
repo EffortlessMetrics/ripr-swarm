@@ -1000,3 +1000,60 @@ fn a_change_the_rust_report_covers_keeps_the_rust_route() -> Result<(), String> 
     }
     Ok(())
 }
+
+#[test]
+#[cfg(feature = "lang-python")]
+fn a_rust_ledger_left_behind_says_it_did_not_read_a_python_only_change() -> Result<(), String> {
+    let root = rust_and_python_repo("py-old-rust-ledger")?;
+    git(&root, &["checkout", "-q", "-b", "rust", "main"])?;
+    fs::write(root.join("src/lib.rs"), format!("// A note.\n{BASE_SRC}"))
+        .map_err(|err| err.to_string())?;
+    git(&root, &["commit", "-q", "-am", "rust note"])?;
+    let rust = ripr(&root, &["first-pr", "--base", "main", "--run-chain"])?;
+    assert!(rust.status.success(), "{}", stdout_of(&rust));
+    assert!(
+        !packet(&root)?
+            .to_string()
+            .contains("read only the Rust files")
+    );
+
+    git(&root, &["checkout", "-q", "-"])?;
+    let output = ripr(&root, &["first-pr", "--base", "main"])?;
+    let packet = packet(&root)?;
+    assert_eq!(packet["selected"]["state"], "no_action", "{packet}");
+    assert!(
+        packet
+            .to_string()
+            .contains("This report read only the Rust files"),
+        "{}{packet}",
+        stdout_of(&output)
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "lang-python")]
+fn a_base_spelled_like_an_option_is_read_as_a_revision() -> Result<(), String> {
+    let root = rust_and_python_repo("option-base")?;
+    let names = || -> Result<Vec<String>, String> {
+        let mut names = fs::read_dir(&root)
+            .map_err(|err| err.to_string())?
+            .map(|entry| {
+                entry
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .map_err(|err| err.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        names.retain(|name| name != "target");
+        names.sort();
+        Ok(names)
+    };
+    let before = names()?;
+    for extra in [&[][..], &["--run-chain"][..]] {
+        let mut args = vec!["first-pr", "--base=--output=named", "--head", "HEAD"];
+        args.extend_from_slice(extra);
+        ripr(&root, &args)?;
+        assert_eq!(names()?, before, "{args:?}");
+    }
+    Ok(())
+}
