@@ -1,0 +1,20 @@
+{
+  "id": "python_guard_negated_group_true_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_guard_negated_group_true_control",
+  "vector": "negated_group_true_for_an_input_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

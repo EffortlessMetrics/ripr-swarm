@@ -9,9 +9,10 @@ Issue: #19011
 A private `count(text, depth)` declares `const MAX_ITEMS: usize = 3;` and
 reads it in a branch condition (`if depth + 1 == MAX_ITEMS`). The only test is
 an integration test in `tests/req.rs` that calls the public `Req::parse`,
-which calls `count`. The test file imports the crate with a glob
-(`use reqs::*;`), so the spelled associated-function entry of RIPR-SPEC-0159
-(#5334) cannot bind `Req` to the library type and the path stays unresolved.
+which calls `count`. The test file names the type through an alias
+(`type Request = reqs::Req;`), which the spelled associated-function entry of
+RIPR-SPEC-0159 (#5334) does not follow, so the path stays unresolved. (A glob
+`use reqs::*;` binds the type since #21301.)
 The diff changes the constant to `4`.
 
 ## When
@@ -38,12 +39,12 @@ probe:src_lib.rs:static_unknown:d155b675 -> static_unknown
 
 Re-bless this fixture on Linux when the classifier wording or the digest changes:
 `cargo xtask goldens bless rust_const_branch_reader_transitive_limit --reason "RIPR-SPEC-0114:
-<reviewed change>"`, which records the reason in this fixture's `expected/CHANGELOG.md`.
+<reviewed change>"`, which records the reason in a new file under this fixture's `expected/bless-log/`.
 
 ## Must Not
 
 - Change the class from `static_unknown`, relate the witness test, or add
-  reach credit while the import is a glob. With a named `use reqs::Req;` the
+  reach credit while the type is an alias. With `use reqs::Req;` or a glob the
   associated-function entry relates the test (true reach: it runs `count`);
   that positive shape is pinned in
   `crates/ripr/tests/assoc_fn_entry_chain_reach.rs`, not here.

@@ -121,7 +121,7 @@ pub(crate) fn why_not_actionable(file: &Path, condition: &str) -> Option<String>
 /// Any quoted relative path that resolves to the file counts, with or
 /// without its extension, so a load this pass cannot rule out keeps the
 /// file's reading.
-fn loaded_by_another_file(normalized: &str, sources: &HashMap<PathBuf, String>) -> bool {
+pub(super) fn loaded_by_another_file(normalized: &str, sources: &HashMap<PathBuf, String>) -> bool {
     let file_name = normalized.rsplit('/').next().unwrap_or(normalized);
     let stem = file_name
         .rsplit_once('.')
@@ -190,9 +190,16 @@ fn opinion(selection: &Selection, in_package: &str) -> Option<Opinion> {
     }
 }
 
+/// Node passes this path to the test subprocess without a leading
+/// `./`. A leading hyphen then introduces an option, even if the parent
+/// command selected the file explicitly (#21728).
+pub(super) fn runnable_path(relative: &str) -> bool {
+    !relative.starts_with('-')
+}
+
 /// Node's default `--test` patterns, for any JavaScript or TypeScript
 /// extension (TypeScript files join them when type stripping is on).
-fn default_selects(in_package: &str) -> bool {
+pub(super) fn default_selects(in_package: &str) -> bool {
     let mut segments: Vec<&str> = in_package.split('/').collect();
     let Some(file_name) = segments.pop() else {
         return false;

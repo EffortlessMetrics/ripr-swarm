@@ -2987,10 +2987,24 @@ impl FlowEffectKind {
         ),
     ];
 
+    /// `text` is the expression as written; matching ignores ASCII case.
+    ///
+    /// A needle that starts with a name (`config.`, `log::`, `info!(`)
+    /// must start a name segment (#20534): `config.`, `app_config.` and
+    /// `appConfig.` count, `reconfig.` does not. A needle that starts with
+    /// `.` is an exact method spelling. Whether `.store(` is called on a
+    /// repository or on an unrelated type cannot be read from the text, so
+    /// it still selects the sink kind; the kind labels the effect and does
+    /// not by itself credit a test.
     fn from_text(text: &str) -> Option<Self> {
+        let lowered = text.to_ascii_lowercase();
         Self::RULES
             .iter()
-            .find(|(_, needles)| needles.iter().any(|needle| text.contains(needle)))
+            .find(|(_, needles)| {
+                needles
+                    .iter()
+                    .any(|needle| needle_starts_a_name_segment(text, &lowered, needle))
+            })
             .map(|(kind, _)| *kind)
     }
 
@@ -3005,9 +3019,28 @@ impl FlowEffectKind {
     }
 }
 
+/// Whether lower-case `needle` occurs in `text` (whose ASCII-lowered form is
+/// `lowered`) at a place where its leading name begins a name segment: at
+/// the start, after a non-alphanumeric character, or at a lower-to-upper
+/// case step. A needle that does not begin with a name matches anywhere.
+fn needle_starts_a_name_segment(text: &str, lowered: &str, needle: &str) -> bool {
+    if !needle.starts_with(|ch: char| ch.is_ascii_alphanumeric()) {
+        return lowered.contains(needle);
+    }
+    lowered.match_indices(needle).any(|(at, _)| {
+        let Some(previous) = text.get(..at).and_then(|head| head.chars().next_back()) else {
+            return true;
+        };
+        if !previous.is_alphanumeric() {
+            return true;
+        }
+        let first = text.get(at..).and_then(|tail| tail.chars().next());
+        !previous.is_uppercase() && first.is_some_and(char::is_uppercase)
+    })
+}
+
 fn effect_sink_kind(text: &str) -> FlowSinkKind {
-    let normalized = text.to_ascii_lowercase();
-    FlowEffectKind::from_text(&normalized)
+    FlowEffectKind::from_text(text)
         .map(FlowEffectKind::sink_kind)
         .unwrap_or(FlowSinkKind::CallEffect)
 }
@@ -3284,12 +3317,32 @@ fn result_error_text(text: &str) -> String {
 }
 
 fn return_sink_text(text: &str) -> String {
-    text.trim()
+    without_trailing_comment(text)
+        .trim()
         .trim_start_matches("return ")
         .trim_end_matches(';')
         .trim_end_matches(',')
         .trim()
         .to_string()
+}
+
+/// `text` without a comment that ends it (`Some(0) // note`,
+/// `Some(0) /* note */`). Return facts keep the whole source line, so a
+/// trailing comment would otherwise become part of the sink's identity and
+/// no witness of the returned expression could match it. Comment markers
+/// inside a string or char literal are not comments: the cut is made only
+/// where the masked text ends and a real comment starts.
+fn without_trailing_comment(text: &str) -> &str {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let code_end = masked.trim_end().len();
+    match text.get(code_end..) {
+        Some(rest)
+            if rest.trim_start().starts_with("//") || rest.trim_start().starts_with("/*") =>
+        {
+            &text[..code_end]
+        }
+        _ => text,
+    }
 }
 
 fn call_effect_text(text: &str) -> String {
