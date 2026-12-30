@@ -116,6 +116,8 @@ mod typescript_module_siblings_witnesses;
 mod typescript_module_string_read;
 #[path = "typescript_monorepo_package_alias.rs"]
 mod typescript_monorepo_package_alias;
+#[path = "typescript_mounted_component.rs"]
+mod typescript_mounted_component;
 #[path = "typescript_multiline_object_sibling_field.rs"]
 mod typescript_multiline_object_sibling_field;
 #[path = "typescript_named_object_calls.rs"]

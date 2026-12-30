@@ -629,6 +629,7 @@ test = [
   { name = "typescript_module_siblings_witnesses", path = "tests/typescript_module_siblings_witnesses.rs", test = false },
   { name = "typescript_module_string_read", path = "tests/typescript_module_string_read.rs", test = false },
   { name = "typescript_monorepo_package_alias", path = "tests/typescript_monorepo_package_alias.rs", test = false },
+  { name = "typescript_mounted_component", path = "tests/typescript_mounted_component.rs", test = false },
   { name = "typescript_multiline_object_sibling_field", path = "tests/typescript_multiline_object_sibling_field.rs", test = false },
   { name = "typescript_named_object_calls", path = "tests/typescript_named_object_calls.rs", test = false },
   { name = "typescript_namespace_member_chain", path = "tests/typescript_namespace_member_chain.rs", test = false },
