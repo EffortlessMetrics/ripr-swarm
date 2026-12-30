@@ -2326,6 +2326,24 @@ const RUNNER_EXPECT_MODULES: [&str; 4] =
     ["vitest", "@jest/globals", "@playwright/test", "bun:test"];
 
 impl TypeScriptAssertionBindings {
+    /// The file's own names for assertion APIs, beyond the usual ones.
+    pub(crate) fn assertion_names(&self) -> Vec<&str> {
+        self.assert_objects
+            .iter()
+            .map(|(name, _, _)| name)
+            .chain(self.assert_methods.iter().map(|(name, _, _)| name))
+            .chain(&self.chai_expects)
+            .chain(&self.chai_modules)
+            .chain(&self.runner_expects)
+            .chain(&self.vitest_expects)
+            .chain(&self.vitest_for_context)
+            .chain(&self.ava_like_receiver)
+            .chain(&self.fast_check_namespace)
+            .chain(&self.fast_check_assert_locals)
+            .map(String::as_str)
+            .collect()
+    }
+
     /// Collect the assertion-library bindings of a file from its extracted
     /// `imports` plus top-level `require('<module>').<member>` declarations
     /// (`const expect = require('chai').expect`), which the import extractor
