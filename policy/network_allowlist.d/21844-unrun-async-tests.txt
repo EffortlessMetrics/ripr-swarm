@@ -1,0 +1,6 @@
+crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies.rs|fetch(|1|python-preview|#21844: a doc comment that names an example test method; it opens no connection.
+crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs|fetch(|6|python-preview|#21844: Python source text of the unit tests; it opens no connection.
+fixtures/python_async_test_in_isolated_testcase/input/fetching.py|fetch(|1|python-preview|#21844: the fixture's own local async function; it opens no connection.
+fixtures/python_async_test_in_isolated_testcase/input/tests/test_fetching.py|fetch(|2|python-preview|#21844: calls the fixture's own local async function; it opens no connection.
+fixtures/python_async_test_in_plain_testcase/input/fetching.py|fetch(|1|python-preview|#21844: the fixture's own local async function; it opens no connection.
+fixtures/python_async_test_in_plain_testcase/input/tests/test_fetching.py|fetch(|2|python-preview|#21844: calls the fixture's own local async function; it opens no connection.

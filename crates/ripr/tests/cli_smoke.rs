@@ -39,6 +39,9 @@ mod artifact_mode_precedence;
 #[path = "cli_smoke/baseline_path_values.rs"]
 mod baseline_path_values;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/baseline_whole_check.rs"]
+mod baseline_whole_check;
+#[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/binary_alias_authority.rs"]
 mod binary_alias_authority;
 #[path = "../src/build_commit_record.rs"]
@@ -237,6 +240,8 @@ mod related_test_miss;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/repair_orderfile.rs"]
 mod repair_orderfile;
+#[path = "cli_smoke/repo_growth_work.rs"]
+mod repo_growth_work;
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/requested_scope_complete.rs"]
 mod requested_scope_complete;
@@ -998,7 +1003,18 @@ fn unique_temp_workspace(label: &str) -> PathBuf {
         .unwrap_or(0);
     let pid = std::process::id();
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+    checkout_temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+}
+
+/// The checkout's `target/`, where these fixtures have always been created.
+/// They read the enclosing checkout: doctor needs a Git work tree above the
+/// root, and the repair commands look for one. Cargo now honours a caller's
+/// own temp directory (#13964), which can sit outside every Git work tree,
+/// so the fixtures name this directory instead of inheriting the placement.
+fn checkout_temp_dir() -> PathBuf {
+    let dir = workspace_root().join("target");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// A copy of a committed fixture under its own configuration boundary.
@@ -4881,6 +4897,86 @@ fn gate_evaluate_exception_policy_missing_ledger_is_config_error() -> Result<(),
     Ok(())
 }
 
+/// #21197: `status = "final"` turns final enforcement on. A capitalized or
+/// misspelled value used to load as a ledger that is not final, so the run
+/// exited 0 with the exception still active. It is now a config error that
+/// names the value; `final` still blocks and `active` still passes.
+#[test]
+fn gate_evaluate_exception_policy_unsupported_status_is_config_error() -> Result<(), String> {
+    for (status, expected_exit) in [
+        ("final", Some(3)),
+        ("active", Some(0)),
+        ("Final", Some(2)),
+        ("finall", Some(2)),
+        ("final ", Some(2)),
+        ("", Some(2)),
+    ] {
+        let dir = unique_temp_workspace("gate-exception-status");
+        std::fs::create_dir_all(&dir).map_err(|err| format!("mkdir {}: {err}", dir.display()))?;
+        let guidance = dir.join("comments.json");
+        std::fs::write(&guidance, SMOKE_PR_GUIDANCE_JSON)
+            .map_err(|err| format!("write guidance: {err}"))?;
+        let ledger = write_exception_ledger(&dir, "9999-01-01", "9999-12-31")?;
+        let text = std::fs::read_to_string(&ledger).map_err(|err| format!("read ledger: {err}"))?;
+        let header = "status = \"active\"";
+        if text.matches(header).count() != 1 {
+            return Err(format!("fixture ledger lost its status header: {text}"));
+        }
+        std::fs::write(
+            &ledger,
+            text.replace(header, &format!("status = \"{status}\"")),
+        )
+        .map_err(|err| format!("write ledger: {err}"))?;
+        let out = dir.join("gate-decision.json");
+
+        let output = run_ripr(&[
+            "gate",
+            "evaluate",
+            "--pr-guidance",
+            &guidance.display().to_string(),
+            "--exception-policy",
+            &ledger.display().to_string(),
+            "--out",
+            &out.display().to_string(),
+        ]);
+        assert_eq!(
+            output.status.code(),
+            expected_exit,
+            "status {status:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let decision = std::fs::read_to_string(&out).map_err(|err| format!("read out: {err}"))?;
+        let value: serde_json::Value = serde_json::from_str(&decision)
+            .map_err(|err| format!("gate decision should parse: {err}\n{decision}"))?;
+        match expected_exit {
+            Some(2) => {
+                assert_eq!(value["status"], "config_error", "status {status:?}");
+                assert!(
+                    decision.contains(&format!(
+                        "status = `{status}` is not supported (expected `active` or `final`)"
+                    )),
+                    "status {status:?}: {decision}"
+                );
+            }
+            Some(3) => {
+                assert_eq!(value["status"], "blocked", "status {status:?}");
+                assert_eq!(
+                    value["exception_policy"]["ledger_status"], "final",
+                    "{decision}"
+                );
+            }
+            _ => {
+                assert_eq!(
+                    value["exception_policy"]["ledger_status"], "active",
+                    "{decision}"
+                );
+                assert_eq!(value["exception_policy"]["active_count"], 1, "{decision}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn gate_evaluate_complete_gap_ledger_blocks_only_in_explicit_blocking_mode() -> Result<(), String> {
     let dir = unique_temp_workspace("gate-gap-ledger-cli-blocking");
@@ -6953,8 +7049,13 @@ fn hang_finished_marker(shim_dir: &std::path::Path) -> PathBuf {
 
 #[cfg(unix)]
 fn hanging_git_script(shim_dir: &std::path::Path) -> String {
+    // The sleep holds none of the shim's pipes. Stopping the shim then ends
+    // the call at once; a sleep that inherited the pipes would outlive the
+    // shim and keep each of the run's Git calls open for the output drain
+    // as well (#21157). The marker is still written only if the shim lives
+    // through the whole sleep.
     format!(
-        "#!/bin/sh\nsleep 60\ntouch '{}'\n",
+        "#!/bin/sh\nsleep 60 </dev/null >/dev/null 2>&1\ntouch '{}'\n",
         hang_finished_marker(shim_dir).display()
     )
 }
@@ -15846,6 +15947,38 @@ fn doctor_source_build_preflight_warns_on_linker_temp_redirect() -> Result<(), S
         "a present workspace target must resolve the advisory"
     );
 
+    // Doctor runs from this test's directory, not from the workspace. The
+    // local build resolves an inherited relative TMP from the workspace, so
+    // it selects the workspace target once that is missing again (#13964).
+    std::fs::remove_dir(workspace.join("target")).map_err(|e| format!("remove target: {e}"))?;
+    std::fs::write(
+        workspace.join(".cargo/config.toml"),
+        "[env]\nTMP = { value = \"target\", relative = true, force = false }\n",
+    )
+    .map_err(|e| format!("write .cargo/config.toml: {e}"))?;
+    let relative = run_ripr_with_env(
+        &[
+            "doctor",
+            "--root",
+            &root,
+            "--profile",
+            "source-build",
+            "--json",
+        ],
+        &[("TEMP", &root), ("TMP", "target"), ("TMPDIR", &root)],
+    );
+    assert!(
+        relative.status.success(),
+        "relative TMP doctor must succeed: {relative:?}"
+    );
+    let relative_report: serde_json::Value = serde_json::from_slice(&relative.stdout)
+        .map_err(|e| format!("relative TMP doctor JSON did not parse: {e}"))?;
+    assert_eq!(
+        check_status(&relative_report, "linker_temp_redirect"),
+        "advisory",
+        "an inherited relative TMP selects the missing workspace target"
+    );
+
     Ok(())
 }
 
@@ -16861,6 +16994,84 @@ fn doctor_json_separates_detected_languages_from_enabled_languages() -> Result<(
             && entry["enabled"] == false),
         "a detected preview language must carry its tier and its disabled state: {report}"
     );
+    Ok(())
+}
+
+/// A nested package marker is enough for the doctor inventory, even when the
+/// web root owns detection and the user explicitly enabled only Rust.
+#[test]
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+fn doctor_lists_nested_python_without_enabling_or_probing_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    // Keep the checkout's ripr.toml out of the no-config control.
+    run_git(root, &["init"])?;
+    std::fs::write(root.join("tsconfig.json"), "{}")?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n",
+    )?;
+    let package = root.join("pyapp");
+    let vendor = root.join("node_modules").join("vendor_pkg");
+    std::fs::create_dir_all(&vendor)?;
+    std::fs::write(vendor.join("pyproject.toml"), "[project]\n")?;
+    let excluded = doctor_json_for(root)?;
+    if json_array(&excluded, "detected_languages")?
+        .iter()
+        .any(|row| row["language"] == "python")
+    {
+        return Err("a dependency's marker was counted as a Python project".into());
+    }
+
+    std::fs::create_dir_all(package.join("src"))?;
+    std::fs::write(package.join("pyproject.toml"), "[project]\n")?;
+    std::fs::write(package.join("src/calc.py"), "def calc(n): return n + 1\n")?;
+    let report = doctor_json_for(root)?;
+    let human = doctor_human_stdout(root)?;
+    let python = json_array(&report, "detected_languages")?
+        .iter()
+        .find(|row| row["language"] == "python");
+    let gap = json_array(&report, "preview_language_gaps")?
+        .iter()
+        .any(|row| row["config_entry"] == "python");
+    if python.and_then(|row| row["enabled"].as_bool()) != Some(false)
+        || !gap
+        || !human.lines().any(|line| {
+            line.starts_with("- Detected languages:")
+                && line.contains("python (preview) [not enabled]")
+        })
+        || !human
+            .lines()
+            .any(|line| line.starts_with("- Tip:") && line.contains("\"python\""))
+    {
+        return Err(format!(
+            "nested Python missing from the inventory or enable tip: {human}\n{report}"
+        )
+        .into());
+    }
+    if json_array(&report, "languages")?
+        .iter()
+        .any(|lang| lang == "python")
+        || json_array(&report, "runtime_probes")?
+            .iter()
+            .any(|row| row["language"] == "python")
+    {
+        return Err(format!(
+            "listing the package changed root enablement or runtime probes: {report}"
+        )
+        .into());
+    }
+    std::fs::remove_file(root.join("ripr.toml"))?;
+    let defaults = doctor_json_for(root)?;
+    if json_array(&defaults, "languages")?
+        .iter()
+        .any(|lang| lang == "python")
+    {
+        return Err(
+            format!("nested package auto-enabled Python at the web root: {defaults}").into(),
+        );
+    }
     Ok(())
 }
 
@@ -20296,6 +20507,74 @@ fn init_ci_gitlab_writes_advisory_merge_request_pipeline() -> Result<(), String>
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("merge request"), "{stdout}");
 
+    ignore_remove_dir_all(&workspace);
+    Ok(())
+}
+
+/// #20386: a repository's own pipeline is never one `--force` away from being
+/// lost without the refusal naming a route that keeps it.
+#[test]
+fn init_ci_gitlab_offers_to_keep_a_pipeline_it_did_not_generate() -> Result<(), String> {
+    let workspace = make_temp_workspace(None)?;
+    git_init_root(&workspace)?;
+    let root = workspace.display().to_string();
+    let pipeline = workspace.join(".gitlab-ci.yml");
+    let own = "unit:\n  script: [cargo test]\n";
+    std::fs::write(&pipeline, own).map_err(|e| format!("write pipeline: {e}"))?;
+    let read = || std::fs::read_to_string(&pipeline).map_err(|e| format!("read pipeline: {e}"));
+
+    for extra in [None, Some("--dry-run")] {
+        let args: Vec<&str> = ["init", "--root", &root, "--ci", "gitlab"]
+            .into_iter()
+            .chain(extra)
+            .collect();
+        let refused = run_ripr(&args);
+        assert_eq!(refused.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("- local: .gitlab/ripr.yml"), "{stderr}");
+        assert!(stderr.contains("--force --dry-run"), "{stderr}");
+        assert!(stderr.contains("replaces the whole file"), "{stderr}");
+        assert!(
+            stderr.contains("without the closing `Rerun without --dry-run` line"),
+            "{stderr}"
+        );
+    }
+    let preview = run_ripr(&[
+        "init",
+        "--root",
+        &root,
+        "--ci",
+        "gitlab",
+        "--force",
+        "--dry-run",
+    ]);
+    assert_success(&preview);
+    let stdout = String::from_utf8_lossy(&preview.stdout);
+    let job = stdout
+        .rsplit_once(".gitlab-ci.yml\n")
+        .and_then(|(_, job)| job.strip_suffix("\nRerun without --dry-run to apply.\n"))
+        .ok_or_else(|| format!("no pipeline body: {stdout}"))?;
+    // What is left to save is comments, `ripr-advisory:` and its indented
+    // lines: any other line would not be YAML.
+    let top_level: Vec<&str> = job
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with(['#', ' ']))
+        .collect();
+    assert_eq!(top_level, ["ripr-advisory:"]);
+    assert!(
+        job.contains("\n  variables:\n    GIT_DEPTH:"),
+        "an included file must not set variables for the other jobs: {job}"
+    );
+    assert_eq!(read()?, own);
+
+    // A pipeline ripr wrote keeps the plain refresh route.
+    assert_success(&run_ripr(&[
+        "init", "--root", &root, "--ci", "gitlab", "--force",
+    ]));
+    let refused = run_ripr(&["init", "--root", &root, "--ci", "gitlab"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("to overwrite it"), "{stderr}");
+    assert!(!stderr.contains("include:"), "{stderr}");
     ignore_remove_dir_all(&workspace);
     Ok(())
 }
@@ -31229,24 +31508,50 @@ fn check_committed_rejects_conflicting_diff_sources() -> Result<(), String> {
             output.status
         );
     }
-    // #5997 review: a `--json` caller gets the structured refusal envelope
-    // on stdout (#6834), with the prose kept on stderr.
-    let json_output = run_ripr(&["check", "--committed", "--worktree", "--json"]);
-    let json_stderr = String::from_utf8_lossy(&json_output.stderr);
-    // A non-envelope stdout parses to Null, which fails the `findings`
-    // assertion below with the raw bytes attached (no `expect`: the
-    // no-panic-family policy).
-    let refusal: serde_json::Value =
-        serde_json::from_slice(&json_output.stdout).unwrap_or(serde_json::Value::Null);
-    assert!(
-        !json_output.status.success()
-            && refusal.get("findings").is_some()
-            && json_stderr.contains("select different diff sources"),
-        "--committed --worktree --json must refuse with an envelope plus prose; got status {:?} stdout:\n{}\nstderr:\n{}",
-        json_output.status,
-        String::from_utf8_lossy(&json_output.stdout),
-        json_stderr
-    );
+    // #20519: the argv alone decides these, so a JSON caller reads the same
+    // `conflicting_flags` refusal `ripr context` gives, never a failed run.
+    for (extra, token, expected) in [
+        (
+            vec!["--committed", "--worktree"],
+            "--committed",
+            "select different diff sources",
+        ),
+        (
+            vec!["--committed", "--diff", "change.patch"],
+            "--committed",
+            "--committed cannot be combined with --diff",
+        ),
+        (
+            vec!["--worktree", "--diff", "change.patch"],
+            "--worktree",
+            "--worktree cannot be combined with --diff",
+        ),
+        (
+            vec!["--committed", "--candidate-tree", "abc"],
+            "--committed",
+            "--committed cannot be combined with --candidate-tree",
+        ),
+    ] {
+        let mut args = vec!["check", "--json"];
+        args.extend(extra.iter().copied());
+        let output = run_ripr(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // Unparseable stdout reads as Null and fails below with the raw
+        // bytes attached (no `expect`: the no-panic-family policy).
+        let refusal: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or(serde_json::Value::Null);
+        assert!(
+            output.status.code() == Some(2)
+                && refusal["error"]["code"] == "conflicting_flags"
+                && refusal["error"]["token"] == token
+                && !refusal["error"]["next"].is_null()
+                && refusal.get("findings").is_none()
+                && stderr.contains(expected),
+            "{args:?} must refuse as conflicting_flags; got status {:?} stdout:\n{}\nstderr:\n{stderr}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+        );
+    }
     Ok(())
 }
 
@@ -31661,6 +31966,80 @@ fn check_on_a_branch_its_base_already_contains_names_that_cause() -> Result<(), 
     Ok(())
 }
 
+/// #20453: gitignored coverage reports and per-target build output are not
+/// source the user forgot to stage. They are not listed, and they leave the
+/// clean-branch last-commit run on. An ignored source file still does both.
+#[test]
+fn check_ignored_build_output_is_not_unstaged_source() -> Result<(), String> {
+    let root = unique_temp_workspace("ignored-build-output");
+    let write = |path: &str, text: &str| -> Result<(), String> {
+        let path = root.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("create {parent:?}: {err}"))?;
+        }
+        std::fs::write(&path, text).map_err(|err| format!("write {path:?}: {err}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"ignored-output\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        ".gitignore",
+        "coverage\ndist-node\nlcov-report\ndist-tools.py\n",
+    )?;
+    write(
+        "src/lib.rs",
+        "pub fn can_vote(age: u32) -> bool { age > 18 }\n",
+    )?;
+    run_git(&root, &["init", "-b", "main"])?;
+    run_git(&root, &["config", "user.email", "test@test.com"])?;
+    run_git(&root, &["config", "user.name", "Test"])?;
+    run_git(&root, &["add", "."])?;
+    run_git(&root, &["commit", "-m", "initial"])?;
+    write(
+        "src/lib.rs",
+        "pub fn can_vote(age: u32) -> bool { age >= 18 }\n",
+    )?;
+    run_git(&root, &["commit", "-am", "boundary"])?;
+    for path in [
+        "coverage/lcov-report/sorter.js",
+        "coverage/helper.py",
+        "dist-node/m.js",
+        "packages/a/lcov-report/prettify.js",
+    ] {
+        write(path, "VALUE = 1\n")?;
+    }
+    let root_str = root.to_string_lossy().into_owned();
+    let ignored = || -> Result<serde_json::Value, String> {
+        let output = run_ripr(&["check", "--root", &root_str, "--json"]);
+        let document: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|err| format!("parse check JSON: {err}"))?;
+        Ok(document["ignored_working_tree_source_paths"].clone())
+    };
+    let listed = ignored()?;
+    assert!(
+        listed.as_array().is_none_or(Vec::is_empty),
+        "build output must not be listed: {listed}"
+    );
+    let bare = run_ripr(&["check", "--root", &root_str]);
+    let stdout = String::from_utf8_lossy(&bare.stdout);
+    assert!(
+        stdout.contains("base: HEAD~1") && !stdout.contains("git add -f"),
+        "build output must not turn off the last-commit run:\n{stdout}"
+    );
+
+    // A root file whose name starts like an output directory is source.
+    write("dist-tools.py", "VALUE = 1\n")?;
+    let listed = ignored()?;
+    assert_eq!(listed, serde_json::json!(["dist-tools.py"]));
+    let bare = run_ripr(&["check", "--root", &root_str]);
+    let stdout = String::from_utf8_lossy(&bare.stdout);
+    assert!(!stdout.contains("base: HEAD~1"), "{stdout}");
+
+    ignore_remove_dir_all(&root);
+    Ok(())
+}
+
 /// #13644: a bare human `ripr check` on a clean base branch whose HEAD has a
 /// parent analyzes the last commit and says so, so a caller does not spend a
 /// call on `nothing in scope`. JSON keeps the empty-range contract, and a
@@ -31732,6 +32111,34 @@ fn check_clean_base_branch_with_parent_analyzes_last_commit_in_human_only() -> R
         return Err(format!(
             "the auto-scope must be labeled on stderr; got:\n{stderr}"
         ));
+    }
+
+    // #20454: only the bare human check rescopes, so each `rerun with` hint
+    // must carry the base itself. Follow every one as printed.
+    // One line may name two formats, each with its own flags.
+    let reruns: Vec<Vec<&str>> = stdout
+        .lines()
+        .filter_map(|line| line.split_once("rerun with ").map(|(_, flags)| flags))
+        .flat_map(|flags| flags.split(" or "))
+        .map(|flags| flags.split_whitespace().take(4).collect())
+        .collect();
+    for format in ["human-full", "json"] {
+        let expected = ["--base", "HEAD~1", "--format", format];
+        if !reruns.iter().any(|flags| flags == &expected) {
+            return Err(format!(
+                "the {format} rerun hint must stay on the analyzed last-commit range; got:\n{stdout}"
+            ));
+        }
+        let mut args = vec!["check", "--root", root_str.as_str()];
+        args.extend(expected);
+        let rerun = run_ripr(&args);
+        assert_success(&rerun);
+        let rerun = String::from_utf8_lossy(&rerun.stdout);
+        if !rerun.contains("can_vote") {
+            return Err(format!(
+                "following the {format} hint must report the same change; got:\n{rerun}"
+            ));
+        }
     }
 
     let json = run_ripr(&["check", "--root", &root_str, "--json"]);
@@ -38961,6 +39368,7 @@ fn assert_input_limit_refusal(output: &Output, subject: &str) {
 /// A named device (`/dev/zero`) is refused before any read as not a regular
 /// file (#19227); a source that still streams hits the shared input limit.
 /// Either way the command ends with exit 2 instead of reading forever.
+#[cfg(unix)]
 fn assert_bounded_input_refusal(output: &Output, subject: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -38975,6 +39383,7 @@ fn assert_bounded_input_refusal(output: &Output, subject: &str) {
     );
 }
 
+#[cfg(unix)]
 const NOT_REGULAR_FILE_REFUSAL: &str = "is not a regular file (FIFO, device or socket)";
 
 /// #4480: `ripr check --diff /dev/zero` read forever. The real CLI `check`

@@ -1,0 +1,25 @@
+# Registers the credit for an exact test of an added guard (#12459).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_added_guard.rs::an_exact_test_of_an_added_guard_is_credited",
+  "crates/ripr/tests/typescript_added_guard.rs::a_test_the_old_code_could_pass_does_not_credit_an_added_guard",
+  "crates/ripr/tests/typescript_added_guard.rs::a_test_that_never_asserts_does_not_credit_an_added_guard",
+  "crates/ripr/src/analysis/language/typescript/assertion_helper/tests.rs::a_word_of_a_string_is_not_a_free_name",
+  "crates/ripr/src/analysis/language/typescript/assertion_helper/tests.rs::a_destructured_or_imported_free_name_bound_again_is_refused",
+]
+fixtures = [
+  "fixtures/typescript_string_prefix_guard_entered",
+  "fixtures/typescript_added_string_guard_same_old_result",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/added_guard_witness.rs::ts_added_guard_observer_index",
+  "crates/ripr/src/analysis/language/typescript/added_guard_witness/exits.rs",
+  "crates/ripr/src/analysis/language/typescript/added_guard_witness/test_run.rs",
+]
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_string_prefix_guard_entered",
+  "fixtures/typescript_added_string_guard_same_old_result",
+]
