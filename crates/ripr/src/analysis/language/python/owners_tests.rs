@@ -1520,13 +1520,6 @@ pub(super) fn collect_tests_from_statements(
                     pytest_cases.as_ref(),
                     takes_parametrize_value,
                 );
-                super::parametrized_singleton_identity::credit_parametrized_singleton_identity(
-                    &mut assertions,
-                    &function.body,
-                    &function_text,
-                    pytest_cases.as_ref(),
-                    takes_parametrize_value,
-                );
                 // The function text is only read to settle a method receiver.
                 if assertions.iter().any(|assertion| {
                     assertion
@@ -1720,13 +1713,6 @@ pub(super) fn collect_tests_from_statements(
                 };
                 let function_text = text_for_range(source, function.range);
                 super::bool_oracle::settle_parametrized_names(
-                    &mut assertions,
-                    &function.body,
-                    &function_text,
-                    pytest_cases.as_ref(),
-                    takes_parametrize_value,
-                );
-                super::parametrized_singleton_identity::credit_parametrized_singleton_identity(
                     &mut assertions,
                     &function.body,
                     &function_text,

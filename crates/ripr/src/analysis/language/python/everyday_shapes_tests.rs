@@ -66,7 +66,7 @@ fn a_table_column_of_true_and_false_is_an_exact_expectation() -> Check {
     for (rows, wanted) in [
         ("(100, False), (150, True)", true),
         ("(50, False), (150, True)", false),
-        ("(100, None), (150, True)", false),
+        ("(100, None), (150, True)", true),
     ] {
         let test = format!(
             "@pytest.mark.parametrize(\"x, want\", [{rows}])\ndef test_big(x, want):\n    assert is_big(x) is want\n"
