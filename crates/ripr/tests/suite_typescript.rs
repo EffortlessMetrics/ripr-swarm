@@ -166,6 +166,8 @@ mod typescript_related_test_reports;
 mod typescript_replaced_methods;
 #[path = "typescript_replaced_owner_function.rs"]
 mod typescript_replaced_owner_function;
+#[path = "typescript_returned_array_push.rs"]
+mod typescript_returned_array_push;
 #[path = "typescript_script_dispatch_verify_command.rs"]
 mod typescript_script_dispatch_verify_command;
 #[path = "typescript_setup_file_mocks.rs"]
