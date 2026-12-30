@@ -14,7 +14,7 @@
 //! re-export rewritten, a test of `scale` ran another function before the diff,
 //! so it says nothing about the edit of this one.
 
-use super::admission::{call_prefixes, enclosing, is_inert, test_calls_the_readers, tokens};
+use super::admission::{call_paths, enclosing, is_inert, test_calls_the_readers, tokens};
 use crate::analysis::classify::call_identity::{integration_test_root, prime_call_identity_shapes};
 use crate::analysis::classify::owner_pin::targeted_free_call_reaches_owner;
 use crate::analysis::classify::related_tests::normalize_path;
@@ -217,7 +217,7 @@ impl OldBuild {
         {
             return false;
         }
-        let Some(prefixes) = call_prefixes(&test.body, &owner.name) else {
+        let Some(prefixes) = call_paths(&test.body, &owner.name) else {
             return false;
         };
         let reaches_now = |prefix: &Option<String>| {
