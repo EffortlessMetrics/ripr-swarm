@@ -12,6 +12,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// [`reach_evidence_reading_macros`] in a workspace that rebinds no macro,
+/// for unit tests.
+#[cfg(test)]
 pub(in crate::analysis) fn reach_evidence(
     related_tests: &[(&TestSummary, RelationReason)],
     owner_fn: Option<&FunctionSummary>,
@@ -23,10 +26,39 @@ pub(in crate::analysis) fn reach_evidence(
 /// [`reach_evidence`] for a diff run: a test the diff adds or changes is
 /// named first in the proximity look-text even when only a name token links
 /// it (#8387). Naming only; the reach state and confidence are unchanged.
+/// Unit tests only: production callers pass the index's rebinding scan.
+#[cfg(test)]
 pub(in crate::analysis) fn reach_evidence_with_diff(
     related_tests: &[(&TestSummary, RelationReason)],
     owner_fn: Option<&FunctionSummary>,
     diff_touched: Option<&super::DiffTouchedTests>,
+    owner_may_be_reached_unseen: impl FnOnce() -> bool,
+) -> StageEvidence {
+    reach_evidence_reading_macros(
+        related_tests,
+        owner_fn,
+        diff_touched,
+        ProximityMacros(&|_| false),
+        owner_may_be_reached_unseen,
+    )
+}
+
+/// Whether the workspace rebinds a macro name, for the proximity macro read
+/// of [`reach_evidence_reading_macros`] (#20861): a bare
+/// [`LITERAL_BUILTIN_MACROS`] name in a proximity test is transparent only
+/// when this answers `false`.
+#[derive(Clone, Copy)]
+pub(in crate::analysis) struct ProximityMacros<'a>(
+    pub(in crate::analysis) &'a dyn Fn(&str) -> bool,
+);
+
+/// Reach evidence for the changed owner. Production callers pass the
+/// index's rebinding scan in `macros`.
+pub(in crate::analysis) fn reach_evidence_reading_macros(
+    related_tests: &[(&TestSummary, RelationReason)],
+    owner_fn: Option<&FunctionSummary>,
+    diff_touched: Option<&super::DiffTouchedTests>,
+    macros: ProximityMacros<'_>,
     owner_may_be_reached_unseen: impl FnOnce() -> bool,
 ) -> StageEvidence {
     if related_tests.is_empty() {
@@ -74,7 +106,7 @@ pub(in crate::analysis) fn reach_evidence_with_diff(
         let summary = proximity_look_summary(target, related_tests, diff_touched);
         if owner_anchored
             .iter()
-            .any(|test| invokes_opaque_macro(&test.body))
+            .any(|test| invokes_unestablished_macro(&test.body, macros.0))
             || owner_may_be_reached_unseen()
         {
             return StageEvidence::new(StageState::Weak, Confidence::Low, summary);
@@ -153,6 +185,31 @@ pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
         .iter()
         .find(|hop| owner_runs_through_language_dispatch(&hop.caller, index))?
         .caller;
+    trait_method_name_is_unshared(caller, index).then_some(caller.name.as_str())
+}
+
+/// [`chain_language_dispatch_caller`] for an owner whose helper chain holds no
+/// such caller (#20999): it stopped before any hop, or it climbs an ordinary
+/// caller, while `D::from_str` calls the changed `is_valid` on a local `D`, or
+/// two trait methods call it. The first established caller, in
+/// index order, that the language may dispatch to and whose name no other
+/// production trait impl shares.
+pub(in crate::analysis) fn unchained_language_dispatch_caller<'a>(
+    owner: &FunctionSummary,
+    index: &'a RustIndex,
+) -> Option<&'a str> {
+    super::helper_transfer::established_callers(owner, index)
+        .into_iter()
+        .find(|caller| {
+            owner_runs_through_language_dispatch(caller, index)
+                && trait_method_name_is_unshared(caller, index)
+        })
+        .map(|caller| caller.name.as_str())
+}
+
+/// Whether `caller`'s name belongs to fewer than two production trait impl
+/// methods, the #11719 bound [`chain_language_dispatch_caller`] describes.
+fn trait_method_name_is_unshared(caller: &FunctionSummary, index: &RustIndex) -> bool {
     let same_name_trait_impls = index
         .functions()
         .iter()
@@ -168,7 +225,7 @@ pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
                 })
         })
         .count();
-    (same_name_trait_impls < 2).then_some(caller.name.as_str())
+    same_name_trait_impls < 2
 }
 
 /// Whether a test could run `owner` without any indexed test body calling it
@@ -267,23 +324,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
     if owner.name.is_empty() || owner.name == "main" {
         return false;
     }
-    let inert = |attr: &String| {
-        if attr.trim_start().starts_with("//") {
-            return true;
-        }
-        let inner = attr
-            .trim()
-            .trim_start_matches("#!")
-            .trim_start_matches('#')
-            .trim_start_matches('[')
-            .trim_start();
-        let name: String = inner
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
-            .collect();
-        INERT_OWNER_ATTRS.contains(&name.as_str())
-    };
-    if !owner.attrs.iter().all(inert) || !owner.impl_attrs.iter().all(inert) {
+    if !attributes_are_inert(owner) {
         return false;
     }
     // `fn r#name` is called as `name(..)` too (#20755).
@@ -320,7 +361,113 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
             }
         }
     }
-    own_file_seen
+    own_file_seen && !skipped_source_names(index, name)
+}
+
+/// Whether a Rust file on disk that the index does not hold names `name`
+/// (#20863). Discovery skips some paths a `mod` still mounts
+/// (`src/generated.rs`, `src/fixtures/mod.rs`, a `// @generated` file, a
+/// linked source file), and the code there is compiled. The files are read as
+/// text, so one that names the function counts whether or not it is mounted,
+/// and an unreadable or oversized tree counts as naming it. An index with no
+/// recorded root (hand-built) has no disk to read, and a few-file view
+/// defers to its `uncalled_owner_vouch`.
+fn skipped_source_names(index: &RustIndex, name: &str) -> bool {
+    if index.uncalled_owner_vouch.is_some() {
+        return false;
+    }
+    let Some(root) = index.workspace_root.as_deref() else {
+        return false;
+    };
+    let skipped = index.skipped_rust_sources.get_or_init(|| {
+        crate::analysis::facts::skipped_sources::skipped_rust_sources(index, root)
+            .map(std::sync::Arc::from)
+    });
+    match skipped {
+        Some(sources) => any_source_names(sources, name),
+        None => true,
+    }
+}
+
+/// Whether a Rust file that discovery skips below `root` now names one of
+/// `owners`, functions a stored result calls uncalled, each given with the
+/// file that defines it (#20863). Such files are in no cache key, so a stored
+/// claim is read against the disk again before it is served.
+///
+/// No index is at hand here. The claim was true when stored, so no indexed
+/// file named an owner outside its own definition; the defining files are
+/// therefore the only indexed files a link could repeat with the name in
+/// them, and they stand in for the index. Without them a link to the
+/// defining file would reject the stored result on every load. Every other
+/// indexed file behind a link is read as skipped text here, which is
+/// harmless until it carries the walk past its bounds: then the doubt
+/// rejects the stored result on each load.
+pub(in crate::analysis) fn skipped_source_names_any(
+    owners: &[(&str, &std::path::Path)],
+    root: &std::path::Path,
+) -> bool {
+    if owners.is_empty() {
+        return false;
+    }
+    let mut index = RustIndex::default();
+    let files: std::collections::BTreeSet<&std::path::Path> = owners
+        .iter()
+        .map(|(_, file)| file.strip_prefix(root).unwrap_or(file))
+        .collect();
+    for file in files {
+        index.insert_file(file.to_path_buf(), Default::default(), false);
+    }
+    let Some(sources) = crate::analysis::facts::skipped_sources::skipped_rust_sources(&index, root)
+    else {
+        return true;
+    };
+    // One pass over the text, whatever the number of owners: a whole-word
+    // match is a maximal identifier run equal to the name.
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let words: std::collections::BTreeSet<&str> = sources
+        .iter()
+        .flat_map(|source| source.split(|c: char| !is_ident(c)))
+        .collect();
+    owners.iter().any(|(owner, _)| {
+        let name = owner.rsplit("::").next().unwrap_or(owner);
+        let name = name.strip_prefix("r#").unwrap_or(name);
+        // A Rust identifier may hold a character the split takes for a
+        // separator (a combining mark, U+00B7); such a name is never one
+        // of the words, so it is searched for the way the claim was made.
+        if name.chars().all(is_ident) {
+            words.contains(name)
+        } else {
+            any_source_names(&sources, name)
+        }
+    })
+}
+
+fn any_source_names(sources: &[String], name: &str) -> bool {
+    sources
+        .iter()
+        .any(|source| source.contains(name) && source.lines().any(|line| contains_word(line, name)))
+}
+
+/// Whether every attribute on `owner` and on its `impl` is one of
+/// [`INERT_OWNER_ATTRS`] or a comment.
+pub(super) fn attributes_are_inert(owner: &FunctionSummary) -> bool {
+    let inert = |attr: &String| {
+        if attr.trim_start().starts_with("//") {
+            return true;
+        }
+        let inner = attr
+            .trim()
+            .trim_start_matches("#!")
+            .trim_start_matches('#')
+            .trim_start_matches('[')
+            .trim_start();
+        let name: String = inner
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+            .collect();
+        INERT_OWNER_ATTRS.contains(&name.as_str())
+    };
+    owner.attrs.iter().all(inert) && owner.impl_attrs.iter().all(inert)
 }
 
 fn contains_word(line: &str, word: &str) -> bool {
@@ -534,15 +681,22 @@ impl UnseenReachNames {
     pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
         self.runs_through_language_dispatch(owner)
             || self.external_docs
-            || named_outside_own_body(
-                owner,
-                if is_established_free_function(owner) {
-                    self.named_free.get(&owner.name).copied()
-                } else {
-                    self.named.get(&owner.name).copied()
-                }
-                .unwrap_or(0),
-            )
+            || named_outside_own_body(owner, self.namings_of(owner))
+    }
+
+    /// How often sources name `owner` in a spelling that can denote it.
+    pub(super) fn namings_of(&self, owner: &FunctionSummary) -> usize {
+        if is_established_free_function(owner) {
+            self.named_free.get(&owner.name).copied()
+        } else {
+            self.named.get(&owner.name).copied()
+        }
+        .unwrap_or(0)
+    }
+
+    /// Whether some file pulls in docs the index did not read.
+    pub(super) fn reads_external_docs(&self) -> bool {
+        self.external_docs
     }
 }
 
@@ -1114,7 +1268,7 @@ fn count_identifier_outside_fn_definition(source: &str, name: &str) -> usize {
 /// [`count_identifier_outside_fn_definition`] for the spellings that can
 /// reach `owner`: for an established free function only the namings of
 /// [`free_function_namings`] count, otherwise every naming does.
-fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
+pub(super) fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
     if !is_established_free_function(owner) {
         return count_identifier_outside_fn_definition(source, &owner.name);
     }
@@ -1444,20 +1598,117 @@ const TRANSPARENT_TEST_MACROS: &[&str] = &[
     "env",
 ];
 
+/// Compiler built-ins that expand to a literal and call nothing (#20861).
+/// They are transparent only through [`invokes_unestablished_macro`], which
+/// checks that the workspace does not rebind the name.
+const LITERAL_BUILTIN_MACROS: &[&str] = &[
+    "cfg",
+    "line",
+    "column",
+    "file",
+    "module_path",
+    "option_env",
+    "include_bytes",
+];
+
 /// True when `body` invokes a macro (`name!(`, `name![`, `name! {`) outside
 /// [`TRANSPARENT_TEST_MACROS`]. Text inside string literals counts too, which
 /// only keeps reach uncertain.
 pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
-    let bytes = body.as_bytes();
-    bytes.iter().enumerate().any(|(bang, byte)| {
-        if *byte != b'!' {
+    invoked_macro_names(body).any(|(name, _)| !TRANSPARENT_TEST_MACROS.contains(&name))
+}
+
+/// [`invokes_opaque_macro`] that also reads a [`LITERAL_BUILTIN_MACROS`]
+/// name as transparent, but only bare and only when `rebound` reports no
+/// workspace binding of it (#20861): a user `macro_rules! cfg` may expand to
+/// a call of anything, and a path-qualified `my::cfg!` may name a user
+/// macro. [`TRANSPARENT_TEST_MACROS`] keep their unguarded reading: the
+/// rebinding scan counts `use alloc::{format, ..}` as a binding, so guarding
+/// them would withhold reach from ordinary `no_std` test modules.
+pub(in crate::analysis) fn invokes_unestablished_macro(
+    body: &str,
+    rebound: &dyn Fn(&str) -> bool,
+) -> bool {
+    let mut literal_seen = false;
+    let text_unestablished = invoked_macro_names(body).any(|(name, qualified)| {
+        if TRANSPARENT_TEST_MACROS.contains(&name) {
             return false;
+        }
+        literal_seen |= LITERAL_BUILTIN_MACROS.contains(&name);
+        !LITERAL_BUILTIN_MACROS.contains(&name) || qualified || rebound(name)
+    });
+    // The text scan only proposes a literal builtin. The lexer settles each
+    // invocation's whole name and path (#20997 review): `écfg!` and
+    // `a·cfg!` are other identifiers, `r#cfg!` is a raw name, and a comment
+    // or invisible mark after `::` still leaves the call path-qualified.
+    text_unestablished
+        || (literal_seen
+            && lexed_macro_invocations(body).any(|(name, qualified)| {
+                !TRANSPARENT_TEST_MACROS.contains(&name.as_str())
+                    && (!LITERAL_BUILTIN_MACROS.contains(&name.as_str())
+                        || qualified
+                        || rebound(&name))
+            }))
+}
+
+/// Each macro invocation in `body` as rust-analyzer's lexer reads it: an
+/// identifier, then `!`, then an opening delimiter, with comments and
+/// whitespace between tokens skipped. The name is the identifier's whole
+/// text (a raw `r#cfg` keeps its prefix, so it matches no listed name), and
+/// the flag says whether a `::` path precedes it. Invocations inside another
+/// macro's token tree are read too.
+fn lexed_macro_invocations(body: &str) -> impl Iterator<Item = (String, bool)> {
+    use ra_ap_syntax::{SyntaxKind, T};
+    let tokens: Vec<_> = ra_ap_syntax::SourceFile::parse(body, ra_ap_syntax::Edition::CURRENT)
+        .syntax_node()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .map(|token| (token.kind(), token.text().to_string()))
+        .collect();
+    let invocations: Vec<(String, bool)> = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (kind, _))| {
+            if *kind != T![!] || at == 0 {
+                return None;
+            }
+            let opens = tokens
+                .get(at + 1)
+                .is_some_and(|(next, _)| matches!(next, T!['('] | T!['['] | T!['{']));
+            let (name_kind, name) = &tokens[at - 1];
+            if !opens || *name_kind != SyntaxKind::IDENT {
+                return None;
+            }
+            // Inside another macro's arguments `::` arrives as two `:` tokens
+            // (`assert!(dep:: /* c */ cfg!(unix))`). One `:` is a field value
+            // or a type (`on: cfg!(unix)`), so it qualifies nothing (#21613).
+            let before = |back: usize| at.checked_sub(back).map(|at| tokens[at].0);
+            let qualified = match before(2) {
+                Some(T![:]) => before(3) == Some(T![:]),
+                Some(kind) => matches!(kind, T![::] | T![#] | T![$] | T![.]),
+                None => false,
+            };
+            Some((name.clone(), qualified))
+        })
+        .collect();
+    invocations.into_iter()
+}
+
+/// The name of each macro invocation (`name!(`, `name![`, `name! {`) in
+/// `body`, as spelled before the `!`, and whether a `::` path qualifies it;
+/// a path-qualified call yields its last segment.
+fn invoked_macro_names(body: &str) -> impl Iterator<Item = (&str, bool)> {
+    let bytes = body.as_bytes();
+    bytes.iter().enumerate().filter_map(move |(bang, byte)| {
+        if *byte != b'!' {
+            return None;
         }
         let opener = bytes[bang + 1..]
             .iter()
             .find(|next| !next.is_ascii_whitespace());
         if !matches!(opener, Some(b'(' | b'[' | b'{')) {
-            return false;
+            return None;
         }
         // Step past the whole separator: `→assert!(` must not slice inside
         // the arrow.
@@ -1467,7 +1718,8 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
             .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
             .map_or(0, |(index, c)| index + c.len_utf8());
         let name = &body[start..bang];
-        !name.is_empty() && !TRANSPARENT_TEST_MACROS.contains(&name)
+        let qualified = body[..start].trim_end().ends_with("::");
+        (!name.is_empty()).then_some((name, qualified))
     })
 }
 
