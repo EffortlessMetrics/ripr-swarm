@@ -37,9 +37,8 @@ Evidence
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart
   - local flow reaches returned value: "0sec" (line 3)
-  - related test tests/label.rs:4 another_input uses weak exact value oracle: assert_eq!(label(3), "0sec"); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/label.rs:4 another_input uses weak exact value oracle: assert_eq!(label(1 + 2), "0sec"); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - source assertion argument value "0sec" at line 5
-  - source function argument value minutes = 3 at line 5
 
 Weakness
   - No strong discriminator was detected

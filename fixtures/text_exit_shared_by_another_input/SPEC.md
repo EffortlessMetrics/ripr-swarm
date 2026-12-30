@@ -9,8 +9,10 @@ Issue: #20831
 ## Given
 
 `label` changes the text its first guard returns from `"0s"` to `"0sec"`.
-`label(3)` returns `"0sec"` from the tail on both versions, so the test passes on
+`label(1 + 2)` returns `"0sec"` from the tail on both versions, so the test passes on
 both. Its text is the text of the changed `return`.
+The number is written as a sum because the earlier-exit reading (#20277) answers for
+a plain literal.
 
 ## When
 
