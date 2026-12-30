@@ -4751,7 +4751,7 @@ pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Pa
     // Keep ordinary calls and local or member reads off the parser path.
     let actual = actual.trim();
     if !matches!(actual, "true" | "false" | "null")
-        && !actual.starts_with(['{', '[', '\'', '"', '+', '-', '.'])
+        && !actual.starts_with(['{', '[', '(', '\'', '"', '+', '-', '.'])
         && !actual.starts_with(|c: char| c.is_ascii_digit())
     {
         return false;
@@ -4766,9 +4766,33 @@ pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Pa
         };
         array.span.end as usize == text.len()
             && array.elements.len() == 2
-            && literal_container_array(&array)
+            && array.elements.iter().all(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|value| literal_container_value(value) || literal_sum(value, 0))
+            })
     })
     .unwrap_or(false)
+}
+
+/// `1 + 1` or `'a' + 'b'`: operators over primitive literals only, so the value
+/// is fixed too (#20694). The depth limit keeps a very long chain off the stack.
+fn literal_sum(value: &Expression<'_>, depth: usize) -> bool {
+    match value.without_parentheses() {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::BinaryExpression(binary) => {
+            depth < 16
+                && (binary.operator.is_arithmetic()
+                    || binary.operator.is_equality()
+                    || binary.operator.is_compare())
+                && literal_sum(&binary.left, depth + 1)
+                && literal_sum(&binary.right, depth + 1)
+        }
+        _ => false,
+    }
 }
 
 fn literal_container_array(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {
