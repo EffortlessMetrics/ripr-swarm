@@ -20,7 +20,11 @@ pub(crate) fn editor_next_step_outside_git(
     root: &Path,
     git_timeout: Option<Duration>,
 ) -> Option<String> {
-    root_is_outside_git(root, git_timeout).then(|| {
+    // Git also answers "not a git repository" when `.git` is there but damaged
+    // (an empty `HEAD`), and `git init` does not repair that.
+    let has_git_entry = std::path::absolute(root)
+        .is_ok_and(|root| root.ancestors().any(|dir| dir.join(".git").exists()));
+    (!has_git_entry && root_is_outside_git(root, git_timeout)).then(|| {
         "Open a folder that is inside a Git repository, or run `git init` here and commit once."
             .to_string()
     })
@@ -42,7 +46,7 @@ pub(crate) fn editor_next_step_for_unresolved_base(
             let step = if requested.is_none() && first_commit_gives_a_base(root, git_timeout) {
                 "Commit once: this repository has no commits yet, so there is nothing to compare with."
             } else {
-                "This repository has no commits yet: `git add` your files and set `ripr.baseRef` to `HEAD`."
+                "The checked-out branch has no commits yet: `git add` your files and set `ripr.baseRef` to `HEAD`."
             };
             return Some(step.to_string());
         }

@@ -76,14 +76,16 @@ fn spec_wrapper_version_table_matches_the_code_authority() -> Result<(), String>
             continue;
         };
         let krate = wrapper.split("::").next().unwrap_or_default();
-        let (lock_name, version) = audited
+        let (lock_name, versions) = audited
             .split_once(' ')
             .ok_or_else(|| format!("table cell without a version: {audited}"))?;
-        from_spec.push((
-            krate.to_string(),
-            lock_name.to_string(),
-            version.to_string(),
-        ));
+        from_spec.extend(versions.split(", ").map(|version| {
+            (
+                krate.to_string(),
+                lock_name.to_string(),
+                version.to_string(),
+            )
+        }));
     }
     let mut from_code: Vec<(String, String, String)> = AUDITED_WRAPPER_VERSIONS
         .iter()
@@ -118,8 +120,11 @@ fn tokio_is_verified_only_at_an_audited_locked_version() -> Result<(), String> {
     let manifest = manifest("[dependencies]\ntokio = { version = \"1\", features = [\"macros\"] }");
     for (label, version, expected) in [
         ("tokio-audited", "1.54.1", true),
-        ("tokio-older", "1.54.0", false),
-        ("tokio-newer", "1.55.0", false),
+        ("tokio-first", "1.0.0", true),
+        ("tokio-older", "1.38.0", true),
+        ("tokio-last", "1.55.1", true),
+        ("tokio-before", "0.2.25", false),
+        ("tokio-newer", "1.55.2", false),
     ] {
         let root = temp_workspace(
             label,
