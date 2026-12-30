@@ -301,6 +301,7 @@ test = [
   { name = "loop_accumulator_pin", path = "tests/loop_accumulator_pin.rs", test = false },
   { name = "loop_range_bound", path = "tests/loop_range_bound.rs", test = false },
   { name = "lossy_post_operation_pin", path = "tests/lossy_post_operation_pin.rs", test = false },
+  { name = "lsp_exit_stops_git", path = "tests/lsp_exit_stops_git.rs", test = false },
   { name = "lsp_parent_death_watchdog", path = "tests/lsp_parent_death_watchdog.rs", test = false },
   { name = "lsp_seam_degradation_spawn", path = "tests/lsp_seam_degradation_spawn.rs", test = false },
   { name = "macro_argument_item_shadow", path = "tests/macro_argument_item_shadow.rs", test = false },
