@@ -18,7 +18,7 @@ use super::{
     BodyOwner, Constants, OperandFiles, Reading, Receiver, baseline_text, compared_operands,
     count_name_tokens, mask_comments_and_strings, parse_clean_source_file_memoized, versions,
 };
-use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
+use crate::analysis::facts::{FunctionSummary, OracleFact, TestFact as TestSummary};
 use crate::analysis::test_grip_evidence::run_elsewhere::is_local;
 use crate::domain::OracleStrength;
 use ra_ap_syntax::{
@@ -49,14 +49,14 @@ pub(in crate::analysis) struct RelatedTests<'a> {
 }
 
 /// What one assertion on the owner sees of a change.
-struct Seen {
+pub(super) struct Seen {
     /// Whether it has one value on both versions, a call that is not read
     /// counting as two. `None` when another part of it is not read.
     agrees: Option<bool>,
     /// Whether it is read and has two values.
-    apart: bool,
+    pub(super) apart: bool,
     /// Whether it is an assertion that credits a change.
-    strong: bool,
+    pub(super) strong: bool,
     /// Whether it reads the result through a name that no reader follows to the
     /// call: `let Some(got) = f(5) else { .. }`.
     aside: bool,
@@ -75,7 +75,7 @@ impl Seen {
 
 impl<'a> RelatedTests<'a> {
     /// The owner's body on both versions, when it is read.
-    fn versions(&self, baseline: &str) -> Option<(Option<Rc<Receiver>>, Rc<BodyOwner>)> {
+    pub(super) fn versions(&self, baseline: &str) -> Option<(Option<Rc<Receiver>>, Rc<BodyOwner>)> {
         let receiver = Receiver::of(self.owner, self.files);
         let body = versions(
             self.files,
@@ -90,17 +90,18 @@ impl<'a> RelatedTests<'a> {
     /// `judge` returns `false`. An assertion that is `aside` comes without its
     /// reading. `both` is `None` when the owner's body is not
     /// read, and then no assertion is.
-    fn each_assertion(
+    pub(super) fn each_assertion(
         &self,
         baseline: &str,
         both: Option<&(Option<Rc<Receiver>>, Rc<BodyOwner>)>,
-        mut judge: impl FnMut(Seen, Option<Reading<'a>>) -> bool,
+        mut judge: impl FnMut(Seen, Option<Reading<'a>>, (&'a TestSummary, &'a OracleFact)) -> bool,
     ) {
         for test in self.tests {
             // Read with the first assertion that needs them.
             let constants = OnceCell::new();
             let results = OnceCell::new();
             for assertion in &test.assertions {
+                let at = (*test, assertion);
                 let strong = assertion.strength == OracleStrength::Strong;
                 let Some(mut reading) = Reading::of(
                     self.owner,
@@ -122,7 +123,7 @@ impl<'a> RelatedTests<'a> {
                     || captured_names(&assertion.text).any(|name| reading.may_hold_call(name, 0));
                 let Some((receiver, body)) = both else {
                     if (holds_call || reading.call_tokens(&test.body) > 0)
-                        && !judge(Seen::unread(strong, false), Some(reading))
+                        && !judge(Seen::unread(strong, false), Some(reading), at)
                     {
                         return;
                     }
@@ -134,7 +135,7 @@ impl<'a> RelatedTests<'a> {
                         .get_or_init(|| names_of_results(&test.body, &reading.names))
                         .iter()
                         .any(|name| count_name_tokens(&assertion.text, name) > 0);
-                    if aside && !judge(Seen::unread(strong, true), None) {
+                    if aside && !judge(Seen::unread(strong, true), None, at) {
                         return;
                     }
                     continue;
@@ -160,7 +161,7 @@ impl<'a> RelatedTests<'a> {
                         aside: false,
                     }
                 };
-                if !judge(seen, Some(reading)) {
+                if !judge(seen, Some(reading), at) {
                     return;
                 }
             }
@@ -203,7 +204,7 @@ pub(in crate::analysis) fn a_test_may_tell_apart(
 ) -> bool {
     let both = related.versions(baseline);
     let mut apart = false;
-    related.each_assertion(baseline, both.as_ref(), |seen, _| {
+    related.each_assertion(baseline, both.as_ref(), |seen, _, _| {
         apart = seen.apart || (seen.strong && seen.agrees != Some(true));
         !apart
     });
@@ -242,7 +243,7 @@ pub(in crate::analysis) fn tests_agree_on_the_change(
         return false;
     }
     let mut all_agree = true;
-    related.each_assertion(&baseline, Some(&both), |seen, reading| {
+    related.each_assertion(&baseline, Some(&both), |seen, reading, _| {
         // Another assertion still has to be read and to agree.
         if seen.aside {
             return true;
@@ -279,7 +280,7 @@ impl RelatedTests<'_> {
     /// Whether a test's file declares a type under the name of one that the
     /// owner's file declares, so that `Fake(2)` in the test is not the `Fake`
     /// whose methods are run (#22839).
-    fn a_test_renews_a_type(&self) -> bool {
+    pub(super) fn a_test_renews_a_type(&self) -> bool {
         let types = self.files.types();
         self.sources
             .iter()
@@ -524,7 +525,7 @@ fn follows_a_text(token: &SyntaxToken) -> bool {
 
 /// Whether `body` calls `name` under more than one path (`f(..)`, `m::f(..)`).
 /// A macro's tokens are read too.
-fn calls_two_paths(body: &str, name: &str) -> bool {
+pub(super) fn calls_two_paths(body: &str, name: &str) -> bool {
     let Some(parse) = parse_clean_source_file_memoized(body) else {
         return true;
     };

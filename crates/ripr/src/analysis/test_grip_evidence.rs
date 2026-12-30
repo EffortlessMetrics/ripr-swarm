@@ -71,8 +71,9 @@ pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::{
-    CrateFiles, OperandFiles, RelatedTests, TestCases, a_test_may_tell_apart,
-    asserted_operand_hides_change, rebinds_a_read_name, tests_agree_on_the_change,
+    CrateFiles, Noticed, OperandFiles, RelatedTests, TestCases, a_test_may_tell_apart,
+    a_test_notices_the_change, asserted_operand_hides_change, rebinds_a_read_name,
+    tests_agree_on_the_change,
 };
 
 pub(crate) use related_tests::CompactGripContext;

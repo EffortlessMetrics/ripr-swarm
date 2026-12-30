@@ -4052,8 +4052,9 @@ mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
 use composite_tail::{CompositeTail, Step, split_projection};
 pub(in crate::analysis) use operand_change::{
-    CrateFiles, OperandFiles, RelatedTests, TestCases, a_test_may_tell_apart,
-    asserted_operand_hides_change, rebinds_a_read_name, tests_agree_on_the_change,
+    CrateFiles, Noticed, OperandFiles, RelatedTests, TestCases, a_test_may_tell_apart,
+    a_test_notices_the_change, asserted_operand_hides_change, rebinds_a_read_name,
+    tests_agree_on_the_change,
 };
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;

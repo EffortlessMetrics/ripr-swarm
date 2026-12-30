@@ -11,7 +11,7 @@ pub(in crate::analysis) use finding::oracle_binds_sink_identity;
 
 use self::evidence::{
     BorrowedCredit, ClassifiedProbeEvidence, borrowed_credit, capacity_change_unseen,
-    limit_call_unseen, related_tests_agree,
+    limit_call_unseen, related_test_notices, related_tests_agree,
 };
 use self::finding::build_finding_with_origins;
 use self::owner::resolve_owner_function;
@@ -1257,6 +1257,29 @@ fn classify_with_owner(
         .tier_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_tier_flow(flow));
+    #[cfg(feature = "lang-rust")]
+    let class = if matches!(
+        class,
+        ExposureClass::WeaklyExposed
+            | ExposureClass::InfectionUnknown
+            | ExposureClass::PropagationUnknown
+            | ExposureClass::ReachableUnrevealed
+            | ExposureClass::StaticUnknown
+    ) && !context.change_unseen
+        && !context.tests_agree
+        && let Some(owner) = owner_fn
+        && let Some(noticed) = related_test_notices(&context).filter(|noticed| {
+            evidence.can_cite_row(
+                &noticed.test,
+                &noticed.file,
+                noticed.line,
+                &noticed.assertion,
+            )
+        }) {
+        evidence.apply_noticed_change(&owner.name, &noticed)
+    } else {
+        class
+    };
     let class = context
         .display_text_flow
         .as_ref()

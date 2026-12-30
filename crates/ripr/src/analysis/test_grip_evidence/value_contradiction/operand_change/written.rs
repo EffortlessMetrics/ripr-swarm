@@ -25,20 +25,35 @@ impl Reading<'_> {
     /// Whether each of `operands`, compared by the assertion after the owner
     /// ran, has one value on both versions. `None` when one of them is not read.
     pub(super) fn leaves_one_value(&self, operands: &[ResolvedOperand]) -> Option<bool> {
+        let left = self.leaves(operands)?;
+        Some(
+            left.iter()
+                .all(|(changed, unchanged)| changed.same(unchanged)),
+        )
+    }
+
+    /// The value of each of `operands` after the owner ran, on the current
+    /// version and on the baseline.
+    pub(super) fn leaves(&self, operands: &[ResolvedOperand]) -> Option<Vec<(Operand, Operand)>> {
         let at = super::single_occurrence(self.test_body, self.assertion)?;
         let current = self.names_at(at, Version::Current)?;
         let baseline = self.names_at(at, Version::Baseline)?;
         if operands.is_empty() {
             return None;
         }
-        operands.iter().try_fold(true, |alike, operand| {
-            // A local's text is its initializer: the value before the owner ran.
-            let compared = operand.binding.as_deref().unwrap_or(&operand.text);
-            let operand = parse_operand(compared)?;
-            let read = |version, names| self.eval(&operand, version, Scope::Owner(names), 0);
-            let changed = read(Version::Current, &current)?;
-            Some(alike && changed.same(&read(Version::Baseline, &baseline)?))
-        })
+        operands
+            .iter()
+            .map(|operand| {
+                // A local's text is its initializer: the value before the owner ran.
+                let compared = operand.binding.as_deref().unwrap_or(&operand.text);
+                let operand = parse_operand(compared)?;
+                let read = |version, names| self.eval(&operand, version, Scope::Owner(names), 0);
+                Some((
+                    read(Version::Current, &current)?,
+                    read(Version::Baseline, &baseline)?,
+                ))
+            })
+            .collect()
     }
 
     /// The test's locals where its statement at `at` runs. `None` when the owner did

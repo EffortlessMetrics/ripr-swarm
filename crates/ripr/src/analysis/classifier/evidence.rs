@@ -132,6 +132,110 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
         && !another_file_may_run(owner, context)
 }
 
+/// #23021: the related assertion that holds with one version of the owner and
+/// fails with the other, when the finding's line is all that changed in the owner.
+/// Not for a moved limit: a test far from the new one may tell the versions
+/// apart and still miss a wrong operator ([`no_limit_to_check`]).
+pub(in crate::analysis) fn related_test_notices(
+    context: &ProbeContext<'_>,
+) -> Option<crate::analysis::test_grip_evidence::Noticed> {
+    let owner = context.owner_fn?;
+    let old_line = context.owner_sole_change.as_deref()?;
+    let at = context.probe.location.line.checked_sub(owner.start_line)?;
+    let new_line = owner.body.lines().nth(at)?;
+    let is_asked = match context.probe.family {
+        ProbeFamily::ReturnValue
+        | ProbeFamily::ErrorPath
+        | ProbeFamily::FieldConstruction
+        | ProbeFamily::MatchArm
+        | ProbeFamily::SideEffect
+        | ProbeFamily::StaticUnknown => true,
+        ProbeFamily::Predicate => no_limit_to_check(old_line, new_line),
+        _ => false,
+    };
+    if !is_asked {
+        return None;
+    }
+    let old_owner = old_owner_text(context)?;
+    if [owner.body.as_str(), old_owner.as_str()]
+        .into_iter()
+        .any(holds_unread_items)
+        || owner_value_runs_drop_code(owner, Some(&old_owner), context.index)
+        || some_code_is_not_indexed(context.index)
+    {
+        return None;
+    }
+    ask_the_related_tests(context, owner, Some(&old_owner), |question| {
+        crate::analysis::test_grip_evidence::a_test_notices_the_change(
+            probe_change(context, Some(&old_owner), true),
+            question,
+            |test| {
+                context.related_tests.iter().any(|(related, reason)| {
+                    related.name == test.name
+                        && related.file == test.file
+                        && matches!(
+                            reason,
+                            RelationReason::DirectOwnerCall | RelationReason::HelperOwnerCall
+                        )
+                })
+            },
+        )
+    })
+}
+
+/// Whether a test that tells the two versions of a changed condition apart
+/// has checked all that the change asks for. A moved limit asks for the input at the
+/// new limit, which such a test may not have. Nothing is ordered on either
+/// line, or only `>` and `>=` (`<` and `<=`) are swapped, and then the versions
+/// differ at the limit alone.
+fn no_limit_to_check(old_line: &str, new_line: &str) -> bool {
+    let old = condition_tokens(old_line);
+    let new = condition_tokens(new_line);
+    let is_ordered = |token: &String| matches!(token.as_str(), "<" | ">" | "<=" | ">=");
+    if !old.iter().chain(&new).any(is_ordered) {
+        return true;
+    }
+    old.len() == new.len()
+        && old.iter().zip(&new).all(|(old, new)| {
+            old == new
+                || (is_ordered(old)
+                    && is_ordered(new)
+                    && old.trim_end_matches('=') == new.trim_end_matches('='))
+        })
+}
+
+/// The tokens of a line, `>=` as one, and without its comment.
+fn condition_tokens(line: &str) -> Vec<String> {
+    let parse = ra_ap_syntax::SourceFile::parse(line, ra_ap_syntax::Edition::CURRENT);
+    let mut tokens: Vec<String> = Vec::new();
+    let mut joined = false;
+    for token in parse
+        .syntax_node()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+    {
+        if token.kind().is_trivia() {
+            joined = false;
+            continue;
+        }
+        let text = token.text();
+        match tokens.last_mut() {
+            Some(last)
+                if joined
+                    && matches!(
+                        (last.as_str(), text),
+                        ("<" | ">" | "=" | "!", "=") | ("-" | "=", ">")
+                    ) =>
+            {
+                last.push_str(text);
+            }
+            _ => tokens.push(text.to_string()),
+        }
+        joined = true;
+    }
+    tokens
+}
+
 /// #21263: whether the deleted call only sets a limit, and no related test may
 /// give another value without it.
 pub(in crate::analysis) fn limit_call_unseen(context: &ProbeContext<'_>) -> bool {
@@ -198,12 +302,12 @@ fn cases_of(context: &ProbeContext<'_>, test: &TestSummary) -> Option<TestCases>
 }
 
 /// Put a question to the assertions of the tests related to `owner`.
-fn ask_the_related_tests(
+fn ask_the_related_tests<T>(
     context: &ProbeContext<'_>,
     owner: &FunctionSummary,
     old_owner: Option<&str>,
-    ask: impl FnOnce(&crate::analysis::test_grip_evidence::RelatedTests<'_>) -> bool,
-) -> bool {
+    ask: impl FnOnce(&crate::analysis::test_grip_evidence::RelatedTests<'_>) -> T,
+) -> T {
     let forwarders: Vec<&FunctionSummary> = context
         .helper_chain
         .as_ref()
@@ -531,6 +635,31 @@ impl ClassifiedProbeEvidence {
             owner: None,
         }];
         self.cite_verified_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+    }
+
+    /// #23021: the class of a change that an assertion notices when both
+    /// versions of the owner are run.
+    #[cfg(feature = "lang-rust")]
+    pub(in crate::analysis) fn apply_noticed_change(
+        &mut self,
+        owner: &str,
+        noticed: &crate::analysis::test_grip_evidence::Noticed,
+    ) -> ExposureClass {
+        let stage =
+            |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
+        let assertion = &noticed.assertion;
+        self.reach = stage(format!("`{}` calls `{owner}`", noticed.test));
+        self.infect = stage("The test's input runs the changed line".to_string());
+        self.propagate = stage(format!(
+            "The changed line changes what `{owner}` gives this test"
+        ));
+        self.observe = stage(format!("`{assertion}` compares it to an exact value"));
+        self.discriminate = stage(if noticed.holds_now {
+            format!("`{assertion}` holds with the change and fails with the line put back")
+        } else {
+            format!("`{assertion}` held before the change and fails with it")
+        });
+        self.cite_verified_row(&noticed.test, &noticed.file, noticed.line, assertion)
     }
 
     /// Whether [`Self::cite_verified_row`] can show `assertion` without
