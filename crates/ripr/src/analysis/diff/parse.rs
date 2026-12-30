@@ -516,7 +516,6 @@ mod parser_state {
         pure_rename_counted: bool,
         pure_rename_file_count: usize,
         pure_rename_paths: Vec<PathBuf>,
-<<<<<<< HEAD
         renames: Vec<(PathBuf, PathBuf)>,
         copy_from_path: Option<PathBuf>,
         copy_destination_paths: Vec<PathBuf>,
