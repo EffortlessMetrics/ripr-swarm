@@ -398,8 +398,9 @@ fn a_cast_on_the_kept_operand_keeps_credit_with_a_deciding_literal_input() -> Re
 }
 
 /// #20455: `if (!freezeShallow(obj) || !deep) return obj` must name the dropped
-/// `!deep` disjunct, and `freeze(x)` with `Object.isFrozen(x.a).toBe(false)`
-/// must clear the gap.
+/// `!deep` disjunct instead of a falsy `!freezeShallow(obj)` fallback; a shallow
+/// `Object.isFrozen` test stays `weakly_exposed` until a witness proves body
+/// behavior.
 #[test]
 fn immer_freeze_deep_disjunct_reads_the_operand_not_a_negated_call() -> Result<(), String> {
     let owner = "export function freezeShallow(obj) {\n\tif (Object.isFrozen(obj) || typeof obj !== 'object') return false\n\tObject.freeze(obj)\n\treturn true\n}\nexport function freeze(obj, deep = false) {\n\tif (!freezeShallow(obj)) return obj\n\tObject.values(obj).forEach(v => freeze(v, true))\n\treturn obj\n}\n";
@@ -440,11 +441,14 @@ test('shallow default', () => {
 });
 "#;
     let found = owner_finding("freeze-killing", owner, old, "freeze", killing)?;
-    if found.class != "exposed" {
+    if found.class != "weakly_exposed" {
         return Err(format!(
-            "freeze-killing: expected exposed with the killing test, got {}",
+            "freeze-killing: shallow isFrozen test must stay weakly_exposed until body witness, got {}",
             found.class
         ));
+    }
+    if !found.text.contains(limitation) {
+        return Err("freeze-killing: expected the !deep disjunct limitation".to_string());
     }
     let unrelated = r#"import { expect, test } from 'vitest';
 import { freeze } from '../src/lib';

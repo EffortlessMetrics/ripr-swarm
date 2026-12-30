@@ -20019,20 +20019,6 @@ fn ts_return_change_witnessed(
     old_line_text: &str,
     differs: impl Fn(&str, &str, &[String]) -> bool,
 ) -> bool {
-    if super::returned_value_witness::ts_dropped_disjunct_argument_state_observer_index(
-        context.line,
-        context.line_text,
-        old_line_text,
-        context.single_line_replacement,
-        context.owner,
-        context.candidates,
-        context.alias_map,
-        context.workspace_root,
-    )
-    .is_some()
-    {
-        return true;
-    }
     let owner = context.owner;
     let Some((old_expression, new_expression)) =
         ts_changed_whole_return_expressions(context, old_line_text)
