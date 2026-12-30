@@ -487,6 +487,9 @@ pub(crate) fn build_gate_decision_report_for(
             .into_iter()
             .map(str::to_string),
     );
+    // #21186: a tag and a branch share the name of `--base` or `--head`, so the
+    // review may have compared other commits than the user meant.
+    warnings.extend(ambiguous_name_warnings(&pr_guidance).map(str::to_string));
     let policy = GatePolicy {
         mode: input.mode,
         threshold: DEFAULT_THRESHOLD.to_string(),
@@ -2052,6 +2055,18 @@ fn preview_unlisted_warnings(pr_guidance: &Value) -> Vec<&str> {
         .filter_map(|warning| warning["message"].as_str().or_else(|| warning.as_str()))
         .filter(|message| is_preview_unlisted_warning(message))
         .collect()
+}
+
+/// The guidance document's warnings about a `--base` or `--head` name that is
+/// both a tag and a branch.
+fn ambiguous_name_warnings(pr_guidance: &Value) -> impl Iterator<Item = &str> {
+    pr_guidance
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|warning| warning["message"].as_str())
+        .filter(|message| crate::app::ambiguous_revision::is_ambiguous_name_warning(message))
 }
 
 fn top_level_status(
