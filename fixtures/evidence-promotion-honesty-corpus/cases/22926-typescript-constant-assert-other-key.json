@@ -1,0 +1,24 @@
+{
+  "id": "typescript_constant_assert_other_key",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_constant_assert_other_key",
+  "vector": "node_assert_equality_on_another_constant_key_is_not_credit",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
