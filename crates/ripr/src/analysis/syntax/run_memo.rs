@@ -53,6 +53,8 @@ pub(crate) enum Product {
     LocalAssertionPins,
     ModuleDeclarationGate,
     OwnerMatchArms,
+    /// Whole-body `match` layout for arm selection (#20763).
+    OwnerMatchLayout,
     ClosedOwnerRead,
     ExitRecordTypes,
     ScalarReturnExits,
@@ -60,6 +62,8 @@ pub(crate) enum Product {
     ModuleStaticsByFn,
     /// Keyed by the declaring file's directories beside its source (#20592).
     LibraryModulePaths,
+    /// Whether source text may splice items the scan does not read (#22322).
+    SourceMaySpliceItems,
     /// Not a syntax product: the workspace `cargo metadata` probe, keyed by
     /// the workspace root (#18102).
     CargoMetadataProbe,
@@ -95,12 +99,14 @@ impl Product {
             Self::LocalAssertionPins => "local_assertion_pins",
             Self::ModuleDeclarationGate => "module_declaration_gate",
             Self::OwnerMatchArms => "owner_match_arms",
+            Self::OwnerMatchLayout => "owner_match_layout",
             Self::ClosedOwnerRead => "closed_owner_read",
             Self::ExitRecordTypes => "exit_record_types",
             Self::ScalarReturnExits => "scalar_return_exits",
             Self::ReturnsLeaveTheFunction => "returns_leave_the_function",
             Self::ModuleStaticsByFn => "module_statics_by_fn",
             Self::LibraryModulePaths => "library_module_paths",
+            Self::SourceMaySpliceItems => "source_may_splice_items",
             Self::CargoMetadataProbe => "cargo_metadata_probe",
         }
     }

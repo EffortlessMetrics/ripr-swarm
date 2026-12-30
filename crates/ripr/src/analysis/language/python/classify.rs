@@ -1,3 +1,4 @@
+mod argparse_edit;
 mod conditional_default;
 
 #[cfg(test)]
@@ -23,6 +24,7 @@ use super::call_chain::call_chain_credits;
 use super::caplog_text::{PythonLogVerdict, python_log_evidence};
 use super::class_attr_pin;
 use super::collection_config::named_for_no_runner;
+use super::conditional_defs::ConditionalDefinition;
 use super::conditional_expression;
 use super::dataclass_default::dataclass_default_credits;
 use super::discriminators::{
@@ -70,8 +72,9 @@ use super::static_limits::{
     contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
     heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
     module_helper_dunder_caller_dispatch_limit, module_object_rebind_limit,
-    opaque_decorated_caller_limit, removed_decorator_limit, static_limit_for_focused_change,
-    unpinned_equality_dunder_limit, unresolved_pytest_fixture_names,
+    opaque_decorated_caller_limit, reached_through_caller_limit, removed_decorator_limit,
+    static_limit_for_focused_change, unpinned_equality_dunder_limit,
+    unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
@@ -203,6 +206,12 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     pub(super) new_data_comma: bool,
     /// The old side has its own token, if the line is still paired.
     pub(super) old_data_comma: bool,
+    /// Predicate boundary readers abstain only on a strict physical interior
+    /// line of a multiline string, not a delimiter line that also holds code
+    /// (#22316).
+    pub(super) multiline_string_boundary_abstain: bool,
+    /// Strict multiline-string interior whose literal is returned directly.
+    pub(super) multiline_string_return_literal_interior: bool,
     /// Bracket-continuation facts for the changed line (#13875).
     pub(super) brackets: BracketLine<'a>,
     /// The changed line is the first line of its enclosing owner, and that
@@ -274,6 +283,12 @@ impl PythonNoBehaviorContext<'_> {
             wrapped: self.wrapped_guard.then_some(line),
             all_new: self.inserted_guard || self.in_added_function,
         }
+    }
+
+    /// String content inside a multiline literal is data, not a predicate the
+    /// boundary readers may read as code (#22316).
+    pub(super) fn abstain_boundary_readers(&self) -> bool {
+        self.multiline_string_boundary_abstain
     }
 }
 
@@ -645,6 +660,44 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
         related.as_deref_mut(),
         &[],
     )?;
+    // A definition under an undecided `if` or in a `try` may not exist where
+    // the tests run, so only a test that fails without it can credit an edit
+    // of it (#20409).
+    if ordinary.class == ExposureClass::Exposed
+        && let Some(needing) = super::conditional_defs::tests_that_need(site.owner, all_tests)
+    {
+        let credited = classify_with_mock_siblings(
+            site.clone(),
+            line_text,
+            old_line_text,
+            owners,
+            &needing,
+            no_behavior,
+            owner_source,
+            None,
+            None,
+            &[],
+        )
+        .is_some_and(|finding| finding.class == ExposureClass::Exposed);
+        if !credited {
+            let owner = super::conditional_defs::that_may_be_missing(site.owner);
+            return classify_with_mock_siblings(
+                ChangeSite {
+                    owner: &owner,
+                    ..site
+                },
+                line_text,
+                old_line_text,
+                owners,
+                all_tests,
+                no_behavior,
+                owner_source,
+                value_origins,
+                None,
+                &[],
+            );
+        }
+    }
     // An existing negative can identify exactly which boundary is missing.
     // Only a promotion needs a second reading without the provably failing tests.
     let failed: Vec<_> = if ordinary.class == ExposureClass::Exposed
@@ -1693,7 +1746,9 @@ fn classify_change_for_owner_inner<'a>(
         .as_deref()
         .filter(|_| super::no_behavior::is_literal_keyword_argument_line(line_text))
         .unwrap_or(line_text);
-    let static_limit = removed_decorator_limit(no_behavior.removed_decorator, line_text, owner)
+    // Which definition runs comes before anything about its tests (#20409).
+    let static_limit = super::static_limits::conditional_definition_limit(owner)
+        .or_else(|| removed_decorator_limit(no_behavior.removed_decorator, line_text, owner))
         // With no related test there is no path to either definition, which is
         // what the finding already says.
         .or_else(|| {
@@ -1986,6 +2041,17 @@ fn classify_change_for_owner_inner<'a>(
                     (owners, all_tests),
                 )
         });
+    // An option default every test overrides, and error text no test reads
+    // (#20394).
+    let argparse_site = argparse_edit::ArgparseSite {
+        old_line_text: old_line_text
+            .filter(|_| static_limit.is_none() && !no_behavior.new_line_in_multiline_string),
+        line,
+        owner,
+        owner_source,
+        related: &related_candidates,
+        run: (owners, all_tests),
+    };
     // A strip side, `round` digit count, sort direction or `get` fallback
     // edit (#16203) differs only for an argument with whitespace on the
     // dropped side, more decimal places, two different elements, or no such
@@ -2041,7 +2107,8 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
                 (owners, all_tests),
             )
-        });
+        })
+        .or_else(|| argparse_edit::overridden_option_default(argparse_site, &focus));
 
     // A changed relational predicate (`qty > on_hand` -> `qty >= on_hand`) only
     // behaves differently when its operands are equal, so a strong exact-value
@@ -2102,18 +2169,20 @@ fn classify_change_for_owner_inner<'a>(
         .is_some();
     let property_gap_note = property_member_gap.clone();
     // #20843: `==` and `is` agree on every value the strong calls show.
-    let identity_gap = (static_limit.is_none() && no_behavior.sole_line_replacement)
-        .then_some(old_line_text.zip(owner_source))
-        .flatten()
-        .and_then(|(old, source)| {
-            super::boundary::identity_swap::same_object_gap(
-                (line, line_text, old),
-                owner,
-                source,
-                &related_candidates,
-                &focus,
-            )
-        });
+    let identity_gap = (static_limit.is_none()
+        && no_behavior.sole_line_replacement
+        && !no_behavior.abstain_boundary_readers())
+    .then_some(old_line_text.zip(owner_source))
+    .flatten()
+    .and_then(|(old, source)| {
+        super::boundary::identity_swap::same_object_gap(
+            (line, line_text, old),
+            owner,
+            source,
+            &related_candidates,
+            &focus,
+        )
+    });
     let property_member_gap = property_member_gap.or(identity_gap);
     // Calls through a function that only hands its arguments on enter the
     // changed code, yet may get the same answer from both lines (#21491).
@@ -2133,6 +2202,7 @@ fn classify_change_for_owner_inner<'a>(
     let boundary = membership_gap.or(property_member_gap).or_else(|| {
         (static_limit.is_none()
             && !connective_swap_only
+            && !no_behavior.abstain_boundary_readers()
             && matches!(family, ProbeFamily::Predicate))
         .then(|| {
             if no_behavior.sole_line_replacement
@@ -2230,6 +2300,7 @@ fn classify_change_for_owner_inner<'a>(
     let boundary = boundary.or_else(|| {
         if static_limit.is_some()
             || !no_behavior.sole_line_replacement
+            || no_behavior.abstain_boundary_readers()
             || !matches!(family, ProbeFamily::ReturnValue)
         {
             return None;
@@ -2302,6 +2373,7 @@ fn classify_change_for_owner_inner<'a>(
         };
     let missing_alternative = match_gap.is_some();
     let compound_atom_boundary = (static_limit.is_none()
+        && !no_behavior.abstain_boundary_readers()
         && matches!(family, ProbeFamily::Predicate))
     .then(|| {
         super::compound_atom_boundary::python_compound_atom_boundary_evidence(
@@ -2341,19 +2413,36 @@ fn classify_change_for_owner_inner<'a>(
     // value). `Unresolved` (no recognized owner call, or an operand the owner
     // rebinds while every call was read, none of them a table row passed as
     // `f(*args)`, #20516) keeps the oracle verdict with its named limitation.
-    let boundary_gap: Option<PredicateBoundaryGap> = line_boundary.as_ref().and_then(|evidence| {
-        matches!(
-            evidence.activation,
-            BoundaryActivation::Missing
-                | BoundaryActivation::UnreadInput
-                | BoundaryActivation::UnplacedOperand
-        )
-        .then(|| PredicateBoundaryGap {
-            activation: evidence.activation,
-            discriminator: evidence.discriminator.clone(),
-            reason: evidence.reason.clone(),
+    let boundary_gap: Option<PredicateBoundaryGap> = line_boundary
+        .as_ref()
+        .and_then(|evidence| {
+            matches!(
+                evidence.activation,
+                BoundaryActivation::Missing
+                    | BoundaryActivation::UnreadInput
+                    | BoundaryActivation::UnplacedOperand
+            )
+            .then(|| PredicateBoundaryGap {
+                activation: evidence.activation,
+                discriminator: evidence.discriminator.clone(),
+                reason: evidence.reason.clone(),
+            })
         })
-    });
+        .or_else(|| {
+            // Returned multiline literals may still be `exposed` through the
+            // return oracle. Assigned or embedded string data keeps the
+            // predicate family without a readable boundary.
+            (no_behavior.abstain_boundary_readers()
+                && matches!(family, ProbeFamily::Predicate)
+                && !no_behavior.multiline_string_return_literal_interior)
+            .then(|| PredicateBoundaryGap {
+                activation: BoundaryActivation::Missing,
+                discriminator: None,
+                reason:
+                    "The changed line is multiline string literal data, not executable predicate code (#22316)."
+                        .to_string(),
+            })
+        });
     let boundary = line_boundary.or(compound_atom_boundary);
     let boundary_gap_for_missing = boundary_gap.clone().or_else(|| {
         compound_atom_downgrade
@@ -2757,6 +2846,10 @@ fn classify_change_for_owner_inner<'a>(
             })
         })
         .flatten();
+    // `parser.error` text no related test reads (#20394) is the same gap as a
+    // message pin that reads neither text.
+    let message_pin_gap =
+        message_pin_gap.or_else(|| argparse_edit::unread_error_text(argparse_site));
     // Recorded-container reader gate (#16010): a rewritten
     // `self.name.append(..)` or `NAME.append(..)` is observed only by a test
     // that reads the container or calls something that reads it. A pin on
@@ -3018,6 +3111,15 @@ fn classify_change_for_owner_inner<'a>(
                     .is_some_and(super::oracles::unittest_list::literal_text)
         })
         && !super::oracles::unittest_list::literal_change_discriminated(old_line_text, line_text);
+    // Asked last, so every more specific limit keeps its name (#21313).
+    let static_limit = static_limit.or_else(|| {
+        (!has_oracle_eligible_relation
+            && module_read.is_none()
+            && !imported_literal_gap
+            && environment.is_none())
+        .then(|| reached_through_caller_limit(owner, &related_candidates, &helper_callers))
+        .flatten()
+    });
 
     // When the guard reader can name no input that reaches the line
     // (#20142), keep that refusal even for an inactive operand (#22311).
@@ -3027,9 +3129,19 @@ fn classify_change_for_owner_inner<'a>(
             .as_ref()
             .is_some_and(|gap| gap.discriminator.is_empty());
 
-    let (class, reach_state, observe_state, discriminate_state, mut missing) = if static_limit
-        .is_some()
-    {
+    let (class, reach_state, observe_state, discriminate_state, mut missing) = if matches!(
+        owner.conditional,
+        ConditionalDefinition::Unestablished { .. } | ConditionalDefinition::MayBeMissing { .. }
+    ) {
+        // Related tests reach a name, not necessarily this definition of it.
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            Vec::new(),
+        )
+    } else if static_limit.is_some() {
         (
             ExposureClass::StaticUnknown,
             if module_constant.unresolved_string_read {
@@ -4124,6 +4236,7 @@ fn classify_change_for_owner_inner<'a>(
     // assertion is still unread as a pin); the repair is withheld and the
     // call is disclosed instead.
     let uncredited_boundary_assertion = (static_limit.is_none()
+        && !no_behavior.abstain_boundary_readers()
         && matches!(class, ExposureClass::WeaklyExposed)
         && matches!(family, ProbeFamily::Predicate))
     .then(|| {
