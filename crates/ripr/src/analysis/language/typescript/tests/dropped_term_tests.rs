@@ -744,7 +744,9 @@ fn dropped_term_credit_needs_the_sum_to_reach_the_returned_value() -> Result<(),
             .find(|finding| finding.probe.location.line == line)
             .ok_or_else(|| format!("{label}: expected a finding on the changed line"))?;
         assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
-        if class == ExposureClass::WeaklyExposed {
+        // A local's own line writes no field (#22779), so it is weak before
+        // the dropped term is read.
+        if class == ExposureClass::WeaklyExposed && label != "dropped-term-dead-store" {
             assert!(
                 finding.missing.iter().any(
                     |line| line.contains("`b`, which is not shown to reach the asserted value")

@@ -3467,41 +3467,24 @@ fn collect_probe_shapes(
                 return;
             }
             // `module.exports = function pad(s, w, ch = ' ') {` and
-            // `exports.f = (a) => {` define a function; the header writes no
-            // field a test observes, so its lines read as the function's own
-            // declaration lines would (#17788). The field shape still covers
-            // the lines after the body opens, as before.
-            // Each plain `=` in `module.exports = exports = function ...`
-            // stores the same value. Stop at a compound assignment, whose
-            // result need not be its right operand (#18139).
+            // `exports.f = (a) => {` define a function: no line of it, header
+            // (#17788) or body (#22779), writes the field. Each reads as the
+            // same line of `function f(a) {` does. Each plain `=` in
+            // `module.exports = exports = function ...` stores the same
+            // value. Stop at a compound assignment, whose result need not be
+            // its right operand (#18139).
             let mut value = it.right.get_inner_expression();
             while let Expression::AssignmentExpression(next) = value
                 && next.operator == AssignmentOperator::Assign
             {
                 value = next.right.get_inner_expression();
             }
-            let body_start = match value {
-                Expression::FunctionExpression(function) => {
-                    function.body.as_ref().map(|body| body.span.start)
-                }
-                Expression::ArrowFunctionExpression(arrow) if !arrow.expression => {
-                    Some(arrow.body.span.start)
-                }
-                _ => None,
+            let has_a_body = match value {
+                Expression::FunctionExpression(function) => function.body.is_some(),
+                Expression::ArrowFunctionExpression(arrow) => !arrow.expression,
+                _ => false,
             };
-            if let Some(body_start) = body_start {
-                let next_line = self
-                    .source
-                    .text()
-                    .get(body_start as usize..)
-                    .and_then(|rest| rest.find('\n'))
-                    .and_then(|newline| u32::try_from(body_start as usize + newline + 1).ok());
-                if let Some(next_line) = next_line.filter(|start| *start < it.span.end) {
-                    self.push(
-                        oxc_span::Span::new(next_line, it.span.end),
-                        TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value),
-                    );
-                }
+            if has_a_body {
                 oxc_ast_visit::walk::walk_assignment_expression(self, it);
                 return;
             }

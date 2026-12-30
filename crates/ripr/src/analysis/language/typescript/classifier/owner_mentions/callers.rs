@@ -27,13 +27,13 @@ const MOST_READS: usize = 8192;
 const MOST_BYTES_GONE_OVER: usize = 32 * 1024 * 1024;
 
 /// What a text can use of the files that hand the owner on.
-pub(super) enum Given {
+pub(in super::super) enum Given {
     Names(BTreeSet<String>),
     /// It loads a file that uses the owner in a way this reader cannot name.
     Unread,
 }
 
-pub(super) struct HandedOn<'a> {
+pub(in super::super) struct HandedOn<'a> {
     files: Vec<HandedFile>,
     by_stem: HashMap<String, Vec<usize>>,
     places: HashSet<String>,
@@ -310,7 +310,7 @@ fn read_load(stems: BTreeSet<String>, head: Option<&str>) -> Load {
 
 impl<'a> HandedOn<'a> {
     /// `None` when the callers are too many to follow.
-    pub(super) fn read(
+    pub(in super::super) fn read(
         owner: &TypeScriptOwner,
         sources: &HashMap<PathBuf, String>,
         alias_map: Option<&'a TsAliasMap>,
@@ -357,9 +357,10 @@ impl<'a> HandedOn<'a> {
             });
         }
         let module = files.get_mut(own_at)?;
-        let own = vec![owner.name.clone()];
+        // A file loads `fn.up` of `export namespace fn` as `fn`.
+        let own = vec![owner.name.split('.').next().unwrap_or_default().to_string()];
         let gained = match sources.get(&owner.file) {
-            Some(text) => module.take_names(&code_with_ascii_spaces(text), own, &[]),
+            Some(text) => module.take_names(&code_of_owner_file(text, owner), own, &[]),
             None => {
                 module.names.extend(own.iter().cloned());
                 own
@@ -495,7 +496,7 @@ impl<'a> HandedOn<'a> {
     }
 
     /// Every name in `text` that a file it loads gives it.
-    pub(super) fn given_to(&self, path: &Path, text: &str) -> Given {
+    pub(in super::super) fn given_to(&self, path: &Path, text: &str) -> Given {
         let text = Text::new(path, text, &self.packages, &self.places);
         let loaded: BTreeSet<usize> = text
             .known
@@ -528,6 +529,35 @@ impl<'a> HandedOn<'a> {
         names.extend(other);
         Given::Names(names)
     }
+}
+
+/// The code of the owner's file. The target of the assignment that writes the
+/// owner (`exports.up = function (n) {`, #22779) is no use of it.
+fn code_of_owner_file(source: &str, owner: &TypeScriptOwner) -> String {
+    let mut code = code_with_ascii_spaces(source);
+    let line = code
+        .split_inclusive('\n')
+        .take(owner.start_line.saturating_sub(1))
+        .map(str::len)
+        .sum::<usize>();
+    let target = format!("exports.{}", owner.name);
+    let written = code
+        .get(line..)
+        .and_then(|code| code.find(&target))
+        .map(|at| line + at..line + at + target.len())
+        .filter(|written| {
+            code.get(line..written.start).is_some_and(|before| {
+                matches!(before.trim(), "" | "module.") && !before.contains('\n')
+            }) && code
+                .get(written.end..)
+                .and_then(|after| after.trim_start().strip_prefix('='))
+                .is_some_and(|after| !after.starts_with(['=', '>']))
+        });
+    if let Some(written) = written {
+        let blank = " ".repeat(written.len());
+        code.replace_range(written, &blank);
+    }
+    code
 }
 
 impl HandedFile {
@@ -602,9 +632,17 @@ impl HandedFile {
             found.extend(after.strip_prefix(':').and_then(first_word));
             return;
         }
-        if ["function", "class", "const", "let", "var", "typeof"]
-            .iter()
-            .any(|keyword| before.ends_with(keyword))
+        if [
+            "function",
+            "class",
+            "const",
+            "let",
+            "var",
+            "typeof",
+            "namespace",
+        ]
+        .iter()
+        .any(|keyword| before.ends_with(keyword))
         {
             // `export default async function f() {`
             let head = before

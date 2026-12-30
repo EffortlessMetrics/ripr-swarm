@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use values::{Value, text};
 
+mod assigned;
 mod budget;
 mod facts;
 mod interpreter;
@@ -64,6 +65,8 @@ pub(super) struct ObservingFile {
     pub(super) source: String,
     /// Names the owner's module is imported under as a whole.
     pub(super) receivers: Vec<String>,
+    /// Names the owner is imported under as the whole of its module.
+    pub(super) defaults: Vec<String>,
     pub(super) observed: Vec<Observed>,
 }
 
@@ -351,6 +354,9 @@ struct Version<'a> {
     facts: facts::FileFacts,
     /// Literals on the changed line, for the probe inputs.
     literals: facts::LineLiterals,
+    /// Literals of the whole owner, for a line that only runs past a
+    /// condition written elsewhere in it (#22779).
+    owner_literals: facts::LineLiterals,
 }
 
 impl<'a> Version<'a> {
@@ -366,8 +372,13 @@ impl<'a> Version<'a> {
         let facts = facts::FileFacts::read(program, &[]);
         let mut names = steady_names(&program.body, &facts);
         facts.hide_replaced_boolean(&mut names);
-        let declared = names.iter().filter(|(known, _)| *known == name).count();
-        let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
+        let mut known_as = name;
+        if !names.iter().any(|(known, _)| *known == name) {
+            known_as = assigned::ASSIGNED;
+            names.push((known_as, assigned::assigned_function(program, name)?));
+        }
+        let declared = names.iter().filter(|(known, _)| *known == known_as).count();
+        let (_, binding) = names.iter().find(|(known, _)| *known == known_as)?;
         // The changed line must be the owner's own.
         let span = match binding {
             Binding::Function(function) => function.span,
@@ -380,12 +391,13 @@ impl<'a> Version<'a> {
         }
         let mut run = Run::new();
         let module = run.frame(None, true, names);
-        let owner = run.follow_owner(name, module)?;
+        let owner = run.follow_owner(known_as, module)?;
         Some(Self {
             run,
             owner,
             name,
             literals: facts::LineLiterals::read(program, line),
+            owner_literals: facts::LineLiterals::read(program, &(span.start..span.end)),
             facts,
         })
     }
@@ -428,6 +440,37 @@ fn steady_names<'a>(
 /// values. The outer `None` means that no such call was found; the example is
 /// absent when it cannot be written down briefly.
 fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<Option<Example>> {
+    let mut words = old.literals.words.clone();
+    words.extend(new.literals.words.iter().cloned());
+    let mut numbers = old.literals.numbers.clone();
+    numbers.extend(&new.literals.numbers);
+    if let Some(found) = separating_call_near(old, new, &words, &numbers) {
+        return Some(found);
+    }
+    let line = (words.len(), numbers.len());
+    for word in &new.owner_literals.words {
+        if !words.contains(word) {
+            words.push(word.clone());
+        }
+    }
+    for number in &new.owner_literals.numbers {
+        if !numbers.contains(number) {
+            numbers.push(*number);
+        }
+    }
+    if (words.len(), numbers.len()) == line {
+        return None;
+    }
+    separating_call_near(old, new, &words, &numbers)
+}
+
+/// [`separating_call`] with these literals beside the tested arguments.
+fn separating_call_near<'a>(
+    old: &mut Version<'a>,
+    new: &mut Version<'a>,
+    words: &[String],
+    numbers: &[f64],
+) -> Option<Option<Example>> {
     const TESTED_CALLS: usize = 6;
     const PROBES: usize = 600;
     let mut tested: Vec<Vec<Value<'a>>> = Vec::new();
@@ -439,16 +482,12 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             tested.push(call.clone());
         }
     }
-    let mut words = old.literals.words.clone();
-    words.extend(new.literals.words.iter().cloned());
-    let mut numbers = old.literals.numbers.clone();
-    numbers.extend(&new.literals.numbers);
     let mut probes = 0;
     let mut unwritten = false;
     for call in tested {
         let axes: Vec<Vec<Value<'a>>> = call
             .iter()
-            .map(|value| near(value, &words, &numbers))
+            .map(|value| near(value, words, numbers))
             .collect();
         // One argument moved at a time, then two.
         let mut inputs: Vec<Vec<Value<'a>>> = Vec::new();
