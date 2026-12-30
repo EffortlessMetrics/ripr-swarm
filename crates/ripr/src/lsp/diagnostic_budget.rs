@@ -489,16 +489,8 @@ impl DiagnosticDeliverySelection {
         by_document
     }
 
-    /// Compute the delivery selection for one snapshot's complete diagnostics.
-    ///
-    /// `snapshot_profile_identity` binds the selection to the snapshot input
-    /// and diagnostic profile; `complete_evidence_identity` binds it to the
-    /// complete (unfiltered) evidence so a budget/profile/input change
-    /// produces a new selection identity without renumbering canonical
-    /// evidence. Computation failure is recorded as
-    /// [`DiagnosticDeliveryOutcome::Unavailable`] rather than propagated:
-    /// delivery then falls back to unfiltered serving with a disclosed
-    /// partial state.
+    /// [`Self::evaluate_for_findings`] with a given budget and no order.
+    #[cfg(test)]
     pub(crate) fn evaluate(
         diagnostics_by_uri: &BTreeMap<
             tower_lsp_server::ls_types::Uri,
@@ -520,10 +512,20 @@ impl DiagnosticDeliverySelection {
         }
     }
 
-    /// The selection for a snapshot: `findings` gives the order in which its
-    /// diagnostics are selected, the one `ripr check` renders, and the
-    /// findings of the change enlarge the byte limit by their own size, up to
-    /// [`MAX_CHANGE_CAUSED_EXTRA_BYTES`].
+    /// Compute the delivery selection for one snapshot's complete diagnostics.
+    ///
+    /// `snapshot_profile_identity` binds the selection to the snapshot input
+    /// and diagnostic profile; `complete_evidence_identity` binds it to the
+    /// complete (unfiltered) evidence so a budget/profile/input change
+    /// produces a new selection identity without renumbering canonical
+    /// evidence. Computation failure is recorded as
+    /// [`DiagnosticDeliveryOutcome::Unavailable`] rather than propagated:
+    /// delivery then falls back to unfiltered serving with a disclosed
+    /// partial state.
+    ///
+    /// `findings` gives the order in which the diagnostics are selected, the
+    /// one `ripr check` renders. The findings of the change enlarge the byte
+    /// limit by their own size, up to [`MAX_CHANGE_CAUSED_EXTRA_BYTES`].
     pub(crate) fn evaluate_for_findings(
         diagnostics_by_uri: &BTreeMap<
             tower_lsp_server::ls_types::Uri,
