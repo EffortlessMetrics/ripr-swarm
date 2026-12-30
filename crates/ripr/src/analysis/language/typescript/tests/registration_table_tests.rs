@@ -709,7 +709,7 @@ fn uses(source: &str) -> (bool, bool) {
 fn table_uses_allow_only_listed_reads() {
     let declared = "const rows = [[1]];\n";
     // (use, container stable, contents stable)
-    let cases: [(&str, bool, bool); 48] = [
+    let cases: [(&str, bool, bool); 51] = [
         ("for (const row of rows) {}", true, true),
         ("for (const [k, v] of Object.entries(rows)) {}", true, true),
         ("for (const k in rows) {}", true, true),
@@ -732,7 +732,6 @@ fn table_uses_allow_only_listed_reads() {
         ("Object.values(rows).length;", true, false),
         ("rows[0].push(2);", true, false),
         ("rows[0]['pop']();", true, false),
-        ("rows[0][0] = 2;", true, false),
         (
             "for (const a of rows) {}\nfor (const b of rows) {}",
             true,
@@ -746,6 +745,11 @@ fn table_uses_allow_only_listed_reads() {
         // Writes, mutating or unknown methods, aliases and escapes.
         ("rows.length = 0;", false, false),
         ("rows[0] = [];", false, false),
+        // #22733: a write below the first index changes the table too.
+        ("rows[0][0] = 2;", false, false),
+        ("rows[0][1]++;", false, false),
+        ("delete rows[0][0];", false, false),
+        ("rows[0].q = 2;", false, false),
         ("rows.sort();", false, false),
         ("delete rows[0];", false, false),
         ("const alias = rows;", false, false),

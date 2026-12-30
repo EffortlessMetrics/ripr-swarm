@@ -1111,10 +1111,10 @@ impl<'a> Visit<'a> for UseVisitor {
         let reads_length = depth == 1 && it.static_property_name() == Some("length");
         let uses = self.entry(root);
         if writing {
-            // `rows.length = 0`, `rows[0] = x`, `delete table.key`.
-            if depth == 1 {
-                uses.container_touched = true;
-            }
+            // `rows.length = 0`, `rows[0] = x`, `delete table.key`, and one
+            // level down too: `rows[0][0] = 3` changes the table as written
+            // as much as `rows[0] = [3]` does (#22733).
+            uses.container_touched = true;
             uses.contents_reached = true;
         } else if !reads_length {
             uses.contents_reached = true;
