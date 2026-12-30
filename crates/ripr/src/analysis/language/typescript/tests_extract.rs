@@ -155,10 +155,14 @@ pub(crate) fn try_extract_tests_with_expansion(
     // array table of the tests they run.
     // #22426: a callback inside Angular's `fakeAsync(..)` or `waitForAsync(..)`
     // becomes the test's own.
+    // #23110: a call of a helper that constructs an object reads as the
+    // construction.
     let table_forms = super::table_forms::may_hold_table_form(source);
     let suite_values = super::suite_value::may_bind_suite_value(source);
     let wrapped = super::zone_callbacks::may_wrap_callbacks(source);
-    let hoisted = if table_forms || wrapped || suite_values || source.contains("require(") {
+    let built = super::helper_construction::may_construct_in_helper(source);
+    let hoisted = if table_forms || wrapped || built || suite_values || source.contains("require(")
+    {
         match parse_on_worker(file, source, move |file, source, allocator| {
             // A rewrite that fails to parse degrades to the source before it.
             let parses = |text: &String| {
@@ -168,10 +172,11 @@ pub(crate) fn try_extract_tests_with_expansion(
                     .is_empty()
             };
             let mut tabled: Option<super::table_forms::Rewritten> = None;
-            let steps: [(bool, RewriteStep); 3] = [
+            let steps: [(bool, RewriteStep); 4] = [
                 (wrapped, super::zone_callbacks::unwrapped_callbacks),
                 (table_forms, super::table_forms::tagged_tables_as_arrays),
                 (table_forms, super::table_forms::suite_tables_as_test_tables),
+                (built, super::helper_construction::constructions_in_place),
             ];
             for (_, step) in steps.into_iter().filter(|(applies, _)| *applies) {
                 let text = tabled
