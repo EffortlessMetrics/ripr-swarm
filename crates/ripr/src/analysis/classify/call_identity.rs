@@ -8222,23 +8222,10 @@ fn local_rival_module_reading(
         test.start_line,
         &test.body,
     );
-    // #22064 fail-closed rules apply only when the rival is a file-root `fn`,
-    // not a `mod local { fn .. }` rival reached by a module import (#14744).
-    let file_root_rival_fn = modules.defining.contains(&Vec::new());
-    if file_root_rival_fn && modules.body_uses.iter().filter(|item| item.glob).count() > 1 {
-        return true;
-    }
-    if file_root_rival_fn
-        && !test_body_glob_overrides_file_root_fn_rival(index, owner, test)
-        && modules.body_uses.iter().any(|item| item.glob)
-    {
-        return true;
-    }
-    let file_root_glob_overrides = test_body_glob_overrides_file_root_fn_rival(index, owner, test);
     let through_local_module = |qualifier: &Option<Vec<String>>| {
-        qualifier.as_deref().is_some_and(|segments| {
-            modules.names_rival(segments, integration_crate, file_root_glob_overrides)
-        })
+        qualifier
+            .as_deref()
+            .is_some_and(|segments| modules.names_rival(segments, integration_crate))
     };
     // The owner used as a value (`let f = memory_fixture::name;`) is no call,
     // so a value mention outside the local module may still reach the owner.
@@ -8701,7 +8688,7 @@ impl LocalModules {
 
     /// Whether a bare call of the owner's name is bound, by an explicit
     /// import or a glob import, to a function of a local rival module.
-    fn bare_names_rival(&self, integration_crate: bool, file_root_glob_overrides: bool) -> bool {
+    fn bare_names_rival(&self, integration_crate: bool) -> bool {
         // An import the reader could not parse may bind the owner's name.
         if self.unreadable_owner_use {
             return false;
@@ -8723,9 +8710,8 @@ impl LocalModules {
         // No `use` binds the name here, so a body-ful definition of it in the
         // test's own module is what a bare call reaches: an item shadows any
         // glob import, and the owner in another file is not in scope without
-        // an import (#10855). A body-local glob of the owner's dependency
-        // wins over a file-root rival of the same name (#22064).
-        if self.defining.contains(&self.scope) && !file_root_glob_overrides {
+        // an import (#10855).
+        if self.defining.contains(&self.scope) {
             return true;
         }
         // A glob that brings a public rival into scope. Two globs providing
@@ -8741,17 +8727,12 @@ impl LocalModules {
     /// Whether the module path `segments` (the qualifier of a call) names a
     /// module that defines the rival, as spelled from the test's own module.
     /// An empty path is a bare call.
-    fn names_rival(
-        &self,
-        segments: &[String],
-        integration_crate: bool,
-        file_root_glob_overrides: bool,
-    ) -> bool {
+    fn names_rival(&self, segments: &[String], integration_crate: bool) -> bool {
         if self.nested_blocked {
             return false;
         }
         if segments.is_empty() {
-            return self.bare_names_rival(integration_crate, file_root_glob_overrides);
+            return self.bare_names_rival(integration_crate);
         }
         let Some((base, rest)) = Self::strip_keywords(&self.scope, segments, integration_crate)
         else {

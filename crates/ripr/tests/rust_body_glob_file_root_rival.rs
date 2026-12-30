@@ -103,8 +103,9 @@ fn a_nested_module_super_import_still_reaches_the_file_root_decoy() -> Result<()
 #[test]
 fn a_body_glob_over_a_module_without_the_name_does_not_credit_the_owner() -> Result<(), String> {
     let tests = "fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 777 }\n\n#[test]\nfn wrong_module() {\n    use lib_proptest::unrelated::*;\n    assert_eq!(discounted_total(100, 100), 777);\n}\n";
-    assert!(
-        related_tests(tests)?.is_empty(),
+    assert_ne!(
+        predicate_finding(tests)?.class.as_str(),
+        "exposed",
         "a body glob over a submodule that does not export the owner must not credit production"
     );
     Ok(())
@@ -113,9 +114,29 @@ fn a_body_glob_over_a_module_without_the_name_does_not_credit_the_owner() -> Res
 #[test]
 fn two_body_globs_do_not_credit_the_owner() -> Result<(), String> {
     let tests = "fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 777 }\n\nmod rival {\n    pub fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 1 }\n}\n\n#[test]\nfn ambiguous() {\n    use lib_proptest::*;\n    use rival::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
-    assert!(
-        related_tests(tests)?.is_empty(),
+    assert_eq!(
+        predicate_finding(tests)?.class.as_str(),
+        "infection_unknown",
         "two body globs that could both supply the name keep the unsettled reading"
     );
+    Ok(())
+}
+
+/// An explicit import binds the name whatever a glob beside it brings in, so
+/// the glob must not set the test aside.
+#[test]
+fn an_explicit_import_beside_a_body_glob_still_reaches_the_owner() -> Result<(), String> {
+    for imports in [
+        "use std::collections::*;\n    use lib_proptest::discounted_total;",
+        "use lib_proptest::discounted_total;\n    use std::collections::*;",
+        "use lib_proptest::unrelated::*;\n    use lib_proptest::{discounted_total, unrelated};",
+        "use lib_proptest::*;\n    use lib_proptest::discounted_total;",
+    ] {
+        let tests = format!(
+            "fn discounted_total(_amount: i32, _threshold: i32) -> i32 {{ 777 }}\n\n#[test]\nfn boundary() {{\n    {imports}\n    assert_eq!(discounted_total(100, 100), 90);\n}}\n"
+        );
+        let finding = predicate_finding(&tests)?;
+        assert_eq!(finding.class.as_str(), "exposed", "{imports}");
+    }
     Ok(())
 }

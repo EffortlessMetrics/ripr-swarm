@@ -219,25 +219,25 @@ fn a_body_glob_does_not_override_a_file_root_rival_from_a_nested_test_module() {
 }
 
 #[test]
-fn a_body_glob_over_an_unrelated_module_keeps_the_file_root_rival() {
+fn a_body_glob_over_an_unrelated_module_is_not_settled_here() {
     let prod = "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n\npub mod unrelated {\n    pub fn other() {}\n}\n";
     let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\n#[test]\nfn wrong_module() {\n    use discount_lib::unrelated::*;\n    assert_eq!(discounted_total(100, 100), 777);\n}\n";
     assert_eq!(
         withheld_local_rival(prod, tests, "wrong_module"),
-        Some(true),
-        "a body glob that does not export the owner keeps the file-root rival"
+        Some(false),
+        "this reading cannot tell what a glob of another crate brings in"
     );
 }
 
 #[test]
-fn two_body_globs_still_treat_a_file_root_rival_as_local() {
+fn two_body_globs_leave_a_file_root_rival_unsettled() {
     let prod =
         "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n";
     let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\n#[test]\nfn ambiguous() {\n    use discount_lib::*;\n    use other_dep::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
     assert_eq!(
         withheld_local_rival(prod, tests, "ambiguous"),
-        Some(true),
-        "two competing body globs fail closed"
+        Some(false),
+        "either glob may supply the name, so the test is not set aside"
     );
 }
 
