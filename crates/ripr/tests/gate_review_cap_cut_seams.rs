@@ -204,6 +204,17 @@ fn default_mode_blocks_on_a_gap_the_cap_cuts() -> Result<(), String> {
     assert_eq!(scope["cap_omitted_seams"], 4, "{scope}");
     assert_eq!(scope["cap_omitted_seams_itemized"], 4, "{scope}");
     assert_eq!(scope["cap_omitted_seams_not_itemized"], 0, "{scope}");
+    // The review summary must not present a seam the gate judges as silenced.
+    let summary = std::fs::read_to_string(fixture.0.join("target/ripr/review/comments.md"))
+        .map_err(|error| format!("read comments.md: {error}"))?;
+    let judged_lines = summary
+        .lines()
+        .filter(|line| {
+            line.contains("summary_cap (not suppressed: past the review list limit at src/lib.rs:")
+                && line.contains("still judges it")
+        })
+        .count();
+    assert_eq!(judged_lines, 4, "{summary}");
     assert_only_fee30_blocks(&read_json(&fixture, GATE_JSON)?, &text, 14)
 }
 
