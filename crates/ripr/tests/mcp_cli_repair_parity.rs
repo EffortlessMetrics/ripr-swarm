@@ -1240,8 +1240,9 @@ fn prepare_names_the_runnable_typescript_gap_route() -> Result<(), String> {
         committed_pricing.replace(">= DISCOUNT_THRESHOLD", "> DISCOUNT_THRESHOLD"),
     )])?;
     let dirty = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
-    assert_eq!(dirty["next"]["kind"], "write_test_by_hand", "{dirty}");
-    assert!(dirty["next"].get("cli_repair_route").is_none(), "{dirty}");
+    // The snapshot no longer describes the file, so no route is offered.
+    assert_eq!(dirty["failure"]["code"], "stale_snapshot", "{dirty}");
+    assert!(dirty.get("next").is_none(), "{dirty}");
     fixture.write_all(&[("src/pricing.ts", committed_pricing)])?;
 
     let gap_id = route["gap_id"].as_str().ok_or("missing route gap id")?;
@@ -1272,8 +1273,8 @@ fn prepare_names_the_runnable_typescript_gap_route() -> Result<(), String> {
         "{stderr}"
     );
     let dirty = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
-    assert_eq!(dirty["next"]["kind"], "write_test_by_hand", "{dirty}");
-    assert!(dirty["next"].get("cli_repair_route").is_none(), "{dirty}");
+    assert_eq!(dirty["failure"]["code"], "stale_snapshot", "{dirty}");
+    assert!(dirty.get("next").is_none(), "{dirty}");
 
     fixture.write_all(&[("test/pricing.test.ts", committed_tests)])?;
     let restored = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
