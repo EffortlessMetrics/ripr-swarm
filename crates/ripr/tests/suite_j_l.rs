@@ -40,6 +40,8 @@ mod library_example_check_diff;
 mod library_example_explain;
 #[path = "library_example_render_json.rs"]
 mod library_example_render_json;
+#[path = "limit_moved_repair_start.rs"]
+mod limit_moved_repair_start;
 #[path = "linguist_attributes_scope.rs"]
 mod linguist_attributes_scope;
 #[path = "literal_arithmetic_observation.rs"]
