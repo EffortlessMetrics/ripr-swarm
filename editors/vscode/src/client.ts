@@ -36,6 +36,8 @@ import {
   REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
   noSnapshotWorkspaceStatusLine,
+  routeQualityLine,
+  workspaceRunStatusLine,
   repairCockpitLeadsStatus,
   topLimitationHeadline,
   topLimitationNextStep,
@@ -2799,7 +2801,7 @@ export class RiprClientController {
               || this.status.kind === 'starting';
             liveLines.push(noSnapshotWorkspaceStatusLine(inProgress, REFRESH_DIAGNOSTICS_COMMAND_TITLE));
           } else if (runStatus) {
-            liveLines.push(`ripr workspace status: ${runStatus}`);
+            liveLines.push(workspaceRunStatusLine(runStatus));
           }
           // Summarise top actionable packet if present.
           const packet = s['top_actionable_packet'];
@@ -3262,15 +3264,11 @@ export class RiprClientController {
       this.showCockpitUnavailable(response, 'No route quality available — server not responding.');
       return;
     }
-    const routeQualitySummary = formatRouteQualitySummary(response.value['route_quality_summary']) ?? 'not_available';
+    const line = routeQualityLine(formatRouteQualitySummary(response.value['route_quality_summary']));
 
-    this.output.appendLine(`ripr route quality: ${routeQualitySummary}`);
+    this.output.appendLine(line);
     this.output.show();
-
-    const summary = routeQualitySummary !== 'not_available'
-      ? `ripr route quality: ${routeQualitySummary}`
-      : 'ripr route quality: not_available — no route quality report found.';
-    this.runtime.showInformationMessage(summary);
+    this.runtime.showInformationMessage(line);
   }
 
   private async diagnoseSetupAsync(): Promise<void> {
