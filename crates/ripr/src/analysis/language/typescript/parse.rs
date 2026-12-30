@@ -580,7 +580,7 @@ pub(super) fn nesting_over_budget(source: &str, jsx: bool) -> Option<usize> {
 
 /// Whether `file` can hold JSX elements (`.ts`/`.mts`/`.cts` cannot, so a
 /// `<Type>value` assertion there is never an element).
-fn source_may_contain_jsx(file: &Path) -> bool {
+pub(super) fn source_may_contain_jsx(file: &Path) -> bool {
     !matches!(
         file.extension().and_then(|ext| ext.to_str()),
         Some("ts" | "mts" | "cts")

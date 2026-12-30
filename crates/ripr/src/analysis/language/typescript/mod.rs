@@ -108,6 +108,9 @@ mod clause_witness_tests;
 mod collapsed_observation_guard;
 mod collapsed_ternary_guard;
 mod committed_snapshot;
+mod erased_syntax;
+#[cfg(test)]
+mod erased_syntax_tests;
 pub(crate) use committed_snapshot::is_repository_boundary as snapshot_repository_boundary;
 /// Test seam for the committed-source tests: the strength of each assertion
 /// in `source` after committed-snapshot promotion under the current overlay.
@@ -1952,6 +1955,18 @@ impl TypeScriptAdapter {
                     )
                 })
                 .unwrap_or_default();
+            // #20897: a cast, `!`, `satisfies` or type argument is erased, so
+            // an edit of only these runs as before.
+            let erased = source_by_normalized
+                .get(&normalized_path(&changed.path))
+                .map(|source| {
+                    erased_syntax::erased_syntax_edit(
+                        changed,
+                        source,
+                        &changed.aligned_counterparts(),
+                    )
+                })
+                .unwrap_or_default();
             // Owner-extraction gap detection (#4104-A): a changed line inside
             // an owner shape the extractor does not index produces NO finding
             // below, so this bounded disclosure is the only honest signal.
@@ -1964,11 +1979,14 @@ impl TypeScriptAdapter {
                     .added_lines
                     .iter()
                     .map(|added| added.line)
-                    .filter(|line| !comment_only.contains(line))
+                    .filter(|line| {
+                        !comment_only.contains(line) && !erased.added_lines.contains(line)
+                    })
                     .chain(
                         changed
                             .removed_lines
                             .iter()
+                            .filter(|_| !erased.whole_file)
                             .map(|removed| removed.new_side_line)
                             .filter(|line| {
                                 inside_private_member_boundary(&private_boundaries, *line)
@@ -2276,8 +2294,12 @@ impl TypeScriptAdapter {
                     bodiless_signatures::added_bodiless_lines(changed, &counterparts, source)
                 })
                 .unwrap_or_default();
+            if erased.whole_file {
+                continue;
+            }
             for added in &changed.added_lines {
-                if inside_private_member_boundary(&private_boundaries, added.line)
+                if erased.added_lines.contains(&added.line)
+                    || inside_private_member_boundary(&private_boundaries, added.line)
                     || bodiless_lines.contains(&added.line)
                     || separator_lines.contains(&added.line)
                 {
