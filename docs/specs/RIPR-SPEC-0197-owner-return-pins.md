@@ -981,6 +981,41 @@ wrong credits.
      (`a_library_name_bound_to_something_else_is_not_the_library`,
      `a_first_line_the_compiler_reads_as_an_attribute_is_not_a_shebang`,
      `a_cfg_under_its_raw_spelling_is_a_cfg`).
+     A bare call that a module glob delivers (`use fx::*;`) also refuses
+     when an item-position macro call in that module writes another
+     value of the owner's name where the scope table does not show it
+     (#21514): an `include!` (also `std::` and `core::`) of one plain
+     string literal whose file, read inside the repository, parses and
+     declares at its top level a static, constant, function, tuple
+     struct or unit struct of the name, or a call of a `macro_rules!`
+     that has one definition in the calling file and the files below
+     it, when it has one arm whose expansion parses as plain items and
+     declares such an item, and when that definition is shown to be in
+     textual scope at the call: among the calling file's own items
+     before the call, or among the items of a file that a top-level
+     `#[macro_use] mod` under no `cfg` in the calling file mounts
+     before the call. A definition that a file above brings into scope
+     does not withhold, since another target may compile the calling
+     file without it. A definition spelled in a pasted file or inside
+     another macro counts as a further definition of the name. A written
+     item whose own text spells the name again outside comments and
+     strings (`fn scale(n: u32) -> u32 { fx::scale(n) }`,
+     `{ use fx::*; scale(n) }`) may hand the call on and does not
+     withhold. A test
+     whose body also names the owner as the last segment of a path
+     (`fx::scale(2)`, `use fx::scale as real;`) keeps its reading.
+     Pastes and such macro calls inside the pasted file or expansion
+     are followed for a bounded number of steps; a paste an expansion
+     writes starts from the caller's file. Nothing else withholds: a
+     computed path, an unreadable file, an expansion with
+     metavariables, a macro with several arms or several definitions, a
+     definition under `cfg`, in a file with an inner `cfg` or outside a
+     module's own items, a macro name that the calling file imports,
+     aliases or may take from `#[macro_use] extern crate`, a module,
+     import or crate alias named like the call's first segment, a macro of another crate, an
+     imported item (`use`) in the pasted text, and every call,
+     definition or declaration under `cfg` or `cfg_attr` read as before
+     (`an_item_written_beside_a_glob_takes_the_name`).
    - A path call `a::b::name(..)` (#6974) names the same free function only
      when the path resolves to exactly the module that declares the owner.
      There an explicit `fn name` takes the value name from every glob, and
@@ -6464,10 +6499,13 @@ unmet condition keeps today's reading:
    when the diff retunes the const.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
-   `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
+   `0, 1, 2, 3, 5, 6, 7, 10`, for two or three parameters; four take `0`, `1`
+   and up to six spelled values (#21321), and more are not searched; a single-parameter
    owner also tries `16, 31, 64, 100, 255, 1000, 4096, 65536`, so a divisor or
-   saturation point above ten still separates the versions) finds a call at
-   which the two bodies fold to different values. An equivalent rewrite
+   saturation point above ten still separates the versions; and up to eight
+   integers that either body spells, or their neighbours, because
+   `a > 0 && n > 50` and `a > 0 && n >= 50` differ only at 50, #21289) finds
+   a call at which the two bodies fold to different values. An equivalent rewrite
    (`x * 3` to `3 * x`) has no such call and keeps today's reading: asking for
    a test that tells the versions apart would name one that cannot exist.
 5. The workspace does not rebind `assert`, `debug_assert`, `assert_eq`,
