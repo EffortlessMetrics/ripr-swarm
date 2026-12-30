@@ -2393,9 +2393,7 @@ fn github_annotation_inlines_not_credited_reason() {
     // Workflow commands use `::` only around the property block; the message
     // may contain Rust paths such as `std::env::var` (#22197).
     let rest = annotation.strip_prefix("::").unwrap_or(annotation);
-    let (_, data) = rest
-        .split_once("::")
-        .unwrap_or_else(|| panic!("missing annotation message delimiter: {annotation}"));
+    let data = rest.split_once("::").map_or("", |(_, data)| data);
     assert!(data.contains("SKIP_FEES"), "{annotation}");
     assert!(
         !data.contains("\"not credited\" note says why"),
