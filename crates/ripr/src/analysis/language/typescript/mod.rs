@@ -393,6 +393,7 @@ mod issue7813_alias_member_tests;
 #[cfg(test)]
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
+mod jest_config_selection;
 mod private_rename;
 mod registration_tables;
 mod result_reach;
@@ -1041,6 +1042,7 @@ impl TypeScriptAdapter {
         let mut conditional_registration_gaps: Vec<TypeScriptConditionalCreditGap> = Vec::new();
         let mut node_test_selection = node_test_selection::NodeTestSelection::default();
         let mut vitest_config_selection = vitest_config_selection::VitestConfigSelection::default();
+        let mut jest_config_selection = jest_config_selection::JestConfigSelection::default();
         // Owner shapes the extractor does not index, detected on CHANGED
         // production files only (#4104-A): their changed lines produce no
         // finding today, so the disclosure is the only honest signal.
@@ -1490,17 +1492,24 @@ impl TypeScriptAdapter {
                         .iter()
                         .any(|import| import.source == "node:test")
                 });
-                // #17986: the same for a Vitest file the project's Vitest
+                // #17986: the same for a Vitest or Jest file the project's
                 // config leaves out.
                 let loads_vitest = tests.iter().any(|test| {
                     test.imports_in_file
                         .iter()
                         .any(|import| import.source == "vitest")
                 });
+                let loads_jest = tests.iter().any(|test| {
+                    test.imports_in_file
+                        .iter()
+                        .any(|import| import.source == "@jest/globals")
+                });
                 let unselected = if loads_node_test {
                     node_test_selection.unselected(&options.root, relative, &source_cache)
                 } else if loads_vitest {
                     vitest_config_selection.unselected(&options.root, relative, &source_cache, true)
+                } else if loads_jest {
+                    jest_config_selection.unselected(&options.root, relative, &source_cache, true)
                 } else if !tests.is_empty()
                     && tests.iter().all(|test| {
                         test.imports_in_file.iter().all(|import| {
@@ -1509,13 +1518,17 @@ impl TypeScriptAdapter {
                     })
                 {
                     // A file that loads no runner module is weighed as a
-                    // Vitest globals file.
-                    vitest_config_selection.unselected(
-                        &options.root,
-                        relative,
-                        &source_cache,
-                        false,
-                    )
+                    // Vitest globals file, then as a Jest one.
+                    vitest_config_selection
+                        .unselected(&options.root, relative, &source_cache, false)
+                        .or_else(|| {
+                            jest_config_selection.unselected(
+                                &options.root,
+                                relative,
+                                &source_cache,
+                                false,
+                            )
+                        })
                 } else {
                     None
                 };
