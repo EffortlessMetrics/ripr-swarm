@@ -1,0 +1,21 @@
+# A moved Rust facade may change which type a parse names (#22397).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/from_str_arm.rs::the_old_facade_must_name_the_type_whose_arm_changed",
+  "crates/ripr/tests/from_str_arm.rs::a_rename_can_leave_the_parse_on_the_changed_type",
+]
+code = [
+  "crates/ripr/src/analysis/diff/base_owner.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+  "crates/ripr/src/analysis/classify/display_text_flow/names.rs",
+  "crates/ripr/src/analysis/classify/from_str_flow.rs",
+]
+fixtures = ["fixtures/rust_from_str_renamed_facade"]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_from_str_renamed_facade",
+  "fixtures/evidence-promotion-honesty-corpus/cases/22397-rust-from-str-renamed-facade.json",
+]

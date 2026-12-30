@@ -12,10 +12,11 @@ pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-pub(crate) use ripr_contract::analysis::disk_spelling;
+pub(crate) mod disk_spelling;
 mod executable_tests;
 mod extract;
 mod facts;
+pub(crate) use classify::HELPER_VALUE_REACH_ONLY;
 pub(crate) use classify::compares_value_with_its_own_copy;
 #[cfg(all(test, feature = "lang-rust"))]
 pub(crate) use facts::index_build_probe;
@@ -46,6 +47,7 @@ pub(crate) mod go_package;
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 mod linguist_attributes;
+pub(crate) use linguist_attributes::{partition_linguist_marked, with_attributes_from_head};
 mod name_letter;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
@@ -228,6 +230,7 @@ pub(crate) use seam_inventory::file_fact_store_failure_rows;
 pub(crate) use seam_inventory::hold_seam_limit_mutators;
 #[cfg(test)]
 pub(crate) use seam_inventory::inventory_seams_from_index;
+pub(crate) use seam_inventory::layout_role_context;
 pub(crate) use seam_inventory::{
     ClassifiedChangeReport, ClassifiedSeamsReport, DEFAULT_REPO_EXPOSURE_SEAM_LIMIT,
     DiffScopedCacheStatsAttribution, FileSeamIndex, PilotCanonicalSnapshotSeamLimits,
@@ -249,8 +252,8 @@ pub(crate) use seam_inventory::{
     inventory_seams_at_with_config, inventory_stub_choices, locate_seam_file_at_with_config,
     prepare_diff_scoped_classified_workspace, probe_family_for_seam_kind, repair_widens_cut,
     repo_exposure_seam_limit, scoped_file_seams, seam_kind_for_probe_family,
-    with_shared_complete_preparation, workspace_cache_key_and_production_files_at_with_config,
-    workspace_cache_key_at_with_config,
+    untracked_diff_only_rust_files, with_shared_complete_preparation,
+    workspace_cache_key_and_production_files_at_with_config, workspace_cache_key_at_with_config,
 };
 pub(crate) use seam_inventory::{PILOT_PACKET_BUDGET_ENV, pilot_packet_budget};
 #[cfg(test)]
@@ -264,7 +267,7 @@ pub(crate) use syntax::fn_signature::{
     syntax_node_texts_near_line,
 };
 pub(crate) use syntax::governed_cfg_test_modules;
-pub(crate) use syntax::parse_clean_source_file;
+pub(crate) use syntax::{parse_clean_source_file, share_parses};
 #[cfg(test)]
 pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 

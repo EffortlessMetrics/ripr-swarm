@@ -161,5 +161,6 @@
       "category": "preview_language_advisory",
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
-  ]
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/pad.js","digest":"sha256:f8f6aac124e860289ee66282d5d0fc447d6cbe9430405a44e59337eb094cee2d"}]}
 }

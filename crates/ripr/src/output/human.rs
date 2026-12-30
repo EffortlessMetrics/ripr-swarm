@@ -1173,7 +1173,14 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
         }
     }
     let mut named_not_analyzed_printed = false;
-    for limitation in &outcome.limitations {
+    // #20297: a limitation that names one file is about this change more often
+    // than a project-wide count. On a project with 521 example tests that ripr
+    // does not index, that count hid the two changed files it had skipped.
+    let (named, project_wide): (Vec<_>, Vec<_>) = outcome
+        .limitations
+        .iter()
+        .partition(|limitation| limitation.path.is_some());
+    for limitation in named.into_iter().chain(project_wide) {
         // Plain words lead; on the full surface the schema tokens follow in
         // parentheses so the line still greps against JSON and docs (#4323).
         // The bounded surface drops the tokens (#8165).
