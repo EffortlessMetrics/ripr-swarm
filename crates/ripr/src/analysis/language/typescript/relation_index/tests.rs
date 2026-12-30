@@ -40,6 +40,7 @@ fn test_with_body(file: &str, body: &str, imports: Vec<TypeScriptImport>) -> Typ
         conditional_registration: None,
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
+        masked_file_text: Default::default(),
     }
 }
 

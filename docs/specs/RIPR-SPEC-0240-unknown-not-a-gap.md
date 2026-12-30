@@ -132,7 +132,10 @@ feature outside the default closure, a negation, a target or custom atom, a
 `cfg_attr` and an unreadable manifest resolve nothing and keep the readings
 above. One negation resolves (#17399): `not(P)` where `P` is false on every
 native host, that is `target_family = "wasm"`, `target_arch = "wasm32"` or
-`"wasm64"`, an `any(..)` of only those, or an `all(..)` holding one. A plain
+`"wasm64"`, an `any(..)` of only those, or an `all(..)` holding one. One target
+gate resolves (#22552): an `any(..)` that names both `unix` and `windows`, bare or
+as `target_family` values, since every native host is one of the two; a gate on
+one family alone resolves nothing. A plain
 `cargo test` builds for the host unless Cargo is told otherwise, so the test
 is compiled. The rule applies only when nothing visible to the analysis may
 select another target: `CARGO_BUILD_TARGET` is unset, and no
@@ -1720,7 +1723,9 @@ test is not read as an oracle.
 - A paired fixture: a `cfg(feature)` test whose feature is off by default is
   withheld (`gap_withheld_feature_gated_test`); an `#[ignore]` test keeps the
   gap (`gap_kept_ignored_test`).
-- `native_host_test_gate.rs` pins the native-host negation (#17399): a
+- `native_host_test_gate.rs` pins `any(unix, windows)` as an ungated test and
+  `unix`, `windows` and `not(any(unix, windows))` as refused (#22552), and the
+  native-host negation (#17399): a
   test under `not(target_family = "wasm")`, a `wasm32` arch negation or
   their `any`/`all` forms reads `exposed` like the ungated control, while a
   positive wasm gate, `not(unix)`, `not(target_os = "linux")`, a mixed
@@ -1784,8 +1789,8 @@ a credited weak oracle) and semver `op()` (reach with no retained test, #5344).
 
 - Crediting any assertion, or changing equality admission.
 - Evaluating Cargo features or `cfg` predicates, beyond a plain gate that the
-  package's default features prove true (#8780) or a negated WebAssembly
-  target on a native host build (#17399).
+  package's default features prove true (#8780), or a negated WebAssembly
+  target (#17399) or `any(unix, windows)` (#22552) on a native host build.
 - A population claim. The rates describe the corpus only.
 
 ## Acceptance Examples
