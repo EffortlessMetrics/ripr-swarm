@@ -7602,7 +7602,6 @@ mod helper_literal_argument;
 mod local_namesake;
 mod method_owner_name;
 mod opaque_ranges;
-mod owner_call_name;
 mod twin_resolve;
 mod use_tree;
 
@@ -7612,6 +7611,8 @@ mod moved_expectation;
 pub(in crate::analysis) use self::moved_expectation::MovedExpectations;
 
 mod owner_selected_expected;
+
+mod owner_call_name;
 
 #[cfg(kani)]
 mod kani_proofs;
@@ -8740,15 +8741,15 @@ fn assertion_matches_probe_detail_with_literals(
     let names_probe_token = |text: &str, token: &str, floats: &std::cell::OnceCell<_>| {
         names_token(text, token, floats, changed_floats)
             && (owner_callee != Some(token)
-                || if context.owner_is_free_function {
-                    owner_recurses || owner_call_name::names_owner_outside_its_calls(text, token)
-                } else {
-                    method_owner_name::method_owner_name_confirms_probe(
-                        text,
-                        token,
-                        context.resolve_expected_operand,
-                    )
-                })
+                || context.owner_is_free_function
+                || method_owner_name::method_owner_name_confirms_probe(
+                    text,
+                    token,
+                    context.resolve_expected_operand,
+                ))
+            && (owner_callee != Some(token)
+                || owner_recurses
+                || owner_call_name::names_owner_outside_its_calls(text, token))
     };
     let token_match = probe_tokens
         .iter()
