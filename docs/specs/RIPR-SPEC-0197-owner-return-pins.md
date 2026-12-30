@@ -925,7 +925,7 @@ wrong credits.
      owner, on a glob of the scope or on a `use` that carries the owner, the
      file may not name the `ambiguous_glob_imports` lint, and the owner must
      be visible to the test: declared or imported in a module around it, or a
-     plain `pub` item of another (`tests/second_glob_21773.rs`). Type-only items (`mod`,
+     plain `pub` item of another (`tests/glob_beside_import_21773.rs`). Type-only items (`mod`,
      `trait`, `type`, `enum`, `union`, braced `struct`) share no
      namespace with the call and keep the pin. A `super` at the top of an
      out-of-line file climbs into the inline scope holding its `mod`

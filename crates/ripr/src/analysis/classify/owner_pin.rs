@@ -10264,14 +10264,17 @@ impl OwnerReturnPin {
                                     ReturnPathGate::Head(_) | ReturnPathGate::EarlyHead(_)
                                 )) =>
                         {
+                            // An error compared as a text keeps its value through
+                            // a final `.to_string()`.
+                            let compared = operands;
+                            let operands = if self.text_error {
+                                operands.map(error_payload::same_text)
+                            } else {
+                                operands
+                            };
                             let bound_whole = |at: usize| {
-                                let operand = if self.text_error {
-                                    error_payload::same_text(operands[at])
-                                } else {
-                                    operands[at]
-                                };
                                 let initializer =
-                                    bound_owner_initializer(test, operand, &self.name)?;
+                                    bound_owner_initializer(test, operands[at], &self.name)?;
                                 // Each reading carries the call text its shape
                                 // resolved, with the `.unwrap()` / `.expect("..")`
                                 // or claims wrapper peeled (#7894 review).
@@ -10339,11 +10342,11 @@ impl OwnerReturnPin {
                             match (bound_whole(0), bound_whole(1)) {
                                 (Some((call, unwraps, text)), None) => {
                                     unwrapped = unwraps;
-                                    (call, operands[1], text)
+                                    (call, compared[1], text)
                                 }
                                 (None, Some((call, unwraps, text))) => {
                                     unwrapped = unwraps;
-                                    (call, operands[0], text)
+                                    (call, compared[0], text)
                                 }
                                 _ => return false,
                             }
