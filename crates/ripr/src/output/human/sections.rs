@@ -507,6 +507,7 @@ fn render_finding_digest_block(
         }
     }
     if let Some(test) = crate::output::related_test_miss::headline_related_test_for_finding(finding)
+        .map(|headline| named_test::named_by_the_action(finding).unwrap_or(headline))
     {
         // #4320: the digest shows only the first related-test row; carry the
         // total so the reader knows how much reaching-test evidence exists
@@ -2277,6 +2278,7 @@ fn should_render_language_metadata(finding: &Finding) -> bool {
 }
 
 mod changed_statement;
+mod named_test;
 
 #[cfg(test)]
 mod classification_hint_tests;

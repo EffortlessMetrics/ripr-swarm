@@ -138,6 +138,11 @@ line can be counted: a comment, a regular expression, a template, a prefixed
 or triple-quoted string, an unclosed quote, or a line with `{` or `;` that
 leaves a bracket open keeps the first line as it is (#21212).
 
+When the action line of a TypeScript or JavaScript finding says ripr cannot
+tell whether the test at one location covers the change, `Related test` shows
+the row that holds that location, so both lines name one test. A finding that
+shows no related test still shows none (#21212).
+
 When ripr could not confirm that the related test's assertion observes the
 change (`observation_unconfirmed`), the next line says how to settle it: `To
 settle it: run that test, undo only this change and run it again; if only the
