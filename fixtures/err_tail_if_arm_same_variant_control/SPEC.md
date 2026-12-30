@@ -6,11 +6,11 @@ Spec: RIPR-SPEC-0197
 
 Issue #15274, the control for `err_tail_if_arm_exact_pin`. The changed arm
 is the same `Err(OrderError::TooMany(2))`, but the other arm builds the same
-variant, `Err(OrderError::TooMany(count))`. The related test is the same exact
-pin:
+variant, `Err(OrderError::TooMany(count))`. The related test has the same exact
+value and takes the other arm:
 
 ```rust
-assert_eq!(check(4), Err(OrderError::TooMany(2)));
+assert_eq!(check(2), Err(OrderError::TooMany(2)));
 ```
 
 ## When
@@ -21,8 +21,8 @@ cargo xtask fixtures err_tail_if_arm_same_variant_control
 
 ## Then
 
-Both arms build `TooMany`, so the variant alone does not show which arm ran
-(`check(2)` returns `TooMany(2)` from the other arm on both versions). The
+Both arms build `TooMany`, so the variant alone does not show which arm ran:
+`check(2)` returns `TooMany(2)` from the other arm on both versions. The
 owner pin refuses the tail `if` and both findings stay `weakly_exposed`.
 
 ```expected-classes

@@ -41,14 +41,13 @@ ripr check --root fixtures/boundary_named_constant/input \
 - `bulk_rate` is `exposed`: the constant's value is not a plain literal, but
   the test argument names the constant itself, which is the boundary value by
   identity.
-- `shipping` is `infection_unknown`: the constant is not declared in the
-  owner's file, so ripr says it cannot see the constant's value and does not
-  name a missing discriminator it could never confirm.
+- `shipping` is `exposed`: the run on both versions reads the constant from
+  `src/config.rs`, and the test's `5_000` returns 0 now and 500 before (#23021).
 
 ## Must Not
 
 - Leave a boundary test at a same-file integer constant's value reported as a
   missing equality-boundary discriminator.
 - Ignore a test argument that names the boundary constant.
-- Ask for a missing discriminator on a constant whose value ripr cannot see.
+- Ask for a missing discriminator on a limit that a test already checks.
 - Use mutation-runtime outcome vocabulary reserved for real mutation execution.

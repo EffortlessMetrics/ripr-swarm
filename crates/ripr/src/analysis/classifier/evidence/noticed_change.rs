@@ -146,6 +146,14 @@ fn another_answers_for(
     match &owner.impl_context {
         FunctionImplContext::Unknown => true,
         FunctionImplContext::Free => {
+            let mut paths = paths_before(&test.body, &owner.name).peekable();
+            if paths.peek().is_some() {
+                // A path is settled by the crate it starts from, not by the
+                // name that ends it.
+                return !paths.all(|path| {
+                    targeted_free_call_reaches_owner(test, owner, Some(path), index, syntax)
+                });
+            }
             !targeted_free_call_reaches_owner(test, owner, None, index, syntax)
                 && !owner_or_solo_call_identity(index, owner)
                     .is_some_and(|identity| identity.resolve_test(test, index) == CallTarget::Owner)
@@ -162,6 +170,23 @@ fn another_answers_for(
             }) || an_outside_trait_may_answer(index, self_type, &owner.name, &test.file)
         }
     }
+}
+
+/// The path in front of each call `path::name(..)` of the body.
+fn paths_before<'a>(body: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
+    let call = format!("::{name}(");
+    body.match_indices(&call)
+        .map(|(at, _)| {
+            let path = &body[..at];
+            let start = path
+                .rfind(|letter: char| !(letter.is_alphanumeric() || matches!(letter, '_' | ':')))
+                .map_or(0, |at| {
+                    at + path[at..].chars().next().map_or(1, char::len_utf8)
+                });
+            &path[start..]
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
 }
 
 /// Whether a test that tells the two versions of a changed condition apart
