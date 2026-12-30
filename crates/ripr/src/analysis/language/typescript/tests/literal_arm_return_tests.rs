@@ -552,9 +552,7 @@ fn assert_arm_rule_left(label: &str, finding: &Finding) {
     assert!(
         matches!(
             finding.class,
-            ExposureClass::Exposed
-                | ExposureClass::WeaklyExposed
-                | ExposureClass::InfectionUnknown
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed | ExposureClass::InfectionUnknown
         ),
         "{label}: {:?} {:?}",
         finding.class,
