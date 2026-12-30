@@ -438,6 +438,9 @@ fn test_pairs_boundary_input_with_oracle(
     let calls_resolve = |text: &str, line: usize| {
         super::call_identity::boundary_owner_calls_resolve(index, owner, test, text, line)
     };
+    let without_other_calls = |text: &str| {
+        super::other_receiver_method::without_other_receiver_calls(index, test, owner, text)
+    };
     // Computed at most once per test, and only when the entry path is live.
     let own_rows: std::cell::OnceCell<ActivationEvidence> = std::cell::OnceCell::new();
     // Read once for the whole test: each is a pass over its body, and a long
@@ -518,11 +521,15 @@ fn test_pairs_boundary_input_with_oracle(
                 .is_some_and(|arguments| {
                     activation_arguments_admit_line_fallback(probe, owner, arguments)
                 });
-        activation_pairs_boundary
+        // #22672: in `(v.over(10), l.over(50))` a call that runs another
+        // type's method lends no input to the owner's call beside it.
+        (activation_pairs_boundary && without_other_calls(&operands).is_none())
             || (calls_resolve(&operands, assertion.line)
-                && assertion_observes_boundary_owner_call(
-                    probe, owner, test, assertion, &operands, activation, index,
-                ))
+                && pairs_without_other_calls(&operands, &without_other_calls, &|operands| {
+                    assertion_observes_boundary_owner_call(
+                        probe, owner, test, assertion, operands, activation, index,
+                    )
+                }))
             || assertion_observes_boundary_local(
                 &operands,
                 test,
@@ -537,6 +544,7 @@ fn test_pairs_boundary_input_with_oracle(
                         scope,
                         &calls_resolve,
                         BindingScan {
+                            without_other_calls: &without_other_calls,
                             body: masked,
                             names,
                             before: ScanEnd {
@@ -566,6 +574,17 @@ fn test_pairs_boundary_input_with_oracle(
                         )
                 }))
     })
+}
+
+/// Whether `text` pairs, and still does without the calls in it that run
+/// another type's method of the owner's name. The receivers are read only for a
+/// text that pairs.
+fn pairs_without_other_calls(
+    text: &str,
+    without_other_calls: &dyn Fn(&str) -> Option<String>,
+    pairs: &dyn Fn(&str) -> bool,
+) -> bool {
+    pairs(text) && without_other_calls(text).is_none_or(|text| pairs(&text))
 }
 
 /// The assertion's subject is one call of the chain's entry whose arguments
@@ -1833,6 +1852,8 @@ struct BindingScan<'a> {
     body: &'a MaskedBody,
     names: &'a std::collections::BTreeSet<&'a str>,
     before: ScanEnd,
+    /// The text without the calls that run another type's method.
+    without_other_calls: &'a dyn Fn(&str) -> Option<String>,
 }
 
 impl MaskedBody {
@@ -1861,6 +1882,7 @@ fn boundary_bound_locals(
         body: masked,
         names,
         before,
+        without_other_calls,
     } = scan;
     // Last binding of a name wins so `let got = gate(10); let got = gate(100)`
     // does not keep the shadowed boundary result. A post-let mutation
@@ -1962,18 +1984,19 @@ fn boundary_bound_locals(
             let statement_end = crate::analysis::value_resolution::top_level_semicolon(masked_line)
                 .unwrap_or(original_line.len());
             let binding = original_line.get(..statement_end).unwrap_or(original_line);
-            let call = CallFact {
-                line: line_number,
-                name: owner.name.clone(),
-                text: binding.trim().to_string().into(),
-            };
-            let is_boundary =
+            let is_boundary = pairs_without_other_calls(binding, without_other_calls, &|binding| {
+                let call = CallFact {
+                    line: line_number,
+                    name: owner.name.clone(),
+                    text: binding.trim().to_string().into(),
+                };
                 bound_result::boundary_call(binding, owner, &test.body).is_some_and(|result| {
                     calls_resolve(&result.text, line_number)
                         && owner_call_activates_boundary(
                             probe, owner, test, &call, activation, scope, &result,
                         )
-                });
+                })
+            });
             // A plain `let` of the name is the binding in force again.
             hidden.rebound(name, depth);
             if let Some(existing) = last
@@ -2621,6 +2644,11 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
                         }))
             },
             BindingScan {
+                without_other_calls: &|text| {
+                    super::other_receiver_method::without_other_receiver_calls(
+                        index, test, owner, text,
+                    )
+                },
                 body: &MaskedBody::of(test),
                 names: &std::collections::BTreeSet::from([expression]),
                 before: ScanEnd {

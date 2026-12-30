@@ -186,6 +186,10 @@ type's own inherent method (RIPR-SPEC-0197, #17875) pairs with nothing.
 `assert_eq!(limits.over(9), false);` leaves `Limits::over` unpaired (#22672).
 A receiver whose type is not established, such as a unit struct that another
 file declares, keeps the syntax reading.
+Calls in one assertion or one binding are read the same way, each for its own
+receiver: `assert_eq!((other.over(10), limits.over(50)), (false, true))` feeds
+`Limits::over` only 50 and pairs with nothing, while
+`(other.over(10), limits.over(10))` pairs (#22672).
 
 A comparison operand that names a constant of the owner's own module or `impl`
 is read as that constant's number, with a bounded offset: `x > Self::LIMIT` and

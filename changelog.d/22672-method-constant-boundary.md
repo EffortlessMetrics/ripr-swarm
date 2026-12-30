@@ -8,3 +8,7 @@
   module of the same file is read through `use crate::m::LIMIT;`,
   `use super::m::LIMIT;`, a glob of that module, and a `use` in the function's
   body (#22672).
+- Rust: when one assertion or one binding calls the methods of two types that
+  share a name, only the changed method's calls count.
+  `assert_eq!((other.over(10), limits.over(50)), (false, true))` no longer
+  credits a change at 10 in `Limits::over` (#22672).

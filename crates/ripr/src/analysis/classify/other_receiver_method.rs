@@ -151,6 +151,87 @@ pub(in crate::analysis) fn owner_result_may_reach_assertion(
     )
 }
 
+/// #22672: `text` with each call that runs another workspace type's method of
+/// the owner's name blanked, every other byte in its place. `None` when no call
+/// is shown to do that.
+pub(in crate::analysis::classify) fn without_other_receiver_calls(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    text: &str,
+) -> Option<String> {
+    if !matches!(owner.item.container, FunctionContainer::Inherent { .. }) {
+        return None;
+    }
+    let owner_type = impl_self_type(owner)?;
+    let name = owner.name.as_str();
+    let masked = mask_comments_and_strings(text);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let lets = std::cell::OnceCell::new();
+    let mut blanked = text.to_string();
+    for (at, _) in masked.match_indices(name) {
+        let end = at + name.len();
+        if masked[..at].chars().next_back().is_some_and(is_word)
+            || !masked[end..].trim_start().starts_with('(')
+        {
+            continue;
+        }
+        let runs_another = masked[..at]
+            .trim_end()
+            .strip_suffix('.')
+            .and_then(|before| receiver_expression(&masked, before.len()))
+            .and_then(|receiver| {
+                other_type_method(index, test, owner, &owner_type, &receiver).or_else(|| {
+                    let lets = lets.get_or_init(|| SoleLets::of_test(test));
+                    unit_struct_method(index, test, owner, &owner_type, lets, receiver.trim())
+                })
+            })
+            .is_some_and(|other| {
+                !method_may_run_owner(other, name, &|called| {
+                    may_run_by_name(index, called, name, &mut std::collections::BTreeSet::new())
+                })
+            });
+        if runs_another && blanked.is_char_boundary(at) && blanked.is_char_boundary(end) {
+            blanked.replace_range(at..end, &"_".repeat(name.len()));
+        }
+    }
+    (blanked != text).then_some(blanked)
+}
+
+/// Whether a workspace function named `called` may run one named `owner_name`:
+/// a body that calls it, directly or through other workspace functions, or
+/// holds a macro. A name the workspace does not define runs nothing of it.
+fn may_run_by_name(
+    index: &RustIndex,
+    called: &str,
+    owner_name: &str,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    if called == owner_name {
+        return true;
+    }
+    if !seen.insert(called.to_string()) {
+        return false;
+    }
+    let functions = index.functions();
+    let bodies: Vec<String> = index
+        .call_identity_memos
+        .function_positions_named(index, called)
+        .iter()
+        .filter_map(|&position| functions.get(position))
+        .map(|function| mask_comments_and_strings(&function.body))
+        .collect();
+    bodies.iter().any(|body| {
+        body.find('{').is_some_and(|open| {
+            let block = &body[open..];
+            block.contains('!')
+                || super::reveal::called_names(block)
+                    .iter()
+                    .any(|next| may_run_by_name(index, next, owner_name, seen))
+        })
+    })
+}
+
 /// `text` with the calls of `name` that run another type's method renamed, and
 /// each mention of `name` that is not a call written as one.
 fn spell_owner_calls(text: &str, name: &str, runs_another_method: &dyn Fn(&str) -> bool) -> String {
@@ -283,6 +364,87 @@ fn other_type_method<'a>(
             .is_some_and(|named| named == candidate_type)
             && sole_method_of_type(index, candidate, &candidate_type)
     })
+}
+
+/// [`other_type_method`] for a unit struct: `receiver` is `Free`, or a local the
+/// test binds once to it (`let free = Free;`).
+fn unit_struct_method<'a>(
+    index: &'a RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    owner_type: &str,
+    lets: &SoleLets,
+    receiver: &str,
+) -> Option<&'a FunctionSummary> {
+    let named = match lets.get(receiver) {
+        Some((None, initializer)) => initializer.trim(),
+        Some((Some(written), initializer)) if written.trim() == initializer.trim() => {
+            initializer.trim()
+        }
+        Some(_) => return None,
+        None => receiver,
+    };
+    if named == owner_type
+        || named.is_empty()
+        || !named
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        || test.body.contains(&format!("let {named}"))
+        || !sole_unit_struct_value(index, test, owner_type, named)
+        || super::owner_pin::workspace_type_name_count(named, index) != 1
+    {
+        return None;
+    }
+    let functions = index.functions();
+    index
+        .call_identity_memos
+        .function_positions_named(index, &owner.name)
+        .iter()
+        .filter_map(|&position| functions.get(position))
+        .find(|function| {
+            function.id != owner.id
+                && function.item.has_self_param
+                && matches!(function.item.container, FunctionContainer::Inherent { .. })
+                && impl_self_type(function).as_deref() == Some(named)
+        })
+        .filter(|function| sole_method_of_type(index, function, named))
+}
+
+/// Whether `named` as a value in the test's file is the workspace's unit struct
+/// of that name: one file declares `struct Free;`, no file declares a constant
+/// of the name, and the test's file imports it from no other crate and as no
+/// variant of the owner's type.
+fn sole_unit_struct_value(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner_type: &str,
+    named: &str,
+) -> bool {
+    let mut declared = 0usize;
+    for (_, facts) in index.files().iter() {
+        if !facts.source.contains(named) {
+            continue;
+        }
+        let masked = mask_comments_and_strings(&facts.source);
+        let spelled = |text: String| masked.contains(&text);
+        declared += masked.matches(&format!("struct {named};")).count();
+        if spelled(format!("const {named}:")) || spelled(format!("static {named}:")) {
+            return false;
+        }
+    }
+    declared == 1
+        && index.files().get(&test.file).is_some_and(|facts| {
+            let source: &str = facts.data().source.as_ref();
+            !source.contains(&format!("{owner_type}::{{"))
+                && !source.contains(&format!("{owner_type}::*"))
+                && !source.contains(&format!("{owner_type}::{named}"))
+                && !super::reveal::indexed_file_imports_foreign_callee_name(
+                    &test.file,
+                    source,
+                    named,
+                    &index.package_names,
+                )
+        })
 }
 
 /// The primitive number types a receiver can be read as.
