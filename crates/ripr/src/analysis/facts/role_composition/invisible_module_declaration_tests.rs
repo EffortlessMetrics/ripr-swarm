@@ -168,7 +168,7 @@ fn unicode_mod_stem_matches_reference() -> Result<(), String> {
         write(
             &root,
             "src/lib.rs",
-            &format!("#[cfg(test)]\n#[path = \".\"]\nmod outer {{\n    mod {stem};\n}}\n",),
+            &format!("#[cfg(test)]\n#[path = \".\"]\nmod outer {{\n    mod {stem};\n}}\n"),
         )?,
         write(
             &root,
