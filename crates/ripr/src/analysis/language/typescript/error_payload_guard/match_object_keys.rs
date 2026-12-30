@@ -312,7 +312,7 @@ fn argument_edit(
         }
         let before = Reads::of(old, text);
         // The old argument can throw an error ripr does not model (#21589).
-        if before.may_invoke_throw() {
+        if before.may_invoke_throw(old) {
             return None;
         }
         let after = Reads::of(new, text);

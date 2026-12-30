@@ -264,10 +264,18 @@ impl<'t> Reads<'t> {
         !self.calls && self.members.iter().all(|read| old.contains(read.text))
     }
 
-    /// Whether the argument invokes something that may throw before the callee
-    /// runs (#21589).
-    pub(super) fn may_invoke_throw(&self) -> bool {
+    /// Whether the argument is reached only through an invocation that may throw
+    /// before the error constructor runs (#21589). Calls inside a larger
+    /// expression, such as `"no " + (await user.name)`, are left to
+    /// `throws_only_as` (#22004).
+    pub(super) fn may_invoke_throw(&self, expression: &Expression<'_>) -> bool {
         self.calls
+            && matches!(
+                unwrapped(expression),
+                Expression::CallExpression(_)
+                    | Expression::NewExpression(_)
+                    | Expression::AwaitExpression(_)
+            )
     }
 
     /// Whether this argument calls nothing, and no member it reads is one of a
