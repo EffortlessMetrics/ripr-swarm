@@ -1,9 +1,9 @@
 use crate::analysis::ClassifiedSeam;
-use crate::config::RiprConfig;
 use crate::output::agent_seam_packets::{
     suggested_assertion_for_classified_seam, targeted_test_brief_for_classified_seam,
     targeted_test_brief_outline_for_classified_seam,
 };
+use crate::output::evidence_record::RepairStartVeto;
 use crate::output::json::escape as json_escape;
 use crate::output::path::{display_path, display_path_text};
 use crate::output::pilot::commands::{PilotRepairIneligibilityReason, repair_ineligibility};
@@ -80,10 +80,20 @@ pub(super) fn no_repair_target_hand_step(entry: &ClassifiedSeam) -> String {
 
 /// Whether configuration, not a missing target, is why pilot offers no repair
 /// start for `entry` (#18941): the one gate's own reason, not a second check.
-pub(super) fn configured_off_gap(entry: &ClassifiedSeam, config: Option<&RiprConfig>) -> bool {
-    repair_ineligibility(entry, config)
+pub(super) fn configured_off_gap(entry: &ClassifiedSeam, gate: RepairStartVeto<'_>) -> bool {
+    repair_ineligibility(entry, gate)
         .is_some_and(|gate| gate.reason == PilotRepairIneligibilityReason::ConfiguredOff)
 }
+
+/// Whether pilot withholds the start because `ripr check` finds no test path to
+/// the changed code (#22136).
+pub(super) fn no_test_path_gap(entry: &ClassifiedSeam, gate: RepairStartVeto<'_>) -> bool {
+    repair_ineligibility(entry, gate)
+        .is_some_and(|gate| gate.reason == PilotRepairIneligibilityReason::CheckFindsNoTestPath)
+}
+
+/// Plain words for [`no_test_path_gap`].
+pub(super) const NO_TEST_PATH_START_NOTE: &str = "not available (`ripr check` does not confirm any test that reaches this changed code, so `ripr agent repair` will not start here); write a new test for it by hand";
 
 /// Plain words for a gap whose repair start configuration turns off. The
 /// reader can change the setting, so its key is named. The cause can be the
@@ -103,7 +113,7 @@ pub(super) fn configured_off_start_note(entry: &ClassifiedSeam) -> String {
 pub(super) fn push_top_seam_json(
     out: &mut String,
     entry: &ClassifiedSeam,
-    config: Option<&RiprConfig>,
+    gate: RepairStartVeto<'_>,
 ) {
     out.push_str("    {\n");
     out.push_str(&format!(
@@ -156,7 +166,7 @@ pub(super) fn push_top_seam_json(
     ));
     // #11977: whether pilot offers a repair start for this row, from the one
     // gate behind the offered route and the ranking, with its reason.
-    match repair_ineligibility(entry, config) {
+    match repair_ineligibility(entry, gate) {
         None => {
             out.push_str("      \"repair_eligible\": true,\n");
             out.push_str("      \"repair_ineligibility\": null\n");
@@ -181,7 +191,7 @@ pub(super) fn push_top_seam_json(
 pub(super) fn push_markdown_recommendation(
     out: &mut String,
     entry: &ClassifiedSeam,
-    config: Option<&RiprConfig>,
+    gate: RepairStartVeto<'_>,
 ) {
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
     out.push_str(&format!(
@@ -210,11 +220,13 @@ pub(super) fn push_markdown_recommendation(
             display_path_text(&outline.suggested_file)
         ));
     }
-    if configured_off_gap(entry, config) {
+    if configured_off_gap(entry, gate) {
         out.push_str(&format!(
             "- Repair start: {}\n",
             configured_off_start_note(entry)
         ));
+    } else if no_test_path_gap(entry, gate) {
+        out.push_str(&format!("- Repair start: {NO_TEST_PATH_START_NOTE}\n"));
     }
     if let Some(value) = outline.candidate_value.as_ref() {
         out.push_str(&format!("- Candidate value: `{value}`\n"));

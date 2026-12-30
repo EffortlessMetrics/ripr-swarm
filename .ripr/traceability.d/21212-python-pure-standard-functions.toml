@@ -1,0 +1,9 @@
+# A pure standard function call is not an unresolved import (#21212) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/python_tests.rs::a_pure_standard_function_call_is_not_an_unresolved_import",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/static_limits.rs",
+]
