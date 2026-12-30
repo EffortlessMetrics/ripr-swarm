@@ -14,8 +14,10 @@
 //!
 //! The diff shows only the two lines of quotes; `x = x + 1` stands between
 //! them unchanged and no longer runs. Such a string is no quiet place, and
-//! neither is one whose quotes were taken away.
+//! neither is one whose quotes were taken away. A comment and a line of another
+//! string (`return """.."""`) did not run before either, so they hide nothing.
 
+use super::no_behavior::multi_line_string_line_ranges;
 use super::workspace::line_is_in_ranges;
 use crate::analysis::diff::ChangedFile;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +30,7 @@ type Strings = Vec<RangeInclusive<usize>>;
 /// unchanged line which is code in the other version.
 pub(super) fn strings_over_strings(
     (new, new_source): (&[RangeInclusive<usize>], &str),
-    old: &[RangeInclusive<usize>],
+    (old, old_source): (&[RangeInclusive<usize>], &str),
     changed: &ChangedFile,
 ) -> (Strings, Strings) {
     let quotes = ["\"\"\"", "'''", "\\"];
@@ -56,11 +58,20 @@ pub(super) fn strings_over_strings(
             at += 1;
         }
         // A blank line is no code, and the diff may pair any two of them.
-        if !text.trim().is_empty() {
+        let text = text.trim();
+        if !text.is_empty() && !text.starts_with('#') && !matches!(text, "\"\"\"" | "'''") {
             to_old.insert(line, at);
             to_new.insert(at, line);
         }
     }
+    // The lines after the first and before the last hold nothing but the text.
+    let inside = |source: &str| -> Strings {
+        let strings = multi_line_string_line_ranges(source).unwrap_or_default();
+        strings
+            .into_iter()
+            .map(|lines| lines.start() + 1..=lines.end() - 1)
+            .collect()
+    };
     let quiet = |strings: &[RangeInclusive<usize>],
                  lines: &BTreeMap<usize, usize>,
                  others: &[RangeInclusive<usize>]| {
@@ -75,7 +86,12 @@ pub(super) fn strings_over_strings(
             .cloned()
             .collect()
     };
-    (quiet(new, &to_old, old), quiet(old, &to_new, new))
+    let old_text = [old, &inside(old_source)].concat();
+    let new_text = [new, &inside(new_source)].concat();
+    (
+        quiet(new, &to_old, &old_text),
+        quiet(old, &to_new, &new_text),
+    )
 }
 
 #[cfg(test)]

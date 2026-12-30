@@ -5,10 +5,11 @@ use crate::analysis::diff::{ChangedFile, ChangedLine};
 use std::ops::RangeInclusive;
 
 /// Splits a diff of one file (every line starts with ` `, `+` or `-`) into the
-/// change and the new source.
-fn change(diff: &str) -> (ChangedFile, String) {
+/// change, the new and the old source.
+fn change(diff: &str) -> (ChangedFile, String, String) {
     let mut changed = ChangedFile::default();
     let mut source = String::new();
+    let mut before = String::new();
     let (mut old, mut new) = (1, 1);
     for line in diff.lines() {
         let (mark, text) = line.split_at_checked(1).unwrap_or((" ", ""));
@@ -22,14 +23,18 @@ fn change(diff: &str) -> (ChangedFile, String) {
             "-" => changed.removed_lines.push(at(old)),
             _ => {}
         }
-        old += usize::from(mark != "+");
+        if mark != "+" {
+            old += 1;
+            before.push_str(text);
+            before.push('\n');
+        }
         if mark != "-" {
             new += 1;
             source.push_str(text);
             source.push('\n');
         }
     }
-    (changed, source)
+    (changed, source, before)
 }
 
 fn kept(
@@ -37,9 +42,9 @@ fn kept(
     new: Option<RangeInclusive<usize>>,
     old: Option<RangeInclusive<usize>>,
 ) -> (usize, usize) {
-    let (changed, source) = change(diff);
+    let (changed, source, before) = change(diff);
     let (new, old) = (Vec::from_iter(new), Vec::from_iter(old));
-    let (new, old) = strings_over_strings((&new, &source), &old, &changed);
+    let (new, old) = strings_over_strings((&new, &source), (&old, &before), &changed);
     (new.len(), old.len())
 }
 
@@ -64,4 +69,15 @@ fn an_edited_or_new_string_stays_quiet() {
     // The diff pairs a blank line of the new string with one between functions.
     let added = " y = 0\n+\"\"\"Text.\n \n+More.\n+\"\"\"\n";
     assert_eq!(kept(added, Some(2..=5), None), (1, 0));
+}
+
+#[test]
+fn text_that_did_not_run_before_is_no_swallowed_code() {
+    // The string statement becomes the returned value: its opening line says so.
+    let returned = "-\"\"\"\n+x = \"\"\"\n [\n-red\n+red,\n \"\"\"\n";
+    assert_eq!(kept(returned, None, Some(1..=4)), (0, 1));
+    let stated = "-x = \"\"\"\n+\"\"\"\n [\n-red\n+red,\n \"\"\"\n";
+    assert_eq!(kept(stated, Some(1..=4), None), (1, 0));
+    let comments = "+\"\"\"\n-# start\n # keep\n+\"\"\"\n";
+    assert_eq!(kept(comments, Some(1..=3), None), (1, 0));
 }

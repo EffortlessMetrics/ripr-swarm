@@ -2847,11 +2847,15 @@ impl PythonAdapter {
                 })
                 .unwrap_or_default();
             // Quotes around code that ran before are an edit of that code.
-            let new_docstring_ranges = match workspace_read.sources.get(&changed.path) {
-                Some(source) if old_source.is_some() => {
+            let sources = workspace_read
+                .sources
+                .get(&changed.path)
+                .zip(old_source.as_deref());
+            let new_docstring_ranges = match sources {
+                Some((source, old_source)) => {
                     let (new, old) = swallowed_code::strings_over_strings(
                         (new_docstring_ranges, source),
-                        &old_docstring_ranges,
+                        (&old_docstring_ranges, old_source),
                         changed,
                     );
                     old_docstring_ranges = old;
