@@ -5,7 +5,6 @@ mod blanked_bodies;
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
 mod changed_constant;
-mod mocked_call_argument;
 mod owner_mentions;
 mod unseen_change;
 
@@ -23,6 +22,7 @@ use changed_constant::{
 pub(super) use owner_mentions::CallerText;
 
 mod class_field;
+mod mocked_call_argument;
 mod nullish_param_guard;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
@@ -14219,8 +14219,8 @@ fn classify_resolved_owner_once(
         && unmatched_offset.is_none()
         && !returned_expression_unexercised
         && !call_argument_field_unobserved
-        && mocked_member.is_none()
         && unwitnessed_input_class.is_none()
+        && mocked_member.is_none()
         && (field_update_witnessed
             || message_witnessed
             || separating_observer.is_some()
@@ -14595,6 +14595,11 @@ fn classify_resolved_owner_once(
                 ts_literal_arm_unpinned_line(&owner.name, change, expected),
                 change.old_text
             )
+        } else if let Some(member) = &mocked_member {
+            format!(
+                "The change to `{}` is part of an argument of `{member}(..)`, and the related tests give `{member}` a value that does not depend on its arguments, so an exact assertion on the result passes on both versions. Assert the argument the mock receives, for example with `toHaveBeenCalledWith`.",
+                owner.name
+            )
         } else if let Some((parameter, field)) = &assigned_field_unreturned {
             format!(
                 "The change writes `{parameter}.{field}`, which `{}` does not return; every related assertion checks only the returned value, so it passes on both versions. Assert `{parameter}.{field}` on the object the test passes in.",
@@ -14636,11 +14641,6 @@ fn classify_resolved_owner_once(
         } else if call_argument_field_unobserved {
             format!(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
-                owner.name
-            )
-        } else if let Some(member) = &mocked_member {
-            format!(
-                "The change to `{}` is part of an argument of `{member}(..)`, and the related tests give `{member}` a value that does not depend on its arguments, so an exact assertion on the result passes on both versions. Assert the argument the mock receives, for example with `toHaveBeenCalledWith`.",
                 owner.name
             )
         } else if let Some(gap) = field_gap {
@@ -15939,6 +15939,8 @@ fn classify_resolved_owner_once(
     } else if strongest_strength >= OracleStrength::Strong.rank() && literal_arm_unpinned.is_some()
     {
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
+    } else if mocked_member.is_some() {
+        "TypeScript preview adapter: strong oracle found but the change is part of an argument of a mocked call whose value does not depend on it; no assertion observes that argument.".to_string()
     } else if assigned_field_unreturned.is_some() {
         "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
     } else if returned_literal_expected.is_some() {
@@ -15947,8 +15949,6 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
         "TypeScript preview adapter: strong oracle found but the changed field is passed to a call outside the project; no assertion observes that argument.".to_string()
-    } else if mocked_member.is_some() {
-        "TypeScript preview adapter: strong oracle found but the change is part of an argument of a mocked call whose value does not depend on it; no assertion observes that argument.".to_string()
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // RIPR-SPEC-0098: strong oracle exists but observation guard failed.
         "TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.".to_string()

@@ -29,12 +29,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, AssignmentExpression,
-    AssignmentOperator, AssignmentTarget, AwaitExpression, BindingIdentifier, BindingPattern,
-    CallExpression, ChainExpression, Class, ComputedMemberExpression, Expression, FormalParameters,
-    Function, IdentifierReference, ImportDeclaration, LogicalOperator, MethodDefinition,
-    NewExpression, ObjectProperty, PropertyDefinition, SpreadElement, StaticMemberExpression,
-    TaggedTemplateExpression, UpdateExpression, VariableDeclarator, YieldExpression,
+    Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentOperator, AssignmentTarget,
+    AwaitExpression, BindingIdentifier, BindingPattern, CallExpression, ChainExpression, Class,
+    ComputedMemberExpression, Expression, FormalParameters, Function, IdentifierReference,
+    ImportDeclaration, LogicalOperator, MethodDefinition, NewExpression, ObjectProperty,
+    PropertyDefinition, SpreadElement, StaticMemberExpression, TaggedTemplateExpression,
+    UpdateExpression, VariableDeclarator, YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
