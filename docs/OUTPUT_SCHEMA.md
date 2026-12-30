@@ -17515,6 +17515,10 @@ Field contract:
   selection against its source before offering it as current.
   A currently revalidated unsupported-language preflight no-action never
   consumed a ledger and does not need that digest.
+- The paths in `inputs`, `artifacts[].path`, `selected.artifact.path` and
+  `selected.source_artifact` are relative to the root when they lie inside it,
+  also when the caller passed them as absolute paths. A path outside the root,
+  or one with a `..`, keeps the caller's spelling (#22585).
 - When a Rust first-pr run lacks later inputs of the repo-exposure report,
   gap ledger, PR repair cards chain, `selected.artifact` remains the first
   recovery step and `selected.also_missing[]` names each later missing input
