@@ -116,6 +116,32 @@ fn a_changed_binding_read_only_on_classified_changed_lines_has_no_finding_of_its
     Ok(())
 }
 
+/// Each binding is read only by the next one. One round settles the chain; a
+/// round for each binding would take half a minute here.
+#[test]
+fn a_long_chain_of_changed_bindings_folds_into_the_line_that_reads_it() -> Result<(), String> {
+    const LINKS: usize = 300;
+    let mut new = String::from(
+        "pub fn prefix_matches(prefix: &str, seg: &str) -> bool {\n    let n0 = prefix.len();\n",
+    );
+    for link in 1..LINKS {
+        new.push_str(&format!("    let n{link} = n{} + 1;\n", link - 1));
+    }
+    new.push_str(&format!(
+        "    seg.len() >= n{}\n}}\n\npub fn total(xs: &[u32]) -> u32 {{\n    xs.iter().sum()\n}}\n",
+        LINKS - 1
+    ));
+    let found = findings(OLD, &new)?;
+    assert!(
+        found
+            .iter()
+            .any(|(line, family, _)| *line == LINKS + 2 && *family != ProbeFamily::StaticUnknown),
+        "{found:?}"
+    );
+    assert_eq!(static_unknown_lines(&found), Vec::<usize>::new());
+    Ok(())
+}
+
 #[test]
 fn a_changed_binding_with_a_read_elsewhere_keeps_its_finding() -> Result<(), String> {
     for (new, kept) in [

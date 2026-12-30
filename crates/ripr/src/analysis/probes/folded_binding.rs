@@ -10,8 +10,9 @@
 //! other than plain or tuple names, a block-shaped initializer, a binding
 //! with no later read, or an owner that does not parse cleanly keeps the
 //! probe. So does an initializer that changes something else (`c.fetch_add(2,
-//! ..)`, `v.drain(..n)`): no read of the binding shows that change. A read on the line of another such binding counts as covered: that
-//! binding's own reads are the classified ones.
+//! ..)`, `v.drain(..n)`): no read of the binding shows that change. A read on
+//! the line of another such binding counts as covered: that binding's own reads
+//! are the classified ones.
 
 use crate::analysis::classify::call_name_changes_state;
 use crate::analysis::rust_index::FunctionSummary;
@@ -21,21 +22,24 @@ use ra_ap_syntax::{
 };
 use std::collections::BTreeSet;
 
+/// The body of `owner` as a tree, for every binding of it that is asked about.
+/// The nesting budget keeps a deeply nested body from overflowing the parser's
+/// stack; a refused or broken body gives none, and its probes stay.
+pub(super) fn owner_tree(owner: &FunctionSummary) -> Option<ast::SourceFile> {
+    crate::analysis::syntax::parse_clean_source_file(&owner.body).map(|parse| parse.tree())
+}
+
 /// Whether the `static_unknown` probe on `line` belongs to a `let` statement
-/// of `owner` all of whose bound names are read only on `classified` lines.
+/// of `owner`, whose body is `tree`, all of whose bound names are read only on
+/// `classified` lines.
 pub(super) fn binding_read_only_on_classified_lines(
     owner: &FunctionSummary,
+    tree: &ast::SourceFile,
     line: usize,
     classified: &BTreeSet<usize>,
 ) -> bool {
     let body = owner.body.as_str();
-    // The nesting budget keeps a deeply nested body from overflowing the
-    // parser's stack; a refused or broken body keeps its probe.
-    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(body) else {
-        return false;
-    };
     let line_of = |offset: usize| owner.start_line + body[..offset].matches('\n').count();
-    let tree = parse.tree();
     let Some(statement) = tree
         .syntax()
         .descendants()

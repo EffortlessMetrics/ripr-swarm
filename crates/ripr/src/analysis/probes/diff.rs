@@ -1325,18 +1325,28 @@ pub(crate) fn probes_for_file_with_relations(
         })
         .collect();
     let mut folded = vec![false; probes.len()];
+    let mut trees = BTreeMap::new();
     while !covered_lines.is_empty() {
         let mut grew = false;
-        for (at, seeded) in probes.iter().enumerate() {
+        // From the last line up: a binding is read below itself, so a chain
+        // (`let b = a * 2; let c = b * 2;`) settles in one round.
+        for (at, seeded) in probes.iter().enumerate().rev() {
             let line = seeded.probe.location.line;
             if folded[at]
                 || seeded.probe.family != ProbeFamily::StaticUnknown
                 || !find_owner_function(index, &changed.path, line).is_some_and(|owner| {
-                    super::folded_binding::binding_read_only_on_classified_lines(
-                        owner,
-                        line,
-                        &covered_lines,
-                    )
+                    trees
+                        .entry(std::ptr::from_ref(owner))
+                        .or_insert_with(|| super::folded_binding::owner_tree(owner))
+                        .as_ref()
+                        .is_some_and(|tree| {
+                            super::folded_binding::binding_read_only_on_classified_lines(
+                                owner,
+                                tree,
+                                line,
+                                &covered_lines,
+                            )
+                        })
                 })
             {
                 continue;
