@@ -151,15 +151,11 @@ pub(super) fn gap_record_comment_json(
     if let Some(dir) = package
         && crate::output::markdown::confined_nested_directory(root, dir).is_none()
     {
-        let mut withheld = gap_record_suppressed_json(
+        return Err(gap_record_suppressed_json(
             record,
             super::UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT,
             super::PACKAGE_ROOT_RECOVERY,
-        );
-        if let Some(id) = non_empty(&record.canonical_gap_id) {
-            withheld["canonical_gap_id"] = json!(id);
-        }
-        return Err(withheld);
+        ));
     }
     if !seen_dedupe.insert(dedupe.to_string()) {
         return Err(gap_record_suppressed_json(
@@ -309,12 +305,16 @@ pub(super) fn seam_claimed_dedupe_keys(
 pub(super) fn gap_record_suppressed_json(record: &GapRecord, reason: &str, message: &str) -> Value {
     let mut row = json!({
         "gap_id": gap_record_id(record),
-        "canonical_gap_id": record.canonical_gap_id,
         "file": record.anchor.as_ref().and_then(|anchor| anchor.file.clone()),
         "line": record.anchor.as_ref().and_then(|anchor| anchor.line),
         "reason": reason,
         "message": message,
     });
+    if reason == super::SUPPRESSED_BY_POLICY_REASON
+        && let Some(id) = non_empty(&record.canonical_gap_id)
+    {
+        row["canonical_gap_id"] = json!(id);
+    }
     // An already-observed record asks for nothing; the digest reads this to
     // keep it out of the manual-review count (#20330).
     if record.gap_state == crate::domain::EvidenceState::AlreadyObserved.as_str() {
