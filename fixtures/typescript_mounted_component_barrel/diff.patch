@@ -1,0 +1,13 @@
+diff --git a/src/Badge.ts b/src/Badge.ts
+index cea5b61..aadd27b 100644
+--- a/src/Badge.ts
++++ b/src/Badge.ts
+@@ -7,7 +7,7 @@ export const Badge = defineComponent({
+   },
+   setup(props) {
+     return () => {
+-      if (props.count <= 0) return null
++      if (props.count < 0) return null
+       return h('span', { class: 'badge' }, String(props.count))
+     }
+   },

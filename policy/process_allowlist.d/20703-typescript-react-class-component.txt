@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_react_class_component.rs|Command::new|1|typescript-preview|#20703: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures that render React class components; no shell, network, or user-repository mutation.
