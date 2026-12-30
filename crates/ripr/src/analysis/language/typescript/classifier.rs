@@ -12967,6 +12967,7 @@ fn classify_resolved_owner_once(
         text: line_text,
         old_text: old_line_text,
         left_out: None,
+        before_edit: None,
     };
     let calls_run = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let returns_expected = |arguments: &[String], expected: &str| {
