@@ -204,7 +204,7 @@ fn run_generated_ava_test_module_with_load(test_file: &str, load_js: &str) -> Re
         .map_err(|error| {
             format!("node must be available to execute the AVA harness control: {error}")
         })?;
-    std::fs::remove_dir_all(&root).ok();
+    let _ = std::fs::remove_dir_all(&root);
     if output.status.success() {
         Ok(())
     } else {
