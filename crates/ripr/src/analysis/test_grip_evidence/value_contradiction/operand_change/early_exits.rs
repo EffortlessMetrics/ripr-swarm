@@ -3,6 +3,7 @@
 
 use super::body_owner::{is_iterator_call, place_in};
 use super::{BTreeMap, Operand, Reading, Scope, Version, plain_name};
+use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxNode, WalkEvent, ast,
     ast::{HasArgList, HasGenericArgs, HasGenericParams, HasName},
@@ -251,6 +252,47 @@ pub(super) fn take_out(
             kept.push((call.syntax().clone(), value));
         }
     }
+}
+
+/// Whether the function `text` holds a `return` anywhere but in a plain `if`
+/// among the statements of its body: in a loop, a `match`, an `if let`, a
+/// `let`, a block or an `if` inside another (#22965).
+pub(super) fn returns_from_inside(text: &str) -> bool {
+    let Some(body) = parse_clean_source_file_memoized(text)
+        .and_then(|parse| parse.tree().syntax().descendants().find_map(ast::Fn::cast))
+        .and_then(|item| item.body()?.stmt_list())
+    else {
+        return false;
+    };
+    body.syntax()
+        .descendants()
+        .filter_map(ast::ReturnExpr::cast)
+        .any(|exit| {
+            let mut around = exit
+                .syntax()
+                .ancestors()
+                .skip(1)
+                .take_while(|node| node != body.syntax())
+                .filter(|node| {
+                    !ast::ExprStmt::can_cast(node.kind()) && !ast::StmtList::can_cast(node.kind())
+                });
+            match around.next() {
+                // `return` as a statement of the body itself.
+                None => false,
+                Some(block) if ast::BlockExpr::can_cast(block.kind()) => {
+                    let choice = around.next().and_then(ast::IfExpr::cast);
+                    !choice.is_some_and(|choice| {
+                        choice.condition().is_some_and(|condition| {
+                            !condition
+                                .syntax()
+                                .descendants()
+                                .any(|node| ast::LetExpr::can_cast(node.kind()))
+                        })
+                    }) || around.next().is_some()
+                }
+                Some(_) => true,
+            }
+        })
 }
 
 /// Whether what is under `node` may be skipped or repeated.

@@ -7824,7 +7824,9 @@ inside a `for`, `while`, `loop`, `match`, `if let`, `let .. else` or block, as i
 already read one that returns a text. One value on both versions, for arguments at
 which the condition itself answers differently, withholds the credit. A `loop` is
 followed for a bounded number of turns, and one that ends with a value is not read. A
-loop over a value that is not read keeps the earlier reading.
+loop over a value that is not read keeps the earlier reading. A `return` in a plain
+`if` among the statements of the function is left to the infection stage, which names
+the input that is missing.
 
 ### Sets, maps and queues (#22920)
 

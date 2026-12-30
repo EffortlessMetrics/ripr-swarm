@@ -185,9 +185,10 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     };
     let mut hides = collapses(&reading);
     // #22965: the integer fold reads no loop, no `match` and no `if let`, so an
-    // owner that returns a number from inside one is run as a body. No other
-    // reading evaluates that owner either.
-    if hides.is_none() && reading.owner.is_some() {
+    // owner that returns a number from inside one is run as a body. A plain
+    // `if n == 0 { return .. }` is the infection stage's to read, which then
+    // names the input that is missing.
+    if hides.is_none() && reading.owner.is_some() && early_exits::returns_from_inside(current) {
         reading.owner = None;
         reading.body_owner = baseline
             .as_deref()
