@@ -3,17 +3,18 @@
 
 use super::*;
 use oxc_ast::ast::VariableDeclarationKind;
+use oxc_ast_visit::{Visit, walk};
 
 /// Whether `name` is declared by exactly one top-level `const`, exported in
-/// place or not.
+/// place or not, whose value is no function ([`may_be_a_function`]).
 pub(super) fn is_module_const(body: &[Statement<'_>], name: &str) -> bool {
     let declares = |declaration: &oxc_ast::ast::VariableDeclaration<'_>| {
         declaration.kind == VariableDeclarationKind::Const
             && !declaration.declare
-            && declaration
-                .declarations
-                .iter()
-                .any(|declarator| binding_identifier_name(&declarator.id) == Some(name))
+            && declaration.declarations.iter().any(|declarator| {
+                binding_identifier_name(&declarator.id) == Some(name)
+                    && !declarator.init.as_ref().is_some_and(may_be_a_function)
+            })
     };
     body.iter()
         .filter(|statement| match statement {
@@ -27,6 +28,61 @@ pub(super) fn is_module_const(body: &[Statement<'_>], name: &str) -> bool {
         })
         .count()
         == 1
+}
+
+/// Whether a value may be a function: written in place, chosen by an operator,
+/// another binding, or built by a call that takes one. A test then calls the
+/// export, and nothing says that the call runs the changed line:
+/// `wrap((x) => x * 3)` may drop its argument.
+fn may_be_a_function(value: &Expression<'_>) -> bool {
+    match value.get_inner_expression() {
+        Expression::FunctionExpression(_)
+        | Expression::ArrowFunctionExpression(_)
+        | Expression::ClassExpression(_)
+        | Expression::Identifier(_) => true,
+        Expression::CallExpression(call) => takes_a_function(&call.arguments),
+        Expression::NewExpression(call) => takes_a_function(&call.arguments),
+        Expression::AwaitExpression(awaited) => may_be_a_function(&awaited.argument),
+        Expression::ConditionalExpression(choice) => {
+            may_be_a_function(&choice.consequent) || may_be_a_function(&choice.alternate)
+        }
+        Expression::LogicalExpression(choice) => {
+            may_be_a_function(&choice.left) || may_be_a_function(&choice.right)
+        }
+        Expression::SequenceExpression(sequence) => {
+            sequence.expressions.last().is_some_and(may_be_a_function)
+        }
+        _ => false,
+    }
+}
+
+/// Whether an argument holds a function or a class anywhere.
+fn takes_a_function(arguments: &[oxc_ast::ast::Argument<'_>]) -> bool {
+    let mut finder = FunctionFinder(false);
+    for argument in arguments {
+        finder.visit_argument(argument);
+    }
+    finder.0
+}
+
+struct FunctionFinder(bool);
+
+impl<'a> Visit<'a> for FunctionFinder {
+    fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+        self.0 = true;
+    }
+
+    fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {
+        self.0 = true;
+    }
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if matches!(expression, Expression::ArrowFunctionExpression(_)) {
+            self.0 = true;
+        } else if !self.0 {
+            walk::walk_expression(self, expression);
+        }
+    }
 }
 
 /// Marks the constant `name` as what `require()` returns. The caller has

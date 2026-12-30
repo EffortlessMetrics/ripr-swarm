@@ -190,7 +190,7 @@ fn other_export_shapes_are_not_default_function_exports() {
         "const obj = { a: 1 };\nmodule.exports = { obj };\n",
         "function f(x) { return x; }\nmodule.exports = { f };\n",
         "exports.x = function (x) {\n  return x;\n};\n",
-        "const triple = (x) => x * 3;\nmodule.exports = triple;\n",
+        "let triple = (x) => x * 3;\nmodule.exports = triple;\n",
         "class Triple {}\nmodule.exports = Triple;\n",
         "function f(x) { return x; }\nexport = f;\n",
     ] {
@@ -270,7 +270,7 @@ fn a_reassigned_require_binding_is_not_credited() -> Result<(), String> {
 
 /// Tails that make `module.exports` unknowable; each is valid JavaScript on its
 /// own, so a refusal cannot come from a parse failure.
-const SHAPES: &[(&str, &str)] = &[
+pub(super) const SHAPES: &[(&str, &str)] = &[
     (
         "second",
         "function other(x) { return x; }\nmodule.exports = other;\n",
@@ -937,6 +937,46 @@ fn a_whole_export_constant_is_read_by_key() -> Result<(), String> {
             );
         }
     }
+    Ok(())
+}
+
+/// #22713: a constant that may be a function is called by its test, and a call
+/// that takes the changed function may drop it, so the export gives no credit.
+#[test]
+fn a_constant_that_may_be_a_function_is_not_the_whole_export_value() -> Result<(), String> {
+    for (label, value) in [
+        ("call", "wrap((x) => {\n  return x * 3;\n})"),
+        ("call-with-method", "wrap({ run(x) {\n  return x * 3;\n} })"),
+        ("choice", "wrap ? wrap : (x) => {\n  return x * 3;\n}"),
+        ("sequence", "(wrap, (x) => {\n  return x * 3;\n})"),
+    ] {
+        for (form, tail, binding) in [
+            (
+                "cjs",
+                "module.exports = triple;\n",
+                "const triple = require('../src/k.js');",
+            ),
+            (
+                "es",
+                "export default triple;\n",
+                "import triple from '../src/k.js';",
+            ),
+        ] {
+            let owner = format!("const wrap = (f) => () => 9;\nconst triple = {value};\n{tail}");
+            let test =
+                format!("{binding}\n\ntest('t', () => {{\n  expect(triple(3)).toBe(9);\n}});\n");
+            let class = class_for(&format!("may-be-function-{form}-{label}"), &owner, &test)?;
+            assert_eq!(class, ExposureClass::NoStaticPath, "{form} {label}");
+        }
+    }
+    // A call that takes no function builds a value.
+    assert_eq!(
+        marks("const mk = (n) => ({ n });\nconst obj = mk(1);\nmodule.exports = obj;\n")
+            .into_iter()
+            .filter(|(_, _, commonjs)| *commonjs)
+            .count(),
+        1
+    );
     Ok(())
 }
 
