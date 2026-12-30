@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Rust: role composition no longer re-reads every package source once per undeclared `src/*.rs` file when deciding `outside_module_tree`. The invisible-declaration doubt scan now walks each source at most once, so workspaces with thousands of unlinked `src/` files finish in linear time instead of quadratic file opens (#20765).
+- Rust: role composition no longer re-reads or re-scans every package source once per undeclared `src/*.rs` file when deciding `outside_module_tree`. The invisible-declaration doubt scan now reads each package source at most once and collects `mod` mentions during that pass, so workspaces with thousands of unlinked `src/` files scale linearly instead of quadratically (#20765).

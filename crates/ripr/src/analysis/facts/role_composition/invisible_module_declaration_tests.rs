@@ -1,10 +1,13 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
-use super::{build_package_invisible_declaration_scan, module_may_be_declared_invisibly_reference};
+use super::{
+    build_package_invisible_declaration_scan, compose_index_source_roles,
+    invisible_declaration_source_reads_reset, invisible_declaration_source_reads_take,
+    module_may_be_declared_invisibly_reference,
+};
 use crate::analysis::facts::build_index;
 use crate::analysis::facts::model::RustIndex;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 fn temp_dir(name: &str) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join(format!(
@@ -220,25 +223,41 @@ fn many_undeclared_src_files_scan_once_with_matching_results() -> Result<(), Str
     let root = temp_dir("scale")?;
     write_manifest(&root)?;
     fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
-    let mut files = vec![write(&root, "src/lib.rs", "pub fn root() {}\n")?];
+    let mut files = vec![
+        write(&root, "src/lib.rs", "pub fn root() {}\n")?,
+        write(&root, "build.rs", "fn main() {}\n")?,
+    ];
     for index in 0..FILE_COUNT {
         let path = format!("src/m{index}.rs");
         let source = format!("pub fn f{index}() -> i32 {{ {index} }}\n");
         write(&root, &path, &source)?;
         files.push(PathBuf::from(path));
     }
-    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
-    let started = Instant::now();
-    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed.as_secs() < 5,
-        "single package scan took {:?} for {FILE_COUNT} files",
-        elapsed
+    let mut index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    invisible_declaration_source_reads_reset();
+    compose_index_source_roles(&mut index, &root);
+    let source_reads = invisible_declaration_source_reads_take();
+    assert_eq!(
+        source_reads,
+        FILE_COUNT + 2,
+        "one invisible-declaration read per indexed package source and build.rs, without double-reading indexed build.rs ({source_reads} reads)"
     );
+    for file_index in 0..FILE_COUNT {
+        let candidate = PathBuf::from(format!("src/m{file_index}.rs"));
+        let outside = index
+            .files
+            .get(&candidate)
+            .is_some_and(|facts| facts.role_provenance.outside_module_tree);
+        assert!(
+            outside,
+            "{} should be outside the module tree",
+            candidate.display()
+        );
+    }
     for file_index in [0, 1, FILE_COUNT / 2, FILE_COUNT - 1] {
         let candidate = PathBuf::from(format!("src/m{file_index}.rs"));
         assert_scan_matches_reference(&index, &root, &package_dir(), &candidate)?;
+        let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
         assert!(
             !scan.may_hide_declaration(&candidate),
             "{} should stay outside invisible declaration doubt",

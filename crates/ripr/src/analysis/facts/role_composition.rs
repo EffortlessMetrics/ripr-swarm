@@ -39,6 +39,8 @@ use super::stray_files;
 use super::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Chain-walk bound, mirroring the include pass's depth limit. Module and
 /// include chains past this bound are exotic input that fails closed instead
@@ -1208,12 +1210,15 @@ fn conditional_module_targets(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
     Some(targets)
 }
 
+#[cfg(test)]
+static INVISIBLE_DECLARATION_SOURCE_READS: AtomicUsize = AtomicUsize::new(0);
+
 /// One pass over a package's indexed sources and `build.rs` for invisible
 /// `mod` declarations (#20765).
 struct PackageInvisibleDeclarationScan {
     macro_rules_or_cfg_if: bool,
     unreadable_source_doubt: bool,
-    source_texts: Vec<String>,
+    declared_mod_stems: BTreeSet<String>,
 }
 
 impl PackageInvisibleDeclarationScan {
@@ -1229,11 +1234,7 @@ impl PackageInvisibleDeclarationScan {
         if self.unreadable_source_doubt || self.macro_rules_or_cfg_if {
             return true;
         }
-        let declaration = format!("mod {stem}");
-        self.source_texts.iter().any(|text| {
-            text.match_indices(&declaration)
-                .any(|(at, _)| mod_declaration_boundary_ok(text, at + declaration.len()))
-        })
+        self.declared_mod_stems.contains(stem)
     }
 }
 
@@ -1242,6 +1243,56 @@ fn mod_declaration_boundary_ok(text: &str, declaration_end: usize) -> bool {
         .chars()
         .next()
         .is_some_and(|next| next.is_alphanumeric() || next == '_')
+}
+
+/// Every `mod <stem>` mention with the same literal Unicode and trailing
+/// boundary rules as [`module_may_be_declared_invisibly_reference`].
+fn collect_invisible_mod_stems_from_text(text: &str, out: &mut BTreeSet<String>) {
+    for (at, _) in text.match_indices("mod ") {
+        if at > 0 {
+            if let Some(before) = text[..at].chars().next_back() {
+                if before.is_alphanumeric() || before == '_' {
+                    continue;
+                }
+            }
+        }
+        let stem_start = at + 4;
+        if stem_start >= text.len() {
+            continue;
+        }
+        let rest = &text[stem_start..];
+        let stem: String = rest
+            .chars()
+            .take_while(|ch| *ch == '_' || unicode_ident::is_xid_continue(*ch))
+            .collect();
+        if stem.is_empty() {
+            continue;
+        }
+        let stem_byte_len: usize = stem.chars().map(char::len_utf8).sum();
+        let declaration_end = stem_start + stem_byte_len;
+        if mod_declaration_boundary_ok(text, declaration_end) {
+            out.insert(stem);
+        }
+    }
+}
+
+fn read_source_for_invisible_declaration_scan(
+    workspace_root: &Path,
+    source: &Path,
+) -> Result<String, std::io::Error> {
+    #[cfg(test)]
+    INVISIBLE_DECLARATION_SOURCE_READS.fetch_add(1, Ordering::SeqCst);
+    std::fs::read_to_string(workspace_root.join(source))
+}
+
+#[cfg(test)]
+pub(super) fn invisible_declaration_source_reads_reset() {
+    INVISIBLE_DECLARATION_SOURCE_READS.store(0, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(super) fn invisible_declaration_source_reads_take() -> usize {
+    INVISIBLE_DECLARATION_SOURCE_READS.swap(0, Ordering::SeqCst)
 }
 
 fn build_package_invisible_declaration_scan(
@@ -1256,20 +1307,21 @@ fn build_package_invisible_declaration_scan(
         .filter(|candidate| candidate.starts_with(package_dir))
         .cloned()
         .collect();
-    sources.push(build_rs.clone());
+    if !sources.iter().any(|path| path == &build_rs) {
+        sources.push(build_rs.clone());
+    }
     let mut scan = PackageInvisibleDeclarationScan {
         macro_rules_or_cfg_if: false,
         unreadable_source_doubt: false,
-        source_texts: Vec::new(),
+        declared_mod_stems: BTreeSet::new(),
     };
     for source in sources {
-        let full = workspace_root.join(&source);
-        match std::fs::read_to_string(&full) {
+        match read_source_for_invisible_declaration_scan(workspace_root, &source) {
             Ok(text) => {
                 if text.contains("macro_rules!") || text.contains("cfg_if") {
                     scan.macro_rules_or_cfg_if = true;
                 }
-                scan.source_texts.push(text);
+                collect_invisible_mod_stems_from_text(&text, &mut scan.declared_mod_stems);
             }
             Err(_) => {
                 if source != build_rs {
