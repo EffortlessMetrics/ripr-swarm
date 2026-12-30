@@ -343,8 +343,18 @@ fn a_receiver_is_read_once_for_an_owner_and_its_source() -> Result<(), String> {
             .find(|function| function.name == name)
             .ok_or_else(|| format!("{name} is indexed"))
     };
+    fn files(source: &str) -> OperandFiles<'_> {
+        OperandFiles {
+            helper_ignores_argument: &|_| false,
+            rebind_a_read_name: &|_| false,
+            returned_value_change: true,
+            old_owner: None,
+            owner_source: Some(source),
+            owner_file_changed_lines: None,
+        }
+    }
     let read = |name: &str, source: &str| -> Result<_, String> {
-        Receiver::of(function(name)?, source).ok_or_else(|| format!("{name} has a receiver"))
+        Receiver::of(function(name)?, files(source)).ok_or_else(|| format!("{name} has a receiver"))
     };
     let first = read("total", source)?;
     assert!(Rc::ptr_eq(&first, &read("total", source)?));
@@ -352,7 +362,7 @@ fn a_receiver_is_read_once_for_an_owner_and_its_source() -> Result<(), String> {
     let longer = format!("{source}\n");
     let moved = read("half", &longer)?;
     assert!(Rc::ptr_eq(&moved, &read("half", &longer)?));
-    assert!(Receiver::of(function("plain")?, source).is_none());
+    assert!(Receiver::of(function("plain")?, files(source)).is_none());
     assert!(!Rc::ptr_eq(&first, &read("total", source)?));
     Ok(())
 }
