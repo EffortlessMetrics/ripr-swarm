@@ -62,6 +62,8 @@ mod standard_wrapper_disclosure;
 mod starter_examples;
 #[path = "string_continuation_text_probe_family.rs"]
 mod string_continuation_text_probe_family;
+#[path = "struct_argument_same_value_21261.rs"]
+mod struct_argument_same_value_21261;
 #[path = "struct_field_same_value_20934.rs"]
 mod struct_field_same_value_20934;
 #[path = "subdirectory_root_repair_route.rs"]
@@ -82,6 +84,8 @@ mod test_file_type_call_identity;
 mod tested_private_helper_reach_21668;
 #[path = "text_exit_other_input_20831.rs"]
 mod text_exit_other_input_20831;
+#[path = "text_format_21438.rs"]
+mod text_format_21438;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
 #[path = "trait_owner_rival_receiver.rs"]
