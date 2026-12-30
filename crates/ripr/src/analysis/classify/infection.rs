@@ -1170,8 +1170,10 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     if input == boundary {
                         return true;
                     }
-                    (integer_literal_has_radix_prefix(boundary)
-                        || integer_literal_has_radix_prefix(input))
+                    (crate::analysis::value_resolution::integer_literal_has_radix_prefix(boundary)
+                        || crate::analysis::value_resolution::integer_literal_has_radix_prefix(
+                            input,
+                        ))
                         && crate::analysis::value_resolution::integer_literals_equal(boundary, input)
                 })
             };
@@ -3169,21 +3171,6 @@ fn is_wildcard_discard(expression: &str) -> bool {
     // `value_is_swallowed` consumes the same authority, so the two stages
     // cannot drift apart on `let _ =` vs `let _=` vs `let _ :` tokenizations.
     super::text::is_wildcard_discard_binding(expression)
-}
-
-fn integer_literal_has_radix_prefix(text: &str) -> bool {
-    let body = text
-        .trim()
-        .strip_prefix('-')
-        .unwrap_or(text.trim())
-        .trim();
-    let bytes = body.as_bytes();
-    bytes.first() == Some(&b'0')
-        && bytes.len() > 1
-        && matches!(
-            bytes.get(1),
-            Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
-        )
 }
 
 mod compared_operand;

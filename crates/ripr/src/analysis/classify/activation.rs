@@ -14501,7 +14501,17 @@ fn owner_argument_values_in(test: &TestSummary, argument: &str, text_cells: bool
     let let_bound: Vec<String> =
         crate::analysis::value_resolution::test_let_bound_literal(&test.body, name)
             .filter(|value| !value.starts_with(['"', '\'']))
-            .filter(|value| scalar_values(value).as_slice() == std::slice::from_ref(value))
+            .filter(|value| {
+                let scalars = scalar_values(value);
+                if scalars.as_slice() == std::slice::from_ref(value) {
+                    return true;
+                }
+                crate::analysis::value_resolution::integer_literal_has_radix_prefix(value)
+                    && scalars.len() == 1
+                    && crate::analysis::value_resolution::integer_literals_equal(
+                        &scalars[0], value,
+                    )
+            })
             .into_iter()
             .collect();
     if !let_bound.is_empty() {

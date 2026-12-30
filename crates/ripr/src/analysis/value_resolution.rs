@@ -851,9 +851,25 @@ pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> 
     if !test_has_one_immutable_let_before(body, ident, body.len()) {
         return None;
     }
-    extract_let_bindings(body).remove(ident).map(|value| {
-        canonical_decimal_integer_literal(&value).unwrap_or(value)
-    })
+    extract_let_bindings(body).remove(ident).map(let_binding_owner_input_spelling)
+}
+
+/// Spelling of a single-binding `let` initializer when read as an owner-call
+/// input. Typed decimal suffixes (`7u64`) and radix spellings (`0xff`,
+/// `0xff_u64`) keep source text; plain decimals normalize for value compare
+/// (#21878, #18005).
+fn let_binding_owner_input_spelling(value: String) -> String {
+    if integer_literal_has_radix_prefix(&value) {
+        return value;
+    }
+    if parse_rust_integer_literal_for_let_binding(&value).is_some()
+        && value.chars().any(|ch| ch.is_ascii_alphabetic())
+    {
+        return value;
+    }
+    parse_rust_integer_literal_for_let_binding(&value)
+        .map(|parsed| parsed.to_string())
+        .unwrap_or(value)
 }
 
 /// The initializer of the one immutable `let IDENT = ..;` a test body binds
@@ -1167,6 +1183,22 @@ pub(crate) fn is_rust_integer_literal(text: &str) -> bool {
     parse_rust_integer_literal_for_let_binding(text).is_some()
 }
 
+/// Whether `text` spells a radix-prefixed Rust integer (`0x`, `0b`, `0o`).
+pub(crate) fn integer_literal_has_radix_prefix(text: &str) -> bool {
+    let body = text
+        .trim()
+        .strip_prefix('-')
+        .unwrap_or(text.trim())
+        .trim();
+    let bytes = body.as_bytes();
+    bytes.first() == Some(&b'0')
+        && bytes.len() > 1
+        && matches!(
+            bytes.get(1),
+            Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
+        )
+}
+
 /// The `i128` value of a plain Rust integer literal. Computed expressions,
 /// floats, strings and identifiers are not literals.
 pub(crate) fn parse_rust_integer_literal(text: &str) -> Option<i128> {
@@ -1254,20 +1286,17 @@ fn radix_digit_run(text: &str, radix: u32) -> bool {
 
 /// Two integer literal spellings name the same value when they are equal
 /// text or parse to the same `i128` (for example `255` and `0xff`).
-/// Decimal text for a Rust integer literal when it parses; used when
-/// storing `let` bindings so owner inputs and boundaries can compare by
-/// value without widening shared exact-literal readers (#21878).
-pub(crate) fn canonical_decimal_integer_literal(text: &str) -> Option<String> {
-    parse_rust_integer_literal_for_let_binding(text).map(|value| value.to_string())
-}
-
 pub(crate) fn integer_literals_equal(left: &str, right: &str) -> bool {
     if left.trim() == right.trim() {
         return true;
     }
+    fn parse_for_value_compare(text: &str) -> Option<i128> {
+        parse_rust_integer_literal(text)
+            .or_else(|| parse_rust_integer_literal_for_let_binding(text))
+    }
     match (
-        parse_rust_integer_literal(left),
-        parse_rust_integer_literal(right),
+        parse_for_value_compare(left),
+        parse_for_value_compare(right),
     ) {
         (Some(left), Some(right)) => left == right,
         _ => false,
