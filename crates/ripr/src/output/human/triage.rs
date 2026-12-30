@@ -2608,8 +2608,8 @@ pub(super) fn finding_line_text(finding: &Finding) -> String {
 /// (#15335), because the head anchor points at code that was never removed;
 /// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
-    match finding.base_line {
-        Some(old) => format!(" (old line {old})"),
+    match finding.old_line_text() {
+        Some(old) => format!(" ({old})"),
         None => format!(":{}", finding_line_text(finding)),
     }
 }
