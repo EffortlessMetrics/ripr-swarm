@@ -24,6 +24,7 @@ pub(crate) use doctests::cfg_gate_is_off_on_native_host;
 pub(crate) use doctests::owner_gate_atoms;
 pub(crate) use doctests::test_gate_is_default_enabled;
 pub(crate) use execution_context::ExecutionContext;
+pub(in crate::analysis) use role_composition::discovered_test_root_directory;
 pub(in crate::analysis) use role_composition::resolve_relative as resolve_relative_module_path;
 pub(crate) use role_composition::unindexed_files_in_skipped_targets;
 pub(crate) mod cfg_predicates;
@@ -689,6 +690,7 @@ pub(crate) use test_styles::attributes_define_test;
 // Keep compilation-unit rebasing available at the facts facade for index consumers.
 pub(crate) use includes::compilation_unit_path_from_parents;
 pub(crate) use includes::literal_include_fragments;
+pub(crate) use includes::repository_relative_target;
 pub use index::{FactSlice, FileData, FileFactsView};
 pub(crate) use local_test_alias::imported_test_alias_crate;
 #[cfg(test)]

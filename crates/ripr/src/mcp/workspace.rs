@@ -785,6 +785,44 @@ impl ScopeFacts {
 }
 
 impl Snapshot {
+    /// One sentence about untracked files whose tests count, or may count,
+    /// toward this snapshot (#20437), or `None`. Only a working-tree refresh
+    /// reads test files from disk, so only it can relate a test Git does not
+    /// hold; a committed refresh lists a gap such a test closes.
+    fn untracked_tests_read_note(&self) -> Option<String> {
+        if self.source != RefreshSource::Worktree {
+            return None;
+        }
+        let reading = crate::output::analyzed_revisions::untracked_reading(
+            &self.findings,
+            &self.scope.untracked,
+        );
+        let may_hold = crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+            .replace("these results", "this snapshot");
+        if !reading.read.is_empty() {
+            let listing =
+                crate::output::analyzed_revisions::name_paths(&reading.read, str::to_string);
+            let verb = crate::output::analyzed_revisions::UNTRACKED_READ_VERB;
+            let others = if reading.rest_may_hold_tests {
+                let rest =
+                    crate::output::analyzed_revisions::name_paths(&reading.rest, str::to_string);
+                format!(" Other untracked files are present ({rest}), and {may_hold}.")
+            } else {
+                String::new()
+            };
+            return Some(format!(
+                "tests in untracked files ({listing}) were read and {verb} this snapshot, so a gap they close is not listed; Git does not hold them: run `git add <paths>` before you commit, or a committed refresh will not see them.{others}"
+            ));
+        }
+        reading.rest_may_hold_tests.then(|| {
+            let listing =
+                crate::output::analyzed_revisions::name_paths(&reading.rest, str::to_string);
+            format!(
+                "untracked files are present ({listing}) and {may_hold}; run `git add <paths>` for the test files among them before you commit, or a committed refresh will not see them."
+            )
+        })
+    }
+
     /// The withheld-custody reason when this worktree snapshot's saved source
     /// or `HEAD` changed between its findings and seam inventory passes, so
     /// reads route the agent to refresh again instead of to a producer fact.
@@ -1909,8 +1947,15 @@ impl WorkspaceSession {
                 })
                 .all(|item| GapListFilter::default().excludes_exposed_by_default(item))
         {
-            outcome["label"] =
-                json!("no test gap found: every finding is already gripped by existing tests");
+            outcome["label"] = match snapshot.untracked_tests_read_note() {
+                // #20437: not "existing" tests when Git does not hold them.
+                Some(_) => json!(
+                    "no test gap listed: every finding is gripped by a test, and a test in an untracked file Git does not hold may count (see limitations)"
+                ),
+                None => {
+                    json!("no test gap found: every finding is already gripped by existing tests")
+                }
+            };
         }
         // #13280: a zero-item no-scope snapshot examined no behavior, from
         // either capture source (#13096); say so beside the typed kind so
@@ -1977,6 +2022,11 @@ impl WorkspaceSession {
                 "the list is deterministic for its snapshot identity; a refresh replaces the snapshot and its identities",
             ],
         });
+        if let Some(note) = snapshot.untracked_tests_read_note()
+            && let Some(limitations) = document["limitations"].as_array_mut()
+        {
+            limitations.push(json!(note));
+        }
         // Additive (#12921): the filtered items reached only by a proof harness
         // ripr does not evaluate. A subset of the `no_static_path` items and
         // never test coverage; absent when zero.
@@ -2462,12 +2512,21 @@ fn worktree_scope_disclosure(snapshot: &Snapshot) -> Value {
         } else {
             named.join(", ")
         };
+        // #20437: an untracked test file is read from disk, so its tests can
+        // close a gap here that a committed read reopens. Never call such a
+        // file invisible.
+        let remedy = match snapshot.untracked_tests_read_note() {
+            Some(read) => format!(
+                "{read} Changes in untracked files are not analyzed as changed code; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`"
+            ),
+            None => "untracked files are invisible to this analysis; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`".to_string(),
+        };
         disclosure["untracked_edits"] = json!({
             "files": named,
             "total": scope.untracked.len(),
             "more": more,
             "listing_example": listing,
-            "remedy": "untracked files are invisible to this analysis; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`",
+            "remedy": remedy,
         });
     }
     if !scope.ignored.is_empty() {
@@ -3152,7 +3211,7 @@ pub(crate) fn run_check_cancellable(
         // say they agree.
         if let Some(reason) =
             committed_over_uncommitted_refusal(&output, &findings_sources, &inventory, || {
-                dirty_rust_routed_paths(Path::new(root), git_timeout)
+                dirty_rust_routed_paths(Path::new(root), &inventory, git_timeout)
             })
         {
             let admission = super::repair_admission::SeamAdmission::withheld(
@@ -3292,18 +3351,18 @@ fn run_worktree_check(
             if crate::analysis::cancellation::current_abort_kind().is_some() {
                 Err(failure)
             } else {
-                Ok(format!(
-                    "the seam inventory could not be gathered ({}): {}",
-                    failure.code, failure.detail
-                ))
+                Ok(failure)
             }
         });
     // A cancelled attempt still fails; any other inventory failure degrades.
     let custody = match custody {
         Err(Err(failure)) => return Err(failure),
-        Err(Ok(reason)) => Err(CustodyMiss {
-            reason,
-            source_moved: false,
+        Err(Ok(failure)) => Err(CustodyMiss {
+            reason: format!(
+                "the seam inventory could not be gathered ({}): {}",
+                failure.code, failure.detail
+            ),
+            source_moved: super::repair_card::inventory_gather_failure_source_moved(&failure),
         }),
         Ok(inventory) => worktree_custody(&output, &findings_sources, &inventory)
             .map(|commitment| (commitment, inventory)),
@@ -3422,8 +3481,7 @@ fn worktree_custody(
 /// (`dirty_rust` lists them; it is evaluated only when needed and an
 /// unestablishable list fails closed). Dirty non-Rust files never withhold.
 /// Gitignored Rust files do withhold: discovery does not apply `.gitignore`, so
-/// the inventory reads them while the findings carrier has no captured
-/// observation of them (`establish_agreement` refuses, naming the path). A
+/// the inventory reads them, and the committed findings do not (#21936). A
 /// head the findings producer observed that differs from the inventory's also
 /// withholds; an unobserved head is not compared on the committed path.
 ///
@@ -3475,26 +3533,31 @@ fn committed_over_uncommitted_refusal(
 }
 
 /// The dirty tracked and untracked Rust-routed paths of the checkout, from the
-/// same committed-source probe the committed findings producer uses. Gitignored
-/// files are excluded (see the comment below).
+/// same committed-source probe the committed findings producer uses, and every
+/// other path the live-file `inventory` read that `HEAD` does not hold.
 ///
 /// `git_timeout` is the deadline `run_check` already resolved for the findings
 /// producer, so the probe and the check run under one value (#14386).
 fn dirty_rust_routed_paths(
     root: &Path,
+    inventory: &super::repair_card::SeamInventory,
     git_timeout: Option<std::time::Duration>,
 ) -> Result<Vec<String>, String> {
+    use crate::analysis::committed_source::{absent_at_head, with_overlay};
     let overlay = crate::analysis::committed_source::probe(root, git_timeout)
         .map_err(|error| error.to_string())?;
     let Some(overlay) = overlay else {
         return Ok(Vec::new());
     };
-    // Gitignored Rust files are deliberately not listed: the inventory can
-    // read them, but their enumeration is capped and descends into skipped
-    // directories, so including them would over-withhold clean checkouts. They
-    // are a stated residual (RIPR-SPEC-0211), as in worktree mode.
     let mut paths = overlay.dirty_source_paths();
     paths.extend(overlay.untracked_source_paths());
+    // An ignored file or one in a nested repository counts only when the
+    // inventory read it, so an ignored tree discovery skips withholds nothing.
+    let read = inventory.consumed_sources.observed_paths();
+    with_overlay(Some(Arc::new(overlay)), || {
+        let uncommitted = read.filter(|path| absent_at_head(&root.join(path)));
+        paths.extend(uncommitted.map(|path| path.to_string_lossy().replace('\\', "/")));
+    });
     paths.retain(|path| {
         crate::analysis::language::route(Path::new(path)) == Some(crate::domain::LanguageId::Rust)
     });
