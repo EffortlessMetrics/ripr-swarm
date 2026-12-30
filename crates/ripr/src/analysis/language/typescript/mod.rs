@@ -339,6 +339,7 @@ mod response_body_guard;
 mod returned_clause_guard;
 mod returned_closure_count;
 mod returned_literal_pin_guard;
+mod returned_method_guard;
 mod returned_option_guard;
 mod returned_state_guard;
 mod rewritten_owner;
@@ -2647,6 +2648,7 @@ impl TypeScriptAdapter {
                                 .iter()
                                 .map(|changed| changed.path.clone())
                                 .collect();
+                            context.handwritten_files.clone_from(handwritten);
                             context
                         });
                         // #22501: only the verified split/join may retain this
