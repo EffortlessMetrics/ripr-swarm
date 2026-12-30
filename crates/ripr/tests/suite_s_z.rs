@@ -82,6 +82,8 @@ mod tested_private_helper_reach_21668;
 mod tier_value_flow_13037;
 #[path = "trait_owner_rival_receiver.rs"]
 mod trait_owner_rival_receiver;
+#[path = "trait_value_held_by_tests.rs"]
+mod trait_value_held_by_tests;
 #[path = "troubleshooting_guide.rs"]
 mod troubleshooting_guide;
 #[path = "try_operand_in_test_assertion.rs"]

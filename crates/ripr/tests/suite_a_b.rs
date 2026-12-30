@@ -50,6 +50,8 @@ mod agreeing_pushed_payload;
 mod array_row_argument_step;
 #[path = "artifact_reuse_properties.rs"]
 mod artifact_reuse_properties;
+#[path = "asserted_error_message.rs"]
+mod asserted_error_message;
 #[path = "assertion_helper_credit.rs"]
 mod assertion_helper_credit;
 #[path = "assertion_refusal_miss_split.rs"]
