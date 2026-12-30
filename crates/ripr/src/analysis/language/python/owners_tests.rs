@@ -115,7 +115,7 @@ pub(super) fn collect_owners_from_statements(
                         std::slice::from_ref(*inner),
                         None,
                         None,
-                        imports,
+                        owner_context.imports,
                         module_constants,
                         out,
                     );
