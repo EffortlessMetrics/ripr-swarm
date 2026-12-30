@@ -372,3 +372,63 @@ fn one_line_export_with_two_throws_on_the_line_stays_weak_for_pinned_old() -> Re
     assert_eq!(case.read_classification()?, "weakly_exposed");
     Ok(())
 }
+
+/// #22005: a class matcher also accepts instances of its subclasses. A new
+/// message can distinguish them only if the constructor passes it through
+/// and the old message does not already contain it.
+#[test]
+fn bare_throw_packets_distinguish_the_previous_error() -> Result<(), String> {
+    let classes = r#"export class P extends Error {}
+export class Q extends P {}
+export class R extends Q {}
+export class Wrapped extends Error { constructor(text: string) { super("bad " + text); } }
+"#;
+    for (asynchronous, matcher) in [
+        (false, "expect(() => check(-1)).toThrow"),
+        (true, "await expect(check(-1)).rejects.toThrow"),
+    ] {
+        for (old, new, pin) in [
+            ("Q('bad')", "P('bad')", None),
+            ("R('bad')", "P('bad')", None),
+            ("Q('worse')", "Q('bad')", Some("'bad'")),
+            ("Q('worse')", "P('bad')", Some("'bad'")),
+            ("Q('bad input here')", "Q('bad input')", None),
+            ("Wrapped('worse')", "Wrapped('bad')", None),
+            ("TypeError('worse')", "TypeError('bad')", Some("'bad'")),
+            ("RangeError('bad')", "TypeError('bad')", Some("TypeError")),
+        ] {
+            let case = Case {
+                old_throw: &format!("    throw new {old};"),
+                new_throw: &format!("    throw new {new};"),
+                asynchronous,
+                body: &format!("{matcher}();"),
+            };
+            let report = case.report(&format!("{}{classes}", case.owner()), &case.diff())?;
+            let finding = &report["findings"][0];
+            let context = format!("{old} -> {new}, {matcher}");
+            assert_eq!(report["summary"]["findings"], 1, "{context}");
+            assert_eq!(finding["probe"]["family"], "error_path", "{context}");
+            assert_eq!(finding["classification"], "weakly_exposed", "{context}");
+            assert_eq!(
+                finding["related_tests"][0]["oracle_kind"], "broad_error",
+                "{context}"
+            );
+            assert_eq!(
+                finding["typescript_repair_packet"]["assertion_shape"].as_str(),
+                pin.map(|arg| format!("{matcher}({arg})")).as_deref(),
+                "{context}"
+            );
+            assert_eq!(
+                finding["typescript_repair_packet"].is_null(),
+                pin.is_none(),
+                "{context}"
+            );
+            assert_eq!(
+                finding["preview_actionability"]["repair_packet_ready"],
+                pin.is_some(),
+                "{context}"
+            );
+        }
+    }
+    Ok(())
+}

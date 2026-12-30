@@ -796,6 +796,18 @@ impl ReExportIndex {
         lands_on_target.then(|| visited.into_inner())
     }
 
+    /// The same-file declaration of a class with a named base (#22005).
+    pub(super) fn local_class_heritage(
+        &self,
+        file: &Path,
+        name: &str,
+    ) -> Option<&super::class_heritage::ClassHeritageFact> {
+        self.class_heritage
+            .iter()
+            .find(|(path, class)| path == file && class.name == name)
+            .map(|(_, class)| class)
+    }
+
     /// The classes that inherit `owner` (an ordinary method or getter of a
     /// class) unchanged, as [`TypeScriptInstanceKind::Subclass`] entries
     /// (#15924): `new Subclass()` then builds an instance whose `owner.name`

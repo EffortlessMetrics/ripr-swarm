@@ -717,6 +717,85 @@ impl ErrorChangeFacts {
         Some(message)
     }
 
+    /// When a bare class check would also accept the previous throw, return
+    /// that class and the optional literal message that distinguishes it
+    /// (#22005). Only a direct call with one replaced line supplies source
+    /// for the message proof. An unknown constructor can change the message.
+    pub(super) fn class_accepting_old_throw<'a>(
+        &'a self,
+        owner: &TypeScriptOwner,
+        index: &ReExportIndex,
+        lines: (&str, &str),
+        discriminator: &'a str,
+        message_source: Option<&str>,
+    ) -> Option<(&'a str, Option<&'a str>)> {
+        let class = discriminator
+            .strip_prefix("throws ")?
+            .split_whitespace()
+            .next()?;
+        if class == "Error" || !class.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return None;
+        }
+        let previous = typescript_missing_discriminator_value(&ProbeFamily::ErrorPath, lines.0)?;
+        let old = previous
+            .strip_prefix("throws ")?
+            .split_whitespace()
+            .next()?;
+        // A class matcher uses instanceof. Walk only named, same-file bases.
+        // Any member or opaque declaration rules out assuming the constructor
+        // passes a literal through, even when the class itself would match.
+        let mut seen = std::collections::HashSet::new();
+        let mut root = old;
+        let mut plain = true;
+        while seen.insert(root) {
+            let Some(fact) = index.local_class_heritage(&owner.file, root) else {
+                break;
+            };
+            plain &= !fact.opaque && fact.members.is_empty();
+            root = &fact.base;
+        }
+        if !seen.contains(class) {
+            return None;
+        }
+        let message = message_source.and_then(|source| {
+            if !plain
+                || !BUILTIN_ERROR_CLASSES.contains(&root)
+                || self.other_throw_sites.as_deref() != Some(&[])
+            {
+                return None;
+            }
+            let before = self.old_message.as_deref()?;
+            let after = self.new_message.as_deref()?;
+            let literal = |line: &str, name: &str, value: &str| {
+                let statement = line.trim().trim_end_matches(';').trim_end();
+                ['\'', '"']
+                    .into_iter()
+                    .any(|q| statement == format!("throw new {name}({q}{value}{q})"))
+            };
+            if before.contains(after)
+                || !literal(lines.0, old, before)
+                || !literal(lines.1, class, after)
+            {
+                return None;
+            }
+            let body = owner.source_text.as_deref()?;
+            // Ignore only the constructor on this line. The projection
+            // separately requires one literal as the whole new argument.
+            let rest = ts_mask_literals_and_comments(&body.replacen(lines.1.trim(), "", 1));
+            if calls_unknown_function_except(&rest, &owner.params, true)
+                || rest
+                    .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+                    .any(|word| matches!(word, "catch" | "finally" | "await" | "throw" | "reject"))
+                || super::throw_reach::binds_any(&owner.file, source, &[root])?
+                || super::throw_reach::binds_any(&owner.file, body, &[class, old])?
+            {
+                return None;
+            }
+            Some(after)
+        });
+        Some((class, message))
+    }
+
     /// The old and the new class, when the change swaps one built-in error
     /// class for a sibling of it and nothing else (#22006): naming the new one
     /// tells the two sides apart.

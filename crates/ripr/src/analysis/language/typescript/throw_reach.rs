@@ -705,7 +705,7 @@ fn module_literal(program: &Program<'_>, name: &str) -> bool {
 
 /// Whether the file binds one of `names` anywhere, by an import, a
 /// declaration or a parameter. `None` when it cannot be parsed.
-fn binds_any(file: &Path, source: &str, names: &[&str]) -> Option<bool> {
+pub(super) fn binds_any(file: &Path, source: &str, names: &[&str]) -> Option<bool> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type_for(file)).parse();
     (!parsed.panicked && parsed.errors.is_empty()).then(|| program_binds(&parsed.program, names))

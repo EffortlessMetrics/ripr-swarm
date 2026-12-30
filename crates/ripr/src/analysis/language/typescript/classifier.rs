@@ -16385,6 +16385,30 @@ fn classify_resolved_owner_once(
                     | TypeScriptRelationKind::ReExportChainFollowed
             )
         });
+    // #22005: toThrow(Parent) also accepts an instance of Child. Keep the
+    // verdict independent of the edit a bare matcher can safely receive.
+    if matches!(family, ProbeFamily::ErrorPath)
+        && related
+            .iter()
+            .any(|test| test.oracle_kind == OracleKind::BroadError)
+        && let Some(old) = old_line_text
+        && let Some(target) = missing_discriminators.first()
+        && let Some((class, message)) = error_facts.class_accepting_old_throw(
+            owner,
+            reexport_index,
+            (old, line_text),
+            &target.value,
+            sources
+                .filter(|_| error_checked_directly && context.single_line_replacement)
+                .and_then(|files| files.get(file))
+                .map(String::as_str),
+        )
+    {
+        evidence.push(format!("typescript_error_class_accepts_old: {class}"));
+        if let Some(message) = message {
+            evidence.push(format!("typescript_error_message_pin: {message}"));
+        }
+    }
     if error_checked_directly
         && context
             .removed_throw_candidates
