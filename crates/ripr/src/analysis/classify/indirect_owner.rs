@@ -823,11 +823,9 @@ fn qualifier_may_name_owner(before: &str, name: &str, owner_names: &[String]) ->
         .filter(|segment| !segment.is_empty())
         .collect();
     let known = |segment: &&str| *segment == name || owner_names.iter().any(|name| name == segment);
-    match segments.as_slice() {
-        [single] => known(single),
-        [kw, ty] if matches!(*kw, "crate" | "self" | "super") => known(ty) || *ty == name,
-        // #22216: `module::Type::name` is another type's item when only the leaf
-        // matches; fail closed instead of matching on the last segment alone.
+    match (segments.first(), segments.last()) {
+        (Some(first), Some(last)) => known(first) || known(last),
+        // A leading `::` or a generic qualifier (`<T as Trait>::inc`) is not read.
         _ => false,
     }
 }

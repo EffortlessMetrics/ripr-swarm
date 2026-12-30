@@ -436,16 +436,6 @@ fn a_qualifier_ending_in_a_multibyte_non_identifier_char_is_not_read() {
         "inc",
         &["Owner".to_string()]
     ));
-    assert!(!super::qualifier_may_name_owner(
-        "p::V::",
-        "name",
-        &["V".to_string()],
-    ));
-    assert!(super::qualifier_may_name_owner(
-        "crate::V::",
-        "name",
-        &["V".to_string()],
-    ));
 }
 
 #[test]

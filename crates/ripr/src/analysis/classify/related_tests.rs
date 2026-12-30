@@ -9763,6 +9763,9 @@ fn assertion_arguments_resolve_with(
                 return false;
             }
             for node in syntax.descendants() {
+                if !node_executes_in(&node, wrapper.syntax(), None) {
+                    continue;
+                }
                 let name = ast::MethodCallExpr::cast(node.clone())
                     .and_then(|call| call.name_ref())
                     .or_else(|| {
@@ -12879,7 +12882,9 @@ fn owner_call_relation_reason_gated(
             return RelationReason::WeakTokenSubstring;
         }
         if indexed_same_name_count > 1
-            && super::call_identity::test_assertion_settles_only_on_rival_free_fn(index, owner, test)
+            && super::call_identity::test_assertion_settles_only_on_rival_free_fn(
+                index, owner, test,
+            )
         {
             return RelationReason::WeakTokenSubstring;
         }
