@@ -166,6 +166,7 @@ fn a_file_with_hundreds_of_owner_assertions_is_read_once_per_text() {
             text,
             start: source.find(&format!("({text})")).map(|at| at + 1),
             line: 1,
+            held: false,
         })
         .collect();
     let expected = vec!["'big'"; TESTS];
