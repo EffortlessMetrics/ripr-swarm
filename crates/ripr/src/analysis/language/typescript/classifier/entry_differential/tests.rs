@@ -9,7 +9,7 @@ fn text(value: &str) -> Value {
     Value::Text(value.to_string())
 }
 
-const PRELUDE: &str = "const K = 1000 * 60; const J = K / 7;\n\
+const PRELUDE: &str = "const K = 1000 * 60; const J = 60000 / 7;\n\
 function helper(x, y) { return y === undefined ? x * 10 : x + y; }\n";
 
 /// Run `export function f(a, b) { body }` of a module on `arguments`.
@@ -44,22 +44,6 @@ fn module_with(body: &str) -> String {
 /// Printed by `node` for the same body and arguments.
 fn node_rows() -> Vec<(&'static str, &'static str, Value)> {
     vec![
-        ("return Math.round(a)", "2.5", Value::Number(3.0)),
-        ("return Math.round(a)", "-2.5", Value::Number(-2.0)),
-        ("return Math.round(a)", "-0.4", Value::Number(-0.0)),
-        (
-            "return Math.round(a)",
-            "0.49999999999999994",
-            Value::Number(0.0),
-        ),
-        ("return Math.round(a)", "-2.6", Value::Number(-3.0)),
-        ("return Math.floor(a)", "-0.5", Value::Number(-1.0)),
-        ("return Math.ceil(a)", "-0.5", Value::Number(-0.0)),
-        ("return Math.trunc(a)", "-1.7", Value::Number(-1.0)),
-        ("return Math.abs(a)", "-3", Value::Number(3.0)),
-        ("return Math.max(a, b)", "-0, 0", Value::Number(0.0)),
-        ("return Math.min(a, b)", "0, -0", Value::Number(-0.0)),
-        ("return Math.max(a, b)", "1, NaN", Value::Number(f64::NAN)),
         ("return `${a}`", "-0", text("0")),
         ("return `${a}`", "1.5", text("1.5")),
         ("return `${a}`", "0.1", text("0.1")),
@@ -102,27 +86,8 @@ fn node_rows() -> Vec<(&'static str, &'static str, Value)> {
         ("return a || b", "0, 'd'", text("d")),
         ("return a && b", "1, 'd'", text("d")),
         ("return a && b", "'', 1", text("")),
-        ("return a ?? b", "0, 1", Value::Number(0.0)),
-        ("return a ?? b", "null, 1", Value::Number(1.0)),
         ("return !a", "NaN", Value::Flag(true)),
         ("return -a", "0", Value::Number(-0.0)),
-        ("return typeof a", "null", text("object")),
-        ("return typeof a", "undefined", text("undefined")),
-        ("return typeof a", "'s'", text("string")),
-        ("return typeof a", "{ x: 1 }", text("object")),
-        (
-            "return typeof a !== 'number' || !Number.isFinite(a)",
-            "Infinity",
-            Value::Flag(true),
-        ),
-        ("return Number.isFinite(a)", "'3'", Value::Flag(false)),
-        ("return Number.isNaN(a)", "'x'", Value::Flag(false)),
-        ("return Number.isInteger(a)", "5.5", Value::Flag(false)),
-        ("return a?.long", "undefined", Value::Undefined),
-        ("return a?.long", "{ long: true }", Value::Flag(true)),
-        ("return a?.long", "{}", Value::Undefined),
-        ("return a.long", "{ long: 0 }", Value::Number(0.0)),
-        ("return a ? 'y' : 'n'", "{}", text("y")),
         (
             "if (a > 1) { return 'big'; } else if (a < 0) { return 'neg'; } return 'mid'",
             "-4",
@@ -198,7 +163,13 @@ fn unmodeled_constructs_give_no_value() {
         "return `${{}}`",
         "return 1 + {}",
         "return Math.random()",
-        "return Math.sign(a)",
+        "return Math.round(a)",
+        "return Number.isFinite(a)",
+        "return typeof a",
+        "return a ?? b",
+        "return a ? 1 : 2",
+        "return a?.b",
+        "return { x: 1 }",
         "const { x } = a; return x",
     ] {
         assert_eq!(run(&module_with(body), "1, 2"), None, "{body}");
@@ -214,6 +185,7 @@ fn a_module_with_unmodeled_load_effects_is_not_read() {
         "let count = 0;",
         "var count = 0;",
         "const c = read();",
+        "const R = /x/;",
         "const c = { n: 1 }; c.n = 2;",
         "run();",
         "class C {}",
@@ -223,13 +195,10 @@ fn a_module_with_unmodeled_load_effects_is_not_read() {
     ] {
         assert_eq!(run(&format!("{head}\n{body}"), "1, 2"), None, "{head}");
     }
-    // A regex constant is inert, but reading it is not modeled.
-    let regex = "const R = /x/;\nexport function f(a, b) { return a }";
-    assert_eq!(run(regex, "1, 2"), Some(Value::Number(1.0)));
 }
 
 #[test]
-fn only_a_pure_insertion_or_a_one_line_replacement_is_an_edit() {
+fn only_a_run_that_removed_nothing_is_an_edit() {
     let runs = |added: &[usize], removed: &[usize]| ChangedLineRuns {
         added: added.iter().copied().collect(),
         removed: removed
@@ -237,39 +206,13 @@ fn only_a_pure_insertion_or_a_one_line_replacement_is_an_edit() {
             .map(|line| (*line, "old".to_string()))
             .collect(),
     };
-    assert_eq!(runs(&[3, 4], &[]).edit_at(3), Some(Edit::Added(3, 4)));
-    assert_eq!(
-        runs(&[3], &[3]).edit_at(3),
-        Some(Edit::Replaced("old".to_string()))
-    );
-    // An uneven or multi-line replacement has no single old line.
-    assert_eq!(runs(&[3, 4], &[3]).edit_at(4), None);
-    assert_eq!(runs(&[3], &[3, 3]).edit_at(3), None);
-    assert_eq!(runs(&[3, 4], &[3, 3]).edit_at(3), None);
-    // A removal right after the run belongs to it.
-    assert_eq!(runs(&[3], &[4]).edit_at(3), None);
-    // A line the diff did not add.
-    assert_eq!(runs(&[3], &[]).edit_at(9), None);
-}
-
-/// Objects that reuse objects double as trees at every line, so the size
-/// budget refuses long before the values are built out.
-#[test]
-fn a_doubling_object_chain_is_refused_quickly() {
-    let chain = |lines: usize| {
-        let mut body = String::from("const a0 = { x: 1 }; ");
-        for line in 1..=lines {
-            let last = line - 1;
-            body.push_str(&format!("const a{line} = {{ p: a{last}, q: a{last} }}; "));
-        }
-        module_with(&format!("{body}return 'k'"))
-    };
-    assert_eq!(run(&chain(3), "1, 2"), Some(text("k")));
-    let started = std::time::Instant::now();
-    for lines in [25, 200] {
-        assert_eq!(run(&chain(lines), "1, 2"), None, "{lines}");
+    assert_eq!(runs(&[3, 4], &[]).added_run(4), Some((3, 4)));
+    // A removal inside the run or right after it belongs to it.
+    for removed in [3, 4] {
+        assert_eq!(runs(&[3], &[removed]).added_run(3), None, "{removed}");
     }
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    // A line the diff did not add.
+    assert_eq!(runs(&[3], &[]).added_run(9), None);
 }
 
 #[test]
@@ -284,25 +227,24 @@ fn text_is_bounded_when_built_and_when_copied() {
     assert_eq!(run(&module_with(&few), "1, 2"), Some(text("k")));
 }
 
-/// A name the module declares is not the global of that name, and a lone
-/// surrogate has no text here.
+/// A declared name is not the global of that name, a computed constant is not
+/// read, and a lone surrogate has no text here.
 #[test]
 fn a_literal_that_is_not_what_it_looks_like_gives_no_value() {
     let body = "export function f(a) { return a }";
     for head in [
         "const t = Infinity; const Infinity = 100;",
         "const Infinity = [1]; const t = Infinity;",
-        "const t = NaN; const NaN = 1;",
+        "function NaN() { return 1 }",
+        "const A = g(); const g = () => 'k';",
+        "const a = 1; const b = a;",
     ] {
         assert_eq!(run(&format!("{head}\n{body}"), "1"), None, "{head}");
     }
-    let unread = format!("const Infinity = [1];\n{body}");
-    assert_eq!(run(&unread, "1"), Some(Value::Number(1.0)));
     assert_eq!(run(body, "`\\uD800`"), None);
     assert_eq!(run(body, "'\\uD800'"), None);
 }
 
-/// Node throws when loading a module that reads a `const` before it.
 #[test]
 fn a_constant_is_not_readable_before_its_declaration() {
     let body = "export function f() { return A }";

@@ -1,30 +1,17 @@
-//! A small, fail-closed evaluator for one module (RIPR-SPEC-0243,
-//! "Differential evaluation through a same-module caller", #20723).
-//!
-//! Only what it models exactly is evaluated: number, string, boolean, `null`,
-//! `undefined` and plain literal object values; `const` / `let` declarations,
-//! `if`, blocks and `return`; arithmetic, comparisons, `===`, logical and
-//! `??` operators, conditionals, template literals, property reads of literal
-//! objects, the audited `Math` / `Number` functions below and calls of the
-//! module's own functions. Anything else, a thrown error or a spent budget is
-//! `None`, and a `None` earns nothing.
+//! A small, fail-closed evaluator for one module (RIPR-SPEC-0243, #20723):
+//! primitives, `const` / `let`, `if`, blocks, `return`, operators, template
+//! literals and the module's own functions. Anything else, a thrown error or
+//! a spent budget is `None`, and a `None` earns nothing.
 
 use super::*;
-use oxc_ast::ast::{
-    BinaryOperator, ChainElement, LogicalOperator, ObjectPropertyKind, PropertyKey, PropertyKind,
-    UnaryOperator, VariableDeclarationKind,
-};
+use oxc_ast::ast::{BinaryOperator, LogicalOperator, UnaryOperator, VariableDeclarationKind};
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashMap;
 
 /// Statements and expressions one evaluation may run.
 const MAX_STEPS: usize = 20_000;
 /// Steps all evaluations of one loaded module may run together.
 const MAX_MODULE_STEPS: usize = 2_000_000;
-/// Values one object may hold, counted as a tree: a property that reuses
-/// another object counts all of that object again.
-const MAX_OBJECT_NODES: usize = 256;
 /// Bytes of text one evaluation may construct or copy, plus one per value.
 const MAX_SPENT: usize = 1_000_000;
 /// Names one block may declare.
@@ -41,16 +28,6 @@ pub(super) enum Value {
     Flag(bool),
     Null,
     Undefined,
-    /// An object literal. No evaluated construct writes a property, so
-    /// copies share it.
-    Object(Arc<Object>),
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) struct Object {
-    properties: Vec<(String, Value)>,
-    /// Size as a tree, at most `MAX_OBJECT_NODES`.
-    nodes: usize,
 }
 
 /// The longest rendering of one value in a finding, in characters.
@@ -98,24 +75,6 @@ fn shown_number(number: f64) -> String {
 }
 
 impl Value {
-    /// `None` for an object larger than the budget.
-    fn object(properties: Vec<(String, Value)>) -> Option<Value> {
-        let mut nodes = 1usize;
-        for (key, value) in &properties {
-            if key.len() > MAX_TEXT {
-                return None;
-            }
-            nodes = nodes.saturating_add(match value {
-                Value::Object(object) => object.nodes,
-                _ => 1,
-            });
-            if nodes > MAX_OBJECT_NODES {
-                return None;
-            }
-        }
-        Some(Value::Object(Arc::new(Object { properties, nodes })))
-    }
-
     /// `None` for a text larger than the budget.
     fn text(text: &str) -> Option<Value> {
         (text.len() <= MAX_TEXT).then(|| Value::Text(text.to_string()))
@@ -135,19 +94,16 @@ impl Value {
             Value::Text(text) => !text.is_empty(),
             Value::Flag(flag) => *flag,
             Value::Null | Value::Undefined => false,
-            Value::Object(_) => true,
         }
     }
 
     /// `Object.is` on primitives, which `toBe`, `toEqual`, `toStrictEqual`,
-    /// `strictEqual` and `deepStrictEqual` all use for them. An object is
-    /// never equal here.
+    /// `strictEqual` and `deepStrictEqual` all use for them.
     pub(super) fn same_primitive(&self, other: &Value) -> bool {
         match (self, other) {
             (Value::Number(a), Value::Number(b)) => {
                 (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
             }
-            (Value::Object(_), _) | (_, Value::Object(_)) => false,
             _ => self == other,
         }
     }
@@ -163,7 +119,6 @@ impl Value {
             Value::Null => "null".to_string(),
             Value::Flag(flag) => flag.to_string(),
             Value::Number(number) => shown_number(*number),
-            Value::Object(_) => "an object".to_string(),
         }
     }
 }
@@ -183,38 +138,20 @@ impl<'p, 'a> Callable<'p, 'a> {
     }
 }
 
+/// `name`, unless a literal is read under it: the declaration would shadow the
+/// global the reader takes it for.
+fn declared_name(name: &str) -> Option<&str> {
+    (!matches!(name, "undefined" | "NaN" | "Infinity")).then_some(name)
+}
+
 /// The module's own bindings. Imports are deliberately absent.
 pub(super) struct Module<'p, 'a> {
     functions: HashMap<&'p str, Callable<'p, 'a>>,
     consts: HashMap<&'p str, Value>,
-    /// Every top-level `const` name, bound or not: none is a global.
-    declared: HashSet<&'p str>,
     /// Exported name to local name.
     exports: HashMap<String, String>,
     /// Steps spent by every evaluation of this module.
     steps: Cell<usize>,
-}
-
-/// A top-level `const`, which is readable only from its declaration on.
-enum Binding<'p, 'a> {
-    Arrow(&'p ArrowFunctionExpression<'a>),
-    Computed(&'p Expression<'a>),
-}
-
-/// Initializers that run no code and hold nothing the evaluator reads.
-fn inert_literal(expression: &Expression<'_>) -> bool {
-    match expression {
-        Expression::RegExpLiteral(_)
-        | Expression::NumericLiteral(_)
-        | Expression::StringLiteral(_)
-        | Expression::BooleanLiteral(_)
-        | Expression::NullLiteral(_) => true,
-        Expression::ArrayExpression(array) => array
-            .elements
-            .iter()
-            .all(|element| element.as_expression().is_some_and(inert_literal)),
-        _ => false,
-    }
 }
 
 impl<'p, 'a> Module<'p, 'a> {
@@ -224,13 +161,9 @@ impl<'p, 'a> Module<'p, 'a> {
         let mut module = Module {
             functions: HashMap::new(),
             consts: HashMap::new(),
-            declared: HashSet::new(),
             exports: HashMap::new(),
             steps: Cell::new(0),
         };
-        let mut consts: Vec<(&'p str, Binding<'p, 'a>)> = Vec::new();
-        // `export default name` reads `name` where it is written.
-        let mut early_default = None;
         for statement in &program.body {
             match statement {
                 Statement::TSTypeAliasDeclaration(_) | Statement::TSInterfaceDeclaration(_) => {}
@@ -239,7 +172,7 @@ impl<'p, 'a> Module<'p, 'a> {
                     module.declare_function(function)?;
                 }
                 Statement::VariableDeclaration(declaration) => {
-                    module.declare_const(declaration, &mut consts)?;
+                    module.declare_const(declaration)?;
                 }
                 Statement::ExportNamedDeclaration(export) => {
                     if export.source.is_some() {
@@ -261,57 +194,13 @@ impl<'p, 'a> Module<'p, 'a> {
                             }
                         }
                         Some(Declaration::VariableDeclaration(declaration)) => {
-                            for name in module.declare_const(declaration, &mut consts)? {
+                            for name in module.declare_const(declaration)? {
                                 module.exports.insert(name.to_string(), name.to_string());
                             }
                         }
                         Some(_) => return None,
                     }
                 }
-                Statement::ExportDefaultDeclaration(export) => match &export.declaration {
-                    ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
-                        let name = module.declare_function(function)??;
-                        module
-                            .exports
-                            .insert("default".to_string(), name.to_string());
-                    }
-                    ExportDefaultDeclarationKind::Identifier(identifier) => {
-                        let name = identifier.name.as_str();
-                        if !consts.iter().any(|(declared, _)| *declared == name) {
-                            early_default = Some(name);
-                        }
-                        module
-                            .exports
-                            .insert("default".to_string(), identifier.name.to_string());
-                    }
-                    _ => return None,
-                },
-                _ => return None,
-            }
-        }
-        // Read before its `const` (or never declared), the module does not
-        // load; only a function declaration is hoisted.
-        if early_default.is_some_and(|name| !module.functions.contains_key(name)) {
-            return None;
-        }
-        module.declared = consts.iter().map(|(name, _)| *name).collect();
-        // In source order: an initializer that reads or calls a later `const`
-        // throws when Node loads the module.
-        for (name, binding) in consts {
-            let init = match binding {
-                Binding::Arrow(arrow) => {
-                    module.functions.insert(name, Callable::Arrow(arrow));
-                    continue;
-                }
-                Binding::Computed(init) => init,
-            };
-            let mut machine = Machine::new(&module);
-            match machine.expression(init, &mut Vec::new()) {
-                Some(value) if !matches!(value, Value::Object(_)) => {
-                    module.consts.insert(name, value);
-                }
-                // Left unbound: a function that reads it cannot be evaluated.
-                _ if inert_literal(init) => {}
                 _ => return None,
             }
         }
@@ -323,16 +212,12 @@ impl<'p, 'a> Module<'p, 'a> {
         if function.body.is_none() {
             return Some(None);
         }
-        let name = function.id.as_ref()?.name.as_str();
+        let name = declared_name(function.id.as_ref()?.name.as_str())?;
         self.functions.insert(name, Callable::Declared(function));
         Some(Some(name))
     }
 
-    fn declare_const(
-        &mut self,
-        declaration: &'p VariableDeclaration<'a>,
-        consts: &mut Vec<(&'p str, Binding<'p, 'a>)>,
-    ) -> Option<Vec<&'p str>> {
+    fn declare_const(&mut self, declaration: &'p VariableDeclaration<'a>) -> Option<Vec<&'p str>> {
         if declaration.declare {
             return Some(Vec::new());
         }
@@ -344,12 +229,15 @@ impl<'p, 'a> Module<'p, 'a> {
             let BindingPattern::BindingIdentifier(id) = &declarator.id else {
                 return None;
             };
-            let name = id.name.as_str();
+            let name = declared_name(id.name.as_str())?;
             match declarator.init.as_ref()? {
                 Expression::ArrowFunctionExpression(arrow) => {
-                    consts.push((name, Binding::Arrow(arrow)));
+                    self.functions.insert(name, Callable::Arrow(arrow));
                 }
-                init => consts.push((name, Binding::Computed(init))),
+                // Only a literal is read, so no initializer depends on order.
+                init => {
+                    self.consts.insert(name, literal_value(init, 0)?);
+                }
             }
             names.push(name);
         }
@@ -425,60 +313,7 @@ pub(super) fn literal_value(expression: &Expression<'_>, depth: usize) -> Option
                 _ => None,
             }
         }
-        Expression::ObjectExpression(object) => {
-            let mut properties = Vec::new();
-            for property in object.properties.iter().take(MAX_OBJECT_NODES + 1) {
-                let (key, value) = plain_property(property)?;
-                properties.push((key, literal_value(value, next)?));
-            }
-            Value::object(properties)
-        }
         _ => None,
-    }
-}
-
-/// `key: value` with a written-out name; no spread, method, accessor,
-/// computed key or `__proto__`.
-fn plain_property<'p, 'a>(
-    property: &'p ObjectPropertyKind<'a>,
-) -> Option<(String, &'p Expression<'a>)> {
-    let ObjectPropertyKind::ObjectProperty(property) = property else {
-        return None;
-    };
-    if property.computed || property.method || property.kind != PropertyKind::Init {
-        return None;
-    }
-    let key = match &property.key {
-        PropertyKey::StaticIdentifier(key) => key.name.to_string(),
-        PropertyKey::StringLiteral(key) => key.value.to_string(),
-        _ => return None,
-    };
-    (key != "__proto__").then_some((key, &property.value))
-}
-
-/// Names every object inherits, so a missing property is not `undefined`.
-const INHERITED: [&str; 12] = [
-    "constructor",
-    "__proto__",
-    "hasOwnProperty",
-    "isPrototypeOf",
-    "propertyIsEnumerable",
-    "toLocaleString",
-    "toString",
-    "valueOf",
-    "__defineGetter__",
-    "__defineSetter__",
-    "__lookupGetter__",
-    "__lookupSetter__",
-];
-
-fn member(object: &Value, name: &str) -> Option<Value> {
-    let Value::Object(object) = object else {
-        return None;
-    };
-    match object.properties.iter().rev().find(|(key, _)| key == name) {
-        Some((_, value)) => Some(value.clone()),
-        None => (!INHERITED.contains(&name)).then_some(Value::Undefined),
     }
 }
 
@@ -521,7 +356,6 @@ fn text_of(value: &Value) -> Option<String> {
         Value::Flag(flag) => Some(flag.to_string()),
         Value::Null => Some("null".to_string()),
         Value::Undefined => Some("undefined".to_string()),
-        Value::Object(_) => None,
     }
 }
 
@@ -533,7 +367,6 @@ fn binary_value(operator: BinaryOperator, left: Value, right: Value) -> Option<V
     use BinaryOperator as Op;
     if matches!(operator, Op::StrictEquality | Op::StrictInequality) {
         let equal = match (&left, &right) {
-            (Value::Object(_), _) | (_, Value::Object(_)) => return None,
             // IEEE equality, as `===`: `NaN` differs from itself, `-0` from
             // nothing.
             (Value::Number(a), Value::Number(b)) => {
@@ -555,75 +388,6 @@ fn binary_value(operator: BinaryOperator, left: Value, right: Value) -> Option<V
         (Op::LessEqualThan, Value::Number(a), Value::Number(b)) => Some(Value::Flag(a <= b)),
         (Op::GreaterThan, Value::Number(a), Value::Number(b)) => Some(Value::Flag(a > b)),
         (Op::GreaterEqualThan, Value::Number(a), Value::Number(b)) => Some(Value::Flag(a >= b)),
-        _ => None,
-    }
-}
-
-/// `Math.round`: halves go toward positive infinity, and a negative input
-/// that rounds to zero gives `-0`.
-fn round(number: f64) -> f64 {
-    if !number.is_finite() || number.fract() == 0.0 {
-        return number;
-    }
-    let floor = number.floor();
-    let rounded = if number - floor >= 0.5 {
-        floor + 1.0
-    } else {
-        floor
-    };
-    if rounded == 0.0 && number < 0.0 {
-        -0.0
-    } else {
-        rounded
-    }
-}
-
-fn builtin(object: &str, method: &str, arguments: &[Value]) -> Option<Value> {
-    match (object, method) {
-        ("Number", "isFinite" | "isNaN" | "isInteger") => {
-            let [argument] = arguments else {
-                return None;
-            };
-            Some(Value::Flag(match argument {
-                Value::Number(number) => match method {
-                    "isFinite" => number.is_finite(),
-                    "isNaN" => number.is_nan(),
-                    _ => number.is_finite() && number.fract() == 0.0,
-                },
-                _ => false,
-            }))
-        }
-        ("Math", "abs" | "round" | "floor" | "ceil" | "trunc") => {
-            let [Value::Number(number)] = arguments else {
-                return None;
-            };
-            Some(Value::Number(match method {
-                "abs" => number.abs(),
-                "round" => round(*number),
-                "floor" => number.floor(),
-                "ceil" => number.ceil(),
-                _ => number.trunc(),
-            }))
-        }
-        ("Math", "min" | "max") => {
-            let mut numbers = Vec::new();
-            for argument in arguments {
-                let Value::Number(number) = argument else {
-                    return None;
-                };
-                numbers.push(*number);
-            }
-            if numbers.iter().any(|number| number.is_nan()) {
-                return Some(Value::Number(f64::NAN));
-            }
-            // `total_cmp` orders -0 below +0, as JavaScript does here.
-            let chosen = if method == "min" {
-                numbers.into_iter().min_by(f64::total_cmp)
-            } else {
-                numbers.into_iter().max_by(f64::total_cmp)
-            };
-            chosen.map(Value::Number)
-        }
         _ => None,
     }
 }
@@ -822,8 +586,6 @@ impl<'m, 'p, 'a> Machine<'m, 'p, 'a> {
                 self.expression(&inner.expression, scopes)
             }
             Expression::TSAsExpression(inner) => self.expression(&inner.expression, scopes),
-            Expression::TSSatisfiesExpression(inner) => self.expression(&inner.expression, scopes),
-            Expression::TSNonNullExpression(inner) => self.expression(&inner.expression, scopes),
             Expression::NumericLiteral(literal) => Some(Value::Number(literal.value)),
             Expression::StringLiteral(literal) if !literal.lone_surrogates => {
                 Value::text(literal.value.as_str())
@@ -838,7 +600,7 @@ impl<'m, 'p, 'a> Machine<'m, 'p, 'a> {
                 if let Some(value) = self.module.consts.get(name) {
                     return Some(value.clone());
                 }
-                if self.module.functions.contains_key(name) || self.module.declared.contains(name) {
+                if self.module.functions.contains_key(name) {
                     return None;
                 }
                 literal_value(expression, 0)
@@ -859,33 +621,12 @@ impl<'m, 'p, 'a> Machine<'m, 'p, 'a> {
                 }
                 Some(Value::Text(out))
             }
-            Expression::ObjectExpression(object) => {
-                let mut properties = Vec::new();
-                for property in &object.properties {
-                    let (key, value) = plain_property(property)?;
-                    properties.push((key, self.expression(value, scopes)?));
-                    if properties.len() > MAX_OBJECT_NODES {
-                        return None;
-                    }
-                }
-                Value::object(properties)
-            }
             Expression::UnaryExpression(unary) => {
                 let operand = self.expression(&unary.argument, scopes)?;
                 match (unary.operator, operand) {
                     (UnaryOperator::LogicalNot, value) => Some(Value::Flag(!value.truthy())),
                     (UnaryOperator::UnaryNegation, Value::Number(n)) => Some(Value::Number(-n)),
                     (UnaryOperator::UnaryPlus, Value::Number(n)) => Some(Value::Number(n)),
-                    (UnaryOperator::Typeof, value) => Some(Value::Text(
-                        match value {
-                            Value::Number(_) => "number",
-                            Value::Text(_) => "string",
-                            Value::Flag(_) => "boolean",
-                            Value::Undefined => "undefined",
-                            Value::Null | Value::Object(_) => "object",
-                        }
-                        .to_string(),
-                    )),
                     _ => None,
                 }
             }
@@ -899,33 +640,12 @@ impl<'m, 'p, 'a> Machine<'m, 'p, 'a> {
                 let take_left = match logical.operator {
                     LogicalOperator::And => !left.truthy(),
                     LogicalOperator::Or => left.truthy(),
-                    LogicalOperator::Coalesce => !matches!(left, Value::Null | Value::Undefined),
+                    LogicalOperator::Coalesce => return None,
                 };
                 if take_left {
                     Some(left)
                 } else {
                     self.expression(&logical.right, scopes)
-                }
-            }
-            Expression::ConditionalExpression(conditional) => {
-                if self.expression(&conditional.test, scopes)?.truthy() {
-                    self.expression(&conditional.consequent, scopes)
-                } else {
-                    self.expression(&conditional.alternate, scopes)
-                }
-            }
-            Expression::StaticMemberExpression(access) if !access.optional => {
-                let object = self.expression(&access.object, scopes)?;
-                member(&object, access.property.name.as_str())
-            }
-            // A single `a?.b`; a longer optional chain is not modeled.
-            Expression::ChainExpression(chain) => {
-                let ChainElement::StaticMemberExpression(access) = &chain.expression else {
-                    return None;
-                };
-                match self.expression(&access.object, scopes)? {
-                    Value::Null | Value::Undefined if access.optional => Some(Value::Undefined),
-                    object => member(&object, access.property.name.as_str()),
                 }
             }
             Expression::CallExpression(call) => {
@@ -936,30 +656,15 @@ impl<'m, 'p, 'a> Machine<'m, 'p, 'a> {
                 for argument in &call.arguments {
                     arguments.push(self.expression(argument.as_expression()?, scopes)?);
                 }
-                match &call.callee {
-                    Expression::Identifier(callee) => {
-                        let name = callee.name.as_str();
-                        if lookup(scopes, name).is_some() {
-                            return None;
-                        }
-                        let function = *self.module.functions.get(name)?;
-                        self.call(function, arguments)
-                    }
-                    Expression::StaticMemberExpression(access) if !access.optional => {
-                        let Expression::Identifier(object) = &access.object else {
-                            return None;
-                        };
-                        let name = object.name.as_str();
-                        if lookup(scopes, name).is_some()
-                            || self.module.consts.contains_key(name)
-                            || self.module.functions.contains_key(name)
-                        {
-                            return None;
-                        }
-                        builtin(name, access.property.name.as_str(), &arguments)
-                    }
-                    _ => None,
+                let Expression::Identifier(callee) = &call.callee else {
+                    return None;
+                };
+                let name = callee.name.as_str();
+                if lookup(scopes, name).is_some() {
+                    return None;
                 }
+                let function = *self.module.functions.get(name)?;
+                self.call(function, arguments)
             }
             _ => None,
         }
