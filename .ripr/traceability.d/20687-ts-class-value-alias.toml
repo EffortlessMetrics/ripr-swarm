@@ -1,0 +1,14 @@
+# Registers the class value-alias reach tests (#20687) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::an_aliased_class_export_relates_like_a_plain_class_export",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::an_aliased_class_export_does_not_strengthen_a_weak_assertion",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_name_that_may_not_hold_the_class_stays_unrelated",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_listed_or_default_function_alias_resolves_through_a_barrel",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+  "crates/ripr/src/analysis/language/typescript/export_value_alias.rs",
+  "crates/ripr/src/analysis/language/typescript/instance_factories.rs",
+]

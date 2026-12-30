@@ -110,6 +110,18 @@ fn an_aliased_class_export_relates_like_a_plain_class_export() -> Result<(), Str
             "import { make } from '../src/box';",
             MAKE,
         ),
+        (
+            "cva-static-factory-listed",
+            "const make = BoxImpl.of;\nexport { make };",
+            "import { make } from '../src/box';",
+            MAKE,
+        ),
+        (
+            "cva-static-factory-default",
+            "const make = BoxImpl.of;\nexport default make;",
+            "import make from '../src/box';",
+            MAKE,
+        ),
     ] {
         let found = finding(label, exports, &test_file(imports, body))?;
         assert_eq!(found.related_tests.len(), 1, "{label}: {found:?}");
@@ -199,6 +211,37 @@ fn a_name_that_may_not_hold_the_class_stays_unrelated() -> Result<(), String> {
         ("cva-shadow-const", alias, named, shadowed_const.as_str()),
         ("cva-shadow-class", alias, named, shadowed_class.as_str()),
         ("cva-mocked", alias, mocked, BUILD),
+        ("cva-type-alias", "export type Box = BoxImpl;", named, BUILD),
+        (
+            "cva-type-export-list",
+            "export type { BoxImpl as Box };",
+            named,
+            BUILD,
+        ),
+        (
+            "cva-type-specifier",
+            "export { type BoxImpl as Box };",
+            named,
+            BUILD,
+        ),
+        (
+            "cva-alias-of-alias",
+            "const Mid = BoxImpl;\nexport const Box = Mid;",
+            named,
+            BUILD,
+        ),
+        (
+            "cva-subclass",
+            "class Sub extends BoxImpl {\n  double() { return 4; }\n}\nexport const Box = Sub;",
+            named,
+            BUILD,
+        ),
+        (
+            "cva-module-patched-through-alias",
+            "export const Box = BoxImpl;\nBox.prototype.double = () => 4;",
+            named,
+            BUILD,
+        ),
         ("cva-spied", alias, named, spied.as_str()),
         ("cva-patched", alias, named, patched.as_str()),
         (
@@ -227,6 +270,46 @@ fn a_name_that_may_not_hold_the_class_stays_unrelated() -> Result<(), String> {
             found.related_tests
         );
         assert_eq!(found.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}
+
+/// A listed or default alias of a function resolves through a re-export barrel.
+#[test]
+fn a_listed_or_default_function_alias_resolves_through_a_barrel() -> Result<(), String> {
+    for (label, exports, barrel) in [
+        (
+            "cva-fn-listed",
+            "const pub = impl;\nexport { pub };",
+            "export * from './m';\n",
+        ),
+        (
+            "cva-fn-default",
+            "const pub = impl;\nexport default pub;",
+            "export { default as pub } from './m';\n",
+        ),
+    ] {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(
+            &root.join("src/m.ts"),
+            &format!("function impl(v: number) {{\n  return v * 3;\n}}\n{exports}\n"),
+        )?;
+        ts_write_file(&root.join("src/index.ts"), barrel)?;
+        ts_write_file(
+            &root.join("test/m.test.ts"),
+            &test_file("import { pub } from '../src';", "  expect(pub(2)).toBe(6);"),
+        )?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed_with_lines("src/m.ts", &[(2, "  return v * 3;")])],
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+        let found = result
+            .findings
+            .first()
+            .ok_or_else(|| format!("{label}: expected a finding"))?;
+        assert_eq!(found.related_tests.len(), 1, "{label}: {found:?}");
     }
     Ok(())
 }

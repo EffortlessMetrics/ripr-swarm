@@ -5779,6 +5779,28 @@ configuration, an unread `paths`) spelled like a declared dependency or a
 builtin; and a loader reached under another name with a non-relative
 specifier. A `.catch` handler that only fulfilling inputs reach is not read.
 
+### Class value-alias receivers (#20687)
+
+A module may publish its class under a second name: `export const Box =
+BoxImpl` (also behind `as T`, `satisfies T`, `x!` or parentheses), `export {
+BoxImpl as Box }`, `const Box = BoxImpl; export { Box }`, or either form as the
+default export. A test's direct import of that name reads as the import of
+`BoxImpl`, so it relates to `BoxImpl`'s members exactly as a test of a plain
+class export does. `export const of = BoxImpl.of`, listed or default included,
+is read as the static factory itself. A listed or default alias of a function
+resolves the same way through a re-export barrel.
+
+This lends reach only: assertion strength is read as for the plain export.
+Only a single stable `const` hop counts. A `let` alias, an alias of an alias, a
+call or conditional initializer, a type-only export, another class or a
+subclass, a rebound, shadowed, mocked or patched name and a same-named export
+of another module stay unrelated. A namespace import, a CommonJS export of the
+alias and a direct named import of a function alias are not followed.
+
+A static factory alias trusts the same scan as a direct `BoxImpl.of` call, so a
+module that replaces the static through a second name, `Reflect.set` or a
+bracket write behind a cast is not seen by either form.
+
 ## Required Evidence
 
 - Each Problem table row reads as the acceptance examples state, in JSON
@@ -7591,6 +7613,8 @@ keys); do not take the next number.
   and resolved entries are asserted before any class. Fixtures
   `ts_cross_module_reach_chain` and `ts_cross_module_reach_shadowed` pin the
   production `check` output.
+- #20687: `tests/class_value_alias_tests.rs` (aliased exports relate like a
+  plain class export; names that may not hold the class stay unrelated).
 
 ## Implementation Mapping
 
@@ -7764,6 +7788,10 @@ keys); do not take the next number.
   (`injected_class`, `created_component`), asked by `tests_extract.rs`.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
+- #20687: `ReExportIndex::class_export_alias` in
+  `crates/ripr/src/analysis/language/typescript/related_tests.rs`, the alias
+  facts in `export_value_alias.rs` and the static factory alias in
+  `instance_factories.rs`.
 
 ## Metrics
 
