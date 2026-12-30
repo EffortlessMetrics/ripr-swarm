@@ -14280,7 +14280,7 @@ fn classify_resolved_owner_once(
             // Neither says whether a new `return helper(result)` of a larger
             // edit is needed; the owner without the call does (#21242).
             if context.single_line_replacement
-                || old_line_text.is_some_and(|old| unseen_change::still_runs(old, owner))
+                || old_line_text.is_some_and(|old| unseen_change::still_runs(old, owner, sources))
             {
                 return None;
             }

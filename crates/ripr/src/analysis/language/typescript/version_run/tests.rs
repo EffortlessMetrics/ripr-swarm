@@ -951,6 +951,27 @@ fn a_helper_of_the_test_runs_with_the_version_under_test() {
 }
 
 #[test]
+fn a_line_reads_only_the_names_it_takes_from_around_it() {
+    let read = |line: &str| {
+        let file =
+            "import { tidy } from \"./tidy\";\nexport function f(x: any) {\n  return tidy(x);\n}\n";
+        names_from_around(Path::new("m.ts"), file, line).map(|names| names.join(" "))
+    };
+    for (line, names) in [
+        ("return xs.filter((v: any) => v > 1);", Some("xs")),
+        ("return { size: xs.size, n };", Some("xs n")),
+        (
+            "const top = Math.max(...tidy(xs)); f(top as Top);",
+            Some("xs"),
+        ),
+        ("result.push(undefined, gone);", Some("result gone")),
+        ("if (gone) {", None),
+    ] {
+        assert_eq!(read(line).as_deref(), names, "{line}");
+    }
+}
+
+#[test]
 fn a_fallback_no_input_uses_is_unseen() {
     let read = |source: &str, old: &str, new: &str, observed: &str| {
         let test = format!(
@@ -1040,41 +1061,6 @@ fn state_that_a_returned_closure_keeps_ends_the_reading() {
 }
 
 #[test]
-fn a_callback_that_throws_alike_on_both_versions_sees_nothing() {
-    let read = |old: &str, new: &str, observed: &[&str]| {
-        let expects: String = observed
-            .iter()
-            .map(|text| format!("expect({text}).toThrow();"))
-            .collect();
-        let test = format!("import {{ f }} from \"./m\";\nit(\"t\", () => {{ {expects} }});\n");
-        unseen(
-            "export function f(n: number) {\n  if (@@) {\n    throw new RangeError(`bad ${n}`);\n  }\n  return n;\n}\n",
-            old,
-            new,
-            &test,
-            observed,
-        )
-        .and_then(|unseen| unseen.example)
-        .map(|example| (example.call, example.before, example.after))
-    };
-    // Every call throws the same error; `f(0)` tells the versions apart.
-    assert_eq!(
-        read("n < 0", "n <= 0", &["() => f(-1)"]),
-        Some(("f(0)".into(), "0".into(), "a thrown RangeError".into()))
-    );
-    // One version throws and the other does not.
-    assert_eq!(
-        read("n < 0", "n <= 0", &["() => f(-1)", "() => f(0)"]),
-        None
-    );
-    // The text of the error differs.
-    let message = "export function f(n: number) {\n  throw new RangeError(@@);\n}\n";
-    let test =
-        "import { f } from \"./m\";\nit(\"t\", () => { expect(() => f(1)).toThrow(\"a\"); });\n";
-    assert!(unseen(message, "\"a\"", "\"b\"", test, &["() => f(1)"]).is_none());
-}
-
-#[test]
 fn a_second_name_of_a_constant_is_followed_only_while_it_is_read() {
     let read = |line: &str| {
         let test = format!(
@@ -1092,33 +1078,6 @@ fn a_second_name_of_a_constant_is_followed_only_while_it_is_read() {
     assert!(read(""));
     assert!(!read("again.push(3);"));
     assert!(!read("change(again);"));
-}
-
-#[test]
-fn a_value_of_the_test_inside_a_list_is_read_while_nothing_writes_to_it() {
-    let reads = |rest: &str, observed: &str| {
-        unseen(
-            "export function f(xs: object[]) {\n  return @@;\n}\n",
-            "xs.slice(0, 3)",
-            "xs.slice(0, 2)",
-            &format!(
-                "import {{ f }} from \"./m\";\nit(\"c\", () => {{\n  const first = {{ n: 1 }};\n{rest}  expect({observed}).toEqual([first]);\n}});\n"
-            ),
-            &[observed],
-        )
-        .is_some()
-    };
-    assert!(reads("", "f([first])"));
-    assert!(reads("  const all = [first];\n", "f(all)"));
-    assert!(!reads("  first.n = 2;\n", "f([first])"));
-    assert!(!reads(
-        "  const all = [first];\n  all[0].n = 2;\n",
-        "f(all)"
-    ));
-    assert!(!reads(
-        "  const held = { first };\n  held.first.n = 2;\n",
-        "f([first])"
-    ));
 }
 
 /// Loops that never end, or whose values grow without end, over the tested
@@ -1451,4 +1410,66 @@ fn a_promise_is_compared_by_what_it_holds() {
     assert!(observed.agree(&promise(true), &promise(true)));
     assert!(!observed.agree(&promise(false), &promise(true)));
     assert!(observed.very_one(&promise(false), &promise(true)).is_none());
+}
+
+#[test]
+fn a_callback_that_throws_alike_on_both_versions_sees_nothing() {
+    let read = |old: &str, new: &str, observed: &[&str]| {
+        let expects: String = observed
+            .iter()
+            .map(|text| format!("expect({text}).toThrow();"))
+            .collect();
+        let test = format!("import {{ f }} from \"./m\";\nit(\"t\", () => {{ {expects} }});\n");
+        unseen(
+            "export function f(n: number) {\n  if (@@) {\n    throw new RangeError(`bad ${n}`);\n  }\n  return n;\n}\n",
+            old,
+            new,
+            &test,
+            observed,
+        )
+        .and_then(|unseen| unseen.example)
+        .map(|example| (example.call, example.before, example.after))
+    };
+    // Every call throws the same error; `f(0)` tells the versions apart.
+    assert_eq!(
+        read("n < 0", "n <= 0", &["() => f(-1)"]),
+        Some(("f(0)".into(), "0".into(), "a thrown RangeError".into()))
+    );
+    // One version throws and the other does not.
+    assert_eq!(
+        read("n < 0", "n <= 0", &["() => f(-1)", "() => f(0)"]),
+        None
+    );
+    // The text of the error differs.
+    let message = "export function f(n: number) {\n  throw new RangeError(@@);\n}\n";
+    let test =
+        "import { f } from \"./m\";\nit(\"t\", () => { expect(() => f(1)).toThrow(\"a\"); });\n";
+    assert!(unseen(message, "\"a\"", "\"b\"", test, &["() => f(1)"]).is_none());
+}
+
+#[test]
+fn a_value_of_the_test_inside_a_list_is_read_while_nothing_writes_to_it() {
+    let reads = |rest: &str, observed: &str| {
+        unseen(
+            "export function f(xs: object[]) {\n  return @@;\n}\n",
+            "xs.slice(0, 3)",
+            "xs.slice(0, 2)",
+            &format!(
+                "import {{ f }} from \"./m\";\nit(\"c\", () => {{\n  const first = {{ n: 1 }};\n{rest}  expect({observed}).toEqual([first]);\n}});\n"
+            ),
+            &[observed],
+        )
+        .is_some()
+    };
+    assert!(reads("", "f([first])"));
+    assert!(reads("  const all = [first];\n", "f(all)"));
+    assert!(!reads("  first.n = 2;\n", "f([first])"));
+    assert!(!reads(
+        "  const all = [first];\n  all[0].n = 2;\n",
+        "f(all)"
+    ));
+    assert!(!reads(
+        "  const held = { first };\n  held.first.n = 2;\n",
+        "f([first])"
+    ));
 }

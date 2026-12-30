@@ -357,3 +357,26 @@ fn a_second_changed_line_in_the_owner_keeps_the_credit() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn an_old_line_that_reads_only_known_names_decides() -> Result<(), String> {
+    // `v` and `filter` are the old line's own, so it can stand in the new
+    // owner. It gives `[5]` there: the test tells it from the new line (#21242).
+    let owner = |body: &str| {
+        format!(
+            "const uniq = (xs: any[]) => [...new Set(xs)];\n\nexport function f(xs: any[]): any {{\n{body}\n}}\n"
+        )
+    };
+    let all = "  const all = [...xs, 1, 0];";
+    assert_eq!(
+        class_for_owners(
+            &owner(&format!(
+                "  if (xs.length > 1) return 8;\n{all}\n  return all.filter((v: any) => v > 1);"
+            )),
+            &owner(&format!("{all}\n  return uniq(all);")),
+            "  expect(f([5])).toEqual([5, 1, 0]);",
+        )?,
+        "exposed"
+    );
+    Ok(())
+}

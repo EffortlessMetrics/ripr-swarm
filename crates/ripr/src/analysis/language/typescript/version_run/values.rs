@@ -210,6 +210,14 @@ pub(super) fn builtin(path: &str) -> Option<&'static str> {
         .find(|name| *name == path)
 }
 
+/// Whether the language itself gives `name` a meaning.
+pub(super) fn is_global(name: &str) -> bool {
+    matches!(name, "undefined" | "NaN" | "Infinity")
+        || BUILTINS
+            .iter()
+            .any(|known| known.split('.').next() == Some(name))
+}
+
 /// The prototype of a built-in class.
 pub(super) fn prototype_of(class: &str) -> Option<&'static str> {
     CLASSES

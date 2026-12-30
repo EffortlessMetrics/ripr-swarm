@@ -23,6 +23,7 @@
 use super::*;
 use interpreter::{Binding, Export, Run, declared_names, unwrapped};
 use oxc_ast::ast::*;
+use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -674,6 +675,33 @@ fn parsed<'a>(path: &Path, source: &str, allocator: &'a Allocator) -> Option<&'a
         return None;
     }
     Some(allocator.alloc(parsed.program))
+}
+
+/// The names `line` of a function in `source` reads that neither the line, the
+/// file nor the language declares. `None` for a line that is no whole statement.
+pub(super) fn names_from_around(path: &Path, source: &str, line: &str) -> Option<Vec<String>> {
+    let line = line.to_string();
+    parse_on_worker(path, source, move |path, source, allocator| {
+        let around = declared_names(&parsed(path, source, allocator)?.body);
+        let alone = format!("async function* _() {{\n{line}\n}}");
+        let mut names = facts::LineNames::default();
+        names.visit_program(parsed(path, &alone, allocator)?);
+        let is_known = |name: &String| {
+            names.own.contains(name)
+                || around.iter().any(|(known, _)| known == name)
+                || values::is_global(name)
+        };
+        Some(
+            names
+                .read
+                .iter()
+                .filter(|name| !is_known(name))
+                .cloned()
+                .collect(),
+        )
+    })
+    .ok()
+    .flatten()
 }
 
 /// The names `statements` declare; one the file writes, or declares with
