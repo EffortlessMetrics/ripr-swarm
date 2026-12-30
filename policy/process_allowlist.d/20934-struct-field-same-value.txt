@@ -1,0 +1,2 @@
+crates/ripr/tests/struct_field_same_value_20934.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against an isolated temp package to prove a field with one value on both versions is not credited. No shell, network, or user-repository mutation.
+crates/ripr/tests/struct_field_same_value_20934.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
