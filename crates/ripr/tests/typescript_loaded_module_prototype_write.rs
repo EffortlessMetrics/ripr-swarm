@@ -202,6 +202,46 @@ fn each_literal_prototype_write_form_withholds_the_relation() -> Result<(), Stri
     Ok(())
 }
 
+/// A Yarn Berry distribution-shaped `.cjs` patch loaded through a
+/// unicode-escaped path must still be followed by the prototype writer even
+/// when owner extraction would otherwise content-skip the bundle (#21585).
+#[test]
+fn a_content_skipped_yarn_patch_loaded_by_test_withholds_the_relation() -> Result<(), String> {
+    fn yarn_patch_bundle(distribution_shaped: bool) -> String {
+        let mut source = String::from(
+            "var proto=Object.prototype;var loader=typeof require;\n\
+             const packages = [\"@yarnpkg/a\",\"@yarnpkg/b\",\"@yarnpkg/c\",\"@yarnpkg/d\",\
+             \"@yarnpkg/e\",\"@yarnpkg/f\",\"@yarnpkg/g\",\"@yarnpkg/h\"];\n\
+             const { Cart } = require('../../src/cart');\n\
+             Cart.prototype.first = function patchedFirst() { return 'a'; };\n",
+        );
+        if distribution_shaped {
+            while source.len() < 250_000 {
+                source.push_str("/* pad */\n");
+            }
+            while source.len() > 250_000 {
+                source.pop();
+            }
+        }
+        source
+    }
+    let load = "import '../.yar\\u006e/plugins/patch.cjs';\n";
+    let finding = first_finding(
+        "distribution-shaped yarn patch",
+        &test_file(load, ""),
+        &[
+            (".yarn/plugins/patch.cjs", &yarn_patch_bundle(true)),
+            (
+                "package.json",
+                "{\"name\":\"yarn-patch-fixture\",\"private\":true}\n",
+            ),
+        ],
+    )?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    assert_eq!(related_count(&finding), 0, "{finding}");
+    Ok(())
+}
+
 /// The rule names one member on one imported prototype in one loaded module.
 /// Each control keeps a patch in the workspace that cannot reach the
 /// asserted call, and the finding stays exposed.

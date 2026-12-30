@@ -372,13 +372,26 @@ fn regex_literal_allowed_before(prefix: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
+    if keyword_ends(trimmed, "return") || keyword_ends(trimmed, "case") {
+        return true;
+    }
     let Some(last) = trimmed.chars().last() else {
         return true;
     };
     matches!(
         last,
-        '(' | '[' | ',' | '=' | ':' | '!' | '&' | '|' | '?' | ';' | '{' | '\n' | '\r'
+        '(' | '[' | ',' | '=' | ':' | '!' | '&' | '|' | '?' | ';' | '{' | '}' | '\n' | '\r'
     )
+}
+
+fn keyword_ends(text: &str, keyword: &str) -> bool {
+    text.strip_suffix(keyword).is_some_and(|head| {
+        head.is_empty()
+            || !head
+                .chars()
+                .last()
+                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+    })
 }
 
 fn end_of_regex_literal(source: &str, slash_start: usize) -> Option<usize> {
@@ -411,7 +424,7 @@ fn end_of_regex_literal(source: &str, slash_start: usize) -> Option<usize> {
 }
 
 fn collect_yarn_reference_specifiers(source: &str) -> Vec<String> {
-    import_specifiers(source)
+    yarn_bundle_test_import_specifiers(source, source.contains('\\') || source.contains(".yarn/"))
 }
 
 fn record_yarn_specifiers_as_imported(
@@ -736,7 +749,15 @@ fn yarn_path_named_by_import(
     alias_map: Option<&TsAliasMap>,
 ) -> Option<String> {
     let decoded = percent_decode_import_specifier(specifier)?;
-    let specifier = decoded.split(['?', '#']).next().unwrap_or(decoded.as_str());
+    let specifier = if decoded.starts_with('#') {
+        decoded.as_str()
+    } else {
+        decoded
+            .split('?')
+            .next()
+            .and_then(|path| path.split('#').next())
+            .unwrap_or(decoded.as_str())
+    };
     if let Some(lexical) = lexical_resolve_specifier(importer, specifier)
         && let Some(path) = yarn_path_for_resolved_module(lexical.as_str(), yarn_paths)
     {

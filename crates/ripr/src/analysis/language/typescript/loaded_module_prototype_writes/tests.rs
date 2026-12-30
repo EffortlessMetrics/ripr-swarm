@@ -58,6 +58,42 @@ fn writes_are_counted_on_imported_prototypes_only() {
 }
 
 #[test]
+fn shaped_yarn_distribution_bundle_still_reports_prototype_writes() {
+    let mut source = String::from(
+        "var proto=Object.prototype;var loader=typeof require;\n\
+         const packages = [\"@yarnpkg/a\",\"@yarnpkg/b\",\"@yarnpkg/c\",\"@yarnpkg/d\",\
+         \"@yarnpkg/e\",\"@yarnpkg/f\",\"@yarnpkg/g\",\"@yarnpkg/h\"];\n\
+         const { Cart } = require('../../src/cart');\n\
+         Cart.prototype.first = function patchedFirst() { return 'a'; };\n",
+    );
+    assert_eq!(
+        writes_with_file(".yarn/plugins/patch.cjs", &source),
+        ["first"],
+        "unpadded shaped bundle"
+    );
+    while source.len() < 250_000 {
+        source.push_str("/* pad */\n");
+    }
+    while source.len() > 250_000 {
+        source.pop();
+    }
+    let facts = module_facts(".yarn/plugins/patch.cjs", &source);
+    assert_eq!(
+        facts.prototype_writes.iter().cloned().collect::<Vec<_>>(),
+        ["first"],
+        "padded shaped bundle (loads={:?})",
+        facts.loads
+    );
+}
+
+fn writes_with_file(file: &str, source: &str) -> Vec<String> {
+    module_facts(file, source)
+        .prototype_writes
+        .into_iter()
+        .collect()
+}
+
+#[test]
 fn loads_keep_relative_literal_specifiers_at_any_depth() {
     let facts = module_facts(
         "tests/a.test.ts",

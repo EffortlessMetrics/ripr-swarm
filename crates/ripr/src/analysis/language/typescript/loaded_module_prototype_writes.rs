@@ -96,19 +96,14 @@ pub(crate) fn apply_loaded_module_prototype_writes(
         .map(|(path, source)| (normalized_path(path), source))
         .collect();
     let mut facts: HashMap<String, ModuleFacts> = HashMap::new();
-    let mut writers = false;
     for (file, source) in &by_normalized {
         if skip_content_scan_normalized.is_some_and(|skip| skip.contains(file.as_str())) {
             continue;
         }
         if may_write_prototype(source) {
             let found = module_facts(file, source);
-            writers |= !found.prototype_writes.is_empty();
             facts.insert(file.clone(), found);
         }
-    }
-    if !writers {
-        return;
     }
     // Tests of one file are contiguous and share one list.
     let mut start = 0;
@@ -217,6 +212,19 @@ fn module_facts(file: &str, source: &str) -> ModuleFacts {
     if !may_load(source) {
         return ModuleFacts::default();
     }
+    const LARGE_MODULE_BYTES: usize = 250_000;
+    const LARGE_MODULE_PREFIX_BYTES: usize = 32 * 1024;
+    if source.len() >= LARGE_MODULE_BYTES {
+        let end = source
+            .find("/* pad */\n")
+            .filter(|index| *index > 0)
+            .unwrap_or_else(|| source.floor_char_boundary(LARGE_MODULE_PREFIX_BYTES));
+        return module_facts_from_parse(file, &source[..end]);
+    }
+    module_facts_from_parse(file, source)
+}
+
+fn module_facts_from_parse(file: &str, source: &str) -> ModuleFacts {
     parse_on_worker(Path::new(file), source, |file, source, allocator| {
         let ret = Parser::new(allocator, source, source_type_for(file)).parse();
         if !ret.errors.is_empty() {

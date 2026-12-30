@@ -48,6 +48,9 @@ fn large_bundle_source(label: &str) -> String {
     while source.len() < super::YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES + 4_096 {
         source.push_str(quoted_chunk);
     }
+    if source.ends_with(',') {
+        source.pop();
+    }
     source.push(';');
     source
 }
@@ -865,6 +868,22 @@ fn distribution_shaped_fixture_has_enough_string_markers() -> Result<(), String>
             "distribution fixture must carry at least eight @yarnpkg/ string markers, got {count}"
         ));
     }
+    let parses = crate::analysis::language::typescript::parse::parse_on_worker(
+        std::path::Path::new(".yarn/releases/fixture.cjs"),
+        &source,
+        |file, text, allocator| {
+            let ret = oxc_parser::Parser::new(
+                allocator,
+                text,
+                crate::analysis::language::typescript::source_type_for(file),
+            )
+            .parse();
+            ret.errors.is_empty()
+        },
+    )?;
+    if !parses {
+        return Err("distribution fixture must parse cleanly under OXC".to_string());
+    }
     Ok(())
 }
 
@@ -872,6 +891,7 @@ fn distribution_shaped_fixture_has_enough_string_markers() -> Result<(), String>
 fn block_comment_tokens_do_not_count_as_distribution_markers() -> Result<(), String> {
     const HANDWRITTEN_RELEASE: &str = ".yarn/releases/price.cjs";
     let bundle = concat!(
+        "var proto=Object.prototype;var loader=typeof require;\n",
         "const a=/a\\/\";/ /* TOKENS ",
         "\"@yarnpkg/a\",\"@yarnpkg/b\",\"@yarnpkg/c\",\"@yarnpkg/d\",",
         "\"@yarnpkg/e\",\"@yarnpkg/f\",\"@yarnpkg/g\",\"@yarnpkg/h\" ",
@@ -1019,6 +1039,11 @@ fn warm_content_skip_does_not_add_parse_jobs_over_no_bundle_control() -> Result<
     ts_write_file(&root_without.join(PRODUCTION), DEFAULT_PRODUCTION)?;
     ts_write_file(&root_without.join(PRODUCTION_TEST), DEFAULT_TEST)?;
     ts_write_file(
+        &root_without.join(RELEASE_BUNDLE),
+        &large_bundle_source("release"),
+    )?;
+    ts_write_file(&root_without.join(NESTED_PLUGIN), &large_bundle_source("plugin"))?;
+    ts_write_file(
         &root_without.join("package.json"),
         "{\"name\":\"yarn-warm-control\",\"private\":true}\n",
     )?;
@@ -1034,28 +1059,44 @@ fn warm_content_skip_does_not_add_parse_jobs_over_no_bundle_control() -> Result<
         run_diff_in_root(&root_with, std::slice::from_ref(&production_change))?;
     let _ = std::fs::remove_dir_all(&root_without);
     let _ = std::fs::remove_dir_all(&root_with);
+    if jobs_warm_with != jobs_warm_without {
+        return Err(format!(
+            "warm skipped bundles must not add parse jobs over the matched bundle control (with={jobs_warm_with}, without={jobs_warm_without})"
+        ));
+    }
     if last_yarn_bundle_content_skipped_for_test() != 2 {
         return Err(format!(
             "expected two skipped bundles in the warm fixture, got {}",
             last_yarn_bundle_content_skipped_for_test()
         ));
     }
-    if jobs_warm_with != jobs_warm_without {
-        return Err(format!(
-            "warm skipped bundles must not add parse jobs over the no-bundle control (with={jobs_warm_with}, without={jobs_warm_without})"
-        ));
-    }
     let root_forced = ts_unique_tempdir("yarn-warm-forced-scan")?;
     write_fixture(&root_forced, DEFAULT_PRODUCTION, DEFAULT_TEST)?;
     let bundle_touch = changed_with_lines(RELEASE_BUNDLE, &[(3, "var forced = 0;")]);
-    let (_, jobs_warm_forced) = run_diff_in_root(
-        &root_forced,
-        &[
-            production_change,
-            bundle_touch,
-            changed_with_lines(NESTED_PLUGIN, &[(3, "var forced = 0;")]),
-        ],
+    let forced_changes = [
+        production_change.clone(),
+        bundle_touch,
+        changed_with_lines(NESTED_PLUGIN, &[(3, "var forced = 0;")]),
+    ];
+    reset_caches_for_test();
+    let (_, _) = run_diff_in_root(&root_forced, &forced_changes)?;
+    let (_, jobs_warm_forced) = run_diff_in_root(&root_forced, &forced_changes)?;
+    let root_unreferenced = ts_unique_tempdir("yarn-warm-unreferenced-release")?;
+    write_fixture(&root_unreferenced, DEFAULT_PRODUCTION, DEFAULT_TEST)?;
+    ts_write_file(
+        &root_unreferenced.join(".yarn/releases/yarn-4.18.1.cjs"),
+        &large_bundle_source("unreferenced"),
     )?;
+    reset_caches_for_test();
+    let (_, _) = run_diff_in_root(&root_unreferenced, std::slice::from_ref(&production_change))?;
+    let (_, jobs_warm_unreferenced) =
+        run_diff_in_root(&root_unreferenced, std::slice::from_ref(&production_change))?;
+    let _ = std::fs::remove_dir_all(&root_unreferenced);
+    if jobs_warm_unreferenced != jobs_warm_without {
+        return Err(format!(
+            "unreferenced real-shaped release must not add warm parse jobs (unreferenced={jobs_warm_unreferenced}, without={jobs_warm_without})"
+        ));
+    }
     let _ = std::fs::remove_dir_all(&root_forced);
     if jobs_warm_forced <= jobs_warm_without {
         return Err(format!(
