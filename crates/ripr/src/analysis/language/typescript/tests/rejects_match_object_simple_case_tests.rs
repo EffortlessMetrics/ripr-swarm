@@ -345,3 +345,76 @@ it("c", async () => {
         "namespace import",
     )
 }
+
+/// `load` throws `new Error(<old>)`, edited to `new Error("NEW")`, below
+/// `helper`. The test lists only `name`.
+fn old_argument_class(label: &str, helper: &str, old: &str) -> Result<ExposureClass, String> {
+    let old_line = format!("    throw new Error({old});");
+    let owner = format!(
+        "{helper}\nexport async function load(id: number): Promise<number> {{\n  if (id < 0) {{\n{old_line}\n  }}\n  return id;\n}}\n"
+    );
+    classify_in_workspace(label, &owner, &old_line, THROW_NEW, REJECTS_NAME)
+}
+
+/// Control 3: the old argument calls something that is not seen to throw, so
+/// the test passes on both versions.
+#[test]
+fn old_argument_call_not_seen_to_throw_stays_weak() -> Result<(), String> {
+    for (label, helper, old) in [
+        (
+            "plain",
+            "function msg(id: number) { return 'bad ' + id; }",
+            "msg(id)",
+        ),
+        ("built-in", "", "['a', id].join()"),
+        ("imported", "import { msg } from './msg';", "msg(id)"),
+        (
+            "caught",
+            "function msg(id: number) { try { throw new TypeError('x'); } catch { return 'bad ' + id; } }",
+            "msg(id)",
+        ),
+        (
+            "nested",
+            "function msg(id: number) { const fail = () => { throw new TypeError('x'); }; return 'bad ' + id + typeof fail; }",
+            "msg(id)",
+        ),
+        (
+            "not-awaited",
+            "async function msg(id: number) { throw new TypeError('x' + id); }",
+            "msg(id) as unknown as string",
+        ),
+        (
+            "bound-twice",
+            "function msg(id: number): string { throw new TypeError('x' + id); }\nexport function other(msg: () => string) { return msg(); }",
+            "msg(id)",
+        ),
+    ] {
+        assert_weak(old_argument_class(label, helper, old)?, label)?;
+    }
+    Ok(())
+}
+
+/// Shape 1 in its other spellings: the called function is seen to throw.
+#[test]
+fn old_argument_call_seen_to_throw_keeps_exposed() -> Result<(), String> {
+    for (label, helper, old) in [
+        (
+            "arrow",
+            "const msg = (id: number): string => { throw new TypeError('x' + id); };",
+            "msg(id)",
+        ),
+        (
+            "conditional",
+            "function msg(id: number) { if (id < 0) { throw new TypeError('x'); } return 'bad'; }",
+            "msg(id)",
+        ),
+        (
+            "awaited",
+            "async function msg(id: number): Promise<string> { throw new TypeError('x' + id); }",
+            "await msg(id)",
+        ),
+    ] {
+        assert_exposed(old_argument_class(label, helper, old)?, label)?;
+    }
+    Ok(())
+}

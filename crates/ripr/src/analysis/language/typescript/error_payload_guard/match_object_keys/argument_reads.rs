@@ -264,20 +264,6 @@ impl<'t> Reads<'t> {
         !self.calls && self.members.iter().all(|read| old.contains(read.text))
     }
 
-    /// Whether the argument is reached only through an invocation that may throw
-    /// before the error constructor runs (#21589). Calls inside a larger
-    /// expression, such as `"no " + (await user.name)`, are left to
-    /// `throws_only_as` (#22004).
-    pub(super) fn may_invoke_throw(&self, expression: &Expression<'_>) -> bool {
-        self.calls
-            && matches!(
-                unwrapped(expression),
-                Expression::CallExpression(_)
-                    | Expression::NewExpression(_)
-                    | Expression::AwaitExpression(_)
-            )
-    }
-
     /// Whether this argument calls nothing, and no member it reads is one of a
     /// value that may be missing where the `old` argument did not throw.
     pub(super) fn throws_only_as(&self, old: &Self, proof: &Proof) -> bool {
@@ -567,7 +553,7 @@ impl<'a> Visit<'a> for TestsAround<'_> {
 }
 
 /// An expression without the brackets and type casts around it.
-fn unwrapped<'e, 'a>(expression: &'e Expression<'a>) -> &'e Expression<'a> {
+pub(super) fn unwrapped<'e, 'a>(expression: &'e Expression<'a>) -> &'e Expression<'a> {
     match expression {
         Expression::ParenthesizedExpression(inner) => unwrapped(&inner.expression),
         Expression::TSNonNullExpression(inner) => unwrapped(&inner.expression),

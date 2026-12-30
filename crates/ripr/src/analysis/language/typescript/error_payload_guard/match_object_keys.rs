@@ -13,6 +13,7 @@
 //! the owner may catch again: the test then sees whatever the handler throws.
 
 mod argument_reads;
+mod throwing_call;
 
 use super::*;
 use argument_reads::{Condition, Proof, Reads};
@@ -23,6 +24,7 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::BTreeSet;
+use throwing_call::{CalledFunction, calls_a_throwing_function};
 
 /// The error properties the edit of one thrown expression can change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -90,6 +92,14 @@ pub(super) fn moved_error_keys(
     let keys = parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        // The old argument is seen to throw an error of its own (#21589).
+        if edit
+            .old_calls
+            .iter()
+            .any(|call| calls_a_throwing_function(&parsed.program, call))
+        {
             return None;
         }
         let mut finder = ClassFinder {
@@ -273,6 +283,8 @@ struct ArgumentEdit {
     class: String,
     /// The positions of the arguments the edit changed.
     positions: Vec<usize>,
+    /// The functions whose result was a whole changed argument before the edit.
+    old_calls: Vec<CalledFunction>,
 }
 
 /// `None` unless both sides construct the same class with the same number
@@ -302,6 +314,7 @@ fn argument_edit(
     };
     let mut positions = Vec::new();
     let mut edited = Vec::new();
+    let mut old_calls = Vec::new();
     for (position, (old, new)) in old.arguments.iter().zip(&new.arguments).enumerate() {
         let (old, new) = (old.as_expression()?, new.as_expression()?);
         let (old_text, new_text) = (written(old.span())?, written(new.span())?);
@@ -311,10 +324,7 @@ fn argument_edit(
             continue;
         }
         let before = Reads::of(old, text);
-        // The old argument can throw an error ripr does not model (#21589).
-        if before.may_invoke_throw(old) {
-            return None;
-        }
+        old_calls.extend(CalledFunction::of(old));
         let after = Reads::of(new, text);
         proof.new_reads |= !after.reads_only_from(old_text);
         proof.new_in |= after.asks_new_in(&before);
@@ -330,6 +340,7 @@ fn argument_edit(
     (!positions.is_empty()).then(|| ArgumentEdit {
         class: new_class.name.to_string(),
         positions,
+        old_calls,
     })
 }
 
