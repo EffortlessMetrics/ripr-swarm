@@ -267,3 +267,61 @@ fn a_package_name_something_else_answers_to_gives_no_credit() -> Result<(), Stri
     }
     Ok(())
 }
+
+/// #22752: `libs/b/libb/__init__.py` hands on what `liba` defines.
+fn handed_on(label: &str, line: usize, init: &str, test: &str) -> Result<Vec<String>, String> {
+    reexported(
+        label,
+        line,
+        &[
+            ("libs/b/libb/__init__.py", init),
+            (
+                "libs/b/libb/own.py",
+                "class Plan:\n    def scale(self, n):\n        return n + 2\n\n\ndef scale(n):\n    return n + 2\n",
+            ),
+            ("libs/b/tests/test_b.py", test),
+        ],
+    )
+}
+
+#[test]
+fn a_test_through_another_projects_reexport_is_credited() -> Result<(), String> {
+    let function = FUNCTION_TEST.1.replace("liba", "libb");
+    let method = METHOD_TEST.1.replace("liba", "libb");
+    for (label, line, init, test) in [
+        ("by-module", 7, "from liba.mathx import scale\n", &function),
+        ("by-package", 7, "from liba import scale\n", &function),
+        ("class", 3, "from liba.mathx import Plan\n", &method),
+    ] {
+        let found = handed_on(label, line, init, test)?;
+        if found != ["exposed"] {
+            return Err(format!(
+                "{label}: expected one exposed finding, got {found:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn another_projects_own_function_gives_no_credit() -> Result<(), String> {
+    let function = FUNCTION_TEST.1.replace("liba", "libb");
+    for (label, init) in [
+        ("own-module", "from .own import scale\n"),
+        (
+            "later-binding",
+            "from liba import scale\nfrom .own import scale\n",
+        ),
+        (
+            "definition",
+            "from liba import scale\n\n\ndef scale(n):\n    return n + 2\n",
+        ),
+        ("renamed", "from liba import Plan as scale\n"),
+    ] {
+        let found = handed_on(label, 7, init, &function)?;
+        if found.iter().any(|class| class == "exposed") {
+            return Err(format!("{label}: credited {found:?}"));
+        }
+    }
+    Ok(())
+}

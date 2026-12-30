@@ -800,7 +800,10 @@ a package directory at the root of an installable project (`liba` for
 import scale` in `libs/b/tests` reaches what that `__init__.py` defines or
 re-exports. Any module file or package of the name outside that directory
 (`libs/b/liba.py`, `tools/liba/`) withholds it, and `src`, `test` and `tests` are
-never such names. In diff checks, a
+never such names. An `__init__.py` of another project (`from liba.mathx import
+scale` in `libs/b/libb/__init__.py`) re-exports the owner when it imports it by an
+installed name, and `libb` then names it under `libs/b`'s own root gate
+(#22752). In diff checks, a
 test in a rival project that imports the owner's name from that project's own
 module of a shared name (`from common.util import norm` in `libs/b`, where
 `libs/b/common/util.py` defines `norm`) exercises the rival, so it is not a

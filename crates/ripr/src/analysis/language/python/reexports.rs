@@ -609,14 +609,14 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
 /// [`ProjectNameIndex::absolute_import_names`] admits (`from pkg.core import
 /// limit` in `svc/b/pkg/__init__.py`, #13737). The package's own paths stay
 /// repository-relative; the project pass gives it its project-relative name
-/// under the same root gate. An initializer outside every nested project
-/// borrows the frontier unchanged.
+/// under the same root gate. An initializer of another project, or outside every
+/// nested one, gets the names the module is installed under (#22752).
 fn frontier_for<'f>(
     frontier: &'f [(Vec<String>, PathBuf)],
     exporter: &PackageExporter<'_>,
     project: Option<&ProjectNameIndex>,
 ) -> Cow<'f, [(Vec<String>, PathBuf)]> {
-    let (Some(project), Some(root)) = (project, exporter.project_root) else {
+    let Some(project) = project else {
         return Cow::Borrowed(frontier);
     };
     Cow::Owned(
@@ -624,7 +624,7 @@ fn frontier_for<'f>(
             .iter()
             .map(|(paths, file)| {
                 let mut paths = paths.clone();
-                for name in project.absolute_import_names(file, root) {
+                for name in project.absolute_import_names(file, exporter.project_root) {
                     if !paths.contains(&name) {
                         paths.push(name);
                     }
