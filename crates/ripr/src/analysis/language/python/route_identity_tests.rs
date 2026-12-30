@@ -1413,6 +1413,10 @@ fn partial_literal_import_module_prefix_withholds_a_module_client() -> Result<()
     for conftest in [
         "import importlib\n\nfor f in [\"test_items\"]:\n    importlib.import_module(\"tests.\" + f).client = None\n",
         "import importlib\n\nfor f in [\"test_items\"]:\n    importlib.import_module(f\"tests.{f}\").client = None\n",
+        "import importlib\n\nfor f in [\"test_items\"]:\n    importlib.import_module(\"tests.test_\" + f).client = None\n",
+        "import importlib\n\nfor f in [\"test_items\"]:\n    importlib.import_module(f\"tests.test_{f}\").client = None\n",
+        "import importlib\n\nfor f in [\"test_items\"]:\n    importlib.import_module(\"tests.{}\".format(f)).client = None\n",
+        "import importlib\n\nfor f in [\"test_items\"]:\n    importlib.import_module(\"tests.%s\" % f).client = None\n",
     ] {
         assert_ne!(
             module_relation_across_files(&test, conftest)?,

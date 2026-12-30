@@ -1480,10 +1480,7 @@ fn module_matches_import_literal_prefix(module: &str, prefix: &str) -> bool {
     if prefix.is_empty() {
         return false;
     }
-    if prefix.ends_with('.') {
-        return module.starts_with(prefix) && module.len() > prefix.len();
-    }
-    module == prefix || module.starts_with(&format!("{prefix}."))
+    module.starts_with(prefix) && module.len() > prefix.len()
 }
 
 fn star_import_source_module(

@@ -62,7 +62,7 @@ fn importlib_module_alias_reaches_import_module_calls() {
 #[test]
 fn importlib_alias_assignment_reaches_import_module_calls() {
     let source =
-        "import importlib as il\n\nfetch = il.import_module\nfetch(\"tests.test_items\")\n";
+        "import importlib as il\n\nim_call = il.import_module\nim_call(\"tests.test_items\")\n";
     let writes =
         extract_source_facts(Path::new("tests/conftest.py"), source).module_attribute_writes;
     assert!(writes.iter().any(|write| {
@@ -72,7 +72,7 @@ fn importlib_alias_assignment_reaches_import_module_calls() {
 
 #[test]
 fn function_local_import_module_alias_reaches_dynamic_import() {
-    let source = "import importlib\n\n\ndef load():\n    from importlib import import_module as fetch\n    fetch(\"tests.test_items\")\n";
+    let source = "import importlib\n\n\ndef load():\n    from importlib import import_module as im_call\n    im_call(\"tests.test_items\")\n";
     let writes =
         extract_source_facts(Path::new("tests/conftest.py"), source).module_attribute_writes;
     assert!(writes.iter().any(|write| {
@@ -152,6 +152,18 @@ fn literal_module_prefix_reads_concat_and_fstring_starts() {
     assert_eq!(
         literal_module_prefix(&parse("f\"tests.{name}\"")),
         Some("tests.".to_string())
+    );
+    assert_eq!(
+        literal_module_prefix(&parse("\"tests.{}\".format(name)")),
+        Some("tests.".to_string())
+    );
+    assert_eq!(
+        literal_module_prefix(&parse("\"tests.test_%s\" % name")),
+        Some("tests.test_".to_string())
+    );
+    assert_eq!(
+        literal_module_prefix(&parse("\"tests.test_\" + name")),
+        Some("tests.test_".to_string())
     );
     assert_eq!(
         literal_module_prefix(&parse("f\"shop.{name}\"")),

@@ -253,6 +253,12 @@ fn literal_import_prefix_from_call(
     literal_module_prefix(arg)
 }
 
+fn literal_text_before_dynamic_slot(template: &str) -> Option<String> {
+    let end = template.find(['{', '%'])?;
+    let prefix = &template[..end];
+    (!prefix.is_empty()).then(|| prefix.to_string())
+}
+
 /// Literal start of a module path when the remainder is dynamic (`"tests." + f`).
 pub(super) fn literal_module_prefix(expr: &Expr) -> Option<String> {
     if concat_string_constant(expr).is_some() {
@@ -262,6 +268,12 @@ pub(super) fn literal_module_prefix(expr: &Expr) -> Option<String> {
         Expr::BinOp(bin) if matches!(bin.op, ast::Operator::Add) => {
             let left = string_constant(bin.left.as_ref())?;
             (!left.is_empty()).then_some(left)
+        }
+        Expr::BinOp(bin) if matches!(bin.op, ast::Operator::Mod) => {
+            if string_constant(&bin.right).is_some() {
+                return None;
+            }
+            literal_text_before_dynamic_slot(string_constant(bin.left.as_ref())?.as_str())
         }
         Expr::JoinedStr(joined) => {
             let mut prefix = String::new();
@@ -275,6 +287,15 @@ pub(super) fn literal_module_prefix(expr: &Expr) -> Option<String> {
                 }
             }
             (!prefix.is_empty()).then_some(prefix)
+        }
+        Expr::Call(call) => {
+            let Expr::Attribute(attribute) = call.func.as_ref() else {
+                return None;
+            };
+            if attribute.attr.as_str() != "format" {
+                return None;
+            }
+            literal_text_before_dynamic_slot(string_constant(attribute.value.as_ref())?.as_str())
         }
         _ => None,
     }
