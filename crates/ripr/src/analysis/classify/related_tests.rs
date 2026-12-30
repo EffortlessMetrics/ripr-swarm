@@ -3640,6 +3640,7 @@ fn same_file_qualified_entry_path(
         .find_map(|qualifier| {
             let path = format!("{qualifier}::{}", entry.name);
             (is_qualified_owner_call(code_line, &path)
+                && !line_call_in_async_block(&masked, call_line, &path)
                 && super::owner_pin::same_file_free_helper_call_reaches_owner(
                     test,
                     entry,
@@ -7263,6 +7264,37 @@ pub(in crate::analysis) fn call_site_in_dropped_future(masked: &str, at: usize) 
         return passed_to_drop && masked[close + 1..].trim_start().starts_with(')');
     }
     false
+}
+
+/// Whether an `async { .. }` block holds a call spelled `path` on the 1-based
+/// `line` of `masked`. Building the future runs nothing, and whether something
+/// polls it is not read here.
+fn line_call_in_async_block(masked: &str, line: usize, path: &str) -> bool {
+    let is_ident = |ch: char| ch == '_' || unicode_ident::is_xid_continue(ch);
+    let start: usize = masked
+        .split_inclusive('\n')
+        .take(line.saturating_sub(1))
+        .map(str::len)
+        .sum();
+    let text = masked[start..].lines().next().unwrap_or_default();
+    let calls: Vec<usize> = text.match_indices(path).map(|(at, _)| start + at).collect();
+    let end = start + text.len();
+    masked[..end].match_indices("async").any(|(at, keyword)| {
+        let rest = &masked[at + keyword.len()..];
+        if masked[..at].chars().next_back().is_some_and(is_ident)
+            || rest.chars().next().is_some_and(is_ident)
+        {
+            return false;
+        }
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("move").unwrap_or(rest).trim_start();
+        if !rest.starts_with('{') {
+            return false;
+        }
+        let open = masked.len() - rest.len();
+        let close = matching_close_brace(masked, open).unwrap_or(masked.len());
+        calls.iter().any(|call| (open..close).contains(call))
+    })
 }
 
 /// The byte index of the `}` matching the `{` at `open` in masked text.
