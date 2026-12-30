@@ -49,8 +49,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new TypeError(\"negative value\");","line":3}
       ],
-      "evidence": ["owner: check", "missing_discriminator: throws TypeError matching \"negative value\"", "typescript_oracle_observed: () => check(-1)", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/m.test.ts:5", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/m.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:de356f70;owner=check", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/m.test.ts"],
-      "missing": ["Related test reaches `check` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet.", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "evidence": ["owner: check", "missing_discriminator: throws TypeError matching \"negative value\"", "typescript_error_class_pin: TypeError", "typescript_oracle_observed: () => check(-1)", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/m.test.ts:5", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `throws TypeError matching \"negative value\"` in the related test, shaped like `expect(() => check(-1)).toThrow(TypeError)`", "raw_evidence_ref: file=src/m.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:de356f70;owner=check", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/m.test.ts"],
+      "missing": ["Related test reaches `check` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet."],
       "assertion_texts": {
       },
       "activation": {
@@ -96,7 +96,7 @@
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
-          "This card is advisory and is not a repair packet."
+          "This card is an advisory summary; the complete repair packet is projected separately and is also advisory."
         ],
         "missing_discriminator": "throws TypeError matching \"negative value\"",
         "oracle_kind": "exact_error_variant",
@@ -109,31 +109,53 @@
           "line": 4,
           "name": "t"
         },
-        "repair_packet_ready": false,
-        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "repair_packet_ready": true,
+        "repair_route": "add a focused assertion for the missing check `throws TypeError matching \"negative value\"` in the related test, shaped like `expect(() => check(-1)).toThrow(TypeError)`",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Exact error payload evidence is present; no repair packet is emitted without strict fields.",
         "verify": {
           "command": "npx --no-install vitest run test/m.test.ts"
         },
-        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
+      },
+      "typescript_repair_packet": {
+        "allowed_edit_surface": [
+          "test/m.test.ts"
+        ],
+        "assertion_shape": "expect(() => check(-1)).toThrow(TypeError)",
+        "authority_boundary": "preview_advisory_only",
+        "canonical_gap_id": "gap:typescript:typescript_preview:de356f70",
+        "file": "src/m.ts",
+        "forbidden_files": [
+          "src/m.ts"
+        ],
+        "gap_id": "probe:src_m.ts:typescript_preview:de356f70",
+        "language": "typescript",
+        "language_status": "preview",
+        "line": 3,
+        "missing_discriminator": "throws TypeError matching \"negative value\"",
+        "must_not_change": [
+          "Do not edit production code unless the focused proof exposes a real product defect.",
+          "Do not broaden the change beyond this GapRecord and its repair route.",
+          "Do not treat static evidence as runtime mutation, coverage, or correctness proof.",
+          "Do not generate tests or call external providers from this packet.",
+          "Do not treat preview-language evidence as gate authority."
+        ],
+        "owner": "check",
+        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:de356f70 --verify-command 'npx --no-install vitest run test/m.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Ade356f70.json'",
+        "repair_kind": "AddErrorDiscriminator",
+        "schema_version": "0.5",
+        "source": "typescript_preview_projection",
+        "target_test": "test/m.test.ts::t",
+        "verify_command": "npx --no-install vitest run test/m.test.ts"
       },
       "preview_actionability": {
-        "actionability_category": "incomplete_repair_packet",
+        "actionability_category": "complete_repair_packet",
         "authority_boundary": "preview_advisory_only",
-        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
-        "gap_state": "unknown",
-        "missing_actionability_fields": [
-          "canonical_gap_id",
-          "repair_kind",
-          "target_test_shape",
-          "related_test_or_observer",
-          "receipt_command",
-          "must_not_change",
-          "allowed_edit_surface",
-          "raw_evidence_refs"
-        ],
+        "evidence_needed_to_promote": "",
+        "gap_state": "actionable",
+        "missing_actionability_fields": [],
         "missing_graph_legs": [],
         "raw_evidence_refs": [
           {
@@ -147,16 +169,16 @@
             "source_id": "probe:src_m.ts:typescript_preview:de356f70"
           }
         ],
-        "repair_packet_ready": false,
-        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "repair_packet_ready": true,
+        "repair_route": "add a focused assertion for the missing check `throws TypeError matching \"negative value\"` in the related test, shaped like `expect(() => check(-1)).toThrow(TypeError)`",
         "unlock_condition": null,
-        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: broad error evidence does not establish the missing check `throws TypeError matching \"negative value\"`; add an exact payload to `toThrow` (string, object, or class reference) and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
-      "suggested_next_action": "TypeScript preview advisory: broad error evidence does not establish the missing check `throws TypeError matching \"negative value\"`; add an exact payload to `toThrow` (string, object, or class reference) and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "recommended_next_step": "TypeScript preview advisory: broad error evidence does not establish the missing check `throws TypeError matching \"negative value\"`; add an exact payload to `toThrow` (string, object, or class reference) and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "suggested_next_action": "TypeScript preview advisory: broad error evidence does not establish the missing check `throws TypeError matching \"negative value\"`; add an exact payload to `toThrow` (string, object, or class reference) and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",
@@ -174,5 +196,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/m.ts","digest":"sha256:446cfd9223254f890bb88009dffea52ab0e74a3e8f0604bd5b7113485c8400e1"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/m.ts","digest":"sha256:446cfd9223254f890bb88009dffea52ab0e74a3e8f0604bd5b7113485c8400e1"},{"path":"test/m.test.ts","digest":"sha256:f871f80e7d49e34a27d181bc12e2d221b51e377404652a8dcbd0d40afa177506"}]}
 }

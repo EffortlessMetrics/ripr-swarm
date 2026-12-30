@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a function under a project decorator that puts it in a table (`@command`) is no longer reported as having no test when tests may call it through that table (`run("price", 3)`); it reads "cannot tell" unless a direct test has a strong check. A decorator that sets an attribute which other project code reads, such as a base class that wraps every marked method, keeps the decorator limit instead of a wrong `exposed` (#21932).

@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +24,7 @@ REPO = "EffortlessMetrics/ripr-swarm"
 RUN = 123
 ATTEMPT = 1
 RESULT = "Ripr Rust Small Result"
+EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
 PREFIX = "Ripr Rust Small tests on GitHub Hosted"
 RUNS = f"actions/runs?event=merge_group&head_sha={SHA}&per_page=100&page=1"
 JOBS = f"actions/runs/{RUN}/attempts/{ATTEMPT}/jobs?per_page=100&page=1"
@@ -31,7 +33,8 @@ RUN_PATH = f"actions/runs/{RUN}"
 MAIN = "git/ref/heads/main"
 
 
-def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admission_policy=None, refusal_hygiene=None):
+def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admission_policy=None, refusal_hygiene=None,
+            inline_evidence=False):
     branch = f"gh-readonly-queue/main/pr-7-{OTHER}"
     run = dict(id=RUN, run_attempt=ATTEMPT, run_number=99, check_suite_id=456,
                workflow_id=279777287, path=".github/workflows/routed-rust.yml",
@@ -65,6 +68,8 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admi
                          f"{PREFIX} / Rust tests shard 1 of 2": "success",
                          f"{PREFIX} / Rust tests shard 2 of 2": "success",
                          f"{PREFIX} / Rust test shards verify": "success"})
+        if not (legacy or inline_evidence):
+            outcomes[EVIDENCE] = "success"
     jobs = []
     for job_id, (name, conclusion) in enumerate(outcomes.items(), start=1000):
         steps = []
@@ -76,6 +81,8 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admi
                 "Require the extension e2e result for the admitted head",
                 "Summarize routed result",
             )]
+        elif inline_evidence and name == OBSERVER.GATES:
+            steps = [dict(name="PR evidence", status="completed", conclusion="success")]
         jobs.append(dict(id=job_id, name=name, run_id=RUN, run_attempt=ATTEMPT,
                          head_sha=SHA, head_branch=branch, status="completed", conclusion=conclusion,
                          check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/{job_id}",
@@ -275,6 +282,27 @@ class MainQualificationTests(unittest.TestCase):
             with self.subTest(conclusion=conclusion):
                 self.unknown(fixture(failure_stops=True, refusal_hygiene=conclusion))
         self.unknown(fixture(legacy=True, refusal_hygiene="skipped"))
+
+    def test_evidence_job_is_required_unless_the_gates_ran_it_inline(self):
+        # #20606: the evidence left the gates job. A run without the job is the
+        # earlier generation only if its gates job shows the green step.
+        self.assertEqual("green", self.observe(fixture(failure_stops=True))["verdict"])
+        self.assertEqual("green", self.observe(fixture(failure_stops=True, inline_evidence=True))["verdict"])
+        for conclusion in ("skipped", "failure", "cancelled", None):
+            with self.subTest(conclusion=conclusion):
+                facts = fixture(failure_stops=True)
+                job(facts, EVIDENCE)["conclusion"] = conclusion
+                self.unknown(facts)
+                facts = fixture(failure_stops=True, inline_evidence=True)
+                job(facts, OBSERVER.GATES)["steps"][0]["conclusion"] = conclusion
+                self.unknown(facts)
+        facts = fixture(failure_stops=True)
+        facts[JOBS]["jobs"].remove(job(facts, EVIDENCE))
+        facts[JOBS]["total_count"] -= 1
+        self.unknown(facts)
+        facts = fixture(failure_stops=True)
+        job(facts, OBSERVER.GATES)["steps"] = [dict(name="PR evidence", status="completed", conclusion="success")]
+        self.unknown(facts)
 
     def test_skipped_stops_do_not_admit_other_roster_changes(self):
         for replacement in ("Unexpected skipped job", "Stop the merge group after a hosted test failure"):
@@ -725,7 +753,7 @@ class HostedStackTests(unittest.TestCase):
         self.assertEqual("green", observation["verdict"], observation)
         self.assertEqual(self.digest, observation["hosted_group_digest"])
 
-    def test_actual_admission_drives_hosted_producer_for_three_independent_heads(self):
+    def admission_fixture(self):
         # Only the network facts are stubbed. Git fetches real pull refs and
         # production admission independently recomputes each successive tree.
         gh = self.root / "gh"
@@ -752,6 +780,18 @@ print(json.dumps(value))
                    REPOSITORY=REPO, PR_NUMBER="", PR_HEAD_SHA="", PR_LABELS="", GITHUB_OUTPUT=str(path),
                    GROUP_HEAD_REF=self.facts[RUN_PATH]["head_branch"], GROUP_BASE_SHA=self.freeze["trunk"],
                    GROUP_HEAD_SHA=self.group, FIXTURE_MEMBERS=json.dumps(self.freeze["members"]))
+        return env, path
+
+    def test_actual_admission_drives_hosted_producer_for_three_independent_heads(self):
+        env, path = self.admission_fixture()
+        start = self.root / "clock"
+        before = int(time.monotonic())
+        clock = self.run_step("routed-rust.yml", "Start native admission clock", dict(env, GITHUB_OUTPUT=str(start)))
+        self.assertEqual(0, clock.returncode, clock.stderr)
+        name, deadline = start.read_text().strip().split("=")
+        self.assertEqual("deadline", name)
+        self.assertIn(int(deadline), range(before + 480, int(time.monotonic()) + 481))
+        env["QUEUE_RESOLUTION_DEADLINE"] = deadline
         admitted = self.run_step("routed-rust.yml", "Resolve queued PR", env)
         self.assertEqual(0, admitted.returncode, admitted.stderr)
         outputs = dict(line.split("=", 1) for line in path.read_text().splitlines())
@@ -760,6 +800,69 @@ print(json.dumps(value))
         self.assertEqual(0, produced.returncode, produced.stderr)
         self.assertEqual("digest=" + self.digest, (self.root / "out").read_text().splitlines()[-1])
         self.assertEqual("green", self.observe()["verdict"])
+
+    def test_resolution_refuses_missing_invalid_future_and_spent_deadlines(self):
+        env, path = self.admission_fixture()
+        for value in ("", "0", "1+2", str(int(time.monotonic()) + 900), str(int(time.monotonic()) - 1)):
+            with self.subTest(value=value):
+                result = self.run_step("routed-rust.yml", "Resolve queued PR", dict(env, QUEUE_RESOLUTION_DEADLINE=value))
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("queue resolution deadline", result.stderr)
+                self.assertFalse(path.exists())
+
+    def test_three_real_heads_cannot_reset_the_shared_deadline(self):
+        env, path = self.admission_fixture()
+        # Advance the same clock after each real pull-ref transfer. Each 130s
+        # operation fits a fresh 300s allowance. Together they cannot fit.
+        clock = self.root / "now"
+        start = int(time.monotonic())
+        clock.write_text(str(start))
+        for tool, script in {
+            "python3": """if [ "$1" = -I ] && [ "$2" = -c ] && [[ "$3" == *time.monotonic* ]]; then
+  cat "$CLOCK_FILE"
+  exit 0
+fi
+exec "$ORIGINAL_PYTHON" "$@"
+""",
+            "git": """if [ "$1" = fetch ] && [[ "$*" == *refs/pull/* ]]; then
+  echo "$(( $(cat "$CLOCK_FILE") + 130 ))" > "$CLOCK_FILE"
+fi
+exec "$ORIGINAL_GIT" "$@"
+""",
+        }.items():
+            shim = self.root / tool
+            shim.write_text("#!/bin/bash\n" + script)
+            shim.chmod(0o700)
+        env.update(CLOCK_FILE=str(clock), ORIGINAL_PYTHON=sys.executable,
+                   ORIGINAL_GIT=subprocess.check_output(["bash", "-c", "type -P git"], text=True).strip(),
+                   QUEUE_RESOLUTION_DEADLINE=str(start + 300))
+        result = self.run_step("routed-rust.yml", "Resolve queued PR", env)
+        self.assertEqual(str(start + 390), clock.read_text().strip(), result.stderr)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("queue resolution deadline", result.stderr)
+        self.assertFalse(path.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "The native Ubuntu resolver uses procps sessions")
+    def test_resolution_stops_a_stalled_transfer_in_another_process_group(self):
+        env, path = self.admission_fixture()
+        # A transfer with its own timeout lives outside the shell's process
+        # group. It must receive TERM even while the shell is waiting on it.
+        marker = self.root / "terminated"
+        (self.root / "gh").write_text("""#!/usr/bin/env python3
+import os, signal, sys, time
+from pathlib import Path
+os.setpgrp()
+def stopped(*_):
+    Path(os.environ["MARKER"]).touch()
+    sys.exit(1)
+signal.signal(signal.SIGTERM, stopped)
+time.sleep(8)
+""")
+        env.update(MARKER=str(marker), QUEUE_RESOLUTION_DEADLINE=str(int(time.monotonic()) + 2))
+        result = self.run_step("routed-rust.yml", "Resolve queued PR", env)
+        self.assertEqual(124, result.returncode, result.stderr)
+        self.assertTrue(marker.exists(), result.stderr)
+        self.assertFalse(path.exists())
 
     def test_cli_requires_an_unambiguous_freeze_for_stack_observation(self):
         path, output = self.root / "freeze.json", self.root / "observer.json"
@@ -881,6 +984,19 @@ class PackedObserverTests(unittest.TestCase):
     def test_exact_transition_accepts_old_and_new(self):
         for facts in (fixture(), packed_fixture()):
             self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "green")
+
+    def test_packed_layout_requires_the_evidence_job(self):
+        # #20606: the packed layout shares the gates lane, so its PR evidence
+        # job is due exactly as in the two-shard layout.
+        for conclusion in ("skipped", "failure", "cancelled", None):
+            with self.subTest(conclusion=conclusion):
+                facts = packed_fixture()
+                job(facts, EVIDENCE)["conclusion"] = conclusion
+                self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+        facts = packed_fixture()
+        facts[JOBS]["jobs"].remove(job(facts, EVIDENCE))
+        facts[JOBS]["total_count"] -= 1
+        self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
 
     def test_packed_steps_are_ordered_unique_and_successful(self):
         for edit in (

@@ -84,6 +84,23 @@ fn oracle_operands_exclude_all_diagnostic_arguments() {
 }
 
 #[test]
+fn a_comment_after_a_literal_keeps_the_less_than_comparison() {
+    for first in [
+        r#""a" /* note */ < "z""#,
+        "'a' // note\n < 'z'",
+        r#"/* "note" */ <Pair<A, B> as Trait>::call()"#,
+        "check::<A, B>()",
+    ] {
+        let text = format!("assert_eq!({first}, true)");
+        assert_eq!(
+            equality_assertion_arguments(&text),
+            Some(vec![first.to_string(), "true".to_string()]),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn argument_boundaries_ignore_literal_and_comment_syntax() {
     let text =
         r##"assert_eq!(r#"one "quoted", ) two"#, "three, four", /* ), Err(_) */ "message");"##;
