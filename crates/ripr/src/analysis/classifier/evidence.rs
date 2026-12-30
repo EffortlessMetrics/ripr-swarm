@@ -917,6 +917,13 @@ impl ClassifiedProbeEvidence {
                 .missing_discriminators
                 .retain(|fact| fact.value != context.probe.expression);
         }
+        // #20308 review: a moved threshold whose branches agree at every
+        // input the comparison now decides differently has no input that
+        // tells the versions apart, so a missing boundary input would be
+        // advice no test can follow.
+        if context.moved_threshold_agrees {
+            activation.missing_discriminators.clear();
+        }
         // #3731 review (F11, G1): the changed owner's package scope, computed
         // once — the cross-package same-name defeats compare each related
         // test's package against it.
@@ -1070,7 +1077,13 @@ impl ClassifiedProbeEvidence {
             owner_has_other_callers,
             assertion_rebinding,
         );
-        let infect = if byte_peek_asserted {
+        let infect = if context.moved_threshold_agrees {
+            StageEvidence::new(
+                StageState::No,
+                Confidence::Medium,
+                "The threshold moved, but both branches return the same value at every input the comparison now decides differently, so no input tells the two versions apart",
+            )
+        } else if byte_peek_asserted {
             StageEvidence::new(
                 StageState::Yes,
                 Confidence::Medium,
@@ -2620,6 +2633,23 @@ impl ClassifiedProbeEvidence {
         // Only from here on: the chain entry's own pin above still counts for an
         // owned text return, as it does for a literal one.
         let map_callback_pin_required = map_callback_pin_required || owned_text_pin_required;
+        let chain_entry_calless: Vec<_> = context
+            .helper_chain
+            .as_ref()
+            .zip(context.owner_fn)
+            .map(|(chain, owner)| {
+                chain
+                    .hops
+                    .iter()
+                    .filter(|hop| {
+                        hop.caller.name != owner.name
+                            || hop.caller.file != owner.file
+                            || hop.caller.start_line != owner.start_line
+                    })
+                    .map(|hop| crate::analysis::classify::callee_for_function(&hop.caller))
+                    .collect()
+            })
+            .unwrap_or_default();
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2652,6 +2682,7 @@ impl ClassifiedProbeEvidence {
                         )
                     },
                 ),
+                chain_entry_calless: &chain_entry_calless,
                 owner_return_pin: &owner_return_pin_admits,
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,

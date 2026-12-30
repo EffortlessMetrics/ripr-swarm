@@ -2069,7 +2069,24 @@ fn macro_binding_sites_in_tree(
                             _ => false,
                         }
                     });
-                if standard_extern_crate {
+                // #21534: a registry crate whose exported macros were audited
+                // (`#[macro_use] extern crate anyhow;`) exports no trusted name,
+                // so it cannot rebind one. The manifest and lock must prove the
+                // package and an audited version; a renamed or attributed
+                // import keeps the refusal.
+                let audited_extern_crate = attr
+                    .syntax()
+                    .parent()
+                    .and_then(ast::ExternCrate::cast)
+                    .filter(|krate| krate.rename().is_none() && krate.attrs().count() == 1)
+                    .and_then(|krate| krate.name_ref())
+                    .and_then(|name| {
+                        crate::analysis::facts::drop_in::macro_use_exports_key(
+                            name.text().trim_start_matches("r#"),
+                        )
+                    })
+                    .is_some_and(|key| drop_in_verified(&key));
+                if standard_extern_crate || audited_extern_crate {
                     continue;
                 }
                 if !resolved {
@@ -6512,8 +6529,7 @@ fn statements_diverge_at(
         .find_map(|statement| match statement {
             ast::Stmt::ExprStmt(statement) => statement
                 .expr()
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| divergence_point(&expression, function, process)),
+                .and_then(|expression| divergence_point(&expression, function, process)),
             // A `let` bound to a `todo!()`/`unimplemented!()` placeholder that
             // a later statement reads is left to the unfilled-placeholder
             // reading (RIPR-SPEC-0231), whose repair advice is more specific
@@ -6523,36 +6539,57 @@ fn statements_diverge_at(
                 .filter(|expression| {
                     !(is_placeholder_macro(expression) && binding_read_later(&statement))
                 })
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| match expression {
-                    ast::Expr::BlockExpr(_) => divergence_point(&expression, function, process),
-                    _ => statement.syntax().text_range().start(),
+                .and_then(|expression| {
+                    let point = divergence_point(&expression, function, process)?;
+                    Some(match expression {
+                        ast::Expr::BlockExpr(_) => point,
+                        _ => statement.syntax().text_range().start(),
+                    })
                 }),
             _ => None,
         })
         .or_else(|| {
             statements
                 .tail_expr()
-                .filter(|expression| expression_diverges(expression, function, process))
-                .map(|expression| divergence_point(&expression, function, process))
+                .and_then(|expression| divergence_point(&expression, function, process))
         })
 }
 
-/// Where a diverging `expression` stops the run: inside a plain block, the
-/// diverging statement itself, so a pin earlier in that block still counts
-/// as run (#19595).
+/// Where `expression` stops the run, if it always does: inside a plain block,
+/// the diverging statement itself, so a pin earlier in that block still counts
+/// as run (#19595). Each nested block is read once: asking first whether it
+/// diverges and then where would double the work at every level.
 fn divergence_point(
     expression: &ast::Expr,
     function: &ast::Fn,
     process: &StdProcessNames,
-) -> TextSize {
-    match expression {
-        ast::Expr::BlockExpr(block) => block
+) -> Option<TextSize> {
+    let start = expression.syntax().text_range().start();
+    let ast::Expr::BlockExpr(block) = expression else {
+        return (expression_diverges_itself(expression, function, process)
+            || operand_always_diverges(expression, process))
+        .then_some(start);
+    };
+    let inside = || {
+        block
             .stmt_list()
             .and_then(|statements| statements_diverge_at(&statements, function, process))
-            .unwrap_or_else(|| expression.syntax().text_range().start()),
-        _ => expression.syntax().text_range().start(),
+    };
+    if runs_in_order(block) {
+        inside().or_else(|| operand_always_diverges(expression, process).then_some(start))
+    } else {
+        operand_always_diverges(expression, process).then(|| inside().unwrap_or(start))
     }
+}
+
+/// #19595: a plain or `unsafe` block runs its statements in order, so one that
+/// diverges on its own ends the run. A labeled, `async`, `const` or `gen`
+/// block is its own control context.
+fn runs_in_order(block: &ast::BlockExpr) -> bool {
+    block.label().is_none()
+        && block.async_token().is_none()
+        && block.const_token().is_none()
+        && block.gen_token().is_none()
 }
 
 /// Whether a name `statement` binds is mentioned after it in its block.
@@ -6598,15 +6635,6 @@ fn is_placeholder_macro(expression: &ast::Expr) -> bool {
         .and_then(|path| path.segment())
         .and_then(|segment| segment.name_ref())
         .is_some_and(|name| name.text() == "todo" || name.text() == "unimplemented")
-}
-
-fn expression_diverges(
-    expression: &ast::Expr,
-    function: &ast::Fn,
-    process: &StdProcessNames,
-) -> bool {
-    expression_diverges_itself(expression, function, process)
-        || operand_always_diverges(expression, process)
 }
 
 /// #19988: whether `expression` holds a process exit or a `panic!`-family
@@ -6687,18 +6715,6 @@ fn expression_diverges_itself(
         ast::Expr::TryExpr(attempt) => attempt.expr().is_some_and(|operand| {
             always_fails(&operand) || bound_always_fails(&operand, function)
         }),
-        // #19595: a plain or `unsafe` block runs its statements in order, so
-        // one that diverges on its own ends the run. A labeled, `async`,
-        // `const` or `gen` block is its own control context.
-        ast::Expr::BlockExpr(block) => {
-            block.label().is_none()
-                && block.async_token().is_none()
-                && block.const_token().is_none()
-                && block.gen_token().is_none()
-                && block.stmt_list().is_some_and(|statements| {
-                    statements_diverge_at(&statements, function, process).is_some()
-                })
-        }
         _ => false,
     }
 }
@@ -7086,9 +7102,6 @@ fn hands_exit_through_pointer(
     else {
         return false;
     };
-    if node_cfg_disabled(call.syntax(), test.syntax()) {
-        return false;
-    }
     let Some(arguments) = call.arg_list() else {
         return false;
     };
@@ -7097,7 +7110,9 @@ fn hands_exit_through_pointer(
     let hands_exiting = arguments.args().any(|argument| {
         pointer_argument_path(&argument).is_some_and(|spelled| exiting.contains(&spelled))
     });
-    if !hands_exiting {
+    // The attribute reading walks every enclosing node's children, so only a
+    // call that hands a helper over asks for it.
+    if !hands_exiting || node_cfg_disabled(call.syntax(), test.syntax()) {
         return false;
     }
     let root = test
@@ -11871,7 +11886,30 @@ struct ForEachTable {
 /// `?`, `break`, `continue`, `yield`, inner closure or process exit that
 /// could end the test (or the closure) after the first call or row. Macro
 /// arguments are token trees, so the exits are also matched as tokens.
+///
+/// Every assertion under a closure asks this about the same body, so the last
+/// answer is kept.
 fn body_runs_to_completion(body: &ast::Expr) -> bool {
+    thread_local! {
+        static LAST_BODY: std::cell::RefCell<Option<(SyntaxNode, bool)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let known = LAST_BODY.with(|last| {
+        last.borrow()
+            .as_ref()
+            .filter(|(read, _)| read == body.syntax())
+            .map(|(_, runs)| *runs)
+    });
+    known.unwrap_or_else(|| {
+        let runs = reads_no_early_end(body);
+        LAST_BODY.with(|last| last.replace(Some((body.syntax().clone(), runs))));
+        runs
+    })
+}
+
+fn reads_no_early_end(body: &ast::Expr) -> bool {
+    #[cfg(test)]
+    BODY_END_SCANS.with(|count| count.set(count.get() + 1));
     if body.syntax().descendants().any(|node| {
         matches!(
             node.kind(),
@@ -14168,11 +14206,21 @@ mod closure_invocation_tests;
 mod closure_call_rows_tests;
 
 #[cfg(test)]
+thread_local! {
+    static BODY_END_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod long_test_tests;
+
+#[cfg(test)]
 mod for_each_table_tests;
 
 #[cfg(test)]
 mod skipping_table_tests;
 
+#[cfg(test)]
+mod nested_exit_tests;
 #[cfg(test)]
 mod process_names_scan_tests;
 

@@ -456,7 +456,8 @@ fn gate_is_provably_true(predicate: &str, defaults: &BTreeSet<String>) -> bool {
 /// of `doctest` as the build's own flag (#8780). `None` defaults (no readable
 /// manifest), a `cfg_attr`, a negation, a target or custom atom and
 /// unparsable text all answer false, except the negation of a WebAssembly
-/// target on a native host build (#17399, [`NATIVE_HOST_TEST_BUILD`]).
+/// target (#17399) and an `any(..)` naming both `unix` and `windows` (#22552)
+/// on a native host build ([`NATIVE_HOST_TEST_BUILD`]).
 pub(crate) fn test_gate_is_default_enabled(
     attribute: &str,
     defaults: Option<&BTreeSet<String>>,
@@ -525,6 +526,25 @@ fn gate_is_false_on_native_host(predicate: &str) -> bool {
     }
 }
 
+/// Whether an `any(..)` of `operands` is true on every native host because it
+/// names both target families one can have (#22552): `unix` or
+/// `target_family = "unix"`, and `windows` or `target_family = "windows"`.
+fn operands_name_both_native_families(operands: &[&str]) -> bool {
+    ["unix", "windows"].iter().all(|family| {
+        operands.iter().any(|operand| {
+            operand == family
+                || operand.split_once('=').is_some_and(|(key, value)| {
+                    key.trim() == "target_family"
+                        && value
+                            .trim()
+                            .strip_prefix('"')
+                            .and_then(|value| value.strip_suffix('"'))
+                            == Some(*family)
+                })
+        })
+    })
+}
+
 /// Whether the plain `#[cfg(..)]` attribute `attribute` is false on every
 /// native host (#17829): its predicate is one [`gate_is_false_on_native_host`]
 /// accepts, such as `target_family = "wasm"` or
@@ -543,8 +563,9 @@ pub(crate) fn cfg_gate_is_off_on_native_host(attribute: &str) -> bool {
 
 /// [`gate_is_provably_true`] for a build whose own flag is `ambient`
 /// (`doctest` for a doc example, `test` for a test target). A test target's
-/// `not(..)` of a predicate false on every native host is true when the
-/// defaults carry [`NATIVE_HOST_TEST_BUILD`]; no other negation resolves.
+/// `not(..)` of a predicate false on every native host, and its `any(..)`
+/// naming both `unix` and `windows`, are true when the defaults carry
+/// [`NATIVE_HOST_TEST_BUILD`]; no other negation or target atom resolves.
 fn gate_is_provably_true_in(predicate: &str, defaults: &BTreeSet<String>, ambient: &str) -> bool {
     let predicate = predicate.trim();
     if predicate == ambient {
@@ -587,9 +608,14 @@ fn gate_is_provably_true_in(predicate: &str, defaults: &BTreeSet<String>, ambien
                     .iter()
                     .all(|operand| gate_is_provably_true_in(operand, defaults, ambient))
         }
-        "any" => operands
-            .iter()
-            .any(|operand| gate_is_provably_true_in(operand, defaults, ambient)),
+        "any" => {
+            (ambient == "test"
+                && defaults.contains(NATIVE_HOST_TEST_BUILD)
+                && operands_name_both_native_families(&operands))
+                || operands
+                    .iter()
+                    .any(|operand| gate_is_provably_true_in(operand, defaults, ambient))
+        }
         _ => false,
     }
 }

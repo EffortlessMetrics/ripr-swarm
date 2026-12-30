@@ -39,6 +39,40 @@ fn pidfd_reaped(info: &str, pid: u32) -> Result<bool, String> {
     }
 }
 
+#[test]
+fn pidfd_reaped_fdinfo_parser() -> Result<(), String> {
+    const PID: u32 = 12_345;
+
+    let reaped = |info: &str| pidfd_reaped(info, PID);
+    let expect_reaped = |info: &str| match reaped(info) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("expected reaped fdinfo: {info:?}")),
+        Err(error) => Err(error),
+    };
+    let expect_live = |info: &str| match reaped(info) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(format!("expected live or zombie fdinfo: {info:?}")),
+        Err(error) => Err(error),
+    };
+    let expect_malformed = |info: &str| match reaped(info) {
+        Err(_) => Ok(()),
+        Ok(value) => Err(format!(
+            "expected malformed fdinfo to be refused, got {value}: {info:?}"
+        )),
+    };
+
+    expect_reaped("Pid:\t-1\n")?;
+    expect_live(&format!("Pid:\t{PID}\n"))?;
+    expect_live("pos:\t0\nflags:\t02000002\nmnt_id:\t35\nPid:\t12345\n")?;
+    expect_malformed("flags:\t0\n")?;
+    expect_malformed(&format!("Pid:\t{}\n", PID + 1))?;
+    expect_malformed("Pid:\t-1")?;
+    expect_malformed("Pid:\tnot-a-pid\n")?;
+    expect_malformed(&format!("Pid:\t{PID} \n"))?;
+    expect_malformed(&format!("Pid:\t{PID}\nPid:\t-1\n"))?;
+    Ok(())
+}
+
 struct PinnedProcess {
     pid: u32,
     descriptor: OwnedFd,

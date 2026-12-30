@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -47,6 +48,13 @@ pub struct LoadedDiff {
     /// diff used, rather than re-deriving a merge base that could differ
     /// from it if `HEAD` moved mid-analysis (#7716).
     pub merge_base_origin: Option<String>,
+    /// The commit id of `HEAD` the loader already resolved while loading
+    /// this diff (identity-probe `head_sha`, or a successful `HEAD^{commit}`
+    /// probe after a live-repository load). `None` when the load shape never
+    /// established one (diff file/stdin input, an unborn-`HEAD` worktree
+    /// bootstrap). The analyzed-revisions naming reuses this id instead of
+    /// spawning the identical `rev-parse` again (#7716, #20783).
+    pub resolved_head_commit: Option<String>,
 }
 
 /// Decode a supplied diff the same way the git-run path decodes its stdout
@@ -206,6 +214,7 @@ pub(crate) fn load_diff_with_effective_base_core(
                 effective_base: None,
                 resolved_base_commit: None,
                 merge_base_origin: None,
+                resolved_head_commit: None,
             });
         }
         // #4376(c): a directory is the common wrong `--diff` argument. On
@@ -242,6 +251,7 @@ pub(crate) fn load_diff_with_effective_base_core(
             effective_base: None,
             resolved_base_commit: None,
             merge_base_origin: None,
+            resolved_head_commit: None,
         });
     }
 
@@ -269,11 +279,13 @@ pub(crate) fn load_diff_with_effective_base_core(
         git_timeout,
         None,
     )?;
+    let resolved_head_commit = probe_head_commit_sha(root, git_timeout);
     Ok(LoadedDiff {
         text,
         effective_base: Some(base),
         resolved_base_commit,
         merge_base_origin: None,
+        resolved_head_commit,
     })
 }
 
@@ -346,6 +358,7 @@ pub(crate) fn load_worktree_diff_with_effective_base_core(
             effective_base: Some(cached.effective_base),
             resolved_base_commit: cached.resolved_base_commit,
             merge_base_origin: Some(cached.merge_base_origin),
+            resolved_head_commit: Some(cached.head_sha.clone()),
         });
     }
     warn_if_git_operation_in_progress(root, git_timeout);
@@ -378,6 +391,7 @@ pub(crate) fn load_worktree_diff_with_effective_base_core(
         // Default-base entries validate on the re-derived SELECTION (name +
         // commit), not one ref's identity, so a candidate appearing
         // mid-session always misses (see `cached_worktree_origin`, #10095).
+        let resolved_head_commit = Some(head_sha.clone());
         store_worktree_origin(
             root,
             base_arg,
@@ -398,11 +412,13 @@ pub(crate) fn load_worktree_diff_with_effective_base_core(
             // would spawn the identical command and could even name a
             // different merge base than the one this diff used (#7716).
             merge_base_origin: Some(origin),
+            resolved_head_commit,
         });
     }
 
     let origin = worktree_diff_origin(root, &base, git_timeout)?;
     let text = run_git_diff(root, &origin, &["--submodule=short"], git_timeout, None)?;
+    let resolved_head_commit = probe_head_commit_sha(root, git_timeout);
     Ok(LoadedDiff {
         text,
         effective_base: Some(base),
@@ -412,6 +428,7 @@ pub(crate) fn load_worktree_diff_with_effective_base_core(
         // spawn the identical command and could even name a different merge
         // base than the one this diff used (#7716).
         merge_base_origin: Some(origin),
+        resolved_head_commit,
     })
 }
 
@@ -461,6 +478,7 @@ fn unborn_head_worktree_diff(
                 effective_base: Some("HEAD".to_string()),
                 resolved_base_commit: None,
                 merge_base_origin: None,
+                resolved_head_commit: None,
             }
         }),
     )
@@ -1913,9 +1931,15 @@ fn probe_git(
     }
 }
 
-/// The one branch search behind both the check-time refusal and doctor's
-/// recommended first command.
-fn base_branches(root: &Path, git_timeout: Option<Duration>, related_cap: usize) -> BaseBranches {
+/// Local and remote-tracking branch names offered for a base, excluding the
+/// checkout branch and sorted likeliest-first.
+struct BranchNameListing {
+    current: Vec<String>,
+    others: Vec<String>,
+    answered: bool,
+}
+
+fn list_branch_names(root: &Path, git_timeout: Option<Duration>) -> BranchNameListing {
     let answered = std::cell::Cell::new(true);
     let probe = |args: &[&str]| {
         let output = probe_git(root, args, git_timeout);
@@ -1992,6 +2016,49 @@ fn base_branches(root: &Path, git_timeout: Option<Duration>, related_cap: usize)
         }
     });
     let others = others.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    BranchNameListing {
+        current,
+        others,
+        answered: answered.get(),
+    }
+}
+
+/// Short branch names that collide with a local tag ref. Git reads a tag
+/// before a branch of the same spelling.
+fn tag_short_names(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Result<HashSet<String>, Unanswered> {
+    let output = probe_git(
+        root,
+        &["for-each-ref", "--format=%(refname)", "refs/tags"],
+        git_timeout,
+    )?;
+    if !output.status.success() {
+        return Ok(HashSet::new());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("refs/tags/").map(str::to_string))
+        .collect())
+}
+
+/// The one branch search behind both the check-time refusal and doctor's
+/// recommended first command.
+fn base_branches(root: &Path, git_timeout: Option<Duration>, related_cap: usize) -> BaseBranches {
+    let BranchNameListing {
+        current,
+        others,
+        answered,
+    } = list_branch_names(root, git_timeout);
+    let answered = std::cell::Cell::new(answered);
+    let probe = |args: &[&str]| {
+        let output = probe_git(root, args, git_timeout);
+        if output.is_err() {
+            answered.set(false);
+        }
+        output.ok()
+    };
     // `base...HEAD` needs a merge base, so only a branch that shares history
     // with HEAD is offered as a working `--base`. The probe is bounded; past
     // the cap, "no branch shares history" would be unproven, so it stays
@@ -2077,25 +2144,34 @@ fn base_branch_for_head(
     }
     // Every probed branch is a candidate: the refusal's short list is in ref
     // order, which would hide a closer branch behind older ones.
-    let branches = base_branches(root, git_timeout, MERGE_BASE_PROBE_CAP);
+    let tag_names = tag_short_names(root, git_timeout)?;
+    let branches = list_branch_names(root, git_timeout);
     if !branches.answered {
         return Err(Unanswered);
     }
     let mut closest: Option<(String, u64)> = None;
-    for name in branches.related {
+    for name in branches.others.into_iter().take(MERGE_BASE_PROBE_CAP) {
         // Git reads a short name as the tag before the branch, so a branch
         // that shares its name with a tag would be counted, and recommended,
         // as the tag's commit. Such a name is never offered.
         // Only tags are covered: a name shadowed by another `refs/` namespace
         // (`refs/notes/..`) is still read by its short spelling.
-        let tag = format!("refs/tags/{name}");
-        if git_line(&["show-ref", "--verify", "--quiet", &tag])?.is_some() {
+        if tag_names.contains(&name) {
             continue;
         }
-        if let Some(commits) = commits_lacking(&name)?
-            && closest.as_ref().is_none_or(|(_, best)| commits < *best)
-        {
+        if git_line(&["merge-base", &name, "HEAD"])?.is_none() {
+            continue;
+        }
+        let Some(commits) = commits_lacking(&name)? else {
+            continue;
+        };
+        if closest.as_ref().is_none_or(|(_, best)| commits < *best) {
             closest = Some((name, commits));
+            // One commit is the minimum positive distance; no later branch can
+            // improve it, and an equal distance keeps the earlier candidate.
+            if commits == 1 {
+                break;
+            }
         }
     }
     Ok(closest)
@@ -2186,7 +2262,7 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
         related,
         unrelated,
         all_checked,
-        answered: _,
+        answered,
     } = base_branches(root, git_timeout, REFUSAL_BRANCH_CAP);
     let listed = |names: &[String]| {
         names
@@ -2196,38 +2272,42 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let branch_context = match (related.first(), unrelated.is_empty(), current.first()) {
-        (Some(first), _, _) => format!(
-            " Other branches here: {}; for example `--base {first}`.",
-            listed(&related)
-        ),
-        (None, false, _) if all_checked => {
-            let parent_recovery = if head_parent_commit_resolves(root, git_timeout) {
-                ", or use `--base HEAD~1` for the last commit"
-            } else {
-                ""
-            };
-            format!(
-                " No other branch here shares history with HEAD ({}), so none can be a base; \
+    let branch_context = if !answered {
+        String::new()
+    } else {
+        match (related.first(), unrelated.is_empty(), current.first()) {
+            (Some(first), _, _) => format!(
+                " Other branches here: {}; for example `--base {first}`.",
+                listed(&related)
+            ),
+            (None, false, _) if all_checked => {
+                let parent_recovery = if head_parent_commit_resolves(root, git_timeout) {
+                    ", or use `--base HEAD~1` for the last commit"
+                } else {
+                    ""
+                };
+                format!(
+                    " No other branch here shares history with HEAD ({}), so none can be a base; \
                  fetch the branch this work started from{parent_recovery}.",
-                listed(&unrelated)
-            )
-        }
-        (None, true, Some(only)) => {
-            if head_parent_commit_resolves(root, git_timeout) {
-                format!(
-                    " `{only}` is the only branch, so there is no separate base to compare; use \
-                     `--base HEAD~1` for the last commit or `--base HEAD --worktree` for \
-                     uncommitted edits."
-                )
-            } else {
-                format!(
-                    " `{only}` is the only branch, so there is no separate base to compare; use \
-                     `--base HEAD --worktree` for uncommitted edits."
+                    listed(&unrelated)
                 )
             }
+            (None, true, Some(only)) => {
+                if head_parent_commit_resolves(root, git_timeout) {
+                    format!(
+                        " `{only}` is the only branch, so there is no separate base to compare; use \
+                     `--base HEAD~1` for the last commit or `--base HEAD --worktree` for \
+                     uncommitted edits."
+                    )
+                } else {
+                    format!(
+                        " `{only}` is the only branch, so there is no separate base to compare; use \
+                     `--base HEAD --worktree` for uncommitted edits."
+                    )
+                }
+            }
+            (None, false, _) | (None, true, None) => String::new(),
         }
-        (None, false, _) | (None, true, None) => String::new(),
     };
     let set_head_note = if origin_lacks_head_pointer(root, git_timeout) {
         " `git fetch origin` followed by `git remote set-head origin --auto` records the \
@@ -3429,6 +3509,18 @@ fn porcelain_z_has_uncommitted_source_work(stdout: &[u8]) -> bool {
         .any(|record| !record.starts_with(b"?? "))
 }
 
+/// Whether absent `head.commit` is an honest disclosure or an unanswered probe
+/// (#20783).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HeadCommitNaming {
+    /// `head.commit` is present, or git confirmed a legitimately absent `HEAD`.
+    #[default]
+    Disclosed,
+    /// The `HEAD^{commit}` naming probe never answered; consumers must not
+    /// treat the run as complete while `head.commit` is absent.
+    ProbeUnanswered,
+}
+
 /// The revisions a live-repository diff analyzed, resolved to commits for
 /// the check header (base ref and commit, and the head the diff ended at).
 ///
@@ -3451,6 +3543,37 @@ pub(crate) struct AnalyzedRevisions {
     /// `true` when the diff ended at the working tree (staged and unstaged
     /// tracked edits on top of `HEAD`), `false` when it ended at `HEAD`.
     pub(crate) working_tree: bool,
+    /// How the `head_commit` field was established for limitation disclosure.
+    pub(crate) head_commit_naming: HeadCommitNaming,
+}
+
+fn resolve_head_commit(
+    root: &Path,
+    git_timeout: Option<Duration>,
+    loaded_head_commit: Option<&str>,
+) -> (Option<String>, HeadCommitNaming) {
+    if let Some(commit) = loaded_head_commit.filter(|commit| !commit.is_empty()) {
+        return (Some(commit.to_string()), HeadCommitNaming::Disclosed);
+    }
+    match git_ref_output(root, "HEAD^{commit}", git_timeout) {
+        None => (None, HeadCommitNaming::ProbeUnanswered),
+        Some(output) if output.status.success() => {
+            let commit = String::from_utf8(output.stdout)
+                .ok()
+                .map(|commit| commit.trim().to_string())
+                .filter(|commit| !commit.is_empty());
+            (commit, HeadCommitNaming::Disclosed)
+        }
+        Some(_output) => {
+            let naming = match probe_head_ref_state(root, git_timeout) {
+                HeadRefState::Unborn => HeadCommitNaming::Disclosed,
+                HeadRefState::Resolved | HeadRefState::Unreadable(_) | HeadRefState::Unknown => {
+                    HeadCommitNaming::ProbeUnanswered
+                }
+            };
+            (None, naming)
+        }
+    }
 }
 
 /// Resolve the commits behind a live-repository diff of `base` (already
@@ -3473,12 +3596,14 @@ pub(crate) fn resolve_analyzed_revisions(
     git_timeout: Option<Duration>,
     loaded_base_commit: Option<&str>,
     loaded_merge_base: Option<&str>,
+    loaded_head_commit: Option<&str>,
 ) -> AnalyzedRevisions {
     let base_commit = loaded_base_commit
         .map(str::to_string)
         .filter(|commit| !commit.is_empty())
         .or_else(|| resolve_base_commit(root, Some(base), git_timeout));
-    let head_commit = resolve_base_commit(root, Some("HEAD"), git_timeout);
+    let (head_commit, head_commit_naming) =
+        resolve_head_commit(root, git_timeout, loaded_head_commit);
     let merge_base_commit = match loaded_merge_base {
         Some(commit) if !commit.is_empty() => Some(commit.to_string()),
         // No loaded origin (or an unusable one): fall back to the original
@@ -3503,7 +3628,70 @@ pub(crate) fn resolve_analyzed_revisions(
             .map(str::to_string),
         head_commit,
         working_tree,
+        head_commit_naming,
     }
+}
+
+/// Typed limitation for a live-repository run whose post-analysis `HEAD`
+/// naming probe could not run while `head.commit` stayed absent (#20783).
+pub(crate) fn head_commit_naming_limitation(
+    revisions: &AnalyzedRevisions,
+) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
+    use crate::analysis_outcome::{
+        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+        AnalysisStage,
+    };
+    if revisions.head_commit.is_some()
+        || revisions.head_commit_naming == HeadCommitNaming::Disclosed
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        AnalysisLimitation::new(
+            AnalysisLimitationKind::ProducerFailure,
+            AnalysisStage::AnalysisPipeline,
+            AnalysisRecovery::new(
+                AnalysisRecoveryKind::Retry,
+                "Re-run the check when git can resolve HEAD (for example after lowering process load or raising the open-file limit).",
+            )?,
+        )
+        .with_detail(
+            "ripr could not resolve the HEAD commit id for this result (the HEAD^{commit} naming probe did not answer), so head.commit is absent even though the diff ran against the repository.",
+        )?,
+    ))
+}
+
+/// Attach [`head_commit_naming_limitation`] to a finished diff pipeline result
+/// and downgrade a previously complete outcome when needed (#20783).
+pub(crate) fn merge_head_commit_naming_limitation(
+    result: &mut crate::analysis::AnalysisResult,
+) -> Result<(), String> {
+    use crate::analysis_outcome::{AnalysisOutcome, AnalysisOutcomeKind};
+
+    let Some(revisions) = result.analyzed_revisions.as_ref() else {
+        return Ok(());
+    };
+    let Some(limitation) = head_commit_naming_limitation(revisions)? else {
+        return Ok(());
+    };
+    let Some(outcome) = result.analysis_outcome.as_mut() else {
+        return Ok(());
+    };
+    let mut limitations = outcome.limitations.clone();
+    limitations.push(limitation);
+    let kind = if outcome.kind.is_complete() {
+        AnalysisOutcomeKind::PartialWithLimitations
+    } else {
+        outcome.kind
+    };
+    let language_view = outcome.language_view.clone();
+    let changed_lines = outcome.changed_lines.take();
+    let check_findings_inputs = outcome.check_findings_inputs.clone();
+    *outcome = AnalysisOutcome::new(kind, outcome.identity.clone(), outcome.counts, limitations)?;
+    outcome.language_view = language_view;
+    outcome.changed_lines = changed_lines;
+    outcome.check_findings_inputs = check_findings_inputs;
+    Ok(())
 }
 
 /// The working-tree probe with its failure kept distinct from a clean tree,
@@ -3545,6 +3733,11 @@ pub(crate) enum WorktreeCommitMatch {
 /// compared, as in [`working_tree_has_tracked_changes`]. `commit` must be a
 /// resolved object id; anything else is `Unverified` without spawning git, so
 /// an unresolved revision can never be read as an option or as a match.
+///
+/// `deadline` is the time the caller has left. The comparison waits no longer
+/// than that, and never longer than [`WORKING_TREE_PROBE_DEADLINE`]. With no
+/// time left git is not started. A comparison that ran out of time is
+/// `Unverified` (#19107).
 pub(crate) fn worktree_tracked_content_matches_commit(
     root: &Path,
     commit: &str,
@@ -3554,6 +3747,11 @@ pub(crate) fn worktree_tracked_content_matches_commit(
         matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
     if !is_object_id {
         return WorktreeCommitMatch::Unverified(format!("`{commit}` is not a resolved commit id"));
+    }
+    if deadline.is_some_and(|left| left.is_zero()) {
+        return WorktreeCommitMatch::Unverified(
+            "the comparison ran out of time: no time was left in this run".to_string(),
+        );
     }
     let result = crate::git::run_git_output_with_deadline(
         root,
@@ -3573,7 +3771,9 @@ pub(crate) fn worktree_tracked_content_matches_commit(
             "--",
             ".",
         ],
-        deadline.or(Some(WORKING_TREE_PROBE_DEADLINE)),
+        Some(deadline.map_or(WORKING_TREE_PROBE_DEADLINE, |left| {
+            left.min(WORKING_TREE_PROBE_DEADLINE)
+        })),
     );
     match result {
         Ok(out) => match out.status.code() {
@@ -3593,6 +3793,9 @@ pub(crate) fn worktree_tracked_content_matches_commit(
                 ))
             }
         },
+        Err(err) if err.is_git_invocation_timeout() => {
+            WorktreeCommitMatch::Unverified(format!("the comparison ran out of time: {err}"))
+        }
         Err(err) => WorktreeCommitMatch::Unverified(format!("git could not be run: {err}")),
     }
 }
