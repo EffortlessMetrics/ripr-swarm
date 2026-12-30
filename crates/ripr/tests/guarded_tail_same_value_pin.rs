@@ -197,6 +197,11 @@ fn a_payload_difference_must_be_reachable_past_all_guards() -> Result<(), String
             &["    if n > 12i32 { return None; }"],
             "weakly_exposed",
         ),
+        (
+            "signed_typed_witness",
+            &["    if n != 0 && n != -47i32 { return None; }"],
+            "weakly_exposed",
+        ),
     ] {
         let owner = Owner {
             guards,
@@ -286,15 +291,33 @@ fn a_direct_alias_can_still_call_the_changed_owner() -> Result<(), String> {
     };
     for (name, binding) in [
         ("renamed_owner", "use crate::bump as recurse;"),
+        ("bare_rename", "use bump as recurse;"),
+        ("split_rename", "use crate::bump\n    as recurse;"),
         (
             "constant_owner",
             "const recurse: fn(i32) -> Option<i32> = bump;",
+        ),
+        (
+            "qualified_constant",
+            "const recurse: fn(i32) -> Option<i32> = (self::r#bump);",
         ),
     ] {
         let pin = "        assert_eq!(bump(4), Some(1));";
         let (_, infection) = return_value_reading(name, &owner, binding, pin)?;
         assert_eq!(infection, "yes", "{name}");
     }
+    let unrelated = Owner {
+        old_tail: "    recurse(n * 2)",
+        new_tail: "    recurse(n * 3)",
+        ..OPTION_GUARD
+    };
+    let (_, infection) = return_value_reading(
+        "different_rename",
+        &unrelated,
+        "use crate::other as recurse;\nfn other(n: i32) -> Option<i32> { Some(n) }",
+        "        assert_eq!(bump(0), Some(0));",
+    )?;
+    assert_eq!(infection, "weak");
     let guard = Owner {
         guards: &["    if n == 0 { return recurse(1); }"],
         ..OPTION_GUARD

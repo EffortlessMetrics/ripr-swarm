@@ -2629,8 +2629,9 @@ and the two payloads differ. The search includes literals from the guard
 conditions and tries the negative neighbour of zero for sign checks within
 the existing limits. An early return or an unreadable condition rules out
 that input as a witness. Direct comparisons of integer parameters and
-literals use each parameter's declared width. Arithmetic in guards needs
-the existing shared-width checks for boolean payloads.
+signed or unsigned literals use each parameter's declared width.
+Arithmetic in guards needs the existing shared-width checks for boolean
+payloads.
 
 With `if n != 0 { return None; }`, only zero reaches the products above.
 Both return `Some(0)`, so the same-value rule leaves the earlier reading
@@ -2640,8 +2641,9 @@ the grid never establishes equivalence for all inputs.
 
 The guarded peel refuses a call of the owner by name in either version,
 even when a forwarding wrapper supplies the arguments. This includes
-qualified and raw names, unambiguous renamed imports in the owner's scope,
-and same-file constants initialized directly with its name. General
+qualified and raw names. A possible self call through a renamed import
+in the owner's scope or a same-file constant initialized with a path
+ending in the owner's name also rules out the guarded peel. General
 indirect call resolution is outside this reading. With
 `if n <= 1 { return Some(n); }` followed by `bump(n - 2)` changed to
 `bump(n / 2)`, both versions call `bump(2)` at four. That inner call

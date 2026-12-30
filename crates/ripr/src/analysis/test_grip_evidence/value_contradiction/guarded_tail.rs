@@ -19,12 +19,13 @@
 
 use super::{
     Value, bool_payload_operand_range, branch_index, declared_integer_range,
-    fold_function_value_within,
+    fold_function_value_within, strip_parens,
 };
 use crate::analysis::facts::{FunctionSummary, RustIndex};
 use crate::analysis::syntax::constant_items::{ConstantSyntax, span_text};
-use crate::analysis::syntax::renamed_import::{spells_a_renaming_import, unambiguous_aliases};
-use crate::analysis::syntax::{name_scopes_for_fn, parse_clean_source_file};
+use crate::analysis::syntax::{
+    UseBinding, name_scopes_for_fn, parse_clean_expression, parse_clean_source_file,
+};
 use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
 
 /// The owner's parameters and the disjunction of its early exits. Arithmetic
@@ -72,29 +73,59 @@ pub(super) fn shared_payloads(
     ))
 }
 
-/// A renamed import or a function pointer bound directly to the owner is
-/// another spelling of the same self call. Read file facts only after both
-/// versions qualify for the guarded peel.
+/// A renamed import or a function pointer initialized by the owner's path
+/// can also be a self call. A possible match vetoes peeling. It does not
+/// establish call identity. Consult file facts only for a shared guarded tail.
 fn calls_an_alias(owner: &FunctionSummary, index: &RustIndex) -> bool {
     let Some(file) = index.files().get(&owner.file) else {
         return false;
     };
-    let called = |name: &str| owner.calls.iter().any(|call| call.name == name);
+    let owner_name = owner.name.trim_start_matches("r#");
+    let called = |name: &str| {
+        owner
+            .calls
+            .iter()
+            .any(|call| call.name.trim_start_matches("r#") == name.trim_start_matches("r#"))
+    };
     if file.constant_syntax.iter().flatten().any(|item| {
         let ConstantSyntax::Item { name, body, .. } = item else {
             return false;
         };
         span_text(&file.source, *name).is_some_and(called)
-            && span_text(&file.source, *body).is_some_and(|text| text == owner.name)
+            && span_text(&file.source, *body)
+                .and_then(parse_clean_expression)
+                .and_then(strip_parens)
+                .is_some_and(|expr| {
+                    let ast::Expr::PathExpr(path) = expr else {
+                        return false;
+                    };
+                    path.path()
+                        .and_then(|path| path.segment()?.name_ref())
+                        .is_some_and(|name| name.text().trim_start_matches("r#") == owner_name)
+                })
     }) {
         return true;
     }
-    spells_a_renaming_import(&file.source)
-        && name_scopes_for_fn(&file.source, owner.start_line, &owner.name).is_some_and(|scopes| {
-            unambiguous_aliases(&scopes)
-                .iter()
-                .any(|alias| alias.path.last() == Some(&owner.name) && called(&alias.bound))
-        })
+    // `use bump as recurse` is sufficient for a veto, even without a
+    // module qualifier or with a line break before `as`.
+    if !file.source.contains("use") || !file.source.split_whitespace().any(|word| word == "as") {
+        return false;
+    }
+    let Some(scopes) = name_scopes_for_fn(&file.source, owner.start_line, &owner.name) else {
+        return false;
+    };
+    for scope in scopes.scopes {
+        if scope.imports.iter().any(|import| {
+            matches!(&import.binding, UseBinding::Renamed(path)
+                if path.last().is_some_and(|name| name == owner_name) && called(&import.bound))
+        }) {
+            return true;
+        }
+        if !scope.fn_body {
+            break;
+        }
+    }
+    false
 }
 
 struct GuardedTail {
@@ -118,6 +149,14 @@ fn only_comparisons(condition: &ast::Expr) -> bool {
                 Some(ast::BinaryOp::CmpOp(_) | ast::BinaryOp::LogicOp(_))
             ),
             ast::Expr::Literal(_) | ast::Expr::ParenExpr(_) | ast::Expr::PathExpr(_) => true,
+            // The minus in `-47i32` belongs to a signed literal. Negating a
+            // variable can overflow at its type's minimum.
+            ast::Expr::PrefixExpr(prefix) => {
+                prefix.op_kind() == Some(ast::UnaryOp::Neg)
+                    && matches!(prefix.expr().and_then(strip_parens),
+                        Some(ast::Expr::Literal(literal))
+                            if matches!(literal.kind(), ast::LiteralKind::IntNumber(_)))
+            }
             _ => false,
         })
 }
@@ -146,11 +185,7 @@ fn split_guards(body: &str, owner_name: &str) -> Option<GuardedTail> {
     let tail = statements.tail_expr()?;
     let mut guards = Vec::new();
     let mut conditions = Vec::new();
-    let mut comparisons_only = param_list.params().all(|param| {
-        param
-            .ty()
-            .is_some_and(|ty| declared_integer_range(&ty.syntax().text().to_string()).is_some())
-    });
+    let mut comparisons_only = true;
     for statement in statements.statements() {
         let ast::Stmt::ExprStmt(statement) = statement else {
             return None;
@@ -187,6 +222,12 @@ fn split_guards(body: &str, owner_name: &str) -> Option<GuardedTail> {
     {
         return None;
     }
+    let comparisons_only = comparisons_only
+        && param_list.params().all(|param| {
+            param
+                .ty()
+                .is_some_and(|ty| declared_integer_range(&ty.syntax().text().to_string()).is_some())
+        });
     let header = format!(
         "fn {}{}",
         function.name()?.text(),
