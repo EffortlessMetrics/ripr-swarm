@@ -4395,6 +4395,9 @@ owner's own module or of a module that imports it, a mock whose specifier is not
 resolved, a `require` or `import()` on the way, a file that does not parse, and
 an owner wrapped in a call such as `memo(...)`. The classification does not
 change: the rule only decides whether the limit withholds the repair route.
+A mocked call that throws is not read: a statement such as `guard();` above the
+changed line, where `guard` throws on the mocked value, or a direct call of the
+mocked function, can keep the line from running and does not keep the limit.
 
 **Rule 19. A `require()` of a CommonJS function export is that function
 (#9181).** `module.exports = function (...) {}`, `module.exports = function
