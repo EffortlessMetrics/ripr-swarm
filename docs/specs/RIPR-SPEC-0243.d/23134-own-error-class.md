@@ -12,7 +12,8 @@ way it reads
 
 - a class without a constructor, which hands its arguments on;
 - `super(..)` with string literals, parameters and their defaults, `+`,
-  templates, `??` and `||`;
+  templates, `??`, `||`, and `toLowerCase()`, `toUpperCase()` or `trim()` of
+  ASCII text;
 - a field `message = ".."`, a parameter property `message`, and
   `this.message = ..`, where the most derived class has the last word;
 - a constructor whose other statements only store values, or call

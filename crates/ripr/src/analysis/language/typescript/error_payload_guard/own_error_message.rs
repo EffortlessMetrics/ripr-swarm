@@ -8,10 +8,11 @@
 //! file or behind relative imports.
 //!
 //! It follows strings, parameters and their defaults, `+`, templates, `??`
-//! and `||`, a `message` field or parameter property, and a constructor
-//! whose other statements only store values. Anything else (a call, a
-//! branch, an accessor, a decorator, a package import) gives `None`, and the
-//! caller keeps the reading it had.
+//! and `||`, `toLowerCase()`, `toUpperCase()` and `trim()` of ASCII text, a
+//! `message` field or parameter property, and a constructor whose other
+//! statements only store values. Anything else (another call, a branch, an
+//! accessor, a decorator, a package import) gives `None`, and the caller keeps
+//! the reading it had.
 
 use super::super::setup_file_mocks::{join_normalized, module_file_candidates, parent_dir};
 use super::*;
@@ -641,7 +642,9 @@ fn values(
         .iter()
         .map(|argument| {
             let expression = argument.as_expression()?;
-            (!plain_only || stores_only(expression)).then(|| value_of(expression, scope))
+            let value = value_of(expression, scope);
+            (!plain_only || matches!(value, Value::Text(_)) || stores_only(expression))
+                .then_some(value)
         })
         .collect()
 }
@@ -688,6 +691,26 @@ fn value_of(expression: &Expression<'_>, scope: &BTreeMap<String, Value>) -> Val
                 value_of(&choice.right, scope)
             } else {
                 left
+            }
+        }
+        Expression::CallExpression(call) if call.arguments.is_empty() && !call.optional => {
+            let Expression::StaticMemberExpression(callee) = &call.callee else {
+                return Value::Unknown;
+            };
+            match (
+                value_of(&callee.object, scope),
+                callee.property.name.as_str(),
+            ) {
+                (Value::Text(text), "toLowerCase") if text.is_ascii() => {
+                    Value::Text(text.to_ascii_lowercase())
+                }
+                (Value::Text(text), "toUpperCase") if text.is_ascii() => {
+                    Value::Text(text.to_ascii_uppercase())
+                }
+                (Value::Text(text), "trim") if text.is_ascii() => {
+                    Value::Text(text.trim().to_string())
+                }
+                _ => Value::Unknown,
             }
         }
         _ => Value::Unknown,

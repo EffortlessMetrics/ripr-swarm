@@ -65,6 +65,10 @@ fn a_class_that_hides_its_argument_gives_one_message() {
             "low",
         ),
         (
+            "class Gone extends Error { constructor(id: string) { super(` ${id.toLowerCase()} `.trim()); } }",
+            "low",
+        ),
+        (
             "class Gone extends Error { constructor(readonly id: string) { super(); } }",
             "",
         ),
@@ -161,7 +165,7 @@ fn a_class_is_followed_through_relative_imports() {
 #[test]
 fn a_class_that_cannot_be_followed_gives_nothing() {
     for class in [
-        "class Gone extends Error { constructor(id: string) { super(id.toLowerCase()); } }",
+        "class Gone extends Error { constructor(id: string) { super(id.slice(1)); } }",
         "class Gone extends Error { get message() { return 'low' } }",
         "class Gone extends Error { message: string }",
         "class Gone extends Error { ['message'] = 'low' }",
