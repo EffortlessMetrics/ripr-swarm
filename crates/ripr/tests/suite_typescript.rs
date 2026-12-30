@@ -194,6 +194,8 @@ mod typescript_type_test_stems;
 mod typescript_uninvoked_expect;
 #[path = "typescript_unrecognized_runner.rs"]
 mod typescript_unrecognized_runner;
+#[path = "typescript_unrelated_package_import.rs"]
+mod typescript_unrelated_package_import;
 #[path = "typescript_vitest_match_object.rs"]
 mod typescript_vitest_match_object;
 #[path = "typescript_wrapped_callee.rs"]

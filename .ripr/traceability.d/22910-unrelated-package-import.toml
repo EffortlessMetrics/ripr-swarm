@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0099"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/workspace_packages/tests.rs::an_import_may_load_its_package_and_what_that_depends_on",
+  "crates/ripr/tests/typescript_unrelated_package_import.rs::a_same_named_import_of_an_unrelated_package_is_not_named",
+  "crates/ripr/tests/typescript_unrelated_package_import.rs::an_import_of_a_package_that_depends_on_the_changed_one_still_is",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/static_limit.rs",
+  "crates/ripr/src/analysis/language/typescript/tsconfig.rs",
+  "crates/ripr/src/analysis/language/typescript/workspace_packages.rs",
+]

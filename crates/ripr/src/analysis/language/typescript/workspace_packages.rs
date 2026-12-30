@@ -65,6 +65,8 @@ pub(crate) struct BuildEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WorkspacePackages {
     by_name: BTreeMap<String, Option<WorkspacePackage>>,
+    /// The packages each named package declares as a dependency of any kind.
+    depends_on: BTreeMap<String, BTreeSet<String>>,
     /// An unread root build entry, and its source only when it is unambiguous.
     build_entries: BTreeMap<PathBuf, BuildEntry>,
     /// Normalized workspace-relative paths of the indexed source files.
@@ -122,6 +124,29 @@ impl WorkspacePackages {
             let Some(name) = manifest.get("name").and_then(serde_json::Value::as_str) else {
                 continue;
             };
+            let declared = [
+                "dependencies",
+                "devDependencies",
+                "optionalDependencies",
+                "peerDependencies",
+            ]
+            .iter()
+            .filter_map(|field| manifest.get(*field).and_then(serde_json::Value::as_object))
+            .flatten()
+            // `"ui": "workspace:@acme/ui@*"` installs a package under another name.
+            .flat_map(|(name, version)| {
+                let renamed = version
+                    .as_str()
+                    .and_then(|version| version.strip_prefix("workspace:"))
+                    .and_then(|version| version.rsplit_once('@'))
+                    .map(|(name, _)| name.to_string());
+                std::iter::once(name.clone()).chain(renamed)
+            });
+            packages
+                .depends_on
+                .entry(name.to_string())
+                .or_default()
+                .extend(declared);
             let entry_fields = ["source", "module", "main", "types"]
                 .iter()
                 .filter_map(|field| manifest.get(*field).and_then(serde_json::Value::as_str))
@@ -341,6 +366,49 @@ impl WorkspacePackages {
     pub(crate) fn package_dir_for(&self, specifier: &str) -> Option<&Path> {
         self.package_for(specifier)
             .map(|(package, _)| package.dir.as_path())
+    }
+
+    /// Whether an import of `specifier` may load `file`: the package it names
+    /// holds the file, or depends on the package that does, directly or
+    /// through other workspace packages. What the manifests leave open (a name
+    /// two packages share, a file below no named package) counts as yes.
+    pub(crate) fn may_load(&self, root: &Path, specifier: &str, file: &Path) -> bool {
+        let Some((package, _)) = self.package_for(specifier) else {
+            return true;
+        };
+        let Some(holder) = package_root_for_file_path(file, root) else {
+            return true;
+        };
+        let named = |package: &Option<WorkspacePackage>| {
+            package
+                .as_ref()
+                .is_some_and(|package| package.dir == holder)
+        };
+        if package.dir == holder || !self.by_name.values().any(named) {
+            return true;
+        }
+        let mut waiting: Vec<&str> = self
+            .by_name
+            .iter()
+            .filter(|(_, other)| other.as_ref() == Some(package))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        while let Some(name) = waiting.pop() {
+            if !seen.insert(name) {
+                continue;
+            }
+            let Some(package) = self.by_name.get(name) else {
+                continue;
+            };
+            if package.as_ref().is_none_or(|package| package.dir == holder) {
+                return true;
+            }
+            if let Some(declared) = self.depends_on.get(name) {
+                waiting.extend(declared.iter().map(String::as_str));
+            }
+        }
+        false
     }
 
     /// Whether `specifier` is, or lies below, any workspace package name,

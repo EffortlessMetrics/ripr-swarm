@@ -646,6 +646,12 @@ manifest to exactly one indexed workspace source, after `paths` and
 whether or not `resolve_tsconfig_paths` is on. A shared or unresolved
 name fails closed.
 
+Unrelated package amendment (#22910): the `typescript_path_alias_unresolved`
+disclosure names an import of a workspace package only when that package
+holds the changed file or depends on the package that does, directly or
+through other workspace packages, by any dependency field. A shared name or a
+file below no named package counts as related.
+
 Nested-template parent amendment (#18068): a `paths` template's own `..`
 segments are applied lexically after the template is joined onto its anchor
 (the declaring config's directory and `baseUrl`), as `tsc` does, so a nested
