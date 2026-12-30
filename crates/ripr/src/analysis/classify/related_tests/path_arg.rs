@@ -102,7 +102,11 @@ impl<'o> PathArgOwner<'o> {
         test: &TestSummary,
         index: &RustIndex,
     ) -> bool {
-        // Cheap prefilter: the compact body must spell the path at all.
+        // Cheap prefilters: the body must spell the owner's name, which holds
+        // no whitespace, and the compact body the whole path.
+        if !test.body.contains(&self.owner.name) {
+            return false;
+        }
         let compact: String = test.body.chars().filter(|ch| !ch.is_whitespace()).collect();
         if !compact.contains(&self.path) {
             return false;

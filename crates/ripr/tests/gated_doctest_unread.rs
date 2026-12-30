@@ -81,10 +81,11 @@ const CHANGED: &str = "        x + 7";
 /// The method `Request::provide` with `gate` above it (empty for none) and
 /// `tail` after it. `forward` names `provide` outside its definition, as
 /// anyhow's `thiserror_provide` does, so a test that only shares a name token
-/// reads reach `weak` rather than `no`.
+/// reads reach `weak` rather than `no`. `FORWARD` hands `forward` on, so ripr
+/// cannot say that nothing runs it (#21356).
 fn source(example: &str, gate: &str, tail: &str) -> String {
     format!(
-        "{PLAIN}\n{example}\npub struct Request;\n\nimpl Request {{\n    {gate}pub fn provide(&self, x: u32) -> u32 {{\n{CHANGED}\n    }}\n\n    {gate}pub fn forward(&self, x: u32) -> u32 {{\n        self.provide(x)\n    }}\n}}\n{tail}"
+        "{PLAIN}\n{example}\npub struct Request;\n\nimpl Request {{\n    {gate}pub fn provide(&self, x: u32) -> u32 {{\n{CHANGED}\n    }}\n\n    {gate}pub fn forward(&self, x: u32) -> u32 {{\n        self.provide(x)\n    }}\n\n    {gate}pub const FORWARD: fn(&Self, u32) -> u32 = Self::forward;\n}}\n{tail}"
     )
 }
 

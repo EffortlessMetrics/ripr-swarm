@@ -457,7 +457,16 @@ fn typed_choice_decision(
     CommandError::Decision(code.message_with_stderr_line(&message))
 }
 
-fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandError> {
+fn run_facade_repair(options: RepairFacadeOptions) -> Result<(), CommandError> {
+    // The tracked answer cannot change while this one command runs (#21874).
+    // Selection and the start phase share it instead of asking Git again for
+    // every per-seam cache they open.
+    crate::analysis::seam_cache::with_one_answer_per_cache_base(|| {
+        run_facade_repair_uncached(options)
+    })
+}
+
+fn run_facade_repair_uncached(mut options: RepairFacadeOptions) -> Result<(), CommandError> {
     // #8767: same implicit root `ripr check` uses; `--root .` opts out.
     // #12417: where no project anchors the directory the gate refuses instead
     // of retaining it, so the selector never reads an unrelated tree.
@@ -1117,20 +1126,50 @@ fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
         RepairStartDecision::NoEligible {
             total_seams,
             change,
-            reasons,
-            reasons_total,
-        } => format!(
-            "`ripr repair` starts nothing right now: {}",
-            no_eligible_seam_message(
+            mut reasons,
+            mut reasons_total,
+        } => {
+            // #20589: `continue` answers one question, so it leaves the list of
+            // reasons to `ripr repair`. With no spots at all, the reasons are
+            // the answer and stay. They also stay under a subdirectory root,
+            // where `ripr repair` refuses before it lists anything (#15488).
+            let listed = !reasons.is_empty();
+            if total_seams > 0
+                && crate::edit_cage::subdirectory_attempt_root_refusal(root).is_none()
+            {
+                reasons.clear();
+                reasons_total = 0;
+            }
+            let message = no_eligible_seam_message(
                 root,
                 None,
                 change,
                 total_seams,
                 resolved.zero_seam_check,
                 &reasons,
-                reasons_total
-            )
-        ),
+                reasons_total,
+            );
+            let mut text = format!("`ripr repair` starts nothing right now: {message}");
+            if listed && reasons.is_empty() {
+                // The spots counted above may not be the change's own. The note
+                // names `--base`, which `continue` does not take, so the
+                // command that does follows it. An open change already ends on
+                // that command.
+                let takes_base = match resolved.unscoped_note {
+                    Some(note) => {
+                        text.push_str(&format!(". {note}"));
+                        " and takes `--base <ref>`"
+                    }
+                    None => "",
+                };
+                if change != crate::app::task_first::NoEligibleChange::OpenOnChange {
+                    text.push_str(&format!(
+                        ". `ripr repair --root {root_arg}` lists the reasons{takes_base}"
+                    ));
+                }
+            }
+            text
+        }
         // The auto selector uses only the packet-eligibility gate; the start
         // itself also applies the edit-target and held-inline checks, so the
         // picked seam goes through the same shared gate before it is offered.
@@ -1241,6 +1280,11 @@ fn no_eligible_seam_message(
             "Nothing to do for this change: the existing tests already check it, and `{check}` reports the same. To look for gaps elsewhere in the repository, run `ripr pilot --root {root}`"
         ),
         NoEligibleChange::NoRepairableCode => by_hand.trim_start_matches(". ").to_string(),
+        // Some changed spots may be checked already, and one may be startable
+        // by its ID, so the listing decides what to write by hand.
+        NoEligibleChange::OpenOnChange if reasons.is_empty() => format!(
+            "Next: run `ripr repair --root {root}`, which says what the changed spots still need"
+        ),
         NoEligibleChange::OpenOnChange => format!(
             "Next: each changed spot below says what it still needs; write that test by hand (`{check}` shows the detail)"
         ),
@@ -1251,12 +1295,16 @@ fn no_eligible_seam_message(
     // #11883: the next step leads on its own sentence and the reasons follow
     // as one bullet each, instead of one unwrapped line with the command last.
     // #15615: an open change may sit beside repairable spots outside it, so
-    // its lead scopes "none is ready" to the changed lines.
-    let scope = if change == NoEligibleChange::OpenOnChange {
-        " on your changed lines"
-    } else {
-        ""
-    };
+    // its lead scopes "none is ready" to the changed lines. `continue` prints no
+    // reasons, so no row says that spots elsewhere are ready: whenever the
+    // change decided the outcome, its lead is scoped too (#20589).
+    let decided_by_change = change != NoEligibleChange::Other;
+    let scope =
+        if change == NoEligibleChange::OpenOnChange || (decided_by_change && reasons.is_empty()) {
+            " on your changed lines"
+        } else {
+            ""
+        };
     let mut message = format!(
         "ripr found {total_seams} {noun} in the code under {root}; none is ready for an automatic repair{scope}. {next}"
     );

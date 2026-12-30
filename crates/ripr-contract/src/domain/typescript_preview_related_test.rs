@@ -28,6 +28,17 @@ pub fn typescript_script_preview_related_test(finding: &Finding) -> Option<&Rela
         return None;
     }
     let family = &finding.probe.family;
+    // The class repair repeats the call of the test the producer named, which
+    // may use that test's own names. The file to edit and the file the verify
+    // command runs both come from this row (#22006).
+    if finding
+        .evidence
+        .iter()
+        .any(|line| line.starts_with("typescript_error_class_pin: "))
+        && let Some(row) = related_test_for_typescript_oracle_evidence_ref(finding)
+    {
+        return Some(row);
+    }
     let family_ranked = strongest_family_relevant_related_test(tests, family);
     if let Some(row) = related_test_for_typescript_oracle_evidence_ref(finding)
         && oracle_ref_row_matches_missing_check_family(finding, row, family_ranked)

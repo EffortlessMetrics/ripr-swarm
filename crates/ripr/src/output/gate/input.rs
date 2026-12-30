@@ -1,6 +1,6 @@
 use super::baseline_match::{BaselineIndex, baseline_index_from_value};
 use super::model::*;
-use super::{display_path, read_json_value_with_display, resolve_root_path, string_field};
+use super::{display_path, read_json_value_with_display, string_field};
 use crate::output::gap_decision_ledger::{self, GapRecord};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -28,12 +28,14 @@ impl ConsumedInputHashes {
     /// Bytes-once helper: reads the file and returns the parsed JSON value
     /// together with `sha256:<hex>` of the exact bytes parsed. The caller
     /// records the digest under its own input name.
-    fn read_json_and_record(
-        &self,
-        resolved: &Path,
-        display: &Path,
-    ) -> Result<(Value, String), String> {
-        let bytes = crate::bounded_input::read_regular_bytes(resolved).map_err(|err| {
+    fn read_json_and_record(&self, root: &Path, display: &Path) -> Result<(Value, String), String> {
+        let resolved = contained_input_path(root, display).map_err(|reason| {
+            format!(
+                "read {} failed: it {reason}; then rerun",
+                display_path(display)
+            )
+        })?;
+        let bytes = crate::bounded_input::read_regular_bytes(&resolved).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
                 format!("read {} failed: not found", display_path(display))
             } else {
@@ -52,16 +54,19 @@ impl ConsumedInputHashes {
         Ok((value, digest))
     }
 
-    /// Bytes-once helper for the TOML exception ledger: returns the file
-    /// text for the caller's TOML parse together with `sha256:<hex>` of the
-    /// exact bytes read.
+    /// Bytes-once helper for the TOML ledgers: returns the file text for the
+    /// caller's TOML parse together with `sha256:<hex>` of the exact bytes
+    /// read. A relative path must stay inside the repository root.
     pub(super) fn read_toml_text_and_record(
         &self,
-        resolved: &Path,
+        root: &Path,
+        requested: &Path,
         display: &str,
         flag: &str,
     ) -> Result<(String, String), String> {
-        let bytes = crate::bounded_input::read_regular_bytes(resolved).map_err(|err| {
+        let resolved = contained_input_path(root, requested)
+            .map_err(|reason| format!("{flag} `{display}` {reason}"))?;
+        let bytes = crate::bounded_input::read_regular_bytes(&resolved).map_err(|err| {
             format!(
                 "failed to read {flag} `{display}`: {}",
                 crate::bounded_input::unreadable_input_phrase(
@@ -77,6 +82,65 @@ impl ConsumedInputHashes {
     }
 }
 
+/// Why a gate input path was not read; follows the input's name in messages.
+const OUTSIDE_ROOT: &str = "resolves outside the repository root, so it was not read; keep it as a regular file inside the repository, or pass its absolute path if that outside file is the one you mean";
+
+/// Whether `requested` names a location the caller chose outside `root`: an
+/// absolute path, or a relative one that still starts with `..` once `.` and
+/// `..` are folded lexically.
+fn caller_left_root(requested: &Path) -> bool {
+    use std::path::Component;
+    if requested.is_absolute() {
+        return true;
+    }
+    let mut depth = 0usize;
+    for part in requested.components() {
+        match part {
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(above) => depth = above,
+                None => return true,
+            },
+            Component::Normal(_) => depth += 1,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Where the gate input named by `requested` is read from. A relative path
+/// that stays inside `root` names a repository file, and a committed link
+/// there can point anywhere, so one that resolves outside is refused (#17514).
+/// Every gate input read goes through this.
+pub(super) fn contained_input_path(root: &Path, requested: &Path) -> Result<PathBuf, &'static str> {
+    let resolved = super::resolve_root_path(root, requested);
+    if caller_left_root(requested) {
+        return Ok(resolved);
+    }
+    match (root.canonicalize(), resolved.canonicalize()) {
+        (Ok(root), Ok(path)) if path.starts_with(&root) => Ok(path),
+        (Ok(_), Ok(_)) => Err(OUTSIDE_ROOT),
+        // Missing or unresolvable: the read names the cause.
+        _ => Ok(resolved),
+    }
+}
+
+/// A TOML parse failure as the parser's message plus line and column. The
+/// parser's own rendering adds the offending source line, which this leaves
+/// out (#17514). The message itself can still name a key or value.
+pub(super) fn toml_error_without_excerpt(text: &str, error: &toml::de::Error) -> String {
+    let message = error.message().trim().replace('\n', " ");
+    let Some(before) = error.span().and_then(|span| text.get(..span.start)) else {
+        return message;
+    };
+    let line = before.matches('\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(0, |last| last.chars().count())
+        + 1;
+    format!("{message} (line {line}, column {column})")
+}
+
 pub(super) fn read_labels_impl(
     input: &GateEvaluateInput,
     warnings: &mut Vec<String>,
@@ -89,12 +153,16 @@ pub(super) fn read_labels_impl(
         .cloned()
         .collect::<BTreeSet<_>>();
     if let Some(path) = &input.labels_json {
-        let resolved = resolve_root_path(&input.root, path);
-        match consumed.read_json_and_record(&resolved, path) {
+        match consumed.read_json_and_record(&input.root, path) {
             Ok((value, digest)) => {
                 consumed.labels_json = Some(digest);
-                for label in labels_from_value(&value) {
-                    labels.insert(label);
+                let (read, unread) = labels_from_value(&value);
+                labels.extend(read.into_iter().filter(|label| !label.trim().is_empty()));
+                if let Some(unread) = unread {
+                    warnings.push(format!(
+                        "optional labels_json {} {unread}",
+                        display_path(path)
+                    ));
                 }
             }
             Err(error) => warnings.push(format!(
@@ -115,7 +183,15 @@ pub(super) fn warn_for_optional_json_impl(
     let Some(path) = path else {
         return;
     };
-    if let Err(error) = read_json_value_with_display(&resolve_root_path(root, path), path) {
+    let read = contained_input_path(root, path)
+        .map_err(|reason| {
+            format!(
+                "read {} failed: it {reason}; then rerun",
+                display_path(path)
+            )
+        })
+        .and_then(|resolved| read_json_value_with_display(&resolved, path));
+    if let Err(error) = read {
         warnings.push(format!(
             "optional {name} {} is unavailable: {error}",
             display_path(path)
@@ -132,11 +208,15 @@ pub(super) fn read_gap_ledger_impl(
     owner_opt_outs: &mut Option<Value>,
 ) -> Option<Vec<GapRecord>> {
     let path = input.gap_ledger.as_ref()?;
-    let resolved = resolve_root_path(&input.root, path);
     // Read once: the subject hash is computed from exactly the bytes parsed
     // here, so the receipt cannot bind the decision to other contents
     // (review round 1, #5263).
-    let bytes = match crate::bounded_input::read_regular_bytes(&resolved) {
+    let read = contained_input_path(&input.root, path)
+        .map_err(|reason| format!("it {reason}"))
+        .and_then(|resolved| {
+            crate::bounded_input::read_regular_bytes(&resolved).map_err(|error| error.to_string())
+        });
+    let bytes = match read {
         Ok(bytes) => bytes,
         Err(error) => {
             config_errors.push(format!(
@@ -218,14 +298,28 @@ pub(super) fn read_gap_ledger_impl(
             ));
             return Some(Vec::new());
         }
+        if let Some(error) = unprojected_findings_error(&value, path) {
+            config_errors.push(error);
+            return Some(Vec::new());
+        }
         // #16512: schema authority precedes every record and coverage field.
         // It runs after the typed refusals above, which only ever refuse, so
         // a bounded or partial document (for example `ripr check --json`
         // output, which stamps its own schema) keeps its named repair instead
         // of a misleading "regenerate the ledger" message.
         if let Err(error) = gap_decision_ledger::validate_stamped_gap_ledger_schema(&value) {
+            // A ledger of another version is regenerated by its own command. Any
+            // other stamped document never was a ledger, so it needs the route
+            // to a usable input instead.
+            let is_ledger =
+                value.get("kind").and_then(Value::as_str) == Some("gap_decision_ledger");
+            let problem = if is_ledger {
+                error
+            } else {
+                format!("[unsupported_schema] {}", gap_ledger_source_hint(&text))
+            };
             config_errors.push(format!(
-                "required gap decision ledger input {} is invalid: {error}",
+                "required gap decision ledger input {} is invalid: {problem}",
                 display_path(path)
             ));
             return Some(Vec::new());
@@ -281,7 +375,7 @@ pub(super) fn read_gap_ledger_impl(
         }
         Err(error) => {
             config_errors.push(format!(
-                "required gap decision ledger input {} is invalid: {error}{}",
+                "required gap decision ledger input {} is invalid: {error}; {}",
                 display_path(path),
                 gap_ledger_source_hint(&text),
             ));
@@ -302,23 +396,52 @@ fn baseline_start_hint(mode: &str) -> String {
     )
 }
 
+/// Where a `--gap-ledger` that cannot be gated should go instead. The
+/// `--check-output` route is not offered: it projects no ordinary Rust finding,
+/// so following it turned a blocked change into an empty, passing ledger
+/// (#20554).
+const GATE_PR_ROUTE: &str = "To gate a pull request, run `ripr gate check --base <rev>`, or \
+     pass --pr-guidance target/ripr/review/comments.json (from `ripr review-comments`)";
+
 /// A `--gap-ledger` that is not a gap decision ledger usually is the
 /// repo-exposure report or another full-repo document. Say which input the
 /// gate accepts instead of only the parser's key list (#11206).
 fn gap_ledger_source_hint(text: &str) -> String {
-    let is_repo_exposure = serde_json::from_str::<Value>(text)
-        .ok()
-        .is_some_and(|value| value.get("seams").is_some());
-    let what = if is_repo_exposure {
-        "this file is a repo-exposure report, not a gap decision ledger"
+    let value = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+    let has = |key: &str| value.get(key).is_some_and(Value::is_array);
+    let (what, ledger_route) = if has("seams") {
+        (
+            "this file is a repo-exposure report, not a gap decision ledger",
+            ". `ripr reports gap-ledger --repo-exposure <this file>` builds a ledger \
+             for baseline comparison; its repository-wide records never block",
+        )
+    } else if has("findings") {
+        (
+            "this file is a `ripr check` report, not a gap decision ledger",
+            "",
+        )
     } else {
-        "this file is not a gap decision ledger"
+        ("this file is not a gap decision ledger", "")
     };
-    format!(
-        "; {what}. Build the ledger with `ripr reports gap-ledger --check-output \
-         target/ripr/pr/check.json`, or gate the pull request with --pr-guidance \
-         target/ripr/review/comments.json (from `ripr review-comments`)"
-    )
+    format!("{what}. {GATE_PR_ROUTE}{ledger_route}")
+}
+
+/// A `--check-output` ledger that recorded nothing although the check report had
+/// findings evaluated none of them, so its zero records are not a clean result
+/// (#20554). The producer warns on a `no_records` ledger only in that case.
+fn unprojected_findings_error(value: &Value, path: &Path) -> Option<String> {
+    let text = |pointer: &str| value.pointer(pointer).and_then(Value::as_str);
+    if text("/kind") != Some("gap_decision_ledger")
+        || text("/status") != Some("no_records")
+        || text("/inputs/source_kind") != Some("check_output")
+    {
+        return None;
+    }
+    let warning = value.pointer("/warnings/0").and_then(Value::as_str)?;
+    Some(format!(
+        "required gap decision ledger input {} holds no records although its check report has findings, so it is never a gate input: {warning}. {GATE_PR_ROUTE}",
+        display_path(path)
+    ))
 }
 
 /// #9599: the disclosed corpus, production membership and non-Rust analysis
@@ -353,8 +476,7 @@ pub(super) fn read_recommendation_calibration_impl(
     let Some(path) = &input.recommendation_calibration else {
         return index;
     };
-    let resolved = resolve_root_path(&input.root, path);
-    let value = match consumed.read_json_and_record(&resolved, path) {
+    let value = match consumed.read_json_and_record(&input.root, path) {
         Ok((v, digest)) => {
             consumed.recommendation_calibration = Some(digest);
             v
@@ -400,13 +522,13 @@ pub(super) fn read_mutation_calibration_impl(
     let Some(path) = &input.mutation_calibration else {
         return index;
     };
-    let resolved = resolve_root_path(&input.root, path);
-    let calibration = consumed
-        .read_json_and_record(&resolved, path)
-        .and_then(|(value, digest)| {
-            crate::output::mutation_calibration::check_calibration_context_shape(&value)?;
-            Ok((value, digest))
-        });
+    let calibration =
+        consumed
+            .read_json_and_record(&input.root, path)
+            .and_then(|(value, digest)| {
+                crate::output::mutation_calibration::check_calibration_context_shape(&value)?;
+                Ok((value, digest))
+            });
     let (value, digest) = match calibration {
         Ok(calibration) => calibration,
         Err(error) => {
@@ -494,8 +616,7 @@ pub(super) fn read_baseline_impl(
     let Some(path) = &input.baseline else {
         return BaselineIndex::default();
     };
-    let resolved = resolve_root_path(&input.root, path);
-    match consumed.read_json_and_record(&resolved, path) {
+    match consumed.read_json_and_record(&input.root, path) {
         Ok((value, digest)) => {
             consumed.baseline = Some(digest);
             // #5203: a baseline built from a findings-bounded run is a
@@ -564,29 +685,44 @@ pub(super) fn read_baseline_impl(
     }
 }
 
-fn labels_from_value(value: &Value) -> Vec<String> {
-    value
+/// Labels a `--labels-json` document names, plus a warning when part of it
+/// was not read (#21198).
+///
+/// The document is an array of labels, or an object with a `labels` array.
+/// Each label is a string, or an object with a string `name`: the shape
+/// `gh pr view --json labels` and the GitHub REST pull request object use.
+/// Before, only strings were read, so `[{"name":"ripr-waive"}]` loaded as no
+/// labels with no warning and the gate blocked a waived pull request for a
+/// "missing" label the file contained.
+fn labels_from_value(value: &Value) -> (Vec<String>, Option<&'static str>) {
+    let Some(entries) = value
         .as_array()
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(Value::as_str)
-                .map(ToOwned::to_owned)
-                .collect()
-        })
-        .unwrap_or_else(|| {
-            value
-                .get("labels")
-                .and_then(Value::as_array)
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default()
-        })
+        .or_else(|| value.get("labels").and_then(Value::as_array))
+    else {
+        return (
+            Vec::new(),
+            Some(
+                "is neither a JSON array of labels nor an object with a `labels` array, so no label was read from it",
+            ),
+        );
+    };
+    let mut labels = Vec::new();
+    let mut unread = false;
+    for entry in entries {
+        match entry
+            .as_str()
+            .or_else(|| entry.get("name").and_then(Value::as_str))
+        {
+            Some(label) => labels.push(label.to_owned()),
+            None => unread = true,
+        }
+    }
+    (
+        labels,
+        unread.then_some(
+            "has a label entry that is neither a string nor an object with a string `name`; that entry was ignored",
+        ),
+    )
 }
 fn recommendation_confidence_effect(outcome: Option<&str>) -> &'static str {
     match outcome {
