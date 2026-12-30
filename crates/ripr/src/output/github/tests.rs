@@ -125,6 +125,7 @@ fn revisions(working_tree: bool) -> crate::analysis::AnalyzedRevisions {
         loaded_diff_origin: None,
         head_commit: Some("5d6e7f8a9b0c".to_string()),
         working_tree,
+        ..Default::default()
     }
 }
 
