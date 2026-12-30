@@ -554,14 +554,33 @@ fn a_tail_if_else_chain_reads_as_guards_and_a_tail() {
     }
 }
 
+/// [`super::exact_err_pin_skips_changed_return`] without a closed change.
+fn err_pin_skips(
+    owner_body: &str,
+    changed_line_in_body: usize,
+    changed_exit_expression: &str,
+    name: &str,
+    call: &str,
+    expected: &str,
+    sole_integer_parameter: Option<&str>,
+) -> bool {
+    let site = super::super::owner_pin::SameVariantExactErrPinSite {
+        owner_body,
+        changed_line_in_body,
+        changed_exit_expression,
+        name,
+        sole_integer_parameter,
+    };
+    super::exact_err_pin_skips_changed_return(&site, call, expected, None)
+}
+
 #[test]
 fn built_receiver_changed_line_index_finds_the_guard() {
-    use super::exact_err_pin_skips_changed_return;
     let owner = "    pub fn check(&self, x: i32) -> Result<i32, E> {\n        if x == 98 {\n            return Err(E::Bad);\n        }\n        if x == 2 {\n            return Err(E::Bad);\n        }\n        Ok(x)\n    }";
     // Second same-variant exit: changed line is the guard opening (see
     // `an_err_pin_at_another_exit_is_not_credited` for the same shape).
     const CHANGED_LINE: usize = 4;
-    assert!(exact_err_pin_skips_changed_return(
+    assert!(err_pin_skips(
         owner,
         CHANGED_LINE,
         "return Err(E::Bad);",
@@ -569,9 +588,8 @@ fn built_receiver_changed_line_index_finds_the_guard() {
         "P::default().check(98)",
         "Err(E::Bad)",
         Some("x"),
-        None,
     ));
-    assert!(!exact_err_pin_skips_changed_return(
+    assert!(!err_pin_skips(
         owner,
         2,
         "return Err(E::Bad);",
@@ -579,25 +597,22 @@ fn built_receiver_changed_line_index_finds_the_guard() {
         "P::default().check(98)",
         "Err(E::Bad)",
         Some("x"),
-        None,
     ));
 }
 
 #[test]
 fn forward_lib_skips_with_probe_expression_spelling() {
-    use super::exact_err_pin_skips_changed_return;
     let owner = "pub fn check(x: i32) -> Result<i32, E> {\n    if x == 98 {\n        return Err(E::Bad);\n    }\n    if x == 2 {\n        return Err(E::Bad);\n    }\n    Ok(x)\n}";
     const CHANGED_LINE: usize = 5;
     for expr in ["return Err(E::Bad);", "Err(E::Bad)", "E::Bad"] {
         assert!(
-            exact_err_pin_skips_changed_return(
+            err_pin_skips(
                 owner,
                 CHANGED_LINE,
                 expr,
                 "check",
                 "check(98)",
                 "Err(E::Bad)",
-                None,
                 None,
             ),
             "expr={expr:?}"
@@ -644,9 +659,8 @@ fn tail_if_arm_exact_pin_is_not_withheld() -> Result<(), String> {
 #[test]
 fn else_if_final_arm_exact_pin_is_not_withheld() -> Result<(), String> {
     use super::ClosedChange;
-    use super::exact_err_pin_skips_changed_return;
     let after = "pub fn check(count: u32) -> Result<u32, OrderError> {\n    if count > 9 {\n        Ok(9)\n    } else if count > 3 {\n        Ok(count)\n    } else {\n        Err(OrderError::TooFew(2))\n    }\n}";
-    assert!(!exact_err_pin_skips_changed_return(
+    assert!(!err_pin_skips(
         after,
         6,
         "Err(OrderError::TooFew(2))",
@@ -654,7 +668,6 @@ fn else_if_final_arm_exact_pin_is_not_withheld() -> Result<(), String> {
         "check(1)",
         "Err(OrderError::TooFew(2))",
         Some("count"),
-        None,
     ));
     let change = ClosedChange::read(after, "check", 6, "        Err(OrderError::TooFew(1))")
         .ok_or("the changed owner is not read")?;
@@ -666,9 +679,8 @@ fn else_if_final_arm_exact_pin_is_not_withheld() -> Result<(), String> {
 
 #[test]
 fn an_err_pin_at_another_exit_is_not_credited() {
-    use super::exact_err_pin_skips_changed_return;
     let owner = "fn check(&self, x: i32) -> Result<i32, E> {\n    if x == 98 {\n        return Err(E::Bad);\n    }\n    if x == 2 {\n        return Err(E::Bad);\n    }\n    Ok(x)\n}";
-    assert!(exact_err_pin_skips_changed_return(
+    assert!(err_pin_skips(
         owner,
         4,
         "return Err(E::Bad);",
@@ -676,9 +688,8 @@ fn an_err_pin_at_another_exit_is_not_credited() {
         "P::default().check(98)",
         "Err(E::Bad)",
         Some("x"),
-        None,
     ));
-    assert!(!exact_err_pin_skips_changed_return(
+    assert!(!err_pin_skips(
         owner,
         4,
         "return Err(E::Bad);",
@@ -686,16 +697,14 @@ fn an_err_pin_at_another_exit_is_not_credited() {
         "check(2)",
         "Err(E::Bad)",
         Some("x"),
-        None,
     ));
 }
 
 #[test]
 fn unrelated_guard_name_does_not_falsely_withhold() {
-    use super::exact_err_pin_skips_changed_return;
     let owner = "pub fn check(x: i32) -> Result<i32, E> {\n    if other == 98 {\n        return Err(E::Bad);\n    }\n    if x == 2 {\n        return Err(E::Bad);\n    }\n    Ok(x)\n}";
     const CHANGED_LINE: usize = 5;
-    assert!(!exact_err_pin_skips_changed_return(
+    assert!(!err_pin_skips(
         owner,
         CHANGED_LINE,
         "return Err(E::Bad);",
@@ -703,24 +712,21 @@ fn unrelated_guard_name_does_not_falsely_withhold() {
         "check(98)",
         "Err(E::Bad)",
         None,
-        None,
     ));
 }
 
 #[test]
 fn substring_owner_name_does_not_match_recheck() {
-    use super::exact_err_pin_skips_changed_return;
     use super::integer_call_arguments_at_name;
     let owner = "pub fn check(x: i32) -> Result<i32, E> {\n    if x == 98 {\n        return Err(E::Bad);\n    }\n    Ok(x)\n}";
     assert_eq!(integer_call_arguments_at_name("recheck(98)", "check"), None);
-    assert!(!exact_err_pin_skips_changed_return(
+    assert!(!err_pin_skips(
         owner,
         1,
         "return Err(E::Bad);",
         "check",
         "recheck(98)",
         "Err(E::Bad)",
-        None,
         None,
     ));
 }

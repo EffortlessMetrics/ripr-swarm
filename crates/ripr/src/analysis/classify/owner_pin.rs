@@ -9691,13 +9691,15 @@ impl OwnerReturnPin {
             .any(|candidate| {
                 let call = self.closed_call_text(&candidate).trim_end_matches(".await");
                 super::owner_value::exact_err_pin_skips_changed_return(
-                    &self.owner_body,
-                    self.changed_line_in_body,
-                    &self.changed_exit_expression,
-                    &self.name,
+                    &SameVariantExactErrPinSite {
+                        owner_body: &self.owner_body,
+                        changed_line_in_body: self.changed_line_in_body,
+                        changed_exit_expression: &self.changed_exit_expression,
+                        name: &self.name,
+                        sole_integer_parameter: None,
+                    },
                     call,
                     expected,
-                    None,
                     self.closed_owner.as_ref(),
                 )
             })
@@ -12973,13 +12975,9 @@ pub(in crate::analysis) fn withhold_same_variant_exact_err_pin(
         }
         texts.iter().any(|candidate| {
             super::owner_value::exact_err_pin_skips_changed_return(
-                site.owner_body,
-                site.changed_line_in_body,
-                site.changed_exit_expression,
-                site.name,
+                &site,
                 candidate,
                 &expected,
-                site.sole_integer_parameter,
                 effective_closed,
             )
         })

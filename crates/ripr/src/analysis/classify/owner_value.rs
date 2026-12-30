@@ -3133,21 +3133,24 @@ pub(super) fn integer_call_arguments_at_name(call: &str, name: &str) -> Option<V
 /// Whether an exact `Err(..)` pin names a variant both versions already return
 /// from another exit at this call (#22209).
 pub(in crate::analysis) fn exact_err_pin_skips_changed_return(
-    owner_body: &str,
-    changed_line_in_body: usize,
-    changed_exit_expression: &str,
-    name: &str,
+    site: &super::owner_pin::SameVariantExactErrPinSite<'_>,
     call: &str,
     expected: &str,
-    sole_parameter: Option<&str>,
     closed: Option<&ClosedChange>,
 ) -> bool {
+    let super::owner_pin::SameVariantExactErrPinSite {
+        owner_body,
+        changed_line_in_body,
+        changed_exit_expression,
+        name,
+        sole_integer_parameter,
+    } = *site;
     if let Some(change) = closed
         && change.err_pin_misses_changed_exit(name, call, expected)
     {
         return true;
     }
-    let Some(parameter) = sole_parameter.map(str::to_string).or_else(|| {
+    let Some(parameter) = sole_integer_parameter.map(str::to_string).or_else(|| {
         ClosedOwner::read(owner_body, name)
             .filter(|owner| owner.parameters.len() == 1)
             .and_then(|owner| owner.parameters.first().cloned())
@@ -3307,13 +3310,12 @@ fn literal_guard_block_encloses_line(
     if guard_index > changed_line {
         return false;
     }
-    let guard_line = lines[guard_index];
-    let Some(open_at) = guard_line.find('{') else {
+    let Some(open_at) = lines[guard_index].find('{') else {
         return false;
     };
     let mut depth = 0i64;
-    for line_index in guard_index..=changed_line {
-        let line = lines[line_index];
+    let block = lines.iter().enumerate().skip(guard_index);
+    for (line_index, line) in block.take_while(|(index, _)| *index <= changed_line) {
         let segment = if line_index == guard_index {
             &line[open_at..]
         } else {
