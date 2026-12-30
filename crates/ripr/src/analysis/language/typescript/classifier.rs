@@ -14832,6 +14832,7 @@ fn classify_resolved_owner_once(
         && !related_candidates.is_empty();
     if prototype_written_unknown {
         verdict.class = ExposureClass::StaticUnknown;
+        verdict.observe_state = StageState::Unknown;
         verdict.discriminate_state = StageState::Unknown;
         verdict.missing = vec![no_static_path_missing(owner)];
         verdict.input_not_shown = true;
