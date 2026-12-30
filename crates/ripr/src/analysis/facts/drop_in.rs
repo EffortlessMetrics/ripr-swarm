@@ -100,6 +100,81 @@ const AUDITED_VALUE_MACRO_VERSIONS: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
+/// #21534 `#[macro_use] extern crate` audit table: `(source crate name,
+/// Cargo.lock package name, audited versions)` for registry crates whose
+/// published source was read and found to `#[macro_export]` no macro named
+/// like a trusted one (`assert_eq!`, `vec!`, `format!`, ..). `#[macro_use]`
+/// imports only `#[macro_export]` macros, so `#[macro_use] extern crate
+/// anyhow;` at one of these versions cannot rebind a trusted assertion name.
+/// The re-exports `anyhow` and `log` keep in private modules (`core::concat`,
+/// `std::format_args`, ..) are the standard macros and are not imported by
+/// `#[macro_use]`. The trust is these exact versions, kept apart from the
+/// other tables because they audit a different property: to audit a new
+/// release, list its `macro_rules!` items under `#[macro_export]` and append
+/// its version here only when none is a trusted name.
+const AUDITED_MACRO_USE_VERSIONS: &[(&str, &str, &[&str])] = &[
+    (
+        "anyhow",
+        "anyhow",
+        &[
+            "1.0.100", "1.0.101", "1.0.102", "1.0.103", "1.0.104", "1.0.105",
+        ],
+    ),
+    (
+        "doc_comment",
+        "doc-comment",
+        &["0.3.1", "0.3.2", "0.3.3", "0.3.4"],
+    ),
+    ("lazy_static", "lazy_static", &["1.4.0", "1.5.0", "1.5.1"]),
+    (
+        "log",
+        "log",
+        &[
+            "0.4.29", "0.4.30", "0.4.31", "0.4.32", "0.4.33", "0.4.34", "0.4.35",
+        ],
+    ),
+    (
+        "serde",
+        "serde",
+        &["1.0.225", "1.0.226", "1.0.227", "1.0.228", "1.0.230"],
+    ),
+];
+
+/// The key a binding scan passes to its verification callback for a
+/// `#[macro_use] extern crate <name>;` (#21534). Like
+/// [`ALLOC_MACRO_IMPORT_ROOT`] it holds `::`, so no manifest can claim it;
+/// [`DropInManifests::verified_root`] answers it with the plain registry
+/// proof and a locked version from [`AUDITED_MACRO_USE_VERSIONS`] only.
+pub(crate) fn macro_use_exports_key(krate: &str) -> Option<String> {
+    AUDITED_MACRO_USE_VERSIONS
+        .iter()
+        .any(|(name, _, _)| *name == krate)
+        .then(|| format!("{krate}{MACRO_USE_EXPORTS_SUFFIX}"))
+}
+
+const MACRO_USE_EXPORTS_SUFFIX: &str = "::<macro_use exports>";
+
+/// Whether a locked version of `krate` from `table` is present and satisfies
+/// every manifest requirement. A crate with no row in `table` is unaudited.
+fn version_locked_in(
+    table: &[(&str, &str, &[&str])],
+    directory: &Path,
+    krate: &str,
+    requirements: &[String],
+) -> bool {
+    table
+        .iter()
+        .find(|(name, _, _)| *name == krate)
+        .is_some_and(|(_, lock_name, versions)| {
+            crate::analysis::workspace::locked_audited_version(directory, lock_name, versions)
+                .is_some_and(|locked| {
+                    requirements
+                        .iter()
+                        .all(|requirement| requirement::satisfies(requirement, &locked))
+                })
+        })
+}
+
 /// The source crate names with an audit row, for the cross-check against the
 /// trusted prelude globs in `syntax/owner_pin.rs`.
 #[cfg(test)]
@@ -273,12 +348,47 @@ impl DropInManifests {
         verdict
     }
 
+    /// Whether `krate`, named by a `#[macro_use] extern crate` in `file`, is
+    /// the plain registry package at a version whose exported macros were
+    /// audited ([`AUDITED_MACRO_USE_VERSIONS`]). Only that table answers: an
+    /// audit row of another table never stands in for this one.
+    fn verified_macro_use_exports(&self, file: &Path, krate: &str) -> bool {
+        let Some(root) = self.root() else {
+            return false;
+        };
+        let file = root.join(file);
+        let Some(directory) = file.parent() else {
+            return false;
+        };
+        let key = (
+            directory.to_path_buf(),
+            format!("{krate}{MACRO_USE_EXPORTS_SUFFIX}"),
+        );
+        if let Some(verdict) = self
+            .verdicts
+            .lock()
+            .ok()
+            .and_then(|verdicts| verdicts.get(&key).copied())
+        {
+            return verdict;
+        }
+        let verdict = verify(root, directory, krate).is_some_and(|requirements| {
+            version_locked_in(AUDITED_MACRO_USE_VERSIONS, directory, krate, &requirements)
+        });
+        if let Ok(mut verdicts) = self.verdicts.lock() {
+            verdicts.insert(key, verdict);
+        }
+        verdict
+    }
+
     /// [`Self::verified`] for a crate-qualified or glob root, routing the
     /// standard roots (`std`, `core`, `alloc`) to their own proof; plain
     /// `alloc` has none and stays unverified, and only the
     /// [`ALLOC_MACRO_IMPORT_ROOT`] key gets the `alloc` declaration proof.
     pub(crate) fn verified_root(&self, file: &Path, krate: &str) -> bool {
-        if krate == ALLOC_MACRO_IMPORT_ROOT {
+        if let Some(name) = krate.strip_suffix(MACRO_USE_EXPORTS_SUFFIX) {
+            self.verified_macro_use_exports(file, name)
+        } else if krate == ALLOC_MACRO_IMPORT_ROOT {
             self.unbound_standard_macro_root(file, "alloc")
         } else if matches!(krate, "std" | "core" | "alloc") {
             self.unbound_standard_root(file, krate)

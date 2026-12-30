@@ -1930,7 +1930,24 @@ fn macro_binding_sites_in_tree(
                         let name = name.trim_start_matches("r#");
                         matches!(name, "std" | "core") && drop_in_verified(name)
                     });
-                if standard_extern_crate {
+                // #21534: a registry crate whose exported macros were audited
+                // (`#[macro_use] extern crate anyhow;`) exports no trusted name,
+                // so it cannot rebind one. The manifest and lock must prove the
+                // package and an audited version; a renamed or attributed
+                // import keeps the refusal.
+                let audited_extern_crate = attr
+                    .syntax()
+                    .parent()
+                    .and_then(ast::ExternCrate::cast)
+                    .filter(|krate| krate.rename().is_none() && krate.attrs().count() == 1)
+                    .and_then(|krate| krate.name_ref())
+                    .and_then(|name| {
+                        crate::analysis::facts::drop_in::macro_use_exports_key(
+                            name.text().trim_start_matches("r#"),
+                        )
+                    })
+                    .is_some_and(|key| drop_in_verified(&key));
+                if standard_extern_crate || audited_extern_crate {
                     continue;
                 }
                 if !resolved {
