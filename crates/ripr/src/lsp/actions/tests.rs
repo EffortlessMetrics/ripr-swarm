@@ -1016,11 +1016,7 @@ fn typescript_repair_instructions_escape_hostile_line_breaks_in_packet_fields() 
         "target_test": "discount applies",
         "verify_command": "npm test",
     });
-    let path_text = typescript_repair_instructions(
-        root,
-        &path_packet,
-        path_packet["verify_command"].as_str().unwrap(),
-    );
+    let path_text = typescript_repair_instructions(root, &path_packet, "npm test");
     assert_eq!(
         typescript_repair_instruction_verify_lines(&path_text),
         vec!["Verify: npm test"]
@@ -1049,8 +1045,7 @@ fn typescript_repair_instructions_leave_clean_single_line_packet_fields_unchange
         "verify_command": "npm test -- discount",
         "receipt_command": "ripr agent receipt --json",
     });
-    let verify = packet["verify_command"].as_str().unwrap();
-    let text = typescript_repair_instructions(root, &packet, verify);
+    let text = typescript_repair_instructions(root, &packet, "npm test -- discount");
     assert_eq!(
         typescript_repair_instruction_verify_lines(&text),
         vec!["Verify: npm test -- discount"]
