@@ -64,6 +64,7 @@ test = [
   { name = "call_budget_slice_positive", path = "tests/call_budget_slice_positive.rs", test = false },
   { name = "call_built_input_owner_call_site", path = "tests/call_built_input_owner_call_site.rs", test = false },
   { name = "caller_loop_selector_limit", path = "tests/caller_loop_selector_limit.rs", test = false },
+  { name = "caller_tested_elsewhere_20956", path = "tests/caller_tested_elsewhere_20956.rs", test = false },
   { name = "capabilities_command", path = "tests/capabilities_command.rs", test = false },
   { name = "capped_findings_review_scope", path = "tests/capped_findings_review_scope.rs", test = false },
   { name = "causal_delta_fixture", path = "tests/causal_delta_fixture.rs", test = false },
