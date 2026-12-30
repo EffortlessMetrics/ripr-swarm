@@ -249,10 +249,7 @@ fn the_integer_reading_does_not_widen() {
 #[test]
 fn read_ints_continues_when_subset_return_label_is_none() {
     let source = "pub fn f(a: u32) -> Result<u32, String> {\n    if a == 0 {\n        return Ok(1);\n    }\n    Ok(a)\n}\n";
-    assert!(
-        ClosedOwner::read_ints(source, "f")
-            .is_some_and(|owner| owner.returns.is_none())
-    );
+    assert!(ClosedOwner::read_ints(source, "f").is_some_and(|owner| owner.returns.is_none()));
 }
 
 /// The `&str` lexer reads only a plain string whose text is its value, and

@@ -890,6 +890,11 @@ impl<'a> Parser<'a> {
                 if !self.eat_sym("(") {
                     return None;
                 }
+                let payload_at = self.at;
+                if self.eat_sym("(") && self.eat_sym(")") && self.eat_sym(")") {
+                    return Some(Ret::Err);
+                }
+                self.at = payload_at;
                 self.expr()?;
                 return self.eat_sym(")").then_some(Ret::Err);
             }
@@ -1040,13 +1045,9 @@ impl ClosedOwner {
         }
         let return_text = masked.get(..open)?.trim().split("->").nth(1)?.trim();
         let returns = Self::int_subset_return_type(return_text);
-        let compact_return: String = return_text
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        let generic_result_err = selected_err.is_none()
-            && returns.is_none()
-            && compact_return.starts_with("Result<");
+        let compact_return: String = return_text.chars().filter(|c| !c.is_whitespace()).collect();
+        let generic_result_err =
+            selected_err.is_none() && returns.is_none() && compact_return.starts_with("Result<");
         let body = lex_range(&masked_full, Some(&source), item + open + 1..item + close)?;
         let mut parser = Parser {
             tokens: &body,
