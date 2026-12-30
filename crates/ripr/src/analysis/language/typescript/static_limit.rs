@@ -120,8 +120,9 @@ pub(crate) fn conditional_assertion_credit_limitation(
 
 /// Build the `typescript_conditional_assertion_withheld` named limitation from
 /// one site whose assertions the collector withheld (#17987): an `if`,
-/// early `return` or `switch` on the process environment, or a loop over an
-/// empty array literal (`environment_gate`).
+/// early `return` or `switch` on the process environment, a `return` on
+/// something else outside the test (#23010), or a loop over an empty array
+/// literal (`environment_gate`).
 ///
 /// Fail-closed: the assertions earn no credit, so a finding that consults the
 /// test can read `weakly_exposed` where an unconditional assertion would have
@@ -129,11 +130,19 @@ pub(crate) fn conditional_assertion_credit_limitation(
 pub(crate) fn conditional_assertion_withheld_limitation(
     gap: &TypeScriptConditionalCreditGap,
 ) -> TypeScriptNamedLimitation {
+    // A loop over an empty literal is named in words, not by its condition.
+    let why = if super::environment_gate::reads_environment(&gap.condition)
+        || gap.condition == super::environment_gate::EMPTY_LOOP
+    {
+        "depends on the process environment or never runs"
+    } else {
+        "reads nothing the test set up, such as a clock or a call on fixed values"
+    };
     TypeScriptNamedLimitation {
         name: "typescript_conditional_assertion_withheld",
         sample_source: format!("{}:{}", normalized_path(&gap.file), gap.sample_line),
         why_not_actionable: format!(
-            "the recognized test file `{}` holds an assertion under `{condition}`, which depends on the process environment or never runs; static analysis cannot tell that the assertion executes, so it earns no credit",
+            "the recognized test file `{}` holds an assertion under `{condition}`, which {why}; static analysis cannot tell that the assertion executes, so it earns no credit",
             normalized_path(&gap.file),
             condition = gap.condition,
         ),
