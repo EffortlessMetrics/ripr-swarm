@@ -124,6 +124,9 @@ pub(in crate::analysis::language::python) struct ProjectNameIndex {
     /// under a directory [`owner_module_paths`] does not treat as an import
     /// root (#17879).
     files_by_name_tail: BTreeMap<String, Vec<(PathBuf, String)>>,
+    /// Every file by the last segment of its repository-relative dotted path,
+    /// to find what else may answer to a package's bare name (#22751).
+    files_by_last_name: BTreeMap<String, Vec<PathBuf>>,
     installable_cache: BTreeMap<PathBuf, bool>,
 }
 
@@ -140,6 +143,7 @@ impl ProjectNameIndex {
             files_by_any_name: BTreeMap::new(),
             files_by_repo_name: BTreeMap::new(),
             files_by_name_tail: BTreeMap::new(),
+            files_by_last_name: BTreeMap::new(),
             installable_cache: BTreeMap::new(),
         };
         for file in source_files {
@@ -153,6 +157,15 @@ impl ProjectNameIndex {
                 index
                     .files_by_repo_name
                     .entry(module)
+                    .or_default()
+                    .push(file.clone());
+            }
+            if let Some(full) = owner_module_paths(file).into_iter().next()
+                && let Some(last) = full.rsplit('.').next()
+            {
+                index
+                    .files_by_last_name
+                    .entry(last.to_string())
                     .or_default()
                     .push(file.clone());
             }
@@ -282,11 +295,26 @@ impl ProjectNameIndex {
         })
     }
 
+    /// Whether `file` is the `__init__.py` of the package `name`, and nothing
+    /// outside that package's directory has the name (#22751): a module file
+    /// or a package of the name anywhere may be the one an import loads. A
+    /// `tests` package is not what a project installs.
+    fn is_only_package_named(&self, file: &Path, name: &str) -> bool {
+        file.file_name().is_some_and(|last| last == "__init__.py")
+            && !matches!(name, "src" | "test" | "tests")
+            && file.parent().is_some_and(|package| {
+                self.files_by_last_name
+                    .get(name)
+                    .is_none_or(|files| files.iter().all(|other| other.starts_with(package)))
+            })
+    }
+
     /// Whether `module`, a project-relative name of `file` in the project
     /// `root`, is an installed package name a test of any project imports the
     /// owner by (#17534): a dotted name (`liba.mathx`, never a bare `core`)
-    /// of an installable project, that no other workspace file produces under
-    /// any root. A test in another project that imports it loads this file
+    /// of an installable project, or the name of a package directory at its
+    /// root (`liba`, [`Self::is_only_package_named`]), that no other workspace
+    /// file produces under any root. A test in another project that imports it loads this file
     /// once the owner's project is installed; nothing else answers to it.
     ///
     /// "Any root" includes a directory only a test run puts on `sys.path`
@@ -303,7 +331,9 @@ impl ProjectNameIndex {
         rival_roots: &[PathBuf],
         is_present: &mut impl FnMut(&Path) -> bool,
     ) -> bool {
-        if !rival_roots.is_empty() || !module.contains('.') {
+        if !rival_roots.is_empty()
+            || !(module.contains('.') || self.is_only_package_named(file, module))
+        {
             return false;
         }
         let file = normalized_path(file);

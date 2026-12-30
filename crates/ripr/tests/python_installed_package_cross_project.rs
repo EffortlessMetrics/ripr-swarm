@@ -190,3 +190,80 @@ fn a_test_of_its_own_projects_differently_named_module_is_not_related() -> Resul
     }
     Ok(())
 }
+
+const PLAN: &str = "class Plan:\n    def scale(self, n):\n        return n + 2\n\n\ndef scale(n):\n    return n + 2\n";
+
+/// The class of one changed line of `libs/a/liba/mathx.py`, whose names
+/// `libs/a/liba/__init__.py` re-exports.
+fn reexported(label: &str, line: usize, extra: &[(&str, &str)]) -> Result<Vec<String>, String> {
+    let mut files = vec![
+        ("libs/a/pyproject.toml", PROJECT),
+        (
+            "libs/a/liba/__init__.py",
+            "from .mathx import Plan, scale\n",
+        ),
+        ("libs/a/liba/mathx.py", PLAN),
+        ("libs/b/pyproject.toml", PROJECT),
+    ];
+    files.extend_from_slice(extra);
+    let root = workspace(label, &files)?;
+    let indent = if line == 3 { "        " } else { "    " };
+    classes(
+        &root,
+        &format!(
+            "diff --git a/libs/a/liba/mathx.py b/libs/a/liba/mathx.py\n--- a/libs/a/liba/mathx.py\n+++ b/libs/a/liba/mathx.py\n@@ -{line} +{line} @@\n-{indent}return n + 1\n+{indent}return n + 2\n"
+        ),
+    )
+}
+
+const FUNCTION_TEST: (&str, &str) = (
+    "libs/b/tests/test_b.py",
+    "from liba import scale\n\n\ndef test_scale():\n    assert scale(1) == 3\n",
+);
+const METHOD_TEST: (&str, &str) = (
+    "libs/b/tests/test_b.py",
+    "from liba import Plan\n\n\ndef test_scale():\n    plan = Plan()\n    assert plan.scale(1) == 3\n",
+);
+
+#[test]
+fn a_sibling_project_test_through_the_packages_reexport_is_credited() -> Result<(), String> {
+    // #22751: `liba` is the installed name of `libs/a/liba/`.
+    let inner = ("libs/a/liba/liba.py", "");
+    for (label, line, extra) in [
+        ("function", 7, vec![FUNCTION_TEST]),
+        ("method", 3, vec![METHOD_TEST]),
+        ("inner-module", 7, vec![FUNCTION_TEST, inner]),
+    ] {
+        let found = reexported(label, line, &extra)?;
+        if found != ["exposed"] {
+            return Err(format!(
+                "{label}: expected one exposed finding, got {found:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_package_name_something_else_answers_to_gives_no_credit() -> Result<(), String> {
+    for (label, rival) in [
+        (
+            "own-module",
+            ("libs/b/liba.py", "def scale(n):\n    return n + 2\n"),
+        ),
+        (
+            "path-entry",
+            (
+                "libs/b/lib/liba/__init__.py",
+                "def scale(n):\n    return n + 2\n",
+            ),
+        ),
+        ("third-project", ("tools/x/liba.py", "scale = None\n")),
+    ] {
+        let found = reexported(label, 7, &[FUNCTION_TEST, rival])?;
+        if found.iter().any(|class| class == "exposed") {
+            return Err(format!("{label}: credited {found:?}"));
+        }
+    }
+    Ok(())
+}
