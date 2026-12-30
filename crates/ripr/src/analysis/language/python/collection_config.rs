@@ -1032,10 +1032,6 @@ fn inifile_matches_by_presence(name: &str) -> bool {
     )
 }
 
-fn read_directory_configs(root: &Path, dir: &Path) -> Vec<IniRules> {
-    directory_inifile(root, dir).1
-}
-
 fn directory_inifile(root: &Path, dir: &Path) -> (bool, Vec<IniRules>) {
     match select_directory_inifile(root, dir) {
         ConfigCandidate::Absent => (false, Vec::new()),
