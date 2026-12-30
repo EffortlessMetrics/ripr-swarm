@@ -476,7 +476,6 @@ mod property_read;
 mod raised_local;
 mod raised_message;
 mod reexports;
-mod reindented_lines;
 mod related_tests;
 mod replaced_checks;
 mod repo;
@@ -544,8 +543,7 @@ use related_tests::{
 use related_tests::{
     assertion_calls_method_only_on_foreign_receiver, first_parenthesized_string_argument,
     import_source_module_matches_owner, strong_test_calls_owner_method_on_bound_receiver,
-    strong_test_imports_owner_from_module,
-    strong_tests_import_only_rival_modules,
+    strong_test_imports_owner_from_module, strong_tests_import_only_rival_modules,
 };
 #[cfg(test)]
 use sink_alignment::strong_oracle_observes_owner;
@@ -3475,20 +3473,6 @@ impl PythonAdapter {
                 );
                 publish_production_finding(&mut findings, finding);
             }
-            // #21333: a line the diff only re-indented is not the change.
-            if let (Some(new_source), Some(old_source)) = (
-                workspace_read.sources.get(&changed.path),
-                old_source.as_deref(),
-            ) {
-                reindented_lines::drop_reindented_line_findings(
-                    changed,
-                    new_source,
-                    old_source,
-                    &counterparts,
-                    &mut findings,
-                    file_start,
-                );
-            }
         }
         new_function_test::place_each(
             &mut findings,
@@ -3757,9 +3741,6 @@ mod literal_fixture_tests;
 
 #[cfg(test)]
 mod param_fixture_tests;
-
-#[cfg(test)]
-mod case_keywords_tests;
 
 #[cfg(test)]
 mod dunder_class_method_relation_tests;
