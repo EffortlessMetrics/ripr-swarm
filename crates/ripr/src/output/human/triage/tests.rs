@@ -1275,6 +1275,7 @@ fn scope_missing_names_the_probed_base_candidate_when_base_is_head() -> Result<(
         loaded_diff_origin: None,
         head_commit: Some("abc".to_string()),
         working_tree: false,
+        ..Default::default()
     });
     let triage = HumanTriage {
         state: HumanTriageState::MissingScope,

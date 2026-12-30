@@ -3621,7 +3621,17 @@ plain form in seven places:
    old and new threshold put on opposite sides of the comparison (`20`), and
    the expected value is one of the two arms. An argument outside that
    interval, an expected value equal to neither arm, a wrapped call and
-   equal arms keep the old reading.
+   equal arms keep the old reading. A `return` or `throw` inside a loop above
+   the conditional, or between that loop and the conditional
+   (`hit = true; break;` and then `if (hit) return 400;`), may end the call
+   first (#21365), so neither this rule nor the changed arm above credits the
+   call then, unless the expected value is a constant that exit cannot give
+   (`return 400` above, `900` expected). An exit whose value the text does
+   not show, a `throw` in an owner with a `catch`, and a `break` or
+   `continue` to a label whose statement holds the changed line may give any
+   value. The same holds for a string
+   argument whose length equals the number a changed `.length` comparison
+   names.
 5. A message that is one template literal with interpolations (`not a
    count: ${text}` becoming `not a number: ${text}`, the same expressions
    in both) is read as fixed text around holes. An anchored `toThrow`
@@ -5693,6 +5703,43 @@ statements); an explicit admitted no-op replacement can bypass the original
 body check, but cannot supply a missing method. This does not change generic
 call-count oracle projection (#10174).
 
+### A fulfilment handler no tested input runs (#21650)
+
+A changed line in the handler of `p.then(handler, ..)` is not observed when
+every related test call passes `p` a rejected promise: it reads
+`reachable_unrevealed` with infection `no`, never `exposed` or
+`weakly_exposed`. The rule needs all of the following, and otherwise keeps the
+earlier reading. `p` is a plain owner parameter the owner mentions only as that
+receiver, so no `catch`, `finally`, earlier `then`, `await` or reassignment
+sits before the call. The owner is a top-level `function` or `const` binding,
+never a class or object method. `handler` is an inline function in the first
+argument, and the changed line lies inside it, or the one-line replacement
+changed nothing outside it. Every enumerated call passes `Promise.reject(..)`,
+written in place or bound once to a `const` in the test body, with no spread
+argument at or before it. The test file binds no `Promise` value of its own,
+does not patch it and holds no `'Promise'` string. The finding speaks only of
+the calls read; it states no runtime outcome.
+
+"Every call" reaches past the related tests. Every test body of a related test
+file may name the owner only as a plain call: `.call`, `.apply`, an alias, a
+callback hand-off (`xs.map(run)`), a computed member or a dynamic import keeps
+the earlier reading, and so does a sibling call that may fulfil. The owner's
+own module may name it only to declare and export it. No other module of the
+workspace may have a specifier (import, re-export, `require`, `import()`,
+`importActual`) that resolves to, or may resolve to, the owner's module,
+whatever it binds, and the workspace must have been read completely. A
+computed `import()` or `require()`, a module glob, `createRequire`, `require`
+passed as a value and an unparsable module count as ones that may. A specifier
+that resolves to no workspace file may be the owner's module unless it names a
+Node builtin or a registry dependency of a `package.json` at or above the
+importer and no `paths` key claims it.
+
+Limits: not seen are a file the adapter does not analyze; a `Promise` patch
+outside the related test files; an alias the adapter cannot read (bundler
+configuration, an unread `paths`) spelled like a declared dependency or a
+builtin; and a loader reached under another name with a non-relative
+specifier. A `.catch` handler that only fulfilling inputs reach is not read.
+
 ## Required Evidence
 
 - Each Problem table row reads as the acceptance examples state, in JSON
@@ -5709,7 +5756,8 @@ call-count oracle projection (#10174).
   or an inline literal table row (rule 11).
 - Rule 8 is the only path to a TypeScript `static_unknown`, and an
   `exposed` finding never carries `typescript_mock_only_observer`.
-- No TypeScript finding has class `reachable_unrevealed`.
+- No TypeScript finding has class `reachable_unrevealed`, except the
+  unrun `.then` handler below (#21650).
 - The value-family guard keeps the one-hop local credit
   (`const r = price(150); expect(r).toBe(130)` stays `exposed`).
 
