@@ -1936,6 +1936,17 @@ fn targeted_test_outcome_allows_unrelated_duplicate_seam_ids_under_focus() -> Re
     )?;
     assert_eq!(report.moved.len(), 1);
     assert_eq!(report.moved[0].seam_id, "gap-under-repair");
+    // The duplicated id is excluded from movement and named as before-side.
+    assert_eq!(
+        report.duplicate_excluded_seam_ids,
+        vec!["gap:python:shop/core.py:share:return_value:return_value:none".to_string()]
+    );
+    assert_eq!(
+        report
+            .duplicate_excluded_sides
+            .get("gap:python:shop/core.py:share:return_value:return_value:none"),
+        Some(&vec!["before"])
+    );
     Ok(())
 }
 
@@ -1951,6 +1962,161 @@ fn targeted_test_outcome_rejects_duplicate_focus_seam_ids() {
         Some("same"),
     );
     assert!(matches!(result, Err(message) if message.contains("duplicate seam_id `same`")));
+}
+
+// --- #22429: duplicate exclusions are disclosed, not silently unaccounted ---
+
+#[test]
+fn targeted_test_outcome_discloses_excluded_duplicate_seams() -> Result<(), String> {
+    let duplicate_id = "gap:python:shop/core.py:share:return_value:return_value:none";
+    let before = [
+        targeted_static_seam("gap-under-repair", "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "exposed"),
+    ];
+    let after = [
+        targeted_static_seam("gap-under-repair", "strongly_gripped"),
+        targeted_static_seam(duplicate_id, "weakly_gripped"),
+    ];
+    let report = build_targeted_test_outcome_report(
+        &before,
+        &after,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+        Some("gap-under-repair"),
+    )?;
+    // The counts still cover the excluded twin, so they reconcile with the
+    // movement buckets only through the disclosure.
+    assert_eq!(report.before_counts.get("seams_total"), Some(&3));
+    assert_eq!(report.after_counts.get("seams_total"), Some(&2));
+    assert_eq!(
+        report.duplicate_excluded_seam_ids,
+        vec![duplicate_id.to_string()]
+    );
+
+    let outcome: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
+        .map_err(|err| err.to_string())?;
+    assert_eq!(
+        outcome["duplicate_seams_excluded_from_movement"],
+        serde_json::json!({
+            "excluded": 1,
+            "seam_ids": [duplicate_id],
+            "repeated_on": {duplicate_id: ["before"]},
+            "excluded_from": "movement_comparison",
+        })
+    );
+    let verify: Value = serde_json::from_str(&render_agent_verify_json_with_currentness(
+        &report,
+        None,
+        &test_agent_verify_binding(),
+    )?)
+    .map_err(|err| err.to_string())?;
+    assert_eq!(
+        verify["duplicate_seams_excluded_from_movement"],
+        serde_json::json!({
+            "excluded": 1,
+            "seam_ids": [duplicate_id],
+            "repeated_on": {duplicate_id: ["before"]},
+            "excluded_from": "movement_comparison",
+        })
+    );
+    let markdown = render_targeted_test_outcome_md(&report);
+    assert!(
+        markdown.contains("excluded from movement comparison and not compared"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(&format!("{duplicate_id} (repeated on before)")),
+        "{markdown}"
+    );
+    let what_changed = outcome["review_receipt"]["what_changed"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .filter(|item| item.contains(duplicate_id))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    assert!(
+        what_changed
+            .iter()
+            .any(|item| item.contains("excluded from movement comparison")),
+        "review receipt must name the exclusion: {what_changed:?}"
+    );
+
+    // Control: a bound comparison without duplicate ids carries no member and
+    // no disclosure line, so existing documents keep their shape.
+    let plain = build_targeted_test_outcome_report(
+        &[targeted_static_seam("gap-under-repair", "weakly_gripped")],
+        &[targeted_static_seam("gap-under-repair", "strongly_gripped")],
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+        Some("gap-under-repair"),
+    )?;
+    let outcome: Value = serde_json::from_str(&render_targeted_test_outcome_json(&plain)?)
+        .map_err(|err| err.to_string())?;
+    assert!(
+        outcome
+            .get("duplicate_seams_excluded_from_movement")
+            .is_none()
+    );
+    let verify: Value = serde_json::from_str(&render_agent_verify_json_with_currentness(
+        &plain,
+        None,
+        &test_agent_verify_binding(),
+    )?)
+    .map_err(|err| err.to_string())?;
+    assert!(
+        verify
+            .get("duplicate_seams_excluded_from_movement")
+            .is_none()
+    );
+    assert!(!render_targeted_test_outcome_md(&plain).contains("excluded from movement comparison"),);
+    Ok(())
+}
+
+#[test]
+fn targeted_test_outcome_discloses_both_sides_of_a_duplicated_id() -> Result<(), String> {
+    let duplicate_id = "gap:python:shop/core.py:share:return_value:return_value:none";
+    let before = [
+        targeted_static_seam("gap-under-repair", "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "weakly_gripped"),
+        targeted_static_seam(duplicate_id, "exposed"),
+    ];
+    let after = [
+        targeted_static_seam("gap-under-repair", "strongly_gripped"),
+        targeted_static_seam(duplicate_id, "ungripped"),
+        targeted_static_seam(duplicate_id, "exposed"),
+    ];
+    let report = build_targeted_test_outcome_report(
+        &before,
+        &after,
+        "before.json".to_string(),
+        "after.json".to_string(),
+        OutcomeHeadIdentity::default(),
+        Some("gap-under-repair"),
+    )?;
+    assert_eq!(
+        report.duplicate_excluded_sides.get(duplicate_id),
+        Some(&vec!["before", "after"])
+    );
+    let outcome: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
+        .map_err(|err| err.to_string())?;
+    assert_eq!(
+        outcome["duplicate_seams_excluded_from_movement"]["repeated_on"],
+        serde_json::json!({duplicate_id: ["before", "after"]})
+    );
+    let markdown = render_targeted_test_outcome_md(&report);
+    assert!(
+        markdown.contains(&format!("{duplicate_id} (repeated on before and after)")),
+        "{markdown}"
+    );
+    Ok(())
 }
 
 #[test]
