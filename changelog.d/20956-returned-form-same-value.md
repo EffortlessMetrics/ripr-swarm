@@ -5,4 +5,5 @@
   `return`. For example, `format!("v{}", n * 2)` changed to
   `format!("v{}", n + 2)` and asserted at 2 reads `weakly_exposed`, because the
   test passes on both versions. An input that separates the versions keeps
-  `exposed` (#20956).
+  `exposed`, and so does a test of another function that calls the changed one,
+  in any file (#20956).

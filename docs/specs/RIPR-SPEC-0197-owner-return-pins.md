@@ -7357,6 +7357,11 @@ all of these:
 - No test in these files runs the owner by another way: a helper that calls it,
   another function that uses its result, a renaming import, or a value that
   holds the function. Such a test may notice the change.
+- No test in another file does so either, and no test of these files does it
+  through another file. The other files are searched for the owner's name and
+  the names of its callers. A parameter, an earlier `let` or a field of that name
+  is not the owner, and a private function of another file is not a caller. More
+  than 64 such files, or one that does not parse, keep the credit.
 - Some other input gives the owner two values. The versions are run on up to
   512 inputs made from the numbers and texts that the code and its tests spell.
   A rewrite such as `2 * n` for `n * 2` has none, so the test that pins its
