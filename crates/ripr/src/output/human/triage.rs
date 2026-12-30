@@ -3426,8 +3426,9 @@ struct TriageRank<'a> {
     /// gap in `provider_contract/`. The class order breaks that tie before
     /// the path does.
     class: u8,
-    /// #21460: 1 for a Python line that declares something. It stands above
-    /// the code it introduces, so without this key it won the path tie below.
+    /// #21460: 1 for a Python line that declares something, or that sets the
+    /// local a changed `raise` below it shows (#22250). It stands above the code
+    /// it introduces, so without this key it won the path tie below.
     declares: u8,
     path: &'a std::path::Path,
     line: usize,
@@ -3507,7 +3508,10 @@ fn triage_rank<'a>(
         no_missing_evidence: u8::from(finding.missing.is_empty()),
         negated_confidence: -(finding.confidence * 100.0) as i32,
         class: class_rank,
-        declares: u8::from(python_declaration::is_python_declaration(finding)),
+        declares: u8::from(
+            python_declaration::is_python_declaration(finding)
+                || python_declaration::feeds_a_changed_raise(finding, decisive_findings),
+        ),
         path: finding.probe.location.file.as_path(),
         line: finding.probe.location.line,
     }

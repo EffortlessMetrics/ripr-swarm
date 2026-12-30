@@ -5,7 +5,7 @@
 //! can write a test for. `Start here` uses this only between findings that tie
 //! on every other key; no finding is hidden or reclassified by it.
 
-use crate::domain::{Finding, LanguageId};
+use crate::domain::{Finding, LanguageId, ProbeFamily};
 
 /// Starts of a header, which names something and runs no changed behavior
 /// unless its body stands on the same line.
@@ -32,6 +32,35 @@ pub(super) fn is_python_declaration(finding: &Finding) -> bool {
         || line.starts_with("from ") && line.contains(" import ")
         || HEADER_STARTS.iter().any(|start| line.starts_with(start))
             && after_header_colon(line).is_none_or(is_blank)
+}
+
+/// Whether `finding` sets a local that a changed `raise` below it in the same
+/// function shows (`msg = "..."` above `raise TypeError(msg)`). The `raise`
+/// names the check to write, so it comes first (#22250).
+pub(super) fn feeds_a_changed_raise(finding: &Finding, others: &[&Finding]) -> bool {
+    if finding.language != Some(LanguageId::Python) || finding.probe.owner.is_none() {
+        return false;
+    }
+    let Some((name, _)) = finding.probe.expression.split_once('=') else {
+        return false;
+    };
+    let name = name.trim();
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    if name.is_empty() || !name.chars().all(is_word) {
+        return false;
+    }
+    others.iter().any(|other| {
+        other.probe.family == ProbeFamily::ErrorPath
+            && other.probe.owner == finding.probe.owner
+            && other.probe.location.file == finding.probe.location.file
+            && other.probe.location.line > finding.probe.location.line
+            && other.probe.expression.trim_start().starts_with("raise ")
+            && other
+                .probe
+                .expression
+                .split(|ch| !is_word(ch))
+                .any(|word| word == name)
+    })
 }
 
 /// `)`, `),`, `):`, `) -> int:` or `) as name:`. In `) + 2`, `][:11]` or
