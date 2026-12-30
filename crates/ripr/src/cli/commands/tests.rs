@@ -28,7 +28,7 @@ pub(super) fn unique_command_test_dir(label: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!(
+    crate::testing::fixture_temp_dir().join(format!(
         "ripr-command-{label}-{}-{stamp}",
         std::process::id()
     ))

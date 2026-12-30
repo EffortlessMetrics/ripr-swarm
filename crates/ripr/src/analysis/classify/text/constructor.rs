@@ -1,3 +1,5 @@
+use crate::analysis::extract::{delimited_range, mask_comments_and_strings, string_literal_spans};
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::analysis) struct ErrorConstructorPayload {
     pub(in crate::analysis) path: String,
@@ -15,14 +17,15 @@ pub(in crate::analysis) fn error_constructor_call_paths(text: &str) -> Vec<Strin
 }
 
 pub(in crate::analysis) fn error_constructor_payloads(text: &str) -> Vec<ErrorConstructorPayload> {
-    let mut payloads = constructor_open_indices(text)
-        .into_iter()
-        .filter_map(|open| {
+    let masked = mask_comments_and_strings(text);
+    let mut payloads = masked
+        .match_indices('(')
+        .filter_map(|(open, _)| {
             let path = constructor_path_before_open(text, open)?;
-            let arguments = delimited_contents_at(text, open)?;
+            let arguments = delimited_range(&masked, open)?;
             Some(ErrorConstructorPayload {
                 path,
-                string_literals: string_literals(&arguments),
+                string_literals: rust_string_literals(&text[arguments]),
             })
         })
         .collect::<Vec<_>>();
@@ -32,11 +35,13 @@ pub(in crate::analysis) fn error_constructor_payloads(text: &str) -> Vec<ErrorCo
 }
 
 pub(in crate::analysis) fn error_result_payload_literal_sets(text: &str) -> Vec<Vec<String>> {
-    let mut payloads = result_error_open_indices(text)
-        .into_iter()
-        .filter_map(|open| {
-            let arguments = delimited_contents_at(text, open)?;
-            let literals = string_literals(&arguments);
+    let masked = mask_comments_and_strings(text);
+    let mut payloads = masked
+        .match_indices("Err(")
+        .filter(|(start, _)| token_boundary_before(&masked, *start))
+        .filter_map(|(start, _)| {
+            let arguments = delimited_range(&masked, start + "Err".len())?;
+            let literals = rust_string_literals(&text[arguments]);
             (!literals.is_empty()).then_some(literals)
         })
         .collect::<Vec<_>>();
@@ -46,115 +51,15 @@ pub(in crate::analysis) fn error_result_payload_literal_sets(text: &str) -> Vec<
 }
 
 pub(in crate::analysis) fn rust_string_literals(text: &str) -> Vec<String> {
-    string_literals(text)
-}
-
-fn constructor_open_indices(text: &str) -> Vec<usize> {
-    let mut indices = Vec::new();
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut in_line_comment = false;
-    let mut in_block_comment = false;
-    let mut chars = text.char_indices().peekable();
-    while let Some((index, ch)) = chars.next() {
-        if in_line_comment {
-            if ch == '\n' {
-                in_line_comment = false;
-            }
-            continue;
-        }
-        if in_block_comment {
-            if ch == '*'
-                && let Some((_, '/')) = chars.peek().copied()
-            {
-                let _ = chars.next();
-                in_block_comment = false;
-            }
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '/' => match chars.peek().copied() {
-                Some((_, '/')) => {
-                    let _ = chars.next();
-                    in_line_comment = true;
-                }
-                Some((_, '*')) => {
-                    let _ = chars.next();
-                    in_block_comment = true;
-                }
-                _ => {}
-            },
-            '(' => indices.push(index),
-            _ => {}
-        }
-    }
-    indices
-}
-
-fn result_error_open_indices(text: &str) -> Vec<usize> {
-    let mut indices = Vec::new();
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut in_line_comment = false;
-    let mut in_block_comment = false;
-    let mut chars = text.char_indices().peekable();
-    while let Some((index, ch)) = chars.next() {
-        if in_line_comment {
-            if ch == '\n' {
-                in_line_comment = false;
-            }
-            continue;
-        }
-        if in_block_comment {
-            if ch == '*'
-                && let Some((_, '/')) = chars.peek().copied()
-            {
-                let _ = chars.next();
-                in_block_comment = false;
-            }
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '/' => match chars.peek().copied() {
-                Some((_, '/')) => {
-                    let _ = chars.next();
-                    in_line_comment = true;
-                }
-                Some((_, '*')) => {
-                    let _ = chars.next();
-                    in_block_comment = true;
-                }
-                _ => {}
-            },
-            'E' if text[index..].starts_with("Err(") && token_boundary_before(text, index) => {
-                indices.push(index + "Err".len());
-            }
-            _ => {}
-        }
-    }
-    indices
+    let mut literals = string_literal_spans(text)
+        .into_iter()
+        .map(|(open, close, _)| &text[open + 1..close])
+        .filter(|literal| !literal.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    literals.sort();
+    literals.dedup();
+    literals
 }
 
 fn token_boundary_before(text: &str, index: usize) -> bool {
@@ -174,76 +79,6 @@ fn constructor_path_before_open(text: &str, open: usize) -> Option<String> {
         .unwrap_or(0);
     let path = before[start..].trim();
     is_error_constructor_path(path).then(|| path.to_string())
-}
-
-fn delimited_contents_at(text: &str, open: usize) -> Option<String> {
-    if text.as_bytes().get(open).copied()? != b'(' {
-        return None;
-    }
-    let mut depth = 0i32;
-    let mut content_start = None;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut in_line_comment = false;
-    let mut in_block_comment = false;
-    let mut chars = text[open..].char_indices().peekable();
-    while let Some((offset, ch)) = chars.next() {
-        let index = open + offset;
-        if in_line_comment {
-            if ch == '\n' {
-                in_line_comment = false;
-            }
-            continue;
-        }
-        if in_block_comment {
-            if ch == '*'
-                && let Some((_, '/')) = chars.peek().copied()
-            {
-                let _ = chars.next();
-                in_block_comment = false;
-            }
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '/' => match chars.peek().copied() {
-                Some((_, '/')) => {
-                    let _ = chars.next();
-                    in_line_comment = true;
-                }
-                Some((_, '*')) => {
-                    let _ = chars.next();
-                    in_block_comment = true;
-                }
-                _ => {}
-            },
-            '(' => {
-                depth += 1;
-                if depth == 1 {
-                    content_start = Some(index + ch.len_utf8());
-                }
-            }
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    let start = content_start?;
-                    return Some(text[start..index].to_string());
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 fn is_error_constructor_path(path: &str) -> bool {
@@ -272,68 +107,6 @@ fn is_error_constructor_path(path: &str) -> bool {
 
 fn is_rust_path_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'
-}
-
-fn string_literals(text: &str) -> Vec<String> {
-    let mut literals = Vec::new();
-    let mut start = None;
-    let mut escaped = false;
-    let mut in_line_comment = false;
-    let mut in_block_comment = false;
-    let mut chars = text.char_indices().peekable();
-    while let Some((index, ch)) = chars.next() {
-        if in_line_comment {
-            if ch == '\n' {
-                in_line_comment = false;
-            }
-            continue;
-        }
-        if in_block_comment {
-            if ch == '*'
-                && let Some((_, '/')) = chars.peek().copied()
-            {
-                let _ = chars.next();
-                in_block_comment = false;
-            }
-            continue;
-        }
-        if let Some(content_start) = start {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if ch == '\\' {
-                escaped = true;
-                continue;
-            }
-            if ch == '"' {
-                let literal = text[content_start..index].to_string();
-                if !literal.is_empty() {
-                    literals.push(literal);
-                }
-                start = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' => start = Some(index + ch.len_utf8()),
-            '/' => match chars.peek().copied() {
-                Some((_, '/')) => {
-                    let _ = chars.next();
-                    in_line_comment = true;
-                }
-                Some((_, '*')) => {
-                    let _ = chars.next();
-                    in_block_comment = true;
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-    literals.sort();
-    literals.dedup();
-    literals
 }
 
 #[cfg(test)]

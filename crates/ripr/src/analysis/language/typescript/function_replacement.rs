@@ -114,6 +114,9 @@ pub(crate) fn replaced_function_member_names(
     let mut names = std::collections::BTreeSet::new();
     record_object_assign_writes(source, &mut names);
     record_module_table_and_loader_writes(source, string_consts, &mut names);
+    if super::tests_extract::ubq_replaces_an_unnamed_member(source) {
+        names.insert(FUNCTION_REPLACEMENT_ANY.to_string());
+    }
     let file_reimplements_mocks = source.contains("mockImplementation");
     for word in [
         "stub",
