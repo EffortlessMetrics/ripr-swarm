@@ -1,4 +1,6 @@
 mod bounded;
+#[cfg(test)]
+mod cap_cut_tests;
 pub(crate) use bounded::{BoundedAgentBrief, RETENTION_OVERFLOW_WARNING};
 
 use crate::analysis::seams::{SeamGripClass, SeamKind};

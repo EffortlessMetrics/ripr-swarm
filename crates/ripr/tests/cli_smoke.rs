@@ -40374,7 +40374,9 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
             "baseline",
         ],
     )?;
-    std::fs::write(root.join("src/lib.rs"), source.replace(">=", ">"))?;
+    // Five changed functions: the rest of the file is context. The cap bounds
+    // the context it retains; changed seams are all retained (#21204).
+    std::fs::write(root.join("src/lib.rs"), source.replacen(">=", ">", 5))?;
     run_git(&root, &["add", "."])?;
     run_git(
         &root,

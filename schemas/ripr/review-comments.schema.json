@@ -689,6 +689,16 @@
           "description": "Present only when cap_omitted_seams is nonzero (#17806). When true, a dropped seam may be placed on a changed line; when false, the cap cannot have hidden a blocking changed-line candidate.",
           "type": "boolean"
         },
+        "cap_omitted_seams_itemized": {
+          "description": "Present only when cap_omitted_seams is nonzero (#21204): how many of those seams `suppressed` lists with their full card under reason `summary_cap`. The gate judges each such card as it judges a `summary_only` item.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "cap_omitted_seams_not_itemized": {
+          "description": "Present only when cap_omitted_seams is nonzero (#21204): the rest of those seams. They are outside the changed lines and changed functions, so none of them can be placed on the change, or `suppressed` lists them under another reason.",
+          "type": "integer",
+          "minimum": 0
+        },
         "omitted_by_policy": {
           "description": "Working-set seams dropped by policy (configured off, static limitation, not agent-visible); 0 when none. Same absence semantics as cap_omitted_seams.",
           "type": "integer",
@@ -1796,6 +1806,15 @@
               "type": "string",
               "minLength": 1
             }
+          }
+        },
+        {
+          "description": "A seam past the review cap, listed with its full recommendation card so the gate judges it (#21204). Diff-scoped renders only.",
+          "allOf": [{ "$ref": "#/$defs/recommendation" }],
+          "required": ["seam_id", "grip_class", "placement", "summary_reason", "message"],
+          "properties": {
+            "reason": { "const": "summary_cap" },
+            "summary_reason": { "type": "string", "minLength": 1 }
           }
         }
       ]
