@@ -159,6 +159,19 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
             .any(|(path, file)| {
                 reads_code_outside_the_index(path, &file.data().source, context.index)
             })
+        && !another_file_may_run(owner, context)
+}
+
+/// Whether a test that is not among the related ones may run `owner` through a
+/// function that calls it.
+fn another_file_may_run(owner: &FunctionSummary, context: &ProbeContext<'_>) -> bool {
+    let read: BTreeSet<&PathBuf> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| &test.file)
+        .chain([&owner.file])
+        .collect();
+    crate::analysis::test_grip_evidence::runs_from_another_file(owner, &read, context.index)
 }
 
 /// Whether a value either version builds may run a destructor of the workspace,
