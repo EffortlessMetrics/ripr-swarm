@@ -145,7 +145,8 @@ fn root_spelling(invocation: &Path, dir: &Path) -> Option<String> {
 /// inherits a language list without the language, or that language
 /// detection does not recognize, is not offered as the fix. The outermost
 /// project directory that would analyze the language is offered; when none
-/// would, the note points at the language list instead.
+/// would, the note points at the language list instead, or at the missing
+/// Cargo feature when this binary has no adapter for the language.
 pub(super) fn skipped_closer_project_note(
     invocation: &Path,
     analysis_root: &Path,
@@ -180,6 +181,11 @@ pub(super) fn skipped_closer_project_note(
                 crate::output::path::human_path(&dir),
             )
         }
+        // No `--root` and no `ripr.toml` adds an adapter this binary lacks.
+        None if !skipped.language.is_available() => format!(
+            "{head} This ripr binary was built without Cargo feature `{}`, so it cannot analyze {language} at any root. Use a ripr binary built with that feature.",
+            skipped.language.required_feature()
+        ),
         None => format!(
             "{head} `--root` at that project would not analyze it either, because the ripr.toml that governs it does not enable {language}. Add {language} to `[languages] enabled` there, or add a ripr.toml to the project that enables it."
         ),

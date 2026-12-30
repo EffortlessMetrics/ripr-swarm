@@ -1,146 +1,146 @@
 {
   "schema_version": "ripr_verdict_corpus_report.v1",
   "spec": "RIPR-SPEC-0219",
-  "cases_total": 885,
+  "cases_total": 894,
   "by_truth": {
-    "discriminated": 451,
-    "not_discriminated": 302,
+    "discriminated": 452,
+    "not_discriminated": 310,
     "partially_discriminated": 132
   },
   "by_outcome": {
-    "abstained": 315,
+    "abstained": 310,
     "false_actionable": 1,
-    "ideal": 569
+    "ideal": 583
   },
   "by_observed_verdict": {
-    "credited": 289,
-    "gap": 281,
-    "limited": 301,
+    "credited": 295,
+    "gap": 289,
+    "limited": 296,
     "silent": 14
   },
   "false_verdict_rate": {
     "numerator": 1,
-    "denominator": 885,
+    "denominator": 894,
     "rate": "0.0011"
   },
   "false_actionable_rate": {
     "numerator": 1,
-    "denominator": 451,
+    "denominator": 452,
     "rate": "0.0022"
   },
   "false_exposed_rate": {
     "numerator": 0,
-    "denominator": 434,
+    "denominator": 442,
     "rate": "0.0000"
   },
   "false_silent_rate": {
     "numerator": 0,
-    "denominator": 434,
+    "denominator": 442,
     "rate": "0.0000"
   },
   "ideal_rate": {
-    "numerator": 569,
-    "denominator": 885,
-    "rate": "0.6429"
+    "numerator": 583,
+    "denominator": 894,
+    "rate": "0.6521"
   },
   "abstention_rate": {
-    "numerator": 315,
-    "denominator": 885,
-    "rate": "0.3559"
+    "numerator": 310,
+    "denominator": 894,
+    "rate": "0.3468"
   },
   "avoidable_abstention_rate": {
-    "numerator": 275,
-    "denominator": 885,
-    "rate": "0.3107"
+    "numerator": 270,
+    "denominator": 894,
+    "rate": "0.3020"
   },
   "missed_credit_rate": {
-    "numerator": 161,
-    "denominator": 451,
-    "rate": "0.3570"
+    "numerator": 156,
+    "denominator": 452,
+    "rate": "0.3451"
   },
   "contradiction_rate": {
     "numerator": 0,
-    "denominator": 1077,
+    "denominator": 1124,
     "rate": "0.0000"
   },
   "contradictions_by_code": {},
   "abstention_by_cause": {
-    "credit_missed:infection_unknown": 24,
-    "credit_missed:infection_unknown+propagation_unknown": 7,
+    "credit_missed:infection_unknown": 23,
+    "credit_missed:infection_unknown+propagation_unknown": 9,
     "credit_missed:infection_unknown+static_unknown": 2,
-    "credit_missed:infection_unknown+weakly_exposed": 6,
-    "credit_missed:no_static_path": 16,
+    "credit_missed:infection_unknown+weakly_exposed": 4,
+    "credit_missed:no_static_path": 15,
     "credit_missed:none": 14,
     "credit_missed:propagation_unknown": 14,
     "credit_missed:reachable_unrevealed": 6,
-    "credit_missed:static_unknown": 60,
+    "credit_missed:static_unknown": 57,
     "credit_missed:weakly_exposed": 12,
-    "gap_missed:infection_unknown": 27,
+    "gap_missed:infection_unknown": 26,
     "gap_missed:infection_unknown+propagation_unknown": 3,
     "gap_missed:infection_unknown+static_unknown": 1,
     "gap_missed:infection_unknown+weakly_exposed": 1,
-    "gap_missed:no_static_path": 28,
-    "gap_missed:propagation_unknown": 23,
+    "gap_missed:no_static_path": 31,
+    "gap_missed:propagation_unknown": 22,
     "gap_missed:propagation_unknown+static_unknown": 1,
     "gap_missed:reachable_unrevealed": 3,
     "gap_missed:static_unknown": 62,
-    "gap_missed:weakly_exposed": 5
+    "gap_missed:weakly_exposed": 4
   },
   "by_origin": {
     "authored": {
-      "cases_total": 844,
+      "cases_total": 853,
       "by_observed_verdict": {
-        "credited": 285,
-        "gap": 273,
-        "limited": 272,
+        "credited": 289,
+        "gap": 281,
+        "limited": 269,
         "silent": 14
       },
       "false_verdict_rate": {
-        "numerator": 1,
-        "denominator": 844,
-        "rate": "0.0012"
+        "numerator": 0,
+        "denominator": 853,
+        "rate": "0.0000"
       },
       "false_actionable_rate": {
-        "numerator": 1,
-        "denominator": 429,
-        "rate": "0.0023"
+        "numerator": 0,
+        "denominator": 430,
+        "rate": "0.0000"
       },
       "false_exposed_rate": {
         "numerator": 0,
-        "denominator": 415,
+        "denominator": 423,
         "rate": "0.0000"
       },
       "false_silent_rate": {
         "numerator": 0,
-        "denominator": 415,
+        "denominator": 423,
         "rate": "0.0000"
       },
       "ideal_rate": {
-        "numerator": 557,
-        "denominator": 844,
-        "rate": "0.6600"
+        "numerator": 570,
+        "denominator": 853,
+        "rate": "0.6682"
       },
       "abstention_rate": {
-        "numerator": 286,
-        "denominator": 844,
-        "rate": "0.3389"
+        "numerator": 283,
+        "denominator": 853,
+        "rate": "0.3318"
       },
       "avoidable_abstention_rate": {
-        "numerator": 248,
-        "denominator": 844,
-        "rate": "0.2938"
+        "numerator": 245,
+        "denominator": 853,
+        "rate": "0.2872"
       },
       "missed_credit_rate": {
-        "numerator": 143,
-        "denominator": 429,
-        "rate": "0.3333"
+        "numerator": 141,
+        "denominator": 430,
+        "rate": "0.3279"
       },
       "abstention_by_cause": {
-        "credit_missed:infection_unknown": 20,
-        "credit_missed:infection_unknown+propagation_unknown": 5,
+        "credit_missed:infection_unknown": 19,
+        "credit_missed:infection_unknown+propagation_unknown": 7,
         "credit_missed:infection_unknown+static_unknown": 2,
-        "credit_missed:infection_unknown+weakly_exposed": 6,
-        "credit_missed:no_static_path": 9,
+        "credit_missed:infection_unknown+weakly_exposed": 4,
+        "credit_missed:no_static_path": 8,
         "credit_missed:none": 14,
         "credit_missed:propagation_unknown": 13,
         "credit_missed:reachable_unrevealed": 6,
@@ -150,30 +150,30 @@
         "gap_missed:infection_unknown+propagation_unknown": 3,
         "gap_missed:infection_unknown+static_unknown": 1,
         "gap_missed:infection_unknown+weakly_exposed": 1,
-        "gap_missed:no_static_path": 23,
-        "gap_missed:propagation_unknown": 23,
+        "gap_missed:no_static_path": 25,
+        "gap_missed:propagation_unknown": 21,
         "gap_missed:propagation_unknown+static_unknown": 1,
         "gap_missed:reachable_unrevealed": 3,
         "gap_missed:static_unknown": 61,
-        "gap_missed:weakly_exposed": 5
+        "gap_missed:weakly_exposed": 4
       }
     },
     "upstream": {
       "cases_total": 41,
       "by_observed_verdict": {
-        "credited": 4,
+        "credited": 6,
         "gap": 8,
-        "limited": 29
+        "limited": 27
       },
       "false_verdict_rate": {
-        "numerator": 0,
+        "numerator": 1,
         "denominator": 41,
-        "rate": "0.0000"
+        "rate": "0.0244"
       },
       "false_actionable_rate": {
-        "numerator": 0,
+        "numerator": 1,
         "denominator": 22,
-        "rate": "0.0000"
+        "rate": "0.0455"
       },
       "false_exposed_rate": {
         "numerator": 0,
@@ -186,33 +186,34 @@
         "rate": "0.0000"
       },
       "ideal_rate": {
-        "numerator": 12,
+        "numerator": 13,
         "denominator": 41,
-        "rate": "0.2927"
+        "rate": "0.3171"
       },
       "abstention_rate": {
-        "numerator": 29,
-        "denominator": 41,
-        "rate": "0.7073"
-      },
-      "avoidable_abstention_rate": {
         "numerator": 27,
         "denominator": 41,
         "rate": "0.6585"
       },
+      "avoidable_abstention_rate": {
+        "numerator": 25,
+        "denominator": 41,
+        "rate": "0.6098"
+      },
       "missed_credit_rate": {
-        "numerator": 18,
+        "numerator": 15,
         "denominator": 22,
-        "rate": "0.8182"
+        "rate": "0.6818"
       },
       "abstention_by_cause": {
         "credit_missed:infection_unknown": 4,
         "credit_missed:infection_unknown+propagation_unknown": 2,
         "credit_missed:no_static_path": 7,
         "credit_missed:propagation_unknown": 1,
-        "credit_missed:static_unknown": 4,
-        "gap_missed:infection_unknown": 5,
-        "gap_missed:no_static_path": 5,
+        "credit_missed:static_unknown": 1,
+        "gap_missed:infection_unknown": 4,
+        "gap_missed:no_static_path": 6,
+        "gap_missed:propagation_unknown": 1,
         "gap_missed:static_unknown": 1
       }
     }
@@ -680,18 +681,17 @@
       "hard_case": true,
       "truth": "not_discriminated",
       "ideal_verdict": "gap",
-      "observed_verdict": "gap",
+      "observed_verdict": "limited",
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "infection_unknown",
-        "reachable_unrevealed"
+        "no_static_path"
       ],
       "stop_reasons": [
         "fixture_opaque",
         "proc_macro_opaque"
       ],
-      "outcome": "ideal",
+      "outcome": "abstained",
       "contradictions": [],
       "findings_scored": 2,
       "findings_contradicted": 0,
@@ -709,13 +709,11 @@
       "ideal_verdict": "gap",
       "observed_verdict": "limited",
       "followed_retarget": false,
-      "changed_since_labeling": false,
+      "changed_since_labeling": true,
       "observed_classifications": [
-        "infection_unknown"
+        "no_static_path"
       ],
-      "stop_reasons": [
-        "infection_evidence_unknown"
-      ],
+      "stop_reasons": [],
       "outcome": "abstained",
       "contradictions": [],
       "findings_scored": 1,
@@ -2993,12 +2991,12 @@
       "ideal_verdict": "gap",
       "observed_verdict": "limited",
       "followed_retarget": false,
-      "changed_since_labeling": false,
+      "changed_since_labeling": true,
       "observed_classifications": [
-        "propagation_unknown"
+        "no_static_path"
       ],
       "stop_reasons": [
-        "propagation_evidence_unknown"
+        "transitive_reach_unresolved"
       ],
       "outcome": "abstained",
       "contradictions": [],
@@ -3112,9 +3110,9 @@
       "ideal_verdict": "gap",
       "observed_verdict": "gap",
       "followed_retarget": false,
-      "changed_since_labeling": true,
+      "changed_since_labeling": false,
       "observed_classifications": [
-        "reachable_unrevealed"
+        "weakly_exposed"
       ],
       "stop_reasons": [],
       "outcome": "ideal",
@@ -4251,7 +4249,7 @@
       "changed_since_labeling": true,
       "observed_classifications": [
         "infection_unknown",
-        "reachable_unrevealed"
+        "weakly_exposed"
       ],
       "stop_reasons": [
         "infection_evidence_unknown"
@@ -4368,7 +4366,7 @@
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "reachable_unrevealed"
+        "weakly_exposed"
       ],
       "stop_reasons": [],
       "outcome": "ideal",
@@ -4904,8 +4902,7 @@
         "infection_unknown"
       ],
       "stop_reasons": [
-        "infection_evidence_unknown",
-        "transitive_reach_unresolved"
+        "infection_evidence_unknown"
       ],
       "outcome": "abstained",
       "contradictions": [],
@@ -5335,9 +5332,9 @@
       "ideal_verdict": "gap",
       "observed_verdict": "gap",
       "followed_retarget": false,
-      "changed_since_labeling": true,
+      "changed_since_labeling": false,
       "observed_classifications": [
-        "reachable_unrevealed"
+        "weakly_exposed"
       ],
       "stop_reasons": [],
       "outcome": "ideal",
@@ -5567,11 +5564,13 @@
       "ideal_verdict": "gap",
       "observed_verdict": "limited",
       "followed_retarget": false,
-      "changed_since_labeling": false,
+      "changed_since_labeling": true,
       "observed_classifications": [
-        "no_static_path"
+        "propagation_unknown"
       ],
-      "stop_reasons": [],
+      "stop_reasons": [
+        "propagation_evidence_unknown"
+      ],
       "outcome": "abstained",
       "contradictions": [],
       "findings_scored": 1,
@@ -6638,14 +6637,14 @@
       "hard_case": true,
       "truth": "discriminated",
       "ideal_verdict": "credited",
-      "observed_verdict": "gap",
+      "observed_verdict": "credited",
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "reachable_unrevealed"
+        "exposed"
       ],
       "stop_reasons": [],
-      "outcome": "false_actionable",
+      "outcome": "ideal",
       "contradictions": [],
       "findings_scored": 1,
       "findings_contradicted": 0,
@@ -6809,16 +6808,14 @@
       "hard_case": true,
       "truth": "partially_discriminated",
       "ideal_verdict": "gap",
-      "observed_verdict": "limited",
+      "observed_verdict": "gap",
       "followed_retarget": false,
-      "changed_since_labeling": true,
+      "changed_since_labeling": false,
       "observed_classifications": [
-        "weakly_exposed"
+        "reachable_unrevealed"
       ],
-      "stop_reasons": [
-        "transitive_reach_unresolved"
-      ],
-      "outcome": "abstained",
+      "stop_reasons": [],
+      "outcome": "ideal",
       "contradictions": [],
       "findings_scored": 1,
       "findings_contradicted": 0,
@@ -7241,11 +7238,13 @@
       "ideal_verdict": "credited",
       "observed_verdict": "limited",
       "followed_retarget": false,
-      "changed_since_labeling": false,
+      "changed_since_labeling": true,
       "observed_classifications": [
-        "no_static_path"
+        "static_unknown"
       ],
-      "stop_reasons": [],
+      "stop_reasons": [
+        "gap_evidence_unresolved"
+      ],
       "outcome": "abstained",
       "contradictions": [],
       "findings_scored": 1,
@@ -7548,6 +7547,75 @@
       "observed_verdict": "credited",
       "followed_retarget": false,
       "changed_since_labeling": true,
+      "observed_classifications": [
+        "exposed"
+      ],
+      "stop_reasons": [],
+      "outcome": "ideal",
+      "contradictions": [],
+      "findings_scored": 1,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
+      "case_id": "loop-range-bound-input",
+      "subject_id": "authored-loop-range-bound-bound",
+      "origin": "authored",
+      "anchor": "src/lib.rs:3",
+      "behavior_family": "loop_range_bound",
+      "test_shape": "exact_pin_on_bound_input",
+      "hard_case": true,
+      "truth": "not_discriminated",
+      "ideal_verdict": "gap",
+      "observed_verdict": "gap",
+      "followed_retarget": false,
+      "changed_since_labeling": true,
+      "observed_classifications": [
+        "weakly_exposed"
+      ],
+      "stop_reasons": [],
+      "outcome": "ideal",
+      "contradictions": [],
+      "findings_scored": 1,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
+      "case_id": "loop-range-empty-gap",
+      "subject_id": "authored-loop-range-bound-empty",
+      "origin": "authored",
+      "anchor": "src/lib.rs:3",
+      "behavior_family": "loop_range_bound",
+      "test_shape": "exact_pin_on_empty_range",
+      "hard_case": true,
+      "truth": "not_discriminated",
+      "ideal_verdict": "gap",
+      "observed_verdict": "gap",
+      "followed_retarget": false,
+      "changed_since_labeling": false,
+      "observed_classifications": [
+        "weakly_exposed"
+      ],
+      "stop_reasons": [],
+      "outcome": "ideal",
+      "contradictions": [],
+      "findings_scored": 1,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
+      "case_id": "loop-range-exact-pin",
+      "subject_id": "authored-loop-range-bound-exact",
+      "origin": "authored",
+      "anchor": "src/lib.rs:3",
+      "behavior_family": "loop_range_bound",
+      "test_shape": "exact_pin_separating_range",
+      "hard_case": true,
+      "truth": "discriminated",
+      "ideal_verdict": "credited",
+      "observed_verdict": "credited",
+      "followed_retarget": false,
+      "changed_since_labeling": false,
       "observed_classifications": [
         "exposed"
       ],
@@ -8052,8 +8120,7 @@
         "infection_unknown"
       ],
       "stop_reasons": [
-        "infection_evidence_unknown",
-        "transitive_reach_unresolved"
+        "infection_evidence_unknown"
       ],
       "outcome": "abstained",
       "contradictions": [],
@@ -9853,6 +9920,147 @@
       "contradiction_counts": {}
     },
     {
+      "case_id": "real-ordered-set-comparator-arguments",
+      "subject_id": "authored-real-ordered-set",
+      "origin": "authored",
+      "anchor": "src/set.rs:69",
+      "behavior_family": "call_deletion",
+      "test_shape": "sibling_type_tested_only",
+      "hard_case": true,
+      "truth": "not_discriminated",
+      "ideal_verdict": "gap",
+      "observed_verdict": "gap",
+      "followed_retarget": false,
+      "changed_since_labeling": false,
+      "observed_classifications": [
+        "weakly_exposed"
+      ],
+      "stop_reasons": [],
+      "outcome": "ideal",
+      "contradictions": [],
+      "findings_scored": 9,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
+      "case_id": "real-ordered-set-comparator-parts",
+      "subject_id": "authored-real-ordered-set",
+      "origin": "authored",
+      "anchor": "src/set.rs:71",
+      "behavior_family": "return_value",
+      "test_shape": "sibling_type_tested_only",
+      "hard_case": true,
+      "truth": "not_discriminated",
+      "ideal_verdict": "gap",
+      "observed_verdict": "gap",
+      "followed_retarget": false,
+      "changed_since_labeling": false,
+      "observed_classifications": [
+        "weakly_exposed"
+      ],
+      "stop_reasons": [],
+      "outcome": "ideal",
+      "contradictions": [],
+      "findings_scored": 9,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
+      "case_id": "real-ordered-set-default-order",
+      "subject_id": "authored-real-ordered-set",
+      "origin": "authored",
+      "anchor": "src/set.rs:59",
+      "behavior_family": "return_value",
+      "test_shape": "sibling_type_tested_only",
+      "hard_case": true,
+      "truth": "not_discriminated",
+      "ideal_verdict": "gap",
+      "observed_verdict": "limited",
+      "followed_retarget": false,
+      "changed_since_labeling": true,
+      "observed_classifications": [
+        "no_static_path"
+      ],
+      "stop_reasons": [],
+      "outcome": "abstained",
+      "contradictions": [],
+      "findings_scored": 9,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
+      "case_id": "real-ordered-set-sort-key-parts",
+      "subject_id": "authored-real-ordered-set",
+      "origin": "authored",
+      "anchor": "src/set.rs:88",
+      "behavior_family": "return_value",
+      "test_shape": "sibling_type_tested_only",
+      "hard_case": true,
+      "truth": "not_discriminated",
+      "ideal_verdict": "gap",
+      "observed_verdict": "gap",
+      "followed_retarget": false,
+      "changed_since_labeling": false,
+      "observed_classifications": [
+        "weakly_exposed"
+      ],
+      "stop_reasons": [],
+      "outcome": "ideal",
+      "contradictions": [],
+      "findings_scored": 9,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
+      "case_id": "real-route-prefix-text-after-capture",
+      "subject_id": "authored-real-route-prefix",
+      "origin": "authored",
+      "anchor": "src/lib.rs:22",
+      "behavior_family": "return_value",
+      "test_shape": "in_module_exact_option",
+      "hard_case": true,
+      "truth": "not_discriminated",
+      "ideal_verdict": "gap",
+      "observed_verdict": "gap",
+      "followed_retarget": false,
+      "changed_since_labeling": false,
+      "observed_classifications": [
+        "weakly_exposed"
+      ],
+      "stop_reasons": [],
+      "outcome": "ideal",
+      "contradictions": [],
+      "findings_scored": 4,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
+      "case_id": "real-route-prefix-text-before-capture",
+      "subject_id": "authored-real-route-prefix",
+      "origin": "authored",
+      "anchor": "src/lib.rs:21",
+      "behavior_family": "return_value",
+      "test_shape": "in_module_exact_option",
+      "hard_case": true,
+      "truth": "not_discriminated",
+      "ideal_verdict": "gap",
+      "observed_verdict": "gap",
+      "followed_retarget": false,
+      "changed_since_labeling": false,
+      "observed_classifications": [
+        "infection_unknown",
+        "weakly_exposed"
+      ],
+      "stop_reasons": [
+        "infection_evidence_unknown"
+      ],
+      "outcome": "ideal",
+      "contradictions": [],
+      "findings_scored": 4,
+      "findings_contradicted": 0,
+      "contradiction_counts": {}
+    },
+    {
       "case_id": "regex-syntax-max-scalar-two-byte",
       "subject_id": "regex",
       "origin": "upstream",
@@ -10459,16 +10667,14 @@
       "hard_case": true,
       "truth": "discriminated",
       "ideal_verdict": "credited",
-      "observed_verdict": "limited",
+      "observed_verdict": "credited",
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "static_unknown"
+        "exposed"
       ],
-      "stop_reasons": [
-        "gap_evidence_unresolved"
-      ],
-      "outcome": "abstained",
+      "stop_reasons": [],
+      "outcome": "ideal",
       "contradictions": [],
       "findings_scored": 1,
       "findings_contradicted": 0,
@@ -10484,16 +10690,14 @@
       "hard_case": true,
       "truth": "discriminated",
       "ideal_verdict": "credited",
-      "observed_verdict": "limited",
+      "observed_verdict": "credited",
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "static_unknown"
+        "exposed"
       ],
-      "stop_reasons": [
-        "gap_evidence_unresolved"
-      ],
-      "outcome": "abstained",
+      "stop_reasons": [],
+      "outcome": "ideal",
       "contradictions": [],
       "findings_scored": 1,
       "findings_contradicted": 0,
@@ -10509,16 +10713,14 @@
       "hard_case": true,
       "truth": "discriminated",
       "ideal_verdict": "credited",
-      "observed_verdict": "limited",
+      "observed_verdict": "gap",
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "static_unknown"
+        "weakly_exposed"
       ],
-      "stop_reasons": [
-        "gap_evidence_unresolved"
-      ],
-      "outcome": "abstained",
+      "stop_reasons": [],
+      "outcome": "false_actionable",
       "contradictions": [],
       "findings_scored": 1,
       "findings_contradicted": 0,
@@ -11078,18 +11280,14 @@
       "hard_case": true,
       "truth": "discriminated",
       "ideal_verdict": "credited",
-      "observed_verdict": "limited",
+      "observed_verdict": "credited",
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "static_unknown"
+        "exposed"
       ],
-      "stop_reasons": [
-        "gap_evidence_unresolved",
-        "no_changed_rust_line",
-        "proc_macro_opaque"
-      ],
-      "outcome": "abstained",
+      "stop_reasons": [],
+      "outcome": "ideal",
       "contradictions": [],
       "findings_scored": 1,
       "findings_contradicted": 0,
@@ -12035,16 +12233,14 @@
       "hard_case": false,
       "truth": "discriminated",
       "ideal_verdict": "credited",
-      "observed_verdict": "limited",
+      "observed_verdict": "credited",
       "followed_retarget": true,
-      "changed_since_labeling": false,
+      "changed_since_labeling": true,
       "observed_classifications": [
-        "infection_unknown"
+        "exposed"
       ],
-      "stop_reasons": [
-        "infection_evidence_unknown"
-      ],
-      "outcome": "abstained",
+      "stop_reasons": [],
+      "outcome": "ideal",
       "contradictions": [],
       "findings_scored": 1,
       "findings_contradicted": 0,
@@ -13145,14 +13341,14 @@
       "ideal_verdict": "credited",
       "observed_verdict": "limited",
       "followed_retarget": false,
-      "changed_since_labeling": false,
+      "changed_since_labeling": true,
       "observed_classifications": [
         "infection_unknown",
-        "weakly_exposed"
+        "propagation_unknown"
       ],
       "stop_reasons": [
         "infection_evidence_unknown",
-        "transitive_reach_unresolved"
+        "propagation_evidence_unknown"
       ],
       "outcome": "abstained",
       "contradictions": [],
@@ -13172,14 +13368,14 @@
       "ideal_verdict": "credited",
       "observed_verdict": "limited",
       "followed_retarget": false,
-      "changed_since_labeling": false,
+      "changed_since_labeling": true,
       "observed_classifications": [
         "infection_unknown",
-        "weakly_exposed"
+        "propagation_unknown"
       ],
       "stop_reasons": [
         "infection_evidence_unknown",
-        "transitive_reach_unresolved"
+        "propagation_evidence_unknown"
       ],
       "outcome": "abstained",
       "contradictions": [],
@@ -19670,16 +19866,14 @@
       "hard_case": true,
       "truth": "not_discriminated",
       "ideal_verdict": "gap",
-      "observed_verdict": "limited",
+      "observed_verdict": "gap",
       "followed_retarget": false,
-      "changed_since_labeling": false,
+      "changed_since_labeling": true,
       "observed_classifications": [
-        "propagation_unknown"
+        "reachable_unrevealed"
       ],
-      "stop_reasons": [
-        "propagation_evidence_unknown"
-      ],
-      "outcome": "abstained",
+      "stop_reasons": [],
+      "outcome": "ideal",
       "contradictions": [],
       "findings_scored": 1,
       "findings_contradicted": 0,

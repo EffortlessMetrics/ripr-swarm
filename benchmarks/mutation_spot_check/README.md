@@ -126,7 +126,8 @@ other keys are unaffected):
 - `corpus` counts the selected and scored repositories, while top-level
   `limitations` explicitly names each selected repository that produced no
   scored run and why (`leg_incomplete`, `mutants_timeout`, `runner_shutdown`,
-  `missing_stryker_report`, `invalid_stryker_report`, or
+  `missing_stryker_report`, `invalid_stryker_report`, `instrument_disagrees`,
+  `instrument_replay_failed`, or
   `instrument_baseline_failed`: the package's own tests did not all load and
   pass before any mutant was applied, so its outcomes would not measure the
   suite, #17792). The Markdown headline
@@ -206,6 +207,46 @@ re-derives it from that section's per-repo tables.
 All are advisory, bound to the recorded revisions, and not suite adequacy. To
 refresh a recorded receipt without re-running mutation testing:
 `cargo xtask mutation-spot-check --rederive-summaries metrics/public-proof/mutation-spot-check.json --committed-language rust`.
+
+## Reading mixed findings in the diff reports
+
+`rust_diff_mode_verdict` and `synthetic_diff_verdict` (Stryker, mutmut and
+cosmic-ray) each keep the strict class-and-owner join. A missed mutant with
+both `weakly_exposed` and `exposed` on the changed lines still contributes one
+`ambiguous_verdict` and no strict agreement pair.
+
+The separate `best_class` table counts that mutant once in the `exposed`
+row and the `missed` column. It uses the first recognized class in this
+order across all findings on the mutated lines of the same file, regardless
+of owner or repeated findings.
+
+1. `exposed`
+2. `weakly_exposed`
+3. `infection_unknown`
+4. `propagation_unknown`
+5. `static_unknown`
+6. `reachable_unrevealed`
+7. `no_static_path`
+
+This order is diagnostic. The classes describe static findings. The
+mutation tool supplies the caught or missed outcome. Unknown classes
+stay visible and carry no agreement claim.
+
+In `best_class.exposed_on_missed`, divide `missed_with_exposed` by
+`mutants_with_exposed` (caught plus missed with at least one observed
+`exposed` finding). The resulting `share_of_exposed` is null, rendered
+as n/a, when that denominator is zero. `missed_total` separately counts
+the records whose normalized outcome in this section is `missed`, including
+unjoined and unsampled mutants. An unchecked mutant has no observed class.
+A mutmut edit that cannot be located keeps its `unlocatable_*` outcome
+even if the raw tool status would otherwise map to `missed`.
+
+`classified` plus the counts in `best_class.excluded` equals the section's
+`records_total`. The JSONL row for each diff mutant adds `best_class`
+(null when unavailable). A mutmut record with no diff stays in
+`records_without_diff`. The diagnostic changes no Rust span-join, recall,
+or score threshold. Re-deriving summaries preserves an existing table.
+Older receipts lack the findings required to reconstruct it.
 
 ## What is scored
 
@@ -341,6 +382,23 @@ A report is read only when this run's unmutated tests passed and this run's
 Stryker exited 0. When install or the prepare script stops a package, its
 baseline row reads `not_run`, any `reports/mutation` directory already in the
 checkout is ignored, and the receipt names `missing_stryker_report`.
+
+Before scoring, the hosted workflow replays the first, middle and last
+reported survivor edits in source order, once per selected mutant (#17470). It runs
+the package's own Vitest on a fresh copy for the baseline and each edit.
+A failing test gives `instrument_disagrees`. A failed copy baseline, source
+mismatch, changed test inventory, timeout or other inconclusive run gives
+`instrument_replay_failed`. Either limitation excludes the entire package.
+A package with no reported survivors has no edits to replay. Passing this
+sample cannot establish that every outcome is correct.
+
+The uploaded `stryker-replay/<package>.json` records the probes and the
+raw caught count, total mutants and their ratio, even for excluded packages
+that reached replay. The Stryker tool record for scored packages includes
+the same counts before scoring exclusions or caps. An empty report has a
+null rate. Local `--stryker-report` reads the supplied data directly and
+does not run third-party tests.
+
 First hosted run (2026-11-08, Stryker 9.6.1): defu and ufo installed, ran
 under Stryker and were scored (1,107 mutants); scule was dropped because its
 vitest crashes the Stryker vitest runner. Figures bind to the recorded

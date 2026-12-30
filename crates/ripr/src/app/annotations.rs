@@ -49,6 +49,7 @@ pub(crate) fn execute_annotations(options: AnnotationOptions) -> Result<(), Stri
     if options.check {
         check_annotations(&out, &generated, &options)
     } else {
+        crate::atomic_file::ensure_output_tree_contained(&repo, Path::new(&options.out))?;
         write_annotations(&out, &generated, &options)
     }
 }

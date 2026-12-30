@@ -252,6 +252,37 @@ fn vendor_python_does_not_enable_project_detection() -> Result<(), String> {
     Ok(())
 }
 
+/// #17738: a project with no marker file and no root source, whose tests
+/// live in `test/` (singular), is still a Python project.
+#[test]
+fn marker_less_test_directory_enables_project_detection() -> Result<(), String> {
+    let root = unique_test_root("singular-test-dir");
+    std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
+    let write = |rel: &str| -> Result<(), String> {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().ok_or("no parent")?)
+            .map_err(|err| format!("create parent: {err}"))?;
+        std::fs::write(&path, "VALUE = 1\n").map_err(|err| format!("write: {err}"))
+    };
+    // A package directory and a look-alike directory name are not markers.
+    write("mypkg/price.py")?;
+    write("testing/helper.py")?;
+    write("test/.venv/hidden.py")?;
+    assert!(
+        !detect_python_project(&root),
+        "a package directory, `testing/` and an excluded subtree of `test/` are not markers"
+    );
+    write("test/unit/test_price.py")?;
+    assert!(
+        detect_python_project(&root),
+        "detectable Python source below root `test/` enables detection"
+    );
+    assert_eq!(python_source_dir_marker_name("test"), Some("test"));
+    assert_eq!(python_source_dir_marker_name("testing"), None);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
 #[test]
 fn excluded_directories_are_pruned_from_project_detection_traversal() -> Result<(), String> {
     let root = unique_test_root("detection-traversal");

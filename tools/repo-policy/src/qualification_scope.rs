@@ -14,20 +14,20 @@ const PROTECTED_ENV: &str = "RIPR_DOCS_PROTECTED_MAIN";
 const BASE_ENV: &str = "RIPR_DOCS_EVENT_BASE";
 const HEAD_ENV: &str = "RIPR_DOCS_EVENT_HEAD";
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct Change {
     pub status: String,
     pub path: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct Entry {
     pub base: String,
     pub head: String,
     pub changes: Vec<Change>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct Scope {
     pub protected_main: String,
     pub accepted_base: String,
@@ -74,8 +74,22 @@ impl Scope {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = std::process::Command::new("git")
+    let mut command = std::process::Command::new("git");
+    // Do not let an inherited Git directory or replacement ref redirect an
+    // exact-object query from the selected checkout or bare history.
+    for key in [
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ] {
+        command.env_remove(key);
+    }
+    let output = command
         .current_dir(root)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "")
         .stdin(std::process::Stdio::null())
@@ -92,7 +106,7 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-fn text(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn text(root: &Path, args: &[&str]) -> Result<String, String> {
     String::from_utf8(git(root, args)?)
         .map_err(|error| format!("docs qualification inventory: non-UTF-8 Git identity: {error}"))
 }
@@ -127,7 +141,7 @@ fn first_parent(root: &Path, head: &str) -> Result<String, String> {
         .ok_or_else(|| "docs qualification inventory: entry has no first parent".into())
 }
 
-fn verify_checkout(root: &Path, head: &str) -> Result<(), String> {
+pub(crate) fn verify_checkout(root: &Path, head: &str) -> Result<(), String> {
     if text(root, &["rev-parse", "HEAD"])?.trim() != head {
         return Err("docs qualification inventory: checkout differs from the event head".into());
     }
@@ -144,10 +158,21 @@ fn entry(root: &Path, base: &str, head: &str) -> Result<Entry, String> {
     if first_parent(root, head)? != base {
         return Err("docs qualification inventory: incomplete first-parent entry chain".into());
     }
+    Ok(Entry {
+        base: base.to_owned(),
+        head: head.to_owned(),
+        changes: changes(root, base, head)?,
+    })
+}
+
+pub(crate) fn changes(root: &Path, base: &str, head: &str) -> Result<Vec<Change>, String> {
     let bytes = git(
         root,
         &[
             "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
             "--no-renames",
             "--name-status",
             "-z",
@@ -178,18 +203,30 @@ fn entry(root: &Path, base: &str, head: &str) -> Result<Entry, String> {
             })?,
         });
     }
-    Ok(Entry {
-        base: base.to_owned(),
-        head: head.to_owned(),
-        changes,
-    })
+    Ok(changes)
 }
 
 pub fn capture(root: &Path, protected_main: &str, base: &str, head: &str) -> Result<Scope, String> {
+    verify_checkout(root, head)?;
+    let scope = capture_history(root, protected_main, base, head)?;
+    if scope.entries.last().is_none_or(|entry| entry.base != base) {
+        return Err("docs qualification inventory: incomplete first-parent entry chain".into());
+    }
+    verify_checkout(root, head)?;
+    Ok(scope)
+}
+
+/// Allocation reads committed identities in a separate, possibly blobless
+/// history. Docs consumers also require a clean checked-out event head.
+pub(crate) fn capture_history(
+    root: &Path,
+    protected_main: &str,
+    base: &str,
+    head: &str,
+) -> Result<Scope, String> {
     for sha in [protected_main, base, head] {
         exact_commit(root, sha)?;
     }
-    verify_checkout(root, head)?;
     let anchors = text(root, &["merge-base", "--all", protected_main, base])?;
     let anchors: Vec<_> = anchors.split_whitespace().collect();
     let [accepted] = anchors.as_slice() else {
@@ -204,7 +241,7 @@ pub fn capture(root: &Path, protected_main: &str, base: &str, head: &str) -> Res
             "rev-list",
             "--first-parent",
             "--reverse",
-            &format!("{accepted}..{base}"),
+            &format!("{accepted}..{head}"),
         ],
     )?;
     let mut previous = (*accepted).to_owned();
@@ -213,11 +250,12 @@ pub fn capture(root: &Path, protected_main: &str, base: &str, head: &str) -> Res
         entries.push(entry(root, &previous, next)?);
         previous = next.to_owned();
     }
-    if previous != base {
-        return Err("docs qualification inventory: prefix does not reach the event base".into());
+    if previous != head || (base != head && !entries.iter().any(|entry| entry.base == base)) {
+        return Err(
+            "docs qualification inventory: incomplete first-parent path through the event base"
+                .into(),
+        );
     }
-    entries.push(entry(root, base, head)?);
-    verify_checkout(root, head)?;
     Ok(Scope {
         protected_main: protected_main.to_owned(),
         accepted_base: (*accepted).to_owned(),

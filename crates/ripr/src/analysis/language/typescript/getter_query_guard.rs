@@ -450,7 +450,7 @@ fn passive_value(expr: &Expression<'_>, receiver: &str, getter: &str, strings: &
     }
 }
 
-fn assertion<'s, 'a>(
+pub(super) fn assertion<'s, 'a>(
     stmt: &'s Statement<'a>,
     matchers: &[&str],
 ) -> Option<(&'s Expression<'a>, &'s Expression<'a>)> {

@@ -240,11 +240,77 @@ fn whole_repo_check_refuses_scoped_incomplete_or_foreign_artifacts() {
         assert!(error.contains(needle), "{name}: {error}");
         if name != "not json" {
             assert!(
-                error.contains("--candidate-tree $(git rev-parse HEAD^{tree})"),
+                error.contains("`ripr check --candidate-tree HEAD --format json > check.json`"),
                 "{name}: {error}"
             );
+            // #20658: nothing in the hint is shell syntax that cmd.exe or
+            // PowerShell reads differently from POSIX sh.
+            for shell_syntax in ["$(", "^", "{"] {
+                assert!(!error.contains(shell_syntax), "{name}: {error}");
+            }
         }
     }
+}
+
+/// #20368: the refusal quotes each limitation's own recovery, because the
+/// producer command alone repeats the same partial run.
+#[test]
+fn whole_repo_check_names_what_limited_a_partial_run() -> Result<(), String> {
+    let mut document: Value = serde_json::from_str(&check_artifact(
+        "partial_with_limitations",
+        false,
+        Some(EMPTY_TREE),
+        Vec::new(),
+    ))
+    .map_err(|err| err.to_string())?;
+    let limitation = |kind: &str, path: Value, detail: &str| {
+        json!({
+            "kind": kind,
+            "producer_stage": "diff_loading",
+            "path": path,
+            "recovery": { "kind": "narrow_input", "detail": detail },
+        })
+    };
+    document["analysis_outcome"]["outcome"]["limitations"] = json!([
+        limitation(
+            "language_scope_unsupported",
+            json!("docs/conf.py"),
+            "list the file"
+        ),
+        limitation("diff_scope_oversized", Value::Null, "raise the budget"),
+    ]);
+    let error = from_check(&document.to_string()).err().unwrap_or_default();
+    for needle in [
+        "run `ripr check --candidate-tree",
+        "; before that rerun, fix what limited this one: `language_scope_unsupported` in \
+         docs/conf.py: list the file; `diff_scope_oversized`: raise the budget",
+        "partial_with_limitations",
+    ] {
+        assert!(error.contains(needle), "{error}");
+    }
+
+    let many = (0..7)
+        .map(|index| {
+            limitation(
+                "unevaluated_condition",
+                json!(format!("test/{index}.ts")),
+                "verify it",
+            )
+        })
+        .collect::<Vec<_>>();
+    document["analysis_outcome"]["outcome"]["limitations"] = Value::Array(many);
+    let error = from_check(&document.to_string()).err().unwrap_or_default();
+    assert!(error.contains("test/4.ts"), "{error}");
+    assert!(!error.contains("test/5.ts"), "{error}");
+    assert!(
+        error.contains("2 more in analysis_outcome.outcome.limitations"),
+        "{error}"
+    );
+
+    document["analysis_outcome"]["outcome"]["limitations"] = json!([]);
+    let error = from_check(&document.to_string()).err().unwrap_or_default();
+    assert!(!error.contains("what limited this one"), "{error}");
+    Ok(())
 }
 
 #[test]

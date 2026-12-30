@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::vitest_assert_import_is_chai_assert",
+  "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::vitest_assert_needs_an_actual_value_import_of_that_export",
+]
