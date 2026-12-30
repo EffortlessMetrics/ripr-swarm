@@ -928,19 +928,11 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     if !integer_names_trusted {
         return None;
     }
-    change_is_invisible_given(
-        owner,
-        before,
-        after,
-        tests,
-        receiver,
-        (&owner.name, false),
-        index,
-    )
+    change_is_invisible_given(owner, before, after, tests, receiver, (owner, false), index)
 }
 
 /// #20135: [`change_is_invisible_to_every_assertion`] for `stand_in`, the
-/// owner seen from a wrapper's signature. Keep the original name to spot
+/// owner seen from a wrapper's signature. Keep the original owner to spot
 /// its self calls even after inlining. `owner_separates` says that the
 /// owner itself returns different values at some input
 /// ([`versions_differ_somewhere`]). A wrapper can hide that difference at
@@ -951,7 +943,7 @@ pub(in crate::analysis) fn change_is_invisible_through_wrapper(
     before: &str,
     after: &str,
     tests: &[&TestSummary],
-    (owner_name, owner_separates): (&str, bool),
+    (original, owner_separates): (&FunctionSummary, bool),
     helpers: Option<&FoldHelpers>,
     index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
@@ -964,7 +956,7 @@ pub(in crate::analysis) fn change_is_invisible_through_wrapper(
             helpers,
             ..ReceiverReadings::default()
         },
-        (owner_name, owner_separates),
+        (original, owner_separates),
         index,
     )
 }
@@ -989,11 +981,12 @@ fn owner_versions(
     before: &str,
     after: &str,
     helpers: Option<&FoldHelpers>,
+    index: &RustIndex,
 ) -> Option<FoldedVersions> {
     // #19705: a byte literal in the owner is the `u8` integer it spells.
     if let Some((owner, before, after, _)) = byte_literal::read_in_change(owner, before, after, &[])
     {
-        return owner_versions(&owner, &before, &after, helpers);
+        return owner_versions(&owner, &before, &after, helpers, index);
     }
     let current = owner.body.as_str();
     if before == after || current.matches(after).count() != 1 {
@@ -1003,7 +996,8 @@ fn owner_versions(
         current,
         &current.replacen(after, before, 1),
         helpers,
-        &owner.name,
+        owner,
+        Some(index),
     )
 }
 
@@ -1014,8 +1008,9 @@ pub(in crate::analysis) fn versions_differ_somewhere(
     before: &str,
     after: &str,
     helpers: Option<&FoldHelpers>,
+    index: &RustIndex,
 ) -> bool {
-    owner_versions(owner, before, after, helpers).is_some_and(|versions| {
+    owner_versions(owner, before, after, helpers, index).is_some_and(|versions| {
         versions_differ_on_grid(
             &versions.current,
             &versions.baseline,
@@ -1034,8 +1029,9 @@ pub(in crate::analysis) fn versions_agree_at_arguments(
     after: &str,
     arguments: &[String],
     helpers: Option<&FoldHelpers>,
+    index: &RustIndex,
 ) -> bool {
-    let Some(versions) = owner_versions(owner, before, after, helpers) else {
+    let Some(versions) = owner_versions(owner, before, after, helpers, index) else {
         return false;
     };
     let (Some(current_values), Some(baseline_values)) = (
@@ -1063,7 +1059,7 @@ fn change_is_invisible_given(
     after: &str,
     tests: &[&TestSummary],
     receiver: ReceiverReadings<'_>,
-    (owner_name, separates_elsewhere): (&str, bool),
+    (original, separates_elsewhere): (&FunctionSummary, bool),
     index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
     // #19705: a byte literal in the owner or in a test is the `u8` integer
@@ -1081,7 +1077,7 @@ fn change_is_invisible_given(
             &after,
             &tests,
             receiver,
-            (owner_name, separates_elsewhere),
+            (original, separates_elsewhere),
             index,
         );
     }
@@ -1147,7 +1143,7 @@ fn change_is_invisible_given(
         bool_operand_range,
         peeled: peeled_payload,
         guards,
-    } = folded_versions(current, &baseline, helpers, owner_name)?;
+    } = folded_versions(current, &baseline, helpers, original, index)?;
     let versions_differ = match discriminants {
         // #17347: a receiver's inputs are its variants, so the change must
         // differ at a declared discriminant, not merely at some integer.
@@ -1514,7 +1510,8 @@ fn folded_versions(
     current: &str,
     baseline: &str,
     helpers: Option<&FoldHelpers>,
-    owner_name: &str,
+    original: &FunctionSummary,
+    index: Option<&RustIndex>,
 ) -> Option<FoldedVersions> {
     // An owner whose whole body is one shared constructor around the changed
     // payload (`Ok(x * 2)` to `Ok(x * 3)`) returns equal values exactly when
@@ -1524,7 +1521,7 @@ fn folded_versions(
     // guards when looking for a call that tells the versions apart.
     let (peeled, guards) = match shared_constructor_payloads(current, baseline) {
         Some(payloads) => (Some(payloads), None),
-        None => guarded_tail::shared_payloads(current, baseline, owner_name).unzip(),
+        None => guarded_tail::shared_payloads(current, baseline, original, index).unzip(),
     };
     // #16400: a peeled boolean payload (`Some(x >= 0)` to `Some(x > 0)`) is
     // read like any other payload: equal payloads under the one shared

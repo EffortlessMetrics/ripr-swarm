@@ -17,39 +17,52 @@
 //! Only a call known to get past every guard can witness a difference in
 //! the tail. A self call in the guards or the tail needs the whole owner.
 
-use super::{Value, bool_payload_operand_range, branch_index, fold_function_value_within};
-use crate::analysis::syntax::parse_clean_source_file;
+use super::{
+    Value, bool_payload_operand_range, branch_index, declared_integer_range,
+    fold_function_value_within,
+};
+use crate::analysis::facts::{FunctionSummary, RustIndex};
+use crate::analysis::syntax::constant_items::{ConstantSyntax, span_text};
+use crate::analysis::syntax::renamed_import::{spells_a_renaming_import, unambiguous_aliases};
+use crate::analysis::syntax::{name_scopes_for_fn, parse_clean_source_file};
 use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
 
-/// The owner's parameters and the disjunction of its early exits, folded
-/// at the same integer width as a boolean payload.
+/// The owner's parameters and the disjunction of its early exits. Arithmetic
+/// takes the same width guard as a boolean payload.
 pub(super) struct Guards {
     pub(super) exits: String,
-    range: (i128, i128),
+    range: Option<(i128, i128)>,
 }
 
 impl Guards {
     pub(super) fn reaches_tail(&self, arguments: &[i128]) -> bool {
-        fold_function_value_within(&self.exits, arguments, Some(self.range))
-            == Some(Value::Bool(false))
+        fold_function_value_within(&self.exits, arguments, self.range) == Some(Value::Bool(false))
     }
 }
 
 /// Keep the shared guards for the witness search alongside the payloads
 /// used to compare asserted inputs. A wrapper may have replaced the
-/// function's header, so look for calls of the original `owner_name`.
+/// function's header, so look for calls of the original owner.
 pub(super) fn shared_payloads(
     current: &str,
     baseline: &str,
-    owner_name: &str,
+    owner: &FunctionSummary,
+    index: Option<&RustIndex>,
 ) -> Option<((String, String), Guards)> {
-    let current = split_guards(current, owner_name)?;
-    let baseline = split_guards(baseline, owner_name)?;
+    let current = split_guards(current, &owner.name)?;
+    let baseline = split_guards(baseline, &owner.name)?;
     if current.guards != baseline.guards || current.exits != baseline.exits {
         return None;
     }
     let payloads = super::shared_constructor_payloads(&current.tail, &baseline.tail)?;
-    let range = bool_payload_operand_range(&current.exits)?;
+    if index.is_some_and(|index| calls_an_alias(owner, index)) {
+        return None;
+    }
+    let range = if current.comparisons_only {
+        None
+    } else {
+        Some(bool_payload_operand_range(&current.exits)?)
+    };
     Some((
         payloads,
         Guards {
@@ -59,10 +72,54 @@ pub(super) fn shared_payloads(
     ))
 }
 
+/// A renamed import or a function pointer bound directly to the owner is
+/// another spelling of the same self call. Read file facts only after both
+/// versions qualify for the guarded peel.
+fn calls_an_alias(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let Some(file) = index.files().get(&owner.file) else {
+        return false;
+    };
+    let called = |name: &str| owner.calls.iter().any(|call| call.name == name);
+    if file.constant_syntax.iter().flatten().any(|item| {
+        let ConstantSyntax::Item { name, body, .. } = item else {
+            return false;
+        };
+        span_text(&file.source, *name).is_some_and(called)
+            && span_text(&file.source, *body).is_some_and(|text| text == owner.name)
+    }) {
+        return true;
+    }
+    spells_a_renaming_import(&file.source)
+        && name_scopes_for_fn(&file.source, owner.start_line, &owner.name).is_some_and(|scopes| {
+            unambiguous_aliases(&scopes)
+                .iter()
+                .any(|alias| alias.path.last() == Some(&owner.name) && called(&alias.bound))
+        })
+}
+
 struct GuardedTail {
     guards: Vec<String>,
     exits: String,
     tail: String,
+    comparisons_only: bool,
+}
+
+/// Comparing integer parameters and literals needs no arithmetic width:
+/// the fold already bounds each input by its own declared type. In
+/// particular `limit > 12u8` is readable beside an unrelated `i32` input.
+fn only_comparisons(condition: &ast::Expr) -> bool {
+    condition
+        .syntax()
+        .descendants()
+        .filter_map(ast::Expr::cast)
+        .all(|expr| match expr {
+            ast::Expr::BinExpr(binary) => matches!(
+                binary.op_kind(),
+                Some(ast::BinaryOp::CmpOp(_) | ast::BinaryOp::LogicOp(_))
+            ),
+            ast::Expr::Literal(_) | ast::Expr::ParenExpr(_) | ast::Expr::PathExpr(_) => true,
+            _ => false,
+        })
 }
 
 /// One or more `if <condition> { return <value>; }` statements above a tail.
@@ -89,6 +146,11 @@ fn split_guards(body: &str, owner_name: &str) -> Option<GuardedTail> {
     let tail = statements.tail_expr()?;
     let mut guards = Vec::new();
     let mut conditions = Vec::new();
+    let mut comparisons_only = param_list.params().all(|param| {
+        param
+            .ty()
+            .is_some_and(|ty| declared_integer_range(&ty.syntax().text().to_string()).is_some())
+    });
     for statement in statements.statements() {
         let ast::Stmt::ExprStmt(statement) = statement else {
             return None;
@@ -112,6 +174,7 @@ fn split_guards(body: &str, owner_name: &str) -> Option<GuardedTail> {
             _ => return None,
         };
         returned.expr()?;
+        comparisons_only &= only_comparisons(&condition);
         guards.push(guard.syntax().text().to_string());
         conditions.push(format!("({})", condition.syntax().text()));
     }
@@ -135,6 +198,7 @@ fn split_guards(body: &str, owner_name: &str) -> Option<GuardedTail> {
         .unwrap_or_default();
     Some(GuardedTail {
         guards,
+        comparisons_only,
         exits: format!("{header} -> bool {{ {} }}", conditions.join(" || ")),
         tail: format!(
             "{header}{return_type} {{\n    {}\n}}\n",

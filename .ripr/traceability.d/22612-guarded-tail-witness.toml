@@ -3,8 +3,10 @@
 id = "RIPR-SPEC-0197"
 tests = [
   "crates/ripr/tests/guarded_tail_same_value_pin.rs::a_payload_difference_must_be_reachable_past_all_guards",
+  "crates/ripr/tests/guarded_tail_same_value_pin.rs::a_guard_comparing_one_parameter_needs_no_shared_arithmetic_width",
   "crates/ripr/tests/guarded_tail_same_value_pin.rs::the_fixed_argument_reading_checks_the_owners_guards",
   "crates/ripr/tests/guarded_tail_same_value_pin.rs::the_argument_of_a_guarded_self_call_is_not_its_value",
+  "crates/ripr/tests/guarded_tail_same_value_pin.rs::a_direct_alias_can_still_call_the_changed_owner",
   "crates/ripr/tests/guarded_tail_same_value_pin.rs::a_recursive_guard_can_return_a_different_value_on_each_version",
   "crates/ripr/tests/guarded_tail_same_value_pin.rs::the_whole_recursive_value_is_still_read_when_possible",
 ]

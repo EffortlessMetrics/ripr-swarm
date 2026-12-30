@@ -192,6 +192,11 @@ fn a_payload_difference_must_be_reachable_past_all_guards() -> Result<(), String
             &["    if n.is_positive() { return None; }"],
             "weakly_exposed",
         ),
+        (
+            "typed_limit",
+            &["    if n > 12i32 { return None; }"],
+            "weakly_exposed",
+        ),
     ] {
         let owner = Owner {
             guards,
@@ -199,6 +204,21 @@ fn a_payload_difference_must_be_reachable_past_all_guards() -> Result<(), String
         };
         let class = return_value_class(name, &owner, "        assert_eq!(bump(0), Some(0));")?;
         assert_eq!(class, expected, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_guard_comparing_one_parameter_needs_no_shared_arithmetic_width() -> Result<(), String> {
+    let owner = Owner {
+        signature: "pub fn bump(n: i32, limit: u8) -> Option<i32> {",
+        guards: &["    if limit > 12 { return None; }"],
+        ..OPTION_GUARD
+    };
+    for (input, expected) in [(0, "weakly_exposed"), (1, "exposed")] {
+        let name = format!("mixed_widths_{input}");
+        let pin = format!("        assert_eq!(bump({input}, 1), Some({}));", input * 3);
+        assert_eq!(return_value_class(&name, &owner, &pin)?, expected);
     }
     Ok(())
 }
@@ -253,6 +273,39 @@ fn the_argument_of_a_guarded_self_call_is_not_its_value() -> Result<(), String> 
             "{name}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_direct_alias_can_still_call_the_changed_owner() -> Result<(), String> {
+    let owner = Owner {
+        guards: &["    if n <= 1 { return Some(n); }"],
+        old_tail: "    recurse(n - 2)",
+        new_tail: "    recurse(n / 2)",
+        ..OPTION_GUARD
+    };
+    for (name, binding) in [
+        ("renamed_owner", "use crate::bump as recurse;"),
+        (
+            "constant_owner",
+            "const recurse: fn(i32) -> Option<i32> = bump;",
+        ),
+    ] {
+        let pin = "        assert_eq!(bump(4), Some(1));";
+        let (_, infection) = return_value_reading(name, &owner, binding, pin)?;
+        assert_eq!(infection, "yes", "{name}");
+    }
+    let guard = Owner {
+        guards: &["    if n == 0 { return recurse(1); }"],
+        ..OPTION_GUARD
+    };
+    let (_, infection) = return_value_reading(
+        "renamed_guard",
+        &guard,
+        "use crate::bump as recurse;",
+        "        assert_eq!(bump(0), Some(3));",
+    )?;
+    assert_eq!(infection, "yes");
     Ok(())
 }
 
