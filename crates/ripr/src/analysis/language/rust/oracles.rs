@@ -328,6 +328,19 @@ impl<'a> PropertyMacroMentionIndex<'a> {
             .or_else(|| probe_file.strip_prefix(self.captured_root?).ok())
     }
 
+    /// Whether the owner's file and an indexed file have one known manifest in
+    /// common. An unknown package, or the manifestless directory fallback,
+    /// answers `false`.
+    pub(super) fn same_known_package(
+        &self,
+        owner_file: &std::path::Path,
+        indexed_file: &std::path::Path,
+    ) -> bool {
+        self.owner_package(owner_file)
+            .filter(|package| !package.starts_with("directory:"))
+            .is_some_and(|package| self.known_package(indexed_file) == Some(package))
+    }
+
     /// The tests that start a built program and are in every test build.
     pub(super) fn always_built(&self, index: &RustIndex) -> &super::program_tests::AlwaysBuilt {
         self.always_built.get_or_init(|| match self.captured_root {
