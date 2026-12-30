@@ -1234,9 +1234,26 @@ fn change_is_invisible_given(
         } else {
             0
         };
-        if code_name_tokens(test.body.as_str(), &owner.name)
-            != resolved_mentions + relational_mentions + discarded_mentions
+        let mentions = code_name_tokens(test.body.as_str(), &owner.name);
+        let mut accounted = resolved_mentions + relational_mentions + discarded_mentions;
+        // #22022: a verified absolute import in the body and a discarded
+        // path to the local twin add no inputs to the asserted calls.
+        if mentions > accounted
+            && discriminants.is_none()
+            && !current_fold.has_receiver()
+            && test.body.contains("::")
+            && let Some(index) = index
+            && let Some(binding) =
+                crate::analysis::classify::OwnerPinSyntax::absolute_library_binding(
+                    index,
+                    test,
+                    &owner.file,
+                    &owner.name,
+                )
         {
+            accounted += binding.non_calls;
+        }
+        if mentions != accounted {
             return None;
         }
         let mut assertions = resolved.iter().zip(equality_assertions);

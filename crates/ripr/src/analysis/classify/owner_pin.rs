@@ -11791,6 +11791,15 @@ impl FreeOwnerBinding<'_> {
         {
             return false;
         }
+        // #22022: only a direct absolute import can bypass the local
+        // binding of the library name. Keep the normal reading first.
+        let absolute_import = |import: &UsePath, in_body| {
+            !self.follow
+                && !local_helper
+                && owner_inline.is_empty()
+                && import.path.starts_with("::")
+                && self.absolute_library_import(import, test, in_body, index, syntax)
+        };
         if !body_bindings.is_empty() {
             let context = ScopeContext {
                 file: &test.file,
@@ -11822,9 +11831,16 @@ impl FreeOwnerBinding<'_> {
                 owner_file: self.owner_file,
                 owner_start_line: self.owner_start_line,
             };
-            let reaches = !matches!(head, unseen_rebinding::BodyHead::Twin)
-                && body_bindings.len() == 1
-                && binding.use_names_owner(body_bindings[0], context, &owner_inline, index, syntax);
+            let reaches = body_bindings.len() == 1
+                && ((!matches!(head, unseen_rebinding::BodyHead::Twin)
+                    && binding.use_names_owner(
+                        body_bindings[0],
+                        context,
+                        &owner_inline,
+                        index,
+                        syntax,
+                    ))
+                    || absolute_import(body_bindings[0], true));
             self.add_route_of(binding);
             return reaches;
         }
@@ -11859,7 +11875,8 @@ impl FreeOwnerBinding<'_> {
                 stack: &scope.stack,
             };
             return bindings.len() == 1
-                && self.use_names_owner(bindings[0], context, &owner_inline, index, syntax);
+                && (self.use_names_owner(bindings[0], context, &owner_inline, index, syntax)
+                    || absolute_import(bindings[0], false));
         }
         if !globs.is_empty() {
             let context = ScopeContext {

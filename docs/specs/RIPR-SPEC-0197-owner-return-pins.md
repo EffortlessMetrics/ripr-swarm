@@ -930,6 +930,26 @@ wrong credits.
      `an_out_of_line_super_glob_pins_past_the_declaring_parent`,
      `an_out_of_line_super_use_pins_past_the_declaring_parent`,
      `an_out_of_line_super_glob_refuses_past_a_parent_twin`).
+     A same-package integration test can call a public function at the
+     library root through `use ::fx::scale;` even beside a local `mod fx`
+     or an import of that module (#22022). In Rust 2018 and later, the
+     leading `::` selects the extern prelude. This reading needs a single
+     unconditional import in the test's module or outer block, a known
+     library name and edition, and no closer binding of `scale`. A root
+     `extern crate` alias can redirect the name. An uncertain root, an
+     edition override or a possible redirect leaves the ordinary checks
+     in force. In Rust 2015 the path starts at the crate root.
+     This extra reading only admits direct `assert_eq!` comparisons in
+     which every mention of the function can be placed. For the input
+     comparison, the absolute import in the test body and a discarded
+     path such as `let _ = fx::scale;` add no calls. An unexplained
+     mention leaves the ordinary reading in force.
+     A test that checks only `scale(0)` still misses the change from
+     `n * 2` to `n * 3`
+     (`absolute_imports_beside_a_local_module`,
+     `an_absolute_import_needs_a_live_library_binding`,
+     `an_absolute_import_is_not_a_second_call`,
+     `owner_pin_absolute_import`, `owner_pin_absolute_import_equal`).
      The library's name at the head of a `use` may be bound to
      something the scope table does not show (#21514). The reading
      withholds only on what this workspace's source spells, and leaves
