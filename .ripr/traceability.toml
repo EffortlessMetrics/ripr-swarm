@@ -5881,6 +5881,12 @@ tests = [
   "crates/ripr/tests/ripr_check_action.rs::a_full_branch_ref_base_is_fetched_as_its_remote_branch",
   "crates/ripr/tests/ripr_check_action.rs::the_failure_reason_keeps_the_fix_hint_and_drops_progress_lines",
   "crates/ripr/tests/ripr_check_action.rs::the_action_silences_progress_without_a_flag_a_pinned_release_may_lack",
+  "crates/ripr/tests/ripr_check_action.rs::an_incomplete_json_report_is_not_summarized_as_a_clean_run",
+  "crates/ripr/tests/ripr_check_action.rs::an_incomplete_one_line_sarif_report_is_not_summarized_as_a_clean_run",
+  "crates/ripr/tests/ripr_check_action.rs::a_complete_json_report_states_its_outcome_and_finding_count",
+  "crates/ripr/tests/ripr_check_action.rs::a_bounded_json_report_says_it_holds_only_part_of_the_findings",
+  "crates/ripr/tests/ripr_check_action.rs::a_run_with_nothing_to_examine_is_not_summarized_as_a_clean_run",
+  "crates/ripr/tests/ripr_check_action.rs::a_report_without_the_outcome_fields_adds_no_outcome_line",
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -21849,6 +21855,9 @@ tests = [
   "crates/ripr/tests/typescript_read_budget.rs::a_finished_read_without_tests_keeps_no_static_path",
   "crates/ripr/tests/typescript_read_budget.rs::an_observed_test_keeps_its_finding_beside_unread_sources",
   "crates/ripr/tests/typescript_read_budget.rs::a_refused_changed_source_does_not_invent_a_finding",
+  "crates/ripr/tests/typescript_read_budget.rs::a_spent_budget_still_reads_the_changed_file_and_its_test",
+  "crates/ripr/tests/python_read_budget.rs::a_spent_budget_still_reads_the_changed_file_and_its_test",
+  "crates/ripr/tests/python_read_budget.rs::a_spent_budget_still_reads_the_conftest_above_the_test",
   "crates/ripr/src/analysis/classify/gap_admission/tests.rs::a_read_limit_withholds_only_untyped_no_path_findings",
   "crates/ripr/src/lsp/gap_artifacts/tests.rs::validation_accepts_typescript_workspace_read_limit",
   "crates/ripr/tests/framework_oracle_limit.rs::fixture_receiver_literal_pin_reads_helper_data",
