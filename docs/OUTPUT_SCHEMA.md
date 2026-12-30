@@ -793,7 +793,9 @@ establishes the repair route (the same fail-closed flip the pilot's offered
 repair start uses); otherwise the key stays absent rather than inventing a
 route. `--at --kind` first selects a shape, then reuses its exact classified
 gap entry when available for the same placement and divergence guard as
-`--seam-id`. An unavailable entry cannot establish a repair route. The `0.2`
+`--seam-id`. An unavailable entry cannot establish a repair route. An
+additive `next_repair.uncommitted_files` names the changed files the start
+refuses until they are committed (#20912); it is absent when there is none. The `0.2`
 field set is unchanged; refused envelopes keep it.
 
 Schema `0.2` replaces `0.1` for all ready and refused stub documents (#7762).

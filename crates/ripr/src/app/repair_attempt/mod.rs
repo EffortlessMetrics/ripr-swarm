@@ -5889,6 +5889,19 @@ pub(crate) fn seam_start_refused_files(
     Ok(files)
 }
 
+/// The files to commit before a start whose edit target is `target`, for
+/// `ripr agent stub`, which names the start without the classified seam
+/// (#20912): the dirty production premise and the target itself. A dirty test
+/// file elsewhere can still refuse the start ([`seam_start_refused_files`]).
+pub(crate) fn start_files_to_commit(root: &Path, target: &str) -> Result<Vec<String>, String> {
+    let tracked = seam_start_tracked_dirty_paths(root)?;
+    let mut files = seam_start_dirty_premise(root, None, &tracked)?;
+    if tracked.iter().any(|path| path == target) && !files.iter().any(|file| file == target) {
+        files.push(target.to_string());
+    }
+    Ok(files)
+}
+
 /// Tracked paths that differ from the current HEAD, read once for both
 /// checks of [`seam_start_refused_files`]: one HEAD read and one inventory
 /// instead of two of each, and both checks see the same snapshot.
