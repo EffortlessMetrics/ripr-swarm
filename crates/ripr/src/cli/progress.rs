@@ -178,6 +178,27 @@ pub(crate) fn progress_silenced(quiet_flag: bool, machine_format: bool) -> bool 
 /// Git-selected diff checks on piped machine stderr (#21570): enable the
 /// progress stream without `RIPR_PROGRESS` while `--quiet`, `--diff`, and
 /// small scoped runs stay on the piped-json silence policy.
+pub(crate) fn check_enables_piped_git_base_progress_with(
+    quiet: bool,
+    quiet_env: Option<&str>,
+    machine_format: bool,
+    base_explicitly_provided: bool,
+    diff_file: bool,
+    candidate_tree: bool,
+    stderr_is_terminal: bool,
+    progress_env: Option<&str>,
+) -> bool {
+    if quiet || quiet_env_value(quiet_env) {
+        return false;
+    }
+    machine_format
+        && base_explicitly_provided
+        && !diff_file
+        && !candidate_tree
+        && !stderr_is_terminal
+        && !env_switch_on(progress_env)
+}
+
 pub(crate) fn check_enables_piped_git_base_progress(
     quiet: bool,
     machine_format: bool,
@@ -185,15 +206,16 @@ pub(crate) fn check_enables_piped_git_base_progress(
     diff_file: bool,
     candidate_tree: bool,
 ) -> bool {
-    if quiet || quiet_env_value(std::env::var(QUIET_ENV).ok().as_deref()) {
-        return false;
-    }
-    machine_format
-        && base_explicitly_provided
-        && !diff_file
-        && !candidate_tree
-        && !stderr_interactive()
-        && !env_switch_on(std::env::var(PROGRESS_ENV).ok().as_deref())
+    check_enables_piped_git_base_progress_with(
+        quiet,
+        std::env::var(QUIET_ENV).ok().as_deref(),
+        machine_format,
+        base_explicitly_provided,
+        diff_file,
+        candidate_tree,
+        stderr_interactive(),
+        std::env::var(PROGRESS_ENV).ok().as_deref(),
+    )
 }
 
 /// `RIPR_PROGRESS` forces the stream, so on a non-terminal stderr it also
