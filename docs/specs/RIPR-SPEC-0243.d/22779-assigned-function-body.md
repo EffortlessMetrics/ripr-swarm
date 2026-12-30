@@ -21,10 +21,15 @@ expect(up(7)).toBe(0);      // passes on both versions
 
 This line now reads `weakly_exposed`, as it does in `function up(n) {`. An exact
 assertion whose input tells the versions apart still reads `exposed`, from the
-comparison of both versions. An assignment inside the body (`this.total = n`)
+comparison of both versions. The comparison follows the function under a name
+that code cannot spell, and gives no answer when anything else in the file could
+give the export another value: a second write of it at any depth, a computed
+member, `Object.assign(exports, ..)`, an alias of `exports` or `module`, or a
+`this` outside every `function`. An assignment inside the body (`this.total = n`)
 keeps the field-construction shape on its own lines, and an arrow whose body is
 one expression keeps it as before.
 
 ## Tests
 
 - `crates/ripr/tests/typescript_assigned_function_body.rs::a_line_inside_an_assigned_function_reads_as_in_a_declared_one`
+- `crates/ripr/tests/typescript_assigned_function_body.rs::an_assigned_function_is_credited_only_while_it_is_the_export`
