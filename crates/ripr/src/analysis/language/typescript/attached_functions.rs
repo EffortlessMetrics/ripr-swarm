@@ -25,7 +25,7 @@ use super::namespace_functions::is_inherited_object_member;
 use super::owners::{identifier_writes, owner_from_arrow, owner_from_function};
 use super::paths::SourceText;
 use super::tests_extract::identifier_occurrences;
-use super::types::{TypeScriptImport, TypeScriptOwner, TypeScriptTest};
+use super::types::{Shared, TypeScriptImport, TypeScriptOwner, TypeScriptTest};
 use crate::domain::OwnerKind;
 use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, Expression, Statement};
 use std::collections::{BTreeMap, BTreeSet};
@@ -253,7 +253,7 @@ pub(super) fn attached_function_owners(
     source: &SourceText<'_>,
     text: &str,
     owners: &[TypeScriptOwner],
-    imports: &[TypeScriptImport],
+    imports: &Shared<TypeScriptImport>,
 ) -> Vec<TypeScriptOwner> {
     attached_functions(body, text, owners)
         .into_iter()

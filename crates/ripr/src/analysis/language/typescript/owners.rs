@@ -157,7 +157,7 @@ pub(crate) fn owners_from_program(
         source,
         program.source_text,
         &owners,
-        &imports,
+        &file_imports,
     );
     owners.extend(attached);
     // A CommonJS whole-export entry (#16369) stands for the function the

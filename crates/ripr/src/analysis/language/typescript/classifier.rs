@@ -9523,6 +9523,11 @@ pub(crate) fn owner_namespace_receivers(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<String> {
+    // The name of an attached function (`fn.up`) holds its receiver: with
+    // `const fn = require("./m")`, `fn.up(5)` is one call of that name.
+    if super::attached_functions::is_attached(owner) {
+        return Vec::new();
+    }
     let mut receivers: Vec<String> = test
         .imports_in_file
         .iter()
