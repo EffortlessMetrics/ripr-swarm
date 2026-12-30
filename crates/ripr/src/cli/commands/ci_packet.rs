@@ -117,11 +117,17 @@ pub(super) fn ci_packet_command(args: &[String]) -> Result<(), CommandError> {
     let exe = std::env::current_exe()
         .map_err(|err| format!("{COMMAND} cannot locate the running ripr binary: {err}; install ripr again, or run it by its full path"))?;
     let settings = CiSettings::from_env()?;
-    let suppression = suppression_policy::resolve_suppression_policy(
-        &options.root,
-        options.suppression_policy.as_deref(),
-        &suppression_policy::read_suppression_policy_env().map_err(CommandError::Failure)?,
-    )
+    let suppression = if options.suppression_policy.is_some() {
+        suppression_policy::resolve_suppression_policy(
+            &options.root,
+            options.suppression_policy.as_deref(),
+            "",
+        )
+    } else {
+        let env =
+            suppression_policy::read_suppression_policy_env().map_err(CommandError::Failure)?;
+        suppression_policy::resolve_suppression_policy(&options.root, None, &env)
+    }
     .map_err(CommandError::Failure)?;
     let mut run = PacketRun {
         root: options.root,
@@ -136,10 +142,9 @@ pub(super) fn ci_packet_command(args: &[String]) -> Result<(), CommandError> {
         suppression_policy: suppression,
         recorded: None,
         suppression_settings_written: false,
+        packet_materialized: false,
     };
     run.all_stages();
-    run.finalize_suppression_settings()
-        .map_err(CommandError::Failure)?;
     let unknown = run
         .only
         .iter()
@@ -157,6 +162,8 @@ pub(super) fn ci_packet_command(args: &[String]) -> Result<(), CommandError> {
                 .join(", ")
         )));
     }
+    run.finalize_suppression_settings()
+        .map_err(CommandError::Failure)?;
     run.outcome()
 }
 
@@ -433,17 +440,18 @@ struct PacketRun {
     recorded: Option<std::cell::RefCell<Vec<String>>>,
     /// Whether `target/ripr/reports/ci-packet-settings.json` was written.
     suppression_settings_written: bool,
+    /// True once any packet step body actually ran (#21851).
+    packet_materialized: bool,
 }
 
 impl PacketRun {
     fn finalize_suppression_settings(&mut self) -> StageResult {
-        if self.suppression_settings_written {
+        if !self.packet_materialized || self.suppression_settings_written {
             return Ok(());
         }
-        if let Some(policy) = &self.suppression_policy {
-            suppression_policy::write_settings(&self.root, Some(policy), false)?;
-            self.suppression_settings_written = true;
-        }
+        let policy = self.suppression_policy.as_ref();
+        suppression_policy::write_settings(&self.root, policy, false)?;
+        self.suppression_settings_written = true;
         Ok(())
     }
 
@@ -536,6 +544,7 @@ impl PacketRun {
             }
             return;
         }
+        self.packet_materialized = true;
         println!("::group::{name}");
         let result = body(self);
         println!("::endgroup::");
@@ -2270,6 +2279,7 @@ pub(super) fn recorded_commands(
         quiet: false,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
+        packet_materialized: false,
     };
     run.all_stages();
     let _ = run.finalize_suppression_settings();
@@ -2298,6 +2308,7 @@ pub(super) fn stage_table() -> Vec<(String, When, Role)> {
         quiet: false,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
+        packet_materialized: false,
     };
     run.all_stages();
     run.seen

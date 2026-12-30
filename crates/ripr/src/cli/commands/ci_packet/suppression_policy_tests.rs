@@ -83,6 +83,7 @@ fn config_without_authored_suppressions_path_stays_off() -> Result<(), String> {
 }
 
 #[test]
+#[cfg(unix)]
 fn argv_path_is_forwarded_without_normalization() -> Result<(), String> {
     let root = scratch("slash-name")?;
     let path_text = r"policy\choice.toml";
@@ -91,6 +92,21 @@ fn argv_path_is_forwarded_without_normalization() -> Result<(), String> {
     let applied =
         resolve_suppression_policy(&root, Some(path_text), "")?.ok_or("expected policy")?;
     assert_eq!(applied.argv_path, path_text);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn whitespace_in_explicit_path_does_not_fall_back_to_trimmed_file() -> Result<(), String> {
+    let root = scratch("space-path")?;
+    std::fs::write(root.join("policy.toml"), POLICY).map_err(|err| err.to_string())?;
+    let err = resolve_suppression_policy(&root, Some(" policy.toml"), "")
+        .err()
+        .ok_or("leading space path must fail when only policy.toml exists")?;
+    assert!(
+        err.contains("not a regular file") || err.contains("missing or invalid"),
+        "{err}"
+    );
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

@@ -1,6 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::suppression_policy::{
-    AppliedSuppressionPolicy, SETTINGS_RELATIVE, SuppressionPolicySource,
+    self, AppliedSuppressionPolicy, SETTINGS_RELATIVE, SuppressionPolicySource,
 };
 use super::*;
 use serde_json::Value;
@@ -538,6 +538,7 @@ fn the_agent_loop_runs_alone_with_step() -> Result<(), String> {
         suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
+        packet_materialized: false,
     };
     run.all_stages();
     let packet_copied = root.join(EDITOR_AGENT_PACKET_ARTIFACT).is_file();
@@ -600,6 +601,7 @@ fn pilot_summary_fifo_does_not_block_ci_packet_agent_loop_step() -> Result<(), S
             suppression_policy: None,
             recorded: Some(std::cell::RefCell::new(Vec::new())),
             suppression_settings_written: false,
+            packet_materialized: false,
         };
         run.all_stages();
         let _ = tx.send(run.recorded.take().map(std::cell::RefCell::into_inner));
@@ -644,6 +646,7 @@ fn agent_loop_after_start_exit(code: i32, tag: &str) -> Result<(bool, Result<(),
         suppression_policy: None,
         recorded: None,
         suppression_settings_written: false,
+        packet_materialized: false,
     };
     let result = run.agent_loop("seam-1");
     let wrote_brief = root.join(EDITOR_AGENT_BRIEF_ARTIFACT).exists();
@@ -703,6 +706,7 @@ fn first_pr_stage_fails_closed_when_no_base_is_derivable() -> Result<(), String>
         suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
+        packet_materialized: false,
     };
     empty_run.all_stages();
     for stale in ["start-here.json", "start-here.md"] {
@@ -741,6 +745,7 @@ fn first_pr_stage_fails_closed_when_no_base_is_derivable() -> Result<(), String>
         suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
+        packet_materialized: false,
     };
     based_run.all_stages();
     let _ = fs::remove_dir_all(&root);
@@ -797,6 +802,7 @@ fn gate_stage_outcome(
             suppression_policy: None,
             recorded: None,
             suppression_settings_written: false,
+            packet_materialized: false,
         };
         if earlier_required_failure {
             run.stage(
@@ -897,6 +903,7 @@ fn a_required_failure_skips_only_the_success_steps() -> Result<(), String> {
         suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
+        packet_materialized: false,
     };
     run.stage("Required", When::Always, Role::Required, true, |_| {
         Err("boom".to_string())
@@ -955,6 +962,7 @@ fn recording_run(root: &Path) -> PacketRun {
         suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
         suppression_settings_written: false,
+        packet_materialized: false,
     }
 }
 
@@ -1183,6 +1191,7 @@ fn captured_pr_diff_keeps_a_gitlink_bump_under_ignore_submodules_all() -> Result
         suppression_policy: None,
         recorded: None,
         suppression_settings_written: false,
+        packet_materialized: false,
     };
     let result = run.capture_pull_request_diff();
     let diff = fs::read(root.join("target/ripr/reports/pr.diff")).map_err(|e| e.to_string());
@@ -1541,6 +1550,42 @@ fn missing_explicit_suppression_policy_refuses_before_steps() -> Result<(), Stri
         err.contains("missing or invalid") || err.contains("not a regular file"),
         "{err}"
     );
+    Ok(())
+}
+
+#[test]
+fn unknown_step_with_suppression_policy_writes_no_settings() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ci-packet-unknown-step-{}-{}",
+        std::process::id(),
+        line!()
+    ));
+    std::fs::create_dir_all(root.join("policy")).map_err(|err| err.to_string())?;
+    std::fs::write(
+        root.join("policy/ok.toml"),
+        "schema_version = 1\n\n[[suppressions]]\nkind = \"exposure_gap\"\npath = \"src/lib.rs\"\nfunction = \"discount\"\nreason = \"Known.\"\nowner = \"shop\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    let err = ci_packet(&[
+        "--root".to_string(),
+        root.display().to_string(),
+        "--suppression-policy".to_string(),
+        "policy/ok.toml".to_string(),
+        "--step".to_string(),
+        "no-such-step".to_string(),
+    ])
+    .err()
+    .ok_or("unknown --step must fail")?;
+    assert!(err.contains("unknown --step"), "{err}");
+    assert!(
+        !root.join(suppression_policy::SETTINGS_RELATIVE).exists(),
+        "unknown --step alone must not write settings"
+    );
+    assert!(
+        !root.join("target/ripr").exists(),
+        "unknown --step alone must not create target/ripr"
+    );
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

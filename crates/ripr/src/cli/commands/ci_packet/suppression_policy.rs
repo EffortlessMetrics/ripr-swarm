@@ -61,12 +61,16 @@ pub(super) fn resolve_suppression_policy(
     cli: Option<&str>,
     env_value: &str,
 ) -> Result<Option<AppliedSuppressionPolicy>, String> {
-    if let Some(path) = cli.map(str::trim).filter(|value| !value.is_empty()) {
+    if let Some(path) = cli {
+        if path.trim().is_empty() {
+            return Err(format!(
+                "{COMMAND}: --suppression-policy must not be blank; pass a repository-relative path to an existing file"
+            ));
+        }
         return validate_policy(root, path, SuppressionPolicySource::Cli).map(Some);
     }
-    let env = env_value.trim();
-    if !env.is_empty() {
-        return validate_policy(root, env, SuppressionPolicySource::Env).map(Some);
+    if !env_value.trim().is_empty() {
+        return validate_policy(root, env_value, SuppressionPolicySource::Env).map(Some);
     }
     let Ok(config) = crate::config::load_for_root(root) else {
         return Ok(None);
