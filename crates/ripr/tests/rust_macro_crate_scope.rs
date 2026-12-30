@@ -712,11 +712,12 @@ fn test_file_a_sibling_library_mounts_keeps_its_exported_shadow() -> Result<(), 
 /// `LICENSE` file link. A link that reaches a Rust file, leaves the root, or
 /// is a file link named like a manifest or Rust source at either end keeps
 /// the inventory open, and the conservative workspace-wide refusal with it.
-/// The binary defines `assert_eq!` itself: an opaque argument alone no longer
-/// reaches a discovered integration test (#22563).
+/// The test target is declared with `autotests` off: a test Cargo discovers is
+/// credited whichever crate holds the opaque argument (#22563).
 #[cfg(unix)]
 #[test]
 fn only_an_inert_in_root_symlink_keeps_the_fuzz_binary_confined() -> Result<(), String> {
+    const DECLARED: &str = "[package]\nname = 'demo'\nversion = '0.0.0'\nedition = '2024'\nautotests = false\n[[test]]\nname = 'pin'\npath = 'tests/pin.rs'\n";
     let outside = std::env::temp_dir().join(format!(
         "ripr-macro-crate-scope-outside-{}",
         std::process::id()
@@ -742,8 +743,9 @@ fn only_an_inert_in_root_symlink_keeps_the_fuzz_binary_confined() -> Result<(), 
         ("fuzz/LICENSE-MIT", PathBuf::from("../pkg/brew/rg.rb"), true),
     ] {
         let subject = Subject::new(&[
+            ("Cargo.toml", DECLARED),
             ("fuzz/Cargo.toml", BIN),
-            ("fuzz/parse_version.rs", SHADOW_FUZZ),
+            ("fuzz/parse_version.rs", FUZZ),
             ("pkg/brew/rg.rb", "class Rg < Formula\nend\n"),
         ])?;
         std::os::unix::fs::symlink(&target, subject.0.join(link)).map_err(|e| e.to_string())?;
