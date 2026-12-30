@@ -4535,12 +4535,11 @@ fn repair_route_lookup(
         return CheckRepairRoute::Silent;
     }
     // #22981: the seam is read from the new line alone, so for a moved limit
-    // it asks for the new limit while this finding asks for an input the old
-    // and the new line treat differently.
+    // it asks for the new limit, which may not tell the two versions apart.
     if matches!(
         entry.seam.required_discriminator(),
         crate::analysis::seams::RequiredDiscriminator::BoundaryValue { .. }
-    ) && let Some(values) = crate::analysis::moved_limit_values(finding)
+    ) && let Some(values) = moved_limit(root, &gap_file, &output.findings, finding)
     {
         return CheckRepairRoute::Refused(RepairRouteRefusal::MovedLimit(values));
     }
@@ -4596,6 +4595,26 @@ fn repair_route_lookup(
         uncommitted_target,
         uncommitted_files,
     })
+}
+
+/// [`crate::analysis::moved_limit_values`] of `finding`, read from the changed
+/// file `file` below `root`.
+fn moved_limit(
+    root: &Path,
+    file: &Path,
+    findings: &[crate::domain::Finding],
+    finding: &crate::domain::Finding,
+) -> Option<crate::analysis::MovedLimitValues> {
+    let bytes = std::fs::read(root.join(file)).ok();
+    let source = bytes
+        .as_deref()
+        .map(|bytes| crate::analysis::rust_source_text(bytes).text);
+    let only_change = !findings.iter().any(|other| {
+        other.id != finding.id
+            && other.probe.owner == finding.probe.owner
+            && other.probe.location.file == finding.probe.location.file
+    });
+    crate::analysis::moved_limit_values(finding, source.as_deref(), only_change)
 }
 
 /// The refusal for a commit step that would not record `uncommitted_files`

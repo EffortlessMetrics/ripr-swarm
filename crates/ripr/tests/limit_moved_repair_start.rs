@@ -91,6 +91,43 @@ impl Drop for Repo {
     }
 }
 
+/// `if n >= <limit> { return 10; } n`: both branches return 10 for 10.
+fn capped(limit: u32, assertion: &str) -> String {
+    format!(
+        "pub fn cap(n: u32) -> u32 {{\n    if n >= {limit} {{\n        return 10;\n    }}\n    n\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::cap;\n\n    #[test]\n    fn large_values_are_capped() {{\n        {assertion};\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn an_input_with_the_same_result_in_both_versions_is_never_recommended() -> Result<(), String> {
+    for (limit, assertion, next) in [
+        (
+            11,
+            "assert_eq!(cap(50), 10)",
+            "the function returns the same result with the old and the new limit for every input",
+        ),
+        (12, "assert!(cap(11) > 0)", "write the test with 11 instead"),
+        (
+            12,
+            "assert_eq!(cap(50), 10)",
+            "write the test with 11 instead",
+        ),
+    ] {
+        let repo = Repo::create("total > 1", "total > 2", FAR)?;
+        repo.write("src/lib.rs", &capped(10, assertion))?;
+        repo.git(&["commit", "-qam", "cap"])?;
+        repo.write("src/lib.rs", &capped(limit, assertion))?;
+        repo.git(&["commit", "-qam", "move the limit"])?;
+        let (screen, start) = repo.check()?;
+        let case = format!("{limit}, {assertion}: {screen}");
+        assert_eq!(start, None, "{case}");
+        assert!(!offers_start(&screen), "{case}");
+        assert!(screen.contains(next), "{case}");
+        assert!(!screen.contains("write the test with 10 "), "{case}");
+    }
+    Ok(())
+}
+
 fn library(condition: &str, assertion: &str) -> String {
     format!(
         "pub fn discount(total: u32) -> u32 {{\n    if {condition} {{\n        total - 10\n    }} else {{\n        total\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::discount;\n\n    #[test]\n    fn large_totals_are_discounted() {{\n        {assertion};\n    }}\n}}\n"
@@ -144,6 +181,8 @@ fn a_start_whose_value_tells_the_versions_apart_stays() -> Result<(), String> {
         ("total >= 100", "total > 100"),
         // The new limit is itself the input the check asks for.
         ("total >= 200", "total >= 100"),
+        // The check asks for the old limit, and the new one works as well.
+        ("total >= 100", "total > 200"),
     ] {
         let repo = Repo::create(old, new, FAR)?;
         let (screen, start) = repo.check()?;
@@ -153,7 +192,10 @@ fn a_start_whose_value_tells_the_versions_apart_stays() -> Result<(), String> {
         assert!(offers_start(&screen), "{case}");
         let repair = repo.ripr(&["repair", &start, "--root", "."])?;
         assert!(
-            repair.contains("missing discriminator: 100 (equality boundary)"),
+            repair.contains(&format!(
+                "missing discriminator: {} (equality boundary)",
+                if new.ends_with("200") { 200 } else { 100 }
+            )),
             "{case}\n{repair}"
         );
     }

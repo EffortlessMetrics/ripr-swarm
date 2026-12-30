@@ -1,7 +1,7 @@
 //! Pins for the moved-threshold reading (#19067): which input separates the
 //! old and the new comparison, and which edits keep the equality reading.
 
-use super::moved_threshold::{ThresholdMove, values_of_edit};
+use super::moved_threshold::{MovedLimitValues, ThresholdMove, values_of_edit};
 
 fn separating(before: &str, after: &str) -> Option<i128> {
     ThresholdMove::read(before, after)?.separating_input()
@@ -75,8 +75,8 @@ fn edits_that_are_not_a_moved_threshold_keep_the_equality_reading() {
 /// #22981: (the input a test should use, the new limit) when the new limit is
 /// not that input.
 fn values(before: &str, after: &str, listed: &[&str]) -> Option<(i128, i128)> {
-    values_of_edit(before, after, listed.iter().copied())
-        .map(|values| (values.asked, values.new_limit))
+    values_of_edit(before, after, listed.iter().copied(), true, |_| true)
+        .and_then(|values| Some((values.asked?, values.new_limit)))
 }
 
 #[test]
@@ -85,7 +85,6 @@ fn a_moved_limit_whose_new_value_is_not_the_input_asked_for_names_both() {
         ("n >= 100", "n >= 200", &["n == 100"][..], (100, 200)),
         // The check chose another input than the first separating one.
         ("n >= 10", "n >= 12", &["n == 11"], (11, 12)),
-        ("n >= 200", "n >= 100", &["n == 150"], (150, 100)),
         // A test already uses the input, so the finding lists none.
         ("n >= 100", "n >= 200", &[], (100, 200)),
         // A listed value of another operand is not this comparison's input.
@@ -107,6 +106,10 @@ fn a_new_limit_that_is_the_input_asked_for_names_nothing() {
         ("n >= 100", "n > 100", &[]),
         ("n >= 200", "n >= 100", &["n == 100"]),
         ("n >= 200", "n >= 100", &[]),
+        // The new limit works too, whatever input the check chose.
+        ("n >= 200", "n >= 100", &["n == 150"]),
+        ("n >= 100", "n > 200", &["n == 100"]),
+        ("n >= 100", "n > 200", &[]),
         // The finding itself asks for the new limit.
         ("n >= 100", "n >= 200", &["n == 200"]),
         // Not two plain-integer limits of one operand.
@@ -121,4 +124,45 @@ fn a_new_limit_that_is_the_input_asked_for_names_nothing() {
             "{before} -> {after}, {listed:?}"
         );
     }
+}
+
+/// `if n >= <new> { return 10; } n`, moved from `n >= 10`: both branches
+/// return 10 for the input 10.
+fn capped(after: &str, listed: &[&str], only_change: bool) -> Option<MovedLimitValues> {
+    values_of_edit(
+        "n >= 10",
+        after,
+        listed.iter().copied(),
+        only_change,
+        |value| value != 10,
+    )
+}
+
+#[test]
+fn an_input_where_both_branches_return_the_same_is_never_named() {
+    let asked = |after: &str| capped(after, &[], true).map(|values| values.asked);
+    assert_eq!(asked("n >= 12"), Some(Some(11)));
+    // 10 is the only input the two lines treat differently.
+    assert_eq!(asked("n >= 11"), Some(None));
+    // The other way round, the new limit itself is such an input.
+    let lowered = values_of_edit(
+        "n >= 12",
+        "n >= 10",
+        ["n == 11"].into_iter(),
+        true,
+        |value| value != 10,
+    );
+    assert_eq!(
+        lowered.map(|values| (values.asked, values.new_limit)),
+        Some((Some(11), 10))
+    );
+}
+
+#[test]
+fn a_function_that_changed_elsewhere_is_read_only_from_the_listed_input() {
+    assert_eq!(capped("n >= 12", &[], false), None);
+    assert_eq!(
+        capped("n >= 12", &["n == 11"], false).map(|values| values.asked),
+        Some(Some(11))
+    );
 }
