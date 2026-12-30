@@ -282,3 +282,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — struct_literal_untouched_field_builder (24)
+
+Reason:
+RIPR-SPEC-0197: a test that sets the field never takes the changed unwrap_or default (#21142)
+
+Command:
+`cargo xtask goldens bless struct_literal_untouched_field_builder --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

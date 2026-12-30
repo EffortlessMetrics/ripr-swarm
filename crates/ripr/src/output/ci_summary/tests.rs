@@ -1284,6 +1284,35 @@ fn the_pull_requests_own_verdict_comes_before_ripr_orientation() -> TestResult {
 }
 
 #[test]
+fn a_changed_line_no_test_reaches_asks_for_a_first_test_in_the_headline() -> TestResult {
+    // #20297
+    let mut unreached = card();
+    unreached["gap_state"] = json!("static_limitation");
+    unreached["grip_class"] = json!("ungripped");
+    let fixture = Fixture::new("headline-unreached")?;
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({
+            "summary": {"comments": 1, "summary_only": 0},
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [unreached],
+            "summary_only": [],
+        }),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**RIPR found no test that reaches 1 changed-behavior spot.**"),
+        "{head}"
+    );
+    assert!(
+        head.contains("- Next step: add a test that runs `discounted_total`, or check by hand that one already does."),
+        "{head}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_card_with_no_test_to_suggest_is_not_a_weak_spot_in_the_headline() -> TestResult {
     // #20318: a static-limitation card is counted apart from the weak spots.
     let mut limitation = card();
@@ -1522,6 +1551,48 @@ fn a_clean_run_is_not_reported_as_an_unfinished_one() -> TestResult {
     let head = block(&summary, HEADLINE);
     assert!(head.contains("may be incomplete"), "{head}");
     assert!(!head.contains("No changed-behavior spot"), "{head}");
+    Ok(())
+}
+
+/// #20325: the job summary's headline states the same minimum and the same
+/// left-out count as the pull request comment.
+#[test]
+fn the_headline_counts_findings_past_the_item_limit() -> TestResult {
+    let fixture = Fixture::new("headline-capped")?;
+    let report = |scope: Value| {
+        json!({
+            "analysis_scope": scope,
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [{
+                "owner": "pricing::total",
+                "seam": {"file": "src/pricing.rs", "line": 4},
+                "placement": {"path": "src/pricing.rs", "line": 4, "mode": "exact_seam_line"},
+                "missing_discriminator": "100 (equality boundary)",
+            }],
+        })
+    };
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &report(json!({"cap_omitted_seams": 1})),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**At least 1 changed-behavior spot where the tests may not"),
+        "{head}"
+    );
+    assert!(
+        head.contains("item limit: 1 more finding for this change is neither here nor in"),
+        "{head}"
+    );
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &report(json!({"cap_omitted_seams": 0})),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(head.contains("**1 changed-behavior spot where"), "{head}");
+    assert!(!head.contains("item limit"), "{head}");
     Ok(())
 }
 
@@ -2627,8 +2698,17 @@ fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
             .recv_timeout(Duration::from_secs(10))
             .map_err(|err| format!("render blocked on {path}: {err}"))?
             .map_err(|err| format!("render failed on {path}: {err}"))?;
+        // A link is also named as refused (#17514); nothing else changes.
+        let refused = if plant == "zero" {
+            format!(
+                "\n### Report files not read\n- `{path}`: it is a link; delete it, or replace it with a regular file.\n\n"
+            )
+        } else {
+            String::new()
+        };
         assert_eq!(
-            with_non_regular, absent_baseline,
+            with_non_regular,
+            format!("{absent_baseline}{refused}"),
             "non-regular {path} must match the absent-artifact baseline"
         );
         let _ = fs::remove_file(&target);
@@ -2680,6 +2760,30 @@ fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
     assert!(
         with_refusal.contains("#### PR analysis did not run"),
         "producer refusal must surface in the summary:\n{with_refusal}"
+    );
+    Ok(())
+}
+
+/// `--full` publishes the plan file's text, so a link out of the repository
+/// is not read; a regular file still is.
+#[cfg(unix)]
+#[test]
+fn full_report_does_not_publish_a_file_a_link_names_outside_the_repository() -> TestResult {
+    let fixture = Fixture::complete("linked-report")?;
+    let outside = Fixture::complete("linked-report-outside")?;
+    outside.write("private.txt", "OUTSIDE TEXT\n")?;
+    assert!(fixture.render(&["rust"])?.contains("# Plan"));
+    let plan = fixture
+        .root
+        .join("target/ripr/review/comment-publish-plan.md");
+    fs::remove_file(&plan)?;
+    std::os::unix::fs::symlink(outside.root.join("private.txt"), &plan)?;
+    let summary = fixture.render(&["rust"])?;
+    assert!(!summary.contains("OUTSIDE TEXT"), "{summary}");
+    assert!(
+        summary.contains("### Report files not read")
+            && summary.contains("- `target/ripr/review/comment-publish-plan.md`: it is a link"),
+        "{summary}"
     );
     Ok(())
 }

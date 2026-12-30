@@ -78,15 +78,18 @@ Cost: variable. Target behavior captures observed cost in `ci-actuals.json`.
 Current behavior: advisory lanes run, but per-lane `target/ci/ci-actuals.json`
 emission is not implemented yet.
 
-### Step 5 — On-demand / release (label or main only)
+### Step 5 — On-demand / release (local or callable)
 
 - `cargo package -p ripr --list`
-- `cargo publish -p ripr --dry-run`
+- `cargo xtask publish-dry-run`
 - VSIX packaging and e2e when the relevant workflow lane is wired.
 - Release readiness checks when the relevant workflow lane is wired.
 - Server archive checks when the relevant workflow lane is wired.
 
-Triggered by: `full-ci`, `release-check`, push to `main`, manual dispatch.
+Triggered by: local commands, or a callable `ci.yml` selection with
+`run_release_proof` (no workflow calls it today). A plain manual dispatch of
+`ci.yml` skips the package list, publish dry-run and release-readiness steps.
+The `full-ci` and `release-check` labels do not start it.
 
 Cost: 30–80 LEM.
 
@@ -103,9 +106,9 @@ See `docs/ci/ripr-soft-gate.md` for trigger criteria and acknowledgement rules.
 The VS Code e2e lane runs at step 5 posture even though it is not release
 proof.
 
-Current behavior: the legacy VS Code CI job runs on pushes to `main` or
-`master`, manual dispatches, and pull requests labeled `full-ci`. It is not yet
-path-gated and is not wired to the `vscode` label.
+Current behavior: `routed-rust.yml` selects the e2e when the diff touches
+`editors/vscode/**`, `ci.yml`, `vscode-e2e.yml` or `routed-rust.yml`, or with
+the `vscode` or `full-ci` label. A manual dispatch of `ci.yml` also runs it.
 
 Target behavior: it runs when:
 

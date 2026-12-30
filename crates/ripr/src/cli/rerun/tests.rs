@@ -2573,3 +2573,44 @@ fn before_input_fingerprint_names_only_real_input_changes() -> Result<(), String
     assert!(report.cache.recomputation_reasons.is_empty());
     Ok(())
 }
+
+/// The human report prints ledger and file text; none of it adds a line or
+/// reaches the terminal as a control character.
+#[test]
+fn repository_text_stays_on_its_own_line_in_the_human_report() {
+    let report = super::report(
+        "current_state_only",
+        TargetedRerunSelector {
+            kind: "changed_test",
+            changed_test: Some("tests/a\nState: closed.rs".to_string()),
+            canonical_gap_id: Some("gap:\u{1b}[2K".to_string()),
+            gap_ledger: Some("l\r.json".to_string()),
+            matched_record_count: None,
+            recomputed_scope_count: None,
+            selected_test_count: 0,
+            direct_call_names: Vec::new(),
+        },
+        TargetedRerunCache {
+            schema_version: "ripr-targeted-rerun-cache-v1",
+            reuse_state: "full_reuse",
+            file_fact_status: String::new(),
+            hits: 0,
+            misses: 0,
+            corrupt_ignored: 0,
+            stores: 0,
+            store_errors: 0,
+            store_failures: Vec::new(),
+            store_failures_dropped: 0,
+            recomputation_reasons: Vec::new(),
+            invalidation_status: String::new(),
+            input_fingerprint: None,
+        },
+        Vec::new(),
+        None,
+        None,
+        Vec::new(),
+    );
+    let rendered = super::render_human(&report);
+    assert_eq!(rendered.matches("\nState:").count(), 0, "{rendered}");
+    assert!(!rendered.contains(['\u{1b}', '\r']), "{rendered:?}");
+}

@@ -1,0 +1,10 @@
+# A match arm result that wraps the scrutinee in an operator keeps its arm selector (#17328).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/match_arm_wrapped_result_selection.rs::a_selecting_exact_assertion_exposes_a_wrapped_arm_result",
+  "crates/ripr/tests/match_arm_wrapped_result_selection.rs::a_bare_arm_result_reads_as_before",
+  "crates/ripr/tests/match_arm_wrapped_result_selection.rs::an_assertion_that_selects_another_arm_does_not_expose_it",
+  "crates/ripr/tests/match_arm_wrapped_result_selection.rs::a_real_rebinding_of_the_scrutinee_still_refuses_the_selector",
+]
+code = ["crates/ripr/src/analysis/classify/arm_selection.rs"]

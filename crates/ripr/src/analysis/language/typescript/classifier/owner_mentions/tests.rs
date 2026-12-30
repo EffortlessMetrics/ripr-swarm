@@ -2,9 +2,22 @@
 
 use super::*;
 
-fn unread(code: &str) -> bool {
+/// `reads` are the judged expressions, each written once below the import.
+fn unread_beside(code: &str, reads: &[&str]) -> bool {
     let source = format!("import {{ f }} from './m';\n{code}\n");
-    owner_call_left_unread(&source, &["f"], &["f(1)"], &[])
+    let reads: Vec<Read<'_>> = reads
+        .iter()
+        .map(|text| Read {
+            text,
+            start: source.find(text),
+            line: 1,
+        })
+        .collect();
+    owner_call_left_unread(&source, &["f"], &reads)
+}
+
+fn unread(code: &str) -> bool {
+    unread_beside(code, &["f(1)"])
 }
 
 #[test]
@@ -28,8 +41,8 @@ fn an_owner_call_that_no_read_assertion_holds_is_left_unread() {
 #[test]
 fn held_values_imports_and_titles_are_not_checks() {
     for code in [
-        "const r = f(2);\nexpect(r).toBe(3);",
         "const run = () => f(2);",
+        "it('b', () => f(2));\nit('c', () => { return f(2); });",
         "const r = f<number>(2);",
         "const kind = typeof f;",
         "function run() { return f(2); }",
@@ -39,17 +52,84 @@ fn held_values_imports_and_titles_are_not_checks() {
     ] {
         assert!(!unread(&format!("expect(f(1)).toBe(2);\n{code}")), "{code}");
     }
+    let row = "import {\n  e,\n  f,\n} from './m';\nit.each([[1, 2]])('%s', (a, b) => {\n  expect(f(a)).toBe(b);\n});\n";
+    for (line, unread) in [(6, false), (5, true)] {
+        let read = Read {
+            text: "f(1)",
+            start: None,
+            line,
+        };
+        assert_eq!(
+            owner_call_left_unread(row, &["f"], &[read]),
+            unread,
+            "{line}"
+        );
+    }
+}
+
+/// #21797, #22003: a value the test holds is harmless only while each use of
+/// the name that holds it is judged.
+#[test]
+fn a_held_value_is_read_by_what_uses_its_name() {
+    for code in [
+        "const r = f(2);\nexpect(r).toBe(3);",
+        "let r;\nbeforeEach(() => { r = f(2); });\nit('b', () => { expect(r).toBe(3); });",
+        "const run = (n: number) => f(n);\nit('b', () => { expect(run(2)).toBe(3); });",
+        "function run(n) {\n  if (n) {\n    return f(n);\n  }\n}\nexpect(run(2)).toBe(3);",
+        "const r = f(2);\nif (r !== 3) throw new Error('bad');",
+        "const { r } = f(2);\ncheck(r);",
+        "const r = on ? f(2) : 0;\ncheck(r);",
+        "[2].map((n) => f(n)).forEach(check);",
+        "const api = {\n  run(n) { return f(n); },\n};",
+    ] {
+        let code = format!("expect(f(1)).toBe(2);\n{code}");
+        assert!(unread(&code), "{code}");
+    }
+    for (code, read) in [
+        ("const r = f(2);\nexpect(r).toBe(3);", "r).to"),
+        (
+            "let r;\nit('b', () => {\n  r = f(2);\n  expect(r).toBe(3);\n});",
+            "r).to",
+        ),
+        (
+            "const run = (n) => f(n);\nexpect(run(2)).toBe(3);",
+            "run(2)",
+        ),
+        // Another test has its own `r`.
+        (
+            "it('b', () => {\n  const r = f(2);\n  expect(r).toBe(3);\n});\nit('c', () => {\n  const r = g(2);\n  check(r);\n});",
+            "r).to",
+        ),
+    ] {
+        let code = format!("expect(f(1)).toBe(2);\n{code}");
+        assert!(!unread_beside(&code, &["f(1)", read]), "{code}");
+    }
+}
+
+/// #21799: the same text in another test is another expression.
+#[test]
+fn the_text_of_a_judged_expression_is_judged_only_where_it_stands() {
+    let source = "it('a', () => {\n  const x = 0;\n  expect(f(x)).toBe(0);\n});\nit('b', () => {\n  const x = 100;\n  const verify = expect;\n  verify(f(x)).toBe(300);\n});\n";
+    let at = |start| Read {
+        text: "f(x)",
+        start,
+        line: 3,
+    };
+    let (first, last) = (source.find("f(x)"), source.rfind("f(x)"));
+    assert!(owner_call_left_unread(source, &["f"], &[at(first)]));
     assert!(!owner_call_left_unread(
-        "import {\n  e,\n  f,\n} from './m';\nit.each([[1, 2]])('%s', (a, b) => {\n  expect(f(a)).toBe(b);\n});\n",
+        source,
         &["f"],
-        &["f(1)"],
-        &[6],
+        &[at(first), at(last)]
     ));
+    // A place that no longer holds the text covers its own line alone.
+    assert!(owner_call_left_unread(source, &["f"], &[at(Some(0))]));
 }
 
 #[test]
 fn an_expected_side_bound_from_the_owner_moves_with_it() {
-    let moves = |source: &str, expected: &str| expected_moves_with_owner(source, &["f"], expected);
+    let moves =
+        |source: &str, expected: &str| expected_moves_with_owner(source, &["f"], &[expected]);
     assert!(moves(
         "const want = f(7);\nexpect(f(5)).toBe(want);",
         "want"
@@ -63,6 +143,33 @@ fn an_expected_side_bound_from_the_owner_moves_with_it() {
         "const got = f(7);\nexpect(got).toBe('got');",
         "'got'"
     ));
+}
+
+/// A file with many assertions on one owner repeats its name for each of
+/// them. Reading every text again for every mention takes minutes here.
+#[test]
+fn a_file_with_hundreds_of_owner_assertions_is_read_once_per_text() {
+    const TESTS: usize = 800;
+    let observed: Vec<String> = (0..TESTS).map(|n| format!("f({n})")).collect();
+    let body: String = observed
+        .iter()
+        .map(|call| format!("it('{call}', () => {{\n  expect({call}).toBe('big');\n}});\n"))
+        .collect();
+    let source = format!("import {{ f }} from './m';\n{body}");
+    let names = vec!["f"; TESTS];
+    let reads: Vec<Read<'_>> = observed
+        .iter()
+        .map(|text| Read {
+            text,
+            start: source.find(&format!("({text})")).map(|at| at + 1),
+            line: 1,
+        })
+        .collect();
+    let expected = vec!["'big'"; TESTS];
+    assert!(!owner_call_left_unread(&source, &names, &reads));
+    assert!(!expected_moves_with_owner(&source, &names, &expected));
+    let with_unread = format!("{source}check(f(-1));\n");
+    assert!(owner_call_left_unread(&with_unread, &names, &reads));
 }
 
 #[test]
@@ -93,7 +200,7 @@ fn a_test_file_that_loads_the_module_its_own_way_may_run_the_owner() {
     ] {
         let sources = HashMap::from([(PathBuf::from(path), text.to_string())]);
         assert_eq!(
-            another_test_may_run_owner(&owner, &[judged.as_path()], &sources),
+            another_test_may_run_owner(&owner, &[(judged.as_path(), Vec::new())], &sources, None),
             expected,
             "{path}: {text}"
         );
@@ -155,6 +262,73 @@ fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
             true,
         ),
         (
+            "a caller in the same module",
+            vec![
+                ("src/m.ts", "export const g = (n: number) =>\n  f(n);"),
+                ("tests/g.test.ts", "import { g } from '../src/m';"),
+            ],
+            true,
+        ),
+        (
+            "a caller of a caller, in other modules",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from './m';\nexport function g(n) {\n  return f(n);\n}",
+                ),
+                (
+                    "src/api.ts",
+                    "import { g } from './g';\nexport class Api {\n  run() { return g(1); }\n}",
+                ),
+                ("tests/g.test.ts", "import { Api } from '../src/api';"),
+            ],
+            true,
+        ),
+        (
+            "a statement of a module",
+            vec![
+                (
+                    "src/app.ts",
+                    "import { f } from './m';\nexport const app = make();\napp.get('/', () => f(1));",
+                ),
+                ("tests/g.test.ts", "import { app } from '../src/app';"),
+            ],
+            true,
+        ),
+        (
+            "a caller, in the judged file",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from './m';\nexport function g(n) {\n  return f(n);\n}",
+                ),
+                (
+                    "tests/m.test.ts",
+                    "import { g } from '../src/g';\nit('b', () => { expect(g(3)).toBe(true); });",
+                ),
+            ],
+            true,
+        ),
+        (
+            "a neighbour of the caller",
+            vec![
+                (
+                    "src/g.ts",
+                    "import { f } from './m';\nexport function g(n) {\n  return f(n);\n}\nexport const other = 1;",
+                ),
+                ("tests/g.test.ts", "import { other } from '../src/g';"),
+            ],
+            false,
+        ),
+        (
+            "a type of the owner",
+            vec![
+                ("src/m.ts", "export type R = ReturnType<typeof f>;"),
+                ("tests/g.test.ts", "import type { R } from '../src/m';"),
+            ],
+            false,
+        ),
+        (
             "another name of the module",
             vec![
                 ("src/m.ts", "export const h = other;"),
@@ -179,7 +353,7 @@ fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
                 .push_str(text);
         }
         assert_eq!(
-            another_test_may_run_owner(&owner, &[judged.as_path()], &sources),
+            another_test_may_run_owner(&owner, &[(judged.as_path(), Vec::new())], &sources, None),
             expected,
             "{name}"
         );

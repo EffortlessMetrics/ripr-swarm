@@ -56,7 +56,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `load`", "infection yes: Changed Python error path can alter raised exception/control behavior: `raise TypeError(\"File should be opened in binary mode\") from None`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation weak: Strongest extracted Python oracle kind: `broad_error` (rank 3)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `raises TypeError matching \"File should be opened in binary mode\"`.", "local flow reaches error variant: raise TypeError(\"File should be opened in binary mode\") from None (line 6)", "related test tests/test_loader.py:8 test_load uses no oracle", "related test tests/test_loader.py:11 test_incorrect_load uses weak broad error oracle: self.assertRaises(TypeError)", "missing discriminator raises TypeError matching \"File should be opened in binary mode\": changed Python exception at line 6 lacks a concrete repair discriminator"],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `load`", "infection yes: Changed Python error path can alter raised exception/control behavior: `raise TypeError(\"File should be opened in binary mode\") from None`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation weak: Strongest extracted Python oracle kind: `broad_error` (rank 3)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `raises TypeError matching \"File should be opened in binary mode\"`.", "local flow reaches error variant: raise TypeError(\"File should be opened in binary mode\") from None (line 6)", "related test tests/test_loader.py:8 test_load uses exact value oracle, not graded against this probe: self.assertEqual(load(BytesIO(b\"x=1\")), \"x=1\")", "related test tests/test_loader.py:11 test_incorrect_load uses weak broad error oracle: self.assertRaises(TypeError)", "missing discriminator raises TypeError matching \"File should be opened in binary mode\": changed Python exception at line 6 lacks a concrete repair discriminator"],
       "flow_sinks": [
         {"kind":"error_variant","text":"raise TypeError(\"File should be opened in binary mode\") from None","line":6}
       ],
@@ -91,8 +91,10 @@
           "file": "tests/test_loader.py",
           "line": 8,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "self.assertEqual(load(BytesIO(b\"x=1\")), \"x=1\")",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "test_incorrect_load",

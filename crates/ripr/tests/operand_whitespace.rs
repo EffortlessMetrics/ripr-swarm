@@ -710,10 +710,23 @@ fn unestablished_alias_terminals_and_standard_roots_stay_conservative() -> Resul
     for binding in [
         "type u64 = core::primitive::u64;",
         "type Word = core::primitive::u64; type u64 = Word;",
-        "use ::core::primitive::u64;",
     ] {
         assert_binding_class(&format!("{binding}\n{SPACED}"), ExposureClass::Exposed)?;
     }
+    // A plain import of the primitive leaves both versions readable at
+    // `quote(9_000, 0)`. They agree there, so the test cannot notice the change.
+    let imported = format!("use ::core::primitive::u64;\n{SPACED}");
+    let finding = field_finding(&imported, "total_cents: subtotal + shipping")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.ripr.infect.state, StageState::Weak, "{finding:?}");
+    let noticing = imported
+        .replace("quote(9_000, 0)", "quote(9_000, 499)")
+        .replace(
+            "assert_eq!(q.total_cents, 9_000)",
+            "assert_eq!(q.total_cents, 9_499)",
+        );
+    let finding = field_finding(&noticing, "total_cents: subtotal + shipping")?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     let source = include_str!("fixtures/operand_whitespace/module_param_alias.rs");
     let without_alias =
         source.replace("#[allow(non_camel_case_types)]\ntype u64 = Shipping;\n", "");
