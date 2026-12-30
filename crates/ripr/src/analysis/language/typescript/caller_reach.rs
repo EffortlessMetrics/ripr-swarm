@@ -14,7 +14,8 @@
 //! A changed method or constructor starts from its class (#21371):
 //! `Ky.create(..)`, `new Ky(..)`. A test file that calls the changed function
 //! outside any test, as immer's do with `enableMapSet()`, is named too, also
-//! when the call stands in a suite or in a hook before the tests (#21923).
+//! when the call stands in a suite or in a hook before the tests (#21923). A
+//! function that a suite declares is read like one of the file (#22909).
 
 use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
@@ -170,6 +171,11 @@ struct Uses {
     starts: bool,
     /// Reading a hook, not only a suite.
     hook: bool,
+    /// Reading what a suite's own function holds, not a function inside it.
+    suite: bool,
+    /// The functions the suites declare, `setup` of the one at 40 as
+    /// `setup#40`. The tests use them as they do those of the file.
+    helpers: Vec<Declared>,
 }
 
 /// `root.member`, `root.a.b(via).member` or `root.member(given)`.
@@ -923,6 +929,13 @@ fn used_by_a_test(module: &ModuleNames, path: &str, found: Vec<User>) -> Option<
 
 /// `name`, or `name.member`, for the message.
 fn shown(place: &Place) -> String {
+    // A suite's own function carries the place of its suite.
+    if let Some((name, at)) = place.name.split_once('#')
+        && !name.is_empty()
+        && at.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return name.to_string();
+    }
     match &place.member {
         Some(member) if member == CONSTRUCTOR => format!("new {}", place.name),
         Some(member) if place.name == DEFAULT => member.clone(),
@@ -1047,6 +1060,8 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
             module.read_statement(statement);
         }
         module.supplied.visit_program(&ret.program);
+        let helpers = std::mem::take(&mut module.loose.helpers);
+        module.declarations.extend(helpers);
         Some(module)
     })
     .ok()
@@ -1720,6 +1735,7 @@ impl Uses {
         self.tests.extend(other.tests);
         self.spied.extend(other.spied);
         self.started.extend(other.started);
+        self.helpers.extend(other.helpers);
     }
 
     fn note(&mut self, name: &str, more: Use) {
@@ -1838,20 +1854,46 @@ impl Uses {
         };
         read(&mut inner);
         let bound = std::mem::take(&mut inner.bound);
+        let helpers: BTreeSet<String> = inner
+            .helpers
+            .iter()
+            .filter(|helper| bound.contains(&helper.name))
+            .map(|helper| helper.name.clone())
+            .collect();
         if !bound.is_empty() {
             let unknown = std::mem::take(&mut inner.unknown);
             inner.close_scope(&bound, &unknown, at);
             for test in &mut inner.tests {
                 test.uses.close_scope(&bound, &unknown, at);
             }
+            for helper in &mut inner.helpers {
+                helper.uses.close_scope(&bound, &unknown, at);
+                if bound.contains(&helper.name) {
+                    helper.name = format!("{}#{at}", helper.name);
+                }
+            }
         }
         for name in bound {
-            inner.names.remove(&name);
+            let own = format!("{name}#{at}");
+            let is_helper = helpers.contains(&name);
+            let used = inner.names.remove(&name);
+            if let Some(used) = used.filter(|_| is_helper) {
+                inner.names.insert(own.clone(), used);
+            }
             for test in &mut inner.tests {
                 // One that the test calls may be a helper.
                 let used = test.uses.names.remove(&name);
                 if used.is_some_and(|used| used.called) {
-                    test.helpers.insert(format!("{name}#{at}"), true);
+                    test.helpers.insert(own.clone(), true);
+                }
+                if let Some(used) = used.filter(|_| is_helper) {
+                    test.uses.names.insert(own.clone(), used);
+                }
+            }
+            for helper in &mut inner.helpers {
+                let used = helper.uses.names.remove(&name);
+                if let Some(used) = used.filter(|_| is_helper) {
+                    helper.uses.names.insert(own.clone(), used);
                 }
             }
         }
@@ -1865,8 +1907,27 @@ impl Uses {
         let starts = std::mem::take(&mut self.starts);
         let around = self.idle;
         self.idle |= !starts;
-        self.read_scope(at, read);
+        let suite = starts && !self.hook;
+        self.read_scope(at, |uses| {
+            uses.suite = suite;
+            read(uses);
+        });
         self.idle = around;
+    }
+
+    /// Reads a function that a suite declares as `name` as a declaration of its
+    /// own, so only what calls it uses what it uses (#22909). Tests in it are
+    /// tests of the suite.
+    fn read_helper(&mut self, name: &str, throws: bool, read: impl FnOnce(&mut Self)) {
+        let mut uses = uses_of(read);
+        self.tests.append(&mut uses.tests);
+        self.helpers.push(Declared {
+            name: name.to_string(),
+            uses,
+            function: true,
+            throws,
+            ..Declared::default()
+        });
     }
 
     /// Notes the call of `f`, or of `x.f` as `(x, f)`, in code that runs.
@@ -2487,6 +2548,13 @@ impl<'a> Visit<'a> for Uses {
             let mut from = Made::default();
             walk::walk_function(&mut from, function, flags);
             self.made.push((name.name.to_string(), from.0));
+            if self.suite {
+                let throws = only_throws(function.body.as_deref());
+                self.read_helper(name.name.as_str(), throws, |uses| {
+                    uses.visit_function(function, flags);
+                });
+                return;
+            }
         }
         self.read_function(function.span.start, |uses| {
             walk::walk_function(uses, function, flags);
@@ -2537,7 +2605,18 @@ impl<'a> Visit<'a> for Uses {
             // read, as at top level.
             let around = self.idle;
             self.idle |= !self.hook;
-            self.visit_expression(value);
+            let function = matches!(
+                value,
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+            );
+            match &declarator.id {
+                BindingPattern::BindingIdentifier(name) if function && self.suite => {
+                    self.read_helper(name.name.as_str(), false, |uses| {
+                        uses.visit_expression(value);
+                    });
+                }
+                _ => self.visit_expression(value),
+            }
             self.idle = around;
             let names = declarator.id.get_binding_identifiers();
             self.makes(names.iter().map(|name| name.name.to_string()), value);

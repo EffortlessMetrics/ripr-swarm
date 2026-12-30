@@ -655,3 +655,85 @@ fn a_call_in_a_suite_or_a_hook_before_the_tests_is_named() -> Result<(), String>
     }
     Ok(())
 }
+
+/// Cut down from `@floating-ui/vue`, whose tests all start at a `setup` that
+/// the suite declares (#22909).
+#[test]
+fn a_function_that_a_suite_declares_leads_to_the_owner() -> Result<(), String> {
+    let run = |label: &str, suite: &str| {
+        let test = format!(
+            "import {{ beforeEach, describe, expect, it }} from \"vitest\";\nimport {{ width }} from \"../src/width\";\n{suite}\n"
+        );
+        finding(
+            label,
+            "src/width.ts",
+            &[("src/width.ts", CHANGED), ("test/width.test.ts", &test)],
+        )
+    };
+    let reads = "it(\"reads\", () => { expect(setup(1).w).toBe(2); });";
+    for (label, suite) in [
+        (
+            "suite-function",
+            "describe(\"w\", () => {\n  function setup(n: number) {\n    const w = width(n);\n    return { w };\n  }\n  READS\n});",
+        ),
+        (
+            "suite-arrow",
+            "describe(\"w\", () => {\n  const setup = (n: number) => {\n    const w = width(n);\n    return { w };\n  };\n  READS\n});",
+        ),
+        (
+            "suite-around",
+            "describe(\"w\", () => {\n  function setup(n: number) {\n    const w = width(n);\n    return { w };\n  }\n  describe(\"inner\", () => {\n    READS\n  });\n});",
+        ),
+        (
+            "suite-two-steps",
+            "describe(\"w\", () => {\n  const make = (n: number) => {\n    const w = width(n);\n    return { w };\n  };\n  const setup = (n: number) => make(n);\n  READS\n});",
+        ),
+    ] {
+        let finding = run(label, &suite.replace("READS", reads))?;
+        assert_eq!(finding.class, UNKNOWN, "{label}: {:?}", finding.missing);
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| line.contains("`test/width.test.ts`") && !line.contains('#')),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    let in_hook = run(
+        "suite-hook",
+        "describe(\"w\", () => {\n  let at: { w: number };\n  const setup = (n: number) => {\n    const w = width(n);\n    return { w };\n  };\n  beforeEach(() => { at = setup(1); });\n  it(\"reads\", () => { expect(at.w).toBe(2); });\n});",
+    )?;
+    assert_eq!(in_hook.class, UNKNOWN, "{:?}", in_hook.missing);
+    let setup = "function setup(n: number) {\n    const w = width(n);\n    return { w };\n  }";
+    for (label, suite) in [
+        (
+            "suite-unused",
+            format!(
+                "describe(\"w\", () => {{\n  {setup}\n  it(\"reads\", () => {{ expect(1).toBe(1); }});\n}});"
+            ),
+        ),
+        (
+            "suite-other",
+            format!(
+                "describe(\"a\", () => {{\n  {setup}\n}});\ndescribe(\"b\", () => {{\n  const setup = (n: number) => ({{ w: 2 }});\n  {reads}\n}});"
+            ),
+        ),
+        (
+            "suite-own-name",
+            format!(
+                "describe(\"w\", () => {{\n  {setup}\n  it(\"reads\", () => {{ const setup = (n: number) => ({{ w: 2 }}); expect(setup(1).w).toBe(2); }});\n}});"
+            ),
+        ),
+        (
+            "suite-no-assertion",
+            format!(
+                "describe(\"w\", () => {{\n  {setup}\n  it(\"runs\", () => {{ setup(1); }});\n}});"
+            ),
+        ),
+    ] {
+        let finding = run(label, &suite)?;
+        assert_eq!(finding.class, GAP, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}

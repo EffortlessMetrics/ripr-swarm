@@ -90,6 +90,11 @@ that a suite keeps in a declaration (`const r = width(1)`) is left to the
 related-test graph, as at top level. Passing the changed function as a value to
 any other call is no call of it. Which tests lie under the hook is not read.
 
+A function that a suite declares, `function setup() {}` or `const setup = () =>
+{}`, is followed like one at the top of the test file, for the tests of that
+suite and of the suites inside it, and for their hooks, `beforeEach(() => { at =
+setup(); })` (#22909).
+
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), one taken from a parameter
 (`[s].map((it) => it.save())`), an object used whole (`{ ...base }`), what a
