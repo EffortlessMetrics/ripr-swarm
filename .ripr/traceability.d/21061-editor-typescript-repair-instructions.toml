@@ -1,0 +1,7 @@
+# The editor offers the TypeScript repair instructions from the producer's packet (#21061).
+[[extend]]
+id = "RIPR-SPEC-0088"
+tests = [
+  "crates/ripr/src/lsp/tests.rs::typescript_repair_instructions_follow_the_producer_packet_readiness",
+  "editors/vscode/test/suite/extension.test.ts::copyContext copies TypeScript repair instructions without LSP fallback",
+]

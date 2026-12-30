@@ -181,3 +181,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — binding_value_counterpart_width (16)
+
+Reason:
+RIPR-SPEC-0158: the unresolved-boundary step no longer promises that literal inputs settle it (#20570)
+
+Command:
+`cargo xtask goldens bless binding_value_counterpart_width --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

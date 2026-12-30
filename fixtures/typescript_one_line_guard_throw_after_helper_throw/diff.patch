@@ -1,0 +1,11 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -3,6 +3,6 @@
+ }
+ export function guard(id: string): string {
+   deny();
+-  if (id === "constructor") throw new Error("no");
++  if (id === "constructor") throw new Error("nope");
+   return id;
+ }

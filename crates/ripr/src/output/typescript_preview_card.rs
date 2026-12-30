@@ -338,6 +338,9 @@ fn suggested_assertion_shape(
     }
 
     if let Some(step) = finding.recommended_next_step.as_deref().filter(|step| {
+        if *step == crate::domain::RETURNED_CLAUSE_NEXT_STEP {
+            return true;
+        }
         matches!(
             *step,
             crate::domain::TERNARY_COMPARISON_NEXT_STEP
@@ -363,8 +366,54 @@ fn suggested_assertion_shape(
             Some(OracleKind::Snapshot | OracleKind::ExactValue)
         )
     {
-        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it."
+        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Check by hand whether that test already notices this change; only if it does not, exercise the changed branch with an input that flips it."
             .to_string();
+    }
+
+    let is_error_path = matches!(finding.probe.family, ProbeFamily::ErrorPath);
+    if is_error_path
+        && finding.class == ExposureClass::Exposed
+        && !matches!(oracle_kind, Some(OracleKind::ExactErrorVariant))
+    {
+        return "Related evidence already discriminates the changed error-path behavior; no additional assertion shape is suggested.".to_string();
+    }
+    // A test that already checks for an error, or a mock, keeps the shape that
+    // names what its own check lacks (#17576).
+    if is_error_path
+        && !matches!(
+            oracle_kind,
+            Some(
+                OracleKind::BroadError
+                    | OracleKind::ExactErrorVariant
+                    | OracleKind::MockExpectation
+            )
+        )
+    {
+        let handled = finding
+            .recommended_next_step
+            .as_deref()
+            .is_some_and(|step| {
+                step.contains("return value") || step.contains("handled internally")
+            });
+        return match oracle_kind {
+            Some(OracleKind::SmokeOnly) if handled && jest_matcher_form => {
+                "Replace the truthiness check with an exact-value toBe/toEqual/toStrictEqual assertion on the return value or other effect that reaches the caller.".to_string()
+            }
+            Some(OracleKind::SmokeOnly) if handled => {
+                "Replace the truthiness check with an exact-value assertion on the return value or other effect that reaches the caller.".to_string()
+            }
+            Some(OracleKind::SmokeOnly) if jest_matcher_form => {
+                "Use literal `toThrow` or awaited `rejects` matchers for the error that reaches the caller rather than escalating with a value equality check.".to_string()
+            }
+            Some(OracleKind::SmokeOnly) => {
+                "Add a throw, rejection, or caller-observable assertion for the changed error path rather than escalating with a value equality check.".to_string()
+            }
+            _ if handled => {
+                "Add an exact-value assertion on the return value or other effect that reaches the caller.".to_string()
+            }
+            _ => "Add an exact error payload or variant assertion for the changed error path."
+                .to_string(),
+        };
     }
 
     match oracle_kind {

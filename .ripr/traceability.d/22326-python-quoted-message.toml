@@ -1,0 +1,9 @@
+# Registers the #22326 quoted-message rule of the raised-error check under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_message_the_other_side_can_quote_is_no_witness",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/one_sided_raise.rs",
+]

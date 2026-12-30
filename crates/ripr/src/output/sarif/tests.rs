@@ -673,6 +673,7 @@ fn sarif_run_properties_name_analyzed_base_and_head() -> Result<(), String> {
         loaded_diff_origin: None,
         head_commit: Some("5d6e7f8a9b0c".to_string()),
         working_tree: true,
+        ..Default::default()
     });
     let sarif = parse_json(&render_findings_sarif(&output, &RiprConfig::default(), &[]))?;
     let properties = &sarif["runs"][0]["properties"];
@@ -1758,16 +1759,22 @@ fn sarif_repo_seams_keeps_the_seam_cut_beside_a_failed_evidence_warm() -> Result
     let config = RiprConfig::default();
     let full = render_repo_seams_sarif_with_budget(
         &classified,
-        Some(&info),
-        &failure,
+        RepoSarifDisclosures {
+            limit_info: Some(&info),
+            evidence_limitations: &failure,
+            ..Default::default()
+        },
         &config,
         Some(DEFAULT_SARIF_RESULTS_BYTES),
         &CheckoutAnchor::unknown(),
     );
     let compact = render_repo_seams_sarif_compact_with_budget(
         &classified,
-        Some(&info),
-        &failure,
+        RepoSarifDisclosures {
+            limit_info: Some(&info),
+            evidence_limitations: &failure,
+            ..Default::default()
+        },
         &config,
         Some(DEFAULT_SARIF_RESULTS_BYTES),
         &CheckoutAnchor::unknown(),
@@ -1904,8 +1911,7 @@ fn sarif_repo_seams_byte_bound_replaces_complete_run_status() -> Result<(), Stri
     let render = |budget| {
         parse_json(&render_repo_seams_sarif_with_budget(
             &classified,
-            None,
-            &[],
+            RepoSarifDisclosures::default(),
             &config,
             budget,
             &CheckoutAnchor::unknown(),
@@ -3336,8 +3342,7 @@ fn anchored_sarif_uris_name_member_root_files_from_the_checkout_top_level() -> R
     let classified = [weakly_gripped_classified()];
     let seams = parse_json(&render_repo_seams_sarif_with_budget(
         &classified,
-        None,
-        &[],
+        RepoSarifDisclosures::default(),
         &config,
         None,
         &anchor,

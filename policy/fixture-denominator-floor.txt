@@ -1024,6 +1024,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_remo
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_multiple_calls
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_throwing_method
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_unbound_argument
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_effect_method_result_local
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_effect_owner_result_local_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_empty_each_registers_no_test_evidence
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_enum_canonical_alias
@@ -1645,6 +1646,7 @@ golden fixtures/out_parameter_named_empty_no_promote/expected human.txt
 golden fixtures/out_parameter_unrelated_write_no_promote/expected human.txt
 golden fixtures/owner_name_collision_helper_keeps_credit/expected human-full.txt human.txt
 golden fixtures/owner_parameter_token_coincidence/expected human-full.txt human.txt
+golden fixtures/owner_pin_guard_and_tail_mixed_pin/expected human-full.txt
 golden fixtures/owner_pin_written_alias_not_a_pin/expected human.txt
 golden fixtures/owner_pin_written_expected_not_a_pin/expected human.txt
 golden fixtures/owner_return_pin_called_closure/expected human-full.txt human.txt
@@ -2322,6 +2324,8 @@ golden fixtures/ts_discriminating_state_update/expected human.txt
 golden fixtures/ts_domock_relation_gate/expected human.txt
 golden fixtures/ts_dropped_term_zero_input/expected human.txt
 golden fixtures/ts_dynamic_oracle/expected human.txt
+golden fixtures/ts_equality_old_literal/expected human-full.txt human.txt
+golden fixtures/ts_equality_same_answer_literal/expected human-full.txt human.txt
 golden fixtures/ts_field_construction_alias_sibling_field/expected human-full.txt human.txt
 golden fixtures/ts_field_construction_sibling_field/expected human-full.txt human.txt
 golden fixtures/ts_field_update_getter_backed/expected human-full.txt human.txt
@@ -2389,6 +2393,7 @@ golden fixtures/typescript_adversarial_same_method_other_class/expected human-fu
 golden fixtures/typescript_adversarial_token_substring/expected human-full.txt human.txt
 golden fixtures/typescript_and_to_or_agreeing_rows/expected human-full.txt human.txt
 golden fixtures/typescript_and_to_or_split_row/expected human-full.txt human.txt
+golden fixtures/typescript_async_rejects_tothrow_repair/expected human.txt
 golden fixtures/typescript_awaited_promise_reject/expected human.txt
 golden fixtures/typescript_body_local_class_shadow/expected human-full.txt human.txt
 golden fixtures/typescript_body_local_class_shadow_control/expected human-full.txt human.txt
@@ -2421,6 +2426,7 @@ golden fixtures/typescript_disabled/expected human.txt
 golden fixtures/typescript_dynamic_assertion_unresolved/expected human-full.txt human.txt
 golden fixtures/typescript_early_exit_passed_before_change/expected human-full.txt human.txt
 golden fixtures/typescript_early_exit_taken_before_change/expected human-full.txt human.txt
+golden fixtures/typescript_effect_method_result_local/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_derived_values/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_local_alias/expected human-full.txt human.txt
@@ -2435,6 +2441,7 @@ golden fixtures/typescript_factory_passes_instance_through/expected human-full.t
 golden fixtures/typescript_field_comparison_far_input/expected human-full.txt human.txt
 golden fixtures/typescript_finally_completion/expected human-full.txt human.txt
 golden fixtures/typescript_floating_promise_static_unknown/expected human-full.txt human.txt
+golden fixtures/typescript_imported_constant_read/expected human.txt
 golden fixtures/typescript_infection_shapes/expected github.txt human.txt sarif.json
 golden fixtures/typescript_jest_only_literal_timeout_push_argument_length/expected human-full.txt human.txt
 golden fixtures/typescript_jest_only_push_argument_length/expected human-full.txt human.txt
@@ -2523,12 +2530,17 @@ golden fixtures/typescript_tothrow_exact_oracle/expected human.txt
 golden fixtures/typescript_trailing_setup_hook_argument/expected human-full.txt human.txt
 golden fixtures/typescript_tsc_outdir_committed_emit_control/expected human-full.txt human.txt
 golden fixtures/typescript_tsx_preview/expected human.txt
+golden fixtures/typescript_vitest_keyword_boundary_call/expected human-full.txt human.txt
 golden fixtures/typescript_typeof_kind_exposed/expected human.txt
 golden fixtures/typescript_typeof_kind_gap/expected human.txt
+golden fixtures/typescript_vitest_response_status_only/expected human-full.txt human.txt
 golden fixtures/typescript_typeof_negation_compound_gap/expected human.txt
 golden fixtures/typescript_typeof_negation_other_kind_exposed/expected human.txt
 golden fixtures/typescript_untaken_arm_reachable_unrevealed/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_awaited_async_owner_control/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_unawaited_async_owner/expected human-full.txt human.txt
 golden fixtures/typescript_vitest_unpinned_literal_arm_return/expected human-full.txt human.txt
+golden fixtures/typescript_vitest_unused_added_default/expected human-full.txt human.txt
 golden fixtures/typescript_vitest_unused_default_parameter/expected human-full.txt human.txt
 golden fixtures/typescript_witness_dead_argument/expected human.txt
 golden fixtures/typescript_witness_dead_expected/expected human.txt

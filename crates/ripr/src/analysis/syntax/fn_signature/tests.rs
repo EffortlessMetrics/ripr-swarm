@@ -417,6 +417,22 @@ fn single_comparison_accepts_one_operator_and_refuses_compounds() {
 }
 
 #[test]
+fn logical_chain_op_reads_the_outermost_connective_of_a_chain() {
+    for (condition, op) in [
+        ("a || b || c", Some("||")),
+        ("if a && b && c", Some("&&")),
+        ("(a || b && c)", Some("||")),
+        ("a && (b || c)", None),
+        ("a || b", None),
+        ("a >= b", None),
+        ("let Some(x) = y && a && b", None),
+        ("a && b && let Some(x) = y", None),
+    ] {
+        assert_eq!(logical_chain_op(condition), op, "{condition}");
+    }
+}
+
+#[test]
 fn single_logical_accepts_one_connective_and_refuses_chains() {
     assert_eq!(
         single_logical("in_stock && paid").map(|fact| (fact.lhs, fact.op, fact.rhs)),
@@ -616,4 +632,21 @@ fn owner_call_shape_reads_crlf_and_bom_like_the_lf_checkout() -> Result<(), Stri
     assert_eq!(shape_of(&bom)?, expected, "BOM-prefixed file");
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
+}
+
+/// #21393: every index and every printed test skeleton asks for the names a
+/// file binds, so one run reads the file for them once.
+#[test]
+fn a_run_collects_the_type_names_of_a_file_once() {
+    let source = "use other::String;\nstruct Vec;\nfn f(n: u32) -> u32 { n }\n";
+    let count = || TYPE_NAME_COLLECTIONS.with(std::cell::Cell::get);
+    let _scope = crate::analysis::syntax::run_memo::enter();
+    let before = count();
+    assert!(shadows_type_name(source, "Vec"));
+    assert!(shadows_type_name(source, "String"));
+    assert!(!shadows_type_name(source, "u32"));
+    assert_eq!(count() - before, 1);
+    // Another text is read on its own.
+    assert!(!shadows_type_name("fn f() {}\n", "Vec"));
+    assert_eq!(count() - before, 2);
 }

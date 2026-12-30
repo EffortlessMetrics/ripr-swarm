@@ -7,9 +7,16 @@
 //! patterns match, relative to the config's directory. A file outside that
 //! selection is indexed for reach but its tests earn no credit.
 //!
-//! Bounded and withdraw-on-proof only. Only a file that imports `vitest` is
-//! weighed (the caller checks the parsed imports). The file keeps its
-//! reading unless all of this holds:
+//! Bounded and withdraw-on-proof only. A file that imports `vitest` is
+//! weighed (the caller checks the parsed imports). A file that loads no
+//! runner module at all is weighed only as a Vitest globals file: the
+//! config's `test.globals` is the literal `true`, and no `package.json`
+//! between the file and the analysis root names another test runner in
+//! its scripts, its dependency tables or a top-level config key, starts one
+//! under a wrapper's name (`react-scripts test`, `ng test`) or names a test
+//! path in a script, and no directory there holds a runner's own
+//! configuration file (another runner may run a file Vitest leaves out). The
+//! file keeps its reading unless all of this holds:
 //!
 //! - the nearest directory at or above the file that holds a
 //!   `vitest.config.*` or `vite.config.*` holds exactly one config Vitest
@@ -44,6 +51,7 @@
 //! Then the file is withdrawn when an `exclude` pattern matches it, or when
 //! no `include` pattern (the configured ones, else Vitest's default) does.
 
+use super::admission::models_runner_source;
 use super::bounded_read::{config_regular_file_present, read_config_capped};
 use super::parse::parse_on_worker;
 use super::paths::normalized_path;
@@ -54,6 +62,7 @@ use oxc_ast::ast::{
     Argument, ArrayExpressionElement, ExportDefaultDeclarationKind, Expression, ObjectExpression,
     ObjectPropertyKind, PropertyKind, Statement,
 };
+use oxc_ast::ast::{ImportDeclarationSpecifier, ImportOrExportKind};
 use oxc_parser::Parser;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -94,6 +103,10 @@ pub(super) struct Selection {
     include: Option<Vec<String>>,
     /// `test.exclude`; empty when the config has none.
     exclude: Vec<String>,
+    /// `test.globals` is the literal `true`.
+    globals: bool,
+    /// Workspace-relative paths named in `test.setupFiles` / `setupFilesAfterEnv`.
+    setup_files: Vec<String>,
 }
 
 /// Per-analysis reader: one config parse and one manifest read per directory.
@@ -103,17 +116,23 @@ pub(crate) struct VitestConfigSelection {
     /// `None` when the workspace's Vitest setup cannot be bounded.
     configs: Option<Vec<(String, Option<Selection>)>>,
     scripts: HashMap<PathBuf, Scripts>,
+    /// Whether a directory's `package.json` or files name another test runner.
+    other_runners: HashMap<PathBuf, bool>,
 }
 
 impl VitestConfigSelection {
     /// The withdrawal condition for the tests of `relative`
     /// (workspace-relative test file), when the one Vitest config above it
-    /// provably leaves the file out.
+    /// provably leaves the file out. `imports_vitest` is false for a file
+    /// that loads no runner module: it is weighed only where Vitest
+    /// provides the globals and no other runner is named.
     pub(crate) fn unselected(
         &mut self,
         root: &Path,
         relative: &Path,
         sources: &HashMap<PathBuf, String>,
+        imports_vitest: bool,
+        loads: &super::workspace_test_loads::WorkspaceTestLoads,
     ) -> Option<&'static str> {
         let normalized = normalized_path(relative);
         if normalized
@@ -134,12 +153,17 @@ impl VitestConfigSelection {
             return None;
         }
         let selection = selection.as_ref()?;
+        if !imports_vitest && !selection.globals {
+            return None;
+        }
         let in_root = if directory.is_empty() {
             normalized.as_str()
         } else {
             normalized.get(directory.len() + 1..)?
         };
-        if selects(selection, in_root) {
+        if selects(selection, in_root)
+            || selection.setup_files.iter().any(|path| path == &normalized)
+        {
             return None;
         }
         // Vitest's root is the directory it is started in: only a plain
@@ -160,6 +184,16 @@ impl VitestConfigSelection {
                 }
                 Scripts::Plain | Scripts::Other => return None,
             }
+            // A globals file names no runner of its own, so another runner
+            // named here may be the one that runs it.
+            if !imports_vitest
+                && *self
+                    .other_runners
+                    .entry(root.join(&manifest_directory))
+                    .or_insert_with_key(|directory| names_other_runner(root, directory))
+            {
+                return None;
+            }
             if manifest_directory.is_empty() {
                 break;
             }
@@ -168,8 +202,7 @@ impl VitestConfigSelection {
         if !started_beside_config {
             return None;
         }
-        (!super::node_test_selection::loaded_by_another_file(&normalized, sources))
-            .then_some(NOT_SELECTED)
+        (!loads.loads(&normalized)).then_some(NOT_SELECTED)
     }
 }
 
@@ -297,8 +330,11 @@ pub(super) fn config_selection(file: &Path, source: &str) -> Option<Selection> {
         if !ret.errors.is_empty() {
             return None;
         }
+        let program = &ret.program;
+        let normalized_config = normalized_path(file);
+        let config_directory = parent_dir(&normalized_config);
         let mut exported: Option<&Expression<'_>> = None;
-        for statement in &ret.program.body {
+        for statement in &program.body {
             match statement {
                 Statement::ImportDeclaration(_) => {}
                 Statement::ExportDefaultDeclaration(declaration) if exported.is_none() => {
@@ -324,13 +360,16 @@ pub(super) fn config_selection(file: &Path, source: &str) -> Option<Selection> {
                 let [Argument::ObjectExpression(object)] = call.arguments.as_slice() else {
                     return None;
                 };
-                if callee.name != "defineConfig" || call.optional {
+                if call.optional || !known_define_config_wrapper(program, callee.name.as_str()) {
                     return None;
                 }
                 object
             }
             _ => return None,
         };
+        if has_inline_config_plugin(object) {
+            return None;
+        }
         let test = plain_property(object, "test", &REFUSED_ROOT_KEYS)?;
         let Some(Expression::ObjectExpression(test)) = test.map(Expression::get_inner_expression)
         else {
@@ -339,6 +378,8 @@ pub(super) fn config_selection(file: &Path, source: &str) -> Option<Selection> {
             return test.is_none().then(|| Selection {
                 include: None,
                 exclude: Vec::new(),
+                globals: false,
+                setup_files: Vec::new(),
             });
         };
         let include = match plain_property(test, "include", &REFUSED_TEST_KEYS)? {
@@ -349,10 +390,113 @@ pub(super) fn config_selection(file: &Path, source: &str) -> Option<Selection> {
             Some(value) => exclude_patterns(value)?,
             None => Vec::new(),
         };
-        Some(Selection { include, exclude })
+        // The `include` lookup above already refused a spread and every
+        // refused key, so only `globals` itself can be unreadable here. That
+        // leaves the file patterns as read: they still bound a file that
+        // imports `vitest`.
+        let globals = plain_property(test, "globals", &REFUSED_TEST_KEYS)
+            .flatten()
+            .is_some_and(|value| {
+                matches!(
+                    value.get_inner_expression(),
+                    Expression::BooleanLiteral(literal) if literal.value
+                )
+            });
+        Some(Selection {
+            include,
+            exclude,
+            globals,
+            setup_files: setup_file_paths(config_directory, test),
+        })
     })
     .ok()
     .flatten()
+}
+
+fn known_define_config_wrapper(program: &oxc_ast::ast::Program<'_>, name: &str) -> bool {
+    program.body.iter().any(|statement| {
+        let Statement::ImportDeclaration(import) = statement else {
+            return false;
+        };
+        matches!(import.source.value.as_str(), "vitest/config" | "vite")
+            && import.import_kind != ImportOrExportKind::Type
+            && import
+                .specifiers
+                .iter()
+                .flatten()
+                .any(|specifier| match specifier {
+                    ImportDeclarationSpecifier::ImportSpecifier(binding) => {
+                        binding.local.name == name
+                            && binding.imported.name() == "defineConfig"
+                            && binding.import_kind != ImportOrExportKind::Type
+                    }
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(binding) => {
+                        binding.local.name == name && name == "defineConfig"
+                    }
+                    _ => false,
+                })
+    })
+}
+
+fn has_inline_config_plugin(object: &ObjectExpression<'_>) -> bool {
+    let Some(Some(value)) = plain_property(object, "plugins", &REFUSED_ROOT_KEYS) else {
+        return false;
+    };
+    let Expression::ArrayExpression(plugins) = value.get_inner_expression() else {
+        return false;
+    };
+    plugins.elements.iter().any(|element| {
+        let ArrayExpressionElement::ObjectExpression(plugin) = element else {
+            return false;
+        };
+        plugin.properties.iter().any(|property| {
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                return false;
+            };
+            property.key.static_name().as_deref() == Some("config")
+                && (property.method
+                    || matches!(
+                        property.value.get_inner_expression(),
+                        Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_)
+                    ))
+        })
+    })
+}
+
+fn setup_file_paths(config_directory: &str, test: &ObjectExpression<'_>) -> Vec<String> {
+    let mut paths = Vec::new();
+    for key in ["setupFiles", "setupFilesAfterEnv"] {
+        let Some(Some(value)) = plain_property(test, key, &REFUSED_TEST_KEYS) else {
+            continue;
+        };
+        let Some(entries) = literal_strings(value) else {
+            continue;
+        };
+        for entry in entries {
+            paths.extend(resolve_setup_entry(config_directory, &entry));
+        }
+    }
+    paths
+}
+
+fn resolve_setup_entry(config_directory: &str, entry: &str) -> Vec<String> {
+    let text = entry.trim();
+    if text.is_empty() || text.starts_with('<') {
+        return Vec::new();
+    }
+    let joined = if text.starts_with("./") || text.starts_with("../") {
+        super::setup_file_mocks::join_normalized(config_directory, text)
+    } else if text.starts_with('/') {
+        None
+    } else {
+        super::setup_file_mocks::join_normalized(config_directory, text)
+            .or_else(|| Some(text.to_string()))
+    };
+    let Some(mut base) = joined else {
+        return Vec::new();
+    };
+    base = base.trim_end_matches('/').to_string();
+    super::setup_file_mocks::module_file_candidates(&base)
 }
 
 /// The value of `key` in `object`: `Some(None)` when absent. `None` when the
@@ -507,6 +651,192 @@ pub(super) fn manifest_scripts(text: &str) -> Scripts {
     } else {
         Scripts::NoVitest
     }
+}
+
+/// Words that name another test runner in a script, a dependency name or a
+/// top-level manifest key. Matched as substrings, so the list only ever
+/// refuses more than it needs to.
+const OTHER_RUNNER_WORDS: [&str; 19] = [
+    "jest",
+    "mocha",
+    "ava",
+    "jasmine",
+    "tap",
+    "uvu",
+    "ubq",
+    "japa",
+    "qunit",
+    "karma",
+    "playwright",
+    "cypress",
+    "wdio",
+    "webdriver",
+    "test-runner",
+    "--test",
+    "bun",
+    "deno",
+    "lab",
+];
+/// Script words that start Jest, Karma or a workspace's own test target under
+/// another name. Matched like [`OTHER_RUNNER_WORDS`], in scripts only.
+const RUNNER_WRAPPER_WORDS: [&str; 6] = [
+    "react-scripts",
+    "react-app-rewired",
+    "craco",
+    "vue-cli-service",
+    "ng test",
+    "nx test",
+];
+/// How a runner's own configuration file is named, lowercased. Matched as
+/// prefixes, so every extension and `jest.<suite>.config.js` form counts.
+const RUNNER_CONFIG_FILES: [&str; 15] = [
+    "jest.",
+    ".jest",
+    ".mocharc",
+    "karma.",
+    "ava.config.",
+    "jasmine.",
+    ".taprc",
+    "playwright.",
+    "cypress.",
+    "wdio.",
+    "web-test-runner.",
+    "angular.json",
+    "bunfig.toml",
+    "deno.json",
+    "project.json",
+];
+/// Manifest tables whose keys are package names.
+const DEPENDENCY_TABLES: [&str; 4] = [
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+];
+/// Top-level manifest keys that carry a runner's own configuration.
+const RUNNER_CONFIG_KEYS: [&str; 5] = ["jest", "mocha", "ava", "tap", "c8"];
+
+/// Whether a module specifier may be a test runner's own module. Any
+/// `<name>:test` built-in, any specifier holding a runner word and any runner
+/// admission reads (the npm package `test`) counts.
+pub(crate) fn names_runner_module(specifier: &str) -> bool {
+    specifier.contains(":test")
+        || is_other_modelled_runner(specifier)
+        || OTHER_RUNNER_WORDS
+            .iter()
+            .any(|word| specifier.contains(word))
+}
+
+/// A runner package other than Vitest that admission reads, by exact name.
+fn is_other_modelled_runner(package: &str) -> bool {
+    package != "vitest" && models_runner_source(package)
+}
+
+fn names_other_runner(workspace_root: &Path, directory: &Path) -> bool {
+    if holds_runner_config(directory) {
+        return true;
+    }
+    let manifest = directory.join("package.json");
+    match read_config_capped(workspace_root, &manifest) {
+        Ok(text) => manifest_names_other_runner(&text),
+        Err(_) => config_regular_file_present(workspace_root, &manifest),
+    }
+}
+
+/// Whether a directory holds another runner's own configuration file. The
+/// runner may be installed further up, so no manifest here has to name it. An
+/// unreadable directory counts as holding one.
+fn holds_runner_config(directory: &Path) -> bool {
+    let entries = match crate::analysis::committed_source::read_dir_at(directory) {
+        Ok(entries) => entries,
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+    };
+    entries.into_iter().any(|entry| {
+        entry.map_or(true, |entry| {
+            is_runner_config_name(&entry.file_name().to_string_lossy())
+                && !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+    })
+}
+
+pub(super) fn is_runner_config_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    RUNNER_CONFIG_FILES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether a script starts another runner under a wrapper's name, or names a
+/// test path itself (`node test/m.test.js`), so it may run the file.
+fn script_may_run_tests(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let spaced = words.join(" ");
+    if RUNNER_WRAPPER_WORDS
+        .iter()
+        .any(|word| spaced.contains(word))
+    {
+        return true;
+    }
+    let is_test_directory =
+        |segment: &str| matches!(segment, "test" | "tests" | "__tests__" | "spec" | "specs");
+    let runs_files = |word: &str| matches!(word, "node" | "tsx" | "ts-node");
+    words.iter().enumerate().any(|(index, word)| {
+        let path = word.trim_matches(['"', '\'', ';', '(', ')']);
+        path.contains(".test.")
+            || path.contains(".spec.")
+            || path.contains(".{test,spec}")
+            || (path.contains('/') && path.split('/').any(is_test_directory))
+            // `node test` runs the directory's entry file; `npm run test`
+            // only names another script, which is read on its own.
+            || (is_test_directory(path) && words[..index].iter().any(|word| runs_files(word)))
+    })
+}
+
+/// Whether a `package.json` names a test runner other than Vitest. An
+/// unreadable shape counts as naming one.
+pub(super) fn manifest_names_other_runner(text: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return true;
+    };
+    let Some(manifest) = value.as_object() else {
+        return true;
+    };
+    if RUNNER_CONFIG_KEYS
+        .iter()
+        .any(|key| manifest.contains_key(*key))
+    {
+        return true;
+    }
+    let names_runner = |text: &str| {
+        let text = text.replace("vitest", "");
+        OTHER_RUNNER_WORDS.iter().any(|word| text.contains(word))
+    };
+    if let Some(scripts) = manifest.get("scripts") {
+        let Some(scripts) = scripts.as_object() else {
+            return true;
+        };
+        for command in scripts.values() {
+            match command.as_str() {
+                Some(command) if !names_runner(command) && !script_may_run_tests(command) => {}
+                _ => return true,
+            }
+        }
+    }
+    for table in DEPENDENCY_TABLES {
+        let Some(table) = manifest.get(table) else {
+            continue;
+        };
+        let Some(table) = table.as_object() else {
+            return true;
+        };
+        if table
+            .keys()
+            .any(|name| names_runner(name) || is_other_modelled_runner(name))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

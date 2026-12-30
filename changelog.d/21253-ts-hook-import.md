@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a test that uses a function or component loaded in a hook (`beforeEach(async () => { ({ Panel } = await import("../Panel")) })`) is now linked to that module, and a `try`, `if` or loop that only declares a name (`try { const { Panel: Production } = await import("..") }`) no longer unlinks the import of the same name in the file's other tests. Both used to say "Only heuristic TypeScript test links were found" (#21253).
