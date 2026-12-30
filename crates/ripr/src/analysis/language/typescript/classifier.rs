@@ -16879,6 +16879,9 @@ fn ts_tested_caller_summary(owner: &str, callers: &[String], gap: &str) -> Strin
 ///   element to a searched array literal or appends a `.replace(...)` call
 ///   reads `weakly_exposed` unless a related owner call shows an input the
 ///   added alternative matches.
+/// - #22428: an `exposed` result whose change only makes a returned
+///   `a == b` of two parameters strict or loose reads `weakly_exposed` unless
+///   an observed call passes a loosely-but-not-strictly equal literal pair.
 /// - #16969: an `exposed` value-seam result whose change only adds or drops
 ///   one `&&` / `||` operand reads `weakly_exposed` unless an observed owner
 ///   call's literal arguments make the old and new expression differ.
@@ -17326,6 +17329,26 @@ fn ts_apply_post_ladder_rules(
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![added.limitation(&context.owner.name)];
         verdict.input_not_shown = true;
+        return;
+    }
+    // #22428: a returned `a == b` made strict or loose agrees on every pair
+    // but a loosely-and-not-strictly equal one; credit needs a call with such
+    // a pair.
+    if let Some(old) = context.old_line_text
+        && let Some((old_expression, new_expression)) =
+            ts_changed_whole_return_expressions(context, old)
+        && let Some(pair) = super::strictness_pair::StrictnessPair::read(
+            &ts_erase_type_only_syntax(&old_expression),
+            &ts_erase_type_only_syntax(&new_expression),
+            &context.owner.params,
+        )
+        && !ts_return_change_witnessed(context, old, |_, _, arguments| {
+            pair.call_separates(&context.owner.params, arguments)
+        })
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![pair.limitation(&context.owner.name)];
         return;
     }
     // #16969: one `&&` / `||` operand added or dropped. A literal fallback

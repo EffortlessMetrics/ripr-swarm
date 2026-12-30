@@ -900,6 +900,22 @@ gives the input the same result on both versions
 (`if (d === null) return 0; return d ? 1 : 0;`), the edit still reads exposed.
 `crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.
 
+Two parameters compared with each other (#22428) are read by a separate rule,
+since "two values that both come from the call" name no boundary above. When
+the changed line is the whole returned expression `a == b` of two parameters
+and the edit only makes it strict or loose (either direction, `!=` too), an
+`exposed` reading needs an observed call whose two literal arguments are
+loosely and not strictly equal: `null` and `undefined`, or a number, a string
+and a boolean whose plain-decimal values agree (`1` and `"1"`, `0` and `""`,
+`true` and `"1"`). Two values of the same kind (`f(1, 1)`, `f("x", "x")`)
+answer alike on both versions, so the reading is `weakly_exposed` and the
+finding names such a pair. A hex, octal, `Infinity` or escaped spelling, a
+non-literal or missing argument and a spread are not read and earn no credit.
+`crates/ripr/tests/typescript_strictness_pair.rs` checks these readings, with
+the fixtures `typescript_strictness_pair_equal_values` (weak) and
+`typescript_uvu_suite_runs` (`dequal(1, "1")`, exposed; its #11137 corpus row
+is the stay-exposed control).
+
 A test can also observe a changed comparison through a mutable argument
 (#18988). A synchronous, directly imported function with plain parameters
 must start with the changed guard and return its first argument. All edits
