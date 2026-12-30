@@ -171,7 +171,13 @@ fn a_position_counts_only_the_fields_that_take_an_argument() -> Result<(), Strin
         "    KIND: InitVar[str] = 'k'\n",
         "    seq: int = field(init=False, default=0)\n",
     ] {
-        assert_eq!(read(first, role)?, ExposureClass::Exposed, "{first}");
+        // An `InitVar` takes the first argument, so the changed one is the name.
+        let read_by_role = if first.contains("InitVar") {
+            ExposureClass::WeaklyExposed
+        } else {
+            ExposureClass::Exposed
+        };
+        assert_eq!(read(first, role)?, read_by_role, "{first}");
         assert_eq!(read(first, label)?, ExposureClass::Exposed, "{first}");
     }
     Ok(())
