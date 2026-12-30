@@ -955,11 +955,11 @@ fn cap_cut_gap_is_disclosed(edit_beside_the_gap: bool) -> Result<(), String> {
 
     // A ledger that decides every finding of the review is not cut by the
     // review cap, so the review's count is not carried into that decision.
-    let review: Value = serde_json::from_slice(
+    let review: serde_json::Value = serde_json::from_slice(
         &std::fs::read(root.join("capped-review.json")).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    let records: Vec<Value> = ["comments", "summary_only", "suppressed"]
+    let records: Vec<serde_json::Value> = ["comments", "summary_only", "suppressed"]
         .iter()
         .filter_map(|list| review[*list].as_array())
         .flatten()
