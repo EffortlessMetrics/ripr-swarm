@@ -3648,13 +3648,10 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
 fn manual_review_only_selection_passes_first_pr_check() -> Result<(), String> {
     let repo = temp_repo("first-pr-manual-review-check")?;
     write_no_top_gap_ledger(&repo)?;
-    let mut card = review_card("seam-a", None);
-    card["gap_state"] = json!("static_limitation");
-    card["placement"] = json!({"path": "src/lib.rs", "line": 5, "mode": "exact_seam_line"});
-    write_json(
-        &repo.join(DEFAULT_REVIEW_COMMENTS),
-        review_comments_report(vec![card]),
-    )?;
+    let mut report = review_comments_report(vec![]);
+    report["suppressed"] = json!([{"reason": "static_limitation", "on_changed_line": true,
+        "file": "src/lib.rs", "line": 5, "message": "No static path reaches `discount`."}]);
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;
     let options = FirstPrOptions::default();
     write_first_pr(&repo, &options)?;
     let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
@@ -3666,7 +3663,7 @@ fn manual_review_only_selection_passes_first_pr_check() -> Result<(), String> {
     );
     let message = packet["selected"]["message"].as_str().unwrap_or_default();
     assert!(
-        message.contains(". Inspect the changed behavior"),
+        message.contains("reaches `discount`. Inspect the changed behavior"),
         "reason sentence boundary: {message}"
     );
     let mut check_options = options;
