@@ -627,3 +627,34 @@ fn a_pattern_name_its_scope_does_not_call_is_not_recorded() -> Result<(), String
     }
     Ok(())
 }
+
+/// maturin gives an rstest case a block value (#23064). Its `let` stands
+/// before the function's `fn`, so it has no offset in the body.
+#[test]
+fn a_binding_in_an_attribute_is_not_the_functions_own() -> Result<(), String> {
+    for attribute in [
+        "#[case::sub_dir({\n    let score = make();\n    if cfg!(unix) { score.zig() } else { score }\n})]",
+        "#[case({ let score = 1; score })]",
+        "#[doc = pick!(|score| score(1))]",
+        "#[doc = pick!(match make() { score => score(1) })]",
+    ] {
+        let source = format!("{attribute}\nfn t(n: u32) {{\n let kept = n;\n score(kept);\n}}");
+        let parse = SourceFile::parse(&source, Edition::CURRENT);
+        let function = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)
+            .ok_or_else(|| format!("no function: {source}"))?;
+        let line_index = LineIndex::new(&source);
+        let line_of = |offset| line_index.line(offset);
+        // The oracle reader counts lines from the attributes on.
+        let (_, let_bindings) = collect_body_shadow_facts(&function, &line_of, 1);
+        let names: Vec<&str> = let_bindings
+            .iter()
+            .map(|bound| bound.name.as_str())
+            .collect();
+        assert_eq!(names, ["kept"], "{source}");
+    }
+    Ok(())
+}
