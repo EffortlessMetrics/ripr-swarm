@@ -14203,7 +14203,9 @@ fn classify_resolved_owner_once(
             .source_text
             .as_deref()
             .and_then(mock_payload_guard::masked_owner_body)
-            .is_some_and(|body| boundary_selection::names_itself(&body, &owner.name))
+            .is_some_and(|body| {
+                boundary_selection::names_itself(&body, &owner.name, &owner.imports)
+            })
         && !boundary_selection::stored_self_reference_keys(owner, &owner.name).is_some_and(
             |keys| {
                 related_candidates.iter().all(|candidate| {
