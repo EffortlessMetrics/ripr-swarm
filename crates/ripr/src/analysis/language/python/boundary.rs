@@ -1121,13 +1121,16 @@ fn boundary_evidence_from_test_calls(
             })
     };
     let returns = discarded_call::ReturnShape::of(owner, owner_source);
+    let unread = discarded_call::unread_results(&rows, related_candidates, returns);
+    let read_rows = || {
+        rows.iter()
+            .zip(&unread)
+            .filter_map(|(row, unread)| (!unread).then_some(row))
+    };
     let unplaced_call_input = gaps
-        || rows.iter().any(|row| {
+        || read_rows().any(|row| {
             // A discarded call is not strong evidence, so its unresolved
             // inputs do not choose the reason (#18243).
-            if discarded_call::result_is_unread(row, related_candidates, returns) {
-                return false;
-            }
             let mut operands: Vec<&str> = vec![&left, &right];
             if let Some((old_left, old_right)) = &old_equality_operands {
                 operands.push(old_left);
@@ -1153,10 +1156,7 @@ fn boundary_evidence_from_test_calls(
     // (#18250). A unit-step walk passes every value up to the bound, so it
     // keeps the equality rule. A discarded call places an input the test does
     // not observe (#18243).
-    let observed_rows: Vec<&CallRow> = rows
-        .iter()
-        .filter(|row| !discarded_call::result_is_unread(row, related_candidates, returns))
-        .collect();
+    let observed_rows: Vec<&CallRow> = read_rows().collect();
     let moved = (!equality_gate && walk.is_none())
         .then(|| {
             let old_condition = predicate_condition(old_line_text?);
@@ -1289,13 +1289,11 @@ fn boundary_evidence_from_test_calls(
         return Some(verdict.with_calls(observed_calls));
     }
     let mut same_result = false;
-    for row in &rows {
+    for (row, unread) in rows.iter().zip(&unread) {
         // A call whose result no strong assertion reads places an input the
         // test does not observe (#18243). Beside a call the reader cannot
         // see, the strong assertion may read that one instead (#20517).
-        if discarded_call::result_is_unread(row, related_candidates, returns)
-            || (below_guards && gaps && !reads_the_result(row))
-        {
+        if *unread || (below_guards && gaps && !reads_the_result(row)) {
             if below_guards {
                 // It still shows that the calls bind the operands.
                 left_values.extend(candidates(&left, row));
@@ -1488,10 +1486,9 @@ fn boundary_evidence_from_test_calls(
         .map(|(file, line, _)| (file.clone(), *line))
         .collect();
     let mut observed_off_boundary = false;
-    for row in &off_boundary {
-        if !discarded_call::result_is_unread(row, related_candidates, returns)
-            && reads_the_result(row)
-        {
+    let unread = discarded_call::unread_results(&off_boundary, related_candidates, returns);
+    for (row, unread) in off_boundary.iter().zip(&unread) {
+        if !unread && reads_the_result(row) {
             observed_off_boundary = true;
             record(&mut observed_calls, row);
             let place = (row.file.clone(), row.line);
