@@ -261,6 +261,8 @@ pub(super) struct RelatedCandidateMemo<'a> {
     /// [`test_mention_text`] of every test, built on the first owner scan
     /// and shared by the rest (#12515).
     mention_texts: Option<Vec<String>>,
+    /// The analysis root, to tell the projects of a monorepo apart.
+    root: Option<PathBuf>,
 }
 
 type OwnerKey = (PathBuf, usize, usize, String);
@@ -275,6 +277,24 @@ fn owner_key(owner: &PythonOwner) -> OwnerKey {
 }
 
 impl<'a> RelatedCandidateMemo<'a> {
+    /// The memo of a run over `root`.
+    pub(super) fn at(root: &Path) -> Self {
+        Self {
+            root: Some(root.to_path_buf()),
+            ..Self::default()
+        }
+    }
+
+    /// Whether `owner_file` lies in the Python project of `test_file` (#23116).
+    /// Tests at the root cover every project below it. Without a root nothing
+    /// tells projects apart.
+    pub(super) fn tested_project_holds(&self, test_file: &Path, owner_file: &Path) -> bool {
+        self.root.as_deref().is_none_or(|root| {
+            super::verify_interpreter::nested_project_dir(root, &normalized_path(test_file))
+                .is_none_or(|project| owner_file.starts_with(project))
+        })
+    }
+
     /// The run's table-reader memo (#16975).
     pub(super) fn table_readers(&mut self) -> &mut super::table_readers::TableReaderMemo {
         &mut self.table_readers

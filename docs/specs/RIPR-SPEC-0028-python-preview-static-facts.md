@@ -1269,6 +1269,8 @@ package above it) calls `.invoke(` on a recognised fresh `CliRunner` keeps its
 class but replaces the generic "ripr found no Python test that references" line with one
 naming that test and saying ripr does not follow into command internals, and
 withdraws the add-a-test next step (#11069). No recognised invoke, no change.
+A test of another project in the repository, one whose nearest directory with a
+project file does not hold the changed file, is not named (#23116).
 
 A changed module-level statement with no related test reads `static_unknown`
 with `missing_import_graph`, not `no_static_path`, when a test that runs uses

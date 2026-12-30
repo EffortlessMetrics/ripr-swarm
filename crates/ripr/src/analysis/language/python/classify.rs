@@ -1232,7 +1232,7 @@ fn classify_change_for_owner_inner<'a>(
         .as_deref_mut()
         .map(|memo| memo.membership_sites(file))
         .unwrap_or_default();
-    let memo = related;
+    let mut memo = related;
     let mut related = related_tests_for_candidates(&related_candidates, Some(&focus));
     // A class-only exception assertion is exact only for this raised-type
     // replacement, with its own context call reaching the edited statement.
@@ -1428,7 +1428,7 @@ fn classify_change_for_owner_inner<'a>(
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
-    let alignment_prep = match memo {
+    let alignment_prep = match memo.as_deref_mut() {
         Some(memo) => memo.alignment_prep(owner, all_tests),
         None => {
             built_prep = AlignmentPrep::new(owner, all_tests);
@@ -5452,7 +5452,7 @@ fn classify_change_for_owner_inner<'a>(
         }
     }
     apply_python_no_static_path_limit(&mut finding, owner, owners, all_tests);
-    note_runner_invocation(&mut finding, owner, all_tests);
+    note_runner_invocation(&mut finding, owner, all_tests, memo.as_deref());
     // #10708: the with-no-static-link guidance is pre-limit advice. The
     // post-classification step can only attach the Python transitive-reach
     // limitation to a NoStaticPath finding with no related tests (`apply_
@@ -5474,14 +5474,21 @@ fn classify_change_for_owner_inner<'a>(
 /// package runs commands through a recognised `CliRunner.invoke(...)`, say so
 /// instead of asking for a new test the project may already have. Only
 /// replaces the generic [`NO_PYTHON_TEST_REFERENCE_PREFIX`] line; never changes class.
-fn note_runner_invocation(finding: &mut Finding, owner: &PythonOwner, tests: &[PythonTest]) {
+fn note_runner_invocation(
+    finding: &mut Finding,
+    owner: &PythonOwner,
+    tests: &[PythonTest],
+    related: Option<&RelatedCandidateMemo<'_>>,
+) {
     if !(finding.class == ExposureClass::NoStaticPath
         && finding.related_tests.is_empty()
         && finding.static_limit_kind.is_none())
     {
         return;
     }
-    let Some(test) = super::cli_runner::runner_invoking_test(owner, tests) else {
+    let Some(test) = super::cli_runner::runner_invoking_test(owner, tests, |test| {
+        related.is_none_or(|memo| memo.tested_project_holds(&test.file, &owner.file))
+    }) else {
         return;
     };
     let Some(line) = finding

@@ -2825,7 +2825,7 @@ impl PythonAdapter {
         let mut findings: Vec<Finding> = Vec::new();
         let mut candidate_line_count = 0;
         let mut value_origins = crate::value_origins::ValueOrigins::default();
-        let mut related_memo = related_tests::RelatedCandidateMemo::default();
+        let mut related_memo = related_tests::RelatedCandidateMemo::at(&options.root);
         let mut changed_count: usize = 0;
         // #18053: changed test files, and whether any other routed Python
         // file changed (production, absent, or excluded/generated before this

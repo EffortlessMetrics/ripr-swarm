@@ -86,6 +86,8 @@ mod python_receiver_rebound_targets;
 mod python_repair_attempt;
 #[path = "python_repair_route_format_parity.rs"]
 mod python_repair_route_format_parity;
+#[path = "python_runner_note_projects.rs"]
+mod python_runner_note_projects;
 #[path = "python_runpy_module_entry.rs"]
 mod python_runpy_module_entry;
 #[path = "python_src_layout_verify_confidence.rs"]

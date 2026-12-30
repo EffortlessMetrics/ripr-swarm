@@ -1,0 +1,7 @@
+# Registers the proofs that the command-line note stays inside one Python project (#23116).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_runner_note_projects.rs::a_command_line_test_of_another_project_is_not_named",
+  "crates/ripr/tests/python_runner_note_projects.rs::a_command_line_test_that_covers_the_project_is_named",
+]
