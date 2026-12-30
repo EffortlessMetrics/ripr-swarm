@@ -107,14 +107,21 @@ impl ChangedConsts {
     /// names led before it. `files` gives every file of the diff, not only
     /// those the run analyzes, or `None` when they are not all known; then no
     /// test's names are taken to lead to a constant's reader as before, and none
-    /// is said to have led elsewhere. `deleted` names the files that are gone.
+    /// is said to have led elsewhere. `deleted` names the files that are gone,
+    /// `renames` the old and the new path of each renamed one.
     pub(in crate::analysis) fn with_old_build(
         mut self,
         root: &std::path::Path,
         files: impl FnOnce() -> Option<Vec<ChangedFile>>,
         deleted: &[std::path::PathBuf],
+        renames: &[(std::path::PathBuf, std::path::PathBuf)],
     ) -> Self {
-        self.before = old_build::OldBuild::new(root, files(), deleted.to_vec());
+        self.before = old_build::OldBuild::new(
+            root,
+            files(),
+            deleted.to_vec(),
+            crate::analysis::diff::stated_old_paths(renames),
+        );
         self
     }
 

@@ -41,6 +41,8 @@ pub(super) struct OldBuild {
     root: PathBuf,
     files: Arc<Option<Vec<ChangedFile>>>,
     deleted: Arc<Vec<PathBuf>>,
+    /// Where each file the diff renames stood before, by its path now.
+    old_paths: Arc<BTreeMap<PathBuf, PathBuf>>,
     primed: Arc<OnceLock<Primed>>,
 }
 
@@ -70,13 +72,24 @@ struct Changed {
 }
 
 impl OldBuild {
-    pub(super) fn new(root: &Path, files: Option<Vec<ChangedFile>>, deleted: Vec<PathBuf>) -> Self {
+    pub(super) fn new(
+        root: &Path,
+        files: Option<Vec<ChangedFile>>,
+        deleted: Vec<PathBuf>,
+        old_paths: BTreeMap<PathBuf, PathBuf>,
+    ) -> Self {
         Self {
             root: root.to_path_buf(),
             files: Arc::new(files),
             deleted: Arc::new(deleted),
+            old_paths: Arc::new(old_paths),
             primed: Arc::default(),
         }
+    }
+
+    /// Where the file at `path` stood before the diff.
+    fn old_path<'a>(&'a self, path: &'a Path) -> &'a Path {
+        self.old_paths.get(path).map_or(path, PathBuf::as_path)
     }
 
     /// Read the old files, and index the old project when a function that
@@ -113,7 +126,7 @@ impl OldBuild {
                         || !changed.imports_through.is_empty()
                         || !changed.turned.is_disjoint(&names_around(&edited, index)));
             let index = wanted
-                .then(|| old_index(&self.root, files, index))
+                .then(|| old_index(&self.root, files, &self.old_paths, index))
                 .flatten();
             Primed { changed, index }
         });
@@ -159,7 +172,9 @@ impl OldBuild {
             test
         } else {
             let mut same = tests.iter().filter(|old| {
-                old.file == test.file && old.name == test.name && old.body == test.body
+                old.file == self.old_path(&test.file)
+                    && old.name == test.name
+                    && old.body == test.body
             });
             let (Some(test), None) = (same.next(), same.next()) else {
                 return false;
@@ -171,7 +186,7 @@ impl OldBuild {
         for reader in readers {
             let mut named = functions
                 .iter()
-                .filter(|old| old.file == reader.file && old.name == reader.name);
+                .filter(|old| old.file == self.old_path(&reader.file) && old.name == reader.name);
             let (Some(reader), None) = (named.next(), named.next()) else {
                 return false;
             };
@@ -226,6 +241,19 @@ impl OldBuild {
         if names.is_disjoint(&changed.turned) {
             return false;
         }
+        // A test that spells the module of a renamed file by its new name could
+        // not run on the old project, so what its call led to there is unknown.
+        let old_file = self.old_path(&owner.file);
+        let old_modules = module_path(old_file);
+        let mut spelled = names_in(test, index).unwrap_or_default();
+        spelled
+            .extend((prefixes.iter().flatten()).flat_map(|prefix| prefix.split("::").map(plain)));
+        if module_path(&owner.file)
+            .iter()
+            .any(|module| !old_modules.contains(module) && spelled.contains(module))
+        {
+            return false;
+        }
         let Some((old, old_syntax)) = old else {
             return false;
         };
@@ -234,7 +262,9 @@ impl OldBuild {
             test
         } else {
             let mut same = tests.iter().filter(|old| {
-                old.file == test.file && old.name == test.name && old.body == test.body
+                old.file == self.old_path(&test.file)
+                    && old.name == test.name
+                    && old.body == test.body
             });
             let (Some(test), None) = (same.next(), same.next()) else {
                 return false;
@@ -244,7 +274,7 @@ impl OldBuild {
         let functions = old.functions();
         let mut named = functions
             .iter()
-            .filter(|old| old.file == owner.file && old.name == owner.name);
+            .filter(|old| old.file == old_file && old.name == owner.name);
         let (Some(old_owner), None) = (named.next(), named.next()) else {
             return false;
         };
@@ -662,6 +692,7 @@ fn is_standard(item: &str, own_modules: &mut BTreeMap<String, bool>, index: &Rus
 fn old_index(
     root: &Path,
     files: &[ChangedFile],
+    old_paths: &BTreeMap<PathBuf, PathBuf>,
     index: &RustIndex,
 ) -> Option<(RustIndex, OwnerPinSyntax)> {
     let old = old_sources(files, index)?;
@@ -673,6 +704,7 @@ fn old_index(
             Some(before) => with_tests_of(before, &facts.source).unwrap_or_else(|| before.clone()),
             None => facts.source.to_string(),
         };
+        let path = old_paths.get(path).unwrap_or(path);
         sources.push((path.clone(), source.into_bytes()));
     }
     let mut old = build_analysis_index_from_loaded_files(root, &sources, &[])

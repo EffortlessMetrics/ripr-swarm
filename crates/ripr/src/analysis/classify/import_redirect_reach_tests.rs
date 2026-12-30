@@ -537,3 +537,92 @@ fn a_crate_the_diff_adds_keeps_the_reach_of_its_tests() -> Result<(), String> {
     assert_ne!(finding.class, ExposureClass::NoStaticPath);
     Ok(())
 }
+
+/// `n * 5` in place of `n * 3` in a file that also moved, as `git diff -M`
+/// writes it.
+fn moved_rates(old: &str, new: &str) -> String {
+    format!(
+        "diff --git a/{old} b/{new}\nsimilarity index 80%\nrename from {old}\nrename to {new}\n--- a/{old}\n+++ b/{new}\n@@ -1,3 +1,3 @@\n pub fn scale(n: u32) -> u32 {{\n-    n * 3\n+    n * 5\n }}\n"
+    )
+}
+
+/// The file of the changed function got another name. The test ran the function
+/// before too, unless its import led to another one then.
+#[test]
+fn a_renamed_file_keeps_the_tests_that_ran_it_before() -> Result<(), String> {
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let by_module =
+        "use fx::rates::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let tw = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+    let file = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-pub mod old;\n-pub use old::scale;\n+pub mod rates;\n+pub use rates::scale;\n";
+    let turned = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n-pub mod old;\n+pub mod rates;\n pub mod tw;\n-pub use tw::scale;\n+pub use rates::scale;\n";
+    let folder = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-pub mod v1;\n-pub use v1::rates::scale;\n+pub mod v2;\n+pub use v2::rates::scale;\ndiff --git a/src/v1/mod.rs b/src/v2/mod.rs\nsimilarity index 100%\nrename from src/v1/mod.rs\nrename to src/v2/mod.rs\n";
+    let updated = "diff --git a/tests/t.rs b/tests/t.rs\n--- a/tests/t.rs\n+++ b/tests/t.rs\n@@ -1,1 +1,1 @@\n-use fx::old::scale;\n+use fx::rates::scale;\n";
+    for (label, library, others, test, diff, moved, credited) in [
+        (
+            "file",
+            "pub mod rates;\npub use rates::scale;\n",
+            None,
+            test,
+            file.to_string(),
+            ("src/old.rs", "src/rates.rs"),
+            true,
+        ),
+        (
+            "folder",
+            "pub mod v2;\npub use v2::rates::scale;\n",
+            Some(("src/v2/mod.rs", "pub mod rates;\n")),
+            test,
+            folder.to_string(),
+            ("src/v1/rates.rs", "src/v2/rates.rs"),
+            true,
+        ),
+        (
+            "updated-test",
+            "pub mod rates;\npub use rates::scale;\n",
+            None,
+            by_module,
+            format!("{file}{updated}"),
+            ("src/old.rs", "src/rates.rs"),
+            true,
+        ),
+        (
+            "turned",
+            "pub mod rates;\npub mod tw;\npub use rates::scale;\n",
+            Some(("src/tw.rs", tw)),
+            test,
+            turned.to_string(),
+            ("src/old.rs", "src/rates.rs"),
+            false,
+        ),
+    ] {
+        let root = temp_root(&format!("renamed-{label}"))?;
+        write(
+            &root,
+            "Cargo.toml",
+            "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        write(&root, "src/lib.rs", library)?;
+        write(&root, moved.1, &rates_body(5))?;
+        if let Some((path, text)) = others {
+            write(&root, path, text)?;
+        }
+        write(&root, "tests/t.rs", test)?;
+        let diff = format!("{diff}{}", moved_rates(moved.0, moved.1));
+        let output = findings(&root, &diff)?;
+        let finding = output
+            .iter()
+            .find(|finding| {
+                finding.probe.location.file.ends_with("rates.rs")
+                    && finding.probe.location.line == 2
+            })
+            .ok_or_else(|| format!("{label}: expected a finding on {} line 2", moved.1))?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            credited,
+            "{label}: {:?}",
+            finding.class
+        );
+    }
+    Ok(())
+}
