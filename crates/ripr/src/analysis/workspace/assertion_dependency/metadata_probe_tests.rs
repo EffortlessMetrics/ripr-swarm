@@ -207,16 +207,18 @@ fn host_metadata_keeps_declarations_for_other_platforms() -> Result<(), String> 
             .map_err(|error| error.to_string())?;
         std::fs::write(path, contents).map_err(|error| error.to_string())?;
     }
-    let version = cargo_probe(&root, |output| {
-        let mut command = cargo_command(&root, output);
+    let version = cargo_probe(&root, |root, output| {
+        let mut command = cargo_command(root, output);
         command.arg("-vV");
         command
     })
     .map_err(|failure| failure.to_string())?;
     let host = host_platform(&version).ok_or("cargo -vV names no host")?;
     let read = |platform: Option<&str>| -> Result<serde_json::Value, String> {
-        let bytes = cargo_probe(&root, |output| metadata_command(&root, platform, output))
-            .map_err(|failure| failure.to_string())?;
+        let bytes = cargo_probe(&root, |root, output| {
+            metadata_command(root, platform, output)
+        })
+        .map_err(|failure| failure.to_string())?;
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())
     };
     // A path dependency stays a workspace member, so the owner's edge is what
