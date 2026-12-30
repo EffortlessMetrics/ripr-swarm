@@ -135,8 +135,8 @@ fn a_moved_boundary_leads_a_new_label_in_python() -> Result<(), String> {
 +        "title": "New",
          "n": n,
      }
- 
- 
+ # Rows above this many are long.
+ # See `row`.
  def limit(n):
 -    if n > 10:
 +    if n >= 10:
