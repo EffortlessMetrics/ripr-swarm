@@ -1008,6 +1008,35 @@ impl<'a> EffectStateCarrier<'a> {
             effect_methods,
             false,
         )
+        // #20713: a write the statement names keeps the Part C reading.
+        // [`Self::directly_written_field`] lends it to the one refusal.
+        .filter(|_| directly_mutated_field(&probe.expression).is_none())
+    }
+
+    /// #20713: the field `self.log.push(value)` writes, when the gates of a
+    /// carrier hold: no other state of the object depends on it.
+    pub(in crate::analysis) fn directly_written_field(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &'a RustIndex,
+        workspace_complete: bool,
+        effect_methods: &EffectMethods<'_>,
+    ) -> Option<String> {
+        let field = directly_mutated_field(&probe.expression)?;
+        if let Some(before) = &probe.before
+            && directly_mutated_field(before).as_ref() != Some(&field)
+        {
+            return None;
+        }
+        Self::establish_inner(
+            probe,
+            owner,
+            index,
+            workspace_complete,
+            effect_methods,
+            false,
+        )
+        .map(|_| field)
     }
 
     /// `relaxed` skips the gates whose failure only means "the state this
@@ -1051,18 +1080,27 @@ impl<'a> EffectStateCarrier<'a> {
             local = MethodCensus::collect(index);
             local.for_type(self_ty)
         };
-        let (callee, callee_name) =
-            resolve_effect_callee(&probe.expression, owner, self_ty, index, &methods)?;
-        let (signature, _) = split_signature(callee)?;
-        if callee.item.has_self_param {
-            if !mut_self_without_return(&signature) {
-                return None;
+        // #20713: `self.log.push(value)` names the field it writes, so no
+        // callee is resolved. Every gate below still applies.
+        let direct_field = directly_mutated_field(&probe.expression);
+        let callee = match &direct_field {
+            Some(_) => None,
+            None => {
+                let (callee, name) =
+                    resolve_effect_callee(&probe.expression, owner, self_ty, index, &methods)?;
+                let (signature, _) = split_signature(callee)?;
+                if callee.item.has_self_param {
+                    if !mut_self_without_return(&signature) {
+                        return None;
+                    }
+                } else if !free_fn_takes_mut_self(&signature, self_ty)
+                    || !fn_signature_has_no_return(&signature)
+                {
+                    return None;
+                }
+                Some((callee, name))
             }
-        } else if !free_fn_takes_mut_self(&signature, self_ty)
-            || !fn_signature_has_no_return(&signature)
-        {
-            return None;
-        }
+        };
         // A user `Drop` impl runs on values a collection mutator removes or
         // replaces, so an in-object store may still reach outside the object
         // (#7046 review).
@@ -1078,7 +1116,10 @@ impl<'a> EffectStateCarrier<'a> {
         {
             return None;
         }
-        let written_fields = transitive_writes(callee, &methods)?;
+        let written_fields = match (&callee, direct_field) {
+            (Some((callee, _)), _) => transitive_writes(callee, &methods)?,
+            (None, field) => field.into_iter().collect(),
+        };
         if written_fields.is_empty() {
             return None;
         }
@@ -1104,8 +1145,9 @@ impl<'a> EffectStateCarrier<'a> {
         let owner_uses = function_field_use(owner)?;
         if !relaxed
             && owner_uses.whole_self
-            && (callee.item.has_self_param
-                || !owner_bare_self_only_hands_to_callee(owner, &callee_name))
+            && callee.as_ref().is_none_or(|(callee, name)| {
+                callee.item.has_self_param || !owner_bare_self_only_hands_to_callee(owner, name)
+            })
         {
             return None;
         }
@@ -1114,10 +1156,10 @@ impl<'a> EffectStateCarrier<'a> {
                 .reads
                 .iter()
                 .any(|field| written_fields.contains(field))
-                || owner_uses
-                    .self_calls
-                    .iter()
-                    .any(|call| *call != callee_name && reader_methods.contains(call)))
+                || owner_uses.self_calls.iter().any(|call| {
+                    callee.as_ref().is_none_or(|(_, name)| call != name)
+                        && reader_methods.contains(call)
+                }))
         {
             return None;
         }
@@ -1136,7 +1178,7 @@ impl<'a> EffectStateCarrier<'a> {
             carrier
         } else {
             Self {
-                callee_name,
+                callee_name: callee.map(|(_, name)| name).unwrap_or_default(),
                 ..carrier
             }
         })
@@ -2169,6 +2211,47 @@ fn fn_signature_has_no_return(signature: &[Tok]) -> bool {
         .iter()
         .enumerate()
         .any(|(index, _)| punct(signature, index, '-') && punct(signature, index + 1, '>'))
+}
+
+/// Associated and std functions that write to none of their arguments. Any
+/// other path call in a pushed value (`std::mem::take(pending)`) may write
+/// through one.
+const PURE_STD_FUNCTIONS: &[&str] = &["default", "from", "max", "min", "new", "with_capacity"];
+
+/// The one field `self.<field>.<mutator>(..)` changes, when the whole
+/// expression is that statement and its arguments use no other receiver state
+/// and nothing opaque (#20713). The mutator is a std collection method by
+/// name; the field's declared type settles that it is one.
+fn directly_mutated_field(expression: &str) -> Option<String> {
+    let mut tokens = tokenize(expression.trim().trim_end_matches(';').trim_end());
+    if ident(&tokens, 0) != Some("self")
+        || !punct(&tokens, 1, '.')
+        || !punct(&tokens, 3, '.')
+        || !punct(&tokens, 5, '(')
+        || !COLLECTION_MUTATORS.contains(&ident(&tokens, 4)?)
+        || matching_close(&tokens, 5) != Some(tokens.len() - 1)
+        // `push({ *count += 1; 7 })` changes more than the field, and so may
+        // `push(std::mem::take(pending))`.
+        || tokens[6..].contains(&Tok::Punct('='))
+        || (6..tokens.len()).any(|index| {
+            punct(&tokens, index - 1, ':')
+                && punct(&tokens, index + 1, '(')
+                && ident(&tokens, index).is_some_and(|name| {
+                    name.starts_with(|ch: char| ch.is_lowercase() || ch == '_')
+                        && !PURE_STD_FUNCTIONS.contains(&name)
+                })
+        })
+    {
+        return None;
+    }
+    let field = ident(&tokens, 2)?.to_string();
+    tokens.push(Tok::Punct(';'));
+    let uses = scan_field_use(&tokens, "self");
+    let only_writes_field = uses.writes.iter().eq([&field])
+        && !uses.whole_self
+        && !uses.opaque
+        && uses.self_calls.is_empty();
+    only_writes_field.then_some(field)
 }
 
 /// `callee` for an expression that is exactly `self.callee(args)`.

@@ -29,6 +29,7 @@ pub(crate) use generated_rust_corpus::{
     absent_changed_rust_file_limitations, generated_rust_recovery,
 };
 pub(crate) mod harness_projection;
+mod import_redirect;
 mod input_facts;
 #[cfg(test)]
 pub(crate) use input_facts::PublishedInputFacts;
@@ -45,6 +46,7 @@ pub(crate) mod go_package;
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 mod linguist_attributes;
+pub(crate) use linguist_attributes::{partition_linguist_marked, with_attributes_from_head};
 mod name_letter;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
@@ -163,6 +165,7 @@ pub(crate) use diff::{
     untrack_artifacts_command, working_tree_has_tracked_changes,
     working_tree_has_uncommitted_changes, worktree_tracked_content_matches_commit,
 };
+pub(crate) use diff::{editor_next_step_for_unresolved_base, editor_next_step_outside_git};
 /// Shared RIPR-SPEC-0084 default-base authority and pinned analysis-range
 /// diff assembly (#4003): the one named owner for badge input base/diff,
 /// consumed by the analysis route and the xtask badge route alike. Neither
@@ -226,6 +229,7 @@ pub(crate) use seam_inventory::file_fact_store_failure_rows;
 pub(crate) use seam_inventory::hold_seam_limit_mutators;
 #[cfg(test)]
 pub(crate) use seam_inventory::inventory_seams_from_index;
+pub(crate) use seam_inventory::layout_role_context;
 pub(crate) use seam_inventory::{
     ClassifiedChangeReport, ClassifiedSeamsReport, DEFAULT_REPO_EXPOSURE_SEAM_LIMIT,
     DiffScopedCacheStatsAttribution, FileSeamIndex, PilotCanonicalSnapshotSeamLimits,
@@ -262,7 +266,7 @@ pub(crate) use syntax::fn_signature::{
     syntax_node_texts_near_line,
 };
 pub(crate) use syntax::governed_cfg_test_modules;
-pub(crate) use syntax::parse_clean_source_file;
+pub(crate) use syntax::{parse_clean_source_file, share_parses};
 #[cfg(test)]
 pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 
@@ -282,8 +286,11 @@ pub(crate) use workspace::is_regular_source_below_root;
 pub(crate) use workspace::is_test_surface;
 pub(crate) use workspace::is_test_surface_path;
 pub(crate) use workspace::path_enters_ignored_dir;
+#[cfg(test)]
+pub(crate) use workspace::resolve_workspace_root;
 pub(crate) use workspace::seeds_diff_probes;
 pub(crate) use workspace::seeds_repo_seams;
+pub(crate) use workspace::{ImplicitRootReason, resolve_project_root};
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
 pub(crate) use workspace::{normalize_path, package_root, reverse_dependent_scope_expansion};
 
@@ -358,6 +365,15 @@ pub(crate) fn workspace_rust_files(root: &Path) -> Vec<PathBuf> {
 pub(crate) fn workspace_has_rust_source(root: &Path) -> bool {
     workspace::discover_readable_rust_files(root, &Default::default())
         .is_ok_and(|(files, unreadable)| !files.is_empty() || !unreadable.is_empty())
+}
+
+/// The Cargo project to name instead of `root` when `root` holds Rust sources
+/// inside a package but declares no manifest (#20825). Python and
+/// TypeScript subdirectories are analyzable where they are.
+pub(crate) fn rust_subdirectory_of_cargo_package(
+    root: &Path,
+) -> Option<workspace::EnclosingCargoPackage> {
+    workspace::enclosing_cargo_package(root).filter(|_| workspace_has_rust_source(root))
 }
 
 /// Why a ledger-supplied rerun anchor is not strictly root-relative, or `None`
@@ -539,7 +555,8 @@ pub(crate) fn python_src_layout_needs_install(root: &Path) -> bool {
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{
-        TsPackageConfidence, file_has_node_test_registration, file_names_node_test, is_test_file,
+        TsPackageConfidence, WorkspaceVitest, file_has_direct_vitest,
+        file_has_node_test_registration, file_names_node_test, is_test_file,
         resolve_package_discovery, verify_command_for_test_file,
     };
 
@@ -567,6 +584,7 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
     let mut runner_missing = 0usize;
     let mut package_manager_missing = 0usize;
     let mut discovery_cache = HashMap::new();
+    let workspace_vitest = WorkspaceVitest::discover(root);
 
     for file in &files {
         let file_is_test = is_test_file(file);
@@ -583,6 +601,16 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
         if let Some(package_root) = discovery.package_root.as_ref() {
             package_roots.insert(display_readiness_path(package_root));
         }
+        let workspace_route =
+            workspace_vitest
+                .as_ref()
+                .filter(|_| file_is_test)
+                .and_then(|workspace| {
+                    workspace.route(discovery, file, root, || {
+                        file_has_direct_vitest(root, &root.join(file))
+                    })
+                });
+        let discovery = workspace_route.unwrap_or(discovery);
         best_confidence = max_ts_package_confidence(best_confidence, discovery.confidence);
         if file_is_test {
             // The same per-file reading as diff verification: `@types/node`
@@ -1160,6 +1188,24 @@ impl PreviewLanguageAdvisory {
     /// `(adapter, files)` prose names; see [`preview_family_names`].
     pub(crate) fn prose_names(&self) -> (String, String) {
         preview_family_names(&self.language, self.file_count, self.javascript_file_count)
+    }
+
+    /// The detail of the `language_adapter_unavailable` limitation for this
+    /// advisory. The review comment reads the language back out of it, so its
+    /// tests take the text from here.
+    pub(crate) fn unavailable_adapter_detail(&self) -> String {
+        if self.language == "typescript" && self.javascript_file_count > 0 {
+            let (adapter, files) = self.prose_names();
+            format!(
+                "{} changed {files} file(s), but the {adapter} preview adapter was not enabled or available",
+                self.file_count
+            )
+        } else {
+            format!(
+                "{} changed {} file(s), but the preview adapter was not enabled or available",
+                self.language, self.file_count
+            )
+        }
     }
 
     /// Returns the producer-owned non-success record for this advisory, when
@@ -1759,7 +1805,9 @@ pub(crate) fn changed_const_reader_return_lines(
     declaring
         .into_iter()
         .flat_map(|file| {
-            probes::probes_for_file_with_relations(root, file, &index, test_harnesses)
+            // The same reading of the diff as `check` (#21997).
+            let realigned = probes::realign_function_ends(file, &index);
+            probes::probes_for_file_with_relations(root, &realigned, &index, test_harnesses)
                 .into_iter()
                 .filter(|seeded| seeded.const_reader)
                 .map(|seeded| {

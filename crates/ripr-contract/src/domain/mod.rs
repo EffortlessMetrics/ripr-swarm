@@ -74,7 +74,7 @@ pub use command_spec::{
 pub use command_spec::{
     command_tokens, python_pytest_verify_display, python_pytest_verify_display_for,
     python_pytest_verify_display_for_unittest_label, python_unittest_verify_display,
-    shell_quote_file_arg_for_host,
+    shell_quote_file_arg_for_host, verify_config_path_is_package_local,
 };
 pub use confidence_basis::ConfidenceCap;
 pub use confidence_basis::{

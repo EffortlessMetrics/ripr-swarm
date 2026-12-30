@@ -6,6 +6,7 @@
 //! statement in the body binds it.
 
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
+use std::collections::BTreeMap;
 
 use super::related_tests::is_python_identifier_char;
 use super::{PythonFixtureDef, PythonTest};
@@ -35,7 +36,7 @@ fn field_names(expr: &Expr, out: &mut Vec<String>) {
 /// `text` with string contents blanked (quotes kept, newlines kept inside
 /// triple-quoted strings) and `#` comments removed, so brackets, `as`, `:=` and
 /// `#` inside a string or docstring cannot be read as code.
-fn blank_strings_and_comments(text: &str) -> String {
+pub(super) fn blank_strings_and_comments(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut idx = 0;
@@ -1251,12 +1252,17 @@ pub(super) fn module_route_clients(source: &str, statements: &[Stmt]) -> Vec<Mod
     }) {
         return Vec::new();
     }
+    let mut hands_over: BTreeMap<String, bool> = BTreeMap::new();
     found.retain(|client| {
         // `only_hands_over` reads spellings; a rebinding that looks like a
         // keyword (after a trailing comma) is refused by the binding count.
-        stable(client.application.spelled_name())
-            && only_requests_through(&rest, &client.name)
-            && only_hands_over(&rest, client.application.spelled_name())
+        let application = client.application.spelled_name();
+        if !stable(application) || !only_requests_through(&rest, &client.name) {
+            return false;
+        }
+        *hands_over
+            .entry(application.to_string())
+            .or_insert_with(|| only_hands_over(&rest, application))
     });
     found
 }
@@ -1302,32 +1308,56 @@ fn only_requests_through(text: &str, name: &str) -> bool {
     })
 }
 
+const HANDED_TO: [&str; 5] = [
+    "TestClient(",
+    "TestClient(app=",
+    "AsyncClient(app=",
+    "ASGITransport(app=",
+    "ASGITransport(",
+];
+
+/// Non-whitespace characters immediately before `end`, nearest first, bounded
+/// for the longest [`HANDED_TO`] head (`ASGITransport(app=`) plus one lead
+/// character.
+const MAX_COLLAPSED_LOOKBACK: usize = 19;
+
+fn collapsed_lookback_before(text: &str, end: usize) -> (Option<char>, String) {
+    let mut reversed: Vec<char> = Vec::with_capacity(MAX_COLLAPSED_LOOKBACK);
+    let Some(prefix) = text.get(..end) else {
+        return (None, String::new());
+    };
+    for ch in prefix.chars().rev() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        #[cfg(test)]
+        {
+            HANDS_OVER_COLLAPSED_STEPS.with(|count| count.set(count.get() + 1));
+        }
+        reversed.push(ch);
+        if reversed.len() >= MAX_COLLAPSED_LOOKBACK {
+            break;
+        }
+    }
+    let last = reversed.first().copied();
+    let forward: String = reversed.into_iter().rev().collect();
+    (last, forward)
+}
+
 /// Whether every spelling of the application (or its factory) is a client
 /// construction's argument or `name.dependency_overrides`.
 fn only_hands_over(text: &str, name: &str) -> bool {
-    const HANDED_TO: [&str; 5] = [
-        "TestClient(",
-        "TestClient(app=",
-        "AsyncClient(app=",
-        "ASGITransport(app=",
-        "ASGITransport(",
-    ];
     word_offsets(text, name).all(|at| {
         let after = text.get(at + name.len()..).unwrap_or_default().trim_start();
+        let (last_before, before) = collapsed_lookback_before(text, at);
         // A keyword spelled like the application (`app=other`) names no value.
-        let before: String = text
-            .get(..at)
-            .unwrap_or_default()
-            .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .collect();
         let keyword = after.starts_with('=')
             && !after.starts_with("==")
-            && (before.ends_with('(') || before.ends_with(','));
+            && matches!(last_before, Some('(' | ','));
         if keyword {
             return true;
         }
-        if before.ends_with('.') {
+        if matches!(last_before, Some('.')) {
             return false;
         }
         if after
@@ -1349,6 +1379,32 @@ fn only_hands_over(text: &str, name: &str) -> bool {
             })
     })
 }
+
+#[cfg(test)]
+thread_local! {
+    static HANDS_OVER_COLLAPSED_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Steps while reading non-whitespace before each application spelling.
+#[cfg(test)]
+pub(in crate::analysis::language::python) fn hands_over_collapsed_steps() -> usize {
+    HANDS_OVER_COLLAPSED_STEPS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(in crate::analysis::language::python) fn reset_hands_over_collapsed_steps() {
+    HANDS_OVER_COLLAPSED_STEPS.with(|count| count.set(0));
+}
+
+/// Production semantics oracle for module-level client filtering tests.
+#[cfg(test)]
+pub(in crate::analysis::language::python) fn test_only_hands_over(text: &str, name: &str) -> bool {
+    only_hands_over(text, name)
+}
+
+#[cfg(test)]
+pub(in crate::analysis::language::python) const HANDED_OVER_LOOKBACK: usize =
+    MAX_COLLAPSED_LOOKBACK;
 
 #[cfg(test)]
 mod tests;
