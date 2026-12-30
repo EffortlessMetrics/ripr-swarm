@@ -1620,7 +1620,6 @@ pub(super) fn collect_tests_from_statements(
                     direct_parametrized,
                     unsettled_indirect,
                     parametrize_argnames,
-                    file_watches_messages: false,
                     parametrized: is_parametrized(&function.decorator_list)
                         || super::parametrize::applies_parametrize(
                             &function.decorator_list,
@@ -1629,6 +1628,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    file_watches_messages: false,
                     doctest_example: false,
                     assertions,
                     assertion_admission,
@@ -1818,7 +1818,6 @@ pub(super) fn collect_tests_from_statements(
                     direct_parametrized,
                     unsettled_indirect,
                     parametrize_argnames,
-                    file_watches_messages: false,
                     parametrized: is_parametrized(&function.decorator_list)
                         || super::parametrize::applies_parametrize(
                             &function.decorator_list,
@@ -1827,6 +1826,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    file_watches_messages: false,
                     doctest_example: false,
                     assertions,
                     assertion_admission,

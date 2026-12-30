@@ -1083,11 +1083,6 @@ struct PythonTest {
     /// receiver it is handed. Read only by the bound-receiver guard.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     replacing_helpers: Vec<String>,
-    /// Code of the test's file outside its tests (a `setUp`, a fixture, a
-    /// helper, a `pytestmark`) may see a warning or a log record. Filled by
-    /// the workspace pass (`message_call.rs`); `false` until then.
-    #[serde(skip)]
-    file_watches_messages: bool,
     parametrized: bool,
     /// The original single parametrization is a plain two-argument literal call.
     simple_literal_parametrize: bool,
@@ -1106,6 +1101,11 @@ struct PythonTest {
     /// Parameters Hypothesis `@given(...)` supplies (#6601); never fixtures.
     generated_inputs: Vec<String>,
     framework: PythonFramework,
+    /// Code of the test's file outside its tests (a `setUp`, a fixture, a
+    /// helper, a `pytestmark`) may see a warning or a log record. Filled by
+    /// the workspace pass (`message_call.rs`); `false` until then.
+    #[serde(skip)]
+    file_watches_messages: bool,
     /// A pytest doctest points at a real prompt, but its generated assertion
     /// name is not a selectable pytest function node.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
