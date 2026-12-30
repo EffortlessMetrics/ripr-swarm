@@ -1756,6 +1756,35 @@ fn a_test_named_like_the_function_it_calls_selects_the_same_arm() -> Result<(), 
 }
 
 #[test]
+fn a_raw_test_name_like_the_function_it_calls_selects_the_same_arm() -> Result<(), String> {
+    // #21552: `fn r#pick()` must read like `fn pick()` for #20458 signature blanking.
+    let lib = kind_lib_with_inline_test("r#pick", "assert_eq!(super::pick(Kind::Beta), 7);");
+    assert_eq!(
+        changed_arm_classes(&lib, KIND_DIFF, 9, "")?,
+        ["exposed", "exposed"]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_raw_test_name_still_refuses_a_nested_fn_named_like_the_owner() -> Result<(), String> {
+    for body in [
+        "fn pick(_: Kind) -> u32 { 7 }\n        assert_eq!(pick(Kind::Beta), 7);",
+        // `r#pick` declares the same ident as `pick`; the nested helper must
+        // still withhold match-arm credit like a plain nested `fn pick`.
+        "fn r#pick(_: Kind) -> u32 { 7 }\n        assert_eq!(r#pick(Kind::Beta), 7);",
+    ] {
+        let lib = kind_lib_with_inline_test("r#pick", body);
+        let classes = changed_arm_classes(&lib, KIND_DIFF, 9, "")?;
+        assert!(
+            !classes.contains(&"exposed".to_string()),
+            "{body}: {classes:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_test_named_like_the_function_still_needs_the_changed_arm() -> Result<(), String> {
     // Controls: the input takes the first arm; the nested `pick` answers the
     // call instead of the changed function.

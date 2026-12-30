@@ -35,6 +35,7 @@ use super::reveal::{
     matching_parenthesis, split_top_level_arguments, string_span_ranges,
 };
 use crate::analysis::extract::{mask_comments_and_strings, mask_with_char_literals};
+use crate::analysis::facts::cfg_predicates::rust_ident_name;
 use crate::analysis::syntax::HelperLoan;
 use crate::domain::{Probe, ProbeFamily};
 
@@ -5507,29 +5508,64 @@ pub(in crate::analysis) fn test_shadows_owner(test: &TestSummary, owner: &str) -
 /// `Cmp::sign`, nor does it shadow a method or a `super::` path. A bare call of
 /// that name would run the test itself, which returns nothing to compare.
 /// Offsets are kept. A mention in the body stays a mention.
-pub(super) fn body_without_own_name<'t>(
-    test: &'t TestSummary,
-    owner: &str,
-) -> std::borrow::Cow<'t, str> {
+fn body_without_own_name<'t>(test: &'t TestSummary, owner: &str) -> std::borrow::Cow<'t, str> {
     let body = test.body.as_str();
     let borrowed = std::borrow::Cow::Borrowed(body);
-    if test.name != owner {
+    if rust_ident_name(test.name.as_str()) != rust_ident_name(owner) {
         return borrowed;
     }
     let masked = mask_comments_and_strings(body);
     let signature = masked.find('{').map_or("", |open| &masked[..open]);
-    let Some(name) = whole_word_offsets(signature, owner)
-        .into_iter()
-        .find(|offset| signature[..*offset].trim_end().ends_with("fn"))
-    else {
+    let Some((name, len)) = test_fn_name_spelling_in_signature(signature, owner) else {
         return borrowed;
     };
     std::borrow::Cow::Owned(format!(
         "{}{}{}",
         &body[..name],
-        "_".repeat(owner.len()),
-        &body[name + owner.len()..]
+        "_".repeat(len),
+        &body[name + len..]
     ))
+}
+
+/// Byte span of this test function's name in its signature when it is named
+/// like `owner` (#20458, #21552): `fn pick`, `fn r#pick`, and `fn r#try`
+/// for owner `try` or `r#try`.
+fn test_fn_name_spelling_in_signature(signature: &str, owner: &str) -> Option<(usize, usize)> {
+    let bare = rust_ident_name(owner);
+    if bare.is_empty() {
+        return None;
+    }
+    let bytes = signature.as_bytes();
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut search_from = 0;
+    while let Some(rel) = signature[search_from..].find("fn") {
+        let fn_at = search_from + rel;
+        let after_fn = fn_at + 2;
+        let whitespace = signature[after_fn..].len() - signature[after_fn..].trim_start().len();
+        let at = after_fn + whitespace;
+        if signature[at..].starts_with("r#")
+            && signature[at + 2..].starts_with(bare)
+            && !bytes
+                .get(at.wrapping_sub(1))
+                .is_some_and(|byte| is_word(*byte))
+        {
+            let after = at + 2 + bare.len();
+            if !bytes.get(after).is_some_and(|byte| is_word(*byte)) {
+                return Some((at, 2 + bare.len()));
+            }
+        }
+        if signature[at..].starts_with(bare) {
+            let before = at.checked_sub(1).and_then(|index| bytes.get(index));
+            let after = at + bare.len();
+            if !before.is_some_and(|byte| is_word(*byte))
+                && !bytes.get(after).is_some_and(|byte| is_word(*byte))
+            {
+                return Some((at, bare.len()));
+            }
+        }
+        search_from = fn_at + 2;
+    }
+    None
 }
 
 /// One direct owner call: `owner(..)`, `Path::owner(..)` or
@@ -5759,6 +5795,9 @@ fn line_starts_of(text: &str, offsets: &[usize]) -> Vec<usize> {
     starts.dedup();
     starts
 }
+
+#[cfg(test)]
+mod body_without_own_name_tests;
 
 #[cfg(test)]
 mod tests;

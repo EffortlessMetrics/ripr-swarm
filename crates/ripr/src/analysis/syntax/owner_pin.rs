@@ -10765,12 +10765,17 @@ fn has_escape_among(
     operand_try: OperandTry,
 ) -> Option<AssertionContextRefusal> {
     let qualified_matches = allowed.matches;
-    body.descendants().find_map(|node| {
+    let macros_with_exit = body.ancestors().last().map_or_else(
+        || macro_exit::macros_defined_with_an_exit(body),
+        |root| macro_exit::macros_defined_with_an_exit(&root),
+    );
+    let mut first_unread: Option<AssertionContextRefusal> = None;
+    for node in body.descendants() {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             // Discarded arguments are not executed. Cross-file/import/shadow
             // ambiguity is checked by the shared binding authority at admission.
             if resolves_empty_local(&call, empty) {
-                return None;
+                continue;
             }
             let path = call
                 .path()
@@ -10786,11 +10791,15 @@ fn has_escape_among(
                             .token_tree()
                             .is_some_and(|tree| literal_json_tree(&tree)))
             {
-                return Some(if macro_exit::call_shows_an_exit(&call) {
-                    AssertionContextRefusal::OpaqueMacro(path)
-                } else {
-                    AssertionContextRefusal::UnreadMacro(path)
-                });
+                if macro_exit::call_shows_an_exit(&call)
+                    || macros_with_exit.contains(macro_exit::last_segment(&path))
+                {
+                    return Some(AssertionContextRefusal::OpaqueMacro(path));
+                }
+                if first_unread.is_none() {
+                    first_unread = Some(AssertionContextRefusal::UnreadMacro(path));
+                }
+                continue;
             }
             // Macro operands are opaque to AST descendant walks. Refuse
             // hidden exits and nested expansion, but not boolean negation.
@@ -10805,6 +10814,7 @@ fn has_escape_among(
             }) {
                 return Some(AssertionContextRefusal::MacroOperandExit(path));
             }
+            continue;
         }
 
         // Root returns are checked against the actual invocation's statement
@@ -10819,12 +10829,15 @@ fn has_escape_among(
             node.ancestors()
                 .any(|parent| ast::ClosureExpr::can_cast(parent.kind()))
         };
-        (!allowed.skip_closure_exits
+        if !allowed.skip_closure_exits
             && (ast::ReturnExpr::can_cast(node.kind()) || ast::TryExpr::can_cast(node.kind()))
             && in_closure()
-            || ast::YieldExpr::can_cast(node.kind()))
-        .then_some(AssertionContextRefusal::ClosureExit)
-    })
+            || ast::YieldExpr::can_cast(node.kind())
+        {
+            return Some(AssertionContextRefusal::ClosureExit);
+        }
+    }
+    first_unread
 }
 
 /// Whether `node` holds anything the shared owner-pin escape authority
@@ -14063,3 +14076,6 @@ mod scan_per_name_work_tests;
 
 #[cfg(test)]
 mod empty_macro_names_tests;
+
+#[cfg(test)]
+mod has_escape_among_tests;
