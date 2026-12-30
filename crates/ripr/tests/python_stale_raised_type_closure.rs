@@ -522,3 +522,49 @@ fn stale_alias_evidence_requires_the_same_unmodified_class_across_files() -> Res
     }
     Ok(())
 }
+
+/// #20586: a changed message off the `raise` line starts a repair, and the
+/// check it names finishes that repair. The gap has to keep one name while
+/// the check is missing and after the test closes it, or `ripr continue`
+/// never finds it again.
+#[test]
+fn following_the_named_message_check_closes_the_started_repair() -> Result<(), String> {
+    let base_of =
+        |raise: &str| format!("def validate_qty(qty):\n    if qty < 0:\n{raise}    return qty\n");
+    for (label, raise) in [
+        (
+            "local",
+            "        msg = \"OLD quantity is negative\"\n        raise ValueError(msg)\n",
+        ),
+        (
+            "wrapped-local",
+            "        msg = (\n            \"OLD quantity is negative\"\n        )\n        raise ValueError(msg)\n",
+        ),
+        (
+            "wrapped-raise",
+            "        raise ValueError(\n            \"OLD quantity is negative\"\n        )\n",
+        ),
+    ] {
+        let base = base_of(raise);
+        let head = base.replace("OLD", "NEW");
+        let (_guard, root) = repository_with(label, &base, &head)?;
+        let attempt = start_attempt(&root)?;
+        let packet =
+            std::fs::read_to_string(root.join("target/ripr/workflow/gap-repair-packet.json"))
+                .map_err(|error| format!("{label}: read packet: {error}"))?;
+        need(&packet, "MissingErrorDiscriminator", label)?;
+        need(&packet, "NEW quantity is negative", label)?;
+        commit_test(
+            &root,
+            "def test_negative():\n    with pytest.raises(ValueError, match=\"NEW quantity is negative\"):\n        validate_qty(-1)\n",
+            label,
+        )?;
+        let after = continue_attempt(&root, &attempt)?;
+        let text = combined(&after);
+        if !after.status.success() {
+            return Err(format!("{label}: the named check must close:\n{text}"));
+        }
+        need(&text, "closed: weakly_exposed -> exposed", label)?;
+    }
+    Ok(())
+}

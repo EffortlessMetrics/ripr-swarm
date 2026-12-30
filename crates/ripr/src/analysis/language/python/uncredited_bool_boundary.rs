@@ -44,16 +44,26 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    added: super::boundary::AddedCode<'_>,
 ) -> Option<(String, String)> {
     if owner.owner_kind != Some(OwnerKind::Function) {
         return None;
     }
+    // When a wrapped guard needs two inputs, remember the position of
+    // each promoted test and where its exact companions begin.
+    let mut wrapped = Vec::new();
     // Each related test reduced to its uncredited truthiness assertions on the
     // owner, each re-read as the exact pin it would be for a `bool` owner.
-    let promoted: Vec<(PythonTest, PythonRelationKind, Option<&str>)> = related_candidates
+    let promoted: Vec<(PythonTest, PythonRelationKind, _)> = related_candidates
         .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
-        .filter_map(|candidate| {
+        .enumerate()
+        // A forwarded exact call may complete a pair. The truthiness
+        // assertion being quoted must name the owner directly.
+        .filter(|(_, candidate)| {
+            candidate.relation.uses_oracle()
+                && (added.wrapped.is_none() || candidate.forwarder.is_none())
+        })
+        .filter_map(|(index, candidate)| {
             let test = candidate.test;
             let names = LazyCell::new(|| owner_call_names(owner, test, false));
             let calls = LazyCell::new(|| sole_owner_calls(test, &names));
@@ -107,20 +117,42 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
                 assertion.oracle_shape = PythonOracleShape::ExactAssertion;
                 true
             });
+            if added.wrapped.is_some() {
+                wrapped.push((index, test.assertions.len()));
+                test.assertions.extend(
+                    candidate
+                        .test
+                        .assertions
+                        .iter()
+                        .filter(|a| a.oracle_strength.rank() >= OracleStrength::Strong.rank())
+                        .cloned(),
+                );
+            }
             Some((test, candidate.relation, candidate.forwarder))
         })
         .collect();
     if promoted.is_empty() {
         return None;
     }
-    let candidates: Vec<PythonRelatedCandidate<'_>> = promoted
-        .iter()
-        .map(|(test, relation, forwarder)| PythonRelatedCandidate {
-            test,
-            relation: *relation,
-            forwarder: *forwarder,
-        })
-        .collect();
+    let promoted_candidates =
+        promoted
+            .iter()
+            .map(|(test, relation, forwarder)| PythonRelatedCandidate {
+                test,
+                relation: *relation,
+                forwarder: *forwarder,
+            });
+    let candidates: Vec<_> = if wrapped.is_empty() {
+        promoted_candidates.collect()
+    } else {
+        // Another test can supply the exact check. Preserve every route
+        // and replace only its own test, even when two tests share a line.
+        let mut candidates = related_candidates.to_vec();
+        for ((index, _), candidate) in wrapped.iter().zip(promoted_candidates) {
+            *candidates.get_mut(*index)? = candidate;
+        }
+        candidates
+    };
     let evidence = python_boundary_evidence(
         line_text,
         old_line_text,
@@ -128,17 +160,26 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         owner_source,
         &candidates,
         focus,
+        added,
     )?;
     if evidence.activation != BoundaryActivation::Observed {
         return None;
     }
+    // Exact companions help establish the pair, but the advice must name
+    // one of the promoted assertions. Keep only that original prefix.
+    let mut promoted = promoted;
+    for ((test, _, _), (_, count)) in promoted.iter_mut().zip(wrapped) {
+        test.assertions.truncate(count);
+    }
     // The witness must be the asserted call itself, not another owner call in
-    // the same test body that the row reader also saw.
+    // the same test body that the row reader also saw. A call that sees the
+    // edit away from the boundary leaves the boundary input a valid one to ask
+    // for.
     promoted.iter().find_map(|(test, _, _)| {
         test.assertions.iter().find_map(|assertion| {
             evidence
                 .observed_calls
-                .iter()
+                .on_boundary()
                 .any(|(file, line, _)| *file == test.file && *line == assertion.line)
                 .then(|| (test.name.clone(), assertion.text.trim().to_string()))
         })

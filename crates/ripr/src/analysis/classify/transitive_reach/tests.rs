@@ -129,6 +129,32 @@ fn index_with_extra_source(
     })
 }
 
+/// #13577: the dispatch reading of an owner is computed once for every probe
+/// of that owner, stays apart from another owner's, and goes with the walks
+/// at a window clear.
+#[test]
+fn owner_dispatch_is_shared_per_owner_and_cleared_with_the_walks() {
+    let index = index_with(
+        vec![
+            make_fn("inner", vec![]),
+            make_fn("outer", vec!["inner"]),
+            make_fn("eq", vec!["compared"]),
+            make_fn("compared", vec![]),
+        ],
+        vec![make_test("uses_outer", vec!["outer"])],
+    );
+    let reach = TransitiveReachIndex::new(&index);
+    let first = reach.owner_reach("inner").dispatch;
+    assert!(Arc::ptr_eq(&first, &reach.owner_reach("inner").dispatch));
+    assert!(!first.implicit_dispatch);
+    let compared = reach.owner_reach("compared").dispatch;
+    assert!(compared.implicit_dispatch);
+    reach.clear_reaching_memo();
+    let after_clear = reach.owner_reach("inner").dispatch;
+    assert!(!Arc::ptr_eq(&first, &after_clear));
+    assert_eq!(first.implicit_dispatch, after_clear.implicit_dispatch);
+}
+
 /// #16022: the per-owner memo must hand back exactly the set the graph
 /// walk computes, share one allocation across repeat and concurrent
 /// lookups, keep owners apart, and recompute after a window clear.
@@ -997,7 +1023,7 @@ fn transitive_reach_limitation_detail_names_edges_route_and_non_claim() {
         via_derive: None,
     };
 
-    let detail = transitive_reach_limitation_detail_lines(&witness, "inner");
+    let detail = transitive_reach_limitation_detail_lines(&witness, "inner", None);
 
     assert_eq!(
         detail[0],
@@ -1389,7 +1415,7 @@ fn macro_edge_candidates_are_reaching_callers_and_direct_invokers() {
     assert_eq!(graph.all_tests.len(), 42);
 
     let mut sweep = ReachSweep::new(graph, "inner");
-    let witness = macro_reach_witness_with(graph, &mut sweep, "inner");
+    let witness = macro_reach_witness_with(graph, &mut sweep, "inner", &any_name);
     assert_eq!(
         witness.as_ref().map(|w| (
             w.test_name.as_str(),

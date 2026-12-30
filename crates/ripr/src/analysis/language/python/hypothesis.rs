@@ -254,6 +254,8 @@ pub(super) fn example_cases(
     (!cases.is_empty()).then_some(PythonParametrizeCases {
         cases,
         dropped_expected_failures: false,
+        inline_only: false,
+        may_have_more: false,
     })
 }
 

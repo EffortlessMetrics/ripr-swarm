@@ -70,6 +70,18 @@ pub(crate) struct GateEvaluateInput {
     pub(crate) acknowledgements: Option<PathBuf>,
 }
 
+/// Which command wrote the `--pr-guidance` document.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum GuidanceOrigin {
+    /// An earlier command, so the file may describe another commit.
+    EarlierCommand,
+    /// This `gate check` run, for the head the caller named.
+    ThisRun,
+    /// This `gate check` run, which failed for the given reason and left no
+    /// document.
+    ThisRunFailed(String),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct GateDecisionReport {
     pub(super) status: String,
@@ -185,6 +197,10 @@ pub(super) struct GateProducerSubject {
     pub(super) base_sha: String,
     pub(super) head_sha: String,
     pub(super) reusable_cache_identity: Option<String>,
+    /// Set when the receipt says the files it read are not, or were not shown
+    /// to be, the `head_sha` commit (#19107). The shas still name the diff
+    /// range; this says the evidence is not bound to the head commit.
+    pub(super) worktree_limitation: Option<crate::output::review_comments_receipt::HeadUnbound>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -1,11 +1,12 @@
 use super::evidence::{AssertionRefusalNote, ClassifiedProbeEvidence};
 use crate::analysis::classify::{
-    ASSERTION_CONTEXT_UNESTABLISHED, CallTarget, OwnerPinSyntax, ProbeContext,
+    ASSERTION_CONTEXT_UNESTABLISHED, CallTarget, HELPER_VALUE_REACH_ONLY,
+    HELPER_VALUE_REACH_ONLY_NEXT_STEP, OwnerPinSyntax, ProbeContext, asserted_error_next_step,
     body_contains_owner_call, bool_owner_exact_result_next_step, ensure_unknown_stop_reason,
     exact_error_variant, exact_oracle_gap_next_step, is_free_function_call_at,
     is_partial_eq_method, missing_evidence, oracle_crediting_relations, recommended_next_step,
     recommended_next_step_with_boundary, self_comparison_next_step, shared_owner_call_identity,
-    stop_reasons, wrapper_error_seam_expression,
+    stop_reasons, targeted_name_is_alias, whole_word_offsets, wrapper_error_seam_expression,
 };
 use crate::analysis::extract::mask::mask_comments_and_strings;
 use crate::analysis::rust_index::TestSummary;
@@ -101,6 +102,35 @@ fn asserted_call_settles_on_owner(
     }
 }
 
+/// Whether every mention of `name` in `row`'s test is a call, so the test
+/// binds no local function, closure or import of that name, and the test's
+/// file imports no other item under it. A rename to that name anywhere in the
+/// index refuses too, since a re-export can carry it into the test.
+/// A glob import of another crate is not read: refusing every one would drop
+/// tests that only bring in a prelude.
+fn test_only_calls_the_name(context: &ProbeContext<'_>, row: &RelatedTest, name: &str) -> bool {
+    let Some(facts) = context.index.files().get(&row.file) else {
+        return false;
+    };
+    if context.test_file_imports_foreign_callee_name(&row.file, &facts.source, name)
+        || targeted_name_is_alias(context.index, name)
+    {
+        return false;
+    }
+    context
+        .related_tests
+        .iter()
+        .map(|(test, _)| *test)
+        .filter(|test| test.file == row.file && test.name == row.name)
+        .all(|test| {
+            let body = mask_comments_and_strings(&test.body);
+            whole_word_offsets(&body, name).into_iter().all(|at| {
+                body[at + name.len()..].trim_start().starts_with('(')
+                    && !body[..at].trim_end().ends_with("fn")
+            })
+        })
+}
+
 #[cfg(test)]
 pub(in crate::analysis) fn build_finding(
     context: &ProbeContext<'_>,
@@ -116,7 +146,11 @@ pub(in crate::analysis) fn build_finding_with_origins(
     mut evidence: ClassifiedProbeEvidence,
     origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
 ) -> Finding {
-    let missing = missing_evidence(
+    let removed_constant = (class == ExposureClass::WeaklyExposed)
+        .then_some(context.owner_baseline.as_ref())
+        .flatten()
+        .and_then(|baseline| baseline.removed_constant_guidance(&evidence.infect));
+    let mut missing = missing_evidence(
         context.probe,
         &class,
         &evidence.infect,
@@ -124,6 +158,9 @@ pub(in crate::analysis) fn build_finding_with_origins(
         &evidence.discriminate,
         &evidence.activation,
     );
+    if let Some((check, _)) = &removed_constant {
+        missing.push(check.clone());
+    }
     // #8999: for a user `PartialEq::eq`/`ne` owner only, a fixture/builder
     // word in a test that merely shares a file or a name token with the owner
     // says nothing about the inputs that reach it. When some related test
@@ -274,7 +311,13 @@ pub(in crate::analysis) fn build_finding_with_origins(
         .flatten()
         .filter(|fact| fact.reason.starts_with(ARM_UNSELECTED_REASON_PREFIX))
         .map(|fact| format!("{} =>", fact.value));
-    let recommended_next_step = if let Some(guard) = unentered_guard {
+    let recommended_next_step = if class == ExposureClass::WeaklyExposed
+        && context.unread_panic_text
+    {
+        Some(crate::analysis::classify::PANIC_TEXT_NEXT_STEP.to_string())
+    } else if let Some((_, step)) = removed_constant {
+        Some(step)
+    } else if let Some(guard) = unentered_guard {
         Some(format!(
             "Add a related test input that enters `{guard}`; no related test call runs the changed line, so no assertion can observe it yet."
         ))
@@ -282,6 +325,12 @@ pub(in crate::analysis) fn build_finding_with_origins(
         Some(format!(
             "Add a test that calls the changed code with an input that selects the arm `{arm}` and asserts its result."
         ))
+    } else if class == ExposureClass::WeaklyExposed
+        && evidence.discriminate.summary == HELPER_VALUE_REACH_ONLY
+    {
+        // #5334: the related assertion may already be exact; ask for the
+        // input, not for a stronger assertion.
+        Some(HELPER_VALUE_REACH_ONLY_NEXT_STEP.to_string())
     } else if evidence
         .discriminate
         .summary
@@ -360,6 +409,24 @@ pub(in crate::analysis) fn build_finding_with_origins(
                 "changed returned value"
             },
         ))
+    } else if !context.owner_assertion_shaped
+        && let Some(step) = context.owner_fn.and_then(|owner| {
+            asserted_error_next_step(
+                context.probe,
+                &class,
+                &related_tests,
+                owner,
+                &|row, qualifier| {
+                    asserted_call_settles_on_owner(context, row, qualifier)
+                        && test_only_calls_the_name(context, row, &owner.name)
+                },
+            )
+        })
+    {
+        // #15274: the changed error is already asserted as written, so
+        // neither the error-path template nor "add a test input that reaches
+        // the changed error path" names anything to change.
+        Some(step)
     } else if class == ExposureClass::WeaklyExposed
         && !wrapper_error_seam_expression(&[context.probe.expression.as_str()])
         && exact_error_variant(&context.probe.expression).is_none()
@@ -978,10 +1045,9 @@ fn owner_call_starts(masked: &str, owner_name: &str, free_owner: bool) -> Vec<us
                 return is_free_function_call_at(masked, at, owner_name);
             }
             let before_ok = at == 0
-                || !masked
-                    .as_bytes()
-                    .get(at - 1)
-                    .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+                || !masked.as_bytes().get(at - 1).is_some_and(|byte| {
+                    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_'
+                });
             let after = at + owner_name.len();
             before_ok
                 && masked
@@ -1116,7 +1182,7 @@ fn bound_identifiers_from_owner_calls(
         let head = initializer.trim_start();
         let first_word: String = head
             .chars()
-            .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+            .take_while(|character| crate::analysis::is_name_letter(character) || *character == '_')
             .collect();
         if matches!(
             first_word.as_str(),
@@ -1219,7 +1285,9 @@ fn bound_identifiers_from_owner_calls(
         let pattern = &body[cursor..cursor + assign];
         let initializer = &body[cursor + assign + 1..cursor + terminator];
         let words: Vec<&str> = pattern
-            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .split(|character: char| {
+                !crate::analysis::is_name_letter(character) && character != '_'
+            })
             .filter(|word| !word.is_empty() && !matches!(*word, "mut" | "ref"))
             .collect();
         let simple = words.first().copied().filter(|name| {
@@ -1315,7 +1383,7 @@ fn bound_identifiers_from_owner_calls(
                     if let Some(field) = after_field.strip_prefix('.') {
                         let field_end = field
                             .find(|character: char| {
-                                !character.is_ascii_alphanumeric() && character != '_'
+                                !crate::analysis::is_name_letter(character) && character != '_'
                             })
                             .unwrap_or(field.len());
                         if field_end == 0 {
@@ -1401,7 +1469,7 @@ fn bound_identifiers_from_owner_calls(
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Method names that mutate their receiver in place. A call on a candidate
@@ -1567,7 +1635,7 @@ fn match_arm_pattern_at(text: &str, from: usize) -> bool {
     // arrow follows within the same arm head.
     let run = &text[from..end];
     let guarded = run
-        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .any(|word| word == "if");
     guarded
         && text[from..]
@@ -1588,24 +1656,20 @@ fn destructuring_assignment_at(text: &str, from: usize) -> bool {
 }
 
 fn semantic_tokens(text: &str) -> Vec<String> {
-    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+    text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .filter(|token| !token.is_empty())
-        .filter(|token| {
-            token
-                .chars()
-                .any(|character| character.is_ascii_alphabetic())
-        })
+        .filter(|token| token.chars().any(|character| character.is_alphabetic()))
         .map(str::to_string)
         .collect()
 }
 
 fn contains_identifier(text: &str, token: &str) -> bool {
-    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+    text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .any(|candidate| candidate == token)
 }
 
 fn qualified_tokens(text: &str) -> Vec<String> {
-    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+    text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .filter(|token| !token.is_empty())
         .map(str::to_string)
         .collect()

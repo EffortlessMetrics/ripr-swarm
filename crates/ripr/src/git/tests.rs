@@ -3,6 +3,17 @@ use super::*;
 use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
 use serial_test::serial;
 
+#[cfg(unix)]
+fn unix_sh_command<I, S>(args: I) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut command = Command::new("sh");
+    command.args(args);
+    command
+}
+
 #[test]
 fn git_commands_disable_terminal_and_gcm_credential_prompts() {
     let command = git_command(Path::new("."), &["status"]);
@@ -1094,9 +1105,8 @@ fn poll_child_returns_promptly_for_a_fast_exiting_child() -> Result<(), String> 
         if best < bound {
             break;
         }
-        let mut command = Command::new("sh");
+        let mut command = unix_sh_command(["-c", "sleep 0.01"]);
         command
-            .args(["-c", "sleep 0.01"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1572,6 +1582,157 @@ fn deadline_kills_pipe_inheriting_descendants_without_blocking_the_reader() -> R
     // "exceeded the 20000ms deadline" assert above pins the 20s
     // discriminating input. An elapsed assert would only add flake
     // surface under parallel load.
+    Ok(())
+}
+
+/// #21208: a descendant that outlives the kill and holds the output pipes
+/// must not make a timed-out call wait for it. The descendant creates the
+/// marker when it ends, three seconds in: a collector that waits for the pipes
+/// to close returns after the marker exists. The marker must then appear, or
+/// no descendant outlived the kill and the fixture proved nothing.
+#[cfg(unix)]
+#[test]
+fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir().map_err(|err| format!("create marker dir: {err}"))?;
+    let marker = dir.path().join("descendant-ended");
+    let mut command = unix_sh_command(["-c", "(sleep 3; : > \"$1\") & wait", "sh"]);
+    command.arg(&marker);
+    let result = collect_output_with_optional_deadline_and_limit(
+        command,
+        // One second, not a few tens of milliseconds: it gives `sh` room to
+        // fork the subshell before the kill on a stalled runner. The old
+        // five-second wait still fails here, since the pipes close at about
+        // three seconds, inside it.
+        Some(Duration::from_secs(1)),
+        64 * 1024,
+        "pipe-holding-descendant-test",
+    );
+    let descendant_ended = marker.exists();
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => return Err("a hung invocation must fail, not collect output".to_string()),
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!("expected the named timeout error, got: {err}"));
+    }
+    if descendant_ended {
+        return Err(
+            "the timed-out call returned only after its pipe-holding descendant ended".to_string(),
+        );
+    }
+    let waited = Instant::now();
+    while !marker.exists() {
+        if waited.elapsed() > Duration::from_secs(30) {
+            return Err("no descendant outlived the timeout kill to create the marker".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// #22079: when the direct child exits on its own but a background helper still
+/// holds stdout, the collector must not wait on `recv()` past the remaining call
+/// deadline.
+#[cfg(unix)]
+#[test]
+fn clean_exit_with_stdout_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let result = collect_output_with_optional_deadline_and_limit(
+        unix_sh_command(["-c", "sleep 60 & exit 0"]),
+        Some(Duration::from_millis(200)),
+        64 * 1024,
+        "stdout-pipe-holding-after-exit",
+    );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a pipe-holding descendant",
+            started.elapsed()
+        ));
+    }
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a pipe that never drains must fail after the remaining deadline".to_string(),
+            );
+        }
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
+    }
+    Ok(())
+}
+
+/// #22079: same bounded post-exit drain for stderr when the child exited cleanly.
+#[cfg(unix)]
+#[test]
+fn clean_exit_with_stderr_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let result = collect_output_with_deadline(
+        unix_sh_command(["-c", "sleep 60 1>&2 & exit 0"]),
+        Some(Duration::from_millis(200)),
+        "stderr-pipe-holding-after-exit",
+    );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a stderr-holding descendant",
+            started.elapsed()
+        ));
+    }
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a stderr pipe that never drains must fail after the remaining deadline"
+                    .to_string(),
+            );
+        }
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
+    }
+    Ok(())
+}
+
+/// #22079: a fast clean exit with no pipe-holding descendant is unchanged.
+#[cfg(unix)]
+#[test]
+fn clean_fast_exit_with_deadline_still_collects_output() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let output = collect_output_with_optional_deadline_and_limit(
+        unix_sh_command(["-c", "printf ok"]),
+        Some(Duration::from_millis(300)),
+        64 * 1024,
+        "fast-clean-exit",
+    )?;
+    if started.elapsed() > Duration::from_secs(1) {
+        return Err(format!(
+            "fast clean exit should return promptly, took {:?}",
+            started.elapsed()
+        ));
+    }
+    if !output.status.success() {
+        return Err(format!("expected success status, got {}", output.status));
+    }
+    if output.stdout != b"ok" {
+        return Err(format!("unexpected stdout: {:?}", output.stdout));
+    }
     Ok(())
 }
 
@@ -2331,6 +2492,97 @@ fn tracked_files_under_distinguishes_tracked_from_untracked() -> Result<(), Stri
         }
         Ok(())
     })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// Write the entries Git reads as a repository into `dir`, plus one cache
+/// entry under `cache`, and commit them as ordinary files.
+fn commit_repository_layout(root: &Path, dir: &Path, cache: &Path) -> Result<(), String> {
+    for (path, body) in [
+        (dir.join("HEAD"), "ref: refs/heads/main\n"),
+        (dir.join("objects").join("keep"), ""),
+        (dir.join("refs").join("keep"), ""),
+        (cache.join("entry.json"), "{}"),
+    ] {
+        let parent = path.parent().ok_or("fixture path has a parent")?;
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        std::fs::write(&path, body).map_err(|err| err.to_string())?;
+    }
+    fixture_git(root, &["add", "--force", "."])?;
+    fixture_git(
+        root,
+        &[
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "user.name=t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ],
+    )
+}
+
+fn expect_layout_refusal(dir: &Path) -> Result<(), String> {
+    match tracked_files_under(dir) {
+        Err(message)
+            if message.contains("has the layout of a Git repository")
+                && message.contains("point RIPR_CACHE_DIR outside the repository") =>
+        {
+            Ok(())
+        }
+        other => Err(format!(
+            "a directory laid out as a repository must be refused, got {other:?}"
+        )),
+    }
+}
+
+/// #17514: tracked files that give the cache directory the layout of a Git
+/// directory must not make the probe answer "nothing tracked".
+#[test]
+fn tracked_files_under_refuses_a_directory_with_repository_layout() -> Result<(), String> {
+    let root = probe_repo("layout")?;
+    let cache = root.join("cache");
+    let result = commit_repository_layout(&root, &cache, &cache)
+        .and_then(|()| expect_layout_refusal(&cache));
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// The same layout on a directory between the cache directory and the
+/// work-tree root.
+#[test]
+fn tracked_files_under_refuses_repository_layout_above_the_directory() -> Result<(), String> {
+    let root = probe_repo("layout-above")?;
+    let parent = root.join("target").join("ripr");
+    let cache = parent.join("cache");
+    let result = commit_repository_layout(&root, &parent, &cache)
+        .and_then(|()| expect_layout_refusal(&cache));
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// Control for the layout tests: the work-tree root is judged by its `.git`
+/// marker, so the same entries there leave the ordinary answers in place.
+#[test]
+fn tracked_files_under_judges_the_work_tree_root_by_its_marker() -> Result<(), String> {
+    let root = probe_repo("layout-root")?;
+    let cache = root.join("cache");
+    let untracked = root.join("other");
+    let result = commit_repository_layout(&root, &root, &cache).and_then(|()| {
+        if !tracked_files_under(&cache)? {
+            return Err("a tracked entry below the work-tree root must be reported".into());
+        }
+        std::fs::create_dir_all(&untracked).map_err(|err| err.to_string())?;
+        if tracked_files_under(&untracked)? {
+            return Err("an untracked directory must not read as repository-shipped".into());
+        }
+        Ok(())
+    });
     let _ = std::fs::remove_dir_all(&root);
     result
 }

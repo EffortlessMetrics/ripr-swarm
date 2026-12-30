@@ -24,6 +24,8 @@ mod javascript_strict_value_witnesses;
 mod typescript_added_alternative;
 #[path = "typescript_added_fallback.rs"]
 mod typescript_added_fallback;
+#[path = "typescript_added_guard.rs"]
+mod typescript_added_guard;
 #[path = "typescript_added_term_early_exit.rs"]
 mod typescript_added_term_early_exit;
 #[path = "typescript_alias_scan_nesting_budget.rs"]
@@ -42,6 +44,10 @@ mod typescript_block_comment_line_structure;
 mod typescript_bom_source;
 #[path = "typescript_boolean_projection.rs"]
 mod typescript_boolean_projection;
+#[path = "typescript_callback_argument.rs"]
+mod typescript_callback_argument;
+#[path = "typescript_class_field_initializer.rs"]
+mod typescript_class_field_initializer;
 #[path = "typescript_class_source_prototype_writes.rs"]
 mod typescript_class_source_prototype_writes;
 #[path = "typescript_clause_boundary_witness.rs"]
@@ -56,6 +62,8 @@ mod typescript_collapsed_ternary;
 mod typescript_default_applied;
 #[path = "typescript_default_export_spy.rs"]
 mod typescript_default_export_spy;
+#[path = "typescript_default_spy_note.rs"]
+mod typescript_default_spy_note;
 #[path = "typescript_default_static_method.rs"]
 mod typescript_default_static_method;
 #[path = "typescript_destructured_class_shadow.rs"]
@@ -96,6 +104,8 @@ mod typescript_jsx_owner_render;
 mod typescript_literal_inputs_agree;
 #[path = "typescript_loaded_module_prototype_write.rs"]
 mod typescript_loaded_module_prototype_write;
+#[path = "typescript_loaded_static_member_write.rs"]
+mod typescript_loaded_static_member_write;
 #[path = "typescript_mocha_verify_command.rs"]
 mod typescript_mocha_verify_command;
 #[path = "typescript_mock_file_scope.rs"]
@@ -114,6 +124,8 @@ mod typescript_named_object_calls;
 mod typescript_namespace_member_chain;
 #[path = "typescript_nested_package_verify_cwd.rs"]
 mod typescript_nested_package_verify_cwd;
+#[path = "typescript_new_default_mock.rs"]
+mod typescript_new_default_mock;
 #[path = "typescript_no_config_detection.rs"]
 mod typescript_no_config_detection;
 #[path = "typescript_node_test_member_registration.rs"]
@@ -122,6 +134,8 @@ mod typescript_node_test_member_registration;
 mod typescript_object_method_replacement;
 #[path = "typescript_offpath_mocks.rs"]
 mod typescript_offpath_mocks;
+#[path = "typescript_one_line_method.rs"]
+mod typescript_one_line_method;
 #[path = "typescript_operand_comparison_far_input.rs"]
 mod typescript_operand_comparison_far_input;
 #[path = "typescript_owner_first_related_tests.rs"]
@@ -140,6 +154,8 @@ mod typescript_push_argument_observation;
 mod typescript_query_string_guard;
 #[path = "typescript_read_budget.rs"]
 mod typescript_read_budget;
+#[path = "typescript_ref_write_later_read.rs"]
+mod typescript_ref_write_later_read;
 #[path = "typescript_related_test_discovery.rs"]
 mod typescript_related_test_discovery;
 #[path = "typescript_related_test_one_selection.rs"]
@@ -158,8 +174,12 @@ mod typescript_setup_file_mocks;
 mod typescript_spy_count_forms;
 #[path = "typescript_spy_other_method.rs"]
 mod typescript_spy_other_method;
+#[path = "typescript_structural_sibling_oracle.rs"]
+mod typescript_structural_sibling_oracle;
 #[path = "typescript_subpath_imports.rs"]
 mod typescript_subpath_imports;
+#[path = "typescript_testing_modules.rs"]
+mod typescript_testing_modules;
 #[path = "typescript_throw_snapshot_boundary.rs"]
 mod typescript_throw_snapshot_boundary;
 #[path = "typescript_truncated_discovery.rs"]
@@ -180,3 +200,5 @@ mod typescript_vitest_match_object;
 mod typescript_wrapped_callee;
 #[path = "typescript_wrapped_constructor_receiver.rs"]
 mod typescript_wrapped_constructor_receiver;
+#[path = "typescript_zone_callbacks.rs"]
+mod typescript_zone_callbacks;

@@ -80,3 +80,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_staticmethod_type_self_alias_names_limitation (7)
+
+Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
+Command:
+`cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

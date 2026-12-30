@@ -51,6 +51,8 @@ pub(crate) struct PrEvidenceLedgerReport {
     status: String,
     pr: PrIdentity,
     inputs: LedgerInputs,
+    /// `inputs` keys of the named inputs nothing was read from (#20550).
+    unavailable_inputs: Vec<&'static str>,
     movement: Movement,
     gate: GateSummary,
     waivers: Vec<WaiverRecord>,
@@ -280,6 +282,7 @@ pub(crate) fn build_pr_evidence_ledger_report(
     }
     .to_string();
 
+    let unavailable_inputs = unavailable_inputs(&input, &parsed);
     let mut warnings = parsed.warnings;
     // #5263: the caller-asserted `--base/--head` are recorded verbatim, but
     // when the gate decision carries a resolved producer subject, a
@@ -290,16 +293,28 @@ pub(crate) fn build_pr_evidence_ledger_report(
     {
         warnings.push(mismatch);
     }
+    // #19107: the recorded head names a commit, but the guidance behind this
+    // record may have been read from other files. The receipt says so; the
+    // ledger repeats it instead of recording the head as the evidence subject.
+    for warning in head_unbound_warnings(parsed.gate.as_ref(), parsed.pr_guidance.as_ref()) {
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
     if input.coverage_path.is_none() {
         warnings.push(
             "coverage input not supplied; coverage/grip frontier is not_available".to_string(),
         );
     }
     if parsed.history.is_none() {
-        warnings.push(
-            "history input not supplied; waiver age and long-term trends are local to this PR"
-                .to_string(),
-        );
+        let supplied = if input.history_path.is_some() {
+            "unavailable"
+        } else {
+            "not supplied"
+        };
+        warnings.push(format!(
+            "history input {supplied}; waiver age and long-term trends are local to this PR"
+        ));
     }
 
     PrEvidenceLedgerReport {
@@ -323,6 +338,7 @@ pub(crate) fn build_pr_evidence_ledger_report(
             coverage: input.coverage_path,
             history: input.history_path,
         },
+        unavailable_inputs,
         movement,
         gate,
         waivers,
@@ -350,8 +366,64 @@ pub(crate) fn render_pr_evidence_ledger_jsonl_record(
         .map_err(|err| format!("failed to render PR evidence ledger JSONL record: {err}; this is a ripr bug, report it with the command you ran"))
 }
 
+/// The `inputs` keys whose named file could not be read or parsed, so nothing
+/// in the record comes from it.
+fn unavailable_inputs(input: &PrEvidenceLedgerInput, parsed: &ParsedSources) -> Vec<&'static str> {
+    [
+        ("gate_decision", &input.gate_path, parsed.gate.is_some()),
+        (
+            "baseline_debt_delta",
+            &input.baseline_delta_path,
+            parsed.baseline_delta.is_some(),
+        ),
+        (
+            "ripr_zero_status",
+            &input.zero_status_path,
+            parsed.zero_status.is_some(),
+        ),
+        (
+            "pr_guidance",
+            &input.pr_guidance_path,
+            parsed.pr_guidance.is_some(),
+        ),
+        (
+            "gap_decision_ledger",
+            &input.gap_ledger_path,
+            parsed.gap_ledger.is_some(),
+        ),
+        (
+            "recommendation_calibration",
+            &input.recommendation_calibration_path,
+            parsed.recommendation_calibration.is_some(),
+        ),
+        (
+            "agent_receipt",
+            &input.agent_receipt_path,
+            parsed.agent_receipt.is_some(),
+        ),
+        ("coverage", &input.coverage_path, parsed.coverage.is_some()),
+        ("history", &input.history_path, parsed.history.is_some()),
+    ]
+    .into_iter()
+    .filter(|(_, path, read)| path.is_some() && !read)
+    .map(|(key, _, _)| key)
+    .collect()
+}
+
+/// One `Receipts:` row: a named file nothing was read from is marked, never
+/// listed like one the record was built from.
+fn receipts_row(report: &PrEvidenceLedgerReport, key: &str, path: Option<&str>) -> String {
+    match path {
+        Some(path) if report.unavailable_inputs.contains(&key) => {
+            format!("{path} (unavailable, not used; see Warnings)")
+        }
+        Some(path) => path.to_string(),
+        None => "not supplied".to_string(),
+    }
+}
+
 fn pr_evidence_ledger_json_value(report: &PrEvidenceLedgerReport) -> Value {
-    json!({
+    let mut value = json!({
         "schema_version": SCHEMA_VERSION,
         "tool": "ripr",
         "kind": REPORT_KIND,
@@ -370,7 +442,16 @@ fn pr_evidence_ledger_json_value(report: &PrEvidenceLedgerReport) -> Value {
         "history": report.history.as_ref().map(history_json),
         "warnings": report.warnings,
         "limits_note": LIMITS_NOTE,
-    })
+    });
+    if !report.unavailable_inputs.is_empty()
+        && let Some(fields) = value.as_object_mut()
+    {
+        fields.insert(
+            "unavailable_inputs".to_string(),
+            json!(report.unavailable_inputs),
+        );
+    }
+    value
 }
 
 pub(crate) fn render_pr_evidence_ledger_markdown(report: &PrEvidenceLedgerReport) -> String {
@@ -500,38 +581,41 @@ pub(crate) fn render_pr_evidence_ledger_markdown(report: &PrEvidenceLedgerReport
     out.push_str("\nReceipts:\n");
     out.push_str(&format!(
         "- Gate decision: {}\n",
-        report
-            .inputs
-            .gate_decision
-            .as_deref()
-            .unwrap_or("not supplied")
+        receipts_row(
+            report,
+            "gate_decision",
+            report.inputs.gate_decision.as_deref()
+        )
     ));
     out.push_str(&format!(
         "- Baseline debt delta: {}\n",
-        report
-            .inputs
-            .baseline_debt_delta
-            .as_deref()
-            .unwrap_or("not supplied")
+        receipts_row(
+            report,
+            "baseline_debt_delta",
+            report.inputs.baseline_debt_delta.as_deref()
+        )
     ));
     out.push_str(&format!(
         "- RIPR Zero status: {}\n",
-        report
-            .inputs
-            .ripr_zero_status
-            .as_deref()
-            .unwrap_or("not supplied")
+        receipts_row(
+            report,
+            "ripr_zero_status",
+            report.inputs.ripr_zero_status.as_deref()
+        )
     ));
-    if let Some(gap_decision_ledger) = report.inputs.gap_decision_ledger.as_deref() {
-        out.push_str(&format!("- Gap decision ledger: {gap_decision_ledger}\n"));
+    if let Some(path) = report.inputs.gap_decision_ledger.as_deref() {
+        out.push_str(&format!(
+            "- Gap decision ledger: {}\n",
+            receipts_row(report, "gap_decision_ledger", Some(path))
+        ));
     }
     out.push_str(&format!(
         "- Agent receipt: {}\n",
-        report
-            .inputs
-            .agent_receipt
-            .as_deref()
-            .unwrap_or("not supplied")
+        receipts_row(
+            report,
+            "agent_receipt",
+            report.inputs.agent_receipt.as_deref()
+        )
     ));
 
     out.push_str("\nCoverage/grip frontier:\n");
@@ -637,6 +721,33 @@ fn pr_subject_mismatch_warning(
     Some(format!(
         "pr identity mismatch: the ledger records base `{base}` / head `{head}`, but the gate decision's producer subject resolved base `{recorded_base}` / head `{recorded_head}`; the ledger's pr identity and the gate's evaluated subject disagree"
     ))
+}
+
+/// What the review-comments run receipt says about its working tree, from
+/// both places this ledger can see it (#19107): the producer subject the gate
+/// decision copied, and the guidance document when it is supplied directly.
+/// Each names the head the receipt itself recorded.
+fn head_unbound_warnings(gate: Option<&Value>, pr_guidance: Option<&Value>) -> Vec<String> {
+    use crate::output::review_comments_receipt::HeadUnbound;
+    let from_gate = gate
+        .and_then(|gate| gate.pointer("/subject/inputs/pr_guidance/producer_subject"))
+        .and_then(|producer| {
+            let limitation = producer
+                .get("worktree_limitation")
+                .and_then(Value::as_str)
+                .and_then(HeadUnbound::of_category)
+                .or_else(|| HeadUnbound::of_receipt(producer))?;
+            Some(limitation.warning(producer.get("head_sha").and_then(Value::as_str)?))
+        });
+    let from_guidance = pr_guidance.and_then(|guidance| {
+        let limitation = HeadUnbound::of_guidance(guidance)?;
+        let head = guidance
+            .pointer("/run_receipt/head_sha")
+            .and_then(Value::as_str)
+            .unwrap_or("not_available");
+        Some(limitation.warning(head))
+    });
+    from_gate.into_iter().chain(from_guidance).collect()
 }
 
 /// A full 40-character hex SHA (`resolve_revision` emits full SHAs; a
@@ -802,6 +913,12 @@ fn parse_history(
                 "optional history input {path} contains an invalid JSONL record: {error}"
             )),
         }
+    }
+
+    // Content with no parsable record is an unavailable input, not a history
+    // of zeros. An empty file is a history with no records yet.
+    if records == 0 && text.lines().any(|line| !line.trim().is_empty()) {
+        return None;
     }
 
     let trend = if baseline_resolved_total > new_policy_eligible_total {
@@ -1081,13 +1198,20 @@ fn coverage_frontier(
     movement: &Movement,
 ) -> CoverageGripFrontier {
     let Some(coverage) = coverage else {
+        // A named file nothing was read from is `unsupported`, not
+        // `not_available`: that status means no coverage input was named.
+        let (status, state) = if path.is_some() {
+            ("unsupported", "is unavailable and was not used")
+        } else {
+            ("not_available", "not supplied")
+        };
         return CoverageGripFrontier {
-            status: "not_available".to_string(),
+            status: status.to_string(),
             coverage_delta_percent: None,
             ripr_visible_unresolved_delta: None,
-            interpretation:
-                "coverage input not supplied; coverage and behavioral grip remain separate axes"
-                    .to_string(),
+            interpretation: format!(
+                "coverage input {state}; coverage and behavioral grip remain separate axes"
+            ),
             quadrants: CoverageQuadrants::default(),
         };
     };

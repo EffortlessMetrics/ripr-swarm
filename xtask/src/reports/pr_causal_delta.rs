@@ -192,6 +192,10 @@ fn materialize_snapshot(
                 return Err(format!("{label} snapshot timed out"));
             }
             if output.status.is_none_or(|status| !status.success()) {
+                if let Some(notice) = snapshot_not_run(label, &output.stderr) {
+                    println!("{notice}");
+                    return Err(notice);
+                }
                 return Err(format!(
                     "{label} snapshot failed\nstdout:\n{}\nstderr:\n{}",
                     output.stdout.trim(),
@@ -230,6 +234,17 @@ fn materialize_snapshot(
     }
 }
 
+/// What to say when the producer refused the tree for its size instead of
+/// analyzing it. Latency tracing may precede the refusal by hundreds of lines,
+/// so only the last line is read. Any other failure is not a skipped run.
+fn snapshot_not_run(label: &str, stderr: &str) -> Option<String> {
+    let reason = stderr
+        .lines()
+        .last()?
+        .strip_prefix("ripr: pilot_cold_inventory_refused: ")?;
+    Some(format!("{label} snapshot not run: {reason}"))
+}
+
 /// The analysis root inside the detached worktree of one revision. An
 /// absolute root is mapped to its place under `repo` so the snapshot still
 /// reads the pinned commit; analyzing the live checkout instead would record
@@ -256,6 +271,23 @@ fn snapshot_root(repo: &Path, worktree: &Path, root: &str) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tree_refused_for_its_size_is_reported_as_not_run() {
+        let refusal = "ripr: pilot_cold_inventory_refused: 6900 selected Rust files exceed the cold inventory limit of 5000";
+        assert_eq!(
+            snapshot_not_run("base", &format!("trace\n{refusal}\n")).as_deref(),
+            Some(
+                "base snapshot not run: 6900 selected Rust files exceed the cold inventory limit of 5000"
+            )
+        );
+        // The analysis ran and failed, whatever was said before that.
+        assert_eq!(
+            snapshot_not_run("head", &format!("{refusal}\nripr: parse failed\n")),
+            None
+        );
+        assert_eq!(snapshot_not_run("head", ""), None);
+    }
 
     #[test]
     fn snapshot_root_pins_relative_and_absolute_scope_to_the_worktree() -> Result<(), String> {

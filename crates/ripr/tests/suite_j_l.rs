@@ -58,6 +58,8 @@ mod literal_row_honesty;
 mod local_macro_assertion_expansion;
 #[path = "local_macro_assertion_limit.rs"]
 mod local_macro_assertion_limit;
+#[path = "local_namesake_of_the_owner.rs"]
+mod local_namesake_of_the_owner;
 #[path = "local_snapshot_helper_limit.rs"]
 mod local_snapshot_helper_limit;
 #[path = "local_value_transfer_semantics.rs"]
