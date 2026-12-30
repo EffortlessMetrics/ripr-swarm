@@ -1072,3 +1072,106 @@ fn integer_literal_reads_signed_decimal_operands() {
         assert_eq!(integer_literal(malformed), None, "{malformed}");
     }
 }
+
+/// #21888: the fact holds in any clause, and only for a parameter whose value
+/// at the comparison is the argument and whose compared literal is the one edit.
+#[test]
+fn a_keyword_boundary_names_the_argument_it_reads() {
+    let fact = |body: &str, old: &str, line: &str, missing: &str| -> Option<Option<String>> {
+        let source = format!(
+            "export function keep(first: string, value: unknown): boolean {{\n{body}\n{line}\n    return true;\n  }}\n  return false;\n}}\n"
+        );
+        let owners = extract_owners(Path::new("src/keep.ts"), &source);
+        let owner = owners.iter().find(|owner| owner.name == "keep")?;
+        Some(ts_boundary_keyword_in_source(
+            &source, 3, line, old, missing, owner,
+        ))
+    };
+    let named = |keyword: &str, replaced: &str| {
+        Some(Some(format!(
+            "typescript_boundary_keyword: parameter=value;index=1;operand={keyword};replaced={replaced}"
+        )))
+    };
+    let old = "  if (first === 'a' || value === undefined) {";
+    let line = "  if (first === 'a' || value === null) {";
+    assert_eq!(
+        fact("", old, line, "value == null"),
+        named("null", "undefined")
+    );
+    assert_eq!(
+        fact(
+            "",
+            "  if (';' !== value) {",
+            "  if (true !== value) {",
+            "true == value"
+        ),
+        named("true", "';'")
+    );
+    // The parameter is written before the comparison reads it.
+    assert_eq!(
+        fact("  value = first;", old, line, "value == null"),
+        Some(None)
+    );
+    // The module on disk is not the diff's post-image.
+    let stale = "export function keep(value: unknown): boolean {\n  return value === 'a';\n}\n";
+    let owners = extract_owners(Path::new("src/keep.ts"), stale);
+    assert_eq!(owners.len(), 1);
+    assert_eq!(
+        ts_boundary_keyword_in_source(
+            stale,
+            2,
+            "  if (value === null) {",
+            "  if (value === undefined) {",
+            "value == null",
+            &owners[0],
+        ),
+        None
+    );
+    for (old, line, missing) in [
+        // A local decides, not an argument.
+        (
+            "  if (user === 'a') {",
+            "  if (user === null) {",
+            "user == null",
+        ),
+        // Another operator, a loose one, another parameter, a member, a name.
+        (
+            "  if (value !== null) {",
+            "  if (value === null) {",
+            "value == null",
+        ),
+        (
+            "  if (value == 'a') {",
+            "  if (value == null) {",
+            "value == null",
+        ),
+        (
+            "  if (first === 'a') {",
+            "  if (value === null) {",
+            "value == null",
+        ),
+        (
+            "  if (first.value === 'a') {",
+            "  if (first.value === null) {",
+            "value == null",
+        ),
+        (
+            "  if (value === first) {",
+            "  if (value === null) {",
+            "value == null",
+        ),
+        ("  if (value === 3) {", "  if (value === 4) {", "value == 4"),
+        // The edit is in a longer name, beside an unchanged keyword clause.
+        (
+            "  if (value === true || value === null_code) {",
+            "  if (value === true || value === true_code) {",
+            "value == true",
+        ),
+    ] {
+        assert_eq!(
+            fact("  const user = find(first);", old, line, missing),
+            Some(None),
+            "{old}"
+        );
+    }
+}

@@ -8720,7 +8720,7 @@
       "kind": "product_command_invocation",
       "subject": "ripr check",
       "input_bytes": "argv:ripr check --root '/srv/installed typescript journey/pricing-fixture-境界' --base 'HEAD~1'",
-      "output_bytes": "Safe next action: this TypeScript preview finding's repair packet is not ready (derive an input where `subtotal == threshold` holds before this repair can be handed to an agent: boundary operand `threshold` is not bound to a concrete value by the observed…); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`",
+      "output_bytes": "Safe next action: ripr cannot tell whether an existing test covers this change: `discountedTotal` sets `threshold` itself, and ripr does not follow a test's input to that value; the exact checks it can read are at `test/pricing.test.ts:15`, `test/pricing.test.ts:11` and `test/pricing.test.ts:7`; run the related tests with only this line as it was before (adding back any name it needs that no longer exists), then as it is now: if an assertion fails on exactly one of the two, the change is covered and needs no new test; if none does, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it",
       "operator_visible": true,
       "intervention": null,
       "actor": null,

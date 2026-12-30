@@ -246,9 +246,13 @@ fn cross_file_boundary_facts_reach_human_and_json_windows() -> Result<(), String
                 &config,
             )?;
             for file in ["tests/test_a.py", "tests/test_b.py"] {
+                // #20589: `explain` prints one row per file, so a file with
+                // several values lists them with their lines.
                 assert!(
                     explained.contains(&format!(
                         "source function argument value x = 10 at {file}:4"
+                    )) || explained.contains(&format!(
+                        "source function argument values in {file}: x = 10 (line 4), "
                     )),
                     "{explained}"
                 );

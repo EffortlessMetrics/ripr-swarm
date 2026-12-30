@@ -114,7 +114,7 @@ Each language has one small subject: five functions with a changed
 comparison each, plus unchanged tests. The test checks it once with
 `RIPR_REPO_EXPOSURE_LATENCY_TRACE` set and `RAYON_NUM_THREADS=1` and reads the
 end-of-run `ripr_work_counts` line. The counters are relaxed process-wide
-atomics at each language's shared parse entry (`analysis/work_counts.rs`):
+atomics at each language's shared parse entry (`ripr-contract` `analysis/work_counts.rs`):
 
 - `rust_file_parses`: calls that miss the per-thread Rust parse memo, and
   `rust_syntax_parses`, the edition parses those calls ran;
@@ -155,7 +155,7 @@ Limits:
 
 - Snippet parses outside each language's shared parser are not counted (a few
   Rust snippet parses, TypeScript discovery and table-row parses, Python body
-  parses). `analysis/work_counts.rs` names them.
+  parses). `ripr-contract` `analysis/work_counts.rs` names them.
 - Time inside one parse, index construction and every other kind of work are
   not counted. A quadratic scan over one parsed tree passes.
 - One small diff per language. Costs that appear only with many files are left
@@ -171,24 +171,30 @@ one `parse-work-budget` line per language.
 One changed line should start as many Git processes in a large repository as in
 a small one, and open each file as often. This guard compares cold
 `check --base HEAD~1` runs of the same generated project at two sizes instead
-of pinning a count, so an added fixed cost passes and a cost per file fails:
+of pinning a count, so an added fixed cost passes and a cost per file fails.
+The uncommitted case below uses `check --base HEAD --worktree`:
 
 - 24 source files against 4, one changed: the number of Git processes must be
   equal, and the most opened file may be opened at most four times more often
   (worker threads race to fill shared memos, which moves the count by one or
   two);
 - 8 changed files against 1, in 24: the number of Git processes must be equal.
+- 8 uncommitted Rust files against 2, beside a finding whose repair start has a
+  commit step: the number of Git processes must be equal (#22092). In both
+  runs, immediately before reading HEAD for that step, the route asks Git
+  once about a nested root and the edit cage verifies the root again (#21209).
 
-Every run must report one finding per changed file. Negative experiment, red:
+Every committed run must report one finding per changed file, and the
+uncommitted runs must reach the commit-step check. Negative experiment, red:
 with Git asked about the cache folder once per changed Rust file, as before
 #21212, the Rust subject started more Git processes for 8 changed files than
 for 1.
 
 Limits:
 
-- It does not judge how many Git processes a check starts, only that the number
-  does not grow. Rust routes look at no more than 21 findings, so growth past
-  that window is not seen.
+- The guard compares total Git starts across sizes. Only the two root reads
+  before the commit check have a fixed count. Rust routes look at no more than
+  21 findings, so growth past that window is not seen.
 - File opens are judged on Linux only, and count Git's own opens. How often a
   file is opened as more files *change* is not judged.
 

@@ -199,12 +199,23 @@ pub(crate) use ripr_contract::domain::input_boundary_fact;
 pub(crate) use ripr_contract::domain::intervention_study_codes;
 pub(crate) use ripr_contract::domain::is_pytest_verify_command;
 pub(crate) use ripr_contract::domain::is_unselected_input_reason;
+#[cfg(feature = "go-identity-preview")]
+pub use ripr_contract::domain::language::PreviewLanguageId;
 #[cfg(feature = "lang-perl")]
 pub(crate) use ripr_contract::domain::perl_fact_packet_guidance;
 pub(crate) use ripr_contract::domain::pytest_verify_interpreter;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::python_pytest_verify_display;
 pub(crate) use ripr_contract::domain::python_pytest_verify_display_for;
+
+/// Evidence line of a Python repair that adds a new test: the related test it
+/// goes beside. The finding's verify command then names the whole test file
+/// and no pytest node, because the new test has no name yet (#22006).
+pub(crate) const PYTHON_NEW_TEST_BESIDE: &str = "suggested_new_test_beside: ";
+/// Evidence line that names a function the change adds and no test calls. The
+/// test that [`PYTHON_NEW_TEST_BESIDE`] names then tests another function of
+/// the module and is no related test of the finding (#21206).
+pub(crate) const PYTHON_NEW_FUNCTION: &str = "new_function_without_test: ";
 
 /// Alternate cwd for the Windows Python project route. The legacy command
 /// continues to use the workspace root.
@@ -216,8 +227,11 @@ pub(crate) use ripr_contract::domain::rust_markers_at;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::shell_quote_file_arg_for_host;
 #[cfg(feature = "lang-typescript")]
+pub(crate) use ripr_contract::domain::test_activation;
+#[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::ts_oracle_kind_matches_seam;
 pub use ripr_contract::domain::verify_command_is_unbounded_repo_exposure_snapshot_compare;
+pub(crate) use ripr_contract::domain::verify_config_path_is_package_local;
 pub(crate) use ripr_contract::domain::why_capped_line;
 pub(crate) use ripr_contract::domain::{
     CanonicalSourceRole, FactCurrentnessV1, PROJECT_FACTS_SCHEMA_VERSION, ProjectFactsV1,
@@ -283,7 +297,9 @@ pub use diagnostic_witness::{
     DiagnosticWitnessLimitation,
 };
 pub(crate) use diagnostic_witness::{
-    contract_confidence, perl_suggested_related_test, python_suggested_related_test,
+    WITNESS_LIMIT_NO_ASSERTION, WITNESS_LIMIT_NO_DISCRIMINATOR, WITNESS_LIMIT_NO_FIX_SITE,
+    WITNESS_LIMIT_NO_ORACLE_LINE, WITNESS_LIMIT_NO_ORACLE_TEXT, contract_confidence,
+    perl_suggested_related_test, python_suggested_related_test,
 };
 pub use fix_instruction::{
     FixInstructionIdentityContext, FixInstructionState, FixInstructionSummary,
@@ -421,6 +437,12 @@ pub(crate) const UNTIED_STRONG_ORACLE_PREFIX: &str = "untied_strong_oracle: ";
 /// only through helper calls (#18015). Readers match this shared phrase, so the
 /// producer and the advice stay in step.
 pub(crate) const PYTHON_HELPER_ONLY_REACH_MARKER: &str = "reach it only through helper calls";
+
+/// The words of the Python missing line for a strong assertion ripr could
+/// neither confirm nor rule out (#22151). Readers match this shared phrase, so
+/// no other line of the finding says the assertion misses the change.
+pub(crate) const PYTHON_UNCONFIRMED_ORACLE_MARKER: &str =
+    "ripr cannot tell whether it would notice this change";
 
 /// Whether `finding` is a `weakly_exposed` finding the producer marked with
 /// [`UNTIED_STRONG_ORACLE_PREFIX`]. Any other class never qualifies, so a later
