@@ -9,7 +9,7 @@ use super::{
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[test]
 fn plugin_component_registration_reads_alias_and_binding() {

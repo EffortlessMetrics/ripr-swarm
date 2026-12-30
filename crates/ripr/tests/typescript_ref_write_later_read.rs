@@ -828,6 +828,9 @@ fn a_wrapper_the_edit_removes_keeps_the_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// The path and the text of each file beside the first test file.
+type Files<'a> = &'a [(&'a str, &'a str)];
+
 /// Two files of one name but for the ending are both read, on every run.
 #[test]
 fn files_that_share_a_name_are_all_read() -> Result<(), String> {
@@ -837,7 +840,7 @@ fn files_that_share_a_name_are_all_read() -> Result<(), String> {
     const HELP: &str = "import { useCount } from './m'\nexport const bumped = () => {\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}\n";
     const PLAIN: &str = "export const bumped = () => 2\n";
     let test = count_test("  const { bump } = useCount(log)\n  bump()\n");
-    let table: [(&str, &str, &[(&str, &str)]); 5] = [
+    let table: [(&str, &str, Files); 5] = [
         (
             "weakly_exposed",
             "neither test file loads it",
