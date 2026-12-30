@@ -248,6 +248,13 @@ impl BudgetCursor {
     }
 }
 
+fn snapshot_budget_identity(snapshot_profile_identity: &str, budget: &DiagnosticBudget) -> String {
+    format!(
+        "{DIAGNOSTIC_BUDGET_SCHEMA_VERSION}:{snapshot_profile_identity}:{}",
+        budget.identity_fragment()
+    )
+}
+
 pub fn evaluate_diagnostic_budget(
     items: impl IntoIterator<Item = DiagnosticBudgetItem>,
     budget: &DiagnosticBudget,
@@ -332,10 +339,7 @@ pub fn evaluate_diagnostic_budget(
         }
     }
 
-    let budget_identity = format!(
-        "{DIAGNOSTIC_BUDGET_SCHEMA_VERSION}:{snapshot_profile_identity}:{}",
-        budget.identity_fragment()
-    );
+    let budget_identity = snapshot_budget_identity(snapshot_profile_identity, budget);
     let overflowed = !overflow_reasons.is_empty()
         || omitted
             .iter()
@@ -550,12 +554,24 @@ impl DiagnosticDeliverySelection {
                 + change_caused_bytes.min(MAX_CHANGE_CAUSED_EXTRA_BYTES),
             ..DiagnosticBudget::default()
         };
-        let outcome = Self::evaluate_outcome(
+        let mut outcome = Self::evaluate_outcome(
             items,
             &budget,
             snapshot_profile_identity,
             complete_evidence_identity,
         );
+        // The result id of every document carries this identity. It names the
+        // rule, not the bytes of this snapshot: else one changed message would
+        // send every other document again. A document whose selection changes
+        // gets a new id from its own content.
+        if let DiagnosticDeliveryOutcome::Applied { result, .. } = &mut outcome {
+            let rule = DiagnosticBudget {
+                max_serialized_bytes: DEFAULT_MAX_SERIALIZED_BYTES + MAX_CHANGE_CAUSED_EXTRA_BYTES,
+                ..DiagnosticBudget::default()
+            };
+            result.snapshot_profile_budget_identity =
+                snapshot_budget_identity(snapshot_profile_identity, &rule);
+        }
         Self { budget, outcome }
     }
 

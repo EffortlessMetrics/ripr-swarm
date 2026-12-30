@@ -130,7 +130,9 @@ limitation until real diagnostic producers populate it.
 The byte limit of a snapshot is 64 KiB plus the size of its change-caused
 findings, at most 448 KiB more. Repository inventory rows therefore never get
 more than the 64 KiB, and a change across several packages is not cut to its
-first 25 findings.
+first 25 findings. The budget identity names the highest possible
+limit (512 KiB), not the bytes of the snapshot: a changed message must not give
+every other document a new result id.
 
 ## Required invariants
 
