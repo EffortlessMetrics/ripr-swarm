@@ -3718,6 +3718,15 @@ a non-strong oracle (`assert not pick(0, 3)`), and an owner doctest the
 reader does not see. The change is only `exposed` to `weakly_exposed`, the
 conservative direction.
 
+### A condition that becomes a comparison (#23015)
+
+A call on the new bound is no witness when the old condition was no comparison
+and took the same branch for it: `not total` to `total <= 0`, tested with `0`,
+differs only for a negative number. When every strong related call can be read
+and gives the old and the new condition the same truth value, the finding is
+`weakly_exposed`. A call the edit turns, or one that cannot be read, keeps the
+existing verdict.
+
 ### Compound and `self.<attr>` operands (#11890)
 
 The same closed allow-list also reads a compound `and`/`or` condition when the

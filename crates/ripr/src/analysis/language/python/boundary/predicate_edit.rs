@@ -18,6 +18,8 @@ use std::collections::BTreeSet;
 
 mod condition_truth;
 pub(super) mod equality_order;
+#[cfg(test)]
+mod observed_call_tests;
 pub(in crate::analysis::language::python) mod same_order;
 
 #[derive(Clone, Copy)]
@@ -219,6 +221,30 @@ fn same_result_gap(
     let calls = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
     agreeing_gap(change, owner, calls, "strong related", |rows| {
         comparison_rows_agree(change, owner, source, rows)
+    })
+}
+
+/// [`same_result_gap`] for a condition that became a comparison: `not n` to
+/// `n <= 0` (#23015). The boundary rules place the calls on the new bound
+/// only, and a call that sits there took the same branch before the edit.
+/// The strong calls alone earned the credit, so they alone are read.
+pub(in crate::analysis::language::python) fn observed_call_gap(
+    change: (usize, &str, &str),
+    owner: &PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonBoundaryEvidence> {
+    let (_, new, old) = change;
+    let (old, new) = (branch_condition(old)?, branch_condition(new)?);
+    if Comparison::parse(old).is_some()
+        || truthiness_swap::owner_reached_indirectly(owner, candidates, &[])
+    {
+        return None;
+    }
+    let constants = unrebound_constants(owner, candidates);
+    let calls = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
+    agreeing_gap(change, owner, calls, "strong related", |rows| {
+        condition_truth::rows_agree(old, new, owner, rows)
     })
 }
 
