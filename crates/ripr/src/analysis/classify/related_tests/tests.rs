@@ -8302,6 +8302,8 @@ fn test_local_rival_use_does_not_credit_the_production_owner() -> Result<(), Str
                     .map_err(|error| error.to_string())?;
             index.insert_file(PathBuf::from(path), facts, true);
         }
+        // The tests name the owner's crate `discount_lib`, as its manifest would.
+        index.package_names.insert("discount_lib".to_string());
         assert!(
             index
                 .functions()

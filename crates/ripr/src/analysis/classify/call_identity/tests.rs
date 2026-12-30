@@ -296,7 +296,9 @@ fn a_cfg_decides_whether_a_rival_import_binds() {
 
 fn withheld_local_rival(prod: &str, test_source: &str, test_name: &str) -> Option<bool> {
     let files = [("src/lib.rs", prod), ("tests/boundary.rs", test_source)];
-    let idx = index(&files);
+    let mut idx = index(&files);
+    // The tests name the owner's crate `discount_lib`, as its manifest would.
+    idx.package_names.insert("discount_lib".to_string());
     let owner = idx
         .functions()
         .iter()
