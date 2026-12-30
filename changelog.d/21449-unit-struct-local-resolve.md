@@ -1,3 +1,3 @@
 <!-- section: Fixed -->
 
-Rust unit-struct receiver pins now resolve the bare name from the test module's imports and enclosing modules instead of refusing whenever any unrelated workspace file uses a foreign glob, `include!`, `#[path]`, or a name-taking `macro_rules!` matcher (#21449).
+- Rust unit-struct receiver pins now resolve the bare name from the test module's imports and enclosing modules instead of refusing whenever any unrelated workspace file uses a foreign glob, `include!`, `#[path]`, or a name-taking `macro_rules!` matcher (#21449).

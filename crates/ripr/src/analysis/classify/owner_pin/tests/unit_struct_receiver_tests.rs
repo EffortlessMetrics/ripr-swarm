@@ -1,5 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
-
 use super::*;
 use crate::analysis::facts::{SourceRoleProvenance, compose_fixture_source_roles};
 use crate::analysis::rust_index::summarize_file;
