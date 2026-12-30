@@ -88,8 +88,11 @@ code that runs earlier may have changed it: another test, a hook, a table, a
 first value such as `const rows = [patch()]`. The run reads such an object as
 written only when neither file writes to an object it did not just make, the
 name is not given to code of another file, and the test file takes only
-components from the component's file. When the component's file exports the
-object, the test file may import no other project file either. Otherwise the run
+components from the component's file and imports nothing else but known
+libraries. An import path without a dot may be an alias of a project file. In
+the component's file, an import whose code is not read may only be the tag of
+an element that names no value, such as `<Check size="2" />`: a child, a hook or
+a helper may be handed the object under another name. Otherwise the run
 stops. Strings, numbers and booleans in a `const` stay known. A page rendered
 before the tests, in a module, a suite body or `beforeAll`, stops the run too.
 
