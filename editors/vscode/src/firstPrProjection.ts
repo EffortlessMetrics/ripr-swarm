@@ -552,13 +552,6 @@ export function validateFirstPrPacket(
       detail: 'first-pr packet selected state is missing'
     };
   }
-  if (!FIRST_PR_PACKET_SELECTED_STATES.has(selectedState)) {
-    return {
-      ...base,
-      state: 'unsupportedSchema',
-      detail: 'first-pr packet selected state is not supported by this editor'
-    };
-  }
   if (status === 'blocked' && FIRST_PR_PACKET_BLOCKED_STATES.has(selectedState)) {
     // ripr writes its recovery steps here: `ripr check .. && ripr first-pr ..`,
     // `git -C .. fetch`, or a sentence. The editor offers none of them, so
@@ -570,6 +563,13 @@ export function validateFirstPrPacket(
       repoRoot,
       warningCount: arrayLength(packet, 'warnings'),
       state: 'blocked'
+    };
+  }
+  if (!FIRST_PR_PACKET_SELECTED_STATES.has(selectedState)) {
+    return {
+      ...base,
+      state: 'unsupportedSchema',
+      detail: 'first-pr packet selected state is not supported by this editor'
     };
   }
   const commands = objectField(packet, 'commands');
