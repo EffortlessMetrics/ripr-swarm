@@ -1,0 +1,8 @@
+# Registers the getter reach tests (#22976) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/class_entry_tests.rs::a_read_of_a_getter_records_an_edge",
+  "crates/ripr/src/analysis/language/typescript/tests/class_entry_tests.rs::what_does_not_read_the_getter_records_no_edge",
+  "crates/ripr/src/analysis/language/typescript/tests/class_entry_tests.rs::a_getter_that_a_tested_method_reads_has_a_test_path",
+]

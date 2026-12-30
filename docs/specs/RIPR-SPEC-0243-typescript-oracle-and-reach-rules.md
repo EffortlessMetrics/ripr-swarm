@@ -1905,7 +1905,9 @@ Candidates come from the first non-empty tier:
      an unrelated destructure).
 2. **Module-entry relations** when tier 1 is empty, package-filtered. For
    an instance method this tier also holds the sibling methods of the same
-   class that reach it through at most 3 `this.method(...)` calls (#8567):
+   class that reach it through at most 3 `this.method(...)` calls (#8567), or
+   reads of a getter, `this.euros` or `const { euros } = this` (#22976; a getter
+   with a setter of its name counts, and `this.euros = 3` runs the setter alone):
    a test that calls such a sibling on a receiver it built relates through
    `ModuleEntryCall`, which reads `weakly_exposed` at most and discloses the
    reach as "only through same-class callers". The call graph is
