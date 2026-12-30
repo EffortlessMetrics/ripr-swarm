@@ -9,6 +9,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 mod commonjs_reach;
 mod default_spy_modules;
 #[cfg(test)]
+mod method_name_first_tests;
+#[cfg(test)]
 mod named_import_tests;
 mod own_default_namespaces;
 
@@ -4579,26 +4581,27 @@ fn reaching_module_entry_positions(
     // runs the replacement and not the class code (#9942): a spy that fabricates
     // the value, an assignment on an instance or the prototype, or a
     // `defineProperty`. A bare call-through spy still runs the real method.
-    let replaced = owner
-        .module_entries
-        .iter()
-        .any(|entry| entry.class_member.is_some())
-        && std::iter::once(owner.name.as_str())
-            .chain(
-                owner
-                    .module_entries
-                    .iter()
-                    .filter(|entry| entry.class_member.is_some())
-                    .map(|entry| entry.name.as_str()),
-            )
-            .any(|name| {
-                test_spies_owner_with_fabrication_for_owner(test, name, false)
-                    || super::method_replacement_guard::class_entry_replaced_in_test(test, name)
-            });
-    if replaced {
-        return Vec::new();
-    }
-    eligible
+    // Asked last, because it searches the body once for every sibling and most
+    // tests reach no entry (#11613).
+    let replaced = || {
+        owner
+            .module_entries
+            .iter()
+            .any(|entry| entry.class_member.is_some())
+            && std::iter::once(owner.name.as_str())
+                .chain(
+                    owner
+                        .module_entries
+                        .iter()
+                        .filter(|entry| entry.class_member.is_some())
+                        .map(|entry| entry.name.as_str()),
+                )
+                .any(|name| {
+                    test_spies_owner_with_fabrication_for_owner(test, name, false)
+                        || super::method_replacement_guard::class_entry_replaced_in_test(test, name)
+                })
+    };
+    let reached: Vec<usize> = eligible
         .filter_map(|(position, entry, stand_in)| {
             // A function-valued property of an exported object (#18333) is
             // reached by `local.property(...)`, never by calling the object.
@@ -4705,7 +4708,11 @@ fn reaching_module_entry_positions(
                 .is_some_and(TypeScriptRelationKind::uses_oracle)
                 .then_some(position)
         })
-        .collect()
+        .collect();
+    if reached.is_empty() || replaced() {
+        return Vec::new();
+    }
+    reached
 }
 
 /// A test passes the product of `factory(owner)` to another call (#18334).
@@ -5208,6 +5215,15 @@ pub(super) fn test_binds_promise(test: &TypeScriptTest, method: &str) -> bool {
         }
 }
 
+/// Whether the test body holds the method's name at all. Every call form that
+/// credits an ordinary or static method spells the name in the body, so a test
+/// without it relates to nothing, whatever its imports, receivers and mocks
+/// say. The relation index admits every test that names the class: this cheap
+/// question comes first (#11613).
+fn test_body_spells_method(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
+    test.body_text.contains(owner.name.as_str())
+}
+
 pub(crate) fn receiver_owner_call_relation(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
@@ -5215,6 +5231,8 @@ pub(crate) fn receiver_owner_call_relation(
     workspace_root: Option<&Path>,
 ) -> bool {
     if owner.owner_kind != OwnerKind::Method
+        || (owner.method_kind == TypeScriptMethodKind::Ordinary
+            && !test_body_spells_method(test, owner))
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
     {
         return false;
@@ -6430,6 +6448,7 @@ pub(crate) fn class_method_owner_call_relation(
     workspace_root: Option<&Path>,
 ) -> bool {
     if owner.owner_kind != OwnerKind::ClassMethod
+        || !test_body_spells_method(test, owner)
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
     {
         return false;
