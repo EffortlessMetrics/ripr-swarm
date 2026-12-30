@@ -3701,16 +3701,26 @@ fn classify_change_for_owner_inner<'a>(
                 "A strong Python oracle reaches `{}`, but {}; no test input can run the changed line (observation_unverified).",
                 owner.name, gap.reason,
             )
-        } else if let Some(route) = other_route.as_ref() {
-            format!(
-                "A strong Python oracle reaches `{}`, but every direct test call leaves the changed line behind `{}` unexecuted. Also, {route}, and static evidence does not read the inputs passed that way (observation_unverified). Check whether that test runs the changed line before adding one.",
-                owner.name, gap.discriminator,
-            )
         } else {
             format!(
                 "A strong Python oracle reaches `{}`, but static evidence does not place a related test input inside the guarding arm `{}`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition.",
                 owner.name, gap.discriminator,
             )
+        };
+        // A route static evidence does not read may run the line, so the
+        // plain "add an input" advice gives way to checking that test first.
+        let message = match other_route.as_ref() {
+            Some(route)
+                if !gap.passage_not_established()
+                    && !gap.chained_receiver
+                    && !gap.no_input_runs =>
+            {
+                format!(
+                    "A strong Python oracle reaches `{}`, but every direct test call leaves the changed line behind `{}` unexecuted. Also, {route}, and static evidence does not read the inputs passed that way (observation_unverified). Check whether that test runs the changed line before adding one.",
+                    owner.name, gap.discriminator,
+                )
+            }
+            _ => message,
         };
         (
             ExposureClass::WeaklyExposed,
