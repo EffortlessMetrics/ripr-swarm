@@ -46,6 +46,8 @@ pub(crate) struct TernaryArmChange {
     /// The changed arm before and after the edit, when each is a constant.
     old_arm: Option<ArmConstant>,
     new_arm: Option<ArmConstant>,
+    /// The exits a call may take in a loop above the conditional (#21365).
+    pub(crate) loop_exits: LoopExits,
 }
 
 impl TernaryArmChange {
@@ -132,6 +134,7 @@ pub(crate) fn ts_ternary_arm_change(
         arm_runs_when,
         old_arm: parse_arm_constant(old_arm),
         new_arm: parse_arm_constant(new_arm),
+        loop_exits: ts_loop_exits_before(owner, line_text),
     })
 }
 
@@ -146,6 +149,8 @@ pub(crate) struct TernaryThresholdMove {
     new: ArmConstant,
     when_true: ArmConstant,
     when_false: ArmConstant,
+    /// The exits a call may take in a loop above the conditional (#21365).
+    pub(crate) loop_exits: LoopExits,
 }
 
 impl TernaryThresholdMove {
@@ -220,6 +225,7 @@ pub(crate) fn ts_ternary_threshold_move(
         new: new_operand,
         when_true,
         when_false,
+        loop_exits: ts_loop_exits_before(owner, line_text),
     })
 }
 
@@ -422,6 +428,25 @@ fn evaluate(
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// Whether an exit that gives `exit` provably fails an assertion that pins
+/// `expected`: two constants that differ, or a plain constant against an
+/// array, object or `new` expression. Anything else may be equal.
+pub(crate) fn never_equal(exit: &str, expected: &str) -> bool {
+    let fresh = |text: &str| is_array_literal_text(text) || text.trim().starts_with("new ");
+    let nullish =
+        |constant: &ArmConstant| matches!(constant, ArmConstant::Null | ArmConstant::Undefined);
+    match (parse_arm_constant(exit), parse_arm_constant(expected)) {
+        (Some(ArmConstant::Member(_)), _) | (_, Some(ArmConstant::Member(_))) => false,
+        (Some(exit), Some(expected)) => {
+            nullish(&exit) != nullish(&expected)
+                || evaluate(ArmComparison::Equal, &exit, &expected) == Some(false)
+        }
+        (Some(_), None) => fresh(expected),
+        (None, Some(_)) => fresh(exit),
+        (None, None) => false,
     }
 }
 

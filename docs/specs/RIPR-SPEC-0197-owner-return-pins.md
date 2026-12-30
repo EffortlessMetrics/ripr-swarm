@@ -2592,6 +2592,35 @@ type, because a one-exit tail need not spell a constructor
 3. Every gate of the wrapped comparison applies unchanged, including a pinned
    value neither version returns and a computed expectation.
 
+#### A constructor tail below early-return guards (#20528)
+
+The same-value fold of #8659 peels one shared constructor off both versions
+(`Some(n * 2)` to `Some(n * 3)`) and compares the payloads at the pinned
+input. It reads the same tail below early-return guards:
+
+```rust
+pub fn bump(n: i32) -> Option<i32> {
+    if n > 100 { return None; }
+    Some(n * 2)          // changed to Some(n * 3)
+}
+```
+
+`assert_eq!(bump(0), Some(0))` and `assert_eq!(bump(0).unwrap(), 0)` pass on
+both versions, so neither earns `exposed`; `bump(2)` separates the versions
+and keeps it.
+
+1. Every statement above the tail must be `if <condition> { return <value>; }`
+   with no `else`, and the guards must be the same text in both versions. At
+   any call either a guard returns, and both versions return that one value,
+   or none does and both reach the tail. Equal payloads at a call therefore
+   mean equal owner values there, whatever the guards decide.
+2. The reading only withholds credit. Different payloads say nothing, because
+   a guard may return first; a pin on the guard's own value keeps the reading
+   it had.
+3. A `mut` in the parameter list, or a condition holding a block, macro,
+   closure, assignment, `let` or `.await`, refuses: the condition could
+   change what the tail reads. The owner then keeps its earlier reading.
+
 ### Claims payload pins (#9619)
 
 claims' `assert_ok!(call)` and `assert_some!(call)` evaluate `call` once, panic
@@ -5194,6 +5223,18 @@ file has the same limit. This is a recorded limit. The rows are in
   arguments are judged as before
   (`a_wrapped_macro_use_extern_crate_stays_in_its_crate`,
   `a_wrapped_extern_crate_leaves_other_members_credited`).
+- An opaque macro argument that spells a core-prelude assertion, or an unread
+  `include!`, refuses only a test that may be compiled inside that expansion
+  (#16197): rustc rejects the bare call anywhere else as ambiguous (E0659). A
+  test in another file is outside it when ordinary module declarations compile
+  the file from a library root whose unit tests `cargo test` runs, or from a
+  `tests/<name>.rs` or `tests/<name>/main.rs` root Cargo discovers and runs
+  (#22563). A target the manifest switches off or does not discover, and a test
+  in the macro call's own file, stay refused, and so does a test crate with
+  `#[macro_use] extern crate` of the exporting crate, where rustc reports no
+  ambiguity
+  (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
+  `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does
@@ -5870,6 +5911,8 @@ assertions. This repair shares the existing callback without that larger migrati
   expected value, `unwrap_or`, `unwrap_err`, `assert_ne!`, other owner,
   discarded unwrap and wrapper- or opposite-exit-binding negatives).
 - One-exit owners (#20377): `crates/ripr/tests/single_exit_unwrap_pin.rs`
+- A constructor tail below early-return guards (#20528):
+  `crates/ripr/tests/guarded_tail_same_value_pin.rs`
   (`Option`, `Result` and `expect` positives; parity with the wrapped twin for
   an input the change cannot affect, a value neither version returns, a
   computed expectation and `is_some`; a workspace `Result`, a custom `unwrap`
@@ -7438,7 +7481,17 @@ index (`[..1]`), `bytes`, `as_bytes`, `lines`, `split`, `find` and `rfind`. An
 index or a range past the end has no value, because it may panic on one version
 only. `get(&key)` looks up a key and is not read as a position.
 
-The tests are `crates/ripr/tests/part_read_21523.rs`.
+#### Branches that give one value at the boundary (#22524)
+
+`if n >= 5 { Some(n) } else { Some(5) }` returns `Some(5)` for 5 on either
+side of the changed comparison, so `assert_eq!(part(5), Some(5))` cannot notice
+the change and the finding reads `weakly_exposed`. The same holds for an array,
+whose `len` never depends on the branch, and for a local that the assertion
+reads twice (`let r = part(5); assert_eq!(r * r, 9)` with -3 and 3). When one
+read of the local hides the change and another shows it, as in
+`r.abs() + r`, the credit stays.
+
+The tests for both parts are `crates/ripr/tests/part_read_21523.rs`.
 
 ### An asserted operand that reads the owner's value through other code (#17872)
 
