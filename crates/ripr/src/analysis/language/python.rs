@@ -381,6 +381,8 @@ mod header_annotations;
 mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
+#[cfg(test)]
+mod import_identity_tests;
 mod imported_call_operator;
 mod imported_mixins;
 mod integer_expression;
