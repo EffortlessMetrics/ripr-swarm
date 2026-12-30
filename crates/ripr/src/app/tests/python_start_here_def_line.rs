@@ -13,20 +13,21 @@ const APP: &str =
 
 const TEST_FILE: &str = "def test_load():\n    assert load(\"x\", 5)\n\n\ndef test_show(capsys):\n    show(3)\n    assert capsys.readouterr().out.strip() == \"3 1\"\n";
 
-const DIFF: &str = r"diff --git a/app.py b/app.py
-index 1111111..2222222 100644
---- a/app.py
-+++ b/app.py
-@@ -1,6 +1,6 @@
--def load(key, lim=3):
-+def load(key, lim=4):
-     return key > lim
- 
- 
- def show(a):
--    print(a, 0)
-+    print(a, 1)
-";
+const DIFF: &str = concat!(
+    "diff --git a/app.py b/app.py\n",
+    "index 1111111..2222222 100644\n",
+    "--- a/app.py\n",
+    "+++ b/app.py\n",
+    "@@ -1,6 +1,6 @@\n",
+    "-def load(key, lim=3):\n",
+    "+def load(key, lim=4):\n",
+    "     return key > lim\n",
+    " \n",
+    " \n",
+    " def show(a):\n",
+    "-    print(a, 0)\n",
+    "+    print(a, 1)\n",
+);
 
 fn workspace(label: &str) -> Result<std::path::PathBuf, String> {
     let stamp = crate::testing::unique_temp_suffix();
