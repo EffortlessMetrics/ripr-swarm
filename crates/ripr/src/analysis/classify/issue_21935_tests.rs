@@ -14,7 +14,7 @@ struct Repo {
 
 impl Repo {
     fn create(lib_and_test: &str, patch: &str) -> Result<Self, String> {
-        Self::create_files(&[(("src/lib.rs", lib_and_test))], patch)
+        Self::create_files(&[("src/lib.rs", lib_and_test)], patch)
     }
 
     fn create_files(files: &[(&str, &str)], patch: &str) -> Result<Self, String> {
