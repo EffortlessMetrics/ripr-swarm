@@ -208,7 +208,7 @@ fn patched_module_constant_does_not_falsely_downgrade() -> Result<(), String> {
         "    assert f(9) == 9\n",
     );
     assert_eq!(
-        finding_function(CAP_LIM, "ttl < LIM", "ttl <= 9", &tests)?.class,
+        finding_function(CAP_LIM, "ttl < LIM", "ttl <= 9", tests)?.class,
         ExposureClass::Exposed
     );
     Ok(())

@@ -17,7 +17,7 @@ use super::super::boundary::{
     weaker_owner_call_rows,
 };
 use super::super::related_tests::PythonRelatedCandidate;
-use super::telling_input::{Arguments, telling_input};
+use super::telling_input::{Arguments, telling_input, telling_outcome_separator};
 use super::witness::{WitnessSite, literal, may_replace, with_versions};
 use super::{Module, Run};
 use crate::analysis::language::python::OwnerKind;
@@ -196,15 +196,24 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
             .iter()
             .filter_map(|row| row_arguments(owner, row, init_owner))
             .collect();
-        let telling = telling_input(
-            owner,
-            (old_module, new_module),
-            &arguments,
-            &[old_line, new_line],
-        );
-        let found = telling?;
+        let changed = &[old_line, new_line];
         let input = region_for_header(old_line, new_line)?;
-        Some((input, found.results))
+        let results_text = telling_input(owner, (old_module, new_module), &arguments, changed)
+            .or_else(|| {
+                telling_outcome_separator(
+                    owner,
+                    &callable,
+                    (old_module, new_module),
+                    &arguments,
+                    changed,
+                )
+            })
+            .map(|found| found.results)
+            .unwrap_or_else(|| {
+                "every strong related call gets the same observable outcome on both versions"
+                    .to_string()
+            });
+        Some((input, results_text))
     })?;
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,

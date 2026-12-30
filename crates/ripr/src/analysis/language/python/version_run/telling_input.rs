@@ -7,7 +7,7 @@
 //! `sum(n, 0)`) has no such input, and then the credit stays.
 
 use super::super::PythonOwner;
-use super::{Module, Run, Value};
+use super::{Module, Outcome, Run, Value};
 use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// The positional and the keyword arguments of one call.
@@ -102,6 +102,89 @@ pub(super) fn telling_input(
         }
     }
     None
+}
+
+/// Like [`telling_input`], but compares full call outcomes so a raise on one
+/// version and a return on the other still names the gap (#22273).
+pub(super) fn telling_outcome_separator(
+    owner: &PythonOwner,
+    callable: &str,
+    (old, new): (&Module<'_>, &Module<'_>),
+    given: &[Arguments],
+    changed_lines: &[&str],
+) -> Option<TellingInput> {
+    let literals = literals(changed_lines);
+    let mut runs = 0;
+    let mut unread = 0;
+    for (positional, keywords) in given.iter().take(MAX_STARTS) {
+        for at in 0..positional.len() + keywords.len() {
+            let (name, tested) = match at.checked_sub(positional.len()) {
+                None => (owner.parameters.get(at)?.name.as_str(), positional.get(at)?),
+                Some(at) => {
+                    let (name, value) = keywords.get(at)?;
+                    (name.as_str(), value)
+                }
+            };
+            for value in nearby(tested, &literals, MAX_DEPTH) {
+                runs += 1;
+                if runs > MAX_RUNS {
+                    return None;
+                }
+                let (mut positional, mut keywords) = (positional.clone(), keywords.clone());
+                match at.checked_sub(positional.len()) {
+                    None => *positional.get_mut(at)? = value.clone(),
+                    Some(at) => keywords.get_mut(at)?.1 = value.clone(),
+                }
+                let answer = |module| {
+                    Run::new(module).outcome_call(callable, positional.clone(), keywords.clone())
+                };
+                let (Some(before), Some(after)) = (answer(old), answer(new)) else {
+                    unread += 1;
+                    if unread > MAX_UNREAD {
+                        return None;
+                    }
+                    continue;
+                };
+                if before.same_observable(&after) {
+                    continue;
+                }
+                let texts = (value.repr(), outcome_text(&before), outcome_text(&after), {
+                    let mut given = Vec::new();
+                    given.extend(positional.iter().map(Value::repr));
+                    given.extend(
+                        keywords
+                            .iter()
+                            .map(|(name, value)| Some(format!("{name}={}", value.repr()?))),
+                    );
+                    given.into_iter().collect::<Option<Vec<_>>>()
+                });
+                let (Some(value), Some(before), Some(after), Some(given)) = texts else {
+                    continue;
+                };
+                let call = format!("{callable}({})", given.join(", "));
+                if [&value, &before, &after, &call]
+                    .iter()
+                    .any(|text| text.len() > SHOWN)
+                {
+                    continue;
+                }
+                return Some(TellingInput {
+                    input: format!("{name} == {value}"),
+                    results: format!(
+                        "`{call}` {before} with the old line and {after} with the new one"
+                    ),
+                });
+            }
+        }
+    }
+    None
+}
+
+fn outcome_text(outcome: &Outcome) -> Option<String> {
+    Some(match outcome {
+        Outcome::Return(value) => format!("returns `{}`", value.repr()?),
+        Outcome::Raise(class) => format!("raises `{class}`"),
+    })
 }
 
 /// The number and text literals of the lines.
