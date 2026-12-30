@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0280"
 tests = [
   "xtask/src/policy/file_policy_test_lists_tests.rs::a_selector_names_the_program_and_filter_nextest_lists",
   "xtask/src/policy/file_policy_test_lists_tests.rs::a_selector_it_does_not_understand_stays_with_the_gates_job",
+  "xtask/src/policy/file_policy_test_lists_tests.rs::an_operand_that_is_no_plain_name_earns_no_credit_from_the_lists",
   "xtask/src/policy/file_policy_test_lists_tests.rs::each_selector_is_listed_by_exactly_one_side",
   "xtask/src/policy/file_policy_test_lists_tests.rs::a_selector_without_a_test_that_ran_is_refused",
   "xtask/src/policy/file_policy_test_lists_tests.rs::the_packet_subjects_stay_mandatory",
