@@ -122,27 +122,17 @@ pub(super) fn block(
 
     let mut text = String::new();
     let mut classes: Vec<ExposureClass> = Vec::new();
-    let mut any_row_needs_finding_id = false;
     for row in &display_rows {
         let Some(bullet) = row_bullet(root, row, all_findings) else {
             continue;
         };
-        if bullet.shows_finding_id {
-            any_row_needs_finding_id = true;
-        }
         text.push_str(&bullet.text);
         classes.push(bullet.class);
     }
     if commands_shown && !display_rows.is_empty() {
-        if any_row_needs_finding_id {
-            text.push_str(
-                "  For the reason behind a row: run the `explain` command above with the row's `id:` when shown, or with FILE:LINE when that line names one finding\n",
-            );
-        } else {
-            text.push_str(
-                "  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id\n",
-            );
-        }
+        text.push_str(
+            "  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id\n",
+        );
     }
     let mut rest: Vec<String> = Vec::new();
     if unlisted > 0 {
@@ -170,7 +160,6 @@ fn plural(count: usize) -> &'static str {
 struct RowBullet {
     text: String,
     class: ExposureClass,
-    shows_finding_id: bool,
 }
 
 /// One grouped file/class row becomes one bullet for members with a unique
@@ -214,7 +203,6 @@ fn row_bullet(root: &Path, row: &[&Finding], all_findings: &[Finding]) -> Option
     Some(RowBullet {
         text: line,
         class: first.class.clone(),
-        shows_finding_id,
     })
 }
 

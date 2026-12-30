@@ -151,7 +151,10 @@ fn shared_line_hidden_row_prints_finding_id() {
     let all = [on_line, sibling];
     let shown = text_with_all(std::slice::from_ref(&all[0]), &all);
     assert!(shown.contains("; id: hidden\n"), "{shown}");
-    assert!(shown.contains("row's `id:` when shown"), "{shown}");
+    assert!(
+        shown.contains("FILE:LINE in place of the finding id"),
+        "{shown}"
+    );
 }
 
 #[test]
