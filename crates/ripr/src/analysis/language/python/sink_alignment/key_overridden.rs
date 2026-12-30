@@ -9,6 +9,10 @@
 //! comparison then does not observe the changed element, as one that reads only
 //! a sibling key does not.
 //!
+//! #21906: the keys alone of the owner's dict (`list(info(2))`,
+//! `set(info(2))`, `sorted(r)`, `info(2).keys()`) do not hold the changed
+//! value either, so comparing them observes no changed element.
+//!
 //! Withholding only: a shape that is not read keeps the earlier reading.
 //! Writing or dropping a key that did not change keeps the credit.
 
@@ -26,9 +30,10 @@ pub(super) fn changed_key_overridden(
     line: Option<usize>,
     test: Option<&PythonTest>,
     changed_keys: &[String],
+    owner_name: &str,
 ) -> bool {
     if let (Some(line), Some(test)) = (line, test)
-        && let Some(hidden) = hidden_in_test(test, line, changed_keys)
+        && let Some(hidden) = hidden_in_test(test, line, changed_keys, owner_name)
     {
         return hidden;
     }
@@ -38,16 +43,21 @@ pub(super) fn changed_key_overridden(
         return false;
     };
     match module.body.as_slice() {
-        [Stmt::Expr(statement)] => compared_operands(&statement.value)
-            .iter()
-            .any(|operand| hides_inline(operand, changed_keys)),
+        [Stmt::Expr(statement)] => compared_operands(&statement.value).iter().any(|operand| {
+            hides_inline(operand, changed_keys) || keys_only(operand, owner_name, &[])
+        }),
         _ => false,
     }
 }
 
 /// [`changed_key_overridden`] read from the test's own statements: `None`
 /// when no top-level `assert` starts on `line`.
-fn hidden_in_test(test: &PythonTest, line: usize, changed_keys: &[String]) -> Option<bool> {
+fn hidden_in_test(
+    test: &PythonTest,
+    line: usize,
+    changed_keys: &[String],
+    owner_name: &str,
+) -> Option<bool> {
     let source = dedent_python(&test.body_text);
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<python-test-body>"), &source)
     else {
@@ -72,8 +82,10 @@ fn hidden_in_test(test: &PythonTest, line: usize, changed_keys: &[String]) -> Op
         return None;
     };
     let operands = compared_operands(&assertion.test);
+    let owner_locals = owner_locals(&body[..at], owner_name);
     Some(operands.iter().any(|operand| {
         hides_inline(operand, changed_keys)
+            || keys_only(operand, owner_name, &owner_locals)
             || match operand {
                 Expr::Name(name) => body[..at]
                     .iter()
@@ -81,6 +93,77 @@ fn hidden_in_test(test: &PythonTest, line: usize, changed_keys: &[String]) -> Op
                 _ => false,
             }
     }))
+}
+
+/// The locals that `statements` bind, once each, to the whole result of a
+/// call of the owner (`r = info(2)`).
+fn owner_locals<'a>(statements: &'a [Stmt], owner_name: &str) -> Vec<&'a str> {
+    let mut bound: Vec<(&str, bool)> = Vec::new();
+    for statement in statements {
+        let Stmt::Assign(assign) = statement else {
+            continue;
+        };
+        for target in &assign.targets {
+            let Expr::Name(name) = target else {
+                continue;
+            };
+            let owner_call = calls_owner(&assign.value, owner_name);
+            match bound.iter_mut().find(|(seen, _)| *seen == name.id.as_str()) {
+                Some(entry) => entry.1 = false,
+                None => bound.push((name.id.as_str(), owner_call)),
+            }
+        }
+    }
+    bound
+        .into_iter()
+        .filter_map(|(name, owner_call)| owner_call.then_some(name))
+        .collect()
+}
+
+/// Whether `expr` is a call of the owner: `info(2)`, `m.info(2)`, `Box().info()`.
+fn calls_owner(expr: &Expr, owner_name: &str) -> bool {
+    let Expr::Call(call) = expr else {
+        return false;
+    };
+    match call.func.as_ref() {
+        Expr::Name(name) => name.id.as_str() == owner_name,
+        Expr::Attribute(attribute) => attribute.attr.as_str() == owner_name,
+        _ => false,
+    }
+}
+
+/// Whether `expr` holds only the keys of the owner's dict: `list(..)`,
+/// `set(..)`, `frozenset(..)`, `sorted(..)` or `tuple(..)` of it, or its
+/// `.keys()`, where it is an owner call or one of `owner_locals`.
+fn keys_only(expr: &Expr, owner_name: &str, owner_locals: &[&str]) -> bool {
+    let owner_dict = |expr: &Expr| {
+        calls_owner(expr, owner_name)
+            || matches!(expr, Expr::Name(name) if owner_locals.contains(&name.id.as_str()))
+    };
+    let Expr::Call(call) = expr else {
+        return false;
+    };
+    if !call.keywords.is_empty() {
+        return false;
+    }
+    match (call.func.as_ref(), call.args.as_slice()) {
+        (Expr::Name(name), [argument])
+            if matches!(
+                name.id.as_str(),
+                "list" | "set" | "frozenset" | "sorted" | "tuple"
+            ) =>
+        {
+            owner_dict(argument)
+                || matches!(argument, Expr::Call(inner)
+                    if inner.args.is_empty()
+                        && matches!(inner.func.as_ref(), Expr::Attribute(attribute)
+                            if attribute.attr.as_str() == "keys" && owner_dict(&attribute.value)))
+        }
+        (Expr::Attribute(attribute), []) => {
+            attribute.attr.as_str() == "keys" && owner_dict(&attribute.value)
+        }
+        _ => false,
+    }
 }
 
 /// Both sides of a lone `==`.

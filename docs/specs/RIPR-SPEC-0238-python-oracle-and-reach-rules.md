@@ -1775,7 +1775,12 @@ operand that puts its own value there (`{**f(2), "size": 6}`,
 An augmented write (`r["size"] += 1`) still reads the owner's value.
 Writing or dropping a key that did not change, a write after the assertion, and
 a key spelled before the `**` unpacking keep the earlier reading. The rule only
-withholds. Pinned by the `key_overridden` unit table.
+withholds. A comparison of the keys alone credits nothing either (#21906):
+`list(..)`, `set(..)`, `frozenset(..)`, `sorted(..)` or `tuple(..)` of the
+owner's dict or of its `.keys()`, or `.keys()` itself, where the dict is an
+owner call or a local the test binds once, before the assertion, to an owner
+call (`r = info(2)`). `.values()`, `.items()` and a local bound to anything
+else keep the earlier reading. Pinned by the `key_overridden` unit table.
 
 9. **A method owner's class token is not identity alone.** For a method
    or class-method owner, the class name in the assertion does not
