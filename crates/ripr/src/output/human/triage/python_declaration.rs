@@ -43,7 +43,7 @@ fn is_parameter(line: &str) -> bool {
     let named = line.trim_start_matches('*');
     let rest = named.trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
     let name = named.get(..named.len() - rest.len()).unwrap_or_default();
-    if matches!(name, "" | "else" | "try" | "finally") || !rest.starts_with(": ") {
+    if matches!(name, "" | "else" | "finally" | "lambda" | "try") || !rest.starts_with(": ") {
         return false;
     }
     let mut depth = 0usize;

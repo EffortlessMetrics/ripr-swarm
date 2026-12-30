@@ -87,6 +87,7 @@ fn code_inside_a_function_keeps_line_order() {
         "    total: int = add(1, 2)",
         "    pair: list[int] = [1, 2]",
         "    else: return a, b",
+        "        lambda: self.value,",
         "        \"key\": value,",
         "    note: str = \"a, b\"",
         "    size: int = 1  # one, two",
