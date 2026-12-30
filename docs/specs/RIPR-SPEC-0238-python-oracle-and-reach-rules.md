@@ -3028,6 +3028,14 @@ mutant calibrates the rule; ripr reports only the static shape.
     control nothing.
     `pytest.xfail(...)` in setup code counts like a skip (#18278): it raises
     before the test body runs.
+    A hook counts only for the tests it runs before (#21955): `setup_function`
+    for tests outside a class, `setUp` and `setUpClass` in no class that
+    pytest runs by itself (`class TestA:` without a base), and `asyncSetUp` and
+    `setUpTestData` in no such class and no direct `unittest.TestCase`. A
+    class with any other base keeps all of these. `setup`,
+    `asyncSetUpClass` and `asyncSetUpModule` run before no test. A hook that
+    the file, or a conftest above it, also names outside its `def` counts for
+    its whole class or file, because another hook may call it.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a

@@ -9,11 +9,12 @@
 //!
 //! The reading is syntax-backed and closed. The changed line must be the whole
 //! one-line header of a top-level `if` of the owner or of an `elif` in its
-//! chain. Before it the owner may only hold a docstring, plain imports and
-//! `if` statements without `else`. A call gets to the edited comparison when
-//! every condition above it, and every other operand of its own `and`, has a
-//! known result that lets the call through; a call for which an earlier `if`
-//! holds must leave there. Without one such call the "rebound" answer stays.
+//! chain. Before it the owner may only hold a docstring, plain imports,
+//! `if` statements without `else`, and statements that change nothing the
+//! conditions read (`print(value)`, a local none of them names, #22392). A
+//! call gets to the edited comparison when every condition above it, and every
+//! other operand of its own `and`, has a known result that lets the call
+//! through; a call for which an earlier `if` holds must leave there. Without one such call the "rebound" answer stays.
 
 use super::super::guard_activation::name_rebound_in_owner;
 use super::guarded_rebinding::owner_function;
@@ -23,16 +24,51 @@ use crate::analysis::language::python::approx_band::parse_expression;
 use crate::analysis::language::python::connective_swap::compare;
 use crate::analysis::language::python::guard_activation::compare_literal_values;
 use crate::analysis::language::python::math_infinity::every_import_is_stdlib_math;
-use crate::analysis::language::python::module_constants::PythonModuleConstant;
+use crate::analysis::language::python::module_constants::{PythonModuleConstant, walk_expr};
 use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::SourceText;
 use crate::analysis::language::python::truthiness_swap::strip_trailing_comment;
-use rustpython_parser::ast::{self, BoolOp, CmpOp, Constant, Expr, Mod, Ranged, Stmt, UnaryOp};
+use rustpython_parser::ast::{
+    self, BoolOp, CmpOp, Constant, Expr, Mod, Operator, Ranged, Stmt, UnaryOp,
+};
 use std::path::Path;
 
 /// The number-shape functions of `math` a guard may call.
 const MATH_CHECKS: [&str; 3] = ["isfinite", "isnan", "isinf"];
+
+/// Builtins that change nothing and refuse a value only for its type, with a
+/// `TypeError`. `int` and `float` are not here: `int(value)` also refuses a text
+/// for what it says.
+const HARMLESS_BUILTINS: [&str; 16] = [
+    "abs",
+    "bool",
+    "dict",
+    "enumerate",
+    "len",
+    "list",
+    "print",
+    "range",
+    "repr",
+    "round",
+    "set",
+    "sorted",
+    "str",
+    "sum",
+    "tuple",
+    "zip",
+];
+
+/// The methods of a logger.
+const LOG_METHODS: [&str; 7] = [
+    "debug",
+    "info",
+    "warning",
+    "error",
+    "exception",
+    "critical",
+    "log",
+];
 
 /// The calls split by whether they evaluate the edited comparison with nothing
 /// else deciding the condition.
@@ -301,6 +337,7 @@ impl<'a> Place<'a> {
         let line_of = |expr: &Expr| text.line_for_offset(usize::from(expr.range().start()));
         let mut earlier = Vec::new();
         let mut imports = Vec::new();
+        let mut locals: Vec<&str> = Vec::new();
         for stmt in &function.body {
             match stmt {
                 Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_)) => {}
@@ -342,6 +379,9 @@ impl<'a> Place<'a> {
                     let guards = earlier.len();
                     loop {
                         if line_of(&arm.test) == changed_line {
+                            if Self::reads_one_of(&locals, &earlier, &arm.test) {
+                                return None;
+                            }
                             return Some(Self {
                                 condition: &arm.test,
                                 earlier,
@@ -364,10 +404,32 @@ impl<'a> Place<'a> {
                     earlier.truncate(guards);
                     earlier.push((first.test.as_ref(), leaves));
                 }
-                _ => return None,
+                _ => match changes_no_condition(stmt)? {
+                    Some(local)
+                        if owner
+                            .parameters
+                            .iter()
+                            .any(|parameter| parameter.name == local) =>
+                    {
+                        return None;
+                    }
+                    local => locals.extend(local),
+                },
             }
         }
         None
+    }
+
+    /// Whether a condition up to and including `last` names one of the locals.
+    fn reads_one_of(locals: &[&str], earlier: &[(&Expr, bool)], last: &Expr) -> bool {
+        let mut reads = false;
+        let conditions = earlier.iter().map(|(condition, _)| *condition);
+        for condition in conditions.chain([last]) {
+            walk_expr(condition, &mut |part| {
+                reads |= matches!(part, Expr::Name(name) if locals.contains(&name.id.as_str()));
+            });
+        }
+        reads
     }
 
     /// Whether `import math` ran before the conditions: at module scope or
@@ -381,6 +443,55 @@ impl<'a> Place<'a> {
                     if import.names.iter().any(|alias| alias.name.as_str() == "math"))
             })
     }
+}
+
+/// The local a statement sets, or no name for a `print` or logging call. None
+/// when the statement may do more: leave, raise by design, or set another name.
+fn changes_no_condition(stmt: &Stmt) -> Option<Option<&str>> {
+    let (local, value) = match stmt {
+        Stmt::Expr(shown) => (None, shown.value.as_ref()),
+        Stmt::Assign(assign) => match assign.targets.as_slice() {
+            [Expr::Name(name)] => (Some(name.id.as_str()), assign.value.as_ref()),
+            _ => return None,
+        },
+        Stmt::AnnAssign(assign) => match (assign.target.as_ref(), assign.value.as_deref()) {
+            (Expr::Name(name), Some(value)) => (Some(name.id.as_str()), value),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut quiet = true;
+    walk_expr(value, &mut |part| {
+        quiet &= match part {
+            Expr::NamedExpr(_) | Expr::Yield(_) | Expr::YieldFrom(_) | Expr::Await(_) => false,
+            Expr::Call(call) => match call.func.as_ref() {
+                Expr::Name(name) => HARMLESS_BUILTINS.contains(&name.id.as_str()),
+                Expr::Attribute(method) => {
+                    LOG_METHODS.contains(&method.attr.as_str()) && is_a_logger(&method.value)
+                }
+                _ => false,
+            },
+            // A missing key and a division by zero leave with an error.
+            Expr::Subscript(_) => false,
+            Expr::BinOp(operation) => {
+                matches!(operation.op, Operator::Add | Operator::Sub | Operator::Mult)
+            }
+            _ => true,
+        };
+    });
+    quiet.then_some(local)
+}
+
+/// Whether the receiver is named as a logger (`logging`, `self._logger`).
+/// `parser.error(...)` leaves the program.
+fn is_a_logger(receiver: &Expr) -> bool {
+    let name = match receiver {
+        Expr::Name(name) => name.id.as_str(),
+        Expr::Attribute(field) => field.attr.as_str(),
+        _ => return false,
+    };
+    let name = name.trim_matches('_').to_ascii_lowercase();
+    ["log", "logger", "logging"].contains(&name.as_str())
 }
 
 /// The literal when it is one this reading compares, a number without its digit
