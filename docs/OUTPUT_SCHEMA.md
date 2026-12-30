@@ -12251,7 +12251,15 @@ Field contract:
   Markdown scope line say so, and the run receipt stays `complete` with a
   `review_guidance_budget_partial` limitation and a non-claim. Baseline diff
   reads a nonzero `budget_stopped_seams` like `unevaluated_seams`. This makes the report useful on large repos without representing the
-  scoped review as full-repo evidence. `run_receipt.reusable_cache_identity` is a string only when the
+  scoped review as full-repo evidence. `run_receipt.analyzer_version` (additive,
+  optional on schema `0.1`, #21666) records the producing build identity (the
+  same stamp as `gate-decision.subject.analyzer_version`). Absent on documents
+  written before #21666; `ripr gate evaluate` warns and does not trust
+  build-sensitive `analysis_scope` statements such as
+  `cap_omitted_seams_may_include_changed_lines: false` when it is missing or
+  differs from the evaluating binary. Consumers such as `ripr first-action`
+  treat a terminal receipt without `analyzer_version` as incomplete and answer
+  `stale`; regenerate the guidance with the current ripr build. `run_receipt.reusable_cache_identity` is a string only when the
   tracked files the run read are the `head_sha` commit; otherwise it is `null`
   and the receipt carries a `worktree_differs_from_head` (uncommitted tracked
   edit, or a checkout of another commit) or `worktree_head_unverified`
