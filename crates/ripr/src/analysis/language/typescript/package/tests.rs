@@ -191,6 +191,11 @@ fn detect_framework_mocha() {
 
 #[test]
 fn detect_framework_node_test() {
+    // A script that names a runner is better evidence than typings (#22857).
+    let result = detect_framework(
+        r#"{"devDependencies":{"@types/node":"^20.0.0"},"scripts":{"test":"vitest --run"}}"#,
+    );
+    assert_eq!(result, Some(TsFramework::Vitest));
     let result = detect_framework(r#"{"devDependencies":{"@types/node":"^20.0.0"}}"#);
     assert_eq!(result, Some(TsFramework::NodeTest));
 }

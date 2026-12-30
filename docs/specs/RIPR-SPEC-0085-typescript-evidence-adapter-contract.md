@@ -269,6 +269,9 @@ config above, in two cases:
   `unit`, `lib`, `node`, `run`, `vitest` or `jest`, that is one plain `vitest`
   or `jest` command without a config.
 
+A script that names a runner is read before the `@types/node` typings, which
+name `node:test` only when nothing else does.
+
 "Plain" allows only `run`, `--run` and a config. A filter, a watch flag or any
 other argument leaves `scripts.test` as written.
 

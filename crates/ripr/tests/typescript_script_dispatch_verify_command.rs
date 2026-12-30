@@ -286,7 +286,13 @@ const VITEST_TEST_JS: &str = "import { test, expect } from 'vitest';\nimport { p
 
 fn with_scripts(scripts: serde_json::Value) -> Result<Subject, Box<dyn std::error::Error>> {
     let subject = Subject::create("", VITEST_TEST_JS)?;
-    let manifest = serde_json::json!({ "name": "s", "type": "module", "scripts": scripts });
+    // The typings do not name a runner; many packages list only them.
+    let manifest = serde_json::json!({
+        "name": "s",
+        "type": "module",
+        "scripts": scripts,
+        "devDependencies": { "@types/node": "^22.0.0" },
+    });
     std::fs::write(subject.0.join("package.json"), manifest.to_string())?;
     Ok(subject)
 }

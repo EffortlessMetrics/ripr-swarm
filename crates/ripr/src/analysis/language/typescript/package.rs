@@ -1371,24 +1371,33 @@ fn detect_framework_signals(pkg_json: &str) -> Vec<TsFramework> {
     // `@types/node` is typings, not a runner: nearly every jest/vitest/mocha
     // project carries it, so it counts only when no runner dependency does.
     // Counting it beside `vitest` reported most projects as ambiguous and
-    // capped their confidence (#4762).
+    // capped their confidence (#4762). A script that names a runner is also
+    // better evidence: a monorepo package often runs a root-installed Vitest
+    // and lists only the typings itself (#22857).
+    if signals.is_empty() {
+        signals = facts
+            .test_script
+            .as_deref()
+            .map(script_framework_signals)
+            .unwrap_or_default();
+    }
     if signals.is_empty() && has_dep("@types/node") {
         push_framework_signal(&mut signals, TsFramework::NodeTest);
     }
-    if !signals.is_empty() {
-        return signals;
-    }
+    signals
+}
+
+/// The frameworks the lowercased test script names.
+fn script_framework_signals(test_script: &str) -> Vec<TsFramework> {
+    let mut signals: Vec<TsFramework> = Vec::new();
 
     // ── Script-name fallback (handles composite scripts like "xo && ava") ───
     // Only activates when no dep match was found above (fail-closed). All
     // matched words are collected so a composite script mentioning two
     // frameworks (e.g. `"jest && vitest run"`) discloses its ambiguity.
-    let Some(test_script) = facts.test_script else {
-        return signals;
-    };
     // Preserve composite scripts such as "xo && ava", but do not infer a
     // framework from text inside an opaque inline shell program.
-    if script_commands(&test_script).is_none_or(|commands| {
+    if script_commands(test_script).is_none_or(|commands| {
         commands
             .iter()
             .any(|words| script_executable(words).is_none())
@@ -1396,7 +1405,7 @@ fn detect_framework_signals(pkg_json: &str) -> Vec<TsFramework> {
         return signals;
     }
     let script_has_word = |word: &str| -> bool {
-        let mut haystack: &str = test_script.as_str();
+        let mut haystack: &str = test_script;
         while let Some(pos) = haystack.find(word) {
             let before_ok = pos == 0
                 || haystack
@@ -1443,7 +1452,7 @@ fn detect_framework_signals(pkg_json: &str) -> Vec<TsFramework> {
         || test_script.contains("node:test")
         || (signals.is_empty()
             && !has_bun_script_marker
-            && node_script_targets_test_file(&test_script))
+            && node_script_targets_test_file(test_script))
     {
         push_framework_signal(&mut signals, TsFramework::NodeTest);
     }
