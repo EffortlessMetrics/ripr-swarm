@@ -316,8 +316,8 @@ fn a_recreated_baseline_keeps_old_debt_and_adds_nothing() -> Result<(), String> 
     Ok(())
 }
 
-/// A new gap id hidden in another field of an old entry waives nothing, and the
-/// old entry keeps the identities the base has.
+/// A new gap id written into an old entry waives nothing, whichever field
+/// holds it.
 #[test]
 fn a_gap_hidden_in_an_old_entry_still_blocks() -> Result<(), String> {
     let (fixture, _debt, baseline) = repo_with_debt("hidden")?;
@@ -337,27 +337,42 @@ fn a_gap_hidden_in_an_old_entry_still_blocks() -> Result<(), String> {
     assert_eq!(code, Some(3), "{decision}");
     let gap = blocking_gap(&decision)?;
 
-    for (parent, field, listed) in [
-        ("evidence_record", "canonical_gap_id", true),
+    // An entry names one gap, by its first canonical id. The id in any other
+    // field waives nothing and costs the entry nothing; in place of the old
+    // id, it leaves the old debt without an entry too.
+    for (parent, field, renamed) in [
+        ("evidence_record", "canonical_gap_id", false),
         ("identity", "source_id", false),
+        ("identity", "canonical_gap_id", true),
     ] {
         let mut edited: Value = serde_json::from_str(&baseline).map_err(|e| e.to_string())?;
         edited["entries"][0][parent][field] = Value::from(gap.as_str());
         write(root, BASELINE, &edited.to_string())?;
         let (code, decision, _) = check(root, &base)?;
         assert_eq!(code, Some(3), "{parent}.{field}: {decision}");
-        assert_eq!(blocking_gap(&decision)?, gap, "{parent}.{field}");
+        let blocking: Vec<&Value> = decision["decisions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|found| found["decision"] == "blocking")
+            .collect();
         assert_eq!(
-            decision["summary"]["blocking"], 1,
+            blocking.len(),
+            if renamed { 2 } else { 1 },
             "{parent}.{field}: {decision}"
         );
-        assert!(
-            decision["decisions"]
+        let of_the_gap = blocking
+            .iter()
+            .find(|found| found["canonical_gap_id"] == gap.as_str())
+            .ok_or_else(|| format!("{parent}.{field}: {decision}"))?;
+        assert_eq!(
+            of_the_gap
                 .to_string()
                 .contains("its baseline entry is not in the base revision's copy"),
+            renamed,
             "{parent}.{field}: {decision}"
         );
-        let expected = listed.then(|| serde_json::json!([gap]));
+        let expected = renamed.then(|| serde_json::json!([gap]));
         assert_eq!(
             decision.pointer("/baseline_change/entries_not_honored"),
             expected.as_ref(),

@@ -353,7 +353,10 @@ candidate input records the evaluated base and head (`run_receipt` on PR
 guidance) and the base commit is readable, an identity in a baseline item
 is honored only if the baseline at the base revision, or at its merge base with
 the head, already carries it. Identities are filtered one by one, so an item
-recreated after its line moved stays honored through its canonical gap id. Either copy that can be read is
+recreated after its line moved stays honored through its canonical gap id. Because
+one entry covers one gap, at most as many entries of a canonical gap id are
+honored as that copy has, and an entry whose gap id was removed or replaced keeps
+only the positions that copy leaves open to any gap. Either copy that can be read is
 enough. The base copy is looked up under the configured path, following the
 symlinks that revision's tree records, and only then under the path the
 worktree resolves it to. When the base has nothing there and the head commits

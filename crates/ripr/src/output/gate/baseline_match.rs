@@ -28,7 +28,7 @@ pub(super) struct BaselineEntry {
 }
 
 impl BaselineEntry {
-    fn has_identity(&self) -> bool {
+    pub(super) fn has_identity(&self) -> bool {
         self.canonical_gap_id.is_some() || !self.selectors.is_empty() || self.fallback.is_some()
     }
 

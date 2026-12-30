@@ -7,10 +7,11 @@
 //! pass more easily. When the base copy cannot be read,
 //! the file is used as given and the decision says so.
 
-use super::input::{BASELINE_IDENTITY_ARRAYS, baseline_index_from_value};
+use super::baseline_match::{BaselineEntry, BaselineIndex, baseline_index_from_value};
+use super::input::BASELINE_IDENTITY_ARRAYS;
 use super::model::*;
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -31,8 +32,8 @@ pub(super) enum BaselineComparison {
         /// Entries whose canonical gap id, or every identity, the base copies do
         /// not carry.
         not_honored: Vec<String>,
-        /// Every identity left out, to mark the decisions they named.
-        dropped: BaselineIndex,
+        /// Every entry that lost an identity, to mark the decisions it named.
+        dropped: Vec<Dropped>,
         /// Entries honored on the merge-base copy alone: the base tip no
         /// longer carries them.
         removed_on_base: Vec<String>,
@@ -67,25 +68,32 @@ pub(super) fn honor_base_identities(
             );
         }
     };
-    let mut honored = BaselineIndex::default();
-    let mut dropped = BaselineIndex::default();
-    let mut not_honored = Vec::new();
-    let mut removed_on_base = Vec::new();
+    let mut entries = Vec::new();
     for field in BASELINE_IDENTITY_ARRAYS {
         let items = baseline.get(field).and_then(Value::as_array);
         for item in items.into_iter().flatten() {
-            let entry = index_of(field, item);
-            let (kept, left_out) = split(&entry, &base.index);
-            for name in lost_names(item, &entry, &kept) {
-                add_once(&mut not_honored, name);
+            entries.extend(index_of(field, item).entries);
+        }
+    }
+    let kept = base.carried.keep(&entries);
+    let mut honored = BaselineIndex::default();
+    let mut dropped = Vec::new();
+    let mut not_honored = Vec::new();
+    for (entry, kept) in entries.iter().zip(&kept) {
+        if let Some(name) = lost_name(entry, kept) {
+            add_once(&mut not_honored, name);
+        }
+        dropped.extend(Dropped::between(entry, kept));
+        if kept.has_identity() {
+            honored.entries.push(kept.clone());
+        }
+    }
+    let mut removed_on_base = Vec::new();
+    if let Some(tip) = &base.tip {
+        for (kept, on_tip) in kept.iter().zip(tip.keep(&kept)) {
+            if let Some(name) = lost_name(kept, &on_tip) {
+                add_once(&mut removed_on_base, name);
             }
-            if let Some(tip) = &base.tip {
-                for name in lost_names(item, &kept, &split(&kept, tip).0) {
-                    add_once(&mut removed_on_base, name);
-                }
-            }
-            merge(&mut honored, kept);
-            merge(&mut dropped, left_out);
         }
     }
     let comparison = BaselineComparison::Compared {
@@ -213,10 +221,10 @@ pub(super) fn disclose(
 struct BaseCopy {
     revision: String,
     has_file: bool,
-    index: BaselineIndex,
+    carried: Carried,
     /// The base tip's copy alone, empty when it has none; `None` when it could
     /// not be read.
-    tip: Option<BaselineIndex>,
+    tip: Option<Carried>,
 }
 
 /// The identities the baseline carried before the evaluated change: the copy
@@ -251,13 +259,13 @@ fn base_copy(
     {
         revisions.push(merge_base);
     }
-    let mut index = BaselineIndex::default();
+    let mut carried = Carried::default();
     let mut has_file = false;
     let mut unreadable = None;
     let mut tip = None;
     for (position, revision) in revisions.iter().enumerate() {
         let copy = match copy_at(&top, revision, &paths) {
-            Ok(copy) => copy,
+            Ok(copy) => copy.map(|copy| Carried::of(&copy)),
             Err(why) => {
                 unreadable = unreadable.or(Some(why));
                 continue;
@@ -267,7 +275,7 @@ fn base_copy(
             tip = Some(copy.clone().unwrap_or_default());
         }
         if let Some(copy) = copy {
-            merge(&mut index, copy);
+            carried.extend(copy);
             has_file = true;
         }
     }
@@ -290,7 +298,7 @@ fn base_copy(
     Ok(BaseCopy {
         revision: range.base_sha.clone(),
         has_file,
-        index,
+        carried,
         tip,
     })
 }
@@ -499,112 +507,180 @@ fn index_of(field: &str, item: &Value) -> BaselineIndex {
     baseline_index_from_value(&Value::Object(document))
 }
 
-/// The part of `entry` that joins nothing `base` does not already join, and
-/// the rest.
-fn split(entry: &BaselineIndex, base: &BaselineIndex) -> (BaselineIndex, BaselineIndex) {
-    let mut kept = BaselineIndex::default();
-    let mut left_out = BaselineIndex::default();
-    for identity in &entry.identities {
-        let side = if base.identities.contains(identity) {
-            &mut kept
-        } else {
-            &mut left_out
-        };
-        side.identities.insert(identity.clone());
+/// What a copy of the baseline lets the gate join, looked up per identity.
+#[derive(Clone, Debug, Default)]
+struct Carried {
+    /// How many entries carry each canonical gap id: one entry covers one gap.
+    gaps: BTreeMap<String, usize>,
+    /// The entries that carry each position selector.
+    positions: BTreeMap<String, Holders>,
+}
+
+/// The entries behind one position selector. An entry without a canonical gap
+/// id joins whatever stands at its position; one with an id joins there only a
+/// gap that has none.
+#[derive(Clone, Debug, Default)]
+struct Holders {
+    unnamed: bool,
+    gaps: BTreeSet<String>,
+}
+
+impl Carried {
+    fn of(index: &BaselineIndex) -> Self {
+        let mut carried = Self::default();
+        for entry in &index.entries {
+            if let Some(gap) = &entry.canonical_gap_id {
+                *carried.gaps.entry(gap.clone()).or_default() += 1;
+            }
+            for position in entry.selectors.iter().chain(&entry.fallback) {
+                let holders = carried.positions.entry(position.clone()).or_default();
+                match &entry.canonical_gap_id {
+                    Some(gap) => {
+                        holders.gaps.insert(gap.clone());
+                    }
+                    None => holders.unnamed = true,
+                }
+            }
+        }
+        carried
     }
-    for (fallback, ids) in &entry.fallback_canonical {
-        for id in ids {
-            let known = base.identities.contains(fallback)
-                || base
-                    .fallback_canonical
-                    .get(fallback)
-                    .is_some_and(|known| known.contains(id));
-            let side = if known { &mut kept } else { &mut left_out };
-            side.fallback_canonical
-                .entry(fallback.clone())
-                .or_default()
-                .insert(id.clone());
+
+    /// Add what another copy carries. A gap in both copies is one gap.
+    fn extend(&mut self, other: Self) {
+        for (gap, count) in other.gaps {
+            let held = self.gaps.entry(gap).or_default();
+            *held = count.max(*held);
+        }
+        for (position, holders) in other.positions {
+            let held = self.positions.entry(position).or_default();
+            held.unnamed |= holders.unnamed;
+            held.gaps.extend(holders.gaps);
         }
     }
-    (kept, left_out)
-}
 
-fn merge(into: &mut BaselineIndex, from: BaselineIndex) {
-    into.identities.extend(from.identities);
-    for (fallback, ids) in from.fallback_canonical {
-        into.fallback_canonical
-            .entry(fallback)
-            .or_default()
-            .extend(ids);
+    /// For each entry, the part that joins nothing this copy does not join.
+    fn keep(&self, entries: &[BaselineEntry]) -> Vec<BaselineEntry> {
+        // Where a gap has more entries than this copy, the ones that stand
+        // where this copy has them are the reviewed ones.
+        let mut order: Vec<usize> = (0..entries.len()).collect();
+        order.sort_by_key(|&at| !self.has_in_place(&entries[at]));
+        let mut left = self.gaps.clone();
+        let mut kept = vec![BaselineEntry::default(); entries.len()];
+        for at in order {
+            let entry = &entries[at];
+            let gap = entry.canonical_gap_id.clone().filter(|gap| {
+                left.get_mut(gap).is_some_and(|count| {
+                    let free = *count > 0;
+                    *count = count.saturating_sub(1);
+                    free
+                })
+            });
+            // Without its gap id an entry would join any gap at its position,
+            // so what is left of it has to be as open in this copy.
+            let joins = |position: &&String| {
+                self.positions.get(*position).is_some_and(|holders| {
+                    holders.unnamed || gap.as_ref().is_some_and(|gap| holders.gaps.contains(gap))
+                })
+            };
+            kept[at] = BaselineEntry {
+                selectors: entry.selectors.iter().filter(joins).cloned().collect(),
+                fallback: entry.fallback.as_ref().filter(joins).cloned(),
+                canonical_gap_id: gap,
+            };
+        }
+        kept
+    }
+
+    fn has_in_place(&self, entry: &BaselineEntry) -> bool {
+        entry.canonical_gap_id.as_ref().is_some_and(|gap| {
+            entry.selectors.iter().any(|position| {
+                self.positions
+                    .get(position)
+                    .is_some_and(|holders| holders.gaps.contains(gap))
+            })
+        })
     }
 }
 
-/// How to name what `item` lost when `before` was cut down to `kept`: each
-/// canonical gap id that is gone, or the entry when nothing is left. A lost
-/// line, seam or source id alone is not named, because a recreated baseline
-/// changes those whenever a line moves.
-fn lost_names(item: &Value, before: &BaselineIndex, kept: &BaselineIndex) -> Vec<String> {
-    let lost: BTreeSet<String> = [
-        "/canonical_gap_id",
-        "/identity/canonical_gap_id",
-        "/evidence_record/canonical_gap_id",
-    ]
-    .into_iter()
-    .filter_map(|pointer| item.pointer(pointer)?.as_str())
-    .filter(|id| before.identities.contains(*id) && !kept.identities.contains(*id))
-    .map(printable)
-    .collect();
-    if lost.is_empty() && *before != BaselineIndex::default() && *kept == BaselineIndex::default() {
-        return vec![entry_name(item, before)];
+/// How to name what an entry lost when it was cut down to `kept`: its
+/// canonical gap id, or the entry when nothing is left. A lost line, seam or
+/// source id alone is not named, because a recreated baseline changes those
+/// whenever a line moves.
+fn lost_name(entry: &BaselineEntry, kept: &BaselineEntry) -> Option<String> {
+    let lost = entry
+        .canonical_gap_id
+        .as_ref()
+        .filter(|_| kept.canonical_gap_id.is_none());
+    let whole = || {
+        let first = entry.selectors.first().or(entry.fallback.as_ref());
+        first.filter(|_| !kept.has_identity())
+    };
+    lost.or_else(whole)
+        .map(|name| name.chars().filter(|c| !c.is_control()).collect())
+}
+
+/// The identities one entry lost.
+#[derive(Debug)]
+pub(super) struct Dropped {
+    lost: BaselineEntry,
+    /// The canonical gap id the entry carried, kept or not.
+    gap: Option<String>,
+}
+
+impl Dropped {
+    fn between(entry: &BaselineEntry, kept: &BaselineEntry) -> Option<Self> {
+        let lost = BaselineEntry {
+            canonical_gap_id: entry
+                .canonical_gap_id
+                .clone()
+                .filter(|_| kept.canonical_gap_id.is_none()),
+            selectors: entry
+                .selectors
+                .iter()
+                .filter(|selector| !kept.selectors.contains(selector))
+                .cloned()
+                .collect(),
+            fallback: entry.fallback.clone().filter(|_| kept.fallback.is_none()),
+        };
+        lost.has_identity().then(|| Self {
+            lost,
+            gap: entry.canonical_gap_id.clone(),
+        })
     }
-    lost.into_iter().collect()
-}
-
-fn printable(name: &str) -> String {
-    name.chars().filter(|c| !c.is_control()).collect()
-}
-
-fn entry_name(item: &Value, index: &BaselineIndex) -> String {
-    let name = crate::output::baseline_delta::canonical_gap_id_from_value(item)
-        .or_else(|| index.identities.iter().next().cloned())
-        .or_else(|| index.fallback_canonical.keys().next().cloned())
-        .unwrap_or_default();
-    printable(&name)
 }
 
 /// Whether a dropped identity named this decision's gap. It only picks which
 /// reasons to annotate and whether to offer the acknowledgement label; it
 /// never changes a verdict. The filter runs before candidates are matched, so
 /// it knows what was dropped but not which candidates that would have joined.
-fn names(dropped: &BaselineIndex, decision: &GateDecision) -> bool {
+fn names(dropped: &[Dropped], decision: &GateDecision) -> bool {
     let fallback = super::fallback_identity_for(
         decision.placement.path.as_deref(),
         decision.placement.line,
         decision.static_class.as_deref(),
     );
-    let by_id = [
+    let ids: Vec<&String> = [
         decision.canonical_gap_id.as_ref(),
         decision.gap_id.as_ref(),
         decision.seam_id.as_ref(),
         Some(&decision.source_id),
-        fallback.as_ref(),
     ]
     .into_iter()
     .flatten()
-    .any(|id| dropped.identities.contains(id));
-    by_id
-        || fallback.is_some_and(|fallback| {
-            dropped
-                .fallback_canonical
-                .get(&fallback)
-                .is_some_and(|ids| {
-                    ids.iter().any(|id| {
-                        crate::output::baseline_delta::canonical_identity_divergence(
-                            Some(id),
-                            decision.canonical_gap_id.as_deref(),
-                        )
-                        .is_none()
-                    })
-                })
-        })
+    .collect();
+    dropped.iter().any(|Dropped { lost, gap }| {
+        if lost
+            .canonical_gap_id
+            .as_ref()
+            .is_some_and(|gap| ids.contains(&gap))
+        {
+            return true;
+        }
+        let at_position = lost.selectors.iter().any(|id| ids.contains(&id))
+            || lost.fallback.is_some() && lost.fallback == fallback;
+        at_position && (gap.is_none() || decision.canonical_gap_id.is_none())
+    })
 }
+
+#[cfg(test)]
+mod tests;
