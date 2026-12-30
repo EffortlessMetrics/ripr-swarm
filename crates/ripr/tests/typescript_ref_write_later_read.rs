@@ -475,9 +475,7 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
                     .to_string()
             }
             Some("register.ts") => {
-                format!(
-                    "import Panel from '../components/Panel.vue'\nexport default defineNuxtPlugin((nuxtApp) => {{\n  nuxtApp.vueApp.component('FancyCounter', Panel)\n}})\n"
-                )
+                "import Panel from '../components/Panel.vue'\nexport default defineNuxtPlugin((nuxtApp) => {\n  nuxtApp.vueApp.component('FancyCounter', Panel)\n})\n".to_string()
             }
             Some("first-visit.ts") => call,
             Some("api.ts") if path.contains("__mocks__") => call,
@@ -494,9 +492,7 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
                 )
             }
             Some("visit.vue") => {
-                format!(
-                    "<script setup lang=\"ts\">\ndefinePageMeta({{ middleware: 'first-visit' }})\n</script>\n"
-                )
+                "<script setup lang=\"ts\">\ndefinePageMeta({ middleware: 'first-visit' })\n</script>\n".to_string()
             }
             Some("use-total.ts") => call.replace("const bumped =", "default"),
             Some("Panel.stories.ts") => format!("{call}export const One = {{ play: bumped }}\n"),

@@ -158,8 +158,8 @@ fn parse_auto_import_aliases_indexes_local_binding_and_later_tuples() {
         aliases.get("tally").map(Vec::as_slice).unwrap_or_default(),
         ["src/sum"]
     );
-    assert!(aliases.get("default").is_none());
-    assert!(aliases.get("bumped").is_none());
+    assert!(!aliases.contains_key("default"));
+    assert!(!aliases.contains_key("bumped"));
 }
 
 #[test]
