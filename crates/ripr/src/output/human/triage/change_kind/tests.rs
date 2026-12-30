@@ -115,6 +115,18 @@ fn a_python_dictionary_label_is_no_condition() {
     assert_eq!(rank("if n >= 10:"), CONDITION);
 }
 
+/// #22802 review: a comparison with a text is a condition, whatever its operator.
+#[test]
+fn a_comparison_with_a_text_is_no_label() {
+    for operator in ["==", "!=", "<=", ">=", "===", "!==", "<", ">"] {
+        let line = |text: &str| format!("mode {operator} \"{text}\"");
+        let mut finding = changed(1, &ExposureClass::NoStaticPath, &ProbeFamily::Predicate);
+        finding.probe.before = Some(line("old"));
+        finding.probe.after = Some(line("new"));
+        assert_eq!(change_kind_rank(&finding), CONDITION, "{operator}");
+    }
+}
+
 #[test]
 fn the_other_kinds_keep_line_order() {
     for first in &OTHER_KINDS {

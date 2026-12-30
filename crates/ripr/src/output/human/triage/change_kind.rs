@@ -51,6 +51,13 @@ fn holds_fixed_text(line: &str) -> bool {
     let Some(at) = line.find([':', '=']) else {
         return false;
     };
+    // `mode != "new"` compares; it holds no value.
+    if line
+        .get(..at)
+        .is_some_and(|name| name.ends_with(['!', '<', '>']))
+    {
+        return false;
+    }
     let value = line
         .get(at + 1..)
         .unwrap_or_default()
