@@ -1,0 +1,36 @@
+{
+  "id": "python_local_test_decorator_stub",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_local_test_decorator_stub",
+  "vector": "local_test_decorator_stub",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/lib.py::price"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "test_price",
+      "file": "tests/test_lib.py",
+      "line": 11,
+      "kind": "unknown",
+      "strength": "unknown"
+    }
+  ]
+}
