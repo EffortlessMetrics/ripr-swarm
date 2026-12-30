@@ -16,6 +16,7 @@ use super::{
 };
 
 mod callers;
+mod whole_module;
 pub(in super::super) use callers::CallerText;
 
 /// Calls that take the owner as a title and run nothing with it.

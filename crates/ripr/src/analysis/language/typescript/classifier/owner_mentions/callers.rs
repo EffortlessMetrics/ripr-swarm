@@ -12,6 +12,7 @@ use super::super::super::related_tests::{
     ImporterAliasMap, caller_text_memoized, importer_alias_map,
 };
 
+use super::whole_module::{namespace_names, runs_members_unnamed};
 use super::{
     Path, PathBuf, TsAliasMap, TypeScriptOwner, code_with_ascii_spaces, first_word,
     identifier_offsets, import_spans, in_declared_pattern, is_ident_byte, module_stems,
@@ -540,7 +541,9 @@ impl<'a> HandedOn<'a> {
             // What an unread file declares may be anything.
             !file.unread && names.any(|name| text.words().contains(name))
         };
-        self.files.iter().any(names_one) || calls_any_member(text.code())
+        self.files.iter().any(names_one)
+            || calls_any_member(text.code())
+            || runs_members_unnamed(text.code(), &namespace_names(text.code()))
     }
 
     /// Every name in `text` that a file it loads gives it.
@@ -560,11 +563,13 @@ impl<'a> HandedOn<'a> {
             if file.unread {
                 return Given::Unread;
             }
-            if !file.names.is_empty()
-                && !text.whole_module_names(&file.stems).is_empty()
-                && calls_any_member(text.code())
-            {
-                return Given::Unread;
+            if !file.names.is_empty() {
+                let whole = text.whole_module_names(&file.stems);
+                if !whole.is_empty()
+                    && (calls_any_member(text.code()) || runs_members_unnamed(text.code(), &whole))
+                {
+                    return Given::Unread;
+                }
             }
             names.extend(
                 text.words()
