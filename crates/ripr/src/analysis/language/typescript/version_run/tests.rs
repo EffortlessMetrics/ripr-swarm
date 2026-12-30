@@ -48,6 +48,7 @@ fn an_expression_has_the_value_javascript_gives_it() {
         ("7 % -3", "1"),
         ("-7 % 3", "-1"),
         (r#"1 + "2""#, r#""12""#),
+        ("`a${1 + 1}-${null}`", r#""a2-null""#),
         ("1 + true", "2"),
         ("1 + null", "1"),
         (r#""a" + undefined"#, r#""aundefined""#),

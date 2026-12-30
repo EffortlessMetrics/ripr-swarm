@@ -197,23 +197,36 @@ fn separating_pins_and_first_observer(
             // The unparsed predicate witness also accepts its usual imports.
             receivers =
                 unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
-            bare_is_owner = test.imports_in_file.iter().any(|import| {
-                !import.namespace
-                    && import.local == owner.name
-                    && import.imported.as_deref() == Some(owner.name.as_str())
-                    && import_source_matches_owner(
-                        import,
-                        &test.file,
-                        owner,
-                        alias_map,
-                        workspace_root,
-                    )
-            });
+            // The binding of an attached function is settled with its calls.
+            bare_is_owner = test
+                .attached_calls(owner)
+                .any(|call| call.spelling == owner.name)
+                || test.imports_in_file.iter().any(|import| {
+                    !import.namespace
+                        && import.local == owner.name
+                        && import.imported.as_deref() == Some(owner.name.as_str())
+                        && import_source_matches_owner(
+                            import,
+                            &test.file,
+                            owner,
+                            alias_map,
+                            workspace_root,
+                        )
+                });
             aliases.extend(import_alias_owner_locals(
                 test,
                 owner,
                 alias_map,
                 workspace_root,
+            ));
+            // #22743: so does a function required or imported as the whole
+            // module.
+            aliases.extend(super::related_tests::default_import_locals(
+                test,
+                owner,
+                alias_map,
+                workspace_root,
+                true,
             ));
             names.extend(ts_owner_call_names(
                 candidate,

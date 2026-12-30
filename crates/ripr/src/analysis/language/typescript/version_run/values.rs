@@ -31,7 +31,7 @@ pub(super) enum Value<'a> {
 }
 
 /// The longest string the reader builds.
-const TEXT_LIMIT: usize = 10_000;
+pub(super) const TEXT_LIMIT: usize = 10_000;
 
 pub(super) fn text<'a>(value: impl AsRef<str>) -> Option<Value<'a>> {
     let value = value.as_ref();

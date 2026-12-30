@@ -354,6 +354,9 @@ struct Version<'a> {
     facts: facts::FileFacts,
     /// Literals on the changed line, for the probe inputs.
     literals: facts::LineLiterals,
+    /// Literals of the whole owner, for a line that only runs past a
+    /// condition written elsewhere in it (#22779).
+    owner_literals: facts::LineLiterals,
 }
 
 impl<'a> Version<'a> {
@@ -395,6 +398,7 @@ impl<'a> Version<'a> {
             owner,
             name,
             literals: facts::LineLiterals::read(program, line),
+            owner_literals: facts::LineLiterals::read(program, &(span.start..span.end)),
             facts,
         })
     }
@@ -467,6 +471,37 @@ fn steady_names<'a>(
 /// values. The outer `None` means that no such call was found; the example is
 /// absent when it cannot be written down briefly.
 fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<Option<Example>> {
+    let mut words = old.literals.words.clone();
+    words.extend(new.literals.words.iter().cloned());
+    let mut numbers = old.literals.numbers.clone();
+    numbers.extend(&new.literals.numbers);
+    if let Some(found) = separating_call_near(old, new, &words, &numbers) {
+        return Some(found);
+    }
+    let line = (words.len(), numbers.len());
+    for word in &new.owner_literals.words {
+        if !words.contains(word) {
+            words.push(word.clone());
+        }
+    }
+    for number in &new.owner_literals.numbers {
+        if !numbers.contains(number) {
+            numbers.push(*number);
+        }
+    }
+    if (words.len(), numbers.len()) == line {
+        return None;
+    }
+    separating_call_near(old, new, &words, &numbers)
+}
+
+/// [`separating_call`] with these literals beside the tested arguments.
+fn separating_call_near<'a>(
+    old: &mut Version<'a>,
+    new: &mut Version<'a>,
+    words: &[String],
+    numbers: &[f64],
+) -> Option<Option<Example>> {
     const TESTED_CALLS: usize = 6;
     const PROBES: usize = 600;
     let mut tested: Vec<Vec<Value<'a>>> = Vec::new();
@@ -478,16 +513,12 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             tested.push(call.clone());
         }
     }
-    let mut words = old.literals.words.clone();
-    words.extend(new.literals.words.iter().cloned());
-    let mut numbers = old.literals.numbers.clone();
-    numbers.extend(&new.literals.numbers);
     let mut probes = 0;
     let mut unwritten = false;
     for call in tested {
         let axes: Vec<Vec<Value<'a>>> = call
             .iter()
-            .map(|value| near(value, &words, &numbers))
+            .map(|value| near(value, words, numbers))
             .collect();
         // One argument moved at a time, then two.
         let mut inputs: Vec<Vec<Value<'a>>> = Vec::new();

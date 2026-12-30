@@ -6,7 +6,7 @@
 //! to module state) is `None`, and the caller keeps its verdict.
 
 use super::budget;
-use super::values::{Func, Value, text};
+use super::values::{Func, TEXT_LIMIT, Value, text};
 use oxc_ast::ast::*;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -318,6 +318,19 @@ impl<'a> Run<'a> {
             Expression::TSTypeAssertion(inner) => self.value(&inner.expression, frame),
             Expression::NumericLiteral(literal) => Some(Value::Num(literal.value)),
             Expression::StringLiteral(literal) => text(literal.value.as_str()),
+            Expression::TemplateLiteral(template) => {
+                let mut whole = String::new();
+                for (at, quasi) in template.quasis.iter().enumerate() {
+                    whole.push_str(quasi.value.cooked.as_ref()?.as_str());
+                    if let Some(part) = template.expressions.get(at) {
+                        whole.push_str(&self.value(part, frame)?.to_text()?);
+                    }
+                    if whole.len() > TEXT_LIMIT {
+                        return None;
+                    }
+                }
+                text(whole)
+            }
             Expression::BooleanLiteral(literal) => Some(Value::Bool(literal.value)),
             Expression::NullLiteral(_) => Some(Value::Null),
             Expression::Identifier(name) => self.read(name.name.as_str(), frame),

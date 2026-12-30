@@ -539,31 +539,50 @@ impl<'a> HandedOn<'a> {
     }
 }
 
+/// The code of the owner's file. The target of the assignment that writes the
+/// owner (`exports.up = function (n) {`, #22779; `fn.up = ..`, #20989) is no use
+/// of it.
+fn code_of_owner_file(source: &str, owner: &TypeScriptOwner) -> String {
+    let mut code = code_with_ascii_spaces(source);
+    let line = code
+        .split_inclusive('\n')
+        .take(owner.start_line.saturating_sub(1))
+        .map(str::len)
+        .sum::<usize>();
+    let target = if super::super::super::attached_functions::is_attached(owner) {
+        owner.name.clone()
+    } else {
+        format!("exports.{}", owner.name)
+    };
+    let written = code
+        .get(line..)
+        .and_then(|code| code.find(&target))
+        .map(|at| line + at..line + at + target.len())
+        .filter(|written| {
+            code.get(line..written.start).is_some_and(|before| {
+                matches!(before.trim(), "" | "module.") && !before.contains('\n')
+            }) && code
+                .get(written.end..)
+                .and_then(|after| after.trim_start().strip_prefix('='))
+                .is_some_and(|after| !after.starts_with(['=', '>']))
+        });
+    if let Some(written) = written {
+        let blank = " ".repeat(written.len());
+        code.replace_range(written, &blank);
+    }
+    code
+}
+
 impl HandedFile {
     /// The names of the owner's own module. A function attached to another
-    /// one (`fn.up = ..`, #20989) is given to other files as `up`, and the
-    /// statement that attaches it is no use of it.
+    /// one (`fn.up = ..`, #20989) is given to other files as `up`.
     fn take_owner(&mut self, owner: &TypeScriptOwner, source: &str) -> Vec<String> {
-        let own = vec![owner.name.clone()];
-        let mut code = code_with_ascii_spaces(source);
-        let Some((_, member)) = super::super::super::namespace_functions::member_name(owner)
-            .filter(|_| super::super::super::attached_functions::is_attached(owner))
-        else {
-            return self.take_names(&code, own, &[]);
-        };
-        let written = code
-            .match_indices(owner.name.as_str())
-            .map(|(at, name)| at..at + name.len())
-            .find(|name| {
-                code.get(name.end..)
-                    .and_then(|after| after.trim_start().strip_prefix('='))
-                    .is_some_and(|after| !after.starts_with(['=', '>']))
-            });
-        if let Some(written) = written {
-            code.replace_range(written.clone(), &" ".repeat(written.len()));
-        }
-        let mut gained = self.take_names(&code, own, &[]);
-        if self.names.insert(member.to_string()) {
+        let code = code_of_owner_file(source, owner);
+        let mut gained = self.take_names(&code, vec![owner.name.clone()], &[]);
+        if super::super::super::attached_functions::is_attached(owner)
+            && let Some((_, member)) = super::super::super::namespace_functions::member_name(owner)
+            && self.names.insert(member.to_string())
+        {
             gained.push(member.to_string());
         }
         gained
