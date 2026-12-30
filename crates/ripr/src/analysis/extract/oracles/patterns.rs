@@ -843,9 +843,25 @@ pub(super) fn is_whole_object_equality_assertion(line: &str) -> bool {
     if !(line.contains("assert_eq!") || line.contains("assert_ne!")) {
         return false;
     }
-    // A `{` inside a string or comment is data, not a struct literal or
-    // block operand (`assert_eq!(own(true), "_a{}")`, #22340).
-    mask_comments_and_strings(line).contains('{')
+    let masked = mask_comments_and_strings(line);
+    if masked.contains('{') {
+        return true;
+    }
+    if !line.contains('{') {
+        return false;
+    }
+    // A `{` only inside strings or comments is not a struct literal operand.
+    // Compared string literals that contain `{` stay exact-value
+    // (`assert_eq!(own(true), "_a{}")`, #22340). Macro operands such as
+    // `format!("{:?}", x)` and `assert_eq!(format!(..), "1.3")` still compare
+    // whole rendered values.
+    let Some(arguments) = equality_assertion_arguments(line) else {
+        return false;
+    };
+    !arguments.iter().take(2).any(|operand| {
+        let operand = operand.trim();
+        is_string_literal(operand) && operand.contains('{')
+    })
 }
 
 /// RIPR-SPEC-0231 rule 1: `assert_ne!`, `debug_assert_ne!` and any other

@@ -366,6 +366,16 @@ fn spec_0231_rule_1_inequality_is_never_exact() -> Result<(), String> {
         ("assert_eq!(own(true), \"_a{}\");", ExactValue, Strong),
         ("assert_eq!(v, r#\"{\"k\":1}\"#);", ExactValue, Strong),
         (
+            "assert_eq!(format!(\"{:?}\", a), format!(\"{:?}\", b));",
+            WholeObjectEquality,
+            Strong,
+        ),
+        (
+            "assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.3\");",
+            WholeObjectEquality,
+            Strong,
+        ),
+        (
             "assert_eq!(build(3), Config { retries: 3 });",
             WholeObjectEquality,
             Strong,
