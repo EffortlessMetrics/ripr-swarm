@@ -106,8 +106,9 @@ even when every related test row pins the exact state.
    variant (`final_state == Scan::Word`): the operand reads as the
    scanner's `"Scan::Word"` token, so the boundary equality is observed and
    the finding exposes.
-3. Reject: a computed argument (`scan_state(input.trim())`) keeps the
-   operand unknown and the finding at its fail-closed class.
+3. Reject: the operand of a computed argument (`scan_state(input.trim())`)
+   through this reading. A test may still be credited by the run on both
+   versions (RIPR-SPEC-0197, #23021).
 4. Reject: a computed next state (`=> next_for(input)`) keeps the operand
    unknown and the finding at its fail-closed class.
 5. Reject: a bare-identifier state (`=> input`) keeps the operand unknown

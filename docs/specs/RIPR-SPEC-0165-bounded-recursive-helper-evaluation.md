@@ -85,7 +85,9 @@ recursion unrolls trivially on distinct inputs.
    provenance names the helper hop.
 2. Reject: `_ => label_of(kind)` (a repeated state) does not resolve
    (controls fixture).
-3. Reject: a d->c->b->a chain (four evaluations) does not resolve.
+3. Reject: following a d->c->b->a chain (four evaluations) in this reading.
+   It forbids one route only: a test may still be credited by the run on
+   both versions (RIPR-SPEC-0197, #23021).
 4. Reject: evaluating a computed nested argument; that hop is left
    unevaluated. It forbids one route only: a test row that reaches the
    boundary without the nested call (`classify_rc("a")` beside

@@ -1036,11 +1036,11 @@ fn abstain_marked_examples_count_only_when_the_marker_opens_the_item() {
 fn reject_example_ids_read_the_owning_repository_specs_and_none_for_a_tempdir() -> Result<(), String>
 {
     let ids = abstaining_reject_example_ids_for_corpus(&repo_path(CORPUS_DIR))?;
-    // RIPR-SPEC-0163 example 3 reads "Reject: a computed argument ... keeps
+    // RIPR-SPEC-0163 example 4 reads "Reject: a computed next state ... keeps
     // the operand unknown", example 1 reads "Accept: ...", and RIPR-SPEC-0157
     // example 8 only forbids a route ("the relation through a comment/string-
     // only use"), so a test may still catch the change another way.
-    assert!(ids.contains("RIPR-SPEC-0163#3"), "{ids:?}");
+    assert!(ids.contains("RIPR-SPEC-0163#4"), "{ids:?}");
     assert!(!ids.contains("RIPR-SPEC-0163#1"), "{ids:?}");
     assert!(!ids.contains("RIPR-SPEC-0157#8"), "{ids:?}");
     // The phrase sits on a continuation line of RIPR-SPEC-0158 example 12.

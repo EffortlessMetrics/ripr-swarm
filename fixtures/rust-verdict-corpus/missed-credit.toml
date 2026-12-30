@@ -461,10 +461,6 @@ case = "spec-b-0163-bare-identifier-state"
 reason = "Tests discriminate the change but ripr abstains on this RIPR-SPEC-0163 case (static_unknown, fail-closed); added with the case in #10308. Delete this entry when the row credits."
 
 [[entry]]
-case = "spec-b-0163-computed-argument"
-reason = "Tests discriminate the change but ripr abstains on this RIPR-SPEC-0163 case (static_unknown, fail-closed); added with the case in #10308. Delete this entry when the row credits."
-
-[[entry]]
 case = "spec-b-0163-computed-next-state"
 reason = "Tests discriminate the change but ripr abstains on this RIPR-SPEC-0163 case (static_unknown, fail-closed); added with the case in #10308. Delete this entry when the row credits."
 
@@ -479,10 +475,6 @@ reason = "Tests discriminate the change but ripr abstains on this RIPR-SPEC-0163
 [[entry]]
 case = "spec-b-0163-unrecognized-loop-line"
 reason = "Tests discriminate the change but ripr abstains on this RIPR-SPEC-0163 case (static_unknown, fail-closed); added with the case in #10308. Delete this entry when the row credits."
-
-[[entry]]
-case = "spec-b-0165-chain-beyond-bound"
-reason = "Tests discriminate the change (runtime-verified) but ripr abstains by design: the d->c->b->a chain is four evaluations, one beyond the MAX_HELPER_HOPS=3 bound, and RIPR-SPEC-0165 Acceptance example 3 mandates that refusal. Crediting requires a spec amendment to the shared hop bound (#10304), not an analyzer fix; keep this entry until then."
 
 [[entry]]
 case = "spec-b-0165-non-unique-nested-callee"
@@ -599,10 +591,6 @@ reason = "Discriminated at runtime, abstained on purpose: a call term with a sec
 [[entry]]
 case = "strsim-sorensen-dice-equal"
 reason = "Compares a local rebound from the parameter (`let a = a.chars()..collect()`), so the name-only credit is withheld and the row abstains; fail-closed by design (#9197)."
-
-[[entry]]
-case = "tier-flow-13037-transformed"
-reason = "The runtime test detects a changed tier after multiplication, but this witness does not prove propagation through a transformed return; retain unknown until that transformation has an independently justified static proof (#13037)."
 
 [[entry]]
 case = "tier-flow-13037-uncertain"
