@@ -53,6 +53,7 @@ test = [
   { name = "bool_truth_table_infection", path = "tests/bool_truth_table_infection.rs", test = false },
   { name = "both_versions_failure_21553", path = "tests/both_versions_failure_21553.rs", test = false },
   { name = "broken_manifest_limitation", path = "tests/broken_manifest_limitation.rs", test = false },
+  { name = "broken_rust_file_first_step", path = "tests/broken_rust_file_first_step.rs", test = false },
   { name = "build_env_macro_in_test", path = "tests/build_env_macro_in_test.rs", test = false },
   { name = "builder_default_override", path = "tests/builder_default_override.rs", test = false },
   { name = "byte_peek_assertion", path = "tests/byte_peek_assertion.rs", test = false },

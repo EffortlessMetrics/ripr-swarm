@@ -1,0 +1,12 @@
+# Registers the first step for a changed Rust file that does not parse
+# (#23085) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/broken_rust_file_first_step.rs::a_broken_file_is_fixed_before_a_test_is_written",
+  "crates/ripr/tests/broken_rust_file_first_step.rs::a_file_that_parses_keeps_its_own_step",
+]
+code = [
+  "crates/ripr/src/output/human/triage/unparsed_file.rs",
+  "crates/ripr/src/app/task_first/unparsed_change.rs",
+]

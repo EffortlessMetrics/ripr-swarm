@@ -1237,6 +1237,14 @@ fn no_eligible_seam_message(
     let by_hand = format!(
         ". Next: write a test for this change by hand; `{check}` shows what ripr can tell about it"
     );
+    // #23085: no test can run against a file with a syntax error.
+    let fix_syntax = format!(
+        "Next: fix the syntax error (`cargo check` shows it), then rerun `ripr repair --root {root}`"
+    );
+    if total_seams == 0 && change == NoEligibleChange::Unparsed {
+        let notes = reasons.join("; ");
+        return format!("no gaps visible under {root} ({notes}). {fix_syntax}");
+    }
     if total_seams == 0 {
         let changed_non_rust =
             crate::app::task_first::changed_non_rust_languages(root_path, base, prior);
@@ -1279,6 +1287,7 @@ fn no_eligible_seam_message(
         NoEligibleChange::AlreadyChecked => format!(
             "Nothing to do for this change: the existing tests already check it, and `{check}` reports the same. To look for gaps elsewhere in the repository, run `ripr pilot --root {root}`"
         ),
+        NoEligibleChange::Unparsed => fix_syntax,
         NoEligibleChange::NoRepairableCode => by_hand.trim_start_matches(". ").to_string(),
         // Some changed spots may be checked already, and one may be startable
         // by its ID, so the listing decides what to write by hand.

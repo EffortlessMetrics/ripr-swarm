@@ -96,6 +96,8 @@ mod bool_truth_table_infection;
 mod both_versions_failure_21553;
 #[path = "broken_manifest_limitation.rs"]
 mod broken_manifest_limitation;
+#[path = "broken_rust_file_first_step.rs"]
+mod broken_rust_file_first_step;
 #[path = "build_env_macro_in_test.rs"]
 mod build_env_macro_in_test;
 #[path = "builder_default_override.rs"]
