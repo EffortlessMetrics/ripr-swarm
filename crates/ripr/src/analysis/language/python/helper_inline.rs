@@ -149,13 +149,12 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
     let candidates: Vec<&str> = body
         .iter()
         .filter_map(|stmt| match stmt {
-            Stmt::FunctionDef(function)
-                if function.decorator_list.is_empty() && !run_by_name(function.name.as_str()) =>
-            {
-                Some(function.name.as_str())
-            }
+            Stmt::FunctionDef(function) => Some((&function.name, &function.decorator_list)),
+            Stmt::AsyncFunctionDef(function) => Some((&function.name, &function.decorator_list)),
             _ => None,
         })
+        .filter(|(name, decorators)| decorators.is_empty() && !run_by_name(name.as_str()))
+        .map(|(name, _)| name.as_str())
         .collect();
     if candidates.is_empty() {
         return dead;

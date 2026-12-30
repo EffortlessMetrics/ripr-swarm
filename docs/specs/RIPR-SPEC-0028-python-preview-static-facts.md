@@ -3679,7 +3679,16 @@ observes its own call only.
 The arithmetic rule needs every input the tests pass, and stands down when code
 outside the test functions names the changed function (#16973). A helper whose
 every call was replaced is not such code: its calls are read in the tests
-(#22204). It still is when nothing in the file called it, when a call of its
+(#22204). Neither is a function that nothing can run: one `def` or `async def`
+at module level with no decorator, a name that pytest and unittest do not run
+by themselves (not `test...`, `setup...`, `teardown...`, `pytest_...`,
+`load_tests` or a name that starts with two underscores), and no other spelling
+anywhere in the file, comments and strings included. A file that reads its own
+names at run time (`globals()`, `locals()`, `vars()`, `dir()`, `exec`, `eval`,
+`sys.modules`, `inspect`, a star import) has no such function. A method that
+nothing calls is still such code, and so is a function that a `python_functions`
+setting collects as a test under another prefix. A helper is still such code
+when a call of its
 simplest shape was read beside one that stayed, or when another test file may
 call it: an import statement of that file, at any depth, names this file or a
 folder of its path that has `test` in its name. A helper handed on another way,

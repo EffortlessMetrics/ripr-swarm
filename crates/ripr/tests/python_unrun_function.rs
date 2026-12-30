@@ -1,0 +1,184 @@
+//! Public-API cases for a function of a Python test file that nothing can run
+//! (#22204).
+//!
+//! The rule that withholds credit when every call of the changed function
+//! evaluates alike needs every call listed. It stood down for any code outside
+//! the test functions that names the changed function, a function body that
+//! never runs included, so a value-blind test read `exposed`. Each case has a
+//! control in which the function does run and keeps credit.
+//!
+//! Static evidence only: no case here claims a runtime mutation outcome.
+
+#![cfg(feature = "lang-python")]
+
+use ripr::app::{CheckInput, Mode, OutputFormat, check_workspace_with_config, render_check};
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ripr-python-unrun-function-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        // The guard owns only a directory this call created, and owns it
+        // before anything is written inside.
+        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
+        let scratch = Self(path);
+        std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
+        Ok(scratch)
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        std::fs::write(self.0.join(name), text).map_err(|error| error.to_string())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One hunk between the common head and tail of the two sources.
+fn diff(old: &str, new: &str) -> String {
+    let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let removed = &old[head..old.len() - tail];
+    let added = &new[head..new.len() - tail];
+    let body: String = removed
+        .iter()
+        .map(|line| format!("-{line}\n"))
+        .chain(added.iter().map(|line| format!("+{line}\n")))
+        .collect();
+    let start = |count: usize| if count == 0 { head } else { head + 1 };
+    format!(
+        "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -{},{} +{},{} @@\n{body}",
+        start(removed.len()),
+        removed.len(),
+        start(added.len()),
+        added.len()
+    )
+}
+
+/// The findings for the edit `old` -> `new` of `size.py` under one test body.
+fn findings(old: &str, new: &str, test: &str) -> Result<Vec<Value>, String> {
+    let scratch = Scratch::create()?;
+    scratch.write("size.py", new)?;
+    scratch.write("tests/__init__.py", "")?;
+    scratch.write("tests/test_size.py", test)?;
+    scratch.write("change.diff", &diff(old, new))?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Python];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(scratch.0.join("change.diff")),
+            mode: Mode::Fast,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    json["findings"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| "missing findings".to_string())
+}
+
+/// The finding on the changed line holding `text`.
+fn finding(old: &str, new: &str, text: &str, test: &str) -> Result<Value, String> {
+    let line = new
+        .lines()
+        .position(|line| line.contains(text))
+        .map(|at| at + 1)
+        .ok_or("the new source must hold the changed line")?;
+    findings(old, new, test)?
+        .into_iter()
+        .find(|finding| finding["probe"]["line"].as_u64() == Some(line as u64))
+        .ok_or_else(|| format!("no finding on line {line}"))
+}
+
+const OLD: &str = "def total(size):\n    return size % 3\n";
+const NEW: &str = "def total(size):\n    return size % 4\n";
+
+/// A test whose only call gives the same answer on both versions.
+const BLIND: &str = "def test_total():\n    assert total(2) == 2\n";
+/// A body whose call tells the versions apart.
+const APART: &str = "    assert total(3) == 0\n";
+
+/// The class of the changed line under a whole test module.
+fn class_of(module: &str) -> Result<String, String> {
+    let module = format!("from size import total\n\n\n{module}");
+    let finding = finding(OLD, NEW, "size % 4", &module)?;
+    Ok(finding["classification"].as_str().unwrap_or("").to_string())
+}
+
+/// Nothing runs the function, so its body passes no input (#22204).
+#[test]
+fn a_function_nothing_runs_passes_no_input() -> Result<(), String> {
+    for module in [
+        // The issue's row: the same blind call again, and one that would
+        // tell the versions apart if anything ran it.
+        format!("def spare():\n    assert total(2) == 2\n\n\n{BLIND}"),
+        format!("def spare():\n{APART}\n\n{BLIND}"),
+        // Two of them, and one that is never awaited.
+        format!("def spare():\n{APART}\n\ndef other():\n{APART}\n\n{BLIND}"),
+        format!("async def spare():\n{APART}\n\n{BLIND}"),
+    ] {
+        let class = class_of(&module)?;
+        if class != "weakly_exposed" {
+            return Err(format!("nothing runs the function: {class} for {module:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// A function that pytest, the file or a hook may run keeps the verdict.
+#[test]
+fn a_function_something_may_run_keeps_credit() -> Result<(), String> {
+    for module in [
+        // Called by a test, by module code, through another name, from a
+        // nested function, and as a default.
+        format!("def check():\n{APART}\n\n{BLIND}\n\ndef test_more():\n    check()\n"),
+        format!("def check():\n{APART}\n\ncheck()\n\n\n{BLIND}"),
+        format!("def check():\n{APART}\n\nrun = check\n\n\n{BLIND}    run()\n"),
+        format!("def check():\n{APART}\n\n{BLIND}    def inner():\n        check()\n    inner()\n"),
+        // Run by its name or its decorator.
+        format!("def test_other():\n{APART}\n\n{BLIND}"),
+        format!("def setup_module():\n{APART}\n\n{BLIND}"),
+        format!("def setup_function(function):\n{APART}\n\n{BLIND}"),
+        format!("import pytest\n\n\n@pytest.fixture(autouse=True)\ndef check():\n{APART}\n\n{BLIND}"),
+        format!(
+            "RUN = []\n\n\ndef keep(f):\n    RUN.append(f)\n    return f\n\n\n@keep\ndef check():\n{APART}\n\n{BLIND}    for f in RUN:\n        f()\n"
+        ),
+        // Found at run time: the name is in a string, or the file reads its
+        // own names.
+        format!("import sys\n\n\ndef check():\n{APART}\n\n{BLIND}    getattr(sys.modules[__name__], 'check')()\n"),
+        format!("def check():\n{APART}\n\n{BLIND}    globals()['che' + 'ck']()\n"),
+        // A method of a test class is not read as dead.
+        format!("class TestTotal:\n    def test_other(self):\n    {APART}\n    def test_total(self):\n        assert total(2) == 2\n"),
+    ] {
+        let class = class_of(&module)?;
+        if class == "weakly_exposed" {
+            return Err(format!("the function may run: {class} for {module:?}"));
+        }
+    }
+    Ok(())
+}
