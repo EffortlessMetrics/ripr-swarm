@@ -7,6 +7,7 @@
 
 use super::DEFAULT_IGNORED_DIRS;
 use crate::analysis::workspace::cargo_targets;
+use crate::config::workspace_member_package_dirs;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -90,6 +91,9 @@ impl WalkPrune {
         {
             return false;
         }
+        if linked_package_covers(&self.linked_package_roots, &relative) {
+            return false;
+        }
         !self
             .admit_paths
             .iter()
@@ -113,6 +117,10 @@ fn path_under(directory: &str, path: &str) -> bool {
         || path
             .strip_prefix(directory)
             .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn linked_package_covers(roots: &BTreeSet<String>, relative: &str) -> bool {
+    roots.iter().any(|root| path_under(root, relative))
 }
 
 fn is_nested_git_repository(workspace_root: &Path, dir: &Path) -> bool {
@@ -161,32 +169,6 @@ fn workspace_relative_key(workspace_root: &Path, path: &Path) -> Option<String> 
     cargo_targets::workspace_relative_target_key(workspace_root, path)
 }
 
-fn workspace_member_literal_paths(workspace_root: &Path) -> Vec<String> {
-    let Ok(text) = crate::bounded_input::read_metadata_toml(workspace_root.join("Cargo.toml"))
-    else {
-        return Vec::new();
-    };
-    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
-        return Vec::new();
-    };
-    let Some(workspace) = value.get("workspace") else {
-        return Vec::new();
-    };
-    let Some(members) = workspace
-        .get("members")
-        .and_then(|member| member.as_array())
-    else {
-        return Vec::new();
-    };
-    members
-        .iter()
-        .filter_map(|entry| entry.as_str())
-        .filter(|member| !member.contains(['*', '?', '[']))
-        .map(|member| normalize_slashes(member.trim()))
-        .filter(|member| !member.is_empty())
-        .collect()
-}
-
 fn dependency_path_literal(dependency: &toml::Value) -> Option<&str> {
     match dependency {
         toml::Value::Table(table) => table.get("path").and_then(|value| value.as_str()),
@@ -228,7 +210,7 @@ fn collect_path_dependency_roots_from_manifest(
 fn linked_package_directory_roots(workspace_root: &Path) -> BTreeSet<String> {
     let mut roots = BTreeSet::new();
     collect_path_dependency_roots_from_manifest(workspace_root, workspace_root, &mut roots);
-    for member in workspace_member_literal_paths(workspace_root) {
+    for member in workspace_member_package_dirs(workspace_root) {
         roots.insert(member.clone());
         let member_dir = workspace_root.join(&member);
         if member_dir.is_dir() {
@@ -316,6 +298,7 @@ fn discover_manifest_dirs(
                 if ignored_directories
                     .iter()
                     .any(|ignored| path_under(ignored, &relative))
+                    && !linked_package_covers(linked_package_roots, &relative)
                 {
                     continue;
                 }

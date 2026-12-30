@@ -541,10 +541,10 @@ fn is_named_python_test(path: &Path) -> bool {
 pub(crate) fn discover_python_test_files(
     root: &Path,
 ) -> Result<Option<UnlinkedPythonTests>, String> {
-    let prune = walk_prune::WalkPrune::shared(root);
     let mut count = 0usize;
     let mut example: Option<PathBuf> = None;
     let mut visited = 0usize;
+    let prune = walk_prune::WalkPrune::shared(root);
     let mut stack = vec![root.to_path_buf()];
     let mut capped = false;
     'walk: while let Some(dir) = stack.pop() {

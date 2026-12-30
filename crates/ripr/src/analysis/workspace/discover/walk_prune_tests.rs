@@ -231,6 +231,68 @@ fn workspace_member_with_nested_git_directory_is_still_discovered() -> Result<()
 }
 
 #[test]
+fn glob_workspace_member_with_nested_git_directory_is_still_discovered() -> Result<(), String> {
+    let root = temp_root("glob-member-nested-git");
+    let _ = fs::remove_dir_all(&root);
+    write(
+        &root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
+    )?;
+    write(
+        &root.join("crates/inner/Cargo.toml"),
+        "[package]\nname = \"inner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(
+        &root.join("crates/inner/src/lib.rs"),
+        "pub fn f() -> i32 { 1 }\n",
+    )?;
+    write(
+        &root.join("crates/inner/tests/a.rs"),
+        "#[test]\nfn t() { assert_eq!(inner::f(), 1); }\n",
+    )?;
+    fixture_git_ok(&root.join("crates/inner"), &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    let files = discover_rust_files(&root)?;
+    let _ = fs::remove_dir_all(&root);
+    assert!(
+        files.iter().any(|path| path == "crates/inner/tests/a.rs"),
+        "glob workspace members with nested git must stay indexed: {files:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn glob_workspace_member_in_gitignore_is_still_discovered() -> Result<(), String> {
+    let root = temp_root("glob-member-gitignore");
+    let _ = fs::remove_dir_all(&root);
+    write(
+        &root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
+    )?;
+    write(
+        &root.join("crates/inner/Cargo.toml"),
+        "[package]\nname = \"inner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(
+        &root.join("crates/inner/src/lib.rs"),
+        "pub fn f() -> i32 { 1 }\n",
+    )?;
+    write(
+        &root.join("crates/inner/tests/a.rs"),
+        "#[test]\nfn t() { assert_eq!(inner::f(), 1); }\n",
+    )?;
+    write(&root.join(".gitignore"), "crates/inner/\n")?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    let files = discover_rust_files(&root)?;
+    let _ = fs::remove_dir_all(&root);
+    assert!(
+        files.iter().any(|path| path == "crates/inner/tests/a.rs"),
+        "glob workspace members inside gitignore must stay indexed: {files:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn tracked_workspace_member_rust_files_still_discovered() -> Result<(), String> {
     let root = temp_root("workspace-member");
     let _ = fs::remove_dir_all(&root);
