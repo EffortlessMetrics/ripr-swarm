@@ -52,12 +52,12 @@ use super::super::source_utils::test_body;
 use super::super::{PythonFramework, PythonOwner, PythonTest};
 use helpers::test_helpers;
 use interpreter::{CheckPlace, Item, Outcome, Program, Run, TestHelper, TestNames, literal_text};
-use rustpython_parser::ast::Mod;
+use rustpython_parser::ast::{Expr, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Words with which a module can change its own functions and classes without
 /// an assignment the interpreter sees.
-const NAMESPACE_WRITERS: [&str; 17] = [
+const NAMESPACE_WRITERS: [&str; 20] = [
     "setattr",
     "delattr",
     "globals",
@@ -75,6 +75,9 @@ const NAMESPACE_WRITERS: [&str; 17] = [
     "__code__",
     "__defaults__",
     "__builtins__",
+    "get_objects",
+    "get_referrers",
+    "get_referents",
 ];
 
 /// Attributes whose assignment changes what a function or an object does
@@ -122,7 +125,9 @@ pub(in super::super) fn followed_test<'a>(
         .iter()
         .find(|candidate| candidate.is_module_owner() && candidate.file == edit.file)?;
     let foreign = &module_owner.foreign_writes;
-    if OBJECT_SLOTS.iter().any(|slot| foreign.assigns_named(slot)) {
+    if foreign.names_may_differ_elsewhere()
+        || OBJECT_SLOTS.iter().any(|slot| foreign.assigns_named(slot))
+    {
         return None;
     }
     // The cheap question first: does any test import the module at all.
@@ -153,7 +158,9 @@ pub(in super::super) fn followed_test<'a>(
         let Mod::Module(module) = parse_module_result(edit.file, source).ok()? else {
             return None;
         };
-        if ModuleBindingFacts::of(source, &module.body).assigns_dunder() {
+        if ModuleBindingFacts::of(source, &module.body).assigns_dunder()
+            || module.body.iter().any(stores_through_a_call)
+        {
             return None;
         }
         programs.push(Program::of(source, &module.body));
@@ -224,6 +231,24 @@ pub(in super::super) fn followed_test<'a>(
                 test.name
             ),
         })
+    })
+}
+
+/// Whether a statement of the module stores into what a call returns
+/// (`getattr(render, name)["_pad"] = fake`), which may be the namespace.
+fn stores_through_a_call(statement: &Stmt) -> bool {
+    let Stmt::Assign(assign) = statement else {
+        return false;
+    };
+    assign.targets.iter().any(|target| {
+        let mut at = target;
+        loop {
+            at = match at {
+                Expr::Subscript(inner) => inner.value.as_ref(),
+                Expr::Attribute(inner) => inner.value.as_ref(),
+                other => return matches!(other, Expr::Call(_)),
+            };
+        }
     })
 }
 

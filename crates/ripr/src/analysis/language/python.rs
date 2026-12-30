@@ -2539,13 +2539,13 @@ impl PythonAdapter {
         // A canonical `import pytest` can load a local module or package.
         // The exception-class reading needs the real framework's semantics;
         // keep this per-run fact separate from other module-value credit.
-        let no_local_pytest = import_identity::external_module_unshadowed(
-            &options.root,
-            &import_roots,
-            extension_names.as_ref(),
-            Path::new("pytest.py"),
-        );
-        let pytest_import_unshadowed = import_path_admission.admitted() && no_local_pytest;
+        let pytest_import_unshadowed = import_path_admission.admitted()
+            && import_identity::external_module_unshadowed(
+                &options.root,
+                &import_roots,
+                extension_names.as_ref(),
+                Path::new("pytest.py"),
+            );
         let import_shadow_for = |file: &Path| {
             shadowed_import
                 || module_value::extension_beside(&options.root, file)
@@ -2596,7 +2596,7 @@ impl PythonAdapter {
             if module_import_unshadowed {
                 unshadowed_modules.insert(changed.path.clone());
             }
-            if no_local_pytest
+            if pytest_import_unshadowed
                 && !unchecked_bytecode
                 && !module_value::extension_beside(&options.root, &changed.path)
                 && !module_value::compiled_package_shadow(
@@ -2614,6 +2614,7 @@ impl PythonAdapter {
                     &import_roots,
                 )
                 && !import_identity::another_module_writes(&changed.path, &workspace_read.sources)
+                && !import_identity::imports_rerouted(&changed.path, &workspace_read.sources)
             {
                 answered_modules.insert(changed.path.clone());
             }

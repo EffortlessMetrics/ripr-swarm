@@ -196,7 +196,9 @@ pub(super) fn another_module_answers(
                 let own_package = initializer == file || file.starts_with(&directory);
                 // A package directory answers before a file beside it.
                 let beside = source != file && !(own_package && exists(initializer.clone()));
-                (beside && exists(source)) || (!own_package && exists(initializer))
+                let compiled = |path: &Path| exists(path.with_extension("pyc"));
+                (beside && (compiled(&source) || exists(source)))
+                    || (!own_package && (compiled(&initializer) || exists(initializer)))
             })
         })
     });
@@ -222,7 +224,7 @@ fn module_name(file: &Path) -> Option<&str> {
 }
 
 /// Words that write an attribute or a namespace of another module's objects.
-const OUTSIDE_WRITERS: [&str; 9] = [
+const OUTSIDE_WRITERS: [&str; 12] = [
     "setattr",
     "delattr",
     "__setattr__",
@@ -232,7 +234,63 @@ const OUTSIDE_WRITERS: [&str; 9] = [
     "__dict__",
     "vars",
     "exec",
+    "get_objects",
+    "get_referrers",
+    "get_referents",
 ];
+
+/// Whether a file is production code: neither a test file nor `conftest.py`.
+fn is_production(path: &Path) -> bool {
+    !super::is_test_file(path) && path.file_name().is_none_or(|own| own != "conftest.py")
+}
+
+/// Whether some workspace file changes how Python finds modules, so that an
+/// import of `file`'s module may load something no scan of paths shows: an
+/// import hook, a package that extends its `__path__`, a site directory, an
+/// archive or a file of the module's name put on `sys.path`, or a
+/// `sys.modules` entry under a name production code builds.
+pub(super) fn imports_rerouted(file: &Path, sources: &HashMap<PathBuf, String>) -> bool {
+    let twin = || {
+        sources.keys().any(|path| {
+            path != file && module_name(path).is_some() && module_name(path) == module_name(file)
+        })
+    };
+    sources.iter().any(|(path, source)| {
+        ["meta_path", "path_hooks", "__path__", "addsitedir"]
+            .iter()
+            .any(|word| mentions_identifier(source, word))
+            || (is_production(path) && mentions_identifier(source, "f_globals"))
+            || (is_production(path) && stores_built_module_name(source))
+            || (mentions_identifier(source, "sys")
+                && mentions_identifier(source, "path")
+                && ([".zip", ".whl", ".egg"]
+                    .iter()
+                    .any(|end| source.contains(end))
+                    || twin()))
+    })
+}
+
+/// Whether `source` stores into `modules[...]` under a key that is neither a
+/// plain text nor its own `__name__`.
+fn stores_built_module_name(source: &str) -> bool {
+    source.match_indices("modules[").any(|(at, opening)| {
+        let rest = &source[at + opening.len()..];
+        let line = rest.lines().next().unwrap_or_default();
+        let Some((key, after)) = line.split_once(']') else {
+            return true;
+        };
+        let after = after.trim_start();
+        let stored = after.starts_with('=') && !after.starts_with("==");
+        let key = key.trim();
+        let plain = key == "__name__"
+            || ['"', '\''].iter().any(|quote| {
+                key.strip_prefix(*quote)
+                    .and_then(|key| key.strip_suffix(*quote))
+                    .is_some_and(|key| !key.contains(*quote))
+            });
+        stored && !plain
+    })
+}
 
 /// Whether a production file that spells the module's name can write into the
 /// module or its classes without an assignment that names the attribute
@@ -245,8 +303,7 @@ pub(super) fn another_module_writes(file: &Path, sources: &HashMap<PathBuf, Stri
     };
     sources.iter().any(|(path, source)| {
         path != file
-            && !super::is_test_file(path)
-            && path.file_name().is_none_or(|own| own != "conftest.py")
+            && is_production(path)
             && source.contains(name)
             && OUTSIDE_WRITERS
                 .iter()
