@@ -68,6 +68,9 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+mod owner_call_names_tests;
+
 mod after_guards;
 mod chained_comparison;
 mod guarded_rebinding;
@@ -4162,9 +4165,6 @@ mod literals_equal_tests;
 
 #[cfg(test)]
 mod call_line_text_tests;
-
-#[cfg(test)]
-mod owner_call_names_tests;
 
 /// The seed line without a trailing `#` comment. A `#` inside a quoted
 /// string (the `float("-inf")` seed) is not a comment.
