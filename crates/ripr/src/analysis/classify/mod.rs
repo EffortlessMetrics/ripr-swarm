@@ -390,7 +390,7 @@ pub(in crate::analysis) use reveal::{
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
 };
-pub(in crate::analysis) use reveal::{LineReach, line_reach};
+pub(in crate::analysis) use reveal::{LineReach, callee_for_function, line_reach};
 pub(in crate::analysis) use reveal::{
     MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
     owner_returns_record, predicate_initialized_field,

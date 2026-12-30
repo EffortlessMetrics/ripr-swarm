@@ -1192,6 +1192,13 @@ fn gap_evidence_core(
     // producer named exactly one removed line, as in check JSON.
     if let (Some(base_line), Some(object)) = (finding.base_line, core.as_object_mut()) {
         object.insert("base_line".to_string(), Value::from(base_line));
+        // #18014: the old path, when the diff renamed the file.
+        if let Some(base_file) = &finding.base_file {
+            object.insert(
+                "base_file".to_string(),
+                Value::from(crate::analysis::stable_source_path_text(base_file)),
+            );
+        }
     }
     // #20438: a preview-language finding carries the grade `ripr check --format
     // json` reports for it, under the same names, so an agent never reads
@@ -1575,6 +1582,7 @@ pub(crate) fn test_finding() -> Result<Finding, String> {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     })
 }
 

@@ -17049,6 +17049,7 @@ fn classify_resolved_owner_once(
         // Resolved above, before the probe moved into the finding (#3281).
         source_currentness,
         base_line: None,
+        base_file: None,
     })
 }
 
