@@ -26,8 +26,11 @@ fn all_is_a_gap_free_ordinal_sequence() {
 fn wrapper_error_binding_gloss_has_no_whitespace_runs() {
     let gloss = StaticLimitKind::WrapperErrorBindingUnresolved.describe();
     assert!(!gloss.contains("  "), "{gloss}");
+    assert!(gloss.contains("with `map_err`, so which error"), "{gloss}");
+    // #20280: the gloss covers every `map_err` conversion, so it names no
+    // boxing or `Into` call that the changed line may not contain.
     assert!(
-        gloss.contains("boxed wrapper (`map_err(Into::into)`), so"),
+        !gloss.contains("boxed") && !gloss.contains("Into"),
         "{gloss}"
     );
 }

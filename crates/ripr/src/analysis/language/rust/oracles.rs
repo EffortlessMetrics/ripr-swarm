@@ -540,16 +540,29 @@ pub(super) fn apply_wrapper_error_binding_limit(
     }
 
     finding.static_limit_kind = Some(StaticLimitKind::WrapperErrorBindingUnresolved);
+    // #20280: the wording follows the conversion. A closure that builds an
+    // enum variant is not a boxed `Into` conversion and is not described as
+    // one.
+    let boxed = crate::analysis::classify::wrapper_conversion_is_boxed(&probe.expression);
     if literal_only_unrevealed {
-        finding.recommended_next_step =
-            Some(crate::analysis::classify::WRAPPER_ERROR_BINDING_NEXT_STEP.to_string());
+        finding.recommended_next_step = Some(
+            crate::analysis::classify::wrapper_error_binding_next_step(&probe.expression)
+                .to_string(),
+        );
     }
-    finding.evidence.push(
-        "limitation_last_established_edge: changed wrapper conversion maps the converted callee's error into the boxed error channel".to_string(),
-    );
-    finding.evidence.push(
-        "limitation_first_unresolved_edge: whether `Into`/`From` through `Box<dyn Error>` carries the callee's error variant to the wrapper's callers".to_string(),
-    );
+    let (last_established, first_unresolved) = if boxed {
+        (
+            "limitation_last_established_edge: changed wrapper conversion maps the converted callee's error into the boxed error channel",
+            "limitation_first_unresolved_edge: whether `Into`/`From` through `Box<dyn Error>` carries the callee's error variant to the wrapper's callers",
+        )
+    } else {
+        (
+            "limitation_last_established_edge: changed `map_err` conversion replaces the converted callee's error with the value its argument returns",
+            "limitation_first_unresolved_edge: which error value that argument hands to the wrapper's callers for the callee error a related test triggers",
+        )
+    };
+    finding.evidence.push(last_established.to_string());
+    finding.evidence.push(first_unresolved.to_string());
     finding
         .evidence
         .push("limitation_analyzer_route: analysis/wrapper-error-binding".to_string());

@@ -853,10 +853,10 @@ impl StaticLimitKind {
                  limitation, not a reach, receipt, or coverage claim."
             }
             StaticLimitKind::WrapperErrorBindingUnresolved => {
-                "The changed line converts a callee's error through a boxed wrapper \
-                 (`map_err(Into::into)`), so whether the wrapper faithfully carries the \
-                 callee's error variant is not statically established; ripr cannot credit \
-                 a downcast witness to this conversion."
+                "The changed line converts a callee's error with `map_err`, so which error \
+                 value the caller receives for the callee's error is not statically \
+                 established; ripr cannot credit an existing error assertion to this \
+                 conversion."
             }
             StaticLimitKind::PythonTransitiveReachUnresolved => {
                 "A Python test may reach this change through another method on the owner's \

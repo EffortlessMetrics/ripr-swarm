@@ -762,6 +762,51 @@ let _ = (result, note, raw);"##,
     assert!(finding.evidence.is_empty());
 }
 
+/// #20280: a `map_err` that builds an enum variant gets the same limitation
+/// without the boxed-conversion wording, in the evidence and the next step.
+#[test]
+fn wrapper_error_binding_limit_words_follow_the_conversion() {
+    for (expression, boxed) in [
+        ("try_parse(raw).map_err(Into::into)", true),
+        ("try_parse(raw).map_err(|error| error.into())", true),
+        ("try_parse(raw).map_err(Box::new)", true),
+        ("try_parse(raw).map_err(From::from)", true),
+        ("try_parse(raw).map_err(ParseError::from)", false),
+        (
+            "raw.parse::<u32>().map_err(|_| AmountError::NotANumber)",
+            false,
+        ),
+        ("read(path).map_err(AmountError::Io)", false),
+    ] {
+        let mut finding = reachable_unrevealed_finding_with_related_test("wraps", "tests/it.rs", 4);
+        finding.probe.family = ProbeFamily::ErrorPath;
+        finding.probe.expression = expression.to_string();
+        let probe = finding.probe.clone();
+        apply_wrapper_error_binding_limit(&mut finding, &probe, true);
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::WrapperErrorBindingUnresolved),
+            "{expression}"
+        );
+        let words = format!(
+            "{} {}",
+            finding.evidence.join(" "),
+            finding.recommended_next_step.as_deref().unwrap_or_default()
+        );
+        for boxed_word in ["boxed", "Box<dyn Error>", "`Into`", "downcast"] {
+            assert_eq!(
+                words.contains(boxed_word),
+                boxed,
+                "{expression}: {boxed_word}"
+            );
+        }
+        assert!(
+            words.contains("wrapper_error_binding_unresolved"),
+            "{expression}"
+        );
+    }
+}
+
 #[test]
 fn wrapper_error_binding_limit_names_map_err_error_and_return_families_only() {
     let mut finding = reachable_unrevealed_finding_with_related_test("wraps", "tests/it.rs", 4);

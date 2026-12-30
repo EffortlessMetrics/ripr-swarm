@@ -406,6 +406,40 @@ fn contains_macro_invocation(expression: &str) -> bool {
 /// already contain.
 pub(in crate::analysis) const WRAPPER_ERROR_BINDING_NEXT_STEP: &str = "Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish that this boxed wrapper conversion carries the callee's error variant, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling.";
 
+/// #20280: the same limitation for a `map_err` whose argument does not go
+/// through `Into`/`From` or a `Box`, for example a closure that builds an
+/// enum variant. The boxed wording would describe code that is not there.
+pub(in crate::analysis) const WRAPPER_ERROR_VALUE_NEXT_STEP: &str = "Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish which error value this `map_err` conversion hands to the caller, so an existing exact error assertion is not statically creditable. Verify via real mutation testing or deeper conversion modeling.";
+
+/// Whether a wrapper error seam converts through a generic `Into`/`From` or
+/// a `Box` (`map_err(Into::into)`, `map_err(|e| e.into())`,
+/// `map_err(Box::new)`), as opposed to naming the caller's error value
+/// (`map_err(|_| E::Variant)`, `map_err(E::from)`). Only the
+/// wording of the limitation depends on this; the limitation itself and
+/// the finding's class do not.
+pub(in crate::analysis) fn wrapper_conversion_is_boxed(expression: &str) -> bool {
+    let compact: String = expression
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    let Some(at) = compact.rfind(".map_err(") else {
+        return false;
+    };
+    let argument = compact.get(at..).unwrap_or_default();
+    ["Into::into", ".into()", "From::from", "Box::", "Box<"]
+        .iter()
+        .any(|spelling| argument.contains(spelling))
+}
+
+/// The typed next step for a wrapper error seam, worded for its conversion.
+pub(in crate::analysis) fn wrapper_error_binding_next_step(expression: &str) -> &'static str {
+    if wrapper_conversion_is_boxed(expression) {
+        WRAPPER_ERROR_BINDING_NEXT_STEP
+    } else {
+        WRAPPER_ERROR_VALUE_NEXT_STEP
+    }
+}
+
 pub(in crate::analysis) fn recommended_next_step(
     probe: &Probe,
     class: &ExposureClass,
@@ -459,7 +493,7 @@ pub(in crate::analysis) fn recommended_next_step_with_boundary(
                 // what static analysis cannot establish; discriminating this
                 // seam needs real mutation testing or deeper conversion
                 // modeling (Into/From through Box).
-                WRAPPER_ERROR_BINDING_NEXT_STEP
+                wrapper_error_binding_next_step(&probe.expression)
             } else if matches!(probe.family, ProbeFamily::ReturnValue)
                 && super::exact_error_variant(&probe.expression).is_some()
             {
