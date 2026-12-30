@@ -2760,7 +2760,7 @@ pub(super) fn classes_with_imported_bases(
     let scope = ScopeClasses::of(statements);
     let mut assumed = super::project_case_bases::AssumedCases::default();
     let mut classes = Vec::new();
-    for (&name, _) in &scope.defs {
+    for &name in scope.defs.keys() {
         let family: Vec<&ast::StmtClassDef> = scope
             .ancestors_or_self(name)
             .iter()
