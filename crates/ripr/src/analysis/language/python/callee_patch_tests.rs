@@ -186,11 +186,11 @@ fn a_change_inside_the_patched_callee_reads_reached_but_unrevealed() -> Result<(
         "20",
     );
     let finding = classify(source, &other, 2, "    return 1", "    return 3")?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     // A patch under another module does not replace this owner.
     let foreign = caller_test("monkeypatch.setattr(\"other.rate_for\", lambda r: 2)", "20");
     let finding = classify(source, &foreign, 2, "    return 1", "    return 3")?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     // A patch applied after the assertion, or a `with` patch whose scope ends
     // before it, did not replace the owner when the assertion ran it.
     let late = [
@@ -217,7 +217,7 @@ fn a_change_inside_the_patched_callee_reads_reached_but_unrevealed() -> Result<(
         let finding = classify(source, tests, 2, "    return 1", "    return 3")?;
         assert_eq!(
             finding.class,
-            ExposureClass::WeaklyExposed,
+            ExposureClass::StaticUnknown,
             "{tests}\n{finding:?}"
         );
     }

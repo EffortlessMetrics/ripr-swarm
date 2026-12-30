@@ -1,0 +1,2 @@
+crates/ripr/tests/typescript_error_path_advice.rs|Command::new|1|typescript-error-path-advice|#21337: runs `node` on a generated scratch module to show that the AVA test text these cases use binds `t` and executes; no shell, network or user-repository access.
+crates/ripr/tests/typescript_error_path_advice.rs|use std::process::Command|1|typescript-error-path-advice|#21337: imports Command only for the bounded node invocation described above.

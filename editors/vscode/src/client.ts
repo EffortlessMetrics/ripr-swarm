@@ -26,7 +26,7 @@ import {
   windowsBatchShimCommandLine
 } from './serverResolver';
 import { PROBE_STDERR_LIMIT, windowsShellArguments } from './lspCompatibility';
-import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
+import { setupFilePath, hasUnsafeShellMetacharacter, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
 import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems, ANALYZABLE_PROJECT_MARKERS, NESTED_PROJECT_MARKER_MAX_DEPTH } from './workspaceHelpers';
 import type { WorkspaceRootPickItem } from './workspaceHelpers';
 import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatusDeliveryBudgetLines } from './statusRender';
@@ -50,6 +50,7 @@ import {
   firstPrRegenerationGuidance,
   firstPrTopRepairableGapLines,
   firstPrBlockedPacketLines,
+  firstPrManualReviewLines,
   firstPrSuppressedMessage,
   firstPrHasRepairPacket,
   firstPrPacketAllowsSummary,
@@ -4066,6 +4067,8 @@ function firstPrPacketStatusLines(
       ];
     case 'blocked':
       return firstPrBlockedPacketLines(packet);
+    case 'manualReview':
+      return firstPrManualReviewLines(packet);
     case 'found':
       return [
         `First PR packet: found; ${packet.relativePath} is advisory.`,
