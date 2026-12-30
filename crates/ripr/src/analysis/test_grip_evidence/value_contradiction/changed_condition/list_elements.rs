@@ -5,9 +5,8 @@
 //! The condition reads one element, so it is judged at each element that the
 //! call's list spells, and the answers are combined as the function does.
 
-use super::super::{assertion_operands, equality_assertion_shape, let_initializer};
-use super::{ChangedCondition, owner_calls};
-use crate::analysis::extract::mask_comments_and_strings;
+use super::super::operand_change::a_known_result_shows_change;
+use super::{ChangedCondition, INTEGER_SUFFIXES};
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -32,27 +31,26 @@ enum Outcome {
 }
 
 impl Outcome {
-    fn differs(self, new: &[bool], old: &[bool]) -> bool {
-        let number = |answers: &[bool]| answers.iter().filter(|accepted| **accepted).count();
+    /// What the function returns, as source text, when the condition accepts
+    /// the `accepted` ones of its elements. `ty` is its return type.
+    fn result(self, accepted: &[bool], ty: &str, kept: impl Fn(usize) -> String) -> String {
+        let count = accepted.iter().filter(|accepted| **accepted).count();
         match self {
-            Self::Number | Self::List => number(new) != number(old),
-            Self::Any => new.contains(&true) != old.contains(&true),
-            Self::All => new.contains(&false) != old.contains(&false),
-            Self::First => {
-                let first = |answers: &[bool]| answers.iter().position(|accepted| *accepted);
-                first(new) != first(old)
+            Self::Number if INTEGER_SUFFIXES.contains(&ty) => format!("{count}{ty}"),
+            Self::Number => count.to_string(),
+            Self::List => {
+                let kept = (0..accepted.len())
+                    .filter(|at| accepted.get(*at) == Some(&true))
+                    .map(kept)
+                    .collect::<Vec<_>>();
+                format!("vec![{}]", kept.join(", "))
             }
-        }
-    }
-
-    /// The methods that leave a difference in the result visible, when a test
-    /// may read only a part of the result: `f(&[6, 5])[0]` is 6 for `[6]` and
-    /// for `[6, 5]`. `None` when an assertion on the call reads all of it.
-    fn whole_reads(self) -> Option<&'static [&'static str]> {
-        match self {
-            Self::List => Some(&[".len()"]),
-            Self::First => Some(&[".unwrap()"]),
-            Self::Number | Self::Any | Self::All => None,
+            Self::Any => (count > 0).to_string(),
+            Self::All => (count == accepted.len()).to_string(),
+            Self::First => accepted
+                .iter()
+                .position(|accepted| *accepted)
+                .map_or_else(|| "None".to_string(), |at| format!("Some({at}usize)")),
         }
     }
 }
@@ -63,26 +61,25 @@ struct ElementCondition {
     element: String,
     condition: TextRange,
     outcome: Outcome,
+    /// Whether a list holds the accepted elements themselves.
+    keeps_elements: bool,
 }
 
 /// Whether `current` and `baseline`, which differ only in that condition,
-/// return different values for the `arguments` that `test` passes, in a row of
-/// a table. `None` when either is another kind of function or anything is not
+/// return values that an assertion of `test` on the call with `arguments` tells
+/// apart, in a row of a table: `f(&[6, 5])[0]` is 6 for `[6]` and `[6, 5]`.
+/// `None` when either is another kind of function or anything is not
 /// read.
 pub(super) fn separates_at(
     name: &str,
     (current, baseline): (&str, &str),
     test: &TestSummary,
-    arguments: &[String],
+    (arguments, by_path): (&[String], bool),
+    rebind_a_read_name: &dyn Fn(bool) -> bool,
     index: Option<&RustIndex>,
     constant: &dyn Fn(&str) -> Option<String>,
 ) -> Option<bool> {
     let (new, old) = (read(current)?, read(baseline)?);
-    if let Some(reads) = new.outcome.whole_reads()
-        && !compares_whole_result(test, name, arguments, reads)
-    {
-        return None;
-    }
     let around = |text: &str, condition: TextRange| {
         let before = text.get(..usize::from(condition.start()))?;
         let after = text.get(usize::from(condition.end())..)?;
@@ -99,88 +96,43 @@ pub(super) fn separates_at(
     let (new_condition, old_condition) = (of_element(current, &new)?, of_element(baseline, &old)?);
     let (position, owner) = with_element_parameter(current, &new)?;
     let change = ChangedCondition::over(&owner, (&new_condition, &old_condition), index, constant)?;
+    let ty = owner_of(current)?
+        .ret_type()?
+        .ty()?
+        .syntax()
+        .text()
+        .to_string();
     let mut separates = false;
     for run in super::runs_of(test, arguments)? {
         let mut answers = (Vec::new(), Vec::new());
-        for element in elements_of(run.get(position)?)? {
+        let elements = elements_of(run.get(position)?)?;
+        for element in &elements {
             let mut with_element = run.clone();
-            with_element.push(element);
+            with_element.push(element.clone());
             let (new, old) = change.answers(&with_element)?;
             answers.0.push(new);
             answers.1.push(old);
         }
-        separates |= new.outcome.differs(&answers.0, &answers.1);
+        // Where the list holds something else, only its length is known.
+        let shows = |known: bool| {
+            let kept = |at: usize| match elements.get(at) {
+                Some(element) if known => element.clone(),
+                _ => "()".to_string(),
+            };
+            let results =
+                [&answers.0, &answers.1].map(|accepted| new.outcome.result(accepted, &ty, kept));
+            let [current, baseline] = &results;
+            a_known_result_shows_change(
+                name,
+                (current, baseline),
+                test,
+                (arguments, by_path),
+                rebind_a_read_name,
+            )
+        };
+        separates |= shows(false) || (new.keeps_elements && shows(true));
     }
     Some(separates)
-}
-
-/// Whether an equality of `test` compares all that the call of `name` with
-/// these `arguments` returned, itself or in a local that is not `mut`, or what
-/// one of `reads` gives of it. An index, `first()`, `is_empty()` or a further
-/// chain may read a part that both versions share.
-fn compares_whole_result(
-    test: &TestSummary,
-    name: &str,
-    arguments: &[String],
-    reads: &[&str],
-) -> bool {
-    let body = test.body.as_str();
-    test.assertions.iter().any(|assertion| {
-        let text = assertion.text.as_str();
-        if equality_assertion_shape(text).is_some_and(|(inequality, _)| inequality) {
-            return false;
-        }
-        assertion_operands(text, body).iter().any(|operand| {
-            let written = operand.text.trim().trim_start_matches('&').trim();
-            let whole = reads
-                .iter()
-                .find_map(|read| written.strip_suffix(read))
-                .unwrap_or(written)
-                .trim();
-            let local = operand.binding.as_deref().unwrap_or(whole);
-            if binds_mutably(body, local) {
-                return false;
-            }
-            let bound = let_initializer(body, whole, text);
-            is_call_with(bound.as_deref().unwrap_or(whole), name, arguments)
-        })
-    })
-}
-
-/// Whether `body` declares `local` as `mut`, so that it may have changed since.
-fn binds_mutably(body: &str, local: &str) -> bool {
-    mask_comments_and_strings(body)
-        .split("mut ")
-        .skip(1)
-        .any(|after| {
-            after.trim_start().strip_prefix(local).is_some_and(|rest| {
-                !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            })
-        })
-}
-
-/// Whether `written` is one call of `name` with `arguments`, a path before the
-/// name aside.
-fn is_call_with(written: &str, name: &str, arguments: &[String]) -> bool {
-    let written = written.trim();
-    let Some(calls) = owner_calls(written, name) else {
-        return false;
-    };
-    let [(_, read)] = calls.as_slice() else {
-        return false;
-    };
-    let Some((path, call)) = written
-        .find(&format!("{name}("))
-        .and_then(|at| written.split_at_checked(at))
-    else {
-        return false;
-    };
-    read == arguments
-        && path
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
-        && super::super::super::delimited_contents_at(call, name.len())
-            .is_some_and(|inside| name.len() + inside.len() + 2 == call.len())
 }
 
 /// The local that `function` returns when it is one loop that counts or
@@ -255,6 +207,7 @@ fn read_chain(tail: &ast::Expr) -> Option<ElementCondition> {
         element: element_name(&parameter.pat()?)?,
         condition: closure.body()?.syntax().text_range(),
         outcome,
+        keeps_elements: false,
     })
 }
 
@@ -306,11 +259,17 @@ fn read_loop(statements: &[ast::Stmt], tail: &ast::Expr) -> Option<ElementCondit
         }
         _ => return None,
     };
+    let element = element_name(&repeated.pat()?)?;
+    let pushed = compact(accepted.syntax());
+    let keeps_elements = [format!("({element})"), format!("(*{element})")]
+        .iter()
+        .any(|kept| pushed == format!("{tail}.push{kept}"));
     Some(ElementCondition {
         list: iterated_list(&repeated.iterable()?)?,
-        element: element_name(&repeated.pat()?)?,
+        element,
         condition: branch.condition()?.syntax().text_range(),
         outcome,
+        keeps_elements,
     })
 }
 

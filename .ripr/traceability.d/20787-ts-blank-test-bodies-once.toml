@@ -1,0 +1,11 @@
+# #20787: a TypeScript test file's text outside its test bodies is derived
+# once per file and body set, so many tests of one changed function in one
+# file no longer cost tests x tests x file size.
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_many_tests_one_file.rs::many_tests_of_the_changed_function_in_one_file_stay_fast",
+  "crates/ripr/src/analysis/language/typescript/classifier/blanked_bodies/tests.rs::bodies_are_blanked_once_and_shared",
+  "crates/ripr/src/analysis/language/typescript/classifier/blanked_bodies/tests.rs::a_body_that_is_not_unique_refuses",
+  "crates/ripr/src/analysis/language/typescript/classifier/blanked_bodies/tests.rs::a_changed_text_or_body_set_is_not_served_from_the_cache",
+]

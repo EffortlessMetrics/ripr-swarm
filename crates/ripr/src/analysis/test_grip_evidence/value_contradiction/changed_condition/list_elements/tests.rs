@@ -3,23 +3,26 @@ use super::{
 };
 
 #[test]
-fn an_outcome_compares_what_the_function_returns() {
-    let (one, other, none, both) = ([true, false], [false, true], [false, false], [true, true]);
-    for (outcome, new, old, differs) in [
-        (Outcome::Number, one, both, true),
-        // One element each, so a count of them is the same.
-        (Outcome::Number, one, other, false),
-        (Outcome::List, one, both, true),
-        (Outcome::List, one, none, true),
-        (Outcome::Any, one, none, true),
-        (Outcome::Any, one, both, false),
-        (Outcome::All, one, both, true),
-        (Outcome::All, one, none, false),
-        (Outcome::First, one, other, true),
-        (Outcome::First, one, both, false),
-        (Outcome::First, one, none, true),
+fn an_outcome_spells_what_the_function_returns() {
+    let kept = |at: usize| format!("v{at}");
+    for (outcome, ty, accepted, result) in [
+        (Outcome::Number, "usize", [true, false], "1usize"),
+        (Outcome::Number, "Count", [true, true], "2"),
+        (Outcome::List, "Vec<i32>", [false, true], "vec![v1]"),
+        (Outcome::List, "Vec<i32>", [false, false], "vec![]"),
+        (Outcome::Any, "bool", [false, true], "true"),
+        (Outcome::Any, "bool", [false, false], "false"),
+        (Outcome::All, "bool", [false, true], "false"),
+        (Outcome::All, "bool", [true, true], "true"),
+        (
+            Outcome::First,
+            "Option<usize>",
+            [false, true],
+            "Some(1usize)",
+        ),
+        (Outcome::First, "Option<usize>", [false, false], "None"),
     ] {
-        assert_eq!(outcome.differs(&new, &old), differs, "{new:?} {old:?}");
+        assert_eq!(outcome.result(&accepted, ty, kept), result, "{accepted:?}");
     }
 }
 

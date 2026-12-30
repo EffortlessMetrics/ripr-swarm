@@ -4,7 +4,7 @@
 //! that masks every method call, or credits every one, fails one of the lists.
 
 use super::{
-    Operand, OperandFiles, asserted_operand_hides_change, integer, method_value,
+    Operand, OperandFiles, asserted_operand_hides_change, integer, method_value, parse_operand,
     rebinds_a_read_name,
 };
 use crate::analysis::facts::FunctionSummary;
@@ -301,4 +301,28 @@ fn methods_hold_their_results_to_the_receivers_type() {
         Some(int(-1, "i8"))
     );
     assert_eq!(integer(5_000_000_000, Some("usize")), None);
+}
+
+/// A custom assertion macro, or a test that is being typed, can leave text
+/// after an operand's first expression.
+#[test]
+fn text_after_an_operand_is_no_operand() -> Result<(), String> {
+    for text in ["1 => 2", "1 \"note\"", "paid; 1", "paid)", ""] {
+        assert!(parse_operand(text).is_none(), "{text}");
+    }
+    let deep = format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000));
+    assert!(parse_operand(&deep).is_none());
+    assert_eq!(
+        parse_operand(" (paid.min(1)) ").map(|expr| expr.to_string()),
+        Some("paid.min(1)".to_owned())
+    );
+    assert!(!hides(
+        &["inner", "checkout"],
+        "assert_eq!(checkout(50).min(1) => 1);"
+    )?);
+    assert!(hides(
+        &["inner", "checkout"],
+        "assert_eq!(checkout(50).min(1), 1);"
+    )?);
+    Ok(())
 }

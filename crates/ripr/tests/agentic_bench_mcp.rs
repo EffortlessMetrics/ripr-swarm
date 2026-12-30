@@ -484,6 +484,28 @@ impl McpSession {
 
 /// A successful tool envelope: no protocol error, `isError: false`, and a
 /// structured document. Returns the structured document.
+/// The stored transaction packet equals the `prepare_repair` answer apart
+/// from the durable start, which prepare reads on every call and the stored
+/// packet never holds (#20435): the stored packet says to call prepare again.
+fn stored_packet_matches_prepare(stored: &Value, prepare: &Value) -> bool {
+    let without_live_route = |document: &Value| {
+        let mut document = document.clone();
+        if let Some(fields) = document.as_object_mut() {
+            fields.remove("command_route_limitation");
+        }
+        if let Some(next) = document.get_mut("next").and_then(Value::as_object_mut) {
+            next.remove("cli_repair_route");
+        }
+        document
+    };
+    let stored_says_ask_again = stored["command_route_limitation"]
+        .as_str()
+        .is_some_and(|text| text.contains("Call ripr_prepare_repair again"));
+    stored_says_ask_again
+        && stored.pointer("/next/cli_repair_route").is_none()
+        && without_live_route(stored) == without_live_route(prepare)
+}
+
 fn tool_success<'a>(reply: &'a Value, context: &str) -> Result<&'a Value, String> {
     if let Some(error) = reply.get("error") {
         return Err(format!("{context}: expected a tool result, got {error}"));
@@ -1251,7 +1273,10 @@ fn b2_mcp_happy_path_journey() -> Result<(), String> {
         if as_str(&attempt_doc, "/state", "b2 get_repair_attempt")? != "awaiting_edit" {
             return Err(format!("b2 get_repair_attempt: wrong state: {attempt_doc}"));
         }
-        if at(&attempt_doc, "/packet", "b2 get_repair_attempt")? != &first {
+        if !stored_packet_matches_prepare(
+            at(&attempt_doc, "/packet", "b2 get_repair_attempt")?,
+            &first,
+        ) {
             return Err(
                 "b2 get_repair_attempt: packet differs from the prepare document".to_string(),
             );
@@ -1497,7 +1522,10 @@ fn b4_mcp_rust_canonical_gap_reaches_the_repair_transaction() -> Result<(), Stri
     if as_str(&attempt_doc, "/state", "b4 get_repair_attempt")? != "awaiting_edit" {
         return Err(format!("b4 get_repair_attempt: wrong state: {attempt_doc}"));
     }
-    if at(&attempt_doc, "/packet", "b4 get_repair_attempt")? != &first {
+    if !stored_packet_matches_prepare(
+        at(&attempt_doc, "/packet", "b4 get_repair_attempt")?,
+        &first,
+    ) {
         return Err("b4 get_repair_attempt: packet differs from the prepare document".to_string());
     }
     let reply = session.call(
