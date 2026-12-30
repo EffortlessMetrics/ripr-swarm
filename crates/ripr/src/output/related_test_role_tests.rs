@@ -347,6 +347,14 @@ const MISS_CLOSURE_ALLOWLIST: &[(&str, &str)] = &[
         "analysis/classify/decision.rs",
         "test.miss != Some(RelatedTestMiss::MissingExactAssertion)",
     ),
+    // #20742: once the verdict is fixed, the error-path next step names a
+    // related test that already compares the exact error, instead of asking
+    // for one. A row whose assertion was refused is not named. It picks words
+    // for the step; reach and oracle credit are decided before it.
+    (
+        "analysis/classify/decision.rs",
+        "test.miss == Some(RelatedTestMiss::ObservationUnconfirmed) && test.oracle_kind == OracleKind::ExactErrorVariant",
+    ),
     // Producer: the annotation pass selects not-yet-annotated rows to write
     // their miss; it never decides decision eligibility.
     (
