@@ -1731,7 +1731,11 @@ general combinator, callback or mutation adequacy.
    library file that names the callee or globs, unless its path is rooted
    at `crate`, `self` or `super` and passes only through modules the
    library declares that no `use` or `extern crate` in it also binds,
-   checked for every path inside a brace group
+   checked for every path inside a brace group. A path that starts at a
+   module its own scope declares without a `cfg` (`mod file; pub use
+   file::free;`) reads as `self::file::free`, since that module comes
+   before an outside crate of the name; in edition 2015 only at the top
+   level of the crate root (#22613). Alias paths
    (`use fastscore as fs; pub use self::fs::score;` and
    `pub use self::{fs::score};` are refused, even beside an unrelated
    `mod fs`); a library `const` or `static` of that name; an `include!` in

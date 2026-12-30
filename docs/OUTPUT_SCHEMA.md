@@ -12251,7 +12251,15 @@ Field contract:
   Markdown scope line say so, and the run receipt stays `complete` with a
   `review_guidance_budget_partial` limitation and a non-claim. Baseline diff
   reads a nonzero `budget_stopped_seams` like `unevaluated_seams`. This makes the report useful on large repos without representing the
-  scoped review as full-repo evidence. `run_receipt.reusable_cache_identity` is a string only when the
+  scoped review as full-repo evidence. `run_receipt.analyzer_version` (additive,
+  optional on schema `0.1`, #21666) records the producing build identity (the
+  same stamp as `gate-decision.subject.analyzer_version`). Absent on documents
+  written before #21666; `ripr gate evaluate` warns and does not trust
+  build-sensitive `analysis_scope` statements such as
+  `cap_omitted_seams_may_include_changed_lines: false` when it is missing or
+  differs from the evaluating binary. Consumers such as `ripr first-action`
+  treat a terminal receipt without `analyzer_version` as incomplete and answer
+  `stale`; regenerate the guidance with the current ripr build. `run_receipt.reusable_cache_identity` is a string only when the
   tracked files the run read are the `head_sha` commit; otherwise it is `null`
   and the receipt carries a `worktree_differs_from_head` (uncommitted tracked
   edit, or a checkout of another commit) or `worktree_head_unverified`
@@ -18481,7 +18489,8 @@ Field contract:
   `agent-verify-boundary-fixture`, `agent-receipt-boundary-fixture`,
   `repo-exposure-latency`, `lsp-cockpit`, `github-workflow-defaults`,
   `vsix-packaging-path`, `extension-version-match`, `init-pin-version`,
-  `init-generator-self-pin`, or `known-limits-docs`.
+  `init-generator-self-pin`, `known-limits-docs`, or `dependency-receipt`
+  (every file named by the dependency receipt still has its recorded digest).
 - `checks[].status` - `pass`, `warn`, `fail`, or `not_run`.
 - `checks[].required` - `true` for checks that must pass in the normal local
   readiness run. Release-only package and publish dry-run checks can be
@@ -20007,9 +20016,15 @@ Field contract:
   attempt terminally") naming the allowed paths. The same warning appears in
   the before phase's TTY narration, so a piped agent and a human both learn
   the cage before violating it terminally.
-- `packets[].suggested_test_command` — an advisory Cargo test-name filter for
-  the recommended test. It is emitted only for `write_targeted_test` packets
-  and is not expected to select a test until the agent writes the named test.
+- `packets[].suggested_test_command` — an advisory Cargo test command for the
+  recommended test. In root-bound packets (`agent packet` and `agent repair
+  --phase before`) it is `cargo test --manifest-path <package>/Cargo.toml
+  <filter>` (plus `-p <package>` when the root package is outside
+  `default-members`) when an owning package manifest can be read, or bare
+  `cargo test <filter>` when it cannot. Portable packets keep the rootless
+  `cargo test <filter>` form. It is emitted only for `write_targeted_test`
+  packets and is not expected to select a test until the agent writes the
+  named test.
 - `packets[].suggested_test_command_status` — the explicit value
   `runnable_after_the_suggested_test_exists`; this prevents consumers from
   presenting the proposed filter as an already-executed proof command.

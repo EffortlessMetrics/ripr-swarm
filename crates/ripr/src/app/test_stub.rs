@@ -1840,7 +1840,11 @@ fn return_value_direct_at_probe_line(
         ExpectedSink::ReturnValue,
         &crlf_pairs,
     );
-    let outcome = rust_test_stub(&seam, None, source, Some(root));
+    let outcome = if analysis::line_is_help_text(source, line) {
+        Err(TestStubRefusal::HelpText)
+    } else {
+        rust_test_stub(&seam, None, source, Some(root))
+    };
     Some(TestStubResolution {
         seam_id: seam.id().as_str().to_string(),
         owner: seam.owner().to_string(),
@@ -2482,7 +2486,13 @@ fn is_predominantly_crlf(file: &str) -> bool {
 /// read (oversized, not a regular file, unreadable) ends it with `None`, so a
 /// parent package is never named for a member it does not own.
 pub(crate) fn package_manifest_for(root: &Path, stub: &RustTestStub) -> Option<PathBuf> {
-    for dir in stub.placement.file().ancestors().skip(1) {
+    package_manifest_for_file(root, stub.placement.file())
+}
+
+/// Path form of [`package_manifest_for`] for a root-relative file that is not
+/// spelled as a stub placement (for example a proposed packet test file).
+pub(crate) fn package_manifest_for_file(root: &Path, file: &Path) -> Option<PathBuf> {
+    for dir in file.ancestors().skip(1) {
         let manifest = dir.join("Cargo.toml");
         let text = match crate::bounded_input::read_metadata_toml(root.join(&manifest)) {
             Ok(text) => text,
@@ -2774,6 +2784,52 @@ pub(crate) fn package_outside_default_members(root: &Path, manifest: &Path) -> O
             .is_some_and(|member| member.is_empty())
     });
     (!names_root && !name.is_empty()).then(|| name.to_string())
+}
+
+/// The suggested `cargo test` command for a new Rust test `test_name` in
+/// root-relative `test_file` (#22077). Selecting the owning package manifest
+/// (and `-p` when the root package is outside `default-members`) keeps a run
+/// from the repository root from executing 0 tests in another default package.
+/// Falls back to the bare filter when no owning package manifest is readable,
+/// or when the file path is not root-relative; the command remains advisory
+/// until the proposed test exists (`suggested_test_command_status`).
+pub(crate) fn suggested_new_test_run_command(
+    root: &Path,
+    test_file: &str,
+    test_name: &str,
+) -> String {
+    let filter = shell_arg(test_name);
+    let normalized = test_file.replace('\\', "/");
+    let relative = normalized.strip_prefix("./").unwrap_or(&normalized);
+    let file_path = Path::new(relative);
+    if file_path.is_absolute()
+        || file_path.components().any(|component| {
+            !matches!(
+                component,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    {
+        return format!("cargo test {filter}");
+    }
+    let Some(manifest) = package_manifest_for_file(root, file_path).filter(|path| {
+        path.components().all(|component| {
+            matches!(
+                component,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    }) else {
+        return format!("cargo test {filter}");
+    };
+    let manifest_text = manifest.to_string_lossy().replace('\\', "/");
+    let manifest_display = manifest_text.strip_prefix("./").unwrap_or(&manifest_text);
+    let manifest_arg = shell_arg(manifest_display);
+    let package = package_outside_default_members(root, &manifest);
+    let select = package
+        .map(|name| format!(" -p {}", shell_arg(&name)))
+        .unwrap_or_default();
+    format!("cargo test --manifest-path {manifest_arg}{select} {filter}")
 }
 
 /// The native command that runs one named Rust test in `test_file` (#14320),
