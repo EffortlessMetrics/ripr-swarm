@@ -860,7 +860,7 @@ pub(super) fn owner_scope_leaves_unbound(
 }
 
 /// The builtin class and its ancestors up to `BaseException`.
-fn builtin_chain(name: &str) -> Option<Vec<&str>> {
+pub(super) fn builtin_chain(name: &str) -> Option<Vec<&str>> {
     let mut chain = vec![name];
     let mut current = name;
     while current != "BaseException" {
@@ -971,7 +971,7 @@ pub(super) fn expected_builtins_outside(
 
 /// Builtin exceptions whose constructor maps or validates its arguments, so a
 /// raise of one (or of a class derived from one) may raise another class.
-const CONSTRUCTOR_CHECKED_EXCEPTIONS: [&str; 6] = [
+pub(super) const CONSTRUCTOR_CHECKED_EXCEPTIONS: [&str; 6] = [
     "OSError",
     "UnicodeDecodeError",
     "UnicodeEncodeError",
@@ -1269,7 +1269,7 @@ pub(super) fn raised_type_name(line: &str) -> Option<String> {
 /// built: a constant, a plain name, or an f-string formatting only those.
 /// A call, operator or subscript (`f"{1 / 0}"`) could raise some other class
 /// first, so the raised class would not be the constructor's (#13622 review).
-fn inert_raise_argument(argument: &Expr) -> bool {
+pub(super) fn inert_raise_argument(argument: &Expr) -> bool {
     match argument {
         Expr::Constant(_) | Expr::Name(_) => true,
         Expr::JoinedStr(joined) => joined.values.iter().all(|part| match part {
@@ -1379,7 +1379,7 @@ fn plain_parameters(function: &ast::StmtFunctionDef) -> bool {
             .all(|argument| argument.default.is_none() && argument.def.annotation.is_none())
 }
 
-fn deferred_body(body: &[Stmt]) -> bool {
+pub(super) fn deferred_body(body: &[Stmt]) -> bool {
     let mut deferred = false;
     visit_exprs_in_statements(body, &mut |expression| {
         deferred |= matches!(

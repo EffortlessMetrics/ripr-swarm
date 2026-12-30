@@ -5417,6 +5417,9 @@ fn warm_check_mode_checkout(
 }
 
 fn scoreboard_test_ripr_binary() -> Result<String, String> {
+    if let Some(path) = crate::test_binary::packed_ripr_binary()? {
+        return Ok(path);
+    }
     static BINARY: std::sync::OnceLock<Result<String, String>> = std::sync::OnceLock::new();
     BINARY
         .get_or_init(|| {

@@ -1,5 +1,5 @@
 //! A membership subject no call row carries: a local read from the process
-//! environment (#17643).
+//! environment (#17643), or an attribute of an object a test passes (#17686).
 //!
 //! The value comes from what a test sets up, not from an argument of the
 //! owner call. The tests are therefore read as text, in one direction only:
@@ -20,6 +20,7 @@ use super::super::boundary::{BoundaryActivation, PythonBoundaryEvidence};
 use super::super::guard_activation::owner_binding_lines;
 use super::super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::super::owner_result_field::dedent;
+use super::super::property_read::class_constructor_parameter;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::source_facts::parse_module_result;
 use super::super::source_utils::{SourceText, text_for_range};
@@ -69,6 +70,20 @@ impl Spelled {
                 }
                 (left, right) => Some(left) == right.as_ref(),
             })
+    }
+
+    /// Reads the names of the methods and functions `body` calls as spelled.
+    fn called_names(&mut self, body: &str) {
+        let source = dedent(body);
+        if let Ok(Mod::Module(module)) = parse_module_result(Path::new("test.py"), &source) {
+            visit_exprs_in_statements(&module.body, &mut |expr| {
+                if let Expr::Call(call) = expr
+                    && let Expr::Attribute(attribute) = call.func.as_ref()
+                {
+                    self.literals.push(Scalar::Text(attribute.attr.to_string()));
+                }
+            });
+        }
     }
 
     fn read_test(&mut self, owner: &PythonOwner, test: &PythonTest) {
@@ -239,17 +254,18 @@ fn span(expr: &Expr) -> (usize, usize) {
     (usize::from(expr.start()), usize::from(expr.end()))
 }
 
-/// Read the related tests against `altered`. `placed` answers for a member
+/// Read the related tests against `altered`, starting from what `spelled`
+/// already holds. `placed` answers for a member
 /// the owner itself can supply. None when every altered member is spelled.
 fn unplaced_gap(
     owner: &PythonOwner,
     site: &Site,
     altered: &[Member],
     placed: impl Fn(&Member) -> bool,
+    mut spelled: Spelled,
     related_candidates: &[PythonRelatedCandidate<'_>],
     (source, unread, advice): (String, &str, impl Fn(&Member) -> String),
 ) -> Option<PythonBoundaryEvidence> {
-    let mut spelled = Spelled::default();
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -322,6 +338,7 @@ pub(super) fn environment_gap(
         site,
         altered,
         |member| own.holds(member) || member.value == Some(Scalar::None),
+        Spelled::default(),
         related_candidates,
         (
             format!("`{}` is read from the environment", site.parameter),
@@ -415,4 +432,125 @@ fn single_expression_chain(value: &str) -> bool {
         }
     }
     depth == 0 && quote.is_none()
+}
+
+/// The gap for a subject that is an attribute of an owner parameter. A
+/// member is named only when every owner call in the related tests builds the
+/// object in place from a class of the owner's module that stores one
+/// constructor argument in the attribute; any other object
+/// (`RequestFactory().get("/")`, a class of another module) may already carry
+/// the member, so credit is withheld without naming one.
+pub(super) fn attribute_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    site: &Site,
+    altered: &[Member],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonBoundaryEvidence> {
+    let subject = subject_text(site);
+    let attribute = subject.strip_prefix(&format!("{}.", site.parameter))?;
+    let mut read = Spelled::default();
+    for candidate in related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        read.opaque |= !builds_every_object(owner, owner_source, site, attribute, candidate.test);
+        // `client.get("/")` spells the request method it uses.
+        read.called_names(&candidate.test.body_text);
+    }
+    unplaced_gap(
+        owner,
+        site,
+        altered,
+        |_| false,
+        read,
+        related_candidates,
+        (
+            format!("is an attribute of `{}`", site.parameter),
+            "every object the related tests pass",
+            |member: &Member| {
+                format!(
+                    "whose `{}` has `{subject}` equal to {}",
+                    site.parameter, member.text
+                )
+            },
+        ),
+    )
+}
+
+/// Whether every call of the owner in `test` passes, for the site's
+/// parameter, `Cls(<value>)` written in the call or bound once to a local,
+/// where `Cls` stores that argument in `attribute` and the value is a literal
+/// or a parametrize argument of the test.
+fn builds_every_object(
+    owner: &PythonOwner,
+    owner_source: &str,
+    site: &Site,
+    attribute: &str,
+    test: &PythonTest,
+) -> bool {
+    let bound = owner
+        .parameters
+        .iter()
+        .filter(|parameter| !matches!(parameter.name.as_str(), "self" | "cls"))
+        .position(|parameter| parameter.name == site.parameter);
+    let source = dedent(&test.body_text);
+    let (Some(index), Ok(Mod::Module(module))) =
+        (bound, parse_module_result(Path::new("test.py"), &source))
+    else {
+        return false;
+    };
+    let mut locals: Vec<(String, Expr)> = Vec::new();
+    visit_statements(&module.body, &mut |stmt| {
+        if let Stmt::Assign(assign) = stmt
+            && let [Expr::Name(target)] = assign.targets.as_slice()
+        {
+            locals.push((target.id.to_string(), assign.value.as_ref().clone()));
+        }
+    });
+    let mut calls = 0usize;
+    let mut built = 0usize;
+    visit_exprs_in_statements(&module.body, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let called = match call.func.as_ref() {
+            Expr::Name(name) => name.id.as_str(),
+            Expr::Attribute(attribute) => attribute.attr.as_str(),
+            _ => return,
+        };
+        if called != owner.name {
+            return;
+        }
+        calls += 1;
+        let passed = call.args.get(index).or_else(|| {
+            call.keywords
+                .iter()
+                .find(|keyword| keyword.arg.as_deref() == Some(site.parameter.as_str()))
+                .map(|keyword| &keyword.value)
+        });
+        let object = match passed {
+            Some(Expr::Name(name)) => {
+                let mut stores = locals.iter().filter(|(local, _)| local == name.id.as_str());
+                match (stores.next(), stores.next()) {
+                    (Some((_, value)), None) => value,
+                    _ => return,
+                }
+            }
+            Some(object) => object,
+            None => return,
+        };
+        if let Expr::Call(construction) = object
+            && let Expr::Name(class) = construction.func.as_ref()
+            && let Some(parameter) =
+                class_constructor_parameter(owner, owner_source, class.id.as_str(), attribute)
+            && let Some(value) = parameter.argument(construction)
+            && (matches!(value, Expr::Constant(_))
+                || matches!(value, Expr::Name(name)
+                    if test.direct_parametrized.iter().any(|direct| direct == name.id.as_str())))
+        {
+            built += 1;
+        }
+    });
+    calls > 0 && calls == built
 }

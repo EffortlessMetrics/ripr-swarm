@@ -38,20 +38,7 @@ pub(super) fn never_runs(
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), owner_source) else {
         return false;
     };
-    let text = SourceText::new(owner_source);
-    let is_owner = |function: &ast::StmtFunctionDef| {
-        function.name.as_str() == owner.name
-            && line_for_range_start(&text, function.range) == owner.start_line
-    };
-    let function = module.body.iter().find_map(|stmt| match stmt {
-        Stmt::FunctionDef(function) if is_owner(function) => Some(function),
-        Stmt::ClassDef(class) => class.body.iter().find_map(|inner| match inner {
-            Stmt::FunctionDef(function) if is_owner(function) => Some(function),
-            _ => None,
-        }),
-        _ => None,
-    });
-    let Some(function) = function else {
+    let Some(function) = owner_function(&module.body, owner_source, owner) else {
         return false;
     };
     // Statements that bind a name without an assignment target, or whose
@@ -145,4 +132,26 @@ fn guard_comparison<'a>(
     let literal =
         source.get(usize::from(constant.range.start())..usize::from(constant.range.end()))?;
     Some((name.id.as_str(), op, literal))
+}
+
+/// The parsed definition of `owner`: a function of the module or of a class
+/// in it, on the owner's own line.
+pub(super) fn owner_function<'a>(
+    body: &'a [Stmt],
+    owner_source: &str,
+    owner: &PythonOwner,
+) -> Option<&'a ast::StmtFunctionDef> {
+    let text = SourceText::new(owner_source);
+    let is_owner = |function: &ast::StmtFunctionDef| {
+        function.name.as_str() == owner.name
+            && line_for_range_start(&text, function.range) == owner.start_line
+    };
+    body.iter().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if is_owner(function) => Some(function),
+        Stmt::ClassDef(class) => class.body.iter().find_map(|inner| match inner {
+            Stmt::FunctionDef(function) if is_owner(function) => Some(function),
+            _ => None,
+        }),
+        _ => None,
+    })
 }
