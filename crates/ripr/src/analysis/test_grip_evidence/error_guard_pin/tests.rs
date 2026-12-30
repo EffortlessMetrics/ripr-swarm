@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence::error_guard_pin"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 
 use super::{Guard, ReturnedError, oracle_err_numeric_literal};
 use crate::analysis::facts::build_index;
