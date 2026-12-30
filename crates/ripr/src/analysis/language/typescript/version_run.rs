@@ -951,6 +951,11 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
                     "a".to_string(),
                     "A b".to_string(),
                     "a/b?c=d".to_string(),
+                    // What tells `Number`, `parseFloat` and `parseInt` apart,
+                    // and a split at one blank from a split at many.
+                    format!("{string}px"),
+                    format!("{string}.5"),
+                    "a  b".to_string(),
                 ]
                 .map(text),
             );
@@ -964,6 +969,10 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
                 let numbers = vec![Value::Num(2.0), Value::Num(3.0)];
                 axis.extend(Value::array(numbers));
                 axis.extend(text("a").and_then(|word| Value::array(vec![word])));
+            }
+            // Sorted as text, 10 stands before 9.
+            if matches!(items.last(), Some(Value::Num(_))) {
+                axis.extend(Value::array([10.0, 9.0].map(Value::Num).to_vec()));
             }
             for (at, item) in items.iter().enumerate().take(3) {
                 for moved in near(item, hints) {

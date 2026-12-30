@@ -711,6 +711,10 @@ fn an_input_that_tells_the_versions_apart_is_found_near_the_tested_one() -> Resu
         (returned("xs: any[]"), "xs.flat(2)", "xs.flat(1)", "f([1, [2]])"),
         (returned("o: object"), "Object.keys(o).sort()", "Object.keys(o)", "f({ a: 1, b: 2 })"),
         (returned("a: object, b: object"), "{ ...a, ...b }", "{ ...b, ...a }", "f({ x: 1 }, { y: 2 })"),
+        (returned("s: string"), "parseFloat(s)", "Number(s)", "f('12')"),
+        (returned("s: string"), "parseInt(s, 10)", "Number(s)", "f('12')"),
+        (returned("s: string"), "s.split(/\\s+/)", "s.split(' ')", "f('ab')"),
+        (returned("xs: number[]"), "[...xs].sort((a, b) => a - b)", "[...xs].sort()", "f([1, 2])"),
         // The bound stands on another line, or in a constant of the file.
         (
             "export function f(n: number) {\n  let r = 0;\n  while (n > 10) {\n    n -= 10;\n    r += @@;\n  }\n  return r;\n}\n".to_string(),
