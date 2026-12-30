@@ -4,7 +4,7 @@
 //! (`total >= 100` -> `total >= 200`) its boundary is the head literal `200`.
 //! An input of `200` gets the same result from the old and the new line, so a
 //! test there does not tell them apart. `ripr check` reads this edit through
-//! [`crate::analysis::classifier::moved_threshold_stand_in`] (#19067), which
+//! [`crate::analysis::classifier::moved_threshold_reading`] (#19067), which
 //! names an input the two lines treat differently. A review reads the same
 //! diff, so its changed-line seam takes that reading too: this module asks the
 //! same function and decides nothing itself.
@@ -13,7 +13,8 @@
 //! review and never stored in the head-keyed seam cache.
 
 use super::{FunctionSummary, RustIndex, TestSummary};
-use crate::analysis::classifier::{moved_threshold_stand_in, owner_sole_change, same_source_file};
+use crate::analysis::classifier::{moved_threshold_reading, owner_sole_change, same_source_file};
+use crate::analysis::classify::MovedThreshold;
 use crate::analysis::diff::ChangedFile;
 use crate::analysis::seams::{RepoSeam, SeamKind};
 use crate::config::TestHarnessRegistration;
@@ -112,7 +113,11 @@ impl ChangedLineReading {
             return None;
         };
         let tests = related_tests();
-        let stand_in = moved_threshold_stand_in(probe, owner, &read.changed, &old_line, &tests)?;
-        Some(seam.read_at_boundary(stand_in.expression))
+        match moved_threshold_reading(probe, owner, &read.changed, &old_line, &tests)? {
+            MovedThreshold::ReadAt(stand_in) => Some(seam.read_at_boundary(stand_in.expression)),
+            // #20308: no input tells the two versions apart, so there is no
+            // other value to read; the seam keeps the head source's boundary.
+            MovedThreshold::NoInputDiffers => None,
+        }
     }
 }

@@ -1017,13 +1017,22 @@ fn classify_with_owner(
     // #19067: a moved comparison threshold reads its boundary at an input
     // that separates the old and the new line, for a predicate and for a
     // bare returned comparison alike.
-    context.moved_threshold_probe = owner_fn
+    let moved_threshold = owner_fn
         .zip(changed_file)
         .zip(context.owner_sole_change.as_deref())
         .and_then(|((owner, changed), old_line)| {
             let tests = context.related_test_summaries();
-            moved_threshold_stand_in(probe, owner, changed, old_line, &tests)
+            moved_threshold_reading(probe, owner, changed, old_line, &tests)
         });
+    match moved_threshold {
+        Some(super::classify::MovedThreshold::ReadAt(stand_in)) => {
+            context.moved_threshold_probe = Some(*stand_in);
+        }
+        Some(super::classify::MovedThreshold::NoInputDiffers) => {
+            context.moved_threshold_agrees = true;
+        }
+        None => {}
+    }
     context.owner_file_changed_lines = changed_file.map(|changed| {
         changed
             .added_lines
@@ -1927,17 +1936,17 @@ fn restore_reveal_misses(
     }
 }
 
-/// #19067: the probe a moved comparison threshold reads its boundary from,
+/// #19067: what a moved comparison threshold's boundary is read from,
 /// for a predicate and for a bare returned comparison alike. `old_line` is
 /// [`owner_sole_change`] for the probe's line. The diff path and the review
 /// path (#20561) both read the move here, so they name one value.
-pub(in crate::analysis) fn moved_threshold_stand_in(
+pub(in crate::analysis) fn moved_threshold_reading(
     probe: &Probe,
     owner: &FunctionSummary,
     changed: &crate::analysis::diff::ChangedFile,
     old_line: &str,
     tests: &[&TestSummary],
-) -> Option<Probe> {
+) -> Option<super::classify::MovedThreshold> {
     let new_line = changed
         .added_lines
         .iter()
@@ -1949,15 +1958,17 @@ pub(in crate::analysis) fn moved_threshold_stand_in(
         view.family = ProbeFamily::Predicate;
         view
     });
-    let mut stand_in = super::classify::moved_threshold_boundary_probe(
+    let mut reading = super::classify::moved_threshold_boundary_probe(
         returned.as_ref().unwrap_or(probe),
         owner,
         tests,
         old_line,
         &new_line.text,
     )?;
-    stand_in.family = probe.family.clone();
-    Some(stand_in)
+    if let super::classify::MovedThreshold::ReadAt(stand_in) = &mut reading {
+        stand_in.family = probe.family.clone();
+    }
+    Some(reading)
 }
 
 /// #14387: the old text of `line` when it is the one line of `owner` the diff
