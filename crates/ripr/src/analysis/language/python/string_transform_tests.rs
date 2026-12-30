@@ -135,18 +135,6 @@ fn shapes_the_chain_reader_cannot_decide_keep_the_exposed_verdict() -> Result<()
             "    return s.lower().replace(\"_\", \"+\")",
             "    assert f(\"\u{c9}t\u{e9}\") == \"\u{e9}t\u{e9}\"\n",
         ),
-        // An escape in the test input.
-        (
-            "def f(s):\n    return s.replace(\"_\", \"-\")\n",
-            "    return s.replace(\"_\", \"+\")",
-            "    assert f(\"a\\tb\") == \"a\\tb\"\n",
-        ),
-        // A prefixed test input.
-        (
-            "def f(s):\n    return s.replace(\"_\", \"-\")\n",
-            "    return s.replace(\"_\", \"+\")",
-            "    assert f(r\"ab\") == \"ab\"\n",
-        ),
         // A non-string test input.
         (
             "def f(s):\n    return s.replace(\"_\", \"-\")\n",
@@ -157,12 +145,6 @@ fn shapes_the_chain_reader_cannot_decide_keep_the_exposed_verdict() -> Result<()
         (
             "def f(s):\n    return s.replace(\"_\", \"-\", count=1)\n",
             "    return s.replace(\"_\", \"+\", count=1)",
-            "    assert f(\"ab\") == \"ab\"\n",
-        ),
-        // A third positional argument to `replace`.
-        (
-            "def f(s):\n    return s.replace(\"_\", \"-\", 1)\n",
-            "    return s.replace(\"_\", \"+\", 1)",
             "    assert f(\"ab\") == \"ab\"\n",
         ),
         // An empty searched string matches between every character.
@@ -195,17 +177,39 @@ fn shapes_the_chain_reader_cannot_decide_keep_the_exposed_verdict() -> Result<()
             "    return f(s + \"_\") if not s else s.replace(\"_\", \"+\")",
             "    assert f(\"ab\") == \"ab\"\n",
         ),
-        // The chain is one operand of a larger expression.
-        (
-            "def f(s):\n    return s.replace(\"_\", \"-\") + s\n",
-            "    return s.replace(\"_\", \"+\") + s",
-            "    assert f(\"ab\") == \"abab\"\n",
-        ),
         // A literal with a non-ASCII replacement.
         (
             "def f(s):\n    return s.replace(\"_\", \"-\")\n",
             "    return s.replace(\"_\", \"\u{2013}\")",
             "    assert f(\"ab\") == \"ab\"\n",
+        ),
+    ];
+    // The tests of these rows pass with the old and the new code, and ripr
+    // runs them whole to see that (#22250).
+    let unnoticed: &[(&str, &str, &str)] = &[
+        // An escape in the test input.
+        (
+            "def f(s):\n    return s.replace(\"_\", \"-\")\n",
+            "    return s.replace(\"_\", \"+\")",
+            "    assert f(\"a\\tb\") == \"a\\tb\"\n",
+        ),
+        // A prefixed test input.
+        (
+            "def f(s):\n    return s.replace(\"_\", \"-\")\n",
+            "    return s.replace(\"_\", \"+\")",
+            "    assert f(r\"ab\") == \"ab\"\n",
+        ),
+        // A third positional argument to `replace`.
+        (
+            "def f(s):\n    return s.replace(\"_\", \"-\", 1)\n",
+            "    return s.replace(\"_\", \"+\", 1)",
+            "    assert f(\"ab\") == \"ab\"\n",
+        ),
+        // The chain is one operand of a larger expression.
+        (
+            "def f(s):\n    return s.replace(\"_\", \"-\") + s\n",
+            "    return s.replace(\"_\", \"+\") + s",
+            "    assert f(\"ab\") == \"abab\"\n",
         ),
         // An f-string argument.
         (
@@ -214,7 +218,12 @@ fn shapes_the_chain_reader_cannot_decide_keep_the_exposed_verdict() -> Result<()
             "    assert f(\"ab\") == \"ab\"\n",
         ),
     ];
-    for (source, new_line, asserts) in cases {
+    let rows = cases.iter().map(|row| (row, ExposureClass::Exposed)).chain(
+        unnoticed
+            .iter()
+            .map(|row| (row, ExposureClass::WeaklyExposed)),
+    );
+    for ((source, new_line, asserts), expected) in rows {
         let finding = classify_edit(
             source,
             source
@@ -225,11 +234,7 @@ fn shapes_the_chain_reader_cannot_decide_keep_the_exposed_verdict() -> Result<()
             new_line,
             &format!("from src.lib import f\n\n\ndef test_it():\n{asserts}"),
         )?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{source:?} -> {new_line:?}"
-        );
+        assert_eq!(finding.class, expected, "{source:?} -> {new_line:?}");
         assert!(
             !names_a_differing_input(&finding),
             "{source:?} -> {new_line:?}"
