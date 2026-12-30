@@ -20238,7 +20238,16 @@ fn preview_finding_hover_shows_boundary_before_evidence() -> Result<(), String> 
 fn typescript_preview_finding_hover_shows_actionability_before_evidence() -> Result<(), String> {
     use super::hover::finding_hover_response;
 
-    let finding = sample_typescript_preview_actionability_finding();
+    let mut finding = sample_typescript_preview_actionability_finding();
+    // The producer adds this summary for scripts; its route is work on ripr
+    // itself (#20306).
+    finding.missing.push(
+        "TypeScript preview actionability `unknown` / `missing_context`: no command. Repair route: add extraction before packet projection"
+            .to_string(),
+    );
+    finding
+        .missing
+        .push("No boundary input was found".to_string());
     let diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
     let hover = finding_hover_response(&finding, &diagnostic);
 
@@ -20265,6 +20274,7 @@ fn typescript_preview_finding_hover_shows_actionability_before_evidence() -> Res
                 "Language: typescript",
                 "Status: preview",
                 "Action: advisory only",
+                "## Weakness\n- No boundary input was found",
                 "Repair instructions for an AI agent: not ready \u{2014} verify command and receipt command are not inferred for TypeScript preview",
             ] {
                 assert!(
@@ -20278,6 +20288,7 @@ fn typescript_preview_finding_hover_shows_actionability_before_evidence() -> Res
             for absent in [
                 "State: unknown",
                 "Category: missing_context",
+                "TypeScript preview actionability",
                 "Repair route:",
                 "Missing fields:",
                 "Evidence needed:",
