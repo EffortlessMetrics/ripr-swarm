@@ -3038,6 +3038,14 @@ inside a closure, nested `fn` or async block, whose `return` leaves only
 that body; a second guard or assertion after a guard's `return`; and a
 guard in a file that binds the value name `Err`.
 
+For a changed condition no return pin is needed (#21408): there a plain
+`assert!(owner(..) == v)` or its guard twin, also over a `let` bound from
+that call, is graded as `assert_eq!(owner(..), v)`, under the same macro
+admission and rule 5. It is graded so only when a call of that test is read and
+answers the old and the new condition differently. Where the condition is not
+read (`x > 0.5`, `i.abs() > 2`), the check keeps the grade of a comparison. New
+code has no old version to compare with and is graded as that assertion.
+
 ### Literal `matches!` pins
 
 `assert!(matches!(owner(..), Ok(5)))` fails exactly when
