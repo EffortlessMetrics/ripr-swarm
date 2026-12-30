@@ -197,12 +197,16 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                     .map(ts_mask_literals_and_comments)
                     .is_some_and(|text| !identifier_offsets(&text, run_name).is_empty())
             };
-            // ripr records no expected side for a negated matcher.
-            let negated = negated_expected(&analyzed_test_source(root, &test.file)?, assertion);
-            if assertion.has_dynamic_matcher_arg && assertion.dynamic_expected_text.is_none()
+            // ripr records no expected side for a negated matcher, or for a
+            // name that a table around the test binds.
+            let unrecorded =
+                unrecorded_expected(&analyzed_test_source(root, &test.file)?, assertion);
+            if assertion.has_dynamic_matcher_arg
+                && assertion.dynamic_expected_text.is_none()
+                && unrecorded.is_none()
                 || moves(&assertion.expected_value_or_variant)
                 || moves(&assertion.dynamic_expected_text)
-                || moves(&negated)
+                || moves(&unrecorded)
             {
                 return None;
             }
@@ -216,13 +220,13 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                         let written = assertion.expected_value_or_variant.clone();
                         written
                             .or_else(|| assertion.dynamic_expected_text.clone())
-                            .or_else(|| negated.clone())
+                            .or_else(|| unrecorded.clone())
                     })
                     .flatten(),
                 computed: assertion
                     .dynamic_expected_text
                     .clone()
-                    .or_else(|| negated.clone()),
+                    .or_else(|| unrecorded.clone()),
                 throws,
             };
             match files.iter_mut().find(|file| file.path == test.file) {
@@ -259,7 +263,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 .into_iter()
                 .filter_map(|text| text.as_deref())
                 .map(str::to_string)
-                .chain(negated),
+                .chain(unrecorded),
             );
             named.lines.push(assertion.line);
         }
@@ -548,8 +552,9 @@ fn member_named_elsewhere(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, St
     named != 1
 }
 
-/// The argument of `expect(..).not.toBe(..)` as the test writes it.
-fn negated_expected(source: &str, assertion: &TypeScriptAssertion) -> Option<String> {
+/// The argument of `expect(..).not.toBe(..)`, or of `expect(..).toBe(want)`
+/// with no text recorded, as the test writes it.
+fn unrecorded_expected(source: &str, assertion: &TypeScriptAssertion) -> Option<String> {
     let start = usize::try_from(assertion.observed_start?).ok()?;
     let observed = assertion.observed_expression.as_deref()?;
     let end = start + observed.len();
@@ -559,23 +564,33 @@ fn negated_expected(source: &str, assertion: &TypeScriptAssertion) -> Option<Str
     let code = ts_mask_literals_and_comments(source);
     let after = code.get(end..)?;
     let open = after.find('(')?;
-    if !after
+    let is_negated = after
         .get(..open)?
         .split('.')
-        .any(|word| word.trim() == "not")
-    {
+        .any(|word| word.trim() == "not");
+    let is_recorded =
+        !assertion.has_dynamic_matcher_arg || assertion.dynamic_expected_text.is_some();
+    if !is_negated && is_recorded {
         return None;
     }
     let mut depth = 0usize;
-    let close = after.get(open..)?.find(|c: char| {
+    let mut second = None;
+    let close = after.get(open..)?.char_indices().find_map(|(at, c)| {
         match c {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 1 => second = second.or(Some(at)),
             _ => {}
         }
-        depth == 0
+        (depth == 0).then_some(at)
     })?;
     let argument = source.get(end + open + 1..end + open + close)?.trim();
+    // `toBe(want,)` has one argument; `toBeCloseTo(want, 2)` is not read.
+    let rest = second.map(|at| after.get(open + at + 1..open + close));
+    if rest.is_some_and(|rest| rest.is_none_or(|rest| !rest.trim().is_empty())) {
+        return None;
+    }
+    let argument = argument.trim_end_matches(',').trim_end();
     (!argument.is_empty()).then(|| argument.to_string())
 }
 

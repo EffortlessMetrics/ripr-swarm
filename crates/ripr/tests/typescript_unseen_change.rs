@@ -2732,3 +2732,47 @@ fn a_check_helper_is_read_with_the_inputs_it_passes() -> Result<(), String> {
     )?;
     assert_class(&[("the new one", &edit, test("'a;b'", "2"))], "exposed")
 }
+
+/// #21502: a table in a constant, or a loop over rows, gives the expected side
+/// too. Every row must hide the edit.
+#[test]
+fn a_table_that_holds_the_expected_value_is_read_by_its_rows() -> Result<(), String> {
+    let edit = Edit {
+        source: "export function half(n: number): number {\n  return @@;\n}\n",
+        old: "Math.floor(n / 2)",
+        new: "Math.floor(n / 3)",
+    };
+    let forms = |row: &str| {
+        let input = row.trim_start_matches('[').split(',').next().unwrap_or("0");
+        [
+            format!("const rows = [{row}];\nit.each(rows)(\"c %#\", (n, want) => {{ expect(half(n)).toBe(want); }});\n"),
+            format!("const rows = [{{ n: {input}, want: 0 }}];\nit.each(rows)(\"c %#\", ({{ n, want }}) => {{ expect(half(n)).toBe(want); }});\n"),
+            format!("const rows = [{row}];\nfor (const [n, want] of rows) {{ it(\"c\" + n, () => {{ expect(half(n)).toBe(want); }}); }}\n"),
+            format!("it(\"c\", () => {{ for (const [n, want] of [{row}]) {{ expect(half(n)).toBe(want); }} }});\n"),
+            format!("it(\"c\", () => {{ for (const n of [0, {input}]) {{ expect(half(n)).toBe(0); }} }});\n"),
+        ]
+        .map(|body| file(&format!("import {{ half }} from \"./m\";\n{body}")))
+    };
+    for (row, class) in [("[1, 0]", "weakly_exposed"), ("[9, 3]", "exposed")] {
+        let cases = forms(row).map(|test| (row, &edit, test));
+        assert_class(&cases, class)?;
+    }
+    Ok(())
+}
+
+/// #21538: a cell may hold a list.
+#[test]
+fn a_list_in_a_table_row_is_read_like_any_other_cell() -> Result<(), String> {
+    let edit = Edit {
+        source: "export function total(xs: number[]): number {\n  return xs.filter((x) => @@).reduce((a, b) => a + b, 0);\n}\n",
+        old: "x > 1",
+        new: "x >= 1",
+    };
+    let test = |rows: &str| {
+        file(&format!(
+            "import {{ total }} from \"./m\";\nit.each([[{rows}]])(\"c\", (xs, want) => {{ expect(total(xs)).toBe(want); }});\n"
+        ))
+    };
+    assert_class(&[("[3]", &edit, test("[3], 3"))], "weakly_exposed")?;
+    assert_class(&[("[1, 3]", &edit, test("[1, 3], 4"))], "exposed")
+}

@@ -4,6 +4,8 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_unseen_change.rs::inputs_that_hide_an_edit_in_modules_and_tables_earn_no_exact_credit",
   "crates/ripr/tests/typescript_unseen_change.rs::inputs_that_show_an_edit_in_modules_and_tables_keep_their_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_table_that_holds_the_expected_value_is_read_by_its_rows",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_list_in_a_table_row_is_read_like_any_other_cell",
 ]
 fixtures = [
   "fixtures/typescript_imported_constant_unseen",

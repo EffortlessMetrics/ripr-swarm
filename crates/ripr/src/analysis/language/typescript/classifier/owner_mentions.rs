@@ -178,6 +178,19 @@ pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read
     })
 }
 
+/// What `statement` writes before its first assignment. The `=` of `=>`,
+/// `===` and `<=` assigns nothing.
+fn before_assignment(statement: &str) -> Option<&str> {
+    let bytes = statement.as_bytes();
+    let at = bytes.iter().enumerate().position(|(at, byte)| {
+        let before = at.checked_sub(1).and_then(|at| bytes.get(at));
+        *byte == b'='
+            && !matches!(bytes.get(at + 1), Some(b'=' | b'>'))
+            && !matches!(before, Some(b'=' | b'!' | b'<' | b'>'))
+    })?;
+    statement.get(..at)
+}
+
 /// `true` when one of the `expected` sides reads a value that the file binds
 /// from an owner call (`const want = f(7); expect(f(5)).toBe(want)`): it
 /// moves with the edit.
@@ -190,7 +203,7 @@ pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: 
             let statement = before
                 .rfind([';', '\n'])
                 .map_or(before, |end| before.get(end + 1..).unwrap_or_default());
-            if let Some((binding, _)) = statement.split_once('=') {
+            if let Some(binding) = before_assignment(statement) {
                 bound.extend(
                     binding
                         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
