@@ -649,7 +649,7 @@ fn record_module_table_and_loader_writes(
     // (`const example = "require.cache[id] = stub"`) writes nothing. When
     // the mask cannot keep offsets, the raw text is read, which only
     // withholds.
-    let masked = ts_mask_literals_and_comments(source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(source);
     let code = if masked.len() == source.len() {
         masked.as_str()
     } else {

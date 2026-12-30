@@ -334,7 +334,9 @@ fn skips_itself(test: &TypeScriptTest, source: &str) -> bool {
         let (head, body) = text.split_at_checked(start.min()?)?;
         let (call, reason) = body.trim_start().split_once('(')?;
         let reason = reason.split_once(')')?.0.trim();
-        let is_plain = call.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
+        let is_plain = call
+            .chars()
+            .all(|c| crate::analysis::is_name_letter(c) || c == '.');
         let is_skip = matches!(call.rsplit('.').next()?, "skip" | "todo" | "fixme");
         let receiver = call.split('.').next()?;
         // `(t) => {`, or `"title", t => {`.
