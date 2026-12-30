@@ -327,15 +327,36 @@ fn a_file_no_trybuild_runner_selects_gets_no_repo_credit() -> Result<(), String>
     let ignored = RUNNER.replace("#[test]", "#[test]\n#[ignore]");
     let compiled_out = RUNNER.replace("#[test]", "#[cfg(any())]\n#[test]");
     let module_out = format!("#[cfg(any())]\nmod off {{\n{RUNNER}}}\n");
+    let reasoned = RUNNER.replace("#[test]", "#[test]\n#[ignore = \"reason\"]");
     for runner in [
         no_runner,
         other_glob.as_str(),
         ignored.as_str(),
         compiled_out.as_str(),
         module_out.as_str(),
+        reasoned.as_str(),
     ] {
         let fixture = trybuild_crate(runner, "")?;
         assert_eq!(credit_of(&fixture, PASS_FILE)?, (0, 0), "{runner}");
+    }
+    Ok(())
+}
+
+/// A `cfg` or `cfg_attr` that a test build does not settle as off keeps the
+/// runner's selection.
+#[test]
+fn a_gated_but_live_trybuild_runner_keeps_its_repo_credit() -> Result<(), String> {
+    let under = |attribute: &str| RUNNER.replace("#[test]", &format!("{attribute}\n#[test]"));
+    for runner in [
+        under("#[cfg(test)]"),
+        under("#[cfg(not(any()))]"),
+        under("#[cfg(unix)]"),
+        under("#[cfg_attr(miri, ignore)]"),
+        format!("mod on {{\n{RUNNER}}}\n"),
+    ] {
+        let fixture = trybuild_crate(&runner, "")?;
+        let (gripped, related) = credit_of(&fixture, PASS_FILE)?;
+        assert!(gripped > 0 && related > 0, "{gripped} {related}: {runner}");
     }
     Ok(())
 }

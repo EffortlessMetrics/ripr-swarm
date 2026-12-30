@@ -264,8 +264,10 @@ test function uniquely. An unregistered one stays `no_static_path`.
 
 Known limits. Beyond the two forms above, ripr does not decide whether a
 trybuild runner's `pass` call runs: a receiver rebound to another value, an
-early return, a runtime condition, a feature-gated function or a file-level
-`#![cfg(...)]` still registers the pass file. ripr does not run build scripts, so it does not read module
+early return, a runtime condition, a feature-gated function, a file-level
+`#![cfg(...)]`, or an inner `#![cfg(...)]` in an inline module or in the runner
+function body still registers the pass file. ripr does not run build scripts,
+so it does not read module
 declarations that `build.rs` generates and a dynamic `include!`
 (`concat!(env!("OUT_DIR"), ...)`) pulls in; that include leaves the walk
 incomplete and the credit is kept. The target-key readings need `cargo

@@ -13750,6 +13750,7 @@ tests = [
   "crates/ripr/tests/repo_unbuilt_test_credit.rs::a_rerun_of_a_declared_test_file_selects_its_seams",
   "crates/ripr/tests/repo_unbuilt_test_credit.rs::a_trybuild_pass_file_keeps_its_repo_credit",
   "crates/ripr/tests/repo_unbuilt_test_credit.rs::a_file_no_trybuild_runner_selects_gets_no_repo_credit",
+  "crates/ripr/tests/repo_unbuilt_test_credit.rs::a_gated_but_live_trybuild_runner_keeps_its_repo_credit",
   "crates/ripr/tests/repo_unbuilt_test_credit.rs::a_pass_file_of_a_switched_off_runner_gets_no_repo_credit",
   "crates/ripr/tests/repo_unbuilt_test_credit.rs::a_registered_directory_harness_keeps_its_repo_credit",
   "crates/ripr/tests/repo_unbuilt_test_credit.rs::an_unregistered_directory_harness_gets_no_repo_credit",
