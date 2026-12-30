@@ -4996,6 +4996,14 @@ the old line decides, so a test that tells the old line from the new one keeps
 its credit. The fixtures are `typescript_returned_helper_not_needed` and
 `typescript_returned_helper_needed_control`.
 
+**An added line of an edit that also takes lines out (#21242).** The owner
+without that line is then a version nobody ran, so the finding also needs the
+real old file: it reads `weakly_exposed` only when every related assertion gives
+the same result there too. Without a readable old file the credit stays. A
+replaced line of such an edit keeps the credit too when the tested results
+differ from the real old file and no tested call ran the old line there: the
+edit itself led the test to that line.
+
 **Members of a class (#21435).** The same question is asked of a method, a
 getter, a static method and a constructor. Each version makes the test's own
 object (`new Order(0)`) and runs the member on it, so `new Order(0).fee()` reads

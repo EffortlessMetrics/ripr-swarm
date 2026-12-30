@@ -51,12 +51,61 @@ pub(super) struct OwnerVersions {
     pub(super) old_source: String,
     pub(super) new_source: String,
     /// The file before the whole edit, when the edit changed more than this
-    /// line and the tested values have to be the same there too.
-    pub(super) before_edit: Option<String>,
+    /// line.
+    pub(super) before_edit: Option<BeforeEdit>,
     /// The byte range of the changed line in each source.
     pub(super) old_line: Range<u32>,
     pub(super) new_line: Range<u32>,
     pub(super) load: Load,
+}
+
+/// The file as it stood before an edit of several lines.
+pub(super) struct BeforeEdit {
+    pub(super) source: String,
+    /// The byte range of the old line there. An added line has none.
+    pub(super) line: Option<Range<u32>>,
+}
+
+impl BeforeEdit {
+    /// Whether this file leaves the answer to the one line: the tested values
+    /// are the same here, or the tested calls ran the old line here too, so
+    /// the difference is not the edit leading them to it. `None` when this
+    /// file or a result is not read.
+    fn agrees(
+        &self,
+        owner: &OwnerVersions,
+        path: &Path,
+        files: &[ObservingFile],
+        allocator: &Allocator,
+    ) -> Option<bool> {
+        let mut same = true;
+        // The lines around an added one are not matched up: any will do.
+        let whole = 0..u32::try_from(self.source.len()).ok()?;
+        let line = self.line.as_ref().unwrap_or(&whole);
+        let name = (owner.class.as_deref(), owner.name.as_str());
+        let named = owner.class.as_ref().unwrap_or(&owner.name);
+        let load = &owner.load;
+        let mut before = Version::read(path, &self.source, name, line, load, allocator)?;
+        let mut after = Version::read(
+            path,
+            &owner.new_source,
+            name,
+            &owner.new_line,
+            load,
+            allocator,
+        )?;
+        for file in files {
+            let test = test_scope::TestFile::read(file, named, allocator)?;
+            test.link(&mut before, load, allocator)?;
+            test.link(&mut after, load, allocator)?;
+            for observed in &file.observed {
+                let then = test.values(observed, &mut before, allocator)?;
+                let now = test.values(observed, &mut after, allocator)?;
+                same &= observed.agree(&then, &now);
+            }
+        }
+        Some(same || self.line.is_some() && !before.skips_the_line())
+    }
 }
 
 /// The file a relative import in another file names, with its text.
@@ -185,38 +234,12 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             allocator,
         )?;
         let (mut old, mut new) = (old, new);
-        if let Some(source) = &owner.before_edit {
-            // Its lines are not matched up: any line of the owner will do.
-            let whole = 0..u32::try_from(source.len()).ok()?;
-            let mut before = Version::read(
-                path,
-                source,
-                (owner.class.as_deref(), &owner.name),
-                &whole,
-                &owner.load,
-                allocator,
-            )?;
-            let named = owner.class.as_ref().unwrap_or(&owner.name);
-            for file in &files {
-                let test = test_scope::TestFile::read(file, named, allocator)?;
-                test.link(&mut before, &owner.load, allocator)?;
-                test.link(&mut new, &owner.load, allocator)?;
-                for observed in &file.observed {
-                    let then = test.values(observed, &mut before, allocator)?;
-                    let now = test.values(observed, &mut new, allocator)?;
-                    if !observed.agree(&then, &now) {
-                        return None;
-                    }
-                }
-            }
-            new = Version::read(
-                path,
-                &owner.new_source,
-                (owner.class.as_deref(), &owner.name),
-                &owner.new_line,
-                &owner.load,
-                allocator,
-            )?;
+        if let Some(before) = &owner.before_edit
+            && !before
+                .agrees(&owner, path, &files, allocator)
+                .unwrap_or(before.line.is_some())
+        {
+            return None;
         }
         for file in &files {
             let named = owner.class.as_ref().unwrap_or(&owner.name);
