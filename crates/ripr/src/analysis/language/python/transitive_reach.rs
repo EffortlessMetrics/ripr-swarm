@@ -155,12 +155,15 @@ fn find_enclosing_factory_witness(
     tests: &[PythonTest],
 ) -> Option<PythonTransitiveWitness> {
     let mut inner = owner;
+    let mut best: Option<PythonTransitiveWitness> = None;
     for _ in 0..MAX_ENCLOSING_FUNCTIONS {
         if inner.owner_kind != Some(OwnerKind::Function) || inner.nested_called_by_parent {
-            return None;
+            break;
         }
-        let (parent_path, _) = inner.qualified_name.rsplit_once('.')?;
-        let parent = owners.iter().find(|candidate| {
+        let Some((parent_path, _)) = inner.qualified_name.rsplit_once('.') else {
+            break;
+        };
+        let Some(parent) = owners.iter().find(|candidate| {
             candidate.file == inner.file
                 && candidate.qualified_name == parent_path
                 && matches!(
@@ -169,13 +172,49 @@ fn find_enclosing_factory_witness(
                 )
                 && candidate.start_line < inner.start_line
                 && inner.end_line <= candidate.end_line
-        })?;
+        }) else {
+            break;
+        };
         if let Some(witness) = enclosing_function_witness(parent, owners, tests) {
-            return Some(witness);
+            best = Some(match best {
+                None => witness,
+                Some(current) => preferred_enclosing_factory_witness(current, witness, tests),
+            });
         }
         inner = parent;
     }
-    None
+    best
+}
+
+fn witness_test<'a>(
+    witness: &PythonTransitiveWitness,
+    tests: &'a [PythonTest],
+) -> Option<&'a PythonTest> {
+    tests.iter().find(|test| {
+        test.name == witness.test_name
+            && test.file == witness.test_file
+            && test.line == witness.test_line
+    })
+}
+
+/// When a test reaches nested factories via inline `outer(...)(...)`, keep the
+/// limitation entry on the outer factory the test spells by bare name (#21866).
+fn preferred_enclosing_factory_witness(
+    inner: PythonTransitiveWitness,
+    outer: PythonTransitiveWitness,
+    tests: &[PythonTest],
+) -> PythonTransitiveWitness {
+    let inner_bare = witness_test(&inner, tests)
+        .is_some_and(|test| contains_call_name(&test.body_text, &inner.entry_symbol));
+    let outer_bare = witness_test(&outer, tests)
+        .is_some_and(|test| contains_call_name(&test.body_text, &outer.entry_symbol));
+    if outer_bare && !inner_bare {
+        outer
+    } else if inner_bare && !outer_bare {
+        inner
+    } else {
+        outer
+    }
 }
 
 /// Whether a relation says the test runs the owner, for the enclosing-factory
