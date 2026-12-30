@@ -633,7 +633,7 @@ fn object_literal_keys(argument: &str) -> Option<Vec<&str>> {
 
 /// Record each assignment to an entry of the CommonJS module table
 /// (`require.cache[key] = ...`) as a [`TABLE_WRITE`] entry, and a replaced
-/// loader (`Module.prototype.require = ...`) as
+/// loader (`Module.prototype.require = ...`, `Module._load = ...`) as
 /// [`FUNCTION_REPLACEMENT_ANY`]. The key is read (#21706) only when every
 /// mention of the table is a subscript write or a `delete`; with any other
 /// mention, or a resolver or loader hook, each write may name any module.
@@ -666,7 +666,8 @@ fn record_module_table_and_loader_writes(
     const LOADER: &str = ".prototype.require";
     if code.match_indices(LOADER).any(|(idx, _)| {
         !in_comment_line(code, idx) && assignment_follows(&code[idx + LOADER.len()..])
-    }) {
+    }) || loader_hooks::replaces_loads(source, code)
+    {
         names.insert(FUNCTION_REPLACEMENT_ANY.to_string());
     }
 }
@@ -1022,3 +1023,5 @@ fn plain_string_literal(argument: &str) -> Option<&str> {
     (!inner.is_empty() && !inner.contains(quote) && !inner.contains('\\') && !interpolated)
         .then_some(inner)
 }
+
+mod loader_hooks;
