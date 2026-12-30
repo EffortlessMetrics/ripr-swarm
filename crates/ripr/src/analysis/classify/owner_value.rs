@@ -949,7 +949,10 @@ impl ClosedOwner {
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
-        if let Some(inner) = compact.strip_prefix("Result<")?.strip_suffix('>') {
+        if let Some(inner) = compact
+            .strip_prefix("Result<")
+            .and_then(|rest| rest.strip_suffix('>'))
+        {
             let err = inner.rsplit_once(',')?.1;
             let err: String = err.chars().filter(|c| *c != '\'').collect();
             (err == "&staticstr").then(|| "Result".to_string())
