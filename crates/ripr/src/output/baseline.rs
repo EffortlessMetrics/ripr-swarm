@@ -380,7 +380,12 @@ fn baseline_create_report_from_gate_decision_value(
 
     for decision in decisions {
         match decision.get("decision").and_then(Value::as_str) {
-            Some("advisory" | "acknowledged" | "blocking") => {
+            // #21191: an open gap of a whole-workspace ledger is `not_applicable`
+            // to the gate, and is still a gap the baseline has to hold.
+            Some("not_applicable") if !super::baseline_delta::is_open_ledger_gap(decision) => {
+                skipped.not_applicable += 1;
+            }
+            Some("advisory" | "acknowledged" | "blocking" | "not_applicable") => {
                 match baseline_entry_from_decision(
                     decision,
                     created_at,
@@ -407,7 +412,6 @@ fn baseline_create_report_from_gate_decision_value(
                 }
             }
             Some("suppressed") => skipped.suppressed += 1,
-            Some("not_applicable") => skipped.not_applicable += 1,
             Some(_) | None => skipped.other += 1,
         }
     }

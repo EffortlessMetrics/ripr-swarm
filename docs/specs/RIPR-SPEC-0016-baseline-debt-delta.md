@@ -162,7 +162,9 @@ ledger shape is expected to be:
 
 `ripr baseline create` writes this ledger shape from existing gate-decision
 JSON. It includes `advisory`, `acknowledged`, and `blocking` decisions; skips
-`suppressed`, configured-off, `not_applicable`, and malformed decisions; writes
+`suppressed`, configured-off, `not_applicable`, and malformed decisions, except
+that a gap ledger's `not_applicable` record of a gap that is still open is
+included, and `baseline diff` counts it as `still_present` (#21191); writes
 `reviewed = false` with an initial adoption review reason plus optional owner,
 created, review-after, and source metadata fields; refuses to overwrite without
 `--force`; and supports `--dry-run` for review without writing. It refuses a

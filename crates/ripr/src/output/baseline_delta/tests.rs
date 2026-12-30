@@ -2665,6 +2665,43 @@ fn baseline_update_reports_preserved_not_evaluated_entries() -> Result<(), Strin
     Ok(())
 }
 
+/// #21191: only an open gap of a ledger counts; every other `not_applicable`
+/// decision stays out of the baseline.
+#[test]
+fn only_an_open_ledger_gap_is_read_as_an_open_gap() {
+    let decision = |key: &str, value: Value| {
+        let mut decision = json!({
+            "decision": "not_applicable",
+            "source": "gap_decision_ledger",
+            "gap_state": "actionable",
+            "severity": "warning",
+        });
+        decision[key] = value;
+        decision
+    };
+    for state in ["actionable", "static_limitation", "unknown"] {
+        assert!(
+            is_open_ledger_gap(&decision("gap_state", json!(state))),
+            "{state}"
+        );
+    }
+    for (key, value) in [
+        ("gap_state", json!("already_observed")),
+        ("gap_state", json!("internal_only")),
+        ("gap_state", Value::Null),
+        ("source", json!("pr_guidance")),
+        ("severity", json!("off")),
+        ("decision", json!("suppressed")),
+        ("evidence", json!({"suppressed": true})),
+        ("evidence", json!({"configured_off": true})),
+    ] {
+        assert!(
+            !is_open_ledger_gap(&decision(key, value.clone())),
+            "{key} {value}"
+        );
+    }
+}
+
 /// #20367: the whole-workspace ledger lists every seam, so a closed gap leaves
 /// an `already_observed` row on the same seam. That row must not keep the entry
 /// alive; any other state on the seam must.
@@ -2690,6 +2727,7 @@ fn an_already_observed_row_resolves_its_entry_only_inside_the_scope() -> Result<
             "canonical_gap_id": "gap:rust:seam-1",
             "seam_id": "seam-1",
             "gap_state": gap_state,
+            "source": "gap_decision_ledger",
             "placement": {"path": "src/fixed.rs", "line": 3},
         }]);
         let current = current.to_string();
@@ -2705,6 +2743,17 @@ fn an_already_observed_row_resolves_its_entry_only_inside_the_scope() -> Result<
         assert_eq!(
             delta["delta"]["resolved"], resolved,
             "{gap_state} {scope_file}: {delta}"
+        );
+        // #21191: an open gap the gate does not judge is not a suppressed one.
+        let open = i32::from(gap_state != "already_observed");
+        assert_eq!(
+            delta["delta"]["still_present"], open,
+            "{gap_state}: {delta}"
+        );
+        assert_eq!(
+            delta["delta"]["suppressed"],
+            1 - open,
+            "{gap_state}: {delta}"
         );
         let update = crate::output::baseline_update::build_baseline_update_remove_resolved(
             crate::output::baseline_update::BaselineUpdateInput {
