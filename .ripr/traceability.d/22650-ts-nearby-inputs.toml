@@ -1,0 +1,17 @@
+# Registers the fixtures of the nearby inputs that tell number parses apart (#22650).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/version_run/tests.rs::an_input_that_tells_the_versions_apart_is_found_near_the_tested_one",
+]
+fixtures = [
+  "fixtures/typescript_number_parse_plain_text",
+  "fixtures/typescript_number_parse_unit_text_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_number_parse_plain_text",
+  "fixtures/typescript_number_parse_unit_text_control",
+]
