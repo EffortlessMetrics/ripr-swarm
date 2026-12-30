@@ -82,6 +82,7 @@ pub(crate) use named_dependent_scope::{
 #[cfg(test)]
 pub(crate) use project_root::resolve_workspace_root;
 pub(crate) use project_root::{ImplicitRootReason, resolve_project_root};
+pub(crate) use project_root::{enclosing_cargo_package_above, owning_manifest_dir};
 pub(crate) use select::{
     module_parent_candidates, select_rust_files_for_mode_with_dependent_packages,
     with_module_context_files,
