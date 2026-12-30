@@ -1,0 +1,18 @@
+# Registers the destructured member of a module (#22791) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/module_objects_tests.rs::what_follows_a_module_tells_what_is_read_of_it",
+  "crates/ripr/src/analysis/language/typescript/module_objects_tests.rs::an_object_holds_a_name_of_its_file_only_as_that_name",
+]
+fixtures = [
+  "fixtures/typescript_destructured_other_member",
+  "fixtures/typescript_destructured_other_member_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_destructured_other_member",
+  "fixtures/typescript_destructured_other_member_control",
+]
