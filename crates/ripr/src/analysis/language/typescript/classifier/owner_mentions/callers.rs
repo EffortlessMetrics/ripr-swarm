@@ -370,7 +370,16 @@ impl<'a> HandedOn<'a> {
         let module = files.get_mut(own_at)?;
         let own = vec![owner.name.clone()];
         let gained = match sources.get(&owner.file) {
-            Some(text) => module.take_names(&code_with_ascii_spaces(text), own, &[]),
+            Some(text) => {
+                let mut code = code_with_ascii_spaces(text);
+                if owner.class_name.is_some() {
+                    for at in super::built_in_members(&owner.file, &code, &owner.name) {
+                        let end = at + owner.name.len();
+                        code.replace_range(at..end, &"_".repeat(owner.name.len()));
+                    }
+                }
+                module.take_names(&code, own, &[])
+            }
             None => {
                 module.names.extend(own.iter().cloned());
                 own

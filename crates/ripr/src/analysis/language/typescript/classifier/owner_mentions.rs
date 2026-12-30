@@ -279,6 +279,80 @@ pub(super) fn another_test_may_run_owner(
     })
 }
 
+/// Where `code` names a member `name` of an array, a `Map` or a `Set` that a
+/// field holds (`this.items.push(n)`). A file without types tells nothing.
+pub(super) fn built_in_members(path: &Path, code: &str, name: &str) -> Vec<usize> {
+    let is_typed = path
+        .extension()
+        .is_some_and(|kind| kind.to_string_lossy().contains("ts"));
+    if !is_typed {
+        return Vec::new();
+    }
+    let mut found = identifier_offsets(code, name);
+    found.retain(|at| belongs_to_a_built_in(code, *at));
+    found
+}
+
+/// Whether the name at `at` is a member of `this.<field>`, and every
+/// declaration of `field` in `code` makes it an array, a `Map` or a `Set`.
+fn belongs_to_a_built_in(code: &str, at: usize) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let Some(object) = code.get(..at).and_then(|before| before.strip_suffix('.')) else {
+        return false;
+    };
+    let object = object.strip_suffix('?').unwrap_or(object);
+    let field = object
+        .rfind(|c: char| !is_word(c))
+        .map_or(object, |end| object.get(end + 1..).unwrap_or_default());
+    let holder = object.strip_suffix(field).unwrap_or_default();
+    if field.is_empty()
+        || !(holder.ends_with("this.") || holder.ends_with("this.#"))
+        || ["class Map", "class Set", "class Array"]
+            .iter()
+            .any(|own| code.contains(own))
+    {
+        return false;
+    }
+    let mut declared = false;
+    for start in identifier_offsets(code, field) {
+        if code
+            .get(..start)
+            .is_some_and(|before| before.ends_with('.') || before.ends_with(".#"))
+        {
+            continue;
+        }
+        let after = code.get(start + field.len()..).unwrap_or_default();
+        let after = after.trim_start_matches(['?', '!']).trim_start();
+        let is_built_in = if let Some(kind) = after.strip_prefix(':') {
+            let end = kind.find(['=', ';', '\n', ')']).unwrap_or(kind.len());
+            let kind = kind.get(..end).unwrap_or_default().trim();
+            kind.ends_with("[]") && !kind.contains('|')
+                || ["Map<", "Set<", "Array<", "WeakMap<", "WeakSet<"]
+                    .iter()
+                    .any(|name| kind.starts_with(name) && kind.ends_with('>'))
+        } else if let Some(value) = after.strip_prefix('=') {
+            let value = value.trim_start();
+            [
+                "[",
+                "new Map",
+                "new Set",
+                "new Array",
+                "new WeakMap",
+                "new WeakSet",
+            ]
+            .iter()
+            .any(|made| value.starts_with(made))
+        } else {
+            false
+        };
+        if !is_built_in {
+            return false;
+        }
+        declared = true;
+    }
+    declared
+}
+
 /// Whether the test `body`, from its `it(` on, calls nothing but `owner` and
 /// assertions, and does nothing with what `owner` returns: it drops the value,
 /// gives it to a name that is read nowhere, or asks for it in an `if`.

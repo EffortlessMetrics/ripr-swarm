@@ -781,7 +781,18 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
         let (one, two) = inputs_near(before, &hints, &new.owner, missing, PROBES)?;
         let (other_one, other_two) = inputs_near(after, &hints, &new.owner, missing, PROBES)?;
         let split = move |(before, after)| (split, before, after);
-        single.push(one.into_iter().zip(other_one).map(split));
+        // The tested call itself, on a new object and once more on that one.
+        let itself = new
+            .run
+            .order
+            .stateful
+            .then(|| (before.to_vec(), after.to_vec()));
+        single.push(
+            itself
+                .into_iter()
+                .chain(one.into_iter().zip(other_one))
+                .map(split),
+        );
         if double.len() < PROBES {
             double.extend(two.into_iter().zip(other_two).map(split));
         }

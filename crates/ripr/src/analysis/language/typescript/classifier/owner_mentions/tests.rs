@@ -480,3 +480,34 @@ fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
         ["h"]
     );
 }
+
+#[test]
+fn a_member_of_a_built_in_field_is_not_the_owners() {
+    let read = |field: &str, call: &str| {
+        let code = format!("class Box {{\n  {field}\n  add(n) {{ {call} }}\n}}\n");
+        let at = code.rfind("add(").unwrap_or_default();
+        built_in_members(Path::new("m.ts"), &code, "add").contains(&at)
+    };
+    for field in [
+        "private seen = new Set<number>();",
+        "private seen: Set<number> = make();",
+        "readonly seen = [];",
+        "seen: number[] = [];",
+        "constructor(private seen: Map<string, number>) {}",
+    ] {
+        assert!(read(field, "this.seen.add(n);"), "{field}");
+    }
+    assert!(read("#seen = new Set();", "this.#seen.add(n);"));
+    for (field, call) in [
+        ("private seen: Box = make();", "this.seen.add(n);"),
+        ("private seen: Box | number[] = [];", "this.seen.add(n);"),
+        ("private seen;", "this.seen.add(n);"),
+        ("private seen = make();", "this.seen.add(n);"),
+        ("seen = new Set();", "seen.add(n);"),
+        ("seen = new Set();", "other.seen.add(n);"),
+        ("seen = new Set();", "this.add(n);"),
+        ("seen = new Set(); f(seen: Box) {}", "this.seen.add(n);"),
+    ] {
+        assert!(!read(field, call), "{field} {call}");
+    }
+}

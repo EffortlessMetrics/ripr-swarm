@@ -15,8 +15,9 @@ use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptAssertion,
     TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest,
     owner_mentions::{
-        Read, another_test_may_run_owner, calls_only_the_owner, expected_moves_with_owner,
-        identifier_offsets, other_names_of_owner, owner_call_left_unread,
+        Read, another_test_may_run_owner, built_in_members, calls_only_the_owner,
+        expected_moves_with_owner, identifier_offsets, other_names_of_owner,
+        owner_call_left_unread,
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
@@ -618,76 +619,10 @@ fn member_named_elsewhere(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, St
         .filter(|(path, text)| !is_test_file(path) && text.contains(name))
         .map(|(path, text)| {
             let code = ts_mask_literals_and_comments(text);
-            let is_typed = path
-                .extension()
-                .is_some_and(|kind| kind.to_string_lossy().contains("ts"));
-            identifier_offsets(&code, name)
-                .into_iter()
-                .filter(|at| !(is_typed && belongs_to_a_built_in(&code, *at)))
-                .count()
+            identifier_offsets(&code, name).len() - built_in_members(path, &code, name).len()
         })
         .sum();
     named != 1
-}
-
-/// Whether the name at `at` is a member of `this.<field>`, and every
-/// declaration of `field` in `code` makes it an array, a `Map` or a `Set`.
-fn belongs_to_a_built_in(code: &str, at: usize) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
-    let Some(object) = code.get(..at).and_then(|before| before.strip_suffix('.')) else {
-        return false;
-    };
-    let object = object.strip_suffix('?').unwrap_or(object);
-    let field = object
-        .rfind(|c: char| !is_word(c))
-        .map_or(object, |end| object.get(end + 1..).unwrap_or_default());
-    let holder = object.strip_suffix(field).unwrap_or_default();
-    if field.is_empty()
-        || !(holder.ends_with("this.") || holder.ends_with("this.#"))
-        || ["class Map", "class Set", "class Array"]
-            .iter()
-            .any(|own| code.contains(own))
-    {
-        return false;
-    }
-    let mut declared = false;
-    for start in identifier_offsets(code, field) {
-        if code
-            .get(..start)
-            .is_some_and(|before| before.ends_with('.') || before.ends_with(".#"))
-        {
-            continue;
-        }
-        let after = code.get(start + field.len()..).unwrap_or_default();
-        let after = after.trim_start_matches(['?', '!']).trim_start();
-        let is_built_in = if let Some(kind) = after.strip_prefix(':') {
-            let end = kind.find(['=', ';', '\n', ')']).unwrap_or(kind.len());
-            let kind = kind.get(..end).unwrap_or_default().trim();
-            kind.ends_with("[]") && !kind.contains('|')
-                || ["Map<", "Set<", "Array<", "WeakMap<", "WeakSet<"]
-                    .iter()
-                    .any(|name| kind.starts_with(name) && kind.ends_with('>'))
-        } else if let Some(value) = after.strip_prefix('=') {
-            let value = value.trim_start();
-            [
-                "[",
-                "new Map",
-                "new Set",
-                "new Array",
-                "new WeakMap",
-                "new WeakSet",
-            ]
-            .iter()
-            .any(|made| value.starts_with(made))
-        } else {
-            false
-        };
-        if !is_built_in {
-            return false;
-        }
-        declared = true;
-    }
-    declared
 }
 
 /// Whether a test file writes the member's name as a string that can read it:
@@ -910,38 +845,6 @@ fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf]) -> Load
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-#[test]
-fn a_member_of_a_built_in_field_is_not_the_owners() {
-    let read = |field: &str, call: &str| {
-        let code = format!("class Box {{\n  {field}\n  add(n) {{ {call} }}\n}}\n");
-        let at = code.rfind("add(").unwrap_or_default();
-        belongs_to_a_built_in(&code, at)
-    };
-    for field in [
-        "private seen = new Set<number>();",
-        "private seen: Set<number> = make();",
-        "readonly seen = [];",
-        "seen: number[] = [];",
-        "constructor(private seen: Map<string, number>) {}",
-    ] {
-        assert!(read(field, "this.seen.add(n);"), "{field}");
-    }
-    assert!(read("#seen = new Set();", "this.#seen.add(n);"));
-    for (field, call) in [
-        ("private seen: Box = make();", "this.seen.add(n);"),
-        ("private seen: Box | number[] = [];", "this.seen.add(n);"),
-        ("private seen;", "this.seen.add(n);"),
-        ("private seen = make();", "this.seen.add(n);"),
-        ("seen = new Set();", "seen.add(n);"),
-        ("seen = new Set();", "other.seen.add(n);"),
-        ("seen = new Set();", "this.add(n);"),
-        ("seen = new Set(); f(seen: Box) {}", "this.seen.add(n);"),
-    ] {
-        assert!(!read(field, call), "{field} {call}");
-    }
-}
 
 #[cfg(test)]
 #[test]

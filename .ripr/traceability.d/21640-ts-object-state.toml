@@ -8,6 +8,9 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::a_table_runs_the_test_once_for_each_row",
   "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::a_statement_that_is_not_read_ends_the_reading",
   "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::two_names_for_one_array_are_not_followed_through_a_write",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::a_change_of_the_object_that_no_assertion_reads_is_named",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::an_edit_that_changes_nothing_is_not_called_unseen",
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/tests.rs::a_member_of_a_built_in_field_is_not_the_owners",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/version_run/interpreter/order.rs",

@@ -5016,7 +5016,9 @@ when:
   block;
 - no method changes the object, but the test writes to it, hands it to another
   function, or calls one of its methods as a statement of its own;
-- code outside the test files names the member a second time;
+- code outside the test files names the member a second time; the `push` of
+  `this.items.push(n)` is not the member when the file declares `items` as an
+  array, a `Map` or a `Set`;
 - a test file names it in a string that can read it, as
   `expect(order).toHaveProperty("fee", 0)` does.
 
@@ -5032,7 +5034,9 @@ its `beforeEach` setups, then the statements of its body in order, earlier
 assertions included, once for each assertion. In
 `const box = new Box(); box.add(1); expect(box.items).toEqual([1])` a
 `this.flush();` added under `if (this.items.length >= this.max)` never runs, so
-it reads `weakly_exposed`. The credit stays when:
+it reads `weakly_exposed`. When both versions leave a different object behind
+and no assertion reads the difference, the finding says so. The credit stays
+when:
 
 - a statement before the assertion is not read (a spy, a fake timer, a function
   of a package, a call that finishes after the assertion);
