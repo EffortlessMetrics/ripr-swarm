@@ -728,7 +728,7 @@ fn needs_argument_escape(ch: char) -> bool {
 fn ansi_c_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 8);
     let mut in_run = false;
-    let mut chars = value.chars().peekable();
+    let mut chars = value.chars();
     while let Some(ch) = chars.next() {
         if needs_argument_escape(ch) {
             if in_run {

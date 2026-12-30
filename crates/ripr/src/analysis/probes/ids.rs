@@ -285,7 +285,7 @@ pub(crate) fn escape_id_path(path: &str) -> String {
 }
 
 pub(crate) fn sanitize_path(path: &Path) -> String {
-    escape_id_controls(&crate::analysis::stable_path_text(path))
+    escape_id_path(&crate::analysis::stable_path_text(path))
         .replace(['/', '\\', ':'], "_")
         .trim_matches('_')
         .to_string()

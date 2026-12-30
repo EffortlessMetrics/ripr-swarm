@@ -167,6 +167,30 @@ fn windows_separators_normalize_into_the_identity() -> Result<(), String> {
     Ok(())
 }
 
+/// Two files never share a gap id, whichever way one spells the other's line
+/// break, and the id stays one line (review of #22655).
+#[test]
+fn a_file_name_that_spells_an_escape_keeps_its_own_gap_id() {
+    let id = |file: &str| {
+        rust_gap_id_for_seam_shape(
+            file,
+            &format!("{file}::over"),
+            SeamKind::PredicateBoundary,
+            "n > 10",
+        )
+        .unwrap_or_default()
+    };
+    let (broken, spelled) = (id("src/a\nb.rs"), id("src/a%0Ab.rs"));
+    assert!(
+        broken.starts_with("gap:rust:src/a%0Ab.rs:over:"),
+        "{broken}"
+    );
+    assert!(
+        spelled.starts_with("gap:rust:src/a%250Ab.rs:over:"),
+        "{spelled}"
+    );
+}
+
 #[test]
 fn ownerless_probes_anchor_no_canonical_gap() {
     assert!(
