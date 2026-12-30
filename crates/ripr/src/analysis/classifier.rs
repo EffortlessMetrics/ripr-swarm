@@ -1662,7 +1662,8 @@ fn clear_unsearched_no_path(finding: &mut Finding, reach_summary: &str) {
             .starts_with("No statically reachable test path was found")
     {
         stale.push(finding.ripr.infect.summary.clone());
-        finding.ripr.infect = unknown("A test may exercise this change through an unindexed file");
+        finding.ripr.infect =
+            unknown("Not established: a test may exercise this change through an unindexed file");
     }
     let ruled_out = |stage: &StageEvidence| {
         stage.state == StageState::No
