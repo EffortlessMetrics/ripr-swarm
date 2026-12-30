@@ -72,6 +72,10 @@ fn a_test_asserting_the_owner_error_variant_keeps_its_credit() -> Result<(), Str
 fn with_no_test_reaching_the_owner_the_lent_oracle_stays() -> Result<(), String> {
     let (alone, agree) = published_for(OTHER)?;
     assert!(agree, "full and compact agree");
-    assert_eq!(alone, vec![OracleStrength::Strong], "no runner keeps credit");
+    assert_eq!(
+        alone,
+        vec![OracleStrength::Strong],
+        "no runner keeps credit"
+    );
     Ok(())
 }
