@@ -46,6 +46,8 @@ mod typescript_bom_source;
 mod typescript_boolean_projection;
 #[path = "typescript_callback_argument.rs"]
 mod typescript_callback_argument;
+#[path = "typescript_callers_with_tests.rs"]
+mod typescript_callers_with_tests;
 #[path = "typescript_class_field_initializer.rs"]
 mod typescript_class_field_initializer;
 #[path = "typescript_class_source_prototype_writes.rs"]
@@ -178,8 +180,6 @@ mod typescript_spy_other_method;
 mod typescript_structural_sibling_oracle;
 #[path = "typescript_subpath_imports.rs"]
 mod typescript_subpath_imports;
-#[path = "typescript_tested_caller_more_rules.rs"]
-mod typescript_tested_caller_more_rules;
 #[path = "typescript_testing_modules.rs"]
 mod typescript_testing_modules;
 #[path = "typescript_throw_snapshot_boundary.rs"]
