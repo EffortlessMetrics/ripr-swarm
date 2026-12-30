@@ -293,6 +293,8 @@ fn drop_unreached_test_files(
 /// The repo-scan form of the diff path's drop (#6979): no file is a changed
 /// one, and the index is already built, so the unreached files lose only
 /// their tests. Their functions stay, so repo seam seeding is unchanged.
+/// A trybuild pass file is loaded by no Cargo target, yet its `main` runs
+/// when its runner does, so that registered test follows the runner.
 /// `keep` (a targeted rerun's named test file) keeps its tests so the caller
 /// can refuse it by name; the result says whether that file is unreached.
 pub(in crate::analysis) fn withhold_unreached_tests(
@@ -301,7 +303,7 @@ pub(in crate::analysis) fn withhold_unreached_tests(
     index: &mut RustIndex,
     keep: Option<&Path>,
 ) -> bool {
-    let mut unreached = {
+    let unreached = {
         let sources = index
             .files()
             .iter()
@@ -317,11 +319,7 @@ pub(in crate::analysis) fn withhold_unreached_tests(
             .filter(|path| orphans.contains(&workspace::normalize_path(path)))
             .collect::<BTreeSet<_>>()
     };
-    let kept = keep.map(workspace::normalize_path);
-    let listed = unreached.len();
-    unreached.retain(|path| Some(workspace::normalize_path(path)) != kept);
-    crate::analysis::facts::withhold_tests_in_files(index, &unreached);
-    unreached.len() < listed
+    crate::analysis::facts::withhold_unrun_tests(index, &unreached, keep)
 }
 
 /// The files that hold tests ripr can show a default `cargo test` does not
@@ -533,8 +531,18 @@ fn unreached_test_files<B: AsRef<[u8]> + Sync>(
             .flat_map(|tree| workspace::shadowed_tree_files_running_tests_load(root, tree))
             .map(workspace::normalize_path)
             .collect::<BTreeSet<_>>();
+        // A registered harness root runs as that harness (#3532), so it
+        // keeps its reading here as it does in `cargo_skipped_test_files`.
+        // Its modules do not: nothing reads trials out of them.
+        let harness_roots = rust_index::validated_file_wide_harness_targets(root, test_harnesses)
+            .iter()
+            .map(|target| workspace::normalize_path(target))
+            .collect::<BTreeSet<_>>();
         for (path, bytes) in loaded_files {
             let normalized = workspace::normalize_path(path);
+            if harness_roots.contains(&normalized) {
+                continue;
+            }
             if shadowed_trees
                 .iter()
                 .any(|tree| tree.contains(path.as_path()))

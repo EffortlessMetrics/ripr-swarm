@@ -206,10 +206,7 @@ pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: 
 /// that revived file has tests, and falls back to a fresh build (#12947): the
 /// revived tests would be rebuilt from function facts rather than the parser's
 /// test facts. A revived file without tests extends.
-pub(in crate::analysis) fn withhold_tests_outside_module_tree(
-    index: &mut RustIndex,
-    outside: &BTreeSet<PathBuf>,
-) {
+fn withhold_tests_outside_module_tree(index: &mut RustIndex, outside: &BTreeSet<PathBuf>) {
     if outside.is_empty() {
         return;
     }
@@ -222,6 +219,59 @@ pub(in crate::analysis) fn withhold_tests_outside_module_tree(
     index
         .test_order
         .retain(|&id| !outside.contains(&test_facts[id].file));
+}
+
+/// Drops, from a built index, the tests a default `cargo test` does not run
+/// (#6979): those of the `unreached` files, except the trybuild pass files'
+/// registered `main` tests, which run when a runner selecting them does. A
+/// registered test whose every runner is unreached is dropped too. `keep`
+/// keeps all its tests when none of them would survive, so the caller can
+/// refuse the file by name; the result says whether that happened.
+pub(in crate::analysis) fn withhold_unrun_tests(
+    index: &mut RustIndex,
+    unreached: &BTreeSet<PathBuf>,
+    keep: Option<&Path>,
+) -> bool {
+    // Whether the file is a registered pass file and some runner of it runs.
+    let live_runner = |file: &Path| {
+        index
+            .trybuild_pass_runners
+            .get(file)
+            .map(|runners| runners.iter().any(|runner| !unreached.contains(runner)))
+    };
+    let keep = keep.map(crate::analysis::workspace::normalize_path);
+    let is_kept = |file: &Path| Some(crate::analysis::workspace::normalize_path(file)) == keep;
+    let refused =
+        index
+            .files
+            .keys()
+            .find(|file| is_kept(file))
+            .is_some_and(|file| match live_runner(file) {
+                Some(live) => !live,
+                None => unreached.contains(file),
+            });
+    let dropped = index
+        .test_order
+        .iter()
+        .copied()
+        .filter(|&id| {
+            let test = &index.test_facts[id];
+            if refused && is_kept(&test.file) {
+                return false;
+            }
+            match live_runner(&test.file) {
+                Some(live) if test.name == super::trybuild_pass::SYNTHETIC_PASS_TEST_NAME => !live,
+                _ => unreached.contains(&test.file),
+            }
+        })
+        .collect::<BTreeSet<_>>();
+    if !dropped.is_empty() {
+        for facts in index.files.values_mut() {
+            facts.tests.retain(|id| !dropped.contains(id));
+        }
+        index.test_order.retain(|id| !dropped.contains(id));
+    }
+    refused
 }
 
 /// The test-holding files whose every execution root is a crate root that

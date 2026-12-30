@@ -246,6 +246,16 @@ walk empties refuses with `changed_test_owner_unresolved`. A file whose tests
 index composition had already left out has none to select and stays
 `changed_test_unresolved` (RIPR-SPEC-0123).
 
+Two files that no ordinary Cargo target reading covers keep their tests. A
+pass file registered as trybuild evidence (#6646) is loaded by no target, but
+its `main` runs when a runner that selects it does: that registered test
+follows the runner, and is dropped in a repo scan when the walk leaves every
+such runner out. Any other test in the pass file is read as before. A
+`tests/<name>/main.rs` root that a `custom_harness` registration names, with
+Cargo metadata confirming `harness = false`, keeps its own tests as
+`tests/<name>.rs` does; the files it loads as modules do not. This second rule
+is part of the shared walk, so a diff check follows it too.
+
 Known limits. ripr does not run build scripts, so it does not read module
 declarations that `build.rs` generates and a dynamic `include!`
 (`concat!(env!("OUT_DIR"), ...)`) pulls in; that include leaves the walk
@@ -684,6 +694,10 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
 - Repo scans (#6979): an undeclared file under `src/tests/` supplies no
   related test to the repo seam inventory or to repo findings, while the
   same file declared by `src/tests/mod.rs` keeps its relation.
+- Repo scan exceptions (#6979): a `tests/ui/` pass file a running trybuild
+  runner selects keeps its relation, while one that no runner selects, or whose
+  runner is `test = false`, does not; a registered directory-style
+  `harness = false` root keeps its grip, and the unregistered one does not.
 - Shadowed integration tests (#19189): `tests/gate.rs` and
   `tests/gate/main.rs` beside an explicit `[[test]] name = "gate" path =
   "checks/gate.rs"` (also under an explicit `autotests = true`) are not

@@ -35,6 +35,7 @@ pub(super) fn register_trybuild_pass_tests(
     workspace_root: &Path,
 ) -> Result<Vec<TrybuildPassLimitation>, String> {
     let mut limitations = Vec::new();
+    index.trybuild_pass_runners.clear();
     let runners: Vec<PathBuf> = index
         .files
         .keys()
@@ -103,6 +104,11 @@ pub(super) fn register_trybuild_pass_tests(
                                 else {
                                     continue;
                                 };
+                                index
+                                    .trybuild_pass_runners
+                                    .entry(test.file.clone())
+                                    .or_default()
+                                    .insert(runner.clone());
                                 let key = (test.file.clone(), test.start_line, test.name.clone());
                                 if !registered.insert(key) {
                                     continue;

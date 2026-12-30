@@ -239,3 +239,191 @@ fn a_rerun_of_a_declared_test_file_selects_its_seams() -> Result<(), String> {
     }
     Ok(())
 }
+
+const RUNNER: &str = "#[test]
+fn ui() {
+    let t = trybuild::TestCases::new();
+    t.pass(\"tests/ui/pass_*.rs\");
+}
+";
+
+const PASS_FILE: &str = "tests/ui/pass_a.rs";
+
+/// A crate whose only test of `discount` is a trybuild pass file. The local
+/// name `latest` spells `test`, which makes the file a candidate for the
+/// unrun-test reading. `table` is appended to the manifest.
+fn trybuild_crate(runner: &str, table: &str) -> Result<Crate, String> {
+    let fixture = Crate::new("")?;
+    fixture.write(
+        "Cargo.toml",
+        &format!("{MANIFEST}[dev-dependencies]\ntrybuild = \"1\"\n{table}"),
+    )?;
+    fixture.write("tests/ui.rs", runner)?;
+    fixture.write(
+        PASS_FILE,
+        "fn main() {\n    let latest = p::discount(100);\n    assert_eq!(latest, 90);\n    assert_eq!(p::discount(99), 99);\n}\n",
+    )?;
+    Ok(fixture)
+}
+
+/// The seam report's gripped count, and how many findings relate any test
+/// in `file`.
+fn credit_of(fixture: &Crate, file: &str) -> Result<(u64, usize), String> {
+    let output = ripr::app::repo_seam_inventory_input(fixture.input());
+    let rendered = ripr::render_check(&output, &OutputFormat::RepoExposureJson)
+        .map_err(|error| error.to_string())?;
+    let report: serde_json::Value =
+        serde_json::from_str(&rendered).map_err(|error| error.to_string())?;
+    let metrics = &report["metrics"];
+    assert!(
+        metrics["seams_total"].as_u64().is_some_and(|n| n > 0),
+        "the owner still seeds seams: {metrics}"
+    );
+    let gripped = ["strongly_gripped", "weakly_gripped"]
+        .iter()
+        .map(|key| metrics[*key].as_u64().ok_or_else(|| format!("no {key}")))
+        .sum::<Result<u64, _>>()?;
+    let findings = ripr::app::check_workspace_repo(fixture.input())
+        .map_err(|error| error.to_string())?
+        .findings;
+    assert!(!findings.is_empty(), "the owner still has findings");
+    let related = findings
+        .iter()
+        .filter(|finding| {
+            finding
+                .related_tests
+                .iter()
+                .any(|test| test.file.ends_with(file))
+        })
+        .count();
+    Ok((gripped, related))
+}
+
+#[test]
+fn a_trybuild_pass_file_keeps_its_repo_credit() -> Result<(), String> {
+    let fixture = trybuild_crate(RUNNER, "")?;
+    let (gripped, related) = credit_of(&fixture, PASS_FILE)?;
+    assert!(gripped > 0, "seam inventory lost a trybuild pass file");
+    assert!(related > 0, "repo findings lost a trybuild pass file");
+
+    // Its test is selected. The rerun does not resolve `p::discount` from a
+    // fixture, but it must not say that Cargo leaves the file out.
+    for run in ["cold", "warm"] {
+        let report = fixture.rerun(PASS_FILE)?;
+        assert_eq!(
+            report["selector"]["selected_test_count"], 1,
+            "{run}: {report}"
+        );
+        let message = report["limitation"]["message"].as_str().unwrap_or("");
+        assert!(!message.contains("does not run"), "{run}: {report}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_no_trybuild_runner_selects_gets_no_repo_credit() -> Result<(), String> {
+    let no_runner = "#[test]\nfn ui() {}\n";
+    let other_glob = RUNNER.replace("pass_*", "other_*");
+    for runner in [no_runner, other_glob.as_str()] {
+        let fixture = trybuild_crate(runner, "")?;
+        assert_eq!(credit_of(&fixture, PASS_FILE)?, (0, 0), "{runner}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pass_file_of_a_switched_off_runner_gets_no_repo_credit() -> Result<(), String> {
+    let fixture = trybuild_crate(RUNNER, "[[test]]\nname = \"ui\"\ntest = false\n")?;
+    assert_eq!(credit_of(&fixture, PASS_FILE)?, (0, 0));
+    assert_rerun_refuses(&fixture, PASS_FILE)?;
+
+    // The same without `test` anywhere in the fixture's text: its registered
+    // `main` still follows the runner.
+    fixture.write(
+        PASS_FILE,
+        "fn main() {\n    assert_eq!(p::discount(100), 90);\n}\n",
+    )?;
+    assert_eq!(credit_of(&fixture, PASS_FILE)?, (0, 0));
+    assert_rerun_refuses(&fixture, PASS_FILE)
+}
+
+const HARNESS_FILE: &str = "tests/gate/main.rs";
+
+const HARNESS_CONFIG: &str = "[[analysis.test_harnesses]]
+registration_id = \"gate\"
+target = \"tests/gate/main.rs\"
+kind = \"custom_harness\"
+adapter = \"libtest_mimic_v1\"
+marker = \"libtest_mimic\"
+";
+
+/// A directory-style `harness = false` target whose trials assert on
+/// `discount`, registered in `ripr.toml` when `registered`.
+fn harness_crate(registered: bool) -> Result<Crate, String> {
+    let fixture = Crate::new("")?;
+    fixture.write(
+        "Cargo.toml",
+        &format!(
+            "{MANIFEST}[dev-dependencies]\nlibtest-mimic = \"0.8\"\n[[test]]\nname = \"gate\"\npath = \"{HARNESS_FILE}\"\nharness = false\n"
+        ),
+    )?;
+    fixture.write(
+        HARNESS_FILE,
+        "use libtest_mimic::{Arguments, Trial};
+
+fn main() {
+    let args = Arguments::from_args();
+    let trials = vec![Trial::test(\"discount_at_boundary\", || {
+        assert_eq!(p::discount(100), 90);
+        assert_eq!(p::discount(99), 99);
+        Ok(())
+    })];
+    libtest_mimic::run(&args, trials).exit();
+}
+
+#[test]
+fn never_run_without_libtest() {}
+",
+    )?;
+    if registered {
+        fixture.write("ripr.toml", HARNESS_CONFIG)?;
+    }
+    Ok(fixture)
+}
+
+/// The library entry points take harness registrations from the loaded
+/// config, so this one goes through the binary.
+fn harness_gripped(fixture: &Crate) -> Result<u64, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--format", "repo-exposure-json", "--root"])
+        .arg(&fixture.0)
+        .env("RIPR_CACHE_DIR", fixture.0.join("target/ripr-cache"))
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    ["strongly_gripped", "weakly_gripped"]
+        .iter()
+        .map(|key| {
+            report["metrics"][*key]
+                .as_u64()
+                .ok_or_else(|| format!("no {key}: {report}"))
+        })
+        .sum()
+}
+
+#[test]
+fn a_registered_directory_harness_keeps_its_repo_credit() -> Result<(), String> {
+    assert!(harness_gripped(&harness_crate(true)?)? > 0);
+    Ok(())
+}
+
+#[test]
+fn an_unregistered_directory_harness_gets_no_repo_credit() -> Result<(), String> {
+    let fixture = harness_crate(false)?;
+    assert_eq!(harness_gripped(&fixture)?, 0);
+    assert_rerun_refuses(&fixture, HARNESS_FILE)
+}
