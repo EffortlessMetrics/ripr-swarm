@@ -1,5 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
-
 //! Jest `testMatch` anchoring for rare glob spellings (#21992).
 
 use super::super::runner_test_include::{expand_pattern, jest_patterns};
