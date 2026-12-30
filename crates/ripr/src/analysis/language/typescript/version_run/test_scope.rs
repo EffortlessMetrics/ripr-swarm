@@ -91,7 +91,7 @@ impl<'a> TestFile<'a> {
         let replaced = sources.iter().any(|module| facts.mocked.contains(*module))
             || owners.iter().any(|name| facts.mutated.contains(*name))
             || modules.iter().any(|module| !facts.only_reads(module))
-            || !facts.keeps_builtins(&file.source);
+            || !facts.keeps_builtins();
         (!replaced).then(|| Self {
             program,
             path: file.path.clone(),
@@ -136,6 +136,7 @@ impl<'a> TestFile<'a> {
             return None;
         };
         if let Some(Scope::Names(names)) = scopes.first_mut() {
+            names.splice(0..0, self.facts.own_builtins());
             if observed.start.is_some() {
                 names.extend(version.test_imports.iter().cloned());
             }

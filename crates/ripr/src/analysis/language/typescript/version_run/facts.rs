@@ -1,7 +1,9 @@
 //! What a whole file does to the names the version reader follows.
 
 use super::*;
+use interpreter::Binding;
 use oxc_ast_visit::{Visit, walk};
+use values::builtin;
 
 /// Methods that change their receiver.
 pub(super) const WRITING_METHODS: [&str; 14] = [
@@ -61,6 +63,12 @@ pub(super) struct FileFacts {
     in_target: usize,
     /// See [`FileFacts::keeps_builtins`].
     hands_on_a_builtin: bool,
+    /// The same for a prototype, but for one that is used up where it stands
+    /// (`Object.prototype.toString.call(x)`, `p === Array.prototype`) and one
+    /// that a `const` holds, whose names are kept here.
+    hands_on_a_prototype: bool,
+    prototypes: Vec<String>,
+    used_up: BTreeSet<(u32, u32)>,
 }
 
 impl FileFacts {
@@ -102,11 +110,6 @@ impl FileFacts {
                 .all(|second| !self.commanded.contains(second))
     }
 
-    /// Whether the file declares `name` in any scope.
-    pub(super) fn declares(&self, name: &str) -> bool {
-        self.declared.contains_key(name)
-    }
-
     /// Whether `name` has one declaration in the whole file.
     pub(super) fn declared_once(&self, name: &str) -> bool {
         self.declared.get(name) == Some(&1)
@@ -118,22 +121,42 @@ impl FileFacts {
     }
 
     /// Whether the built-in functions are the language's own as far as the file
-    /// shows: it writes to none, declares none again, keeps none under another
-    /// name, reaches no prototype, and imports no local module for its effect
-    /// alone (`import "./setup"`).
-    pub(super) fn keeps_builtins(&self, source: &str) -> bool {
+    /// shows: it writes to none, keeps none under another name, reaches no
+    /// prototype, and imports no local module for its effect alone
+    /// (`import "./setup"`). See also [`FileFacts::own_builtins`].
+    pub(super) fn keeps_builtins(&self) -> bool {
         !self.hands_on_a_builtin
-            && !BUILTINS
+            && !BUILTINS.iter().any(|name| self.written.contains(*name))
+            && !self
+                .prototypes
                 .iter()
-                .any(|name| self.written.contains(*name) || self.declared.contains_key(*name))
-            && !["prototype", "getPrototypeOf", "__proto__"]
-                .iter()
-                .any(|name| source.contains(name))
+                .any(|name| self.written.contains(name) || self.mutated.contains(name))
+            && !self.hands_on_a_prototype
+    }
+
+    /// The names of built-ins that the file declares again somewhere. Where a
+    /// run finds no nearer meaning for one, it reads neither.
+    pub(super) fn own_builtins<'a>(&self) -> impl Iterator<Item = (&'a str, Binding<'a>)> {
+        ["undefined", "NaN", "Infinity"]
+            .into_iter()
+            .chain(self.declared.keys().filter_map(|name| builtin(name)))
+            .filter(|name| self.declared.contains_key(*name))
+            .map(|name| (name, Binding::Unread))
     }
 
     /// The names the file refers to.
     pub(super) fn referenced(&self) -> impl Iterator<Item = &str> {
         self.references.keys().map(String::as_str)
+    }
+
+    fn uses_up(&mut self, expression: &Expression<'_>) {
+        let span = unwrapped_any(expression).span();
+        self.used_up.insert((span.start, span.end));
+    }
+
+    /// `expression` reaches a prototype; `false` where it is used up.
+    fn hands_on(&self, span: oxc_span::Span) -> bool {
+        !self.used_up.contains(&(span.start, span.end))
     }
 
     fn reads(&mut self, expression: &Expression<'_>) {
@@ -262,6 +285,10 @@ pub(super) fn is_statement(program: &Program<'_>, span: oxc_span::Span) -> bool 
     statements.found
 }
 
+fn called_member<'c>(call: &'c CallExpression<'_>) -> Option<&'c str> {
+    call.callee.as_member_expression()?.static_property_name()
+}
+
 /// Whether `expression` ends a chain that starts with `expect(..)`.
 pub(super) fn is_matcher(mut expression: &Expression<'_>) -> bool {
     loop {
@@ -302,6 +329,15 @@ impl<'a> Visit<'a> for FileFacts {
         {
             self.hands_on_a_builtin |= BUILTINS.contains(&name.name.as_str());
         }
+        if let Some(value) = &declared.init
+            && declared.kind.is_const()
+            && let BindingPattern::BindingIdentifier(name) = &declared.id
+            && let Expression::CallExpression(call) = unwrapped_any(value)
+            && called_member(call) == Some("getPrototypeOf")
+        {
+            self.uses_up(value);
+            self.prototypes.push(name.name.to_string());
+        }
         walk::walk_variable_declarator(self, declared);
     }
 
@@ -330,6 +366,13 @@ impl<'a> Visit<'a> for FileFacts {
 
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
         self.reads(member.object());
+        self.uses_up(member.object());
+        let span = member.span();
+        self.hands_on_a_prototype |= match member.static_property_name() {
+            Some("__proto__") => true,
+            Some("prototype") => self.hands_on(span),
+            _ => false,
+        };
         walk::walk_member_expression(self, member);
     }
 
@@ -351,6 +394,10 @@ impl<'a> Visit<'a> for FileFacts {
     fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
         if binary.operator == BinaryOperator::In {
             self.reads(&binary.right);
+        }
+        if binary.operator.is_equality() {
+            self.uses_up(&binary.left);
+            self.uses_up(&binary.right);
         }
         walk::walk_binary_expression(self, binary);
     }
@@ -387,7 +434,17 @@ impl<'a> Visit<'a> for FileFacts {
         walk::walk_new_expression(self, new);
     }
 
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        self.hands_on_a_prototype |= property.key.static_name().as_deref() == Some("__proto__");
+        walk::walk_object_property(self, property);
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.hands_on_a_prototype |= match called_member(call) {
+            Some("getPrototypeOf") => self.hands_on(call.span),
+            Some("setPrototypeOf") => true,
+            _ => false,
+        };
         if let Some(member) = call.callee.as_member_expression()
             && let Some(method) = member.static_property_name()
         {

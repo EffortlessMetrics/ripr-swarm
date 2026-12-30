@@ -431,6 +431,7 @@ fn judged_results<T: Send + 'static>(
             // This answer can grant credit, and no test file is at hand here
             // that shows whether a test replaces the built-in.
             let is_plain = version.run.globals.iter().all(|name| *name == "Boolean");
+            let is_plain = is_plain && !version.run.looped;
             if !version.keeps_shared() || version.run.shared_holds_more || !is_plain {
                 return None;
             }
@@ -492,10 +493,10 @@ impl<'a> Version<'a> {
         let member: Option<&'a str> = class.map(|_| &*allocator.alloc_str(name));
         let name: &'a str = allocator.alloc_str(class.unwrap_or(name));
         let facts = facts::FileFacts::read(program, &[]);
-        if !facts.keeps_builtins(source) {
+        if !facts.keeps_builtins() {
             return None;
         }
-        let names = steady_names(&program.body, &facts);
+        let mut names = steady_names(&program.body, &facts);
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
         // The changed line must be the owner's own.
@@ -513,6 +514,8 @@ impl<'a> Version<'a> {
         if declared != 1 || span.start > line.end || span.end < line.start {
             return None;
         }
+        // The last entry of a name wins, so the file's own come after.
+        names.splice(0..0, facts.own_builtins());
         let mut run = Run::new();
         let module = run.frame(None, true, names);
         let imported = modules::link(&mut run, module, path, program, load, allocator)?;

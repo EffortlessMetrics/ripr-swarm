@@ -70,7 +70,12 @@ fn link_from<'a>(
                 }
                 let program = parsed(&file, &text, allocator)?;
                 let facts = facts::FileFacts::read(program, &[]);
-                let frame = run.frame(None, true, steady_names(&program.body, &facts));
+                if !facts.keeps_builtins() {
+                    return None;
+                }
+                let mut names = steady_names(&program.body, &facts);
+                names.splice(0..0, facts.own_builtins());
+                let frame = run.frame(None, true, names);
                 read.push((frame, facts));
                 placed.push((file, frame, program));
                 Some(frame)

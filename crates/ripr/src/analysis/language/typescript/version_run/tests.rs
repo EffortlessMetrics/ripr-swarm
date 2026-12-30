@@ -543,6 +543,7 @@ fn an_expression_outside_the_model_is_not_read() {
         "this",
         "\"\u{e9}\".length",
         "(0.5).toFixed(0)",
+        "[2, 1].slice().sort((a, b) => (a > b ? 1 : 0))",
         "[2, 1].sort",
         "\"a\".localeCompare(\"b\")",
         "(null).a",
@@ -1398,7 +1399,6 @@ fn a_file_that_may_replace_a_builtin_is_not_read() {
     for text in [
         "import \"./setup\";\n",
         "const M = Number;\nM.isInteger = () => false;\n",
-        "namespace Number {\n  export const isInteger = (n: any) => false;\n}\n",
         "Number.isInteger = () => false;\n",
         "(String.prototype as any).trim = () => \"\";\n",
         "(String as any)[\"prototype\"].trim = () => \"\";\n",
@@ -1407,6 +1407,10 @@ fn a_file_that_may_replace_a_builtin_is_not_read() {
         assert!(!reads(text, ""), "module: {text}");
         assert!(!reads("", text), "test: {text}");
     }
+    // A name of the file's own changes only what that file reads.
+    let own = "namespace Number {\n  export const isInteger = (n: any) => false;\n}\n";
+    assert!(!reads(own, ""));
+    assert!(reads("", own));
 }
 
 #[test]

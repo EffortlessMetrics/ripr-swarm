@@ -504,6 +504,18 @@ fn flatten<'a>(items: &[Value<'a>], depth: f64, out: &mut Vec<Value<'a>>) -> Opt
     (out.len() <= ITEM_LIMIT).then_some(())
 }
 
+fn compared<'a>(
+    run: &mut Run<'a>,
+    by: &Value<'a>,
+    left: &Value<'a>,
+    right: &Value<'a>,
+) -> Option<std::cmp::Ordering> {
+    match run.call(by, vec![left.clone(), right.clone()])? {
+        Value::Num(order) => order.partial_cmp(&0.0),
+        _ => None,
+    }
+}
+
 /// `sort` on a copy; stable, as JavaScript's is.
 pub(super) fn sorted<'a>(
     run: &mut Run<'a>,
@@ -520,10 +532,15 @@ pub(super) fn sorted<'a>(
             let before = ordered.get(at - 1)?;
             let after = match args.first() {
                 None | Some(Value::Undefined) => before.to_text()? > item.to_text()?,
-                Some(by) => match run.call(by, vec![before.clone(), item.clone()])? {
-                    Value::Num(order) if !order.is_nan() => order > 0.0,
-                    _ => return None,
-                },
+                Some(by) => {
+                    // `(a, b) => (a > b ? 1 : 0)` leaves the order to the
+                    // engine's algorithm, so both ways round have to agree.
+                    let order = compared(run, by, before, item)?;
+                    if order != compared(run, by, item, before)?.reverse() {
+                        return None;
+                    }
+                    order.is_gt()
+                }
             };
             if !after {
                 break;

@@ -84,6 +84,8 @@ pub(super) struct Run<'a> {
     /// The changed statement, and whether it ran.
     pub(super) changed: Option<oxc_span::Span>,
     pub(super) changed_ran: bool,
+    /// Whether a loop statement ran. The credit reading leaves loops out.
+    pub(super) looped: bool,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
     /// Module or test `const`s that hold an array or an object.
@@ -94,6 +96,12 @@ pub(super) struct Run<'a> {
     /// The part of `shared` that holds an object of a class: a call on it
     /// that stands alone (`order.close();`) may change what it holds.
     pub(super) instances: BTreeSet<(usize, &'a str)>,
+    /// Where the call stands whose result is awaited or returned at once.
+    settled_call: Option<u32>,
+    /// The call about to run is that one.
+    settles: bool,
+    /// Whether an `await` ran since the innermost loose call began.
+    awaited: bool,
 }
 
 impl<'a> Run<'a> {
@@ -106,6 +114,7 @@ impl<'a> Run<'a> {
             outer_call: None,
             outer_calls: 0,
             symbols: 0,
+            looped: false,
             owner_calls: Vec::new(),
             owner_receivers: Vec::new(),
             thrown: None,
@@ -115,6 +124,9 @@ impl<'a> Run<'a> {
             shared: BTreeSet::new(),
             shared_holds_more: false,
             instances: BTreeSet::new(),
+            settled_call: None,
+            settles: false,
+            awaited: false,
         }
     }
 
@@ -352,6 +364,8 @@ impl<'a> Run<'a> {
         }
         let outer = self.in_owner;
         self.in_owner |= is_owner;
+        let settled = std::mem::take(&mut self.settles);
+        let awaited = std::mem::take(&mut self.awaited);
         let first = self.frames.len();
         let around = self.outer_call;
         if around.is_none() {
@@ -367,6 +381,12 @@ impl<'a> Run<'a> {
             frame.lasting = true;
         }
         self.in_owner = outer;
+        // `later(); if (size < 10)`: what follows an `await` in there runs
+        // after the caller's next lines, not before them.
+        if function.is_async && self.awaited && outer && !settled {
+            return None;
+        }
+        self.awaited |= awaited;
         let value = result?;
         Some(
             if function.is_async && !matches!(value, Value::Promise(_)) {
@@ -510,7 +530,10 @@ impl<'a> Run<'a> {
             }
             Statement::ReturnStatement(returned) => {
                 return Some(Flow::Return(match &returned.argument {
-                    Some(argument) => self.value(argument, frame)?,
+                    Some(argument) => {
+                        self.settle(argument);
+                        self.value(argument, frame)?
+                    }
                     None => Value::Undefined,
                 }));
             }
@@ -531,6 +554,7 @@ impl<'a> Run<'a> {
                 return self.block(&block.body, inner);
             }
             Statement::ForOfStatement(each) if !each.r#await => {
+                self.looped = true;
                 // JavaScript also visits what the body adds to the list. `over`
                 // keeps hold of it, so such a write ends the reading: `grow`
                 // changes only a list nothing else holds.
@@ -558,6 +582,7 @@ impl<'a> Run<'a> {
                 }
             }
             Statement::ForStatement(counted) => {
+                self.looped = true;
                 let head = self.frame(Some(frame), false, Vec::new());
                 match &counted.init {
                     Some(ForStatementInit::VariableDeclaration(declaration)) => {
@@ -587,6 +612,7 @@ impl<'a> Run<'a> {
                 }
             }
             Statement::WhileStatement(repeated) => {
+                self.looped = true;
                 while self.value(&repeated.test, frame)?.truthy() {
                     match self.statement(&repeated.body, frame)? {
                         Flow::Break => break,
@@ -842,7 +868,10 @@ impl<'a> Run<'a> {
                 }
             }
             Expression::AwaitExpression(awaited) => {
-                Some(match self.value(&awaited.argument, frame)? {
+                self.settle(&awaited.argument);
+                let value = self.value(&awaited.argument, frame)?;
+                self.awaited = true;
+                Some(match value {
                     Value::Promise(value) => (*value).clone(),
                     Value::Host("Promise") => return None,
                     value => value,
@@ -899,6 +928,13 @@ impl<'a> Run<'a> {
             }
             _ => None,
         }
+    }
+
+    fn settle(&mut self, argument: &'a Expression<'a>) {
+        self.settled_call = match unwrapped(argument) {
+            Expression::CallExpression(call) => Some(call.span.start),
+            _ => None,
+        };
     }
 
     /// One link of a possibly optional chain.
@@ -1021,6 +1057,7 @@ impl<'a> Run<'a> {
         call: &'a CallExpression<'a>,
         frame: usize,
     ) -> Option<Option<Value<'a>>> {
+        let settles = self.settled_call.take() == Some(call.span.start);
         let callee = unwrapped(&call.callee);
         let Some(member) = callee.as_member_expression() else {
             let Some(callee) = self.link(callee, frame)? else {
@@ -1030,6 +1067,7 @@ impl<'a> Run<'a> {
                 return Some(None);
             }
             let args = self.arguments(&call.arguments, frame)?;
+            self.settles = settles;
             return self.call(&callee, args).map(Some);
         };
         let private;
@@ -1100,6 +1138,7 @@ impl<'a> Run<'a> {
                 if call.optional && method.nullish() {
                     return Some(None);
                 }
+                self.settles = settles;
                 self.call(&method, args)
             }
             Value::Instance(_) | Value::Class(..) => self.call_method(&object, name, args),
