@@ -1459,13 +1459,6 @@ jobs:
               README.md|docs/*.md) selected=true ;;
             esac
           done < "$changed"
-          if [ "$ci_settings" = true ]; then
-            # This libtest embeds docs/CI.md. A moved or absent test can exit 0
-            # with zero cases; require the exact passing line from this execution.
-            contract=cli::commands::tests::generated_workflow_env_comments_match_the_gate_contract
-            cargo test --locked -p ripr --lib "$contract" -- --exact --format=pretty --color=never | tee "$changed"
-            grep -Fxq "test $contract ... ok" "$changed" || { echo "::error::missing exact CI settings contract result"; exit 1; }
-          fi
           if [ "$selected" = true ]; then
             cargo test -p ripr \
               --test cli_reference_doc \
@@ -1476,6 +1469,22 @@ jobs:
             cargo test -p repo-policy --test future_clippy
           else
             echo "No README.md, docs/*.md, docs/interop, docs/status, first-rust-test.md or coverage.md change; ripr and repo-policy markdown contract tests not needed."
+          fi
+          if [ "$ci_settings" = true ]; then
+            # These libtests embed docs/CI.md. Building every lib test module
+            # can need more memory than this runner has (#20606), so this one
+            # command compiles only the `cli` area that holds them. Its setting
+            # rebuilds `ripr`, so it runs after the commands above, which can
+            # then reuse a build. A moved or absent test can exit 0 with zero
+            # cases; require each exact passing line from this execution.
+            contracts=(
+              cli::commands::tests::generated_workflow_env_comments_match_the_gate_contract
+              cli::commands::tests::ci_doc_describes_only_what_the_generated_workflow_has
+            )
+            RIPR_LIB_TEST_AREAS=cli cargo test --locked -p ripr --lib -- "${contracts[@]}" --exact --format=pretty --color=never | tee "$changed"
+            for contract in "${contracts[@]}"; do
+              grep -Fxq "test $contract ... ok" "$changed" || { echo "::error::missing exact CI settings contract result: $contract"; exit 1; }
+            done
           fi
       # #5531: a Markdown-only PR can hand-edit the generated registry block in
       # docs/status/SUPPORT_TIERS.md or docs/LANGUAGE_ADAPTER_PREVIEW.md, or rename a spec a registry cell cites. Both
