@@ -174,9 +174,12 @@ package (`[lib] name`, else the package name with `-` read as `_`):
 
 Sharing the owner's file is not a relation for a doc example (#20306): rustdoc
 runs only the example of the item it documents. An example of another function
-relates to the owner only through a call, a helper or seam route, or an
-equality dispatch. The owner's own example stays listed when its call is not
-established. A change with no resolved owner keeps the file relation.
+relates to the owner only through a call, a helper or seam route, an equality
+dispatch, or its own file: it stays listed when the function it documents
+reaches the owner by name through functions of that file (the usual test of a
+private helper), or when its code names the owner. That listing supplies no
+call, input row or oracle. The owner's own example stays listed when its call
+is not established. A change with no resolved owner keeps the file relation.
 
 The same binding is required to credit a direct call in the related-test set
 (#14935). A matching function name in an unresolved path supplies no reach

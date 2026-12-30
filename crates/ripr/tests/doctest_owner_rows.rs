@@ -187,6 +187,56 @@ fn another_functions_doc_example_relates_only_through_a_call() -> Result<(), Str
             .any(|name| name == "src/lib.rs - same (line 3)"),
         "{calling:?}"
     );
+    // The call shapes below are not established as the owner's, but the
+    // example runs it: it hands `half` over by name.
+    let by_name = names(&same(
+        "assert!([4].iter().copied().map(halver::half).eq([2]));",
+    ))?;
+    assert!(
+        by_name
+            .iter()
+            .any(|name| name == "src/lib.rs - same (line 3)"),
+        "{by_name:?}"
+    );
+    Ok(())
+}
+
+/// #20306: a private helper is usually tested through the example of the
+/// public function that calls it, directly or through another helper. An
+/// example whose function only shares the file stays out.
+#[test]
+fn a_doc_example_of_a_caller_in_the_file_is_a_related_test() -> Result<(), String> {
+    let own = &["assert_eq!(halver::half(4), 2);"];
+    let listed = |prefix: &str| -> Result<Vec<String>, String> {
+        let finding = guard_finding_with(own, "", prefix)?;
+        Ok(finding
+            .related_tests
+            .into_iter()
+            .map(|test| test.name)
+            .filter(|name| !name.contains(" - half ("))
+            .collect())
+    };
+    let documented = |name: &str, call: &str, body: &str| {
+        format!(
+            "/// ```\n/// assert_eq!({call}, 3);\n/// ```\npub fn {name}(x: u32) -> u32 {{\n    {body}\n}}\n\n"
+        )
+    };
+    let direct = documented("outer", "halver::outer(4)", "half(x) + 1");
+    assert_eq!(listed(&direct)?, ["src/lib.rs - outer (line 1)"]);
+
+    let through_helper = format!(
+        "{}fn step(x: u32) -> u32 {{\n    half(x) + 1\n}}\n\n",
+        documented("outer", "halver::outer(4)", "step(x)")
+    );
+    assert_eq!(listed(&through_helper)?, ["src/lib.rs - outer (line 1)"]);
+
+    // `x.half()` is a method of another type, and a comment runs nothing.
+    let unrelated = documented("other", "halver::other(3)", "// not half(x)\n    x");
+    assert_eq!(listed(&unrelated)?, Vec::<String>::new());
+
+    // A method example that reaches the owner through a private method.
+    let methods = "pub struct Cart(pub u32);\nimpl Cart {\n    /// ```\n    /// assert_eq!(halver::Cart(4).total(), 2);\n    /// ```\n    pub fn total(&self) -> u32 {\n        self.part()\n    }\n    fn part(&self) -> u32 {\n        half(self.0)\n    }\n}\n\n";
+    assert_eq!(listed(methods)?, ["src/lib.rs - total (line 3)"]);
     Ok(())
 }
 

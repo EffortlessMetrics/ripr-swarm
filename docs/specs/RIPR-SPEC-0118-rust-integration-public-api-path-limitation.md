@@ -136,8 +136,10 @@ Tests outside the selected index cannot supply the hint.
 A doctest is named for the item it documents and runs only that item's
 example. A doctest is related to a change only through a call to the owner, a
 helper-chain or seam-callee route, an equality dispatch, or an assertion
-reference. The owner's own example stays related without one, and so does every
-doctest in the changed file when the change has no resolved owner (#20306). Sharing only a name token with the
+reference. In the changed file, an example also stays related when the function
+it documents reaches the owner through functions of that file, or its code names
+the owner; so does the owner's own example, and every example when the change
+has no resolved owner (#20306). Sharing only a name token with the
 changed expression (`ready` from `Poll::Ready`) no longer relates it. Every
 other relation is unchanged.
 
