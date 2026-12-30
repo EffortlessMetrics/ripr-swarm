@@ -3935,6 +3935,21 @@ fn serial_test_locks_keep_the_pin_and_other_attributes_refuse_it() {
         "#[::serial_test::serial]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
         // A local `tokio` matters only to a module that uses tokio's attribute.
         "mod tokio {}\n#[test]\n#[serial_test::serial]",
+        // No source of the workspace gives the crate's name to anything else. A
+        // `serial_test` that one of these brought in would not compile beside the
+        // attribute (E0659), so they leave it the crate (#23036).
+        "use crate::common::*;\n#[test]\n#[serial_test::serial]",
+        "bring!();\n#[test]\n#[serial_test::serial]",
+        "#[my_macros::emit_mod]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
+        "#[derive(my_macros::EmitMod)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
+        "#[cfg_attr(all(), my_macros::emit_mod)]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
+        "use my_macros::serial;\n#[serial]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
+        "use my_macros::EmitMod as Debug;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
+        "use my_macros::emit_mod as derive;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
+        "use serial_test::serial;\nuse my_macros::EmitMod as Debug;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial]",
+        "extern crate my_macros as Debug;\n#[test]\n#[serial_test::serial]",
+        "use super::*;\nuse serial_test::serial;\n#[test]\n#[serial]",
+        "use serial_test::serial;\nuse my_macros::*;\n#[test]\n#[serial]",
     ] {
         let tests = format!(
             "use demo::weight;\n{attributes}\nfn weighs() {{\n    assert_eq!(weight(4), 12);\n}}\n"
@@ -3973,26 +3988,9 @@ fn serial_test_locks_keep_the_pin_and_other_attributes_refuse_it() {
         "use my_macros as serial_test;\n#[test]\n#[serial_test::serial]",
         "extern crate my_macros as serial_test;\n#[test]\n#[serial_test::serial]",
         "extern crate my_macros as serial_test;\n#[test]\n#[::serial_test::serial]",
-        // A glob, an item macro or an attribute or derive macro may bring
-        // one.
-        "use crate::common::*;\n#[test]\n#[serial_test::serial]",
-        "bring!();\n#[test]\n#[serial_test::serial]",
-        "#[my_macros::emit_mod]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
-        "#[derive(my_macros::EmitMod)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
-        "#[cfg_attr(all(), my_macros::emit_mod)]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
-        "use my_macros::serial;\n#[serial]\nfn helper() {}\n#[test]\n#[serial_test::serial]",
-        // An import can rebind a prelude derive or `derive` itself.
-        "use my_macros::EmitMod as Debug;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
-        "use my_macros::emit_mod as derive;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial_test::serial]",
-        "use serial_test::serial;\nuse my_macros::EmitMod as Debug;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial]",
-        "extern crate my_macros as Debug;\n#[test]\n#[serial_test::serial]",
-        // The bare import's `serial_test` must be the crate too, and an
-        // out-of-line module's `super::*` may bring another one.
-        "use super::*;\nuse serial_test::serial;\n#[test]\n#[serial]",
+        // The bare import's `serial_test` must be the crate too.
         "mod serial_test { pub use my_macros::serial; }\nuse serial_test::serial;\n#[test]\n#[serial]",
         "extern crate my_macros as serial_test;\nuse serial_test::serial;\n#[test]\n#[serial]",
-        // A foreign glob may also bind the owner name.
-        "use serial_test::serial;\nuse my_macros::*;\n#[test]\n#[serial]",
         "use serial_test::serial as _;\n#[test]\n#[serial]",
         "use serial_test::*;\n#[test]\n#[serial]",
     ] {
@@ -4160,6 +4158,9 @@ fn an_actix_test_runtime_runs_an_async_test_body_and_other_shapes_refuse() {
         "#[::actix_web::test]",
         "#[actix_web::test]\n#[serial_test::serial]",
         "extern crate actix_rt;\n#[actix_rt::test]",
+        // A shadowed `actix_web` elsewhere in the module leaves `actix_rt` the
+        // crate: an `actix_rt` it emitted would not compile here (E0659, #23036).
+        "mod actix_web { pub use other::test; }\n#[actix_web::test]\nstruct Decoy;\n#[actix_rt::test]",
     ] {
         let tests = format!(
             "use demo::weight;\n{attributes}\nasync fn weighs() {{\n    assert_eq!(weight(4), 12);\n}}\n"
@@ -4172,8 +4173,6 @@ fn an_actix_test_runtime_runs_an_async_test_body_and_other_shapes_refuse() {
         // A local `actix_rt` / `actix_web` shadows the crate.
         "mod actix_rt { pub use other::test; }\n#[actix_rt::test]",
         "use other as actix_web;\n#[actix_web::test]",
-        // The other crate's attribute elsewhere in the module must hold too.
-        "mod actix_web { pub use other::test; }\n#[actix_web::test]\nstruct Decoy;\n#[actix_rt::test]",
         "#[actix_rt::test]\n#[ignore]",
     ] {
         let tests = format!(
@@ -4210,6 +4209,13 @@ fn a_tokio_test_runtime_runs_an_async_test_body_and_other_async_tests_refuse() {
         "#[tokio::test(flavor = \"current_thread\", start_paused = true)]",
         "#[tokio::test]\n#[serial_test::serial]",
         "extern crate tokio;\n#[tokio::test]",
+        // No source of the workspace gives the crate's name to anything else. A
+        // `tokio` that one of these brought in would not compile beside the
+        // attribute (E0659), so they leave it the crate (#23036).
+        "mod serial_test { pub use other::serial; }\n#[serial_test::serial]\nfn helper() {}\n#[tokio::test]",
+        "use other::case;\n#[case]\nfn decoy() {}\n#[tokio::test]",
+        "#[case]\nfn decoy() {}\n#[tokio::test]",
+        "#[case::row]\nstruct Decoy;\n#[tokio::test]\n#[serial_test::serial]",
     ] {
         let tests = format!(
             "use demo::weight;\n{attributes}\nasync fn weighs() {{\n    assert_eq!(weight(4), 12);\n}}\n"
@@ -4226,22 +4232,8 @@ fn a_tokio_test_runtime_runs_an_async_test_body_and_other_async_tests_refuse() {
         // A local `tokio` shadows the crate.
         "mod tokio { pub use other::test; }\n#[tokio::test]",
         "use other as tokio;\n#[tokio::test]",
-        // A shadowed serial_test lock elsewhere in the module may emit `tokio`.
-        "mod serial_test { pub use other::serial; }\n#[serial_test::serial]\nfn helper() {}\n#[tokio::test]",
         "mod tokio { pub use other::test; }\n#[tokio::test]\n#[serial_test::serial]",
         "#[tokio::test]\n#[ignore]",
-    ] {
-        let tests = format!(
-            "use demo::weight;\n{attributes}\nasync fn weighs() {{\n    assert_eq!(weight(4), 12);\n}}\n"
-        );
-        assert!(weight_admitted(&tests).is_empty(), "{tests}");
-    }
-    // A bare `#[case]` that no `#[rstest]` consumes is an unknown attribute
-    // macro, which may emit a `tokio` or `serial_test` module.
-    for attributes in [
-        "use other::case;\n#[case]\nfn decoy() {}\n#[tokio::test]",
-        "#[case]\nfn decoy() {}\n#[tokio::test]",
-        "#[case::row]\nstruct Decoy;\n#[tokio::test]\n#[serial_test::serial]",
     ] {
         let tests = format!(
             "use demo::weight;\n{attributes}\nasync fn weighs() {{\n    assert_eq!(weight(4), 12);\n}}\n"
@@ -4789,7 +4781,8 @@ fn serial_test_locks_resolve_in_the_tests_own_module() {
     let shadowed = "use demo::weight;\nmod serial_test { pub use my_macros::serial; }\nmod tests {\nuse super::*;\nuse serial_test::serial;\n#[test]\n#[serial]\nfn weighs() {\n    assert_eq!(weight(4), 12);\n}\n}\n";
     assert!(weight_admitted(shadowed).is_empty(), "{shadowed}");
     let rebound = "use demo::weight;\nuse my_macros::EmitMod as Debug;\n#[derive(Debug)]\nstruct Marker;\nmod tests {\nuse super::*;\n#[test]\n#[serial_test::serial]\nfn weighs() {\n    assert_eq!(weight(4), 12);\n}\n}\n";
-    assert!(weight_admitted(rebound).is_empty(), "{rebound}");
+    // A `serial_test` that derive emitted would not compile here (#23036).
+    assert_eq!(weight_admitted(rebound).len(), 1, "{rebound}");
     // `#[macro_use]` can rebind `Debug` with no import; the file-wide
     // macro-binding scan refuses it.
     let macro_use = "#[macro_use]\nextern crate my_macros;\nuse demo::weight;\nmod tests {\nuse super::*;\n#[derive(Debug)]\nstruct Marker;\n#[test]\n#[serial_test::serial]\nfn weighs() {\n    assert_eq!(weight(4), 12);\n}\n}\n";

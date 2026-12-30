@@ -354,11 +354,11 @@ wrong credits.
    derive, macro or glob of the workspace can bring one in, and a derive
    from another crate beside the test does not void it. Files that an
    `include!` of a literal path pastes are read too. The same holds for
-   every crate below. A macro of another crate that emits an unrelated item
-   of this name, and generated code outside the repository, are outside what
-   source can show. The crate name is trusted: a manifest `package = ..`
-   rename that points `serial_test` at another crate is outside what source
-   can show. An
+   every crate below. An unrelated item of this name that a macro of another
+   crate emits, or that a glob brings, does not compile beside the attribute:
+   rustc reports the name as ambiguous (E0659). Generated code outside the
+   repository, and a manifest `package = ..` rename that points `serial_test`
+   at another crate, are outside what source can show. An
    `async fn` test is admitted only under `#[tokio::test]` (#5040) (never a bare
    `test` imported from tokio), which runs the body to completion
    on a fresh runtime and fails the test when it panics, as libtest does for a

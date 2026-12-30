@@ -7,10 +7,12 @@
 //! as a `mod`, an item, a rename or an import. When no source of the
 //! workspace does, no glob, attribute or macro of it can bring one in.
 //!
-//! What another crate hands out is not read. A prelude that re-exports
-//! `tokio` hands out the crate itself. A macro of another crate that emits
-//! an unrelated item of this name, and generated code that is not in the
-//! repository, stay outside what source can show, like a manifest rename.
+//! Another crate cannot bring one in either. A prelude that re-exports
+//! `tokio` hands out the crate itself, and an unrelated `tokio` that a macro
+//! of another crate emits, or that a glob brings, does not compile beside
+//! `#[tokio::test]`: rustc reports the name as ambiguous (E0659). Generated
+//! code that is not in the repository stays outside what source can show,
+//! like a manifest rename.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
