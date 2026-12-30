@@ -378,7 +378,7 @@ fn resolution_config_hides_imports(root: &Path, alias_map: Option<&TsAliasMap>) 
     let mut visited = 0usize;
     let mut hiding = ConfigHiding::default();
     while let Some((dir, depth)) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
