@@ -587,18 +587,24 @@ fn guarded_arm_gap(
                 )
         })
     };
+    let raises = |row: &CallRow| raises_before_changed(row);
+    // A raising row can also satisfy an early exit; set it aside whenever only
+    // non-raising rows remain excluded (`raising_calls.rs`, #21846, #22075).
+    let should_partition_raising = expected_raises.is_some()
+        && rows.iter().any(raises)
+        && rows.iter().filter(|row| !raises(row)).all(excluded);
     // Whether every excluded row is shown to leave; otherwise some row is
     // only not shown to get past a loop or `match` exit.
     let mut every_exit_shown = rows.iter().all(excluded);
-    if !every_exit_shown && !rows.iter().all(|row| excluded(row) || unproven(row)) {
+    if (!every_exit_shown && !rows.iter().all(|row| excluded(row) || unproven(row)))
+        || should_partition_raising
+    {
         // A call that raises before the changed line runs it no more than one
         // that leaves a guard untaken (`raising_calls.rs`, #21846). Such calls
         // are set aside when each call that remains is shown to leave.
         expected_raises.as_ref()?;
-        let raises = |row: &CallRow| raises_before_changed(row);
-        let (kept, raising): (Vec<CallRow>, Vec<CallRow>) = rows
-            .into_iter()
-            .partition(|row| excluded(row) || !raises(row));
+        let (kept, raising): (Vec<CallRow>, Vec<CallRow>) =
+            rows.into_iter().partition(|row| !raises(row));
         // The raising call hid any path to the owner that no row shows (a
         // helper, an alias), so none may be left to enter the arm unseen.
         // A test with a weaker assertion may enter the arm too, and notice.
