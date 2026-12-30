@@ -11,7 +11,7 @@
   },
   "findings": [
     {
-      "id": "probe:versioned.py:python_preview:b53f614e",
+      "id": "probe:versioned.py:python_preview:fcfbd54c",
       "classification": "static_unknown",
       "severity": "note",
       "confidence": 0.20,
@@ -22,33 +22,33 @@
       ],
       "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.",
       "probe": {
-        "id": "probe:versioned.py:python_preview:b53f614e",
+        "id": "probe:versioned.py:python_preview:fcfbd54c",
         "family": "return_value",
         "delta": "value",
         "file": "versioned.py",
         "line": 6,
         "expression": "        return 'newer'",
-        "owner": "python:versioned.py::<module>"
+        "owner": "python:versioned.py::versioned"
        },
       "ripr": {
-        "reach": {"state":"weak","confidence":"low","summary":"1 heuristic Python test link(s) found for owner `<module>`; relation is uncertain"},
-        "infect": {"state":"unknown","confidence":"low","summary":"Static limit `missing_import_graph` prevents a safe Python infection claim."},
-        "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `missing_import_graph` prevents a safe Python propagation claim."},
-        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
-        "discriminate": {"state":"unknown","confidence":"low","summary":"Static limit `missing_import_graph` prevents a safe Python discriminator claim."}
+        "reach": {"state":"unknown","confidence":"low","summary":"1 related Python test(s) found for owner `versioned`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"Static limit `unsupported_syntax` prevents a safe Python infection claim."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `unsupported_syntax` prevents a safe Python propagation claim."},
+        "observe": {"state":"unknown","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Static limit `unsupported_syntax` prevents a safe Python discriminator claim."}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"weak","confidence":"low"},
+        {"stage":"reach","state":"unknown","confidence":"low"},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"unknown","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `<module>`; relation is uncertain", "infection unknown: Static limit `missing_import_graph` prevents a safe Python infection claim.", "propagation unknown: Static limit `missing_import_graph` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `missing_import_graph` prevents a safe Python discriminator claim.", "related test tests/test_versioned.py:3 test_it uses no oracle"],
+      "evidence_path": ["reach unknown: 1 related Python test(s) found for owner `versioned`", "infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim.", "propagation unknown: Static limit `unsupported_syntax` prevents a safe Python propagation claim.", "observation unknown: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator unknown: Static limit `unsupported_syntax` prevents a safe Python discriminator claim.", "related test tests/test_versioned.py:3 test_it uses strong exact value oracle: assert versioned() == 'new'"],
       "flow_sinks": [
       ],
-      "evidence": ["owner: <module>", "owner_kind: module_function", "static_limit missing_import_graph: module-level statement run at import time", "test_framework: pytest (test_it)", "test_verify_command: python -m pytest tests/test_versioned.py::test_it (test_it)", "related_test_relation: same_stem (test_it)", "related_test_uncertain: same_stem (test_it)"],
-      "missing": ["Static limit `missing_import_graph`: the changed line is a module-level statement (a constant, decorator argument or conditional definition) that runs when a test imports the module; related tests are linked only by a name heuristic and the preview adapter does not follow top-level values into their use sites, so it does not grade this edit as a gap."],
+      "evidence": ["owner: versioned", "owner_kind: function", "static_limit unsupported_syntax: which definition of `versioned` runs is not established (another binding, a runtime condition or a rebind can replace it)", "test_framework: pytest (test_it)", "test_verify_command: python -m pytest tests/test_versioned.py::test_it (test_it)", "related_test_relation: syntactic_call (test_it)", "test_oracle: exact_value strong (test_it)"],
+      "missing": ["Static limit `unsupported_syntax`: the changed line is in `versioned`, and which definition of `versioned` runs is not established (another binding, a runtime condition or a rebind can replace it), so ripr does not grade a test against this edit."],
       "assertion_texts": {
       },
       "activation": {
@@ -67,20 +67,20 @@
           "name": "test_it",
           "file": "tests/test_versioned.py",
           "line": 3,
-          "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert versioned() == 'new'"
         }
       ],
       "stop_reasons": ["static_probe_unknown"],
-      "oracle_kind": "unknown",
-      "oracle_strength": "none",
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
       "recommended_next_step": "",
       "suggested_next_action": "",
       "language": "python",
       "language_status": "preview",
-      "owner_kind": "module_function",
-      "static_limit_kind": "missing_import_graph",
+      "owner_kind": "function",
+      "static_limit_kind": "unsupported_syntax",
       "changed_sink": "newer",
       "oracle_alignment": "unknown",
       "alignment_reason": "no_strong_oracle",

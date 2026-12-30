@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Packaging: the publish stage no longer blanks outer doc comments on private items when an enclosing `impl`, `mod`, `trait`, or `fn` carries an attribute macro that could read those tokens (#20584).

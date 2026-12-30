@@ -23158,6 +23158,7 @@ fn windows_absolute_path_tokens(line: &str) -> Vec<String> {
         if token_boundary
             && bytes[start].is_ascii_alphabetic()
             && (bytes[colon + 1] == b'\\' || bytes[colon + 1] == b'/')
+            && !drive_separator_starts_rust_escape(bytes, colon + 1)
         {
             let mut end = colon + 2;
             while end < bytes.len() && !is_local_context_token_delimiter(bytes[end]) {
@@ -23169,6 +23170,26 @@ fn windows_absolute_path_tokens(line: &str) -> Vec<String> {
         }
     }
     tokens
+}
+
+/// #22521: `if x:` inside a Rust string that holds Python source reads as a
+/// drive letter, colon and `\n`, which is not a drive root. A backslash right
+/// after the colon is taken as a Rust escape, not a path separator, when `n`,
+/// `t`, `r` or `0` follows it and then the token ends or another backslash
+/// starts. A directory name that begins with one of those letters keeps more
+/// letters after it, and an escaped separator (two backslashes) is still a
+/// path, so both stay reported.
+fn drive_separator_starts_rust_escape(bytes: &[u8], separator: usize) -> bool {
+    if bytes[separator] != b'\\' {
+        return false;
+    }
+    match bytes.get(separator + 1) {
+        Some(b'n' | b't' | b'r' | b'0') => match bytes.get(separator + 2) {
+            None => true,
+            Some(&next) => next == b'\\' || is_local_context_token_delimiter(next),
+        },
+        _ => false,
+    }
 }
 
 fn unix_home_path_tokens(line: &str) -> Vec<String> {
