@@ -45,7 +45,8 @@
 //! `expect(textFor(10)).toBe("9+")` reads as `expect(badgeText(10))...`. A
 //! returned expression that is not a call, member read or identifier is
 //! parenthesised so it keeps its precedence.
-//! The same parameter, mention and substitution rules apply.
+//! The same parameter, mention and substitution rules apply. A helper that
+//! returns one literal (`() => 10`) holds nothing to read through and stays.
 
 use super::named_helper::named_helper;
 use super::oracle::is_literal_container_argument;
@@ -323,7 +324,16 @@ fn collect_helpers(
             let span = argument.span();
             let (start, end) = (span.start as usize, span.end as usize);
             let (text, masked) = (source.get(start..end)?, code.get(start..end)?);
+            // `() => 10` holds nothing to read through: its name says more.
+            let is_plain_value = matches!(
+                argument,
+                Expression::NumericLiteral(_)
+                    | Expression::StringLiteral(_)
+                    | Expression::BooleanLiteral(_)
+                    | Expression::NullLiteral(_)
+            );
             (!text.contains('\n')
+                && !is_plain_value
                 && identifier_occurrences(masked, "this").next().is_none()
                 && identifier_occurrences(masked, "arguments").next().is_none())
             .then(|| (text.to_string(), masked.to_string()))

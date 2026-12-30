@@ -1565,19 +1565,22 @@ fn a_check_helper_is_read_with_the_inputs_it_passes() -> Result<(), String> {
     assert_class(&[("a value helper", &edit, value("4", "12"))], "exposed")
 }
 
-/// A list handed to a check helper is read like one written in the assertion.
+/// An object handed to a check helper is read like one written in the assertion.
 #[test]
-fn a_check_helper_is_read_with_the_list_it_passes() -> Result<(), String> {
+fn a_check_helper_is_read_with_the_object_it_passes() -> Result<(), String> {
     let edit = Edit {
-        source: "export function weigh(xs: number[]): number {\n  return xs.length * @@;\n}\n",
+        source: "export function weigh(box: { n: number }): number {\n  return box.n * @@;\n}\n",
         old: "2",
         new: "3",
     };
     let test = |input: &str, want: &str| {
         file(&format!(
-            "import {{ weigh }} from \"./m\";\n\nconst check = (xs: number[], want: number) => {{\n  expect(weigh(xs)).toBe(want);\n}};\n\ndescribe(\"d\", () => {{\n  it(\"c\", () => {{\n    check({input}, {want});\n  }});\n}});\n"
+            "import {{ weigh }} from \"./m\";\n\nconst check = (box: {{ n: number }}, want: number) => {{\n  expect(weigh(box)).toBe(want);\n}};\n\ndescribe(\"d\", () => {{\n  it(\"c\", () => {{\n    check({input}, {want});\n  }});\n}});\n"
         ))
     };
-    assert_class(&[("no item", &edit, test("[]", "0"))], "weakly_exposed")?;
-    assert_class(&[("one item", &edit, test("[7]", "3"))], "exposed")
+    assert_class(
+        &[("an empty box", &edit, test("{ n: 0 }", "0"))],
+        "weakly_exposed",
+    )?;
+    assert_class(&[("a box of one", &edit, test("{ n: 1 }", "3"))], "exposed")
 }

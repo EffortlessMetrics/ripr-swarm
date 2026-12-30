@@ -320,6 +320,17 @@ fn ts_a_test_in_a_plain_describe_is_inlined() {
     }
 }
 
+/// A helper that only names a value keeps its name.
+#[test]
+fn ts_a_helper_that_only_names_a_value_is_not_inlined() {
+    let test = "  assert.equal(pay(90, tier()), 9);\n";
+    assert_eq!(
+        without_helpers(&source("const tier = () => 10;\n\n", test)),
+        None
+    );
+    assert!(without_helpers(&source("const tier = () => rank(10);\n\n", test)).is_some());
+}
+
 /// A list or an object of literals is inlined where the helper reads it once.
 #[test]
 fn ts_a_list_or_object_argument_is_inlined_where_it_is_read_once() {
