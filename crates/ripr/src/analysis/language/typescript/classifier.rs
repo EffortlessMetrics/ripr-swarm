@@ -14873,6 +14873,12 @@ fn classify_resolved_owner_once(
         ref_write: context.ref_write.as_ref(),
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
+    // #18936: every related assertion already expects the returned literal. A
+    // rule above that names the exact input to add (a collapsed conditional, a
+    // dropped operand, an unentered arm) keeps its own text, still without a
+    // discriminator every assertion already checks.
+    let still_exposed = matches!(verdict.class, ExposureClass::Exposed);
+    let mut literal_already_expected = returned_literal_expected.is_some();
     // #20858: a post-ladder rule lowers the finding because the assertions
     // pass on both versions, so an assertion shape copied from an observed
     // call would pass on both too. The exceptions ask for an independent
@@ -14883,12 +14889,6 @@ fn classify_resolved_owner_once(
     {
         verdict.input_not_shown = true;
     }
-    // #18936: every related assertion already expects the returned literal. A
-    // rule above that names the exact input to add (a collapsed conditional, a
-    // dropped operand, an unentered arm) keeps its own text, still without a
-    // discriminator every assertion already checks.
-    let still_exposed = matches!(verdict.class, ExposureClass::Exposed);
-    let mut literal_already_expected = returned_literal_expected.is_some();
     let mut returned_literal_expected =
         returned_literal_expected.filter(|_| !ladder_exposed || still_exposed);
     // A changed clause of the returned condition is read last: only when no

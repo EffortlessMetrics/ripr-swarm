@@ -7587,18 +7587,18 @@ keys); do not take the next number.
   (`ts_added_guard_observer_index`), over both versions of the changed file;
   `added_guard_witness/exits.rs` reads what each exit can give and
   `added_guard_witness/test_run.rs` whether the assertion always runs.
-- #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
-  reads the added alternative (`ts_added_alternative`) and its witness
-  (`ts_added_alternative_witnessed`); `ts_apply_post_ladder_rules` in
-  `classifier.rs` withdraws the credit and marks the verdict
-  `input_not_shown`, which leaves `missing_discriminators` empty so the
-  repair packet stays withheld.
 - #20858: `classifier.rs` also marks `input_not_shown` after any other
   post-ladder rule lowers a finding, and for a ladder reading that asks for
   another input, because a target shape copied from a tested call would pass
   on both versions. A rule whose remedy is a stronger assertion on the same
   call sets `observed_call_suffices` and keeps its shape, and a changed
   predicate comparison keeps its boundary input (`n == 100`).
+- #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
+  reads the added alternative (`ts_added_alternative`) and its witness
+  (`ts_added_alternative_witnessed`); `ts_apply_post_ladder_rules` in
+  `classifier.rs` withdraws the credit and marks the verdict
+  `input_not_shown`, which leaves `missing_discriminators` empty so the
+  repair packet stays withheld.
 - #18085, #22401: `crates/ripr/src/analysis/language/typescript/nest_testing_module.rs`
   (`testing_modules`, `resolved_class`) and `angular_test_bed.rs` beside it
   (`injected_class`, `created_component`), asked by `tests_extract.rs`.
