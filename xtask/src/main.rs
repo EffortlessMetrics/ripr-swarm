@@ -23693,6 +23693,12 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
         );
     }
 
+    if glob_matches("fixtures/go-judged-corpus/upstream/*/input/*.go", path) {
+        return Some(
+            "Verbatim files from a licensed public Go change, retained with their upstream license: content-pinned, never executed by repository checks, and validated by `cargo xtask check-fixture-contracts` (RIPR-SPEC-0414, #6547).",
+        );
+    }
+
     if path.starts_with("examples/")
         && (path.ends_with(".ts") || path.ends_with(".py"))
         && (path.contains("/project/") || path.contains("/strengthened/"))
