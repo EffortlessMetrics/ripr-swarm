@@ -60,6 +60,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #9871: the same-file functions that read the changed constant when the
     /// probe declares one and tests were related through them.
     pub const_readers: Vec<&'a FunctionSummary>,
+    /// The related tests only a helper-built value connects (#5334).
+    pub helper_value_only: Vec<&'a TestSummary>,
     /// RIPR-SPEC-0048: what evaluating the changed constant through those
     /// readers showed; `None` when any part was unreadable.
     pub const_flow: Option<super::ConstFlow>,
@@ -84,6 +86,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// constant equals the candidate owner's whole-body constant tail, so no
     /// pin on the owner's return discriminates it. Only withholds credit.
     pub deleted_guard_agreement: Option<super::DeletedGuardAgreement>,
+    /// #21007: the probe's line changed nothing but the text of a panic, and
+    /// no related test reads that text. Only withholds credit.
+    pub unread_panic_text: bool,
     /// #15104: a test may run some other function in place of the owner (a
     /// `cfg` gate on it, its enclosing items, file or module chain, or a
     /// same-path `cfg` twin), read by the shared base-owner gate decision
@@ -230,6 +235,7 @@ impl<'a> ProbeContext<'a> {
             diff_touched: None,
             unmounted_build_script: false,
             const_readers: Vec::new(),
+            helper_value_only: Vec::new(),
             const_flow: None,
             binding_return_flow: None,
             workspace_root: None,
@@ -238,6 +244,7 @@ impl<'a> ProbeContext<'a> {
             from_str_flow: None,
             constant_tail_change: None,
             deleted_guard_agreement: None,
+            unread_panic_text: false,
             owner_may_be_swapped: false,
             generic_dispatch_only_reach: false,
             compile_time_guarded: false,

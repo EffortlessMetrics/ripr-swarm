@@ -885,6 +885,9 @@ pub(super) struct PythonTestRebinding {
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
+    /// A decorator or class keyword can replace the method the runner sees.
+    #[serde(default)]
+    pub(super) class_may_replace_methods: bool,
     /// One import and one argument-free test with no definition-time
     /// expressions; only bounded dunder truthiness consumes this fact.
     pub(super) plain_test_module: bool,
@@ -1055,6 +1058,7 @@ pub(super) fn python_test_rebinding(
         setup_reach: false,
         helper_reach_inlined: false,
         header_reach: false,
+        class_may_replace_methods: false,
         plain_test_module: false,
         fixture_substitution: false,
         around_stores: Default::default(),

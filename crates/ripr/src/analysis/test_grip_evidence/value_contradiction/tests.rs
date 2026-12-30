@@ -84,6 +84,30 @@ fn wrongval_assertion_of_the_mutants_value_is_contradicted() -> Result<(), Strin
     Ok(())
 }
 
+#[test]
+fn a_quoted_parenthesis_does_not_end_the_call_operand() {
+    assert_eq!(
+        owner_call_arguments("over(')', 10)", "over"),
+        Some(vec!["')'".to_string(), "10".to_string()])
+    );
+    assert_eq!(
+        owner_call_arguments(r##"over(r#"a,b"#, 10)"##, "over"),
+        Some(vec!["r#\"a,b\"#".to_string(), "10".to_string()])
+    );
+}
+
+#[test]
+fn a_quoted_parenthesis_cannot_hide_a_trailing_expression() {
+    for operand in [
+        "over('(', 10) + other(')')",
+        r#"over("(", 10) + other(")")"#,
+        "over(10).abs()",
+        "other::over(10)",
+    ] {
+        assert_eq!(owner_call_arguments(operand, "over"), None, "{operand}");
+    }
+}
+
 /// #15277 review: a turbofish call is the same owner call, so a wrong
 /// literal through it is contradicted, not left not evaluable (which
 /// kept a statically wrong pin at full strength).
@@ -1469,6 +1493,32 @@ fn a_byte_literal_input_or_operand_is_read_as_its_integer() -> Result<(), String
     // A `char` argument is not a byte and stays unread.
     let as_char = "#[test]\nfn t() {\n    assert_eq!(owner('3' as u8), 3);\n}";
     assert!(!invisible(owner, before, after, as_char)?);
+    Ok(())
+}
+
+/// #21280: `'a'` is read as `97u32`. Where the owner spells that number too, the
+/// changed place is not known in the read text, and nothing is compared.
+#[test]
+fn a_changed_char_beside_its_own_number_is_not_compared() -> Result<(), String> {
+    for (number, compared) in [("96u32", true), ("97u32", false)] {
+        let source = format!(
+            "pub fn owner(c: char, n: u32) -> u32 {{\n    if n > {number} {{ 1 }} else if c > 'a' {{ 2 }} else {{ 3 }}\n}}\n"
+        );
+        let facts = RaRustSyntaxAdapter
+            .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+            .map_err(|error| format!("source summarizes: {error}"))?;
+        let function = facts
+            .functions
+            .iter()
+            .find(|function| function.name == "owner")
+            .ok_or("owner function is indexed")?;
+        let change = PointerReturnChange::new(function, Some("'b'"), "'a'", true);
+        assert_eq!(change.is_some(), compared, "{number}");
+        if let Some(change) = change {
+            assert!(change.refuses_call("owner('c', 0)"));
+            assert!(!change.refuses_call("owner('b', 0)"));
+        }
+    }
     Ok(())
 }
 

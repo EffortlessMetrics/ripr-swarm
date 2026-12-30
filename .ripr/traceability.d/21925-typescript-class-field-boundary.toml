@@ -1,0 +1,27 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/classifier/class_field/calls/tests.rs::a_deleted_superproject_config_still_applies_to_committed_runs",
+  "crates/ripr/src/analysis/language/typescript/classifier/class_field/calls/tests.rs::a_parent_vitest_config_can_override_a_plain_package",
+  "crates/ripr/src/analysis/language/typescript/classifier/class_field/calls/tests.rs::a_locally_deleted_runner_config_can_still_override_the_method",
+  "crates/ripr/tests/typescript_class_field_initializer.rs::a_nested_package_can_replace_the_method_before_the_test_runs",
+  "crates/ripr/tests/typescript_class_field_initializer.rs::a_comment_on_the_guard_does_not_establish_a_missed_boundary",
+  "crates/ripr/tests/typescript_class_field_initializer.rs::static_methods_and_a_local_name_for_this_keep_the_field_unknown",
+  "crates/ripr/tests/typescript_class_field_initializer.rs::a_runner_override_or_filtered_test_cannot_verify_the_field",
+  "crates/ripr/tests/typescript_class_field_initializer.rs::the_expected_result_must_distinguish_the_edit_at_equality",
+  "crates/ripr/tests/typescript_class_field_initializer.rs::a_fresh_instance_at_its_literal_field_distinguishes_the_two_returns",
+  "crates/ripr/tests/typescript_class_field_initializer.rs::uncertain_field_values_do_not_imply_a_missing_boundary_call",
+  "crates/ripr/tests/typescript_class_field_initializer.rs::a_write_override_or_unchecked_call_cannot_borrow_a_field_value",
+  "crates/ripr/tests/typescript_class_field_initializer.rs::unchanged_literal_and_module_constant_comparisons_still_get_credit",
+]
+fixtures = [
+  "fixtures/typescript_class_field_boundary",
+  "fixtures/typescript_class_field_boundary_reassigned",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_class_field_boundary",
+  "fixtures/typescript_class_field_boundary_reassigned",
+]

@@ -202,8 +202,11 @@ not restore the disproven relation.
 Full evidence carries the indexed test target. Compact evidence intentionally
 omits target details and preserves the five stage states and contradiction count.
 Classified full cache generations change with these semantics.
-Persisted entries also bind the producing analyzer's source identity and compiled
-language feature set. Equal numeric generations do not authorize reuse between
+Persisted entries also bind the producing analyzer's source identity, its
+compiled language features and the availability reported by its linked
+`ripr-contract`. Entries written without the linked component must recompute
+because a dependency can enable a language independently of the analyzer.
+Equal numeric generations do not authorize reuse between
 different repair builds or language configurations. Admission checks that identity
 inside file-fact envelopes, classified envelopes, shard manifests and individual
 shards, even if old bytes are copied into a current key's location. A matching
@@ -283,6 +286,18 @@ value), weak discriminate evidence or a missing-discriminator hint does not
 produce `weakly_gripped`; the seam classifies `activation_unknown` and keeps
 its missing-discriminator guidance. A seam with established activation and
 the same evidence stays `weakly_gripped`.
+
+When the repository report has a Rust owner call or error constructor,
+it finds argument boundaries in code and reads the values from the
+original source. A comma or closing parenthesis inside a character, byte,
+string, raw string or comment (including nested block comments) belongs
+to that text. In `over(/* ,10, */ "", 11)` the second input is `11`.
+In `Err(Fault::Bad(')', "before"))` the message remains part of the
+payload. A test matching `Fault::Bad(_, _)` leaves that message unchecked
+(#21770). A quoted left operand followed by a comment and `<` still
+starts a comparison. When checking the value of a bare call, the report
+requires that call to fill the entire operand. Reading an input alone
+does not establish that the test distinguishes a change at that input.
 
 Repository activation and equality pairing read a whole decimal integer
 argument with a primitive integer suffix (`100i32`, `-100i64`, `1_00u32`)
@@ -705,6 +720,9 @@ The original work items grouped tests by concern.
 against fixture repos.
 - `analysis/test-grip-evidence-v1`: tests that evidence attaches to the
   correct seam and cites the correct related tests.
+- `rust_repo_argument_punctuation` in the evidence promotion honesty corpus
+  checks the live boundary value after a raw string, a false boundary value
+  in a nested comment and a wildcard over a payload following `')'`.
 - `analysis/test-grip-evidence` owner-result field facts: a weak direct
   owner-result field observation completes the producer-owned missing
   `field_value` fact after known activation; exact field equality stays
