@@ -130,21 +130,22 @@ render green. A change to the nextest config, the workflow, or `Cargo.lock`
 changes the blob identities recorded in `run-context.txt`, so an older receipt
 cannot be read as evidence for the new inputs.
 
-Hosted sharded form (#10507, hash layout #12777). On the GitHub-hosted route the same row runs as
-two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs in
-`rust-test-shards.yml`, started by `routed-rust.yml` in parallel with the hosted
+Hosted sharded form (#10507, #12777, #20418). On the GitHub-hosted route the same row runs as
+two `cargo nextest run --workspace --profile ci` jobs in `rust-test-shards.yml`,
+shard 1 with the library, program and example unit tests and shard 2 with the
+integration tests. They are started by `routed-rust.yml` in parallel with the hosted
 `rust-gates.yml` jobs: `Rust gates` (every other gate and doctests) and
 `PR evidence` (#20606). The gates
 job is called with `test-shards: 2`, so its own `rust-tests` step is skipped, the
 single `if: inputs.test-shards == 1` condition `xtask/src/product_gate_plan.rs` allows on
 that row. The self-hosted routes keep the unpartitioned step in their gates job.
-A partitioned run selects exactly the tests of the unpartitioned command because
+The two jobs run exactly the tests of the unsharded command because
 `rust-test-shards-verify` runs `xtask verify-test-shards` (the binary shard 1 built), which fails the
 hosted result unless each shard retained status 0, a run context naming this
-repository, checkout, run, attempt, profile, partition and command with
+repository, checkout, run, attempt, profile, target kind and command with
 `nextest_exit=0`, and a complete JUnit report with no failure whose testcases
-are exactly that shard's partition list, and the partition lists are pairwise
-disjoint and equal to the full workspace list; and `routed-rust.yml`'s
+are exactly the tests its programs list, and the programs both shards built are
+exactly the test targets the retained `cargo metadata` names, each one once; and `routed-rust.yml`'s
 `result` job fails unless that job passed (also after a self-hosted tempfail
 fallback). A missing, cancelled or red shard is a failure, never a pass. After
 a partial "re-run failed jobs", each shard's evidence is its latest artifact
@@ -153,7 +154,7 @@ context discloses `verified_attempts` whenever any accepted shard's evidence
 comes from an attempt other than the verifying attempt, so reused results are
 never presented as fresh. Each
 shard retains its own `junit.xml` and `run-context.txt` (the context names the
-partition and the blob identities of this workflow too), and the verifier writes
+target kind and the blob identities of this workflow too), and the verifier writes
 the combined `junit.xml` and `run-context.txt` plus `shards-summary.txt` under
 the unsharded `<artifact>-nextest-<attempt>` name, so consumers of that
 evidence, including the Contabo product contract, read the same files. The
