@@ -8,6 +8,7 @@ mod changed_constant;
 #[cfg(test)]
 mod field_read_tests;
 mod owner_mentions;
+mod render_run;
 mod unseen_change;
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
@@ -12253,6 +12254,8 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
+    /// A `{` or `}`-only changed line in the owner body (#22006).
+    pub(crate) owner_brace_structure_changed: bool,
     pub(crate) old_owner: OldOwner,
     /// Another workspace file may replace a member of `Math` (#21469).
     pub(crate) math_patched_elsewhere: bool,
@@ -12412,6 +12415,7 @@ pub(crate) fn owner_line_context<'a>(
         result_reading: std::sync::OnceLock::new(),
         deleted_line: None,
         single_owner_replacement: false,
+        owner_brace_structure_changed: false,
         old_owner: OldOwner::Unknown,
         math_patched_elsewhere: false,
         removed_throw_candidates: Vec::new(),
@@ -12722,6 +12726,14 @@ pub(crate) fn classify_resolved_owner(
     let Some(view) = braced else {
         return classify(line_text, old_line_text, owner, ast_shape);
     };
+    // #22153: a built-in throw-class swap with an unchanged guard is read on
+    // the real one-line line so throw-reach and class-pin facts use the paired
+    // old/new text; the braced view keeps the throw line text alone and blocks
+    // `typescript_error_class_pin`.
+    let guard_unchanged =
+        super::probe_shape::inline_guard_condition(line_text).is_some_and(|condition| {
+            old_line_text.and_then(super::probe_shape::inline_guard_condition) == Some(condition)
+        });
     // The AST shape of the one line is the guard's; the statement's own text
     // names its shape.
     let finding = classify(
@@ -12730,19 +12742,55 @@ pub(crate) fn classify_resolved_owner(
         &view.owner,
         None,
     );
-    let unproven_credit = finding
+    let unproven_credit = |finding: Option<&Finding>| {
+        finding.is_some_and(|finding| finding.class == ExposureClass::Exposed)
+            && !super::one_line_guard_throw::entry_is_witnessed(
+                &view,
+                owner,
+                line,
+                line_text,
+                &context.related_candidates,
+                reexport_index,
+                alias_map,
+                workspace_root,
+            )
+    };
+    // Only the braced reading knows that no test enters the guard. There the
+    // class cannot be checked yet, so its answer stands.
+    let entered = finding
         .as_ref()
-        .is_some_and(|finding| finding.class == ExposureClass::Exposed)
-        && !super::one_line_guard_throw::entry_is_witnessed(
-            &view,
-            owner,
-            line,
+        .is_none_or(|finding| finding.ripr.infect.state != StageState::No);
+    if guard_unchanged
+        && entered
+        && ErrorChangeFacts::read(Some(&view.old_statement), &view.statement)
+            .swapped_builtin_class()
+            .is_some()
+    {
+        let swapped = classify(
             line_text,
-            &context.related_candidates,
-            alias_map,
-            workspace_root,
+            old_line_text,
+            owner,
+            Some(TypeScriptProbeShape::new(
+                ProbeFamily::ErrorPath,
+                DeltaKind::Control,
+            )),
         );
-    if unproven_credit {
+        // An earlier `throw` or an unread receiver can satisfy the check, so
+        // credit needs the same witness as the braced reading (#20478).
+        if unproven_credit(swapped.as_ref()) {
+            return classify(line_text, old_line_text, owner, ast_shape);
+        }
+        return swapped;
+    }
+    let unproven_credit = unproven_credit(finding.as_ref());
+    if unproven_credit
+        && !finding.as_ref().is_some_and(|finding| {
+            finding
+                .evidence
+                .iter()
+                .any(|fact| fact.starts_with("typescript_error_class_pin: "))
+        })
+    {
         return classify(line_text, old_line_text, owner, ast_shape);
     }
     // #11034: the condition shares the changed line and does run, so an
@@ -12751,8 +12799,13 @@ pub(crate) fn classify_resolved_owner(
         // No guided repair starts here (RIPR-SPEC-0087): it would rest on the
         // braced rules, so the repaired check can fail on the new code, or
         // earn no credit under `entry_is_witnessed` and never close. The
-        // packet projection refuses on the last fact.
-        if finding.class != ExposureClass::Exposed {
+        // packet projection refuses on the last fact. A built-in throw-class
+        // swap with message-only tests is routed on the one-line line (#22153).
+        let throw_class_swap = finding
+            .evidence
+            .iter()
+            .any(|fact| fact.starts_with("typescript_error_class_pin: "));
+        if finding.class != ExposureClass::Exposed && !throw_class_swap {
             finding.evidence.retain(|fact| {
                 !fact.starts_with("typescript_error_message_pin: ")
                     && !fact.starts_with("typescript_error_class_pin: ")
@@ -12926,7 +12979,11 @@ fn classify_resolved_owner_once(
     let probe_shape = if probe_shape.specific
         && inline_guard_condition(line_text).is_some_and(|condition| {
             old_line_text.and_then(inline_guard_condition) == Some(condition)
-        }) {
+        })
+        // Only `classify_resolved_owner` reads such a line as its `throw`, for
+        // a swapped built-in class (#22153).
+        && probe_shape.family != ProbeFamily::ErrorPath
+    {
         if context.single_line_replacement
             && old_line_text.is_some_and(|old| {
                 inline_array_return_witnessed(
@@ -14834,6 +14891,8 @@ fn classify_resolved_owner_once(
                         .flat_map(|candidate| &candidate.test.assertions)
                         .all(super::oracle::assertion_is_jest_matcher_form),
                     error_payload_callback_mismatch,
+                    matches!(probe_shape.family, ProbeFamily::ErrorPath)
+                        .then(|| super::oracle::throws_advice::may_handle_failure(owner, line)),
                 )
             }],
         )
@@ -15018,11 +15077,12 @@ fn classify_resolved_owner_once(
     // keeps the remedy that names it.
     let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
         && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
-    let tested_caller_unknown = static_limit.is_none()
-        && matches!(verdict.class, ExposureClass::WeaklyExposed)
-        && (ladder_exposed || returned_expression_unexercised || literal_already_expected)
+    let callers_are_tested = static_limit.is_none()
         && !is_constant
         && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
+    let mut tested_caller_unknown = callers_are_tested
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && (ladder_exposed || returned_expression_unexercised || literal_already_expected);
     if tested_caller_unknown {
         verdict.class = ExposureClass::StaticUnknown;
         verdict.observe_state = StageState::Unknown;
@@ -15068,6 +15128,28 @@ fn classify_resolved_owner_once(
         verdict.observe_state = StageState::Weak;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![unseen];
+    }
+    if matches!(verdict.class, ExposureClass::Exposed)
+        && let Some(missing) = ts_render_unseen(&post_ladder_context)
+    {
+        if callers_are_tested {
+            // A test of a caller may notice what these tests do not.
+            tested_caller_unknown = true;
+            verdict.class = ExposureClass::StaticUnknown;
+            verdict.observe_state = StageState::Unknown;
+            verdict.discriminate_state = StageState::Unknown;
+            verdict.missing = vec![ts_tested_caller_summary(
+                &owner.name,
+                &context.tested_callers,
+                &missing,
+            )];
+        } else {
+            verdict.class = ExposureClass::WeaklyExposed;
+            verdict.discriminate_state = StageState::Weak;
+            verdict.missing = vec![missing];
+            verdict.next_step = Some(ts_render_unseen_next_step(owner));
+            verdict.input_not_shown = true;
+        }
     }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
@@ -15970,6 +16052,12 @@ fn classify_resolved_owner_once(
     // #19531: set only by the two strong-but-untied readings below whose
     // misses track the `exposed` rate on the Stryker corpus.
     let mut untied_strong_oracle: Option<&'static str> = None;
+    let error_advice_form = super::oracle::throws_advice::throws_advice_form(
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate_observes_owner_call(candidate))
+            .map(|candidate| candidate.test),
+    );
     let discriminate_summary = if let Some(witness) = &loop_count_credit {
         format!(
             "For `{}`, the modeled rejecting path gives {} calls before the edit and {} after it for {} attempts.",
@@ -16125,18 +16213,16 @@ fn classify_resolved_owner_once(
             "TypeScript preview adapter found no strong discriminator; missing proof: `{}`.",
             discriminator.value
         )
+    } else if matches!(family, ProbeFamily::ErrorPath) {
+        super::oracle::throws_advice::error_path_discriminate_summary(
+            error_advice_form,
+            super::oracle::throws_advice::may_handle_failure(owner, line),
+        )
     } else {
         "TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.".to_string()
     };
     let discriminate =
         StageEvidence::new(discriminate_state, Confidence::Low, &discriminate_summary);
-
-    let error_advice_form = super::oracle::throws_advice::throws_advice_form(
-        related_candidates
-            .iter()
-            .filter(|candidate| candidate_observes_owner_call(candidate))
-            .map(|candidate| candidate.test),
-    );
     let recommended = if let Some(limit) = &static_limit {
         // #17401: the limit's `repair_route` names analyzer work ("add
         // import graph support"), which a user cannot do; the next step is
@@ -16352,6 +16438,23 @@ fn classify_resolved_owner_once(
         {
             comparison.next_step(&owner.name)
         }
+        // Those two readings ask for an exact value, which a changed error
+        // never gives; the others already name the missing error check.
+        _ if let Some(discriminator) = missing_discriminators.first()
+            && matches!(family, ProbeFamily::ErrorPath)
+            && matches!(strongest_kind, OracleKind::Snapshot | OracleKind::SmokeOnly) =>
+        {
+            format!(
+                "{} The missing check is `{}`.",
+                super::oracle::throws_advice::error_path_recommendation(
+                    owner,
+                    line,
+                    error_advice_form,
+                    false,
+                ),
+                discriminator.value
+            )
+        }
         _ if let Some(discriminator) = missing_discriminators.first() => {
             weak_oracle_recommendation(
                 &strongest_kind,
@@ -16399,7 +16502,8 @@ fn classify_resolved_owner_once(
             super::oracle::throws_advice::error_path_recommendation(
                 owner,
                 line,
-                matches!(strongest_kind, OracleKind::BroadError).then_some(error_advice_form),
+                error_advice_form,
+                matches!(strongest_kind, OracleKind::BroadError),
             )
         }
         _ => {
@@ -16590,6 +16694,7 @@ fn classify_resolved_owner_once(
     // sides.
     if error_checked_directly
         && context.single_owner_replacement
+        && !context.owner_brace_structure_changed
         && context.removed_lines_keep_names
         && let Some((old_class, class)) = error_facts.swapped_builtin_class()
         && let Some(sources) = sources
@@ -16602,8 +16707,7 @@ fn classify_resolved_owner_once(
             related_candidates,
             sources,
             &super::throw_reach::ChangedThrow {
-                owner: &owner.name,
-                file,
+                owner,
                 source: owner_source,
                 line,
                 class,
@@ -18662,6 +18766,54 @@ fn ts_another_module_reaches_owner(
         }
     }
     Some(false)
+}
+
+
+fn ts_render_unseen_next_step(owner: &TypeScriptOwner) -> String {
+    format!(
+        "Render `{}` in a test with props for which the old and the new code show something different, and assert what differs.",
+        owner.name
+    )
+}
+
+/// RIPR-SPEC-0471 rule 1 (#17571): every related test renders the component
+/// and passes on both versions of the changed line, so none notices the
+/// change. One test that cannot be worked out keeps the verdict.
+fn ts_render_unseen(context: &TsPostLadderContext<'_>) -> Option<String> {
+    if !context.single_line_replacement {
+        return None;
+    }
+    let mut tests: Vec<&TypeScriptTest> = Vec::new();
+    for candidate in context.candidates {
+        if !tests.iter().any(|test| std::ptr::eq(*test, candidate.test)) {
+            tests.push(candidate.test);
+        }
+    }
+    let outcomes = render_run::outcomes(
+        context.workspace_root?,
+        &context.owner.file,
+        (context.line, context.old_line_text?, context.line_text),
+        &tests,
+    )?;
+    let unseen = outcomes
+        .iter()
+        .all(|outcome| outcome.passes_before && outcome.passes_after);
+    unseen.then(|| {
+        let names: Vec<String> = tests
+            .iter()
+            .take(MAX_LISTED_ENTRY_NAMES)
+            .map(|test| format!("`{}`", test.name))
+            .collect();
+        format!(
+            "No related test notices the change to `{}`: with the props that {} use{}, the old and the new code give every assertion the same answer.",
+            context.owner.name,
+            match tests.len().saturating_sub(names.len()) {
+                0 => names.join(", "),
+                more => format!("{} and {more} more", names.join(", ")),
+            },
+            if tests.len() == 1 { "s" } else { "" },
+        )
+    })
 }
 
 /// #18263: `Some` when the changed line edits one arm of a JSX ternary over
@@ -22337,7 +22489,7 @@ fn message_checks_run_throw(
                 .zip(sources.get(&test.file))
                 .is_some_and(|(call, source)| {
                     super::throw_reach::takes_a_second_check(test, check, source)
-                        && throw.runs_in(call, &test.file, source)
+                        && throw.runs_in(call, test, source)
                 })
         })
 }
