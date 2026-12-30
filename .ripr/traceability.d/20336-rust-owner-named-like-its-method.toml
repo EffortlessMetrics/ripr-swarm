@@ -11,6 +11,7 @@ tests = [
 ]
 code = [
   "crates/ripr/src/analysis/classify/reveal/owner_call_name.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/evaluated_std_call.rs",
 ]
 fixtures = [
   "fixtures/rust_owner_named_like_its_method",
