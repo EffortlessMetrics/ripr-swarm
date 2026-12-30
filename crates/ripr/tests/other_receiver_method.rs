@@ -274,6 +274,40 @@ fn another_types_same_named_call_cannot_lend_its_argument_as_the_boundary_input(
     Ok(())
 }
 
+/// #21039 review: the other type's result is compared with the owner's at the
+/// boundary, so the test does notice the change (`Flag::discount` stays
+/// `price > 100`: 100 there, 91 from the changed owner).
+#[test]
+fn another_types_result_compared_with_the_owners_still_pairs() -> Result<(), String> {
+    const FAR: &str = "    let m = Meta::new(1);\n    assert_eq!(m.discount(150), 141);\n";
+    for rest in [
+        "    let f = Flag::new(0);\n    let got = m.discount(100);\n    assert_eq!(got, f.discount(100));\n",
+        "    let f = Flag::new(0);\n    let got = m.discount(100);\n    assert_eq!(f.discount(100), got);\n",
+        "    let f = Flag::new(0);\n    let got;\n    got = m.discount(100);\n    assert_eq!(got, f.discount(100));\n",
+        "    let f = Flag::new(0);\n    let got = [m.discount(100)];\n    assert_eq!(got[0], f.discount(100));\n",
+        "    let f = Flag::new(0);\n    let run = |x| m.discount(x);\n    assert_eq!(run(100), f.discount(100));\n",
+        "    let f = Flag::new(0);\n    let got = m.discount(100);\n    assert_eq!(f.discount(got), 91);\n",
+    ] {
+        assert_eq!(
+            class_with(&format!("{FAR}{rest}"))?,
+            ExposureClass::Exposed,
+            "the owner's result at the boundary is compared:\n{rest}"
+        );
+    }
+    for rest in [
+        "    let f = Flag::new(0);\n    let got = 100;\n    assert_eq!(got, f.discount(100));\n",
+        "    let f = Flag::new(0);\n    let got = f.discount(100);\n    assert_eq!(got, 100);\n",
+        "    let f = Flag::new(0);\n    let far = m.discount(150);\n    assert_eq!(f.discount(100), 100);\n    assert_eq!(far, 141);\n",
+    ] {
+        assert_eq!(
+            class_with(&format!("{FAR}{rest}"))?,
+            ExposureClass::WeaklyExposed,
+            "nothing reads the owner at the boundary:\n{rest}"
+        );
+    }
+    Ok(())
+}
+
 const FLAG: &str = "\npub struct Flag {\n    k: u32,\n}\n\n\
 impl Flag {\n    pub fn new(k: u32) -> Self {\n        Flag { k }\n    }\n\n    \
 pub fn wrapping_add(&self, x: u32) -> u32 {\n        x + 5 + self.k\n    }\n}\n";

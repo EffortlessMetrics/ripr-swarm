@@ -3,6 +3,7 @@
 id = "RIPR-SPEC-0197"
 tests = [
   "crates/ripr/tests/other_receiver_method.rs::another_types_same_named_call_cannot_lend_its_argument_as_the_boundary_input",
+  "crates/ripr/tests/other_receiver_method.rs::another_types_result_compared_with_the_owners_still_pairs",
 ]
 fixtures = [
   "fixtures/same_method_number_receiver_boundary_input",

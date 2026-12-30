@@ -1959,6 +1959,15 @@ impl ClassifiedProbeEvidence {
                     .assertion_reads_other_receiver_method(owner, test, assertion, &text)
             })
         };
+        // Such an assertion still pairs when it may compare that method's result
+        // with the owner's.
+        let compares_owner_result = |test: &TestSummary, assertion: &OracleFact| {
+            context.owner_fn.is_none_or(|owner| {
+                owner_reach
+                    .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                    .owner_result_may_reach_assertion(owner, test, assertion)
+            })
+        };
         let pushed_path = std::cell::OnceCell::<Option<String>>::new();
         let assigned_path = std::cell::OnceCell::<Option<String>>::new();
         let written_field = std::cell::OnceCell::new();
@@ -3531,7 +3540,8 @@ impl ClassifiedProbeEvidence {
                 // reads the field only from a call on another input.
                 &|test, assertion| {
                     assertion_admitted(test, assertion)
-                        && !reads_other_receiver_method(test, assertion)
+                        && (!reads_other_receiver_method(test, assertion)
+                            || compares_owner_result(test, assertion))
                         && !pairing_bool_field.zip(context.owner_fn).is_some_and(
                             |(field, owner)| {
                                 owner_record_read_masked_anywhere(

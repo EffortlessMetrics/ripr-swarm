@@ -4763,6 +4763,14 @@ assertion, where it read `exposed`. Both tests pass on both versions. An
 owner call at the boundary (`real.wrapping_add(5)`) still pairs, whatever
 other assertions stand beside it.
 
+The refusal does not apply when a value the owner returned may reach the
+assertion through the test's locals: `let got = m.discount(100);
+assert_eq!(got, f.discount(100));` compares the changed owner with a second
+implementation, so its input pairs. A closure or collection that holds the
+owner's call counts, and so does the owner's result passed to the other type's
+method. `let got = 100;` in its place reads nothing of the owner and stays
+refused.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
