@@ -2723,6 +2723,7 @@ fn same_stem_related_handles_missing_stems() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
+        file_watches_messages: false,
         name: "test_x".to_string(),
         qualified_name: "test_x".to_string(),
         file: PathBuf::from("tests/test_pricing.py"),
@@ -3127,6 +3128,39 @@ fn analyze_diff_suppresses_multiline_docstring_interior_change() -> Result<(), S
 
 /// How many findings an edit of line 4 of `source`, which holds `text`, gives.
 fn findings_of_line_4_edit(source: &str, text: &str) -> Result<usize, String> {
+    let line = |text: &str| crate::analysis::diff::ChangedLine {
+        line: 4,
+        new_side_line: 4,
+        text: text.to_string(),
+    };
+    findings_of_edit(
+        source,
+        vec![line(text)],
+        vec![line("    Cuts the running total by a flat ten units.")],
+    )
+}
+
+/// Quotes put around code switch it off; the diff shows the quotes alone.
+#[test]
+fn analyze_diff_reads_quotes_put_around_code_as_an_edit() -> Result<(), String> {
+    let source = "def apply_discount(amount):\n    cut = 0\n    \"\"\"\n    cut = 10\n    \"\"\"\n    return amount - cut\n";
+    let quotes = |line| crate::analysis::diff::ChangedLine {
+        line,
+        new_side_line: line,
+        text: "    \"\"\"".to_string(),
+    };
+    if findings_of_edit(source, vec![quotes(3), quotes(5)], Vec::new())? == 0 {
+        return Err("code that became a string must stay analyzable".to_string());
+    }
+    Ok(())
+}
+
+/// How many findings the edit of `source` gives.
+fn findings_of_edit(
+    source: &str,
+    added_lines: Vec<crate::analysis::diff::ChangedLine>,
+    removed_lines: Vec<crate::analysis::diff::ChangedLine>,
+) -> Result<usize, String> {
     let root = unique_tempdir("analyze-diff-docstring-interior")?;
     let production_rel = PathBuf::from("src/pricing.py");
     write_file(&root.join(&production_rel), source)?;
@@ -3156,16 +3190,8 @@ fn findings_of_line_4_edit(source: &str, text: &str) -> Result<usize, String> {
     };
     let changed_files = vec![ChangedFile {
         path: production_rel,
-        added_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 4,
-            new_side_line: 4,
-            text: text.to_string(),
-        }],
-        removed_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 4,
-            new_side_line: 4,
-            text: "    Cuts the running total by a flat ten units.".to_string(),
-        }],
+        added_lines,
+        removed_lines,
     }];
 
     let result = adapter.analyze_diff(&options, &OraclePolicy::default(), &changed_files);
@@ -4691,6 +4717,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
+        file_watches_messages: false,
         name: "test_x".to_string(),
         qualified_name: "test_x".to_string(),
         file: PathBuf::from("tests/test_x.py"),
@@ -4727,6 +4754,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
+        file_watches_messages: false,
         name: "test_y".to_string(),
         qualified_name: "test_y".to_string(),
         file: PathBuf::from("tests/test_y.py"),
@@ -4761,6 +4789,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
+        file_watches_messages: false,
         name: "test_z".to_string(),
         qualified_name: "test_z".to_string(),
         file: PathBuf::from("tests/test_z.py"),
@@ -5610,6 +5639,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
+        file_watches_messages: false,
         name: "test_alias".to_string(),
         qualified_name: "test_alias".to_string(),
         file: PathBuf::from("t.py"),
@@ -5736,6 +5766,7 @@ fn align_importing_test(imported: &str, module: &str) -> PythonTest {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
+        file_watches_messages: false,
         name: "t".to_string(),
         qualified_name: "t".to_string(),
         file: PathBuf::from("t.py"),
@@ -5795,6 +5826,7 @@ fn sink_alignment_is_alias_when_oracle_uses_import_alias() {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
+        file_watches_messages: false,
         name: "test_alias".to_string(),
         qualified_name: "test_alias".to_string(),
         file: PathBuf::from("t.py"),

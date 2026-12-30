@@ -4,7 +4,11 @@ id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/src/analysis/language/python/python_tests.rs::analyze_diff_suppresses_multiline_docstring_interior_change",
   "crates/ripr/src/analysis/language/python/python_tests.rs::docstring_ranges_cover_every_plain_string_statement",
+  "crates/ripr/src/analysis/language/python/python_tests.rs::analyze_diff_reads_quotes_put_around_code_as_an_edit",
+  "crates/ripr/src/analysis/language/python/swallowed_code/tests.rs::quotes_around_code_are_no_quiet_string",
+  "crates/ripr/src/analysis/language/python/swallowed_code/tests.rs::an_edited_or_new_string_stays_quiet",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/source_facts.rs",
+  "crates/ripr/src/analysis/language/python/swallowed_code.rs",
 ]

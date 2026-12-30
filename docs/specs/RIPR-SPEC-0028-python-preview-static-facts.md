@@ -3816,6 +3816,8 @@ call (`"msg")`) is not pinned.
 A line wholly inside a multi-line plain string statement is a no-op too, wherever
 the statement stands in a module, class or function body (#21335). A line the
 string shares with code, an f-string, bytes and an assigned string stay analyzed.
+Quotes that an edit puts around code, or takes away from it, are no such string:
+the code stops or starts running.
 
 Tests: `tests.rs::a_changed_message_string_on_a_continuation_line_gets_a_probe`,
 `tests.rs::a_changed_message_argument_with_a_trailing_comma_is_an_error_path`,

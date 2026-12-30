@@ -1,0 +1,66 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+
+use super::strings_over_strings;
+use crate::analysis::diff::{ChangedFile, ChangedLine};
+use std::ops::RangeInclusive;
+
+/// Splits a diff of one file (every line starts with ` `, `+` or `-`) into the
+/// change and the new source.
+fn change(diff: &str) -> (ChangedFile, String) {
+    let mut changed = ChangedFile::default();
+    let mut source = String::new();
+    let (mut old, mut new) = (1, 1);
+    for line in diff.lines() {
+        let (mark, text) = line.split_at_checked(1).unwrap_or((" ", ""));
+        let at = |line| ChangedLine {
+            line,
+            text: text.to_string(),
+            new_side_line: new,
+        };
+        match mark {
+            "+" => changed.added_lines.push(at(new)),
+            "-" => changed.removed_lines.push(at(old)),
+            _ => {}
+        }
+        old += usize::from(mark != "+");
+        if mark != "-" {
+            new += 1;
+            source.push_str(text);
+            source.push('\n');
+        }
+    }
+    (changed, source)
+}
+
+fn kept(
+    diff: &str,
+    new: &[RangeInclusive<usize>],
+    old: &[RangeInclusive<usize>],
+) -> (usize, usize) {
+    let (changed, source) = change(diff);
+    let (new, old) = strings_over_strings((new, &source), old, &changed);
+    (new.len(), old.len())
+}
+
+#[test]
+fn quotes_around_code_are_no_quiet_string() {
+    let wrapped = " y = 0\n+\"\"\"\n x = x + 1\n+\"\"\"\n z = 1\n";
+    assert_eq!(kept(wrapped, &[2..=4], &[]), (0, 0));
+    let unwrapped = " y = 0\n-\"\"\"\n x = x + 1\n-\"\"\"\n z = 1\n";
+    assert_eq!(kept(unwrapped, &[], &[2..=4]), (0, 0));
+    // The closing quotes moved down over code.
+    let moved = " \"\"\"\n note\n-\"\"\"\n x = x + 1\n+\"\"\"\n";
+    assert_eq!(kept(moved, &[1..=4], &[1..=3]), (0, 1));
+}
+
+#[test]
+fn an_edited_or_new_string_stays_quiet() {
+    let edited = " y = 0\n \"\"\"\n-old\n+new\n \"\"\"\n";
+    assert_eq!(kept(edited, &[2..=4], &[2..=4]), (1, 1));
+    // The first line holds the quotes and changes with the text.
+    let opened = "-\"\"\"Old.\n+\"\"\"New.\n more\n \"\"\"\n";
+    assert_eq!(kept(opened, &[1..=3], &[1..=3]), (1, 1));
+    // The diff pairs a blank line of the new string with one between functions.
+    let added = " y = 0\n+\"\"\"Text.\n \n+More.\n+\"\"\"\n";
+    assert_eq!(kept(added, &[2..=5], &[]), (1, 0));
+}

@@ -16,9 +16,11 @@ use super::raised_local::{Words, inert_names, plain_assignment, text_of};
 use super::related_tests::PythonRelatedCandidate;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
-use super::{expr_full_name, module_constants::visit_statements};
+use super::{PythonTest, expr_full_name, module_constants::visit_statements};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
 
 /// Whether the edit of `line` only changes what a warning or a log record says,
 /// adds one, or replaces one.
@@ -174,8 +176,8 @@ fn message_names<'a>(stmt: &'a Stmt, warns: &[String]) -> Option<Vec<&'a str>> {
     Some(names)
 }
 
-/// A logging method on a logger by name (`logging`, `log`, `self._logger`), as
-/// `caplog_text` reads it: `parser.error` may raise.
+/// A logging method on a logger by name (`logging`, `log`, `self._logger`,
+/// `audit_log`): `parser.error` may raise, and `catalog.error` is no logger.
 fn logs(callee: &str) -> bool {
     callee.rsplit_once('.').is_some_and(|(receiver, method)| {
         matches!(
@@ -189,10 +191,11 @@ fn logs(callee: &str) -> bool {
                 | "fatal"
                 | "exception"
                 | "log"
-        ) && receiver
-            .rsplit('.')
-            .next()
-            .is_some_and(|last| last.to_ascii_lowercase().contains("log"))
+        ) && receiver.rsplit('.').next().is_some_and(|last| {
+            last.to_ascii_lowercase()
+                .split('_')
+                .any(|word| matches!(word, "log" | "logger" | "logging"))
+        })
     })
 }
 
@@ -205,6 +208,9 @@ const WATCHERS: [&str; 14] = [
 /// Whether the test, its decorators or its fixtures may look at a message.
 pub(super) fn watches_messages(candidate: &PythonRelatedCandidate<'_>) -> bool {
     let test = candidate.test;
+    if test.file_watches_messages || test.warning_may_fail {
+        return true;
+    }
     std::iter::once(&test.body_text)
         .chain(&test.decorators)
         .chain(&test.fixtures)
@@ -212,6 +218,56 @@ pub(super) fn watches_messages(candidate: &PythonRelatedCandidate<'_>) -> bool {
             let text = text.to_ascii_lowercase();
             WATCHERS.iter().any(|word| text.contains(word))
         })
+}
+
+/// Words of code outside the tests that sees warnings or log records.
+const FILE_WATCHERS: [&str; 15] = [
+    "catch_warnings",
+    "filterwarnings",
+    "simplefilter",
+    "showwarning",
+    "recwarn",
+    "warns(",
+    "assertlogs",
+    "caplog",
+    "capsys",
+    "capfd",
+    "addhandler",
+    "handlers",
+    "loggerclass",
+    "redirect_std",
+    "sys.std",
+];
+
+/// Marks the tests whose file has code outside its tests that may look at a
+/// message: a `setUp` that adds a handler, a helper that records warnings, a
+/// `pytestmark` that turns one into an error, an autouse fixture.
+pub(super) fn mark_watching_files(tests: &mut [PythonTest], sources: &HashMap<PathBuf, String>) {
+    let mut bodies: BTreeMap<&Path, Vec<RangeInclusive<usize>>> = BTreeMap::new();
+    for test in tests.iter() {
+        let last = test.line + test.body_text.lines().count().max(1) - 1;
+        let lines = test.line..=last;
+        bodies.entry(&test.file).or_default().push(lines);
+    }
+    let watching: BTreeSet<PathBuf> = bodies
+        .iter()
+        .filter(|(file, bodies)| {
+            sources.get(**file).is_some_and(|source| {
+                source.lines().enumerate().any(|(index, line)| {
+                    let line = line.to_ascii_lowercase();
+                    let has = |word: &str| line.contains(word);
+                    (FILE_WATCHERS.iter().any(|word| has(word))
+                        || (has("patch") || has("setattr") || has("mock"))
+                            && (has("log") || has("warn")))
+                        && !bodies.iter().any(|body| body.contains(&(index + 1)))
+                })
+            })
+        })
+        .map(|(file, _)| file.to_path_buf())
+        .collect();
+    for test in tests {
+        test.file_watches_messages = watching.contains(&test.file);
+    }
 }
 
 #[cfg(test)]

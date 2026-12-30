@@ -329,6 +329,7 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
+        file_watches_messages: false,
         collected_from: None,
         doctest_example: false,
     }

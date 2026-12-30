@@ -701,7 +701,10 @@ changed line, not its strongest assertion overall (#5572):
    counts as part of the message when nothing but such calls reads it
    (`message = "..."`, then `warnings.warn(message)`). Every assertion is kept
    when a related test may look at a message: its text, decorators or fixtures
-   name warnings, logs, captured output, a mock or a patch.
+   name warnings, logs, captured output, a mock or a patch; code of its file
+   outside the tests records them (a `setUp` that adds a handler, a helper with
+   `warnings.catch_warnings`, a `pytestmark` or an autouse fixture); or the
+   pytest configuration may turn a warning into an error.
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole

@@ -92,6 +92,7 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
+        file_watches_messages: false,
         name: name.to_string(),
         qualified_name: name.to_string(),
         file: PathBuf::from("tests/test_fees.py"),
