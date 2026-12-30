@@ -147,12 +147,13 @@ fn badge_finding_in(
         "fixture line must parse as a returned value: {ast_shape:?}"
     );
     let owner = &owners[0];
+    let no_relations = RelationIndex::empty();
     let mut context = owner_line_context(
         owner,
         &tests,
         None,
         &ReExportIndex::empty(),
-        &RelationIndex::empty(),
+        &no_relations,
         None,
     );
     context.single_owner_replacement = lone;
