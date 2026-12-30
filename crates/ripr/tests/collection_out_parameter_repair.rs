@@ -97,6 +97,20 @@ impl Repo {
         let repair = self.ripr(&["repair", "--root", "."])?;
         Ok((check, repair.status.success(), text(&repair)))
     }
+
+    /// Whether check reads the deleted call as noticed. The default screen
+    /// only counts such findings, so this asks the JSON.
+    fn deleted_call_reads_noticed(&self) -> Result<bool, String> {
+        let output = self.ripr(&["check", "--base", "main", "--format", "json"])?;
+        let document: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let findings = document["findings"]
+            .as_array()
+            .ok_or_else(|| format!("check JSON has no findings: {document}"))?;
+        Ok(findings.iter().any(|finding| {
+            finding["probe"]["family"] == "call_deletion" && finding["classification"] == "exposed"
+        }))
+    }
 }
 
 impl Drop for Repo {
@@ -195,8 +209,7 @@ fn assert_both_start(case: &str, old: &str, new: &str, test: &str) -> Result<(),
             ));
         }
         if check_args.is_empty()
-            && !(check.contains("(exposed); kind: call_deletion")
-                && check.contains("--kind side_effect"))
+            && !(repo.deleted_call_reads_noticed()? && check.contains("--kind side_effect"))
         {
             return Err(format!(
                 "{case}: the deleted push must read noticed and the stub must be offered:\n{check}"

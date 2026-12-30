@@ -69,6 +69,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// asserted value to the owner then requires a bare or module-qualified
     /// call.
     pub(in crate::analysis) owner_is_free_function: bool,
+    /// #21840: a call of the changed owner may end without evaluating the
+    /// changed line, and a name in the test's own input then confirms nothing.
+    pub(in crate::analysis) changed_line_reach: LineReach,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #19602: agreeing literal operands on an operator call withhold both
     /// the owner pin and constructor-name token confirmation (rule 6).
@@ -169,8 +172,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
         &'a dyn Fn(&TestSummary, &str) -> bool,
     /// #17872: whether this assertion compares the owner's result only
     /// through arithmetic that folds to one value on the baseline and on the
-    /// change (`test_grip_evidence::asserted_operand_collapses_change`), so
-    /// relative to this probe it is masked like a discarded call.
+    /// change (`test_grip_evidence::asserted_operand_collapses_change`,
+    /// predicate probes only), so relative to this probe it is masked like a
+    /// discarded call. #20712: also whether both sides read one value the
+    /// owner built (`shared_owner_value::both_sides_read_one_owner_value`).
     pub(in crate::analysis) asserted_operand_collapses_change:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #18183: whether this assertion is a boolean integer sign test of the
@@ -227,10 +232,19 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// `field_construction` probes; it does not depend on the field's name
     /// being long enough to count as a token match.
     pub(in crate::analysis) assigned_field_observed: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #21911: whether the changed line writes a field of `self` and the
+    /// assertion reads no value that may hold it, so that a word they share
+    /// (the parameter `name` beside the field `name`) confirms nothing.
+    pub(in crate::analysis) written_field_missed: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0351: the owner `&mut` parameter whose call-site local the
     /// assertion reads (`format(&mut s, ..); assert_eq!(s, ..)`), or `None`.
     pub(in crate::analysis) out_parameter_read:
         &'a dyn Fn(&TestSummary, &OracleFact) -> Option<String>,
+    /// #22068: whether the assertion compares the owner's result only through
+    /// parts the changed text does not feed ([`super::ReturnedParts`]). Names
+    /// it shares with the changed line then confirm nothing.
+    pub(in crate::analysis) only_untouched_parts_read:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0228 getter credit: whether the owner type's method
     /// `(type, getter, field)` returns that field path itself
     /// (`builder_override::getter_plainly_reads`). Only a verified getter
@@ -320,6 +334,7 @@ fn reveal_evidence_closed_constant(
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
+            changed_line_reach: LineReach::Always,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -349,7 +364,9 @@ fn reveal_evidence_closed_constant(
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
+            written_field_missed: &|_, _| false,
             out_parameter_read: &|_, _| None,
+            only_untouched_parts_read: &|_, _| false,
             getter_reads_field: &|_, _, _| false,
             callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
@@ -389,6 +406,7 @@ fn reveal_evidence_with_exit(
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
+            changed_line_reach: LineReach::Always,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -417,7 +435,9 @@ fn reveal_evidence_with_exit(
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
+            written_field_missed: &|_, _| false,
             out_parameter_read: &|_, _| None,
+            only_untouched_parts_read: &|_, _| false,
             getter_reads_field: &|_, _, _| false,
             callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
@@ -476,6 +496,7 @@ fn reveal_evidence_proximity_reach_pinning(
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
+            changed_line_reach: LineReach::Always,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
@@ -505,6 +526,8 @@ fn reveal_evidence_proximity_reach_pinning(
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
+            only_untouched_parts_read: &|_, _| false,
+            written_field_missed: &|_, _| false,
             getter_reads_field: &|_, _, _| false,
             callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
@@ -1099,73 +1122,83 @@ fn field_collection_wrapped_side_owner_dependent(
 ) -> bool {
     // #19658: an expected value bound to a local first
     // (`let exp = format!("{:?}", make_bag(20).items);`) is read in place.
-    let Some(text) = unwrap_identically_wrapped_equality(&assertion.text).or_else(|| {
-        bound_wrapped_operand::inline_bound_operand(&assertion.text, &test.body)
-            .and_then(|inlined| unwrap_identically_wrapped_equality(&inlined))
-    }) else {
-        return false;
-    };
-    // #19658: the wrapped operands may sit between the owner call and a later
-    // assertion. `owner_call_reaches_read_unrewritten` reads them as reads
-    // (a formatting-macro argument, `.as_slice()`, a literal index), so a
-    // later pin that tells the versions apart keeps its own credit, and this
-    // assertion is withheld wherever it sits in the test.
-    // A module-qualified call (`other::make_bag(20)`) may name another
-    // function than the same-named helper that runs the owner; ripr cannot
-    // show which, so the plain verdict stands.
-    if has_module_qualified_call(&text) {
-        return false;
-    }
-    // #19658: a same-file helper's assertion (`check(&c)` with
-    // `fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names
-    // the helper's parameter, which no owner call in the test binds, so the
-    // checks below cannot see that the operand is the receiver the test ran
-    // the owner on. Only a field compared against literals stays credited.
-    // #20007: a helper parameter (`want`) whose every call in the test passes
-    // literals (`check(&c, &[21])`) counts as literals there.
-    if assertion_outside_test(test, assertion)
-        && field_compared_against_non_literal(&text, path, &|operand| {
-            helper_literal_argument::helper_parameter_bound_to_literals(
-                operand,
-                &assertion.text,
-                test.body.as_str(),
-                callee_bodies,
-            )
+    let Some((wrapped, text)) = unwrap_identically_wrapped_equality(&assertion.text)
+        .map(|text| (assertion.text.clone(), text))
+        .or_else(|| {
+            let inlined = bound_wrapped_operand::inline_bound_operand(&assertion.text, &test.body)?;
+            let text = unwrap_identically_wrapped_equality(&inlined)?;
+            Some((inlined, text))
         })
-    {
-        return true;
-    }
-    let reads = assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
-    // #20020: a wrapped field read against literals alone is credited only
-    // when the read's receiver is the binding the test ran the owner on.
-    // A receiver built another way (`let other = Bag { items: vec![20] };`)
-    // passes on both versions, as does a helper parameter the test fed
-    // with such a receiver (`check(&other)`).
-    if wrapped_literal_field_read_unbound(
-        path,
-        &reads,
-        owner,
-        test,
-        assertion,
-        &text,
-        getter_reads_field,
-        callee_bodies,
-    ) {
-        return true;
-    }
-    let unwrapped = OracleFact {
-        text,
-        ..assertion.clone()
+    else {
+        return false;
     };
-    field_collection_compared_side_owner_dependent(
-        path,
-        &reads,
-        owner,
-        test,
-        &unwrapped,
-        getter_reads_field,
-        callee_bodies,
-    )
+    // #20422: the unwrapped operands are judged as written, then once more with
+    // the printed locals in place. The second reading can only add a refusal.
+    let in_place = collection_view::formatted_locals_in_place(&wrapped, &text, &test.body);
+    std::iter::once(text).chain(in_place).any(|text| {
+        // #19658: the wrapped operands may sit between the owner call and a later
+        // assertion. `owner_call_reaches_read_unrewritten` reads them as reads
+        // (a formatting-macro argument, `.as_slice()`, a literal index), so a
+        // later pin that tells the versions apart keeps its own credit, and this
+        // assertion is withheld wherever it sits in the test.
+        // A module-qualified call (`other::make_bag(20)`) may name another
+        // function than the same-named helper that runs the owner; ripr cannot
+        // show which, so the plain verdict stands.
+        if has_module_qualified_call(&text) {
+            return false;
+        }
+        // #19658: a same-file helper's assertion (`check(&c)` with
+        // `fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names
+        // the helper's parameter, which no owner call in the test binds, so the
+        // checks below cannot see that the operand is the receiver the test ran
+        // the owner on. Only a field compared against literals stays credited.
+        // #20007: a helper parameter (`want`) whose every call in the test passes
+        // literals (`check(&c, &[21])`) counts as literals there.
+        if assertion_outside_test(test, assertion)
+            && field_compared_against_non_literal(&text, path, &|operand| {
+                helper_literal_argument::helper_parameter_bound_to_literals(
+                    operand,
+                    &assertion.text,
+                    test.body.as_str(),
+                    callee_bodies,
+                )
+            })
+        {
+            return true;
+        }
+        let reads =
+            assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
+        // #20020: a wrapped field read against literals alone is credited only
+        // when the read's receiver is the binding the test ran the owner on.
+        // A receiver built another way (`let other = Bag { items: vec![20] };`)
+        // passes on both versions, as does a helper parameter the test fed
+        // with such a receiver (`check(&other)`).
+        if wrapped_literal_field_read_unbound(
+            path,
+            &reads,
+            owner,
+            test,
+            assertion,
+            &text,
+            getter_reads_field,
+            callee_bodies,
+        ) {
+            return true;
+        }
+        let unwrapped = OracleFact {
+            text,
+            ..assertion.clone()
+        };
+        field_collection_compared_side_owner_dependent(
+            path,
+            &reads,
+            owner,
+            test,
+            &unwrapped,
+            getter_reads_field,
+            callee_bodies,
+        )
+    })
 }
 
 /// Whether `assertion` is a same-file helper's assertion credited to the
@@ -1461,6 +1494,9 @@ enum OperandWrapper<'a> {
     IterCollect,
     /// `X[N]` with an integer literal `N`, the same on both sides (#19658).
     Index(&'a str),
+    /// `X.contains(ARGS)`: the argument text, the same on both sides (#20422).
+    /// Lossy, like `.len()`.
+    Contains(&'a str),
 }
 
 /// How many identical wrappers `unwrap_identically_wrapped_equality` removes
@@ -1490,8 +1526,16 @@ fn unwrap_operand(operand: &str) -> Option<(OperandWrapper<'_>, &str)> {
     {
         return Some((OperandWrapper::Index(index), inner));
     }
+    if let Some(found) = collection_view::contains_call(operand) {
+        return Some(found);
+    }
     let args = operand.strip_prefix("format!(")?.strip_suffix(')')?;
-    let [format, value] = split_top_level_arguments(args)?[..] else {
+    let arguments = split_top_level_arguments(args)?;
+    if let [format] = arguments[..] {
+        return collection_view::captured_format(format)
+            .map(|(format, name)| (OperandWrapper::Format(format), name));
+    }
+    let [format, value] = arguments[..] else {
         return None;
     };
     matches!(format, "\"{:?}\"" | "\"{:#?}\"" | "\"{}\"")
@@ -1500,7 +1544,9 @@ fn unwrap_operand(operand: &str) -> Option<(OperandWrapper<'_>, &str)> {
 
 /// `assert_eq!(left, right)` with the one wrapper both operands carry removed
 /// (repeatedly, up to [`MAX_WRAPPER_DEPTH`]), or `None` when the assertion is not a plain
-/// `assert_eq!` whose operands carry the same wrapper.
+/// `assert_eq!` whose operands carry the same wrapper. A view of the whole
+/// collection (`.to_vec()`, `[..]`) comes off either operand on its own
+/// ([`collection_view::strip_views`], #20422).
 fn unwrap_identically_wrapped_equality(text: &str) -> Option<String> {
     if !text.trim_start().starts_with("assert_eq!") {
         return None;
@@ -1517,6 +1563,9 @@ fn unwrap_identically_wrapped_equality(text: &str) -> Option<String> {
             break;
         }
         (left, right, unwrapped) = (left_inner, right_inner, true);
+    }
+    if let Some((left_viewed, right_viewed)) = collection_view::strip_views(left, right) {
+        (left, right, unwrapped) = (left_viewed, right_viewed, true);
     }
     unwrapped.then(|| format!("assert_eq!({left}, {right})"))
 }
@@ -3571,7 +3620,8 @@ fn only_field_reads_between(
         }
         // #19658: a literal index (`binding.path[0]`) is judged like the
         // bare field: what follows it decides whether it is a read.
-        let indexed = literal_index_rest(rest);
+        // #20422: so is a view of the whole collection (`binding.path[..]`).
+        let indexed = literal_index_rest(rest).or_else(|| rest.strip_prefix("[..]"));
         let rest = indexed.unwrap_or(rest);
         match rest.strip_prefix('.') {
             Some(method) => [
@@ -3583,6 +3633,7 @@ fn only_field_reads_between(
                 "get(",
                 "contains(",
                 "as_slice(",
+                "to_vec(",
             ]
             .iter()
             .any(|read| method.starts_with(read)),
@@ -5528,6 +5579,29 @@ fn analyze_related_assertions(
             } else {
                 assertion
             };
+            // #20447: extraction reads `.unwrap(` or `.expect(` anywhere in the
+            // condition as a smoke check, so `assert!(T::parse("1").unwrap().f())`
+            // and `assert!(f("1".parse().unwrap()))` never reach the bool owner
+            // pin their `assert_eq!(.., true)` twins pass. The pin decides
+            // whether the unwrap only builds an input of the owner's call; where
+            // it does, the condition is the owner's bool result, a
+            // `relational_check` like any other `assert!(owner(..))`.
+            let bool_graded;
+            let assertion = if matches!(
+                probe.family,
+                ProbeFamily::ReturnValue | ProbeFamily::Predicate
+            ) && assertion.kind == OracleKind::SmokeOnly
+                && (return_admission.owner_return_pin)(test, assertion)
+            {
+                bool_graded = OracleFact {
+                    kind: OracleKind::RelationalCheck,
+                    strength: OracleStrength::Weak,
+                    ..assertion.clone()
+                };
+                &bool_graded
+            } else {
+                assertion
+            };
             let implicit_observer =
                 (return_admission.assertion_has_known_implicit_observer)(test, assertion);
             let effect_kind_confirms = !(is_effect_family(&probe.family)
@@ -5673,6 +5747,40 @@ fn analyze_related_assertions(
                 owner_pinned,
                 owner_bound,
             );
+            // #21840: a name the assertion spells only in what it passes the
+            // owner (`V::new(1, u64::MAX).next()`) belongs to the test's own
+            // input, not to the changed line's `Some(V::new(self.a, b))`.
+            // Drop such tokens and ask again; every later question starts
+            // from the tokens that are left. The names stay when the call
+            // must have run the changed line.
+            let read_tokens = if has_token_match {
+                tokens_outside_owner_inputs(
+                    &assertion_context,
+                    &probe.expression,
+                    &assertion.text,
+                    override_owner.as_ref().and_then(|owner| owner.impl_type()),
+                    return_admission,
+                )
+            } else {
+                None
+            };
+            let probe_tokens = read_tokens.as_deref().unwrap_or(probe_tokens);
+            let assertion_context = RevealMatchContext {
+                probe_tokens,
+                ..assertion_context
+            };
+            if read_tokens.is_some() {
+                has_token_match = assertion_matches_probe_detail_with_literals(
+                    &assertion_context,
+                    assertion,
+                    assertion_count,
+                    import_defeats_owner,
+                    cross_package_defeats_owner,
+                    owner_pinned,
+                    owner_bound,
+                )
+                .1;
+            }
             // #18943: name the refusal only when the shared token is what the
             // proximity-only test lost; an assertion that never named the
             // changed expression keeps the generic unconfirmed wording.
@@ -5704,7 +5812,11 @@ fn analyze_related_assertions(
                 && !changed_default
                     .as_ref()
                     .is_some_and(|default| default.is_not_taken_in(&assertion.text));
-            has_token_match &= matched;
+            // #22068: `Angle::new(5, 2).twice().label` names the changed
+            // `Angle::new(self.turns * 2, self.label)` in the test's own input
+            // and reads a part the change does not reach.
+            has_token_match &=
+                matched && !(return_admission.only_untouched_parts_read)(test, assertion);
             // A read of the written field collection matches the probe even
             // when it shares no name with the changed line
             // (`inv.history()` for `self.log.push(..)`).
@@ -5985,6 +6097,12 @@ fn analyze_related_assertions(
             {
                 has_token_match = false;
             }
+            if has_token_match
+                && *reason == RelationReason::DirectOwnerCall
+                && (return_admission.written_field_missed)(test, assertion)
+            {
+                has_token_match = false;
+            }
             let agreeing_tuple_rule6_withhold =
                 (return_admission.agreeing_tuple_token_withhold)(test, assertion);
             if has_token_match && agreeing_tuple_rule6_withhold {
@@ -6201,8 +6319,9 @@ fn analyze_related_assertions(
                     // arithmetic that collapses both versions to one.
                     // A boolean test of the value (`.is_positive()`) is
                     // capped the same way, by the fold and not by spelling.
-                    || (predicate_family
-                        && (return_admission.asserted_operand_collapses_change)(test, assertion));
+                    // #20712: any family, when both sides read one value
+                    // the owner built.
+                    || (return_admission.asserted_operand_collapses_change)(test, assertion);
                 // #19097: the whole-object effect observer must refuse what
                 // the field-collection read refuses: a compared side the
                 // owner may have written through a helper inside a struct
@@ -7351,10 +7470,14 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
     names
 }
 
+mod owner_call_inputs;
+pub(in crate::analysis) use owner_call_inputs::{LineReach, line_reach};
+
 #[cfg(any(test, kani))]
 mod cap_contract;
 
 mod bound_wrapped_operand;
+mod collection_view;
 mod helper_literal_argument;
 mod local_namesake;
 mod twin_resolve;
@@ -8270,15 +8393,17 @@ fn owner_call_literals(text: &str, owner: &str) -> Vec<String> {
 /// through its leading operator. Operators are read with rustfmt spacing, and
 /// comments and string contents are masked first.
 fn is_arithmetic_value(expression: &str) -> bool {
+    has_spaced_operator(expression, &[" + ", " - ", " * ", " / ", " % "])
+        && !has_spaced_operator(expression, &RELATIONAL_OPERATORS)
+}
+
+const RELATIONAL_OPERATORS: [&str; 6] = [" > ", " < ", " >= ", " <= ", " == ", " != "];
+
+/// Whether `expression` holds one of `operators` outside strings and comments.
+fn has_spaced_operator(expression: &str, operators: &[&str]) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(expression);
     let padded = format!(" {} ", masked.trim());
-    let arithmetic = [" + ", " - ", " * ", " / ", " % "]
-        .iter()
-        .any(|operator| padded.contains(operator));
-    let relational = [" > ", " < ", " >= ", " <= ", " == ", " != "]
-        .iter()
-        .any(|operator| padded.contains(operator));
-    arithmetic && !relational
+    operators.iter().any(|operator| padded.contains(operator))
 }
 
 /// #18046: the tokens that spell the value a changed arithmetic expression
@@ -8304,6 +8429,105 @@ fn literal_value_tokens(expression: &str) -> Vec<String> {
     super::value_transfer::fold_literal_integer(text)
         .map(|folded| extract_identifier_tokens(&folded))
         .unwrap_or_default()
+}
+
+/// The two sides an assertion compares: `assert_eq!(a, b)`,
+/// `assert!(a == b)` or `assert!(matches!(a, b))`.
+fn compared_operands(text: &str) -> Option<[&str; 2]> {
+    if let Some(operands) = assertion_comparison_operands(text) {
+        return Some(operands);
+    }
+    let arguments = |name: &str| {
+        let opening = text.find(name)? + name.len() - 1;
+        split_top_level_arguments(&text[opening + 1..matching_parenthesis(text, opening)?])
+    };
+    if let Some(arguments) = arguments("matches!(") {
+        return match arguments.as_slice() {
+            [value, pattern] if !text.contains("!matches!(") => Some([value, pattern]),
+            _ => None,
+        };
+    }
+    let condition = *arguments("assert!(")?.first()?;
+    let masked = crate::analysis::extract::mask_comments_and_strings(condition);
+    if masked.contains("&&") || masked.contains("||") || masked.trim_start().starts_with('!') {
+        return None;
+    }
+    let at = masked.find(" == ")?;
+    Some([condition.get(..at)?, condition.get(at + 4..)?])
+}
+
+/// #21840: the probe tokens left for a value probe once those the assertion
+/// names only in the inputs of an owner call are dropped, or `None` when it
+/// names none that way.
+///
+/// An input may still name a behavior the changed line has, so these stay:
+/// the owner's parameters and locals (#5830), a number or constant that is
+/// not the whole changed value (`tax(RATE)` beside `subtotal * RATE`), and
+/// every name when the changed text compares, where an input names the
+/// boundary (`over(LIMIT)` beside `x > LIMIT`).
+fn tokens_outside_owner_inputs(
+    context: &RevealMatchContext,
+    expression: &str,
+    assertion_text: &str,
+    impl_type: Option<&str>,
+    admission: &ReturnOracleAdmission<'_>,
+) -> Option<Vec<String>> {
+    if admission.changed_line_reach == LineReach::Always {
+        return None;
+    }
+    if !matches!(
+        context.family,
+        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+    ) || has_spaced_operator(expression, &RELATIONAL_OPERATORS)
+    {
+        return None;
+    }
+    let owner = owner_call_inputs::Callee {
+        name: context.owner_callee?,
+        impl_type,
+        free: admission.owner_is_free_function,
+    };
+    if admission.changed_line_reach == LineReach::UnlessEmpty
+        && owner_call_inputs::shows_a_filled_result(
+            assertion_text,
+            compared_operands(assertion_text),
+            owner,
+        )
+    {
+        return None;
+    }
+    let outside = owner_call_inputs::without_owner_call_inputs(assertion_text, owner);
+    if outside == assertion_text {
+        return None;
+    }
+    let value = expression.trim();
+    let value = ["Some(", "Ok("]
+        .iter()
+        .find_map(|wrapper| value.strip_prefix(wrapper)?.strip_suffix(')'))
+        .unwrap_or(value);
+    let folded_value = literal_value_tokens(value);
+    let whole_value =
+        |token: &String| value.rsplit("::").next() == Some(token) || folded_value.contains(token);
+    let input_only = |token: &String| {
+        let operand = token.starts_with(|ch: char| ch.is_ascii_digit())
+            || owner_call_inputs::names_a_constant(expression, token);
+        let stays = if operand {
+            !whole_value(token)
+        } else {
+            context.owner_scoped_tokens.contains(token)
+        };
+        !stays
+            && contains_as_whole_word(assertion_text, token)
+            && !contains_as_whole_word(&outside, token)
+    };
+    context.probe_tokens.iter().any(input_only).then(|| {
+        context
+            .probe_tokens
+            .iter()
+            .filter(|token| !input_only(token))
+            .cloned()
+            .collect()
+    })
 }
 
 /// Returns `(matched, has_token_match)`.

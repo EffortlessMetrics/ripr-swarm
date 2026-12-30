@@ -32,7 +32,9 @@
 use super::triage::{self, HumanTriage};
 use crate::app::{CheckDiffProvenance, CheckOutput, FindingDrillIn};
 use crate::config::RiprConfig;
-use crate::domain::{ExposureClass, Finding, NextActionCheckCase, ProbeFamily, RelatedTest};
+use crate::domain::{
+    ExposureClass, Finding, LanguageId, NextActionCheckCase, ProbeFamily, RelatedTest,
+};
 use crate::output::gap_vocabulary::existing_tests_not_followed;
 use crate::output::next_action::render_next_action_plain_at_root;
 use crate::output::path::repository_display_path;
@@ -642,6 +644,23 @@ pub(super) fn render_finding(
             "open=preview-language evidence is advisory, but a related test asserts too weakly to notice this change; tests may still help; static advisory, not runtime proof",
             weak_row,
         )
+    } else if is_unconfirmed_preview_gap(finding)
+        && !finding.activation.missing_discriminators.is_empty()
+        && matches!(
+            finding.language,
+            Some(crate::domain::LanguageId::TypeScript | crate::domain::LanguageId::JavaScript)
+        )
+        && let Some(row) = finding.headline_related_test()
+        && crate::output::preview_actionability::preview_actionability_for(finding)
+            .is_some_and(|action| action.repair_packet_ready)
+    {
+        // #21930: an exact assertion can use the wrong input. Honor the
+        // producer's discriminator and the shared validator just as the
+        // human packet does, without describing the exact matcher as weak.
+        (
+            "open=preview-language evidence is advisory only. Verify the missing check independently in the related test.",
+            Some(row),
+        )
     } else if finding.class == ExposureClass::Exposed && !triage::is_static_limited(finding) {
         // An exposed preview finding has no test-side gap either; it keeps
         // the advisory qualifier instead of falling through to the
@@ -700,6 +719,10 @@ pub(super) fn render_finding(
     // through `terminal_safe`, which also covers these two lines.
     if terminal.starts_with("open=") {
         if let Some(line) = place_line(finding, root) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        if let Some(line) = not_credited_line(finding) {
             out.push_str(&line);
             out.push('\n');
         }
@@ -766,12 +789,40 @@ fn place_line(finding: &Finding, root: &Path) -> Option<String> {
 /// `advice=TEXT` (#17795): the producer's missing-check guidance for a Python
 /// route that names no concrete discriminator, the text human output labels
 /// `Missing check`. Kept off `missing=`, which carries only assertable values.
+///
+/// A Rust gap with no value to assert carries the step default `check` output
+/// prints for a test written by hand. A TypeScript one carries its `Missing
+/// check` text beside `missing=`, because that value can restate the changed
+/// code while the text names the input to add.
 fn advice_line(finding: &Finding) -> Option<String> {
-    if !finding.activation.missing_discriminators.is_empty() {
-        return None;
-    }
-    let missing = python_repair_route(finding)?.missing_check?;
-    Some(format!("advice={}", field(&missing)))
+    let advice = match finding.language {
+        // That text says no related assertion observes the change, which ripr
+        // cannot say about tests it did not follow (#20570).
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+            if existing_tests_not_followed(finding) =>
+        {
+            None
+        }
+        Some(LanguageId::TypeScript | LanguageId::JavaScript) => {
+            let (label, text) = super::sections::digest_missing_entry(finding)?;
+            label.starts_with("Missing check").then_some(text)
+        }
+        _ if !finding.activation.missing_discriminators.is_empty() => None,
+        Some(LanguageId::Python) => python_repair_route(finding)?.missing_check,
+        _ => triage::hand_written_test_advice(finding),
+    }?;
+    Some(format!("advice={}", field(&advice)))
+}
+
+/// `not_credited=TEXT`: the assertion ripr read and refused, and why, which
+/// human output labels `Not credited`. A reader whose good test left the
+/// finding open learns what to change in it.
+fn not_credited_line(finding: &Finding) -> Option<String> {
+    let refusal = finding
+        .evidence
+        .iter()
+        .find_map(|entry| entry.strip_prefix(crate::domain::ASSERTION_NOT_CREDITED_PREFIX))?;
+    Some(format!("not_credited={}", field(refusal)))
 }
 
 fn explain_header(finding: &Finding) -> String {
@@ -1191,8 +1242,9 @@ fn should_emit_stop(gaps: &[&Finding]) -> bool {
 /// current, `weakly_exposed` or `reachable_unrevealed`, not static-limited.
 /// Preview evidence is advisory, so it is never a counted `gaps=` entry. Like
 /// `gaps=`, membership is by class; explain's `open=` drill-in additionally
-/// needs a missing discriminator and a weak related test, so a preview
-/// finding without those counts here while explain ends in `stop=`.
+/// needs a missing discriminator and a related test with a weak assertion
+/// or a validated TypeScript packet. Other preview findings count here
+/// while explain ends in `stop=`.
 fn is_unconfirmed_preview_gap(finding: &Finding) -> bool {
     finding.is_candidate_actionable()
         && matches!(
