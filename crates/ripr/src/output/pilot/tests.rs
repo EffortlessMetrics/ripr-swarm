@@ -112,6 +112,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -198,6 +199,7 @@ fn pilot_context_with_python<'a>(
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -687,8 +689,21 @@ fn pilot_outcome_route_leaves_a_seam_limited_repo_exposure_file_for_a_full_basel
             .is_some_and(|command| command.contains("before.repo-exposure.json")),
         "{next}"
     );
+    // #20589: the screen says which capture runs after the edit.
+    let after_edit = "then, with the test added:";
+    let screen = render_pilot_terminal(&entries, context);
+    let (baseline, rest) = screen
+        .split_once(after_edit)
+        .ok_or_else(|| format!("no line between the two captures:\n{screen}"))?;
+    assert!(
+        baseline.contains("before.repo-exposure.json")
+            && !baseline.contains("after.repo-exposure.json")
+            && rest.contains("after.repo-exposure.json"),
+        "{screen}"
+    );
     // Discriminating negative: an uncut run compares the pilot file itself.
     context.seam_limit = None;
+    assert!(!render_pilot_terminal(&entries, context).contains(after_edit));
     let exact: serde_json::Value =
         serde_json::from_str(&render_pilot_summary_json(&entries, context))
             .map_err(|err| err.to_string())?;
@@ -1250,6 +1265,7 @@ fn pilot_summary_json_contains_config_state_artifacts_and_next_commands() {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     };
 
     let json = crate::testing::cwd_placeholder::project_cwd_text(&render_pilot_summary_json(
@@ -1683,7 +1699,6 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
         "gap ",
         "why it matters: the tests we looked at do not check input that hits the boundary: amount >= discount_threshold (",
         "test to add: none that ripr can shape yet: it still needs a test assertion that pins the boundary value exactly; add one by hand",
-        "assertion: not_applicable",
         "Full report (Markdown):",
         "target/ripr/pilot/pilot-summary.md",
         "Machine-readable (JSON):",
@@ -1697,6 +1712,7 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
             "missing terminal needle: {needle}"
         );
     }
+    assert!(!terminal.contains("not_applicable"), "{terminal}");
     // Issue #3872: the after-snapshot redirect anchors at the resolved --root.
     let after_snapshot = check_repo_exposure_command(
         &crate::agent::loop_commands::bound_root("."),
@@ -1842,6 +1858,7 @@ fn timeout_summary_json_is_partial_and_points_to_retry() {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     };
 
     let json = render_pilot_timeout_summary_json(context);
@@ -1907,6 +1924,7 @@ fn pilot_context_without_config<'a>(artifacts: &'a PilotArtifacts) -> PilotSumma
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        refused_starts: None,
     }
 }
 
@@ -2891,6 +2909,20 @@ fn repair_ineligibility_reason_tokens_are_pinned() {
             "cross_language_test_target_unresolved",
             "route_not_ready",
             "named_static_limitation",
+        ]
+    );
+    let own = [
+        commands::PilotRepairIneligibilityReason::ConfiguredOff,
+        commands::PilotRepairIneligibilityReason::CheckFindsNoTestPath,
+        commands::PilotRepairIneligibilityReason::NoEditableTestTarget,
+    ]
+    .map(commands::PilotRepairIneligibilityReason::as_str);
+    assert_eq!(
+        own,
+        [
+            "configured_off",
+            "check_finds_no_test_path",
+            "no_editable_test_target",
         ]
     );
     assert_eq!(
@@ -6850,6 +6882,7 @@ fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
     let based_context = PilotSummaryContext {
         current_change: Some(&uncommitted),
         requested_base: Some("origin/release-1"),
+        refused_starts: None,
         ..pilot_context(&artifacts)
     };
     let based_terminal = render_pilot_terminal(&entries, based_context);

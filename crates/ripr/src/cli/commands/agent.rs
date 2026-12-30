@@ -4872,12 +4872,13 @@ fn run_agent_repair_phase(
                     store: store_ref,
                 },
             )?;
-            let rendered = std::fs::read_to_string(&receipt_path).map_err(|error| {
-                format!(
-                    "read verification receipt {} failed: {error}",
-                    crate::output::path::human_path(&receipt_path)
-                )
-            })?;
+            let rendered =
+                crate::bounded_input::read_regular_input(&receipt_path).map_err(|error| {
+                    format!(
+                        "read verification receipt {} failed: {error}",
+                        crate::output::path::human_path(&receipt_path)
+                    )
+                })?;
             if json {
                 print!("{rendered}");
             } else {
@@ -5065,7 +5066,7 @@ fn repair_after_summary_lines(
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
     ended: Option<&OpenAttemptEnd>,
 ) -> Vec<String> {
-    match std::fs::read_to_string(receipt_path) {
+    match crate::bounded_input::read_regular_input(receipt_path) {
         Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, ended),
         Err(error) => vec![format!(
             "could not read {} to summarize the result: {error}",
@@ -6233,6 +6234,18 @@ fn before_phase_summary(
             Some(name) => lines.push(format!(
                 "  edit one test file: {test_file} (suggested test `{name}`); leave production code unchanged"
             )),
+            // #22006: the packet names no test to edit, only the one beside
+            // which the new test goes.
+            None if text("/language") == Some("python")
+                && text("/repair_route/related_test").is_some() =>
+            {
+                let beside = crate::terminal_text::single_line(
+                    text("/repair_route/related_test").unwrap_or_default(),
+                );
+                lines.push(format!(
+                    "  add one new test beside `{beside}` in {test_file}; leave production code and existing tests unchanged"
+                ));
+            }
             None => lines.push(format!(
                 "  edit one test file: {test_file}; leave production code unchanged"
             )),
