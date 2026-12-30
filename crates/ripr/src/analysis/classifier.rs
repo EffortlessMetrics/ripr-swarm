@@ -774,11 +774,19 @@ fn classify_with_owner(
                 texts,
                 workspace_root,
             )?;
-            // A test that is related already keeps the way it was found.
+            // A test found by its own call or by this text keeps that relation;
+            // a file or name match says less than the check does.
             let reason = related_tests
                 .iter()
                 .find(|(related, _)| std::ptr::eq(*related, test))
-                .map_or(RelationReason::HelperOwnerCall, |(_, reason)| *reason);
+                .map(|(_, reason)| *reason)
+                .filter(|reason| {
+                    matches!(
+                        reason,
+                        RelationReason::DirectOwnerCall | RelationReason::AssertionTargetAffinity
+                    )
+                })
+                .unwrap_or(RelationReason::HelperOwnerCall);
             put_first(&mut related_tests, vec![test], reason);
             Some(flow)
         });
