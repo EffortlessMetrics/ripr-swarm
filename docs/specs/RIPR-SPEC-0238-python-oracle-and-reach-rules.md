@@ -2945,9 +2945,6 @@ mutant calibrates the rule; ripr reports only the static shape.
     collected. A decorated one (a hook wrapper may replace the combined
     result), an assigned one or one held by a class still withholds credit. The detailed report directs the
     reader to check collection with `python -m pytest --collect-only -q`.
-    A `[tool.pytest.ini_options]` table makes `[tool.pytest]` a table too; with
-    nothing else in it, that is one section, so a `python_files` it sets
-    decides, as it does in `pytest.ini` (#22812).
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of
@@ -2964,6 +2961,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     `tox.ini` or `load_tests`) or only a CI workflow file names reads this
     control although it runs, and a docstring that names the module and the
     class keeps the prior reading.
+    A `[tool.pytest.ini_options]` table makes `[tool.pytest]` a table too; with
+    nothing else in it, that is one section, so a `python_files` it sets
+    decides, as it does in `pytest.ini` (#22812).
     A class that replaces the check is controlled too (#20122): when the
     test's class, or a base in the same module that Python looks up before
     `TestCase`, defines an assertion the test uses, `fail` or another method
