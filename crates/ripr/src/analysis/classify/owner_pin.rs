@@ -7587,6 +7587,15 @@ impl OwnerReturnPin {
         self
     }
 
+    /// #21004: a function the diff adds has no old body that may have returned
+    /// its constant too, so a test of it did not pass before the change.
+    pub(in crate::analysis) fn of_added_owner(mut self, added: bool) -> Self {
+        if added && let Some(change) = self.guard_operands.as_mut() {
+            change.constant_body = None;
+        }
+        self
+    }
+
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))

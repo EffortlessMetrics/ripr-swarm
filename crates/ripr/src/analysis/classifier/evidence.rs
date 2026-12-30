@@ -1775,6 +1775,7 @@ impl ClassifiedProbeEvidence {
                     &|test| touched.touches_test_or_helper(test, &owner.name),
                 )
             })
+            .map(|pin| pin.of_added_owner(context.owner_is_added))
             // #19190: a whole-value field pin's old reading takes the owner's
             // earlier statements from the old owner, not the new one.
             .map(|pin| {

@@ -1060,6 +1060,13 @@ fn classify_with_owner(
             .collect()
     });
     context.owner_file_diff = changed_file;
+    context.owner_is_added = owner_fn
+        .zip(changed_file)
+        .zip(candidate_index.changed_line_counts())
+        .is_some_and(|((owner, changed), counts)| {
+            super::classify::adds_owner(owner, changed, counts)
+                && !super::classify::has_namesake(owner, index)
+        });
     context.changed_files = Some(candidate_index.changed_files());
     // #5305: an inserted guard is read with the one return it holds. The
     // return's probe is not a predicate, so this recurses once at most. The
