@@ -16167,13 +16167,21 @@ fn classify_resolved_owner_once(
         {
             comparison.next_step(&owner.name)
         }
-        _ if !missing_discriminators.is_empty() && matches!(family, ProbeFamily::ErrorPath) =>
+        // Those two readings ask for an exact value, which a changed error
+        // never gives; the others already name the missing error check.
+        _ if let Some(discriminator) = missing_discriminators.first()
+            && matches!(family, ProbeFamily::ErrorPath)
+            && matches!(strongest_kind, OracleKind::Snapshot | OracleKind::SmokeOnly) =>
         {
-            super::oracle::throws_advice::error_path_recommendation(
-                owner,
-                line,
-                error_advice_form,
-                matches!(strongest_kind, OracleKind::BroadError),
+            format!(
+                "{} The missing check is `{}`.",
+                super::oracle::throws_advice::error_path_recommendation(
+                    owner,
+                    line,
+                    error_advice_form,
+                    false,
+                ),
+                discriminator.value
             )
         }
         _ if let Some(discriminator) = missing_discriminators.first() => {
