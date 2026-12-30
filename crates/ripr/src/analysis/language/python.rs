@@ -908,6 +908,10 @@ struct PythonOwner {
     foreign_writes: module_value::ForeignWrites,
     /// Owner admitted through a decided interpreter-version condition.
     version_conditional: bool,
+    /// Whether a module-level `if` or `try` decides which definition this
+    /// owner's name is bound to (`conditional_defs.rs`, #20409).
+    #[serde(default)]
+    conditional: conditional_defs::ConditionalDefinition,
     /// The click group this top-level function is registered on as a
     /// subcommand, and the name a test passes to the group to reach it
     /// (`cli_subcommand.rs`, #9226). `None` unless the file proves it.
@@ -1112,6 +1116,11 @@ struct PythonTest {
     /// name is not a selectable pytest function node.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     doctest_example: bool,
+    /// Something outside the body may skip or wrap this test (#20409). Set by
+    /// the workspace pass, and only for a test that spells the name of a
+    /// changed definition that may not exist.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    may_be_skipped: bool,
     assertions: Vec<PythonAssertion>,
     /// Whether RIPR can say this test has no assertion, or only that it
     /// recognized none (#5571).
@@ -2695,6 +2704,24 @@ impl PythonAdapter {
             &all_tests,
         );
         let glob_doctests = std::cell::OnceCell::new();
+        let typing_shadowed =
+            type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
+        for changed in &python_changed_files {
+            if typing_shadowed {
+                conditional_defs::withdraw_decided_by_a_shadowed_typing(
+                    &mut all_owners,
+                    &changed.path,
+                );
+            }
+            conditional_defs::mark_tests_that_may_be_skipped(
+                &mut all_tests,
+                &all_owners,
+                &changed.path,
+                &workspace_read.sources,
+                &fixture_side_by_file,
+                unreadable_conftest,
+            );
+        }
         // Doctest examples (RIPR-SPEC-0238 rule 26) are tests that live in a
         // changed owner file; they need the file's old source to prove the
         // example held before the edit.
