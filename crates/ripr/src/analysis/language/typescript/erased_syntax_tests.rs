@@ -108,10 +108,6 @@ fn edits_that_reach_the_output_keep_their_probe() {
             "export class C {\n  constructor(private x: any) {}\n}\n",
         ),
         (
-            "import x = require('a');\nexport const y = x!;\n",
-            "import x = require('b');\nexport const y = x;\n",
-        ),
-        (
             "@d\nexport class C {\n  f(n: any) { return n!; }\n}\n",
             "@d\nexport class C {\n  f(n: any) { return n; }\n}\n",
         ),
@@ -119,6 +115,18 @@ fn edits_that_reach_the_output_keep_their_probe() {
         let result = edit("src/t.ts", old, new);
         assert!(result.added_lines.is_empty(), "{old} -> {new}");
     }
+}
+
+/// The `import x = require()` line emits code, so only the `!` line goes.
+#[test]
+fn an_import_equals_edit_keeps_its_line() {
+    let result = edit(
+        "src/t.ts",
+        "import x = require('a');\nexport const y = x!;\n",
+        "import x = require('b');\nexport const y = x;\n",
+    );
+    assert!(!result.whole_file);
+    assert_eq!(result.added_lines.into_iter().collect::<Vec<_>>(), [2]);
 }
 
 #[test]
