@@ -166,6 +166,42 @@ fn commented_pytest_section_does_not_rewrite() -> Result<(), String> {
 }
 
 #[test]
+fn exposed_without_suggested_line_rewrites_per_test_verify() -> Result<(), String> {
+    let root = TempRoot::new("exposed")?;
+    write(
+        root.path(),
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[tool.pytest.ini_options]\npythonpath = [\"src\"]\n",
+    )?;
+    let mut evidence: Vec<String> = [
+        "suggested_test_file: tests/test_mod.py",
+        "suggested_test_name: test_clamp",
+        "suggested_test_qualified_name: ClampTest.test_clamp",
+        "test_verify_command: python -m unittest tests.test_mod.ClampTest.test_clamp (test_clamp)",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    route_unittest_through_pytest(root.path(), root.path(), &[], &mut evidence, false);
+    assert!(
+        !evidence
+            .iter()
+            .any(|line| line.starts_with("suggested_verify_command: "))
+    );
+    assert!(
+        evidence.iter().any(|line| {
+            line == "test_verify_command: python -m pytest tests/test_mod.py::ClampTest::test_clamp (test_clamp)"
+        })
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line == "suggested_test_node_id: tests/test_mod.py::ClampTest::test_clamp")
+    );
+    Ok(())
+}
+
+#[test]
 fn tox_ini_without_pytest_section_keeps_unittest() -> Result<(), String> {
     let root = TempRoot::new("tox-plain")?;
     write(root.path(), "tox.ini", "[tox]\nenvlist = py\n")?;
