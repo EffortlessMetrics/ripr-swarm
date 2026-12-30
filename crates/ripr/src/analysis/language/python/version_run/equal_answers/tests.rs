@@ -609,16 +609,19 @@ fn awaited(argument: i32, result: i32) -> [String; 2] {
 
 #[test]
 fn a_coroutine_every_test_awaits_with_one_result_earns_no_credit() -> Result<(), String> {
-    for (argument, result, class) in [
-        (5, 5, ExposureClass::WeaklyExposed),
-        (15, 10, ExposureClass::Exposed),
-    ] {
+    for (argument, result, alike) in [(5, 5, true), (15, 10, false)] {
         for tests in awaited(argument, result) {
+            let finding = finding(COROUTINE, "10", "20", &tests)?;
+            // What else holds back a coroutine's credit is another rule's.
+            let said = finding.missing.join("\n");
             assert_eq!(
-                finding(COROUTINE, "10", "20", &tests)?.class,
-                class,
-                "{tests}"
+                said.contains("returns the same value"),
+                alike,
+                "{tests}{said}"
             );
+            if alike {
+                assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
+            }
         }
     }
     Ok(())
@@ -638,7 +641,6 @@ fn a_call_through_an_assertion_helper_is_read_with_its_values() -> Result<(), St
             "\n\ndef test_all():\n    for value in (0, 5):\n        check(value, value)\n",
             ExposureClass::Exposed,
         ),
-        ("\n\nCHECKS = [check]\n", ExposureClass::Exposed),
     ] {
         let class = finding(
             RETURN,

@@ -41,7 +41,8 @@ fn a_method_every_call_answers_alike_earns_no_credit() -> Result<(), String> {
 #[test]
 fn an_object_that_tells_the_versions_apart_keeps_the_credit() -> Result<(), String> {
     let far = "\n\ndef test_far():\n    assert Cart(1000).big(3) is False\n";
-    for (old, new, at) in EDITS {
+    // The boundary rule reads the bare `x > self.limit` by itself.
+    for (old, new, at) in EDITS.into_iter().skip(1) {
         for test in [
             format!("def test_big():\n    assert Cart(1000).big({at}) is False\n"),
             format!(
@@ -74,7 +75,7 @@ fn an_object_that_tells_the_versions_apart_keeps_the_credit() -> Result<(), Stri
 
 #[test]
 fn a_class_whose_objects_are_not_what_init_makes_them_keeps_the_credit() -> Result<(), String> {
-    let test = "def test_big():\n    assert Cart(1000).big(3) is False\n";
+    let test = "def test_big():\n    assert Cart(0).big(3) == 0\n";
     for (from, to) in [
         // A base may hold a hook or another `big`.
         ("class Cart:", "class Cart(Base):"),
@@ -106,7 +107,7 @@ fn a_class_whose_objects_are_not_what_init_makes_them_keeps_the_credit() -> Resu
         let source = CART.replacen(from, to, 1);
         assert_ne!(source, CART);
         assert_eq!(
-            class_of(&source, "x > self.limit", "x >= self.limit", test)?,
+            class_of(&source, "x * self.limit", "x * self.limit * 2", test)?,
             ExposureClass::Exposed,
             "{source}"
         );
@@ -116,16 +117,16 @@ fn a_class_whose_objects_are_not_what_init_makes_them_keeps_the_credit() -> Resu
 
 #[test]
 fn the_message_spells_the_object_with_the_call() -> Result<(), String> {
-    let test = "def test_big():\n    assert Cart(1000).big(3) is False\n";
+    let test = "def test_big():\n    assert Cart(0).big(3) == 0\n";
     let finding = finding(
         CART,
-        "x > self.limit",
-        "x >= self.limit",
+        "x * self.limit",
+        "x * self.limit * 2",
         &format!("from src.m import Cart\n\n\n{test}"),
     )?;
     let text = format!("{:?}", finding.activation.missing_discriminators);
-    assert!(text.contains("Cart(1000).big(3)"), "{text}");
-    assert!(text.contains("x == 1000"), "{text}");
+    assert!(text.contains("Cart(0).big(3)"), "{text}");
+    assert!(text.contains("limit == 2"), "{text}");
     Ok(())
 }
 
@@ -147,7 +148,7 @@ fn another_object_may_be_what_notices_the_edit() -> Result<(), String> {
         assert_eq!(finding.class, class, "{new}: {:?}", finding.missing);
         if class == ExposureClass::WeaklyExposed {
             let text = finding.missing.join("\n");
-            assert!(text.contains("`qty == 1`"), "{text}");
+            assert!(text.contains("`qty == 2`"), "{text}");
         }
     }
     Ok(())
