@@ -10765,7 +10765,6 @@ fn has_escape_among(
     allowed: EscapeAllowances,
     operand_try: OperandTry,
 ) -> Option<AssertionContextRefusal> {
-    let qualified_matches = allowed.matches;
     body.descendants().find_map(|node| {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             // Discarded arguments are not executed. Cross-file/import/shadow
