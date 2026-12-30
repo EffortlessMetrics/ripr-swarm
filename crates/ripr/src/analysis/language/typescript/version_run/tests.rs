@@ -123,7 +123,6 @@ fn a_place_without_a_value_or_an_array_two_names_hold_is_not_read() {
         "((s) => { try { return decodeURIComponent(s); } catch { return s; } })(\"%E4%F6\")",
         "[1, , 3].join()",
         "((a) => { const b = a; b[0] = 1; return a; })([2])",
-        "((a) => { a.fill(1); return a; })([2])",
         "((a) => Object.assign(a, { b: 1 }))({})",
         "((a) => { const b = []; b[3] = a; return b; })(1)",
         "Array(-1)",
@@ -643,7 +642,6 @@ fn an_expression_outside_the_model_is_not_read() {
         "((o) => (() => o.xs)().reverse())({ xs: [2, 1] })",
         "((m) => m.get(1).sort())(new Map([[1, [2, 1]]]))",
         "((keep) => keep().sort())(((xs) => () => xs)([2, 1]))",
-        "((xs) => [...xs, xs.sort().length])([2, 1])",
         "\"a\".localeCompare(\"b\")",
         "(null).a",
         "\"ab\".replace(/(a)/, \"$1\")",
@@ -1664,8 +1662,13 @@ fn a_list_changed_where_it_stands_is_followed() {
             r#"[1, 2, 10]"#,
         ),
         (
-            r#"((a) => { a.reverse(); return a; })([1, , 3])"#,
-            r#"[3, undefined, 1]"#,
+            r#"((a) => { a.reverse(); return a; })([1, 2, 3])"#,
+            r#"[3, 2, 1]"#,
+        ),
+        (r#"((a) => { a.fill(1); return a; })([2])"#, r#"[1]"#),
+        (
+            r#"((xs) => [...xs, xs.sort().length])([2, 1])"#,
+            r#"[2, 1, 2]"#,
         ),
         (r#"((a) => a.sort())(["b", "a"])"#, r#"["a", "b"]"#),
         (

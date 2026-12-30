@@ -626,20 +626,30 @@ fn a_value_worked_out_from_the_owner_is_read_where_its_name_is() {
 
 #[test]
 fn a_printed_value_is_left_to_no_check() {
-    let held = |between: &str, reads: &[&str]| {
-        let code = format!("const t = f(1);\n{between}\nexpect(t).toBe(2);");
-        unread_beside(&code, reads)
+    // `t` holds what the owner gives, and only `expect(t)` is judged.
+    let unread_after = |between: &str| {
+        let source =
+            format!("import {{ f }} from './m';\nconst t = f(1);\n{between}\nexpect(t).toBe(2);\n");
+        let read = |text: &'static str, held| Read {
+            text,
+            start: source.find(text),
+            line: 1,
+            held,
+        };
+        owner_call_left_unread(
+            &source,
+            &["f"],
+            &[read("f(1)", true), read("t).toBe", false)],
+        )
     };
-    assert!(!held("console.log(t);", &["f(1)", "t).toBe"]));
-    assert!(!held(
-        "console.log(JSON.stringify(t));",
-        &["f(1)", "t).toBe"]
-    ));
+    assert!(!unread_after(""));
+    assert!(!unread_after("console.log(t);"));
+    assert!(!unread_after("console.log(JSON.stringify(t));"));
     for check in [
         "verify(t);",
         "console.log(f(2));",
         "vi.spyOn(console, 'log'); console.log(t);",
     ] {
-        assert!(held(check, &["f(1)", "t).toBe"]), "{check}");
+        assert!(unread_after(check), "{check}");
     }
 }
