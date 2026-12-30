@@ -1957,9 +1957,19 @@ general combinator, callback or mutation adequacy.
      helper only a macro generates, and a duplicate definition in another
      module of the file are refused.
    - The helper runs to its end on every call: no attributes other than
-     `#[track_caller]`, no generic parameters or `where` clause, not `async`,
+     `#[track_caller]`, no generic parameters or `where` clause, not
      `const` or `unsafe`, no `self` parameter, and no `return`
-     anywhere in its body. A `?` in its body is allowed only when every
+     anywhere in its body. An `async fn` helper only builds a future when
+     called, so it is refused unless the test polls that future to completion
+     wherever it names the helper (#20539): every mention of the helper's name
+     in the test is the callee of a direct call that is the operand of
+     `.await` (`check(10, false).await;`), outside any closure, `async` block
+     or nested `fn`, and the helper holds no closure or `async` block of its
+     own. One other mention (`let _ = check(..)`, `tokio::spawn(check(..))`,
+     `let f = check(..); f.await`, a macro operand such as
+     `tokio::join!(check(..))`) refuses the helper for that test. The
+     helper-credit pass that lends the helper's calls and assertions to the
+     test applies the same reading, so both refuse together. A `?` in its body is allowed only when every
      eager call of the helper in the test is the operand of a `?`
      (`check(..)?;` in a `Result` test, #14116): an error that skips the
      borrowed assertion then leaves the test and fails it, as a `?` in a
@@ -2500,6 +2510,34 @@ type, because a one-exit tail need not spell a constructor
    `Option` or `Result`, or an owner file that rebinds the name or binds the
    constructor (or its opposite) as a value, refuses, so a custom `unwrap`
    never reads as the standard one.
+   A macro can give the name another meaning without spelling it where those
+   scans look (`mk!(Option);` beside `macro_rules! mk { ($n:ident) => { pub
+   struct $n<T>(pub T); .. } }`, or an expansion `use other::Maybe as $n;`).
+   What a macro call writes is not read: following the call to its
+   definitions, or asking where the name's token can come from, each left
+   routes open (a wrapper, a rename, a macro handed over by name, a generated
+   macro, a keyword or a path handed over as a fragment, a repetition, a glob
+   import, an included file). So the reading refuses whenever a scope the
+   owner sits in (the file, an inline module, a block) holds a macro call in
+   item or statement position that is not a standard macro known to write no
+   type (`thread_local!`, `compile_error!` and the like, written bare,
+   while no workspace `macro_rules!` takes that name or defines macros, no
+   workspace file spells the word `include` in code or is over the nesting
+   budget and so not parsed, no `#[macro_use] extern crate`
+   brings a dependency's macros in, and no import of the file binds that
+   name; a qualified call such as `core::vec!` is not taken for the standard
+   one, because a manifest can rename a dependency to `core`)
+   (#21901). The file's imports are read again on the syntax tree, so a
+   spelling the text scan misses (`use made::r#Option;`, `use{made::Option};`)
+   refuses as well.
+
+   A macro call inside another function's body, an `impl`, an `extern` block,
+   a type or an expression keeps the reading, as does one in a sibling or
+   nested module such as `mod tests`, whose items reach the owner only
+   through an import. Not read: an attribute or derive macro, and a macro
+   call in another file whose items the owner's file imports by
+   `use super::*;`. Accepted lost credit: an owner beside a macro call that
+   in fact writes no such item.
 2. The comparison keeps the call text it was written with, so the
    same-value fold of #8659 still reads the call's arguments through
    `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside
@@ -6759,6 +6797,54 @@ Only this withholding-only reading passes helpers to the fold. Every fold
 that grants credit (the exact-input separation and unary-tail readings, the
 contradiction verdicts and the relational truth reading) still stops at a
 call.
+
+#### A pin of the constant the replaced line returned (#21011)
+
+`0` changed to `out` at the end of a summing loop, under
+`assert_eq!(total(&[]), 0)`, read `exposed`. The old owner answered `0`
+wherever it reached that line and its other lines did not change, so the
+assertion passes on both versions.
+
+When the diff replaces exactly the owner's tail line, or one line that is a
+whole `return` statement, and the replaced line spells one constant, the
+infection stage is `weak` if every use of the owner in the related tests
+expects that same constant. The finding stays below `exposed`, its missing
+check names the old constant, and its next step asks for an input whose result
+differs. A constant is an integer, `bool` or string literal, `None`, an empty
+`Vec` or `String` constructor, `Default::default()` where the declared return
+type has one of those as its default, or `Some`, `Ok` or `Err` around one.
+Where it is `Some` or `Ok` around one, `.unwrap()` or `.expect("..")` on the
+owner's call expects the value inside: `assert_eq!(total(&[]).unwrap(), 0)`
+agrees with a removed `Ok(0)`.
+
+The reading only downgrades, and it is off when:
+
+- a test expects another value, binds the result first, compares it with a
+  name, or uses the owner outside such an assertion;
+- a related test does not name the owner while another function calls it, since
+  that test may run it unseen;
+- a test that pins the constant also asserts something else, or calls anything
+  but a constructor or a plain conversion, since that part may notice the edit;
+- another function calls the owner, and a test that pins the constant calls a
+  constructor or conversion that may be it, beside the pin or in its
+  arguments. `Vec::new()`, `String::new()`, `String::from("..")`, a tuple
+  struct or variant, and `to_string` or `to_owned` on a literal run no function
+  of the workspace;
+- the owner takes a `&mut` parameter or `&mut self`, since the new line may
+  change what the caller holds;
+- a related test is `#[should_panic]`;
+- no test is seen calling the owner, so a call of that name may be another
+  type's (`Some(x).is_some()` beside a changed `is_some` method);
+- the new line is a constant too (`42` changed to `40 + 2` or to `43`): the
+  value is the same, or every test that reaches the line notices;
+- the replaced line is no constant, or sits in a closure, a nested function,
+  or an `async`, `const` or `unsafe` block.
+
+One limit remains. A second test that calls the owner only through a renamed
+re-export (`pub use total::sum as other;` in the test file, then
+`other(&[4])`) is not seen as a use of the owner, so its different expected
+value does not switch the reading off. The finding then stays below `exposed`
+although that test would notice the edit.
 
 #### Receivers, tuple results and other changed syntax (#15272)
 

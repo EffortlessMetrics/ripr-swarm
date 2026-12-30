@@ -180,7 +180,9 @@ The uncommitted case below uses `check --base HEAD --worktree`:
   two);
 - 8 changed files against 1, in 24: the number of Git processes must be equal.
 - 8 uncommitted Rust files against 2, beside a finding whose repair start has a
-  commit step: the number of Git processes must be equal (#22092).
+  commit step: the number of Git processes must be equal (#22092). In both
+  runs, immediately before reading HEAD for that step, the route asks Git
+  once about a nested root and the edit cage verifies the root again (#21209).
 
 Every committed run must report one finding per changed file, and the
 uncommitted runs must reach the commit-step check. Negative experiment, red:
@@ -190,9 +192,9 @@ for 1.
 
 Limits:
 
-- It does not judge how many Git processes a check starts, only that the number
-  does not grow. Rust routes look at no more than 21 findings, so growth past
-  that window is not seen.
+- The guard compares total Git starts across sizes. Only the two root reads
+  before the commit check have a fixed count. Rust routes look at no more than
+  21 findings, so growth past that window is not seen.
 - File opens are judged on Linux only, and count Git's own opens. How often a
   file is opened as more files *change* is not judged.
 
