@@ -16,7 +16,8 @@
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
 //! an import, `this`, `new`, `throw`, module state, a clock, a name the test
-//! rebinds.
+//! rebinds. This part never grants credit; `witness` asks the converse
+//! question and can.
 //!
 //! [`results_differ`] is the other answer for one written call: both versions
 //! read, and they return different values (#22276).
@@ -40,6 +41,9 @@ mod test_scope;
 #[cfg(test)]
 mod tests;
 mod values;
+mod witness;
+
+pub(super) use witness::{Pin, PinnedFile, Witness, change_is_witnessed};
 
 /// The owner before and after the change of one line.
 pub(super) struct OwnerVersions {
@@ -119,7 +123,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
                     return None;
                 }
             }
-            test.leaves_alone(&new.run.shared)?;
+            test.leaves_alone(&new.run.shared_in_test)?;
         }
         if new.run.owner_calls.is_empty() && new.run.held_calls.is_empty()
             || !new.keeps_shared()

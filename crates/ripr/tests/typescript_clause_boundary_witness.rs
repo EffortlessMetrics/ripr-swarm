@@ -215,7 +215,7 @@ fn a_default_parameter_reads_the_passed_argument() -> Result<(), String> {
             params,
             AND_EDIT,
             "  expect(pick(5)).toBe(\"a\");",
-            "weakly_exposed",
+            "exposed",
         ),
     ])
 }
@@ -243,21 +243,24 @@ fn a_comparison_clause_is_evaluated_from_literal_arguments() -> Result<(), Strin
 }
 
 #[test]
-fn an_unknown_other_clause_withholds_credit() -> Result<(), String> {
+fn another_clause_the_witness_cannot_read_is_decided_by_running_both_versions() -> Result<(), String>
+{
+    // `pick(5, ...)` returns "b" with the old comparison and "a" with the new
+    // one in both rows (#21049).
     check_rows(&[
         (
             "non-literal-argument",
             AND_PARAMS,
             AND_EDIT,
             "  const flag = true;\n  expect(pick(5, flag)).toBe(\"a\");",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             "mixed-and-or",
             "x: number, a: boolean, force: boolean",
             ("x > 5 && a || force", "x >= 5 && a || force"),
             "  expect(pick(5, true, false)).toBe(\"a\");",
-            "weakly_exposed",
+            "exposed",
         ),
     ])
 }

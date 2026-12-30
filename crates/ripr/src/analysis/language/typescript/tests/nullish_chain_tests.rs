@@ -617,11 +617,6 @@ fn omitted_option_without_a_whole_exact_oracle_stays_weak() -> Result<(), String
             "weak-spread",
             "const o = { lowercase: true };\n  expect(slugify(\"Hello World\", { ...o })).toBe(\"hello world\");",
         ),
-        // A spread of the argument list.
-        (
-            "weak-arg-spread",
-            "const a = [\"Hello World\"];\n  expect(slugify(...a)).toBe(\"hello world\");",
-        ),
         // A truthiness check observes no value.
         (
             "weak-truthy",

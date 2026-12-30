@@ -1,0 +1,13 @@
+diff --git a/src/m.ts b/src/m.ts
+index 0000000..1111111 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,7 +1,7 @@
+ export function f(value: string): string {
+   const text = value.trim();
+-  if (text.length <= 3) {
++  if (text.length < 3) {
+     return "short";
+   }
+   return text;
+ }

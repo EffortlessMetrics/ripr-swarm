@@ -4959,6 +4959,51 @@ A test file reads the same as its plain ASCII form when it has other letters
 in a comment, a title or a string no check reads, non-ASCII spaces in its
 code, or Windows line ends (#22251).
 
+The converse grants credit in one case (#21049). A changed line that reads a
+value the owner computes itself (`const text = value.trim();` and then
+`text.length <= 3`) stands next to no argument of the call, so no textual rule
+can tie an assertion to it. For a one-line replacement whose class would be
+`weakly_exposed`, `static_unknown` or `infection_unknown` with a strong
+assertion and no static limit, the finding is `exposed` when one assertion
+passes on exactly one of the two versions:
+
+- a strong exact matcher compares a call of the owner, imported from the
+  owner's own module, with an expected side that reads no name: a literal,
+  `undefined`, or an expression of literals;
+- both versions can be read on the call, and no loop runs. A `sort` whose
+  comparator does not answer the opposite when its arguments change places, and
+  an `async` helper of the owner that runs on after an `await` nobody waits
+  for, end the reading;
+- the assertion may look at a member of the returned object, also through
+  `const { state } = f(..)`. When that object came with a function, no line
+  before the check may use the object, or a name declared together with it,
+  other than to look at it in an `expect(..)`: `next(); expect(state.value)`
+  grants nothing;
+- a constant of the module or the test file that holds an object inside another
+  is only looked at where it stands. One that is handed on or kept under another
+  name (`const user = input.user; user.name = "a"`) grants nothing;
+- the two results differ in a way every equality matcher sees. Zeros of either
+  sign, a missing member beside an `undefined` one and member order do not
+  count;
+- the expected side equals one of the two results. An expected side that
+  equals neither means the reading and the test disagree, and grants nothing;
+- the assertion runs whenever its test runs: it is a statement of a `test` or
+  `it` callback, inside suites that are not skipped, with no branch, `try`,
+  other callback or earlier `return` around it. `skip`, `fails` and options
+  that are not written down grant nothing. Neither does a table
+  (`it.each(rows)`) that shows no row, a hook that takes the test's context, or
+  a test that hands its context on or takes `skip` from it;
+- neither the owner's module nor the test file may replace a built-in method:
+  neither writes `prototype` or `__proto__`, and neither loads a project file
+  only for its effect (`import "./patch"`). Style sheets and packages do not
+  count. A reading that uses `Math` grants nothing when any file of the
+  workspace may replace a member of it.
+
+`expect(f(" abc ")).toBe("short")` is such an assertion for `text.length <= 3`
+made `text.length < 3`; `expect(f(" ab ")).toBe("short")` is not. The finding
+names the assertion and both results. Owners: `typescript/version_run/witness.rs`
+and `typescript/classifier/computed_value_witness.rs`.
+
 **Rule 24. A change that moves two field values on one line is not witnessed
 by a read of a third, untouched field (#14814, #14857).** When a `return`
 line builds a literal of simple `key: value` fields and two or more values

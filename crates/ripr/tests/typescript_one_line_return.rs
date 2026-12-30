@@ -242,17 +242,15 @@ fn a_computed_comparison_in_a_guard_is_judged_by_running_both_versions() -> Resu
 }
 
 /// The two versions return different values for `ok(8, 9)`, and still no
-/// assertion here passes on the changed code and fails on the old because of
-/// the comparison.
+/// assertion here passes on one version only because of the comparison.
 #[test]
 fn a_test_that_cannot_tell_the_versions_apart_earns_nothing() -> Result<(), String> {
     const FLAG: &str = "export function ok(value: number, min: number) { return @; }\n";
     const GUARD: &str = "export function ok(value: number, min: number) {\n  const near = value + 1;\n  if (@) {\n    return 7;\n  }\n  return value;\n}\n";
     for (layout, body) in [
-        // No version returns the expected value, or only the old one does.
+        // No version returns the expected value.
         (FLAG, "expect(ok(8, 9)).toBe('no');"),
         (GUARD, "expect(ok(8, 9)).toBe(999);"),
-        (GUARD, "expect(ok(8, 9)).toBe(7);"),
         // The assertion may not run.
         (
             FLAG,
@@ -283,9 +281,10 @@ fn a_test_that_cannot_tell_the_versions_apart_earns_nothing() -> Result<(), Stri
     Ok(())
 }
 
-/// A test can catch the second edit of the line and miss the comparison.
+/// A test can catch the second edit of the line and miss the comparison. Only
+/// the changed line returns the expected value, so it notices the line (#21049).
 #[test]
-fn a_line_with_a_second_edit_earns_nothing_for_its_comparison() -> Result<(), String> {
+fn a_line_with_a_second_edit_is_credited_where_one_version_passes() -> Result<(), String> {
     for (old, new, arguments, expected) in [
         (
             "return value + 1 >= min ? 120 : 0;",
@@ -336,7 +335,7 @@ fn a_line_with_a_second_edit_earns_nothing_for_its_comparison() -> Result<(), St
         };
         assert_eq!(
             class(&source(old), &source(new), arguments, expected)?,
-            "weakly_exposed",
+            "exposed",
             "{new} at {arguments}"
         );
     }

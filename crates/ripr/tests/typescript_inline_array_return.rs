@@ -81,7 +81,7 @@ fn inline_guarded_array_pin_matches_the_braced_return() -> Result<(), Box<dyn Er
 }
 
 #[test]
-fn inline_guard_needs_a_changed_literal_length_and_the_old_result() -> Result<(), Box<dyn Error>> {
+fn inline_guard_needs_an_assertion_that_tells_the_arrays_apart() -> Result<(), Box<dyn Error>> {
     let current = GUARD.replace("[]", "['']");
     for assertion in [
         "expect(split('a b')).toEqual(['a', 'b']);",
@@ -89,7 +89,6 @@ fn inline_guard_needs_a_changed_literal_length_and_the_old_result() -> Result<()
         "expect(split('')).not.toEqual([]);",
         "expect(split('')).toBe([]);",
         "expect(split('')).toEqual(expected);",
-        "expect(split('').length).toEqual(0);",
         "expect(normalize(split(''))).toEqual([]);",
         "expect(split(value)).toEqual([]);",
         "split(''); expect(unrelated()).toEqual([]);",
@@ -97,24 +96,30 @@ fn inline_guard_needs_a_changed_literal_length_and_the_old_result() -> Result<()
         let row = finding(GUARD, &current, assertion)?;
         assert_ne!(row["classification"], "exposed", "{assertion}");
     }
-    for replacement in ["[...other]", "[value]", "[,]", "compute()"] {
+    // The empty array and `['']` have different lengths (#21049).
+    let copied = finding(GUARD, &GUARD.replace("[]", "[value]"), PIN)?;
+    assert_eq!(copied["classification"], "exposed");
+    let length = finding(GUARD, &current, "expect(split('').length).toEqual(0);")?;
+    assert_eq!(length["classification"], "exposed");
+    for replacement in ["[...other]", "[,]", "compute()"] {
         let new = GUARD.replace("[]", replacement);
         let row = finding(GUARD, &new, PIN)?;
         assert_ne!(row["classification"], "exposed", "{replacement}");
     }
+    // The array rule reads neither edit; running both versions does (#21049).
     let same_length = finding(
         &GUARD.replace("[]", "['x']"),
         &current,
         "expect(split('')).toStrictEqual(['x']);",
     )?;
-    assert_ne!(same_length["classification"], "exposed");
+    assert_eq!(same_length["classification"], "exposed");
     let other = "if (value === 'a') return [];";
     let competing = finding(
         &format!("{GUARD}\n{other}"),
         &format!("{current}\n{other}"),
         PIN,
     )?;
-    assert_ne!(competing["classification"], "exposed");
+    assert_eq!(competing["classification"], "exposed");
     let old = "if (value === 'a') return [];";
     let off_arm = finding(old, &old.replace("[]", "['']"), PIN)?;
     assert_ne!(off_arm["classification"], "exposed");
