@@ -1,0 +1,163 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_env_default_supplied/input",
+  "config_path": "<cwd>/fixtures/python_env_default_supplied/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:1c15dfd7cbe4b3d125acdf174a07d899a7cf65ff25cad0ec0c04bb0aa67ad163","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:idioms_env_fallback.py:python_preview:a0d2a570",
+      "canonical_gap_id": "gap:python:idioms/env_fallback.py:cache_dir:return_value:return_value:os.environ.get_cache_dir/var/cache",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:idioms/env_fallback.py:cache_dir:return_value:return_value:os.environ.get_cache_dir/var/cache",
+        "language": "python",
+        "file": "idioms/env_fallback.py",
+        "owner": "cache_dir",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "os.environ.get_cache_dir/var/cache"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:idioms_env_fallback.py:python_preview:a0d2a570",
+        "family": "return_value",
+        "delta": "value",
+        "file": "idioms/env_fallback.py",
+        "line": 5,
+        "expression": "    return os.environ.get(\"CACHE_DIR\", \"/var/cache\")",
+        "owner": "python:idioms/env_fallback.py::cache_dir"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `cache_dir`"},
+        "infect": {"state":"weak","confidence":"low","summary":"The related test sets environment key `CACHE_DIR` before the call, so the edited fallback is not used."},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `cache_dir`", "infection weak: The related test sets environment key `CACHE_DIR` before the call, so the edited fallback is not used.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return os.environ.get(\"CACHE_DIR\", \"/var/cache\") (line 5)", "related test tests/test_env_fallback.py:4 test_cache_dir uses strong exact value oracle: assert cache_dir() == \"/tmp/cache\"", "missing discriminator environment key `CACHE_DIR` absent: Setting the key supplies the same value on both versions. Removing it exercises the changed fallback."],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return os.environ.get(\"CACHE_DIR\", \"/var/cache\")","line":5}
+      ],
+      "evidence": ["owner: cache_dir", "owner_kind: function", "environment_default: `CACHE_DIR`: the test supplies the key before an exact assertion satisfied by that value on both versions", "missing_discriminator: environment key `CACHE_DIR` absent", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_env_fallback.py", "suggested_test_name: test_cache_dir", "suggested_test_node_id: tests/test_env_fallback.py::test_cache_dir", "suggested_verify_command: python -m pytest tests/test_env_fallback.py::test_cache_dir", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_cache_dir)", "test_fixtures: monkeypatch (test_cache_dir)", "test_verify_command: python -m pytest tests/test_env_fallback.py::test_cache_dir (test_cache_dir)", "related_test_relation: syntactic_call (test_cache_dir)", "test_oracle: exact_value strong (test_cache_dir)"],
+      "missing": ["The related test sets environment key `CACHE_DIR` before checking the return. The supplied value hides the changed fallback. Check the return with the key absent."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "environment key `CACHE_DIR` absent",
+            "reason": "Setting the key supplies the same value on both versions. Removing it exercises the changed fallback.",
+            "flow_sink": {"kind":"return_value","text":"return os.environ.get(\"CACHE_DIR\", \"/var/cache\")","line":5}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "environment key `CACHE_DIR` absent",
+          "reason": "Setting the key supplies the same value on both versions. Removing it exercises the changed fallback.",
+          "flow_sink": {"kind":"return_value","text":"return os.environ.get(\"CACHE_DIR\", \"/var/cache\")","line":5}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_cache_dir",
+          "file": "tests/test_env_fallback.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert cache_dir() == \"/tmp/cache\""
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_env_fallback.py",
+        "suggested_test_name": "test_cache_dir",
+        "suggested_test_node_id": "tests/test_env_fallback.py::test_cache_dir",
+        "verify_command": "python -m pytest tests/test_env_fallback.py::test_cache_dir",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:idioms/env_fallback.py:cache_dir:return_value:return_value:os.environ.get_cache_dir/var/cache",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "cache_dir",
+        "changed_behavior": "return_value changed at idioms/env_fallback.py:5: `return os.environ.get(\"CACHE_DIR\", \"/var/cache\")`",
+        "current_test_evidence": "tests/test_env_fallback.py:4 test_cache_dir currently has oracle_strength=strong, oracle_kind=exact_value: assert cache_dir() == \"/tmp/cache\"",
+        "missing_discriminator": "environment key `CACHE_DIR` absent",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `environment key `CACHE_DIR` absent`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_env_fallback.py",
+          "test_name": "test_cache_dir",
+          "pytest_node_id": "tests/test_env_fallback.py::test_cache_dir"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_env_fallback.py::test_cache_dir",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `environment key `CACHE_DIR` absent`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `environment key `CACHE_DIR` absent`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "environ, get, CACHE_DIR, var, cache, /var/cache",
+      "observed_sink": "assert cache_dir() == \"/tmp/cache\"",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["idioms/env_fallback.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"idioms/env_fallback.py","digest":"sha256:7f1e091a6c9cfc7f0b976ed7d22fdbb4446a5f81b2a7c8336316f38c171c7870"},{"path":"tests/test_env_fallback.py","digest":"sha256:226905945d68d8a7e14c9481635fb6071fadb083778f99f3f1ed503aeae37271"}]}
+}

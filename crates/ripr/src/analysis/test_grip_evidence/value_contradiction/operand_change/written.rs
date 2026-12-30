@@ -25,7 +25,7 @@ impl Reading<'_> {
     /// Whether each of `operands`, compared by the assertion after the owner
     /// ran, has one value on both versions. `None` when one of them is not read.
     pub(super) fn leaves_one_value(&self, operands: &[ResolvedOperand]) -> Option<bool> {
-        let at = self.assertion_at?;
+        let at = super::single_occurrence(self.test_body, self.assertion)?;
         let current = self.names_at(at, Version::Current)?;
         let baseline = self.names_at(at, Version::Baseline)?;
         if operands.is_empty() {

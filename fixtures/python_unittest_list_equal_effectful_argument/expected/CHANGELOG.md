@@ -376,3 +376,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_unittest_list_equal_effectful_argument (31)
+
+Reason:
+RIPR-SPEC-0122: default human digest names the error-variant and adapter advice in plain words (#11619)
+
+Command:
+`cargo xtask goldens bless python_unittest_list_equal_effectful_argument --reason "..."`
+
+Updated:
+- `expected/human.txt`

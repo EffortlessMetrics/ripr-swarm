@@ -33,3 +33,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_return_value_inline_tail_if_arm_crate_qualified_other_branch (4)
+
+Reason:
+RIPR-SPEC-0197: a path-qualified call at an input where both versions return the same value reads infection weak, as the imported call does; the class is unchanged (#20204)
+
+Command:
+`cargo xtask goldens bless rust_return_value_inline_tail_if_arm_crate_qualified_other_branch --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

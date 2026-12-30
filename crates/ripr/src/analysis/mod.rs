@@ -1,4 +1,5 @@
 pub(crate) use ripr_contract::analysis::cancellation;
+mod body_memo;
 pub(crate) mod canonical_gap;
 #[cfg(test)]
 mod classification_properties;
@@ -11,7 +12,7 @@ pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-pub(crate) mod disk_spelling;
+pub(crate) use ripr_contract::analysis::disk_spelling;
 mod executable_tests;
 mod extract;
 mod facts;
@@ -21,10 +22,14 @@ pub(crate) use facts::index_build_probe;
 pub(crate) use facts::{rust_source_raw_offset, rust_source_text};
 mod generated_rust_corpus;
 mod generator_header;
+// Raw `go list` record decoding. Crate-internal: no command reaches it yet,
+// and it is not part of the published library surface.
+pub(crate) mod go_list;
 pub(crate) use generated_rust_corpus::{
     absent_changed_rust_file_limitations, generated_rust_recovery,
 };
 pub(crate) mod harness_projection;
+mod import_redirect;
 mod input_facts;
 #[cfg(test)]
 pub(crate) use input_facts::PublishedInputFacts;
@@ -35,13 +40,18 @@ pub(crate) use input_facts::{
     publish_scoped_intake as publish_scoped_intake_facts, published as published_input_facts,
     with_input_facts_capture,
 };
+// Syntax-first Go package ownership from a selected snapshot. Crate-internal:
+// no command reaches it yet, and it is not part of the published library surface.
+pub(crate) mod go_package;
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 mod linguist_attributes;
+mod name_letter;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
-pub(crate) mod path_glob;
+pub(crate) use ripr_contract::analysis::path_glob;
 mod pipeline;
+pub(crate) use name_letter::{is_name_byte_at, is_name_letter, starts_value_name};
 pub(crate) mod python_env;
 pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 // Source-role recognition stays with the cfg-predicate authority (#3530/#3534);
@@ -61,8 +71,11 @@ pub(crate) use pipeline::{
     DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV, DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
     diff_changed_python_line_limit, diff_changed_typescript_line_limit,
 };
-pub(crate) use pipeline::{capture_disclosures, emit_disclosure};
+pub(crate) use pipeline::{
+    GitRangeScope, capture_disclosures, emit_disclosure, with_git_range_input,
+};
 pub(crate) use pipeline::{names_parsed_file_limitation, unsupported_diff_outcomes};
+pub(crate) use syntax::enable_process_assertion_readings;
 mod diff_intake_disclosure;
 pub(crate) mod evidence_only;
 /// Honest seam-count reports for repo-scope inventory progress (#8643).
@@ -90,7 +103,7 @@ pub(crate) mod seams;
 mod sort;
 #[cfg(test)]
 mod source_role_corpus;
-pub(crate) mod source_text;
+pub(crate) use ripr_contract::analysis::source_text;
 pub(crate) mod stale_raised_type_pin;
 mod submodule_worktree_note;
 pub(crate) mod summary;
@@ -101,7 +114,7 @@ mod trybuild_fixtures;
 pub(crate) mod verus;
 /// Process-wide real-parse counts behind the same opt-in trace (#17484), so a
 /// per-change test can budget parse work without judging wall time.
-pub(crate) mod work_counts;
+pub(crate) use ripr_contract::analysis::work_counts;
 pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;
@@ -112,13 +125,14 @@ mod workspace;
 
 pub(crate) use diff::root_is_outside_git;
 pub(crate) use diff::{
-    is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
+    ParsedDiff, is_ripr_artifact_path_under, parse_unified_diff_bounded_with_metadata_core,
     parse_unified_diff_with_metadata,
 };
 pub(crate) use diff_scope_filter::DiffIntake;
 pub use diff_scope_filter::DiffScopeFilter;
 
 pub(crate) use diff::LoadedDiff;
+pub(crate) use diff::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use diff::bare_repository_message;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
@@ -137,18 +151,20 @@ pub use diff::records::{
     PathRecordError, StatusRecord, parse_git_path_records, parse_git_status_records,
 };
 pub(crate) use diff::{
-    AnalyzedRevisions, ChangedFile, HeadRefState, WorktreeCommitMatch, another_base_candidate,
-    artifact_root_gitignore_entry, artifact_root_pathspec, base_is_checked_out_head,
-    base_is_checked_out_head_with_parent, default_base_unresolved_message, doctor_base_history,
-    git_operation_advisory, git_operation_step, is_shallow_repository, load_diff, load_diff_core,
+    AnalyzedRevisions, ChangedFile, HeadRefState, NoDefaultBaseStep, WorktreeCommitMatch,
+    another_base_candidate, artifact_root_gitignore_entry, artifact_root_pathspec,
+    base_is_checked_out_head, base_is_checked_out_head_with_parent,
+    default_base_unresolved_message, doctor_base_history, git_operation_advisory,
+    git_operation_step, is_shallow_repository, load_diff, load_diff_core,
     load_diff_range_with_deadline_and_git_stdout_limit_core, load_diff_with_effective_base_core,
     load_worktree_diff, load_worktree_diff_with_effective_base_core, names_shallow_no_merge_base,
-    no_merge_base_diagnosis, origin_lacks_head_pointer, parse_unified_diff, probe_head_ref_state,
-    probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_effective_base,
-    resolve_effective_base_core, ripr_artifact_roots, untrack_artifacts_command,
-    working_tree_has_tracked_changes, working_tree_has_uncommitted_changes,
-    worktree_tracked_content_matches_commit,
+    no_default_base_step, no_merge_base_diagnosis, origin_lacks_head_pointer, parse_unified_diff,
+    probe_head_ref_state, probe_working_tree_tracked_changes_within, resolve_base_commit,
+    resolve_effective_base, resolve_effective_base_core, ripr_artifact_roots,
+    untrack_artifacts_command, working_tree_has_tracked_changes,
+    working_tree_has_uncommitted_changes, worktree_tracked_content_matches_commit,
 };
+pub(crate) use diff::{editor_next_step_for_unresolved_base, editor_next_step_outside_git};
 /// Shared RIPR-SPEC-0084 default-base authority and pinned analysis-range
 /// diff assembly (#4003): the one named owner for badge input base/diff,
 /// consumed by the analysis route and the xtask badge route alike. Neither
@@ -248,7 +264,7 @@ pub(crate) use syntax::fn_signature::{
     syntax_node_texts_near_line,
 };
 pub(crate) use syntax::governed_cfg_test_modules;
-pub(crate) use syntax::parse_clean_source_file;
+pub(crate) use syntax::{parse_clean_source_file, share_parses};
 #[cfg(test)]
 pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 
@@ -268,7 +284,11 @@ pub(crate) use workspace::is_regular_source_below_root;
 pub(crate) use workspace::is_test_surface;
 pub(crate) use workspace::is_test_surface_path;
 pub(crate) use workspace::path_enters_ignored_dir;
+#[cfg(test)]
+pub(crate) use workspace::resolve_workspace_root;
 pub(crate) use workspace::seeds_diff_probes;
+pub(crate) use workspace::seeds_repo_seams;
+pub(crate) use workspace::{ImplicitRootReason, resolve_project_root};
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
 pub(crate) use workspace::{normalize_path, package_root, reverse_dependent_scope_expansion};
 
@@ -279,6 +299,15 @@ pub(crate) fn workspace_preview_language_files(
     root: &Path,
 ) -> Vec<(language::LanguageId, PathBuf)> {
     workspace::discover_preview_language_files(root)
+}
+
+/// Budgeted [`workspace_preview_language_files`] that also skips hidden,
+/// dependency and build-output directories.
+pub(crate) fn workspace_preview_language_files_bounded(
+    root: &Path,
+    max_entries: usize,
+) -> Vec<(language::LanguageId, PathBuf)> {
+    workspace::discover_preview_language_files_bounded(root, max_entries)
 }
 
 /// Source files in languages no ripr adapter reads, counted per language
@@ -334,6 +363,15 @@ pub(crate) fn workspace_rust_files(root: &Path) -> Vec<PathBuf> {
 pub(crate) fn workspace_has_rust_source(root: &Path) -> bool {
     workspace::discover_readable_rust_files(root, &Default::default())
         .is_ok_and(|(files, unreadable)| !files.is_empty() || !unreadable.is_empty())
+}
+
+/// The Cargo project to name instead of `root` when `root` holds Rust sources
+/// inside a package but declares no manifest (#20825). Python and
+/// TypeScript subdirectories are analyzable where they are.
+pub(crate) fn rust_subdirectory_of_cargo_package(
+    root: &Path,
+) -> Option<workspace::EnclosingCargoPackage> {
+    workspace::enclosing_cargo_package(root).filter(|_| workspace_has_rust_source(root))
 }
 
 /// Why a ledger-supplied rerun anchor is not strictly root-relative, or `None`
@@ -453,6 +491,8 @@ pub(crate) fn targeted_typescript_findings_for_scope(
         resolve_tsconfig_paths: config.typescript().resolve_tsconfig_paths(),
         perl_facts_path: None,
         perl_producer_failure: None,
+        scip_index_path: None,
+        scip_manifest_path: None,
         git_timeout: None,
         git_candidate: None,
         production_like_targets: Default::default(),
@@ -502,10 +542,19 @@ pub(crate) fn detect_python_test_frameworks(root: &Path) -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether the root is a `src/`-layout Python project that the printed pytest
+/// command can import only once it is installed (#17341). Static: reads
+/// project files and the project virtualenv's listing, never runs Python.
+#[cfg(feature = "lang-python")]
+pub(crate) fn python_src_layout_needs_install(root: &Path) -> bool {
+    language::src_layout_import_unestablished(root)
+}
+
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{
-        TsPackageConfidence, file_has_node_test_registration, is_test_file,
+        TsPackageConfidence, WorkspaceVitest, file_has_direct_vitest,
+        file_has_node_test_registration, file_names_node_test, is_test_file,
         resolve_package_discovery, verify_command_for_test_file,
     };
 
@@ -533,6 +582,7 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
     let mut runner_missing = 0usize;
     let mut package_manager_missing = 0usize;
     let mut discovery_cache = HashMap::new();
+    let workspace_vitest = WorkspaceVitest::discover(root);
 
     for file in &files {
         let file_is_test = is_test_file(file);
@@ -549,14 +599,30 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
         if let Some(package_root) = discovery.package_root.as_ref() {
             package_roots.insert(display_readiness_path(package_root));
         }
+        let workspace_route =
+            workspace_vitest
+                .as_ref()
+                .filter(|_| file_is_test)
+                .and_then(|workspace| {
+                    workspace.route(discovery, file, root, || {
+                        file_has_direct_vitest(root, &root.join(file))
+                    })
+                });
+        let discovery = workspace_route.unwrap_or(discovery);
         best_confidence = max_ts_package_confidence(best_confidence, discovery.confidence);
-        if file_is_test
-            && verify_command_for_test_file(discovery, file, || {
+        if file_is_test {
+            // The same per-file reading as diff verification: `@types/node`
+            // alone names no runner for a file without `node:test` (#20823).
+            let names_node_test = !discovery.node_test_from_typings_only
+                || file_names_node_test(root, &root.join(file));
+            let discovery = discovery.clone().for_test_file(names_node_test);
+            if verify_command_for_test_file(&discovery, file, || {
                 file_has_node_test_registration(root, &root.join(file))
             })
             .is_some()
-        {
-            verify_command_count += 1;
+            {
+                verify_command_count += 1;
+            }
         }
         for limitation in &discovery.limitations {
             match limitation.as_str() {
@@ -954,9 +1020,15 @@ pub enum AnalysisMode {
 pub(crate) enum DisclosureProbes {
     /// Run the probes and populate the disclosure fields (CLI, MCP, tests).
     Run,
-    /// Skip the probes; the disclosure fields stay empty. Only honest for
-    /// consumers that render neither field.
-    Skip,
+    /// Run no probe worker (#7716). The analyzed-revisions field stays empty,
+    /// and the untracked routed files are named only when the analysis scope
+    /// came back empty (#20388): an empty scope did no analysis work, so the
+    /// one `git status` call is not on a latency path that matters, and it is
+    /// the case where a consumer otherwise tells the user to change the base
+    /// while the unread input is an untracked file. Only honest for a
+    /// consumer that renders no revisions and renders the untracked naming
+    /// for an empty scope only.
+    UntrackedOnEmptyScope,
 }
 
 #[derive(Clone, Debug)]
@@ -1016,6 +1088,10 @@ pub struct AnalysisOptions {
     /// diff identities. Never caller-settable.
     pub(crate) resolved_subject_identity:
         Option<crate::analysis_outcome::GitCandidateSubjectIdentity>,
+    /// Optional admitted SCIP index and companion manifest for semantic
+    /// reference edges (#8116). Both must be set together.
+    pub scip_index_path: Option<PathBuf>,
+    pub scip_manifest_path: Option<PathBuf>,
 }
 
 /// Advisory record for one compiled preview-language adapter whose files are
@@ -1112,6 +1188,24 @@ impl PreviewLanguageAdvisory {
         preview_family_names(&self.language, self.file_count, self.javascript_file_count)
     }
 
+    /// The detail of the `language_adapter_unavailable` limitation for this
+    /// advisory. The review comment reads the language back out of it, so its
+    /// tests take the text from here.
+    pub(crate) fn unavailable_adapter_detail(&self) -> String {
+        if self.language == "typescript" && self.javascript_file_count > 0 {
+            let (adapter, files) = self.prose_names();
+            format!(
+                "{} changed {files} file(s), but the {adapter} preview adapter was not enabled or available",
+                self.file_count
+            )
+        } else {
+            format!(
+                "{} changed {} file(s), but the preview adapter was not enabled or available",
+                self.language, self.file_count
+            )
+        }
+    }
+
     /// Returns the producer-owned non-success record for this advisory, when
     /// the adapter did not complete successfully.
     pub(crate) fn non_success_run<'a>(
@@ -1129,6 +1223,17 @@ impl PreviewLanguageAdvisory {
     /// non-success entry therefore closes this readiness claim fail-closed.
     pub(crate) fn analyzed(&self, language_runs: &[LanguageRun]) -> bool {
         self.enabled && self.file_count > 0 && self.non_success_run(language_runs).is_none()
+    }
+
+    /// The `why` line machine reports carry for this advisory, analyzed or not:
+    /// one owner for the check JSON and the MCP answers (#20438).
+    pub(crate) fn report_why(&self, language_runs: &[LanguageRun]) -> String {
+        if self.analyzed(language_runs) {
+            "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+                .to_string()
+        } else {
+            self.unaudited_why(language_runs)
+        }
     }
 
     /// Recovery text for a not-enabled advisory whose adapter is not compiled
@@ -1383,6 +1488,8 @@ pub(crate) struct ChangedLineOwner {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) owner: String,
+    /// First and last line of the owner function's span.
+    pub(crate) owner_lines: (usize, usize),
 }
 
 pub(crate) fn owner_symbols_for_lines(
@@ -1430,6 +1537,7 @@ pub(crate) fn changed_line_ownership_for_lines(
                 file: file.clone(),
                 line: *line,
                 owner: function.id.to_string(),
+                owner_lines: (function.start_line, function.end_line),
             })
         })
         .collect::<Vec<_>>();
@@ -1441,6 +1549,7 @@ pub(crate) fn changed_line_ownership_for_lines(
                     file: file.clone(),
                     line: *line,
                     owner: function.id.to_string(),
+                    owner_lines: (function.start_line, function.end_line),
                 }
             })
         })
@@ -1694,7 +1803,9 @@ pub(crate) fn changed_const_reader_return_lines(
     declaring
         .into_iter()
         .flat_map(|file| {
-            probes::probes_for_file_with_relations(root, file, &index, test_harnesses)
+            // The same reading of the diff as `check` (#21997).
+            let realigned = probes::realign_function_ends(file, &index);
+            probes::probes_for_file_with_relations(root, &realigned, &index, test_harnesses)
                 .into_iter()
                 .filter(|seeded| seeded.const_reader)
                 .map(|seeded| {
@@ -1732,10 +1843,10 @@ pub(crate) mod git_candidate_execution;
 #[cfg(test)]
 mod git_candidate_entry_tests;
 
-pub(crate) mod input_boundary;
 #[cfg(test)]
 pub(crate) use pipeline::diff_pipeline_entry_count;
 #[cfg(test)]
 pub(crate) use pipeline::injected_adapter_panic;
+pub(crate) use ripr_contract::analysis::input_boundary;
 
 pub(crate) use workspace::cargo_input_identity;

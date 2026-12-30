@@ -270,12 +270,17 @@ pub(crate) fn availability_report_for_detected(
     enabled_languages: Option<&[LanguageId]>,
     auto_defaulted: bool,
 ) -> LanguageAvailabilityReport {
+    // #2615: a language this binary cannot analyze is absent from the built-in
+    // default set because it is not compiled, not because anyone disabled it.
+    // Reading that absence as a disable hid the build route (`not_enabled`,
+    // no remediation) that `check` and `pilot` print for the same files. A
+    // loaded `ripr.toml` that omits the language stays an intentional opt-out.
     availability_report_for_detected_with(
         language,
         file_count,
         enabled_languages,
         auto_defaulted,
-        true,
+        !auto_defaulted || language.is_available(),
     )
 }
 

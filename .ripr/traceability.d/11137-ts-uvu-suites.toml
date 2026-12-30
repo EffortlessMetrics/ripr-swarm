@@ -1,0 +1,14 @@
+# Registers the uvu suite pair (#11137) under RIPR-SPEC-0243 and the corpus.
+[[extend]]
+id = "RIPR-SPEC-0243"
+fixtures = [
+  "fixtures/typescript_uvu_suite_runs",
+  "fixtures/typescript_uvu_suite_never_runs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_uvu_suite_runs",
+  "fixtures/typescript_uvu_suite_never_runs",
+]

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: an exact assertion that reads only the shape of an async wrapper around the changed function no longer earns `exposed` for a changed comparison. `assert_eq!(tokio::spawn(over(10)).await.is_ok(), true)`, a join handle's `is_finished()`, `join_all([over(10)]).await.len()`, `stream::once(over(10)).count().await` and `over(10).now_or_never().is_some()` pass for either version of `over` and now read `weakly_exposed`. Taking the output out (`.await.unwrap()`) or comparing the wrapper whole (`== [true]`, `== Some(true)`) keeps `exposed` (#20329).

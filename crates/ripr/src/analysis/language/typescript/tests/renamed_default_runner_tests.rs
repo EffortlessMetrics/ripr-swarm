@@ -25,7 +25,7 @@ fn class_for(label: &str, test_source: &str) -> Result<ExposureClass, String> {
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/cart.ts", &[CHANGED])],
+        &[replaced_line("src/cart.ts", "  if (n >= 50) {", CHANGED)],
     );
     let _ = std::fs::remove_dir_all(&root);
     result?

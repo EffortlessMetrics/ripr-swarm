@@ -624,6 +624,30 @@ absent manifest authority answers no.
 - `crates/ripr/tests/declared_test_target_crate_name.rs::a_file_no_test_target_declares_stays_uncredited`
 - `crates/ripr/tests/declared_test_target_crate_name.rs::a_member_package_declared_test_never_reads_as_the_root_package`
 
+## A package listed among its own dev-dependencies (#21463)
+
+A package may list itself among its dev-dependencies, usually to turn its own
+features on for its tests (`demo = { path = ".", features = ["builder"] }`).
+The entry binds the library's own name to the library itself, so a workspace
+member's integration test keeps every relation and credit it has without the
+entry. Before, any entry keyed by the library's name was read as another crate
+that shadows it, and the test then named nothing.
+
+The entry is the package itself when it is a `path` entry, or a
+`workspace = true` entry that inherits one, whose directory is the package's
+own directory and whose package name is the package's own. A `[patch]` does not
+matter, because it redirects registry and git entries only. When any table a
+test target sees, `[target.*]` forms included, binds the name to something
+else (another path, a version, `git`, `registry`, another `package`), the name
+still names nothing here. An entry that gives the package a second import name
+(`me = { package = "demo", path = "." }`) is not read.
+
+- `crates/ripr/src/analysis/facts/member_crates/tests.rs::a_package_listed_among_its_own_dev_dependencies_names_its_library`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_direct_call_keeps_its_credit`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_test_away_from_the_boundary_gains_nothing`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_private_function_reads_alike_with_and_without_the_entry`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::another_package_under_the_same_name_is_not_credited`
+
 ## A function its crate does not export relates no integration test (#15932)
 
 An integration test under `tests/` is another crate than the library it
@@ -664,6 +688,34 @@ not here.
 - `crates/ripr/tests/crate_private_owner.rs::the_crate_s_own_test_still_relates`
 - `crates/ripr/tests/crate_private_owner.rs::a_test_named_after_an_unexported_function_is_not_related`
 - `crates/ripr/tests/crate_private_owner.rs::an_unexported_inherent_method_relates_no_integration_test`
+
+## A file-root function shadows the owner in nested test modules (#10855)
+
+A test file may declare its own function with the owner's name at the file
+root and call it from a nested module:
+
+```rust
+fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 90 }
+mod tests {
+    use super::*;
+    #[test]
+    fn t() { assert_eq!(discounted_total(100, 100), 90); }
+}
+```
+
+The call names the file's own function, so the test relates to no owner in
+another file. A glob import reaches a private function of a module the test is
+nested in, so `use super::*;`, `use super::super::*;` and, in an integration
+test, `use crate::*;` all count, as do `use super::name;` and the paths
+`super::name(..)` and `crate::name(..)`. An explicit import of the library's
+function, or a call spelled through the library, keeps its relation. A private
+function of a module the test is not nested in is not reachable by a glob and
+withholds nothing.
+
+Limit (missed credit, never a wrong one): a test body that glob-imports the
+library (`use mylib::*;`) beside a file-root function of the same name does
+call the library, but the call stays unresolved. So does a call beside a
+same-named function that a `cfg` disables.
 
 ## A call spelled through another crate is not a call of the workspace function (#16078)
 
@@ -769,3 +821,57 @@ namesake of a public entry there is outside this rule.
 
 - unit_test_pass_rate
 - golden_fixture_pass_rate
+
+Optional admitted SCIP references (#8116) must bind the actual callee token,
+including its start and end columns in the document's declared position encoding.
+A pointer reference or another same-named occurrence on that line does not
+establish the invocation's identity. Conflicting bindings at the call, unknown
+position encodings and multiple same-named calls on one source line, including
+one written with type arguments (`score::<u32>(3)`), preserve the conservative
+fallback. Semantic identity alone does not establish oracle grip.
+
+Admitted SCIP relation consumers must retain the exact validated decoded index
+and companion project root in one owned snapshot. They must not reread either
+file after admission and treat the replacement as admitted authority. A fresh
+admission independently rejects changed digests or a project root escape.
+
+The enrichment constructor must also compare the retained raw Rust source
+commitments captured with the analysis index to the admitted manifest digests.
+Observed mismatches, failed captures and conflicting captures refuse enrichment.
+Documents outside the captured analysis subset contribute no binding authority;
+a broader valid SCIP index need not force unrelated source capture. Both the
+call document and definition document must remain in the matched subset. Later
+live edits cannot replace a matching retained capture. The facts-only admission
+API retains its original scope independently of this analysis binding contract.
+
+Binding authority additionally requires the exact coordinate text retained in
+FileFacts to match the committed raw source digest. A document whose index text
+was normalized (including UTF-8 BOM stripping) is excluded from reference and
+definition authority until a source-coordinate mapping is owned. Matching raw
+capture alone does not establish coordinate identity. Both adapters supply the
+actual retained source iterator; no live reread can replace it. Ordinary matching
+UTF-8/16/32 position controls and post-admission mutation behavior remain intact.
+
+Definition authority must match an actual retained `ast::Fn` name-token range,
+converted with the document's declared UTF-8/16/32 encoding, and the exact
+function range starting at its `fn` token. A terminal name, SCIP symbol kind or
+unique function count alone cannot identify the owner: a callable constant or
+another same-line function can have the same name. Exact function spans
+separate supported sibling owners; unrelated term definitions contribute no
+function authority.
+
+The consumer obtains that function range only from `SourceText` sharing the
+actual retained `FileData.source` allocation. Owned, lexical or equal-text
+foreign allocations have no range authority. Attached cached `FileFacts` link
+function spans into their newly decoded parent allocation and preserve this
+proof; detached/inline bodies remain unknown. Both production consumers require
+this range. No new cache schema or public analysis option is introduced.
+
+Document keys use strict lexical UTF8 workspace/project-relative paths. Live
+owner-file canonicalization, symlink changes and lossy filename projection may
+not redirect a captured owner to another admitted document. Escaping or
+unrepresentable keys withhold enrichment within this adapter; general path
+behavior is unchanged. Two admitted documents whose paths normalize to one key
+(`test.rs` and `./test.rs`) both lose reference and definition authority. An
+absolute file is compared with the workspace root as supplied and as
+canonicalized, because Windows canonicalization adds a verbatim prefix.
