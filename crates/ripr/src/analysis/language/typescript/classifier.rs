@@ -5953,6 +5953,8 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     /// witnesses it by one of the few inputs the two versions answer
     /// differently, at a call that reaches the comparison and lets it decide.
     pub(crate) strictness: Option<&'a super::strictness_edit::StrictnessEdit>,
+    /// The changed line in the owner file (`owner.start_line` is line 1).
+    pub(crate) changed_line: usize,
 }
 
 /// #22276: whether every tested call returns another value on the old line than
@@ -6161,6 +6163,25 @@ const MAX_CALLS_RUN: usize = 200;
 /// derived local (`const total = raw * 2;`) the adapter cannot map it to a
 /// parameter, so any position the known arity reads is accepted. That stays
 /// advisory.
+fn predicate_operands_kept_above_change(
+    strictness: Option<&super::strictness_edit::StrictnessEdit>,
+    owner: &TypeScriptOwner,
+    changed_line: usize,
+    left: &str,
+    right: &str,
+) -> bool {
+    strictness.is_some()
+        || owner.source_text.as_deref().is_none_or(|source| {
+            super::clause_witness::operands_kept_above_line(
+                source,
+                changed_line.saturating_sub(owner.source_start_line()),
+                left,
+                right,
+                &owner.params,
+            )
+        })
+}
+
 pub(crate) fn ts_predicate_boundary_row_activation(
     context: &TsBoundaryRowContext<'_>,
     candidate: &TypeScriptRelatedCandidate<'_>,
@@ -6182,6 +6203,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         only_new_returns,
         returns_expected,
         strictness,
+        changed_line: _,
     } = *context;
     let (left, right, nullish_boundary) = match boundary {
         TsPredicateBoundary::NotPredicate => return TypeScriptPredicateActivation::NotApplicable,
@@ -6194,6 +6216,8 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             nullish,
         } => (left.as_str(), right.as_str(), *nullish),
     };
+    let operands_kept =
+        predicate_operands_kept_above_change(strictness, owner, context.changed_line, left, right);
     let unparsed = matches!(boundary, TsPredicateBoundary::Unparsed);
     if !candidate.relation.uses_oracle() {
         return TypeScriptPredicateActivation::Unresolved;
@@ -6525,6 +6549,12 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                         false
                     });
             if !witnessed && !read_by_running {
+                continue;
+            }
+            // #22228: a write through parentheses, a cast or `!` above the
+            // comparison may change what the parameter reads.
+            if !operands_kept {
+                reached = true;
                 continue;
             }
             // #19510: another clause may keep the changed one from deciding.
@@ -14265,6 +14295,12 @@ fn classify_resolved_owner_once(
         derived_boundary_operand_limitation(owner, &predicate_boundary)
             .into_iter()
             .collect();
+    let operands_kept_for_boundary = match &predicate_boundary {
+        TsPredicateBoundary::Parsed { left, right, .. } => {
+            predicate_operands_kept_above_change(strictness.as_ref(), owner, line, left, right)
+        }
+        _ => true,
+    };
     let row_activation = |candidate: &TypeScriptRelatedCandidate<'_>,
                           boundary_fact: Option<&TypeScriptBoundaryFact>| {
         let context = TsBoundaryRowContext {
@@ -14284,6 +14320,7 @@ fn classify_resolved_owner_once(
             only_new_returns: runs_decide.then_some(&returns_expected),
             returns_expected: boundary_checks,
             strictness: strictness.as_ref(),
+            changed_line: line,
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };
@@ -14294,6 +14331,7 @@ fn classify_resolved_owner_once(
         }
         row.activation = if matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
             && argument_witnesses.rows.get(index) == Some(&true)
+            && operands_kept_for_boundary
         {
             TypeScriptPredicateActivation::Witnessed
         } else {
