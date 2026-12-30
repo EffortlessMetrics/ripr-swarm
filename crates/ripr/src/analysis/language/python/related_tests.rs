@@ -36,6 +36,9 @@ mod verify_command_tests;
 mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
+mod imported_module_calls;
+#[cfg(test)]
+mod imported_module_calls_tests;
 mod keyword_binds;
 mod project_names;
 mod repair_receiver;
@@ -47,6 +50,7 @@ pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
 pub(super) use dunder_protocol::body_exercises_dunder_protocol;
+use imported_module_calls::method_named_only_on_other_modules;
 #[cfg(test)]
 pub(super) use project_names::apply_project_module_names;
 use project_names::project_name_binds_rival_definition;
@@ -2683,7 +2687,7 @@ fn related_test_relation_by_name(
     // sibling owner in the same module (flat layout: `loyalty_price` in
     // `pricing.py` was linked to `tests/test_pricing.py` tests that only call
     // `discounted_total`).
-    if !test_references_owner(test, owner) {
+    if !test_references_owner(test, owner) || method_named_only_on_other_modules(test, owner) {
         return None;
     }
     if same_stem_related(test, owner) {
@@ -2860,9 +2864,10 @@ fn path_is_below_dotted_dir(file: &str, dir: &str) -> bool {
         && segments.next().is_some()
 }
 
-/// Records on each free-function owner the module paths of other workspace
-/// files defining a free function of the same name (#8759), the affirmative
-/// evidence [`bare_name_bound_to_other_module`] needs.
+/// Records on each free-function or method owner the module paths of other
+/// workspace files defining a free function of the same name (#8759), the
+/// affirmative evidence [`bare_name_bound_to_other_module`] and
+/// [`method_named_only_on_other_modules`] need.
 pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
     let index = RivalDefinitionIndex::from_owners(owners.iter());
     index.apply(owners);
@@ -2897,14 +2902,19 @@ impl RivalDefinitionIndex {
         }
     }
 
-    /// Records on each free-function owner the module paths of the other
-    /// indexed files defining a free function of its name.
+    /// Records on each free-function or method owner the module paths of the
+    /// other indexed files defining a free function of its name.
     pub(super) fn apply(&self, owners: &mut [PythonOwner]) {
         for owner in owners.iter_mut() {
             let Some(defs) = self.modules_by_name.get(&owner.name) else {
                 continue;
             };
-            if !is_free_function(owner) {
+            if !(is_free_function(owner)
+                || matches!(
+                    owner.owner_kind,
+                    Some(OwnerKind::Method | OwnerKind::ClassMethod)
+                ))
+            {
                 continue;
             }
             owner.rival_definition_modules = defs
@@ -3713,7 +3723,8 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
 
 /// [`body_calls_owner`] for a test, except that a method owner's bare
 /// `.name(` match does not count when every such call runs on an instance of
-/// a class the test module defines with its own `name` (#17644).
+/// a class the test module defines with its own `name` (#17644), or on an
+/// imported module that defines a function of that name (#22526).
 fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonOwner) -> bool {
     if !body_calls_owner(&test.body_text, owner) {
         return false;
@@ -3722,7 +3733,10 @@ fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonO
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     );
-    if !is_method || !method_calls_only_on_test_module_classes(test, &owner.name) {
+    if !is_method
+        || !(method_calls_only_on_test_module_classes(test, &owner.name)
+            || method_named_only_on_other_modules(test, owner))
+    {
         return true;
     }
     contains_call_name(&test.body_text, &owner.name)
