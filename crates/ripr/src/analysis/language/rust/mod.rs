@@ -23,6 +23,7 @@ mod dependent_scope;
 pub(crate) mod oracles;
 mod partial_scope_narrow;
 mod partial_test_tier;
+pub(in crate::analysis) use partial_test_tier::is_test_support_path;
 mod probe_shape;
 mod probe_tasks;
 pub(crate) mod probes;
