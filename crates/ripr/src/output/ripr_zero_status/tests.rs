@@ -384,6 +384,66 @@ fn ripr_zero_status_names_human_review_after_and_expected_format() -> Result<(),
     Ok(())
 }
 
+/// Two entries of one gap id at different places each cover a gap of their own
+/// (#20365), so a past-due review of the second one still shows. A full repeat
+/// counts once.
+#[test]
+fn ripr_zero_status_counts_each_place_of_a_shared_gap_id() -> Result<(), String> {
+    let entry = |path: &str, line: usize, review_after: &str| {
+        serde_json::json!({
+            "identity": {"canonical_gap_id": "gap:shared"},
+            "path": path,
+            "line": line,
+            "review": {"owner": "t", "reason": "baseline", "created_at": "2019-01-01", "review_after": review_after}
+        })
+    };
+    let current = entry("src/a.rs", 1, "2030-01-01");
+    let past_due = entry("src/b.rs", 9, "2020-01-01");
+    let baseline = serde_json::json!({
+        "schema_version": "0.1",
+        "kind": "gate_baseline",
+        "created_at": "unix_ms:0",
+        "entries": [current.clone(), past_due, current]
+    });
+    let delta = serde_json::json!({
+        "schema_version": "0.1",
+        "tool": "ripr",
+        "kind": "baseline_debt_delta",
+        "baseline": {"path": ".ripr/gate-baseline.json", "entries": 2},
+        "delta": {"still_present": 0, "resolved": 0, "new_policy_eligible": 0, "acknowledged": 0, "suppressed": 0, "stale_baseline_entry": 2, "invalid_baseline_entry": 0, "missing_current_input": 0},
+        "items": [],
+        "warnings": []
+    });
+    let report = build_ripr_zero_status_report(RiprZeroStatusInput {
+        root: ".".to_string(),
+        generated_at: RUN_AT_2026_10_05_NOON.to_string(),
+        baseline_path: Some(".ripr/gate-baseline.json".to_string()),
+        delta_path: "target/ripr/reports/baseline-debt-delta.json".to_string(),
+        gap_ledger_path: None,
+        gate_path: None,
+        pr_guidance_path: None,
+        recommendation_calibration_path: None,
+        baseline_json: Some(Ok(baseline.to_string())),
+        delta_json: Ok(delta.to_string()),
+        gap_ledger_json: None,
+        gate_json: None,
+        pr_guidance_json: None,
+        recommendation_calibration_json: None,
+    });
+    assert_eq!(report.baseline.entries, 2);
+    assert_eq!(report.baseline.metadata.stale, 1);
+    let markdown = render_ripr_zero_status_markdown(&report);
+    assert!(
+        markdown.contains("Past-due review entries | 1"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("Baseline entries not confirmed | 2"),
+        "{markdown}"
+    );
+    Ok(())
+}
+
 #[test]
 fn ripr_zero_status_keeps_aggregate_unknown_review_without_review_after() -> Result<(), String> {
     let baseline = r#"{

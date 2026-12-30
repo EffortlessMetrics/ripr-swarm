@@ -1098,7 +1098,7 @@ fn parse_baseline(
         ));
         return parse;
     };
-    let unique_entries = unique_baseline_entry_values(entries);
+    let unique_entries = super::baseline_delta::unique_baseline_entries(entries);
     let mut metadata = MetadataCounts::default();
     let mut unknown_review_after = Vec::new();
     for entry in &unique_entries {
@@ -1407,22 +1407,6 @@ fn unknown_review_after_warnings(entries: &[(String, String)]) -> Vec<String> {
         entries.len(),
         examples
     )]
-}
-
-fn unique_baseline_entry_values(entries: &[Value]) -> Vec<&Value> {
-    let mut seen = BTreeSet::new();
-    let mut unique = Vec::new();
-    for entry in entries {
-        let key = baseline_entry_identity_label(entry);
-        if key == "unknown" {
-            unique.push(entry);
-            continue;
-        }
-        if seen.insert(key) {
-            unique.push(entry);
-        }
-    }
-    unique
 }
 
 fn baseline_entry_identity_label(entry: &Value) -> String {

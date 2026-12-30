@@ -2896,6 +2896,27 @@ fn unsupported_baseline_kind_warning(path: &str, kind: &str) -> String {
     )
 }
 
+/// The ledger entries without those that repeat an earlier one in full, by the
+/// rule of [`dedupe_baseline_records`], so that a report which counts entries
+/// counts the ones the delta compares.
+pub(super) fn unique_baseline_entries(entries: &[Value]) -> Vec<&Value> {
+    let mut kept_by_key = BTreeMap::<String, Vec<BaselineRecord>>::new();
+    entries
+        .iter()
+        .filter(|value| {
+            let Some(record) = baseline_record_from_value(value) else {
+                return true;
+            };
+            let kept = kept_by_key.entry(record.identity.sort_key()).or_default();
+            let repeats = kept.contains(&record);
+            if !repeats {
+                kept.push(record);
+            }
+            !repeats
+        })
+        .collect()
+}
+
 /// Drop an entry that repeats an earlier one in full, and say so. Entries that
 /// share only an identity stay: each covers a gap of its own (#20365).
 fn dedupe_baseline_records(
