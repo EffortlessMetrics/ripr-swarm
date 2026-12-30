@@ -218,12 +218,41 @@ fn a_project_base_that_may_change_the_run_earns_no_credit() -> Result<(), String
         ("case-base-typed", "    assertEqual: object = print\n"),
         ("case-base-skip-mark", "    __unittest_skip__ = True\n"),
         (
+            "case-base-pytestmark",
+            "    pytestmark = pytest.mark.skip\n",
+        ),
+        (
+            "case-base-pytestmarks",
+            "    pytestmark = [pytest.mark.slow, pytest.mark.xfail(reason=\"no\")]\n",
+        ),
+        ("case-base-uncollected", "    __test__ = False\n"),
+        (
+            "case-base-fixture-patch",
+            "    @pytest.fixture(autouse=True)\n    def quiet(self, monkeypatch):\n        monkeypatch.setattr(\"tests.test_tasks.total\", len)\n",
+        ),
+        (
+            "case-base-fixture-skip",
+            "    @pytest.fixture(autouse=True)\n    def quiet(self):\n        pytest.skip(\"no\")\n",
+        ),
+        (
+            "case-base-fixture-other",
+            "    @pytest.fixture(autouse=True)\n    def quiet(self, fake_total):\n        yield\n",
+        ),
+        (
             "case-base-subclass-hook",
             "    def __init_subclass__(cls):\n        cls.assertEqual = print\n",
         ),
         (
             "case-base-stored",
             "    def setUp(self):\n        self.assertEqual = print\n",
+        ),
+        (
+            "case-base-stored-by-key",
+            "    def setUp(self):\n        self.__dict__[\"assertEqual\"] = print\n",
+        ),
+        (
+            "case-base-own-equality",
+            "    def setUp(self):\n        self.addTypeEqualityFunc(int, print)\n",
         ),
         (
             "case-base-conditional",
@@ -284,14 +313,29 @@ fn a_project_base_that_may_change_the_run_earns_no_credit() -> Result<(), String
         &ExposureClass::StaticUnknown,
         1,
     )?;
-    let written = format!("{BASE}\n\nProjectTestCase.assertEqual = print\n");
-    check_class(
-        "case-base-written-later",
-        header,
-        &[("tests/base.py", &written)],
-        &ExposureClass::StaticUnknown,
-        1,
-    )
+    for (label, statement) in [
+        (
+            "case-base-written-later",
+            "ProjectTestCase.assertEqual = print",
+        ),
+        (
+            "case-base-library-written",
+            "unittest.TestCase.assertEqual = print",
+        ),
+        (
+            "case-base-library-setattr",
+            "setattr(unittest.TestCase, \"assertEqual\", print)",
+        ),
+    ] {
+        check_class(
+            label,
+            header,
+            &[("tests/base.py", &format!("{BASE}\n\n{statement}\n"))],
+            &ExposureClass::StaticUnknown,
+            1,
+        )?;
+    }
+    Ok(())
 }
 
 /// Forms next to the refused ones that leave the run alone keep the credit.
@@ -307,6 +351,14 @@ fn a_project_base_that_leaves_the_run_alone_keeps_the_credit() -> Result<(), Str
         (
             "case-base-settings",
             "from django.test import override_settings\n\n\n@override_settings(DEBUG=True)\nclass ProjectTestCase(unittest.TestCase):",
+        ),
+        (
+            "case-base-marked",
+            "class ProjectTestCase(unittest.TestCase):\n    pytestmark = [pytest.mark.django_db, pytest.mark.slow]\n",
+        ),
+        (
+            "case-base-fixture",
+            "class ProjectTestCase(unittest.TestCase):\n    @pytest.fixture(autouse=True)\n    def store(self, tmp_path):\n        self.folder = tmp_path\n",
         ),
         (
             "case-base-project-mixin",

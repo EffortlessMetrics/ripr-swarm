@@ -31,7 +31,7 @@ use super::expr_full_name;
 use super::mixin_run_hooks::{
     LOOKUP_NAMES, is_inert_base, module_may_change_the_run, replaces_a_runner_member,
 };
-use super::module_constants::assigned_attribute_names;
+use super::module_constants::{assigned_attribute_names, visit_exprs_in_statements};
 use super::owners_tests::{import_source_module, names_unittest_case_base};
 use super::source_facts::parse_module_result;
 use super::test_activation::{binding_count, inherited_run_control};
@@ -385,40 +385,107 @@ fn only_changes_settings(decorator: &Expr, imports: &[PythonImport]) -> bool {
 }
 
 /// Whether a statement of the module other than a `def` or `class` names the
-/// class: `ProjectCase.assertEqual = check`, or a call that takes it.
+/// class or a unittest case class: `ProjectCase.assertEqual = check`,
+/// `unittest.TestCase.assertEqual = check`, or a call that takes one.
 fn changed_after(class: &ast::StmtClassDef, statements: &[Stmt]) -> bool {
     statements
         .iter()
-        .filter(|stmt| !matches!(stmt, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_)))
-        .any(|stmt| module_may_change_the_run(std::slice::from_ref(stmt), &[class.name.as_str()]))
+        .filter(|stmt| {
+            !matches!(
+                stmt,
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+            )
+        })
+        .any(|stmt| {
+            let stmt = std::slice::from_ref(stmt);
+            let mut names_a_case = false;
+            visit_exprs_in_statements(stmt, &mut |expr| {
+                names_a_case |= matches!(expr, Expr::Name(_) | Expr::Attribute(_))
+                    && expr_full_name(expr).is_some_and(|name| names_unittest_case_base(&name));
+            });
+            names_a_case || module_may_change_the_run(stmt, &[class.name.as_str()])
+        })
+}
+
+/// Whether a `pytestmark` value holds only marks that leave a test running as
+/// it is: `pytest.mark.django_db`, or a list of such marks.
+fn marks_leave_the_run_alone(value: &Expr) -> bool {
+    match value {
+        Expr::List(list) => list.elts.iter().all(marks_leave_the_run_alone),
+        Expr::Tuple(tuple) => tuple.elts.iter().all(marks_leave_the_run_alone),
+        Expr::Call(call) => marks_leave_the_run_alone(&call.func),
+        other => expr_full_name(other)
+            .as_deref()
+            .and_then(|name| name.strip_prefix("pytest.mark."))
+            .is_some_and(|mark| !matches!(mark, "skip" | "skipif" | "xfail" | "usefixtures")),
+    }
+}
+
+/// Whether a decorator makes a method a pytest fixture, which can run before
+/// each test without being named by it.
+fn is_fixture(decorator: &Expr) -> bool {
+    let callee = match decorator {
+        Expr::Call(call) => call.func.as_ref(),
+        other => other,
+    };
+    expr_full_name(callee).is_some_and(|name| name.ends_with("fixture"))
+}
+
+/// Whether a method takes a value that may come from a fixture this read does
+/// not follow, such as a project fixture that patches the changed code.
+fn takes_another_fixture(arguments: &ast::Arguments) -> bool {
+    arguments
+        .posonlyargs
+        .iter()
+        .chain(&arguments.args)
+        .chain(&arguments.kwonlyargs)
+        .any(|argument| {
+            !matches!(
+                argument.def.arg.as_str(),
+                "self" | "cls" | "request" | "db" | "tmp_path" | "capsys" | "caplog"
+            )
+        })
 }
 
 /// Whether a project base replaces an assertion or `run`, marks its tests as
-/// skipped, chooses what the runner finds, or has a setup hook that can skip
-/// the test or put a stand-in where the changed code was. A statement in the
+/// skipped, chooses what the runner finds, or has a setup hook or a fixture
+/// that can skip the test or put a stand-in where the changed code was. A statement in the
 /// class body that this read does not model (`if`, a call) may do any of these.
 fn changes_the_run(class: &ast::StmtClassDef, source: &str) -> bool {
     let replaces = |name: &str| {
         replaces_a_runner_member(name)
             || LOOKUP_NAMES.contains(&name)
-            || name == "__unittest_skip__"
+            || matches!(name, "__unittest_skip__" | "__test__" | "pytestmark")
             || HOOKS.contains(&name)
     };
     let is_classmethod =
         |decorator: &Expr| expr_full_name(decorator).as_deref() == Some("classmethod");
-    let method = |name: &str, decorators: &[Expr], body: &[Stmt], stmt: &Stmt| {
+    let method = |name: &str,
+                  decorators: &[Expr],
+                  arguments: &ast::Arguments,
+                  body: &[Stmt],
+                  stmt: &Stmt| {
         let hook = HOOKS.contains(&name);
+        let fixture = decorators.iter().any(is_fixture);
         let hook_changes = || {
             source
                 .get(std::ops::Range::<usize>::from(stmt.range()))
                 .is_none_or(|text| {
-                    ["skip", "Skip", "patch", "setattr"]
-                        .iter()
-                        .any(|word| text.contains(word))
+                    [
+                        "skip",
+                        "Skip",
+                        "patch",
+                        "setattr",
+                        "__dict__",
+                        "addTypeEqualityFunc",
+                    ]
+                    .iter()
+                    .any(|word| text.contains(word))
                 })
         };
         (replaces(name) && !hook)
             || (hook && (hook_changes() || !decorators.iter().all(is_classmethod)))
+            || (fixture && (hook_changes() || takes_another_fixture(arguments)))
             || assigned_attribute_names(body)
                 .iter()
                 .any(|attribute| replaces(attribute))
@@ -428,16 +495,23 @@ fn changes_the_run(class: &ast::StmtClassDef, source: &str) -> bool {
         Stmt::FunctionDef(function) => method(
             function.name.as_str(),
             &function.decorator_list,
+            &function.args,
             &function.body,
             stmt,
         ),
         Stmt::AsyncFunctionDef(function) => method(
             function.name.as_str(),
             &function.decorator_list,
+            &function.args,
             &function.body,
             stmt,
         ),
-        Stmt::Assign(assign) => assign.targets.iter().any(binds),
+        Stmt::Assign(assign) => {
+            let marks = matches!(assign.targets.as_slice(), [Expr::Name(name)]
+                if name.id.as_str() == "pytestmark")
+                && marks_leave_the_run_alone(&assign.value);
+            !marks && assign.targets.iter().any(binds)
+        }
         Stmt::AnnAssign(assign) => assign.value.is_some() && binds(&assign.target),
         Stmt::ClassDef(_) | Stmt::Pass(_) => false,
         Stmt::Expr(expr) => !matches!(expr.value.as_ref(), Expr::Constant(_)),

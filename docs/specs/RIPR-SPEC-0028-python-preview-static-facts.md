@@ -319,13 +319,20 @@ Test discovery:
   take the `test_activation_unresolved` limit and earn no credit when a
   project class on the way replaces a `TestCase` member such as `assertEqual`
   or `run`, has a class keyword, or has a setup hook that mentions a skip, a
-  patch or `setattr`. The same holds (amended 2026-12-30) for a class
-  decorator other than Django's `override_settings`, `modify_settings` and
+  patch, `setattr`, `__dict__` or `addTypeEqualityFunc`. The same holds
+  (amended 2026-12-30) for a class decorator other than Django's `override_settings`, `modify_settings` and
   `tag`, a decorated setup hook, `__unittest_skip__`, a lookup hook such as
   `__init_subclass__`, a method that stores over a `TestCase` member, a class
   body statement other than a definition or an assignment, a later statement
-  of the module that names the class, and a base that ripr did not read and
-  that stands before the case class. The `test*` methods that the imported base itself
+  of the module that names the class or a unittest case class
+  (`unittest.TestCase.assertEqual = check`), and a base that ripr did not
+  read and that stands before the case class. It also holds for `__test__`,
+  for a `pytestmark` other than plain `pytest.mark` marks (`skip`, `skipif`,
+  `xfail`, `usefixtures` and marks bound to other names refuse the credit),
+  and for a pytest fixture on the class that mentions a skip, a patch or
+  `setattr` or takes a fixture other than `request`, `db`, `tmp_path`,
+  `capsys` or `caplog`. A setup hook that calls a helper which skips or
+  patches is not seen (#22845). The `test*` methods that the imported base itself
   defines are not added to the class
 - parametrized tests via `@pytest.mark.parametrize` (recognised
   syntactically)
