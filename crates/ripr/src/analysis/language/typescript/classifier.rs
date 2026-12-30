@@ -17336,14 +17336,29 @@ fn ts_apply_post_ladder_rules(
     // a pair.
     if let Some(old) = context.old_line_text
         && let Some((old_expression, new_expression)) =
-            ts_changed_whole_return_expressions(context, old)
+            ts_changed_whole_return_expressions(context, old).or_else(|| {
+                // The whole-return reader refuses a body that rewrites a
+                // parameter; the one-line `return` still names the swap, and
+                // the witness below then credits no call.
+                Some((
+                    super::strictness_pair::returned_expression(old)?.to_owned(),
+                    super::strictness_pair::returned_expression(context.line_text)?.to_owned(),
+                ))
+            })
         && let Some(pair) = super::strictness_pair::StrictnessPair::read(
             &ts_erase_type_only_syntax(&old_expression),
             &ts_erase_type_only_syntax(&new_expression),
             &context.owner.params,
         )
         && !ts_return_change_witnessed(context, old, |_, _, arguments| {
-            pair.call_separates(&context.owner.params, arguments)
+            // A body that rewrites a compared parameter first
+            // (`a = String(a)`) compares other values than the call's.
+            let rewritten = context.owner.source_text.as_deref().is_none_or(|source| {
+                pair.operands()
+                    .iter()
+                    .any(|param| identifier_written_in(source, param))
+            });
+            !rewritten && pair.call_separates(&context.owner.params, arguments)
         })
     {
         verdict.class = ExposureClass::WeaklyExposed;

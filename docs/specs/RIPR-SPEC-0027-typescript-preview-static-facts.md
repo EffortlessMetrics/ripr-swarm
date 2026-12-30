@@ -909,8 +909,12 @@ loosely and not strictly equal: `null` and `undefined`, or a number, a string
 and a boolean whose plain-decimal values agree (`1` and `"1"`, `0` and `""`,
 `true` and `"1"`). Two values of the same kind (`f(1, 1)`, `f("x", "x")`)
 answer alike on both versions, so the reading is `weakly_exposed` and the
-finding names such a pair. A hex, octal, `Infinity` or escaped spelling, a
-non-literal or missing argument and a spread are not read and earn no credit.
+finding names such a pair. Parentheses and a cast around a literal
+(`"1" as any`, `<any>"1"`, `x satisfies T`, `x!`) are read through. A hex,
+octal, `Infinity` or escaped spelling, a non-literal or missing argument and a
+spread are not read and earn no credit, and no call is a witness when the
+function writes either parameter (`a = String(a);`), since the comparison then
+reads other values than the call passes.
 `crates/ripr/tests/typescript_strictness_pair.rs` checks these readings, with
 the fixtures `typescript_strictness_pair_equal_values` (weak) and
 `typescript_uvu_suite_runs` (`dequal(1, "1")`, exposed; its #11137 corpus row

@@ -65,6 +65,17 @@ fn credits_only_a_loosely_but_not_strictly_equal_literal_pair() -> Result<(), St
     ] {
         assert!(!pair.call_separates(&params, &args(alike)), "{alike:?}");
     }
+    // A cast or parentheses leave the literal's value alone.
+    for cast in [
+        &["1", "'1' as any"][..],
+        &["1", "('1' as unknown) as string"],
+        &["(1)", "<any>'1'"],
+        &["null as any", "undefined!"],
+        &["1", "'1' satisfies unknown"],
+    ] {
+        assert!(pair.call_separates(&params, &args(cast)), "{cast:?}");
+    }
+    assert!(!pair.call_separates(&params, &args(&["1 as any", "1 as any"])));
     // Unread values are no witness.
     for unread in [
         &["n", "'1'"][..],
@@ -74,6 +85,8 @@ fn credits_only_a_loosely_but_not_strictly_equal_literal_pair() -> Result<(), St
         &["1", "'1\\u0030'"],
         &["...xs"],
         &["Infinity", "'Infinity'"],
+        &["1", "<() => void>'1'"],
+        &["1", "('1'"],
     ] {
         assert!(!pair.call_separates(&params, &args(unread)), "{unread:?}");
     }
@@ -90,4 +103,13 @@ fn the_finding_names_both_versions_and_a_separating_pair() -> Result<(), String>
     let pair = StrictnessPair::read("a !== b", "a != b", &params).ok_or("the swap reads")?;
     assert!(pair.limitation("ser").contains("`a !== b` into `a != b`"));
     Ok(())
+}
+
+#[test]
+fn reads_a_one_statement_return_line() {
+    assert_eq!(returned_expression("  return a == b;"), Some("a == b"));
+    assert_eq!(returned_expression("return a === b"), Some("a === b"));
+    assert_eq!(returned_expression("returned = a == b;"), None);
+    assert_eq!(returned_expression("return a == b; }"), None);
+    assert_eq!(returned_expression("return;"), None);
 }

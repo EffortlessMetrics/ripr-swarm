@@ -9,6 +9,7 @@
 //! parameters compared with each other. Any argument it cannot read is no
 //! witness, so the rule fails closed toward `weakly_exposed`.
 
+use super::dropped_operand_guard::ts_erase_type_only_syntax;
 use super::ts_mask_literals_and_comments;
 
 /// The changed comparison: `left` and `right` name two parameters.
@@ -40,6 +41,11 @@ impl StrictnessPair {
             right: old_right.to_owned(),
             new_operator,
         })
+    }
+
+    /// The two compared parameters.
+    pub(super) fn operands(&self) -> [&str; 2] {
+        [&self.left, &self.right]
     }
 
     /// Whether a call with these positional `arguments` tells the versions
@@ -83,6 +89,21 @@ impl StrictnessPair {
             "The change to `{owner_name}` only turns `{left} {other} {right}` into `{left} {operator} {right}`. Both versions give the same answer unless `{left}` and `{right}` are loosely but not strictly equal, such as `1` and `\"1\"` or `null` and `undefined`, and no related test call passes such a pair. Add a test that calls `{owner_name}` with such a pair and asserts the result."
         )
     }
+}
+
+/// The expression of a line that is one `return <expression>;` statement.
+pub(super) fn returned_expression(line: &str) -> Option<&str> {
+    let rest = line.trim().strip_prefix("return")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let expression = rest
+        .trim()
+        .strip_suffix(';')
+        .unwrap_or(rest.trim())
+        .trim_end();
+    let masked = ts_mask_literals_and_comments(expression);
+    (!expression.is_empty() && !masked.contains([';', '{', '}'])).then_some(expression)
 }
 
 fn loose_form(operator: &str) -> &str {
@@ -150,7 +171,8 @@ enum Value {
 }
 
 fn parse_value(argument: &str) -> Option<Value> {
-    let text = argument.trim();
+    let erased = ts_erase_type_only_syntax(argument);
+    let text = without_casts(&erased)?;
     match text {
         "true" => return Some(Value::Bool(true)),
         "false" => return Some(Value::Bool(false)),
@@ -170,6 +192,55 @@ fn parse_value(argument: &str) -> Option<Value> {
             .then(|| Value::Str(inner.to_owned()));
     }
     decimal(text).map(Value::Num)
+}
+
+/// `argument` without the wrappers that leave its value alone: outer
+/// parentheses and an angle cast `<T>x`, any number of times. `as T`,
+/// `satisfies T` and `x!` are erased by the caller.
+fn without_casts(argument: &str) -> Option<&str> {
+    let mut text = argument.trim();
+    for _ in 0..8 {
+        if let Some(inner) = text
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            && parentheses_balance(inner)
+        {
+            text = inner.trim();
+            continue;
+        }
+        if let Some(rest) = text.strip_prefix('<') {
+            let close = rest.find('>')?;
+            let type_text = &rest[..close];
+            if type_text.trim().is_empty()
+                || !type_text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " _$|.[]".contains(c))
+            {
+                return None;
+            }
+            text = rest[close + 1..].trim();
+            continue;
+        }
+        return Some(text);
+    }
+    None
+}
+
+/// Every `(` in `text` outside literals closes inside it, in order.
+fn parentheses_balance(text: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(text);
+    let mut depth = 0usize;
+    for c in masked.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => match depth.checked_sub(1) {
+                Some(next) => depth = next,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 /// A plain decimal numeral, optionally signed: digits, an optional fraction

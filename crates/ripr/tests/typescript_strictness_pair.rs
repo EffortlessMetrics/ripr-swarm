@@ -203,6 +203,18 @@ fn a_loosely_not_strictly_equal_pair_keeps_credit() -> Result<(), String> {
             "===",
             "  expect(f(1, 1)).toBe(true);\n  expect(f(true, 1)).toBe(true);",
         ),
+        (
+            "a cast around the literal",
+            "==",
+            "===",
+            "  expect(f(1, \"1\" as any)).toBe(true);",
+        ),
+        (
+            "an angle cast",
+            "==",
+            "===",
+            "  expect(f(<any>1, \"1\")).toBe(true);",
+        ),
     ] {
         assert_eq!(
             class(&source(old), &source(new), body)?,
@@ -210,5 +222,25 @@ fn a_loosely_not_strictly_equal_pair_keeps_credit() -> Result<(), String> {
             "{name}"
         );
     }
+    Ok(())
+}
+
+/// A body that rewrites a compared parameter before the comparison compares
+/// other values than the call passes, so no call is read as a witness.
+#[test]
+fn a_parameter_rewritten_above_the_comparison_earns_nothing() -> Result<(), String> {
+    let source = |operator: &str| {
+        format!(
+            "export function f(a?: any, b?: any): boolean {{\n  a = String(a);\n  b = String(b);\n  return a {operator} b;\n}}\n"
+        )
+    };
+    assert_eq!(
+        class(
+            &source("=="),
+            &source("==="),
+            "  expect(f(1, \"1\")).toBe(true);"
+        )?,
+        "weakly_exposed"
+    );
     Ok(())
 }
