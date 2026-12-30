@@ -46,6 +46,15 @@ fn commit(root: &Path, message: &str) -> Result<(), String> {
 /// A one-crate repo whose HEAD changes `ok` from `n > 10` to `n > 11`, with
 /// `test_line` as the single-line body of the only integration test.
 fn changed_repo(label: &str, test_line: &str) -> Result<Fixture, String> {
+    changed_crate(
+        label,
+        "pub fn ok(n: u32) -> bool { n > 10 }\n",
+        &format!("use ctl::ok;\n#[test]\nfn b() {{ {test_line} }}\n"),
+    )
+}
+
+/// A one-crate repo whose HEAD moves the `n > 10` of `source` to `n > 11`.
+fn changed_crate(label: &str, source: &str, test: &str) -> Result<Fixture, String> {
     let root = std::env::temp_dir().join(format!(
         "ripr-check-gate-same-line-{label}-{}-{}",
         std::process::id(),
@@ -61,16 +70,13 @@ fn changed_repo(label: &str, test_line: &str) -> Result<Fixture, String> {
         "Cargo.toml",
         "[package]\nname = \"ctl\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
     )?;
-    write("src/lib.rs", "pub fn ok(n: u32) -> bool { n > 10 }\n")?;
-    write(
-        "tests/t.rs",
-        &format!("use ctl::ok;\n#[test]\nfn b() {{ {test_line} }}\n"),
-    )?;
+    write("src/lib.rs", source)?;
+    write("tests/t.rs", test)?;
     fixture_git_ok(&root, &["init"])?;
     fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
     fixture_git_ok(&root, &["add", "-A"])?;
     commit(&root, "base")?;
-    write("src/lib.rs", "pub fn ok(n: u32) -> bool { n > 11 }\n")?;
+    write("src/lib.rs", &source.replace("n > 10", "n > 11"))?;
     commit(&root, "move the boundary")?;
     Ok(fixture)
 }
@@ -223,6 +229,45 @@ fn same_line_boundary_assertion_in_an_unexecuted_branch_keeps_the_gate_gap() -> 
         return Err(format!(
             "an assertion that never runs must not close the boundary in the gate, got {decisions:?}: {gate}"
         ));
+    }
+    Ok(())
+}
+
+/// #22962: the calls of a method on one receiver count like those of a free
+/// function, in both views, and only where an assertion sees their result.
+#[test]
+fn same_line_method_calls_read_the_same_through_check_and_the_gate() -> Result<(), String> {
+    for (label, line, covered) in [
+        (
+            "method",
+            "assert_eq!((l.ok(12), l.ok(11)), (true, false));",
+            true,
+        ),
+        (
+            "method-off",
+            "assert_eq!((l.ok(12), l.ok(13)), (true, true));",
+            false,
+        ),
+        (
+            "method-unseen",
+            "assert_eq!(l.ok(12), true); let _ = l.ok(11);",
+            false,
+        ),
+    ] {
+        let fixture = changed_crate(
+            label,
+            "pub struct L { pub a: u32 }\nimpl L { pub fn ok(&self, n: u32) -> bool { n > 10 } }\n",
+            &format!("use ctl::L;\n#[test]\nfn b() {{ let l = L {{ a: 1 }}; {line} }}\n"),
+        )?;
+        let classes = check_classes(&fixture.0)?;
+        let gate = gate_decision(&fixture.0)?;
+        let decisions = decision_classes(&gate)?;
+        let named = decisions.iter().any(|class| class == "weakly_gripped");
+        if classes.iter().all(|class| class == "exposed") != covered || named == covered {
+            return Err(format!(
+                "{line}: check {classes:?}, gate {decisions:?}: {gate}"
+            ));
+        }
     }
     Ok(())
 }

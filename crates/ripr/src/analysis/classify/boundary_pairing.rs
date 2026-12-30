@@ -1397,9 +1397,10 @@ fn assertion_observes_boundary_owner_call(
     // belong to the call result the assertion actually observes (#13373).
     // Looking through a call argument or arithmetic can borrow an inner
     // boundary input even when the outer expression masks its result.
-    let lists = if owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
+    let lists = if (owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
         && (line_owner_call_count(test, assertion.line, owner) > 1
-            || free_owner_calls_in_text(&subject, owner) > 1)
+            || free_owner_calls_in_text(&subject, owner) > 1))
+        || repeats_method_call(test, assertion.line, &subject, owner)
     {
         observed_free_owner_call_sites(&subject, owner, index)
     } else {
@@ -1569,7 +1570,24 @@ pub(in crate::analysis) fn observed_owner_call_rows_on_line(
         .collect()
 }
 
-/// Directly observed free-owner returns in a multi-occurrence assertion.
+/// Whether the assertion's subject or its line calls the changed method again
+/// on the same receiver (#22962), so each call is an input of its own.
+fn repeats_method_call(
+    test: &TestSummary,
+    line: usize,
+    subject: &str,
+    owner: &FunctionSummary,
+) -> bool {
+    let repeats =
+        |text: &str| !super::activation::further_method_call_rows(text, &owner.name).is_empty();
+    owner.impl_context != crate::analysis::facts::FunctionImplContext::Free
+        && (repeats(subject)
+            || test
+                .body_calls()
+                .any(|call| call.line == line && call.name == owner.name && repeats(&call.text)))
+}
+
+/// Directly observed owner returns in a multi-occurrence assertion.
 /// Parentheses, tuples and non-repeated arrays retain their values. A call's
 /// arguments, operators, projections and arbitrary wrappers
 /// do not establish observation of a nested call's return. Definition identity
@@ -1623,6 +1641,21 @@ fn observed_free_owner_call_sites(
                 if super::related_tests::is_free_function_call_at(&masked, at, &owner.name)
                     && let Some(arguments) = call.arg_list()
                 {
+                    calls.push(
+                        arguments
+                            .args()
+                            .map(|arg| arg.syntax().text().to_string())
+                            .collect(),
+                    );
+                }
+            }
+            ast::Expr::MethodCallExpr(call)
+                if owner.impl_context != crate::analysis::facts::FunctionImplContext::Free
+                    && call
+                        .name_ref()
+                        .is_some_and(|name| name.text() == owner.name.as_str()) =>
+            {
+                if let Some(arguments) = call.arg_list() {
                     calls.push(
                         arguments
                             .args()

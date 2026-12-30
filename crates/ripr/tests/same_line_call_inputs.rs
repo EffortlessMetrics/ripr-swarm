@@ -436,3 +436,75 @@ fn unproved_negation_does_not_observe_a_second_boundary_call() -> Result<(), Str
     }
     Ok(())
 }
+
+const METHOD_OWNER: &str = "pub struct Band {
+    pub low: u8,
+}
+impl Band {
+    pub fn band(&self, n: u8) -> u8 {
+        if n > 9 { 2 } else { 1 }
+    }
+}
+pub struct Rival;
+impl Rival {
+    pub fn band(&self, _: u8) -> u8 {
+        1
+    }
+}
+";
+
+fn method_finding(calls: &str) -> Result<Finding, String> {
+    finding(
+        METHOD_OWNER,
+        &format!(
+            "use band::{{Band, Rival}};\n#[test]\nfn sides() {{\n    let b = Band {{ low: 0 }};\n    let r = Rival;\n    let _ = &r;\n    {calls}\n}}\n"
+        ),
+    )
+}
+
+/// #22962: a method reads each call on one receiver, as a free function does.
+#[test]
+fn a_second_method_call_on_the_same_receiver_is_an_input_row() -> Result<(), String> {
+    for calls in [
+        "assert_eq!((b.band(10), b.band(9)), (2, 1));",
+        "assert_eq!((b.band(9), b.band(10)), (1, 2));",
+        "assert_eq!([b.band(20), b.band(10), b.band(9)], [2, 2, 1]);",
+        "assert_eq!(b.band(10), 2); assert_eq!(b.band(9), 1);",
+        "let x = b.band(10); let y = b.band(9); assert_eq!((x, y), (2, 1));",
+    ] {
+        let found = method_finding(calls)?;
+        assert_eq!(
+            found.class,
+            ripr::domain::ExposureClass::Exposed,
+            "{calls}: {found:#?}"
+        );
+        assert!(
+            found.activation.missing_discriminators.is_empty(),
+            "{calls}: {found:#?}"
+        );
+    }
+    Ok(())
+}
+
+/// The boundary input earns nothing where no assertion sees its result, and a
+/// call on another receiver is no input.
+#[test]
+fn a_second_method_call_that_shows_nothing_earns_no_credit() -> Result<(), String> {
+    for calls in [
+        "assert_eq!((b.band(10), b.band(8)), (2, 1));",
+        "assert_eq!((b.band(10), r.band(9)), (2, 1));",
+        "assert_eq!(b.band(10), 2); let _ = b.band(9);",
+        "let _ = b.band(9); assert_eq!(b.band(10), 2);",
+        "assert!(b.band(10) == 2 || b.band(9) == 1);",
+        "assert_eq!(b.band(b.band(9)), 1);",
+        "assert_eq!((b.band(10), b.band(b.band(9))), (2, 1));",
+    ] {
+        let found = method_finding(calls)?;
+        assert_ne!(
+            found.class,
+            ripr::domain::ExposureClass::Exposed,
+            "{calls}: {found:#?}"
+        );
+    }
+    Ok(())
+}

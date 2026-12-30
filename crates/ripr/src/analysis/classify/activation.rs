@@ -424,11 +424,13 @@ fn owner_name_call_text<'text>(
 /// so quoted or commented calls cannot contribute arguments; retain raw bytes
 /// for the existing argument reader. Nested calls are separate rows, not an
 /// evaluation of the outer argument. Identity remains the caller's authority.
-/// Associated owners keep their existing single-site reading: a repeated name
-/// alone does not establish that two receivers have the same type.
+/// A repeated name alone does not establish that two receivers have the same
+/// type, so a method's further calls count only on the same receiver (#22962).
 fn owner_call_argument_rows(text: &str, name: &str, free_owner: bool) -> Vec<Vec<String>> {
     if !free_owner {
-        return call_arguments(text, name).into_iter().collect();
+        let mut rows: Vec<_> = call_arguments(text, name).into_iter().collect();
+        rows.extend(further_method_call_rows(text, name));
+        return rows;
     }
     if name.is_empty() {
         return Vec::new();
@@ -15635,6 +15637,8 @@ mod moved_threshold;
 
 mod branch_agreement;
 mod mirrored_comparison;
+mod repeated_method_call;
+pub(in crate::analysis) use repeated_method_call::further_method_call_rows;
 
 #[cfg(test)]
 mod moved_threshold_tests;
