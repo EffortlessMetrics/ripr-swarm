@@ -37,7 +37,7 @@ fn metadata_command_remains_offline_locked_and_non_installing() -> Result<(), St
     let fixture = CaptureFixture::new()?;
     let output = std::fs::File::create(fixture.output()).map_err(|error| error.to_string())?;
     let root = fixture.root.join("workspace with spaces");
-    let command = metadata_command(&root, output);
+    let command = metadata_command(&root, None, output);
     assert_eq!(command.get_program(), OsStr::new("cargo"));
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
@@ -58,6 +58,196 @@ fn metadata_command_remains_offline_locked_and_non_installing() -> Result<(), St
         name == OsStr::new("RUSTUP_AUTO_INSTALL") && value == Some(OsStr::new("0"))
     }));
     // Inspect the actual command constructor without spawning Cargo.
+    let output = std::fs::File::create(fixture.output()).map_err(|error| error.to_string())?;
+    let narrowed = metadata_command(&root, Some("x86_64-unknown-linux-gnu"), output);
+    assert_eq!(
+        narrowed.get_args().collect::<Vec<_>>(),
+        command
+            .get_args()
+            .chain(["--filter-platform", "x86_64-unknown-linux-gnu"].map(OsStr::new))
+            .collect::<Vec<_>>(),
+        "narrowing adds the platform and keeps every other argument"
+    );
+    Ok(())
+}
+
+/// Every query the fallback makes, with a scripted answer for each.
+fn scripted_fallback(
+    every_platform: Result<Vec<u8>, MetadataProbeFailure>,
+    host: Option<&str>,
+    host_only: Result<Vec<u8>, MetadataProbeFailure>,
+) -> (Result<MetadataAnswer, MetadataProbeFailure>, Vec<String>) {
+    let asked = std::cell::RefCell::new(Vec::new());
+    let answer = metadata_with_host_fallback(
+        |platform| {
+            asked
+                .borrow_mut()
+                .push(platform.unwrap_or("every platform").to_string());
+            if platform.is_some() {
+                host_only.clone()
+            } else {
+                every_platform.clone()
+            }
+        },
+        || {
+            asked.borrow_mut().push("host".to_string());
+            host.map(str::to_string)
+        },
+    );
+    (answer, asked.into_inner())
+}
+
+#[test]
+fn metadata_falls_back_to_the_host_only_after_cargo_refuses() {
+    let refused = MetadataProbeFailure::UnsuccessfulExit(Some(101));
+    let full = || Ok(b"full".to_vec());
+    let narrow = || Ok(b"narrow".to_vec());
+    // The answer names the platform it was narrowed to, which is what the
+    // confirming probe asks for again.
+    let answer = |bytes: &[u8], platform: Option<&str>| {
+        Ok(MetadataAnswer {
+            bytes: bytes.to_vec(),
+            platform: platform.map(str::to_string),
+        })
+    };
+
+    // A package only another platform uses was never downloaded.
+    assert_eq!(
+        scripted_fallback(Err(refused), Some("host-triple"), narrow()),
+        (
+            answer(b"narrow", Some("host-triple")),
+            ["every platform", "host", "host-triple"]
+                .map(str::to_string)
+                .to_vec()
+        )
+    );
+    // A complete answer is never narrowed.
+    assert_eq!(
+        scripted_fallback(full(), Some("host-triple"), narrow()),
+        (answer(b"full", None), vec!["every platform".to_string()])
+    );
+    // No host, or a host query that fails too, keeps the first refusal.
+    assert_eq!(
+        scripted_fallback(Err(refused), None, narrow()).0,
+        Err(refused)
+    );
+    assert_eq!(
+        scripted_fallback(
+            Err(refused),
+            Some("host-triple"),
+            Err(MetadataProbeFailure::TimedOut)
+        )
+        .0,
+        Err(refused)
+    );
+    // Only Cargo's own refusal is worth a second question.
+    for failure in [
+        MetadataProbeFailure::ToolchainPathPin,
+        MetadataProbeFailure::TimedOut,
+        MetadataProbeFailure::OutputLimit,
+        MetadataProbeFailure::Launch(std::io::ErrorKind::NotFound),
+        MetadataProbeFailure::UnsuccessfulExit(None),
+    ] {
+        assert_eq!(
+            scripted_fallback(Err(failure), Some("host-triple"), narrow()),
+            (Err(failure), vec!["every platform".to_string()])
+        );
+    }
+}
+
+#[test]
+fn host_platform_reads_one_plain_triple() {
+    assert_eq!(
+        host_platform(b"cargo 1.95.0\nrelease: 1.95.0\nhost: x86_64-pc-windows-msvc\r\nos: x\n")
+            .as_deref(),
+        Some("x86_64-pc-windows-msvc")
+    );
+    for unusable in [
+        b"cargo 1.95.0\n".as_slice(),
+        b"host: \n",
+        b"host: --config\n",
+        b"host: a b\n",
+        b"host: \xff\n",
+    ] {
+        assert_eq!(host_platform(unusable), None);
+    }
+}
+
+/// Real Cargo, one package per platform family: the host answer leaves out the
+/// other family's package but still lists the owner's declaration of it, which
+/// is what the conditional-dependency refusal reads.
+#[test]
+fn host_metadata_keeps_declarations_for_other_platforms() -> Result<(), String> {
+    let fixture = CaptureFixture::new()?;
+    let root = fixture.root.join("workspace");
+    let foreign = if cfg!(windows) { "unix" } else { "windows" };
+    for (path, contents) in [
+        (
+            "Cargo.toml",
+            format!(
+                "[package]\nname = 'owner'\nversion = '0.0.0'\nedition = '2024'\n[workspace]\n\
+                 [target.'cfg({foreign})'.dependencies]\nforeign = {{ path = 'foreign' }}\n"
+            ),
+        ),
+        ("src/lib.rs", String::new()),
+        (
+            "foreign/Cargo.toml",
+            "[package]\nname = 'foreign'\nversion = '0.0.0'\nedition = '2024'\n".to_string(),
+        ),
+        ("foreign/src/lib.rs", String::new()),
+        (
+            "Cargo.lock",
+            "version = 4\n[[package]]\nname = 'foreign'\nversion = '0.0.0'\n\
+             [[package]]\nname = 'owner'\nversion = '0.0.0'\ndependencies = ['foreign']\n"
+                .to_string(),
+        ),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().ok_or("fixture path without parent")?)
+            .map_err(|error| error.to_string())?;
+        std::fs::write(path, contents).map_err(|error| error.to_string())?;
+    }
+    let version = cargo_probe(&root, |output| {
+        let mut command = cargo_command(&root, output);
+        command.arg("-vV");
+        command
+    })
+    .map_err(|failure| failure.to_string())?;
+    let host = host_platform(&version).ok_or("cargo -vV names no host")?;
+    let read = |platform: Option<&str>| -> Result<serde_json::Value, String> {
+        let bytes = cargo_probe(&root, |output| metadata_command(&root, platform, output))
+            .map_err(|failure| failure.to_string())?;
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+    };
+    // A path dependency stays a workspace member, so the owner's edge is what
+    // the platform filter removes.
+    let edges = |metadata: &serde_json::Value| {
+        metadata["resolve"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|node| node["deps"].as_array().into_iter().flatten())
+            .count()
+    };
+    let full = read(None)?;
+    let narrow = read(Some(&host))?;
+    assert_eq!((edges(&full), edges(&narrow)), (1, 0));
+    let declared = |metadata: &serde_json::Value| {
+        metadata["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|package| package["name"] == "owner")
+            .map(|package| package["dependencies"].clone())
+    };
+    assert_eq!(declared(&narrow), declared(&full));
+    assert_eq!(
+        declared(&narrow)
+            .ok_or("owner package missing")?
+            .pointer("/0/target")
+            .and_then(serde_json::Value::as_str),
+        Some(format!("cfg({foreign})").as_str())
+    );
     Ok(())
 }
 

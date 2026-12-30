@@ -22,6 +22,9 @@ archives for Linux and macOS on x86-64 and ARM64 and for Windows on x86-64.
 `.github/workflows/first-run-archive.yml` runs exactly these two snippets on
 hosted runners when explicitly dispatched and records the timings (#5311).
 
+Both snippets leave the downloaded archive and checksum file in the current
+directory; delete them afterwards, or run the snippet outside your checkout.
+
 Linux and macOS (Bash or zsh):
 
 <!-- prebuilt-snippet:unix -->
@@ -29,14 +32,19 @@ Linux and macOS (Bash or zsh):
 v=0.10.0; case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) t=x86_64-unknown-linux-gnu;; Linux-aarch64) t=aarch64-unknown-linux-gnu;;
   Darwin-x86_64) t=x86_64-apple-darwin;; Darwin-arm64) t=aarch64-apple-darwin;;
-  *) echo "no prebuilt archive for this platform; install with cargo install ripr or build from source" >&2; exit 1;; esac
+  *) echo "no prebuilt archive for this platform; install with cargo install ripr or build from source" >&2; t=unsupported;; esac
 f=ripr-server-v$v-$t.tar.gz
 b=https://github.com/EffortlessMetrics/ripr/releases/download/v$v
 curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
-  && mkdir ripr-bin && tar xzf $f -C ripr-bin \
+  && mkdir -p ripr-bin && tar xzf $f -C ripr-bin \
   && export PATH="$PWD/ripr-bin:$PATH"   # ripr-bin/ripr is now first on PATH for this shell
 ```
+
+The Linux 0.10.0 archives require glibc 2.39 or newer; `ldd --version` prints
+the host's glibc version. Ubuntu 22.04 ships glibc 2.35, so its loader rejects
+the archive with `GLIBC_2.39 not found`; on Linux hosts with older glibc,
+use `cargo install ripr` instead.
 
 Windows (PowerShell):
 
@@ -119,9 +127,23 @@ Python (the PyPI name is `ripr-rs`; `pip install ripr` installs an unrelated
 project):
 
 ```bash
-uv tool install ripr-rs     # or: pipx install ripr-rs
-ripr --version
+uv tool install ripr-rs
+"$(uv tool dir --bin)/ripr" --version
 ```
+
+Or with pipx:
+
+```bash
+pipx install ripr-rs
+"$(pipx environment --value PIPX_BIN_DIR)/ripr" --version
+```
+
+Both put the executable into a directory of their own, which may not be on your
+PATH, so a bare `ripr` can be missing or can be another program. Either keep
+the full path above for every command below (including the follow-up commands
+`ripr check` prints, which start with a bare `ripr`), or run
+`uv tool update-shell` (for pipx, `pipx ensurepath`) once and open a new shell;
+it does not change the current one.
 
 JavaScript or TypeScript, as a project dev dependency:
 
@@ -232,10 +254,10 @@ text current):
 
 ```text
   State: a test gap to inspect or repair
+  Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   Changed behavior: amount >= discount_threshold
   Missing check: amount == discount_threshold
   Related test (1 of 2 matched rows): tests/pricing.rs:4 below_threshold_has_no_discount (no test input reaches `amount == discount_threshold`)
-  Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
 ```
 
 Read the changed behavior, related test, and suggested next test. No findings
@@ -262,7 +284,13 @@ ripr check --format human-full
 ripr check --format json
 ```
 
-If `check` offers a finding but no `ripr repair` start, run
+For a coding agent, use `--format agent` for the short report, or
+`--format json-terse` for the same findings as `json` in a shorter form. On one
+real edit with two findings, `json` was 39 kB, `json-terse` 18 kB and `agent`
+under 1 kB. Both shorter forms can leave out an available `ripr repair` command,
+so look for it in the default output or in `json`.
+
+If the default `check` output offers a finding but no `ripr repair` start, run
 `ripr pilot --root .`: it ranks the whole repository differently and may name a
 supported repair that `check` did not.
 
@@ -318,7 +346,7 @@ example the JSON from `context`) keep stderr separate rather than `2>&1`.
 | oracle / assertion | What a test compares against; a weak oracle (for example `> 0`) reaches the code but does not notice the change. |
 | grip | How firmly tests hold a behavior, for example `weakly_gripped` or `strongly_gripped`. |
 | `probe:` ID | Names one finding in one diff. `explain` and `context` take it; `ripr repair` resolves it to its seam, then may refuse if that seam is not repair-eligible. |
-| edit cage | The repair attempt's rule: only new test functions inside the allowed test surface (for inline tests, the existing `#[cfg(test)] mod tests`) may be added; production code and existing tests stay unchanged. |
+| edit cage | The repair attempt's rule: only the test file the packet names may change. In Rust, only new test functions inside the allowed test surface (for inline tests, the existing `#[cfg(test)] mod tests`) may be added; production code and existing tests stay unchanged. A Python packet can name an existing test to strengthen instead. |
 | receipt | The static before/after evidence record from the after phase; not a test result. |
 
 **Schema-value mapping.** Human output uses plain words for the schema values:
@@ -364,6 +392,9 @@ On a clean checkout of the base branch, the diff against that base is empty.
 A plain human-format `ripr check` there analyzes the last commit instead
 (`--base HEAD~1`) when HEAD has a parent and that commit changes files, and
 prints `ripr: analyzed the last commit (--base HEAD~1)` on stderr.
+If that commit held nothing to check (docs, a version bump), the last line on
+stderr names the newest earlier commit that changed source and the
+`ripr check --base HEAD~N` command that checks it.
 Explicit `--base`, `--diff`, `--worktree` or `--scope` runs, output formats
 other than `human`, and `--output-dir` or `--write-artifact` runs keep the
 empty result. To analyze a saved patch,
@@ -480,7 +511,7 @@ Python analysis is `preview`: its evidence is advisory. No
 `ripr.toml` is needed. The CLI auto-enables the preview when the repository root
 has a Python marker (`pyproject.toml`, `setup.py`, `setup.cfg`,
 `requirements.txt`, `pytest.ini`, `tox.ini`, or `noxfile.py`) or Python source
-at the root or under `src/` or `tests/`. Work from a Python repository on a branch whose
+at the root or under `src/`, `tests/` or `test/`. Work from a Python repository on a branch whose
 change is committed: the repair start below refuses an uncommitted production
 change, and `check` prints the `git commit` to run when it sees one.
 To try it first on a small project with a known gap, use the
@@ -511,10 +542,12 @@ then a `ripr receipt write` command. Either route can move the same gap to
 `exposed`.
 
 If the preview is not enabled (no marker and no regular, non-generated Python
-source file at the root or under `src/` or `tests/`; a symlink does not count), `check` skips Python files and prints:
+source file at the root or under `src/`, `tests/` or `test/`; a symlink does not count), `check` skips Python files and prints:
 
 ```text
 Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
+
+ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, or Python source at the root or under `src/`, `tests/` or `test/`. It found none of these.
 
 To enable, add to ripr.toml:
 
@@ -602,7 +635,9 @@ characters) and your root.
    without a receipt, with two exceptions, so the focused test can run now.
    Python: interpreter and tool caches (`__pycache__/*.pyc`, `.pytest_cache`,
    `.mypy_cache`, `.ruff_cache`, `.hypothesis`, `htmlcov`, a root `.coverage`
-   or `coverage.xml`). TypeScript: Vitest's cache under a Git-ignored
+   or `coverage.xml`, and Git-ignored `.tox/<env>/log/*.log` step logs at the
+   root; creating or reinstalling an environment during the attempt, including
+   tox reinstalling your own package, still counts). TypeScript: Vitest's cache under a Git-ignored
    `node_modules/` (`node_modules/.vite`, `node_modules/.vitest-cache`), which
    is why `node_modules/` must already be ignored. Hold other JavaScript runners,
    and anything that writes elsewhere, until after `continue`.
@@ -633,9 +668,15 @@ related test, and missing assertion. Use the available focused-test actions to
 open the test or copy a brief for an agent. You write the test in your editor;
 ripr does not apply it.
 
-The development extension can start a supported attempt with
-`ripr: Start Current Repair`. A source-built extension needs a compatible
-server; do not assume an unreleased matching server is downloadable. Follow
+The development extension can start a supported Rust attempt from the Command
+Palette with `ripr: Start or Continue Repair`; run the same command again after
+your test edit. A start needs `ripr.diagnosticProfile` set to `full`, a
+committed production change and a finished `ripr: Refresh Full Analysis`. An
+attempt that follows a new-test proposal cannot be finished this way: run the
+`--test-result` command its start printed in a terminal.
+
+A source-built extension needs a compatible server; do not assume an unreleased
+matching server is downloadable. Follow
 [Editor extension](EDITOR_EXTENSION.md) and [Server provisioning](SERVER_PROVISIONING.md)
 for local builds and explicit server paths.
 
@@ -665,19 +706,28 @@ Review the generated files before committing them. `init` writes a `ripr.toml`
 beside the workflow. Its `[languages] enabled` list names the languages `init`
 detects: `python` or `typescript` for those projects, with `rust` first when the
 repository has Rust (for example `enabled = ["rust", "python"]`, or just
-`enabled = ["python"]` in a Python-only repository). Nothing detected keeps
+`enabled = ["python"]` in a Python-only repository). With no Rust, it also lists
+preview languages whose source files are present in layouts the project markers
+miss. Nothing detected keeps
 `["rust"]`. Once the file exists that list is
 authoritative: a preview language it does not name is no longer auto-enabled.
 Add a language you start using later. Marker-based detection applies
 whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
-settings keeps the detected languages. On a PR, read the summary comment it posts on the
-conversation (one comment, updated on every push; same-repository PRs only), then the job summary
-and the linked artifacts for the evidence and suggested test.
-The summary comment and the changed-line annotations list Rust findings. For
-changed Python, TypeScript or JavaScript files, read the job summary: it
-counts their findings and names the first one, and the full list is
-`ripr/pr/check.json` in the `ripr-reports` artifact (with code scanning on,
-each also appears as a code-scanning comment on its line).
+settings keeps the detected languages.
+
+On a PR, start with the job summary. The diff check's findings are in
+`ripr/pr/check.json` in the `ripr-reports` artifact.
+For eligible findings, the workflow adds changed-line annotations and, by
+default, updates one summary comment on the conversation. Fork and
+Dependabot PRs skip the comment.
+
+A PR that changes only Python, TypeScript or JavaScript can get both
+[annotations and a summary comment](CI.md#pr-test-guidance-annotations).
+If the PR also changes Rust production code, the annotations and comment
+show Rust findings. Use the job summary and artifact for the other
+languages. With code scanning enabled, SARIF can also add comments on
+changed lines.
+
 The generated workflow is non-blocking by default; a policy gate is a separate,
 explicit adoption decision. It also uploads SARIF to the Security tab; that needs
 code scanning (free on public repositories, GitHub Code Security on private
@@ -711,8 +761,8 @@ edit-target file has uncommitted changes. When pilot recommends a repair, run th
 `ripr agent repair ... --phase before` command it prints. That printed command
 is the advanced spelling of the ordinary start `ripr repair <seam-id>`; both
 begin the same before/edit/after attempt, and the ordinary start additionally
-prints the repair card for the seam. The card is long; the command to run next
-is on the `Next, after the test edit:` line, printed just before the card.
+prints a short repair brief for the seam. The command to run next is on the
+`Next, after the test edit:` line, printed just before the brief.
 The printed command carries pilot's seam ID, which names a code
 location across the repository. A `probe:...` ID printed by `ripr check`
 names a finding in one diff; `ripr repair` resolves it to its seam but may then
@@ -748,6 +798,14 @@ the test, it exits 3 (recoverable): the attempt stays `awaiting_edit`, and you
 can rerun it after the edit. Each premature run counts as one of the attempt's
 5 after-phase refusals, so edit the test first.
 It records the after snapshot and a receipt of static evidence movement.
+
+When no existing test reaches the changed function, the start may propose a new
+test file instead. The before phase then says the attempt "follows a new-test
+proposal", and its `Next, after the test edit:` line is a
+`ripr agent repair ... --phase after --test-result FILE` command, not
+`ripr continue`. It also prints the nightly `cargo test` command that produces
+the events and lists the fields FILE needs. Follow those lines as printed.
+
 Keep the test execution result separately: a static improvement is not proof
 that a test ran or that a mutant was caught.
 
@@ -850,10 +908,30 @@ change it. A step past its bound is terminated and reported as
 `timed out after <N> second(s)`; a value that is not a whole number is refused. It cannot be combined with `--check` or `--check-output`.
 The packet JSON (`selected.also_missing`) still carries every later step with
 its literal command. Commit your test first, because the
-committed diff does not include uncommitted edits. After a successful repair
-the final state `no actionable gap` is expected: the gap is already addressed.
-It also appears when no repairable PR-local gap was selected; read the printed
-`Reason:` line to tell which.
+committed diff does not include uncommitted edits.
+
+After a repair, delete the earlier run's `repo-exposure.json`,
+`gap-decision-ledger.json` and `gap-decision-ledger.md` in
+`target/ripr/reports`, and `target/ripr/review/comments.json`, before you run
+`first-pr` again. Keep `target/ripr/reports/agent-receipt.json`: it is the
+repair receipt to include in review. For Rust, `first-pr` reuses those
+artifacts without checking that they predate your edit, and repeats the old
+`top gap` (tracked in
+[#21572](https://github.com/EffortlessMetrics/ripr-swarm/issues/21572)). Once
+the artifacts are regenerated, a repaired Rust gap can end in the state
+`no actionable gap`. That state means the fresh selection found no repairable
+PR-local gap, which is also what a change with nothing to repair gives; it
+does not compare the result with the gap you repaired, and a repair can bring
+another gap to the top instead. Read the printed `Reason:` line, and judge the
+repair from its receipt.
+
+In a Python or TypeScript project with no Rust crate at its root, `first-pr`
+currently ends in `blocked artifact` whenever no repairable gap is selected,
+including after a successful repair. After a repair the printed reason in our
+runs was `source_corpus_provenance_unavailable`: `first-pr` cannot bind
+preview evidence to the workspace. A change with no findings instead says the
+ledger parsed but projected no records. Follow the printed reason and
+recovery, run the test you added, then confirm with `ripr check`.
 
 ## Troubleshooting
 

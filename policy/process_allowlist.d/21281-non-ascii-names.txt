@@ -1,0 +1,2 @@
+crates/ripr/tests/non_ascii_names.rs|Command::new|1|non-ascii-names|#21281: runs the built ripr binary's `check --format json` over temp copies of repository fixtures with one renamed name; no network or credential operation.
+crates/ripr/tests/non_ascii_names.rs|use std::process::Command|1|non-ascii-names|#21281: imports Command only for the bounded binary invocation described above.

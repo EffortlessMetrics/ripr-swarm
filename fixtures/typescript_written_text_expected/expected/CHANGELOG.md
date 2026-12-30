@@ -1,0 +1,14 @@
+# Golden Output Changes
+
+## Pending — typescript_written_text_expected (1)
+
+Reason:
+RIPR-SPEC-0243: changed text seen in the expected value (#21009)
+
+Command:
+`cargo xtask goldens bless typescript_written_text_expected --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

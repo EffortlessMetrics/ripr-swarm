@@ -1,8 +1,7 @@
 use crate::agent::loop_commands::{
     WORKFLOW_AFTER_SNAPSHOT_ARTIFACT, WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
     WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT, agent_seam_packets_command, agent_verify_command,
-    anchored_redirect_target, bound_root, check_repo_exposure_command, display_path,
-    root_path_display, shell_arg,
+    bound_root, check_repo_exposure_command, display_path, root_path_display,
 };
 use crate::analysis::canonical_gap::canonical_gap_identities;
 use crate::app::Mode;
@@ -11,7 +10,7 @@ use crate::app::agent_brief::{
     AgentBriefWorkingSetSource,
 };
 use crate::app::causal_projection::{CausalDeltaArtifact, insert_canonical_delta_fields};
-use crate::config::{RiprConfig, config_fingerprint};
+use crate::config::{RiprConfig, config_text_identity};
 use crate::output::agent_seam_packets;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,8 +19,6 @@ use std::path::Path;
 mod line_ranges;
 
 pub(crate) const AGENT_BRIEF_SCHEMA_VERSION: &str = "0.2";
-
-const WORKFLOW_DIR: &str = "target/ripr/workflow";
 
 /// Says which side of the diff the seam values describe. In a real-agent
 /// trial an agent read `arm_result: "450"`, doubted the change and pinned the
@@ -35,19 +32,20 @@ const WORKFLOW_DIR: &str = "target/ripr/workflow";
 /// inputs or all are expected values. Every byte is spent against the brief's
 /// ceiling (`agent_brief_states_workflow_commands_once`): the note says these
 /// three things and nothing else.
-pub(crate) const VALUE_BASIS_NOTE: &str = "`expression`/`arm_result`: changed code, so assert what it does now; an input the change left alone keeps its value. `candidate_values`: inputs or values to assert, not all of one kind.";
+pub(crate) const VALUE_BASIS_NOTE: &str = "`expression`/`arm_result`: changed code: assert what the change is meant to do (if the code does otherwise, report it); an input the change left alone keeps its value. `candidate_values`: inputs or values to assert, not all of one kind.";
 
 /// The note for every other brief that names a seam (#15361 review): after a
 /// comment-only or an unrelated change the repository fallback returns the
 /// source's existing value, and a seam asked for by its ID, or chosen for
 /// its owner, its test or its file, is not shown to be changed by the diff.
 /// Calling those values changed code would tell an agent to assert a change
-/// that is not there, so the note calls them the current source's behavior,
-/// which a test asserts as it finds it now, and counts a seam as changed
-/// code only where the brief itself says a changed line reaches it. That
-/// under-claims where such a seam sits on a changed line and never
-/// over-claims.
-pub(crate) const VALUE_BASIS_SOURCE_NOTE: &str = "`expression`/`arm_result`: current source behavior; a seam counts as changed code here only where its `why_now.reason` is `changed_line_intersects_seam`; assert what it does now. `candidate_values`: inputs or values to assert, not all of one kind.";
+/// that is not there, so the note calls them the current source's behavior
+/// and counts a seam as changed code only where the brief itself says a
+/// changed line reaches it. A brief that mixes a changed-line seam with
+/// others, or names a changed seam by its ID, prints this note too, so it
+/// asks for what the code is meant to do and for a report on a mismatch,
+/// like the changed-code note (#20247).
+pub(crate) const VALUE_BASIS_SOURCE_NOTE: &str = "`expression`/`arm_result`: current source behavior; a seam counts as changed code here only where its `why_now.reason` is `changed_line_intersects_seam`; assert what it is meant to do (if it does otherwise, report it). `candidate_values`: inputs or values to assert, not all of one kind.";
 
 #[derive(Clone, Copy)]
 enum WorkingSetEncoding {
@@ -138,32 +136,28 @@ fn agent_brief_value(
             .zip(brief_recommendations(&selection.top_seams))
             .map(|(entry, recommendation)| top_seam_json(entry, recommendation, config, causal_projection.as_ref()))
             .collect::<Vec<_>>(),
+        // Each command is one plain command with one redirect, as in the
+        // seam packet's `next` block (#4330, #20656): a `mkdir -p &&` prefix
+        // does not run on cmd.exe or PowerShell. The redirect creates no
+        // directory, so the CLI adapter creates `target/ripr/workflow` before
+        // rendering; this renderer creates no directory.
         "next": {
-            "inspect_packet": prepare_workflow_command(
+            "inspect_packet": agent_seam_packets_command(
                 &command_root,
-                agent_seam_packets_command(
-                    &command_root,
-                    mode.as_str(),
-                    WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
-                ),
+                mode.as_str(),
+                WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
             ),
             // #13673: the snapshot and verify commands are identical for every
             // seam, so they are stated once here instead of per top seam.
-            "before_snapshot_command": prepare_workflow_command(
+            "before_snapshot_command": check_repo_exposure_command(
                 &command_root,
-                check_repo_exposure_command(
-                    &command_root,
-                    mode.as_str(),
-                    WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT,
-                ),
+                mode.as_str(),
+                WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT,
             ),
-            "after_snapshot_command": prepare_workflow_command(
+            "after_snapshot_command": check_repo_exposure_command(
                 &command_root,
-                check_repo_exposure_command(
-                    &command_root,
-                    mode.as_str(),
-                    WORKFLOW_AFTER_SNAPSHOT_ARTIFACT,
-                ),
+                mode.as_str(),
+                WORKFLOW_AFTER_SNAPSHOT_ARTIFACT,
             ),
             "verify_after_edit": agent_verify_command(
                 &command_root,
@@ -221,7 +215,7 @@ fn config_json(config: &RiprConfig) -> Value {
     json!({
         "state": if config.source_path().is_some() { "loaded" } else { "missing" },
         "path": config.source_path().map(display_path),
-        "fingerprint": config.source_text().map(config_fingerprint),
+        "fingerprint": config.source_text().map(config_text_identity),
     })
 }
 
@@ -414,15 +408,6 @@ fn verification_json(recommended_name: &str) -> Value {
         "suggested_test_command": (recommended_name != "not_applicable")
             .then(|| format!("cargo test {recommended_name}")),
     })
-}
-
-/// Each artifact command may be pasted first in a fresh checkout. Bind its
-/// directory preparation to the same selected root as the shell redirect.
-fn prepare_workflow_command(root: &str, command: String) -> String {
-    format!(
-        "mkdir -p {} && {command}",
-        shell_arg(&anchored_redirect_target(root, WORKFLOW_DIR)),
-    )
 }
 
 fn display_text_path(path: &str) -> String {
