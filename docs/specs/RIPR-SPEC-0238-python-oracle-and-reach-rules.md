@@ -3087,11 +3087,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     that body, before any `yield`, calls `pytest.skip(...)`,
     `self.skipTest(...)` or `pytest.importorskip(...)` of a module that is
     not always present. The finding is `static_unknown` with
-    `test_activation_unresolved`. A top-level statement that calls a helper of
-    the same file which skips in this way counts as the skip (#22845), and so
-    does a `setUp` or `setup_method` style hook inherited from a class of the
-    file. A skip under an `if`, in a `try`, in a generator, or in a helper or
-    base class of another file, and a fixture
+    `test_activation_unresolved`. A skip under an `if`, in a `try` or in a helper
+    the setup code calls, a hook inherited from a base class, and a fixture
     the test does not run under control nothing. A test inherited from a mixin
     in another module is read under the module that collects it: the setup
     code of the module that writes the body does not run for it.
@@ -3111,6 +3108,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     control nothing.
     `pytest.xfail(...)` in setup code counts like a skip (#18278): it raises
     before the test body runs.
+    Two skips outside the setup code itself do count (#22845): one in a helper
+    of the same file that a top-level statement of the setup code calls, and one
+    in a `setUp` or `setup_method` style hook inherited from a class of the file.
+    A generator, a helper that skips only under an `if` or in a `try`, and a
+    helper or base class of another file still control nothing.
     A hook counts only for the tests it runs before (#21955): `setup_function`
     for tests outside a class, `setUp` and `setUpClass` in no class that
     pytest runs by itself (`class TestA:` without a base), and `asyncSetUp` and
