@@ -1,0 +1,10 @@
+# The Python fact store keeps module-wide test facts once per file (#20855).
+[[extend]]
+id = "RIPR-SPEC-0366"
+tests = [
+  "crates/ripr/src/analysis/language/python/fact_store/tests.rs::module_wide_test_facts_are_stored_once_per_file",
+  "crates/ripr/src/analysis/language/python/fact_store/tests.rs::stored_bytes_grow_with_the_file_and_not_with_its_square",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/fact_store.rs",
+]

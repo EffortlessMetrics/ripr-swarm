@@ -208,8 +208,11 @@ impl OwnerFold {
         }
     }
 
-    /// This fold also evaluating a bare call to one of `helpers` (#18353).
+    /// This fold also evaluating a bare call to one of `helpers` (#18353),
+    /// and the owner's calls of itself through this version's own text when
+    /// they ask for it (#20229).
     pub(super) fn with_helpers(self, helpers: FoldHelpers) -> Self {
+        let helpers = helpers.for_version(&self.text);
         Self { helpers, ..self }
     }
 
@@ -232,6 +235,9 @@ impl OwnerFold {
             _ => return None,
         }
         values.extend_from_slice(arguments);
+        if let Some(own) = self.helpers.self_calls() {
+            own.restart();
+        }
         if let Some(value) = fold_function_value_with_helpers(
             &self.text,
             &values,
@@ -494,7 +500,7 @@ fn record_literal_fields(
 }
 
 /// `text` with each range replaced; `None` when two ranges overlap.
-fn apply_edits(text: &str, mut edits: Vec<(TextRange, String)>) -> Option<String> {
+pub(super) fn apply_edits(text: &str, mut edits: Vec<(TextRange, String)>) -> Option<String> {
     edits.sort_by_key(|(range, _)| range.start());
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;

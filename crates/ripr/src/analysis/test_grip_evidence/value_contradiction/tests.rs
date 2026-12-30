@@ -84,6 +84,30 @@ fn wrongval_assertion_of_the_mutants_value_is_contradicted() -> Result<(), Strin
     Ok(())
 }
 
+#[test]
+fn a_quoted_parenthesis_does_not_end_the_call_operand() {
+    assert_eq!(
+        owner_call_arguments("over(')', 10)", "over"),
+        Some(vec!["')'".to_string(), "10".to_string()])
+    );
+    assert_eq!(
+        owner_call_arguments(r##"over(r#"a,b"#, 10)"##, "over"),
+        Some(vec!["r#\"a,b\"#".to_string(), "10".to_string()])
+    );
+}
+
+#[test]
+fn a_quoted_parenthesis_cannot_hide_a_trailing_expression() {
+    for operand in [
+        "over('(', 10) + other(')')",
+        r#"over("(", 10) + other(")")"#,
+        "over(10).abs()",
+        "other::over(10)",
+    ] {
+        assert_eq!(owner_call_arguments(operand, "over"), None, "{operand}");
+    }
+}
+
 /// #15277 review: a turbofish call is the same owner call, so a wrong
 /// literal through it is contradicted, not left not evaluable (which
 /// kept a statically wrong pin at full strength).
@@ -2180,6 +2204,8 @@ fn an_expected_integer_neither_version_returns_is_recognized() -> Result<(), Str
     assert!(read.expected_matches_neither_version("owner(6)", "999"));
     assert!(!read.expected_matches_neither_version("owner(6)", "5_000"));
     assert!(!read.expected_matches_neither_version("owner(6)", "6_400"));
+    assert!(read.expected_matches_neither_version("owner(6)", "3_000_000_000"));
+    assert!(read.expected_matches_neither_version("owner(6)", "3_000_000_000u64"));
     // An expected operand or a call the fold does not read says nothing.
     assert!(!read.expected_matches_neither_version("owner(6)", "CAP"));
     assert!(!read.expected_matches_neither_version("owner(n)", "999"));
@@ -2211,6 +2237,30 @@ fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
     assert!(plain.refuses_call("owner(0)"));
     assert!(!plain.refuses_call("owner(6)"));
     assert!(!plain.refuses_call("owner(n)"));
+    assert!(plain.expected_matches_neither_version("owner(6)", "999"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "5_000"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "6_400"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "CAP"));
+    assert!(!plain.expected_matches_neither_version("owner(n)", "999"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "18_446_744_073_709_556_616u64",));
+    assert!(plain.expected_matches_neither_version("owner(6)", "3_000_000_000"));
+    assert!(plain.expected_matches_neither_version("owner(6)", "3_000_000_000u64"));
+    // A compound operand is read when each literal in it fits, and not when
+    // one may wrap to a value a version returns.
+    assert!(plain.expected_matches_neither_version("owner(6)", "5_001u64.min(7_000u64)"));
+    assert!(!plain.expected_matches_neither_version(
+        "owner(6)",
+        "5_001u64.min(18_446_744_073_709_556_616u64)",
+    ));
+    // Two signs around the least `i128` are not read, and do not overflow.
+    assert!(!plain.expected_matches_neither_version(
+        "owner(6)",
+        "-(-170141183460469231731687303715884105728)",
+    ));
+    assert_eq!(
+        integer_literal_magnitude("--170141183460469231731687303715884105728"),
+        None
+    );
     Ok(())
 }
 

@@ -420,9 +420,36 @@ fn takes_self(function: &str) -> bool {
         .is_some()
 }
 
+/// Whether `test` calls `name` or hands it to a call: `name()`, `retry(name)`
+/// and `assert!(name())` do, `let _ = &name;` and `drop(name)` do not.
+fn is_called_or_passed(test: &ast::Fn, name: &str) -> bool {
+    test.syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.text() == name)
+        .any(|token| {
+            token
+                .parent_ancestors()
+                .take_while(|node| {
+                    node != test.syntax()
+                        && !ast::LetStmt::can_cast(node.kind())
+                        && !ast::ExprStmt::can_cast(node.kind())
+                })
+                .any(|node| match ast::CallExpr::cast(node.clone()) {
+                    Some(call) => call.expr().is_none_or(
+                        |callee| !matches!(callee.syntax().text(), text if text == "drop"),
+                    ),
+                    None => {
+                        ast::MethodCallExpr::can_cast(node.kind())
+                            || ast::MacroCall::can_cast(node.kind())
+                    }
+                })
+        })
+}
+
 /// Whether the code at `at` in a test's `body` runs with the test. A closure,
-/// an `async` block or a function in the body runs only when something names
-/// it: `let unused = || f(5);` calls nothing. `None` when the body is not read.
+/// an `async` block or a function in the body runs only when something calls it
+/// or passes it on: `let unused = || f(5);` calls nothing. `None` when the body is not read.
 fn runs_in_the_test(body: &str, at: usize) -> Option<bool> {
     let parse = parse_clean_source_file_memoized(body)?;
     let tree = parse.tree();
@@ -431,7 +458,7 @@ fn runs_in_the_test(body: &str, at: usize) -> Option<bool> {
         .syntax()
         .token_at_offset(TextSize::try_from(at).ok()?)
         .right_biased()?;
-    let named_again = |name: ast::Name| code_name_tokens(body, name.text()) > 1;
+    let used = |name: ast::Name| is_called_or_passed(&test, name.text());
     let held = token
         .parent_ancestors()
         .take_while(|node| node != test.syntax());
@@ -440,7 +467,7 @@ fn runs_in_the_test(body: &str, at: usize) -> Option<bool> {
             return Some(false);
         }
         if let Some(function) = ast::Fn::cast(node.clone()) {
-            if !named_again(function.name()?) {
+            if !used(function.name()?) {
                 return Some(false);
             }
             continue;
@@ -460,7 +487,7 @@ fn runs_in_the_test(body: &str, at: usize) -> Option<bool> {
         }
         if let Some(binding) = ast::LetStmt::cast(around) {
             let called = match binding.pat()? {
-                ast::Pat::IdentPat(pattern) => named_again(pattern.name()?),
+                ast::Pat::IdentPat(pattern) => used(pattern.name()?),
                 _ => false,
             };
             if !called {
