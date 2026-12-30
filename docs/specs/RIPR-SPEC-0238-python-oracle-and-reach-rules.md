@@ -1764,6 +1764,19 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
 `opaque_wrapper_*` and `value_preserving_wrapper_*` classify tests and the
 `wrapped_call` unit table.
 
+A whole-dict `==` on a changed dict-literal return also credits nothing when
+the compared dict no longer holds the owner's value under a changed key
+(#21905): a local bound to the result that the test writes or drops there
+before the assertion (`r["size"] = 6`, `del r["size"]`,
+`r.pop("size")`, `r.update(size=6)`, `r.update({"size": 6})`), or a compared
+operand that puts its own value there (`{**f(2), "size": 6}`,
+`f(2) | {"size": 6}`, `dict(f(2), size=6)`) or leaves the key out
+(`{k: v for k, v in f(2).items() if k != "size"}` or `k not in (...)`).
+An augmented write (`r["size"] += 1`) still reads the owner's value.
+Writing or dropping a key that did not change, a write after the assertion, and
+a key spelled before the `**` unpacking keep the earlier reading. The rule only
+withholds. Pinned by the `key_overridden` unit table.
+
 9. **A method owner's class token is not identity alone.** For a method
    or class-method owner, the class name in the assertion does not
    credit the identity branch. Such an owner credits `direct` only

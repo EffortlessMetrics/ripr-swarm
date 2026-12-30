@@ -1,0 +1,223 @@
+//! #21905: a whole-dict comparison whose compared dict no longer holds the
+//! owner's value for the changed key.
+//!
+//! `info` changes the value it returns under `"size"`. A test that writes its
+//! own value there or drops the key before it compares (`r["size"] = 6`,
+//! `r.update(size=6)`, `r.pop("size")`, `{**info(2), "size": 6}`,
+//! `info(2) | {"size": 6}`, `dict(info(2), size=6)`, a comprehension that
+//! leaves `"size"` out) passes whatever the changed line returns. The
+//! comparison then does not observe the changed element, as one that reads only
+//! a sibling key does not.
+//!
+//! Withholding only: a shape that is not read keeps the earlier reading.
+//! Writing or dropping a key that did not change keeps the credit.
+
+use super::super::PythonTest;
+use super::super::source_facts::parse_module_result;
+use super::dedent_python;
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+use std::path::Path;
+
+/// Whether the assertion at file line `line` of `test`, or `assertion` when
+/// that line is not found, compares a dict in which a changed key no longer
+/// holds the owner's value.
+pub(super) fn changed_key_overridden(
+    assertion: &str,
+    line: Option<usize>,
+    test: Option<&PythonTest>,
+    changed_keys: &[String],
+) -> bool {
+    if let (Some(line), Some(test)) = (line, test)
+        && let Some(hidden) = hidden_in_test(test, line, changed_keys)
+    {
+        return hidden;
+    }
+    let text = assertion.trim();
+    let text = text.strip_prefix("assert ").unwrap_or(text);
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), text) else {
+        return false;
+    };
+    match module.body.as_slice() {
+        [Stmt::Expr(statement)] => compared_operands(&statement.value)
+            .iter()
+            .any(|operand| hides_inline(operand, changed_keys)),
+        _ => false,
+    }
+}
+
+/// [`changed_key_overridden`] read from the test's own statements: `None`
+/// when no top-level `assert` starts on `line`.
+fn hidden_in_test(test: &PythonTest, line: usize, changed_keys: &[String]) -> Option<bool> {
+    let source = dedent_python(&test.body_text);
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<python-test-body>"), &source)
+    else {
+        return None;
+    };
+    let body = match module.body.as_slice() {
+        [Stmt::FunctionDef(function)] => &function.body,
+        [Stmt::AsyncFunctionDef(function)] => &function.body,
+        _ => return None,
+    };
+    let line_of = |statement: &Stmt| {
+        let at = usize::from(statement.range().start());
+        test.line
+            + source
+                .get(..at)
+                .map_or(0, |before| before.matches('\n').count())
+    };
+    let at = body
+        .iter()
+        .position(|statement| matches!(statement, Stmt::Assert(_)) && line_of(statement) == line)?;
+    let Stmt::Assert(assertion) = &body[at] else {
+        return None;
+    };
+    let operands = compared_operands(&assertion.test);
+    Some(operands.iter().any(|operand| {
+        hides_inline(operand, changed_keys)
+            || match operand {
+                Expr::Name(name) => body[..at]
+                    .iter()
+                    .any(|statement| overrides_key(statement, name.id.as_str(), changed_keys)),
+                _ => false,
+            }
+    }))
+}
+
+/// Both sides of a lone `==`.
+fn compared_operands(test: &Expr) -> Vec<&Expr> {
+    match test {
+        Expr::Compare(compare)
+            if matches!(compare.ops.as_slice(), [ast::CmpOp::Eq])
+                && compare.comparators.len() == 1 =>
+        {
+            vec![compare.left.as_ref(), &compare.comparators[0]]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn is_changed_key(expr: &Expr, changed_keys: &[String]) -> bool {
+    matches!(expr, Expr::Constant(constant)
+        if matches!(&constant.value, Constant::Str(key) if changed_keys.iter().any(|changed| changed == key)))
+}
+
+/// Whether `expr` itself puts its own value under a changed key, or leaves the
+/// key out, of a dict it builds from another.
+fn hides_inline(expr: &Expr, changed_keys: &[String]) -> bool {
+    match expr {
+        // `{**info(2), "size": 6}`: a key after the unpacking wins.
+        Expr::Dict(dict) => {
+            let unpacked = dict.keys.iter().position(Option::is_none);
+            unpacked.is_some_and(|first| {
+                dict.keys[first..]
+                    .iter()
+                    .flatten()
+                    .any(|key| is_changed_key(key, changed_keys))
+            })
+        }
+        // `info(2) | {"size": 6}`
+        Expr::BinOp(binary) if matches!(binary.op, ast::Operator::BitOr) => {
+            matches!(binary.right.as_ref(), Expr::Dict(dict)
+                if dict.keys.iter().flatten().any(|key| is_changed_key(key, changed_keys)))
+        }
+        // `dict(info(2), size=6)`
+        Expr::Call(call) => {
+            matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "dict")
+                && call.args.len() == 1
+                && call.keywords.iter().any(|keyword| {
+                    keyword
+                        .arg
+                        .as_ref()
+                        .is_some_and(|arg| changed_keys.iter().any(|key| key == arg.as_str()))
+                })
+        }
+        // `{k: v for k, v in info(2).items() if k != "size"}`
+        Expr::DictComp(comprehension) => comprehension.generators.iter().any(|generator| {
+            let key = match &generator.target {
+                Expr::Tuple(tuple) => match tuple.elts.first() {
+                    Some(Expr::Name(name)) => name.id.as_str(),
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            generator
+                .ifs
+                .iter()
+                .any(|condition| excludes_key(condition, key, changed_keys))
+        }),
+        _ => false,
+    }
+}
+
+/// `k != "size"` or `k not in ("size", ..)` with `k` the comprehension's key.
+fn excludes_key(condition: &Expr, key: &str, changed_keys: &[String]) -> bool {
+    let Expr::Compare(compare) = condition else {
+        return false;
+    };
+    let ([op], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice()) else {
+        return false;
+    };
+    if !matches!(compare.left.as_ref(), Expr::Name(name) if name.id.as_str() == key) {
+        return false;
+    }
+    match op {
+        ast::CmpOp::NotEq => is_changed_key(right, changed_keys),
+        ast::CmpOp::NotIn => match right {
+            Expr::Tuple(ast::ExprTuple { elts, .. })
+            | Expr::List(ast::ExprList { elts, .. })
+            | Expr::Set(ast::ExprSet { elts, .. }) => elts
+                .iter()
+                .any(|element| is_changed_key(element, changed_keys)),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `statement` writes or drops a changed key of the dict `local`:
+/// `r["size"] = ..`, `del r["size"]`, `r.pop("size")`, `r.update(size=..)`,
+/// `r.update({"size": ..})`.
+fn overrides_key(statement: &Stmt, local: &str, changed_keys: &[String]) -> bool {
+    let subscripts_key = |target: &Expr| {
+        matches!(target, Expr::Subscript(subscript)
+            if matches!(subscript.value.as_ref(), Expr::Name(name) if name.id.as_str() == local)
+                && is_changed_key(&subscript.slice, changed_keys))
+    };
+    match statement {
+        Stmt::Assign(assign) => assign.targets.iter().any(subscripts_key),
+        Stmt::Delete(delete) => delete.targets.iter().any(subscripts_key),
+        Stmt::Expr(statement) => {
+            let Expr::Call(call) = statement.value.as_ref() else {
+                return false;
+            };
+            let Expr::Attribute(attribute) = call.func.as_ref() else {
+                return false;
+            };
+            if !matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == local) {
+                return false;
+            }
+            match attribute.attr.as_str() {
+                "pop" => call
+                    .args
+                    .first()
+                    .is_some_and(|key| is_changed_key(key, changed_keys)),
+                "update" => {
+                    call.keywords.iter().any(|keyword| {
+                        keyword
+                            .arg
+                            .as_ref()
+                            .is_some_and(|arg| changed_keys.iter().any(|key| key == arg.as_str()))
+                    }) || call.args.first().is_some_and(|argument| {
+                        matches!(argument, Expr::Dict(dict)
+                            if dict.keys.iter().flatten().any(|key| is_changed_key(key, changed_keys)))
+                    })
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;
