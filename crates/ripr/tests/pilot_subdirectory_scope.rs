@@ -1297,6 +1297,8 @@ fn pilot_that_analyzed_no_code_is_not_a_clean_result() -> Result<(), String> {
 /// #21095: a blocked `ripr check` route must not hide pilot's other reasons.
 /// With Rust left out of `[languages]` and no Git repository, status gives
 /// both steps; inside a repository only the language step is left of the two.
+/// Another language can only be the one listed where the build has one (#20634).
+#[cfg(feature = "lang-python")]
 #[test]
 fn status_outside_git_still_says_rust_is_switched_off() -> Result<(), String> {
     let repo = Repo {
