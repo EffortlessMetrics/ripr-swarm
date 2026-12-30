@@ -1869,6 +1869,208 @@ fn a_bound_exception_compared_by_value_pins_the_error() -> Result<(), String> {
     Ok(())
 }
 
+/// #20586: the read of the raised error is kept in a local first.
+#[test]
+fn a_raised_error_kept_in_a_local_and_compared_pins_the_error() -> Result<(), String> {
+    for body in [
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message\n    assert \"'empty'\" == message, \"text\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    error = exc.value\n    assert str(error) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    error = exc.value\n    assert error.args == (\"empty\",)\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    text = exc.value.args[0]\n    assert isinstance(text, str) and text == \"empty\"\n",
+        "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with self.assertRaises(KeyError) as cm:\n            parse(\"\")\n        message = str(cm.exception)\n        self.assertEqual(message, \"'empty'\")\n",
+    ] {
+        assert_eq!(message_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    // A coarser read, a rebound local, a changed error or a comparison with
+    // the error itself does not pin the message.
+    for body in [
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert \"e\" in message\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert len(message) == 7\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    message = \"'empty'\"\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    for message in [\"'empty'\"]:\n        pass\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message == str(exc.value)\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    other = str(exc.value)\n    assert message == other\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)[:0]\n    assert message + \"'empty'\" == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    error = exc.value\n    error.args = (\"empty\",)\n    assert error.args == (\"empty\",)\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    error = exc.value\n    error.__init__(\"empty\")\n    assert str(error) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message, error = str(exc.value), \"'empty'\"\n    assert error == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    exc = other\n    message = str(exc.value)\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    message = \"'empty'\"\n    with pytest.raises(KeyError):\n        parse(\"\")\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n        message = str(exc.value)\n    message = \"'empty'\"\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    if False:\n        message = str(exc.value)\n        assert message == \"'empty'\"\n",
+        // Another call, or an operand that is not a literal.
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    pytest.skip(\"later\")\n    assert message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert pytest.xfail(\"later\") or message == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message == ANY\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = str(exc.value)\n    assert message == parse_message(\"\")\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    str = lambda error: \"'empty'\"\n    message = str(exc.value)\n    assert message == \"'empty'\"\n",
+    ] {
+        assert_ne!(message_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    Ok(())
+}
+
+/// #21947: the class of `raise ValueError(<old>)` changed to `<new>`, in a
+/// function that raises `"neg"` too, under `check` after the `with`.
+fn local_error_class(
+    old: &str,
+    new: &str,
+    before: &str,
+    check: &str,
+) -> Result<ExposureClass, String> {
+    classify_with_owner_source(
+        &format!(
+            "def f(x):\n    if x > 9:\n        raise ValueError({new})\n    if x < 0:\n        raise ValueError(\"neg\")\n    return x\n"
+        ),
+        3,
+        &format!("        raise ValueError({old})"),
+        &format!(
+            "import enum\nimport pytest\nfrom textwrap import dedent\n\nfrom src.shop import f\n\n\n{before}def test_f():\n    with pytest.raises(ValueError) as caught:\n        f(10)\n    {check}\n"
+        ),
+    )
+}
+
+#[test]
+fn a_local_read_of_the_error_pins_only_the_part_that_changed() -> Result<(), String> {
+    for (old, new, check) in [
+        // The unchanged first argument.
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args[0] == 404",
+        ),
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "code = caught.value.args[0]\n    assert code == 404",
+        ),
+        // The text of the function's other raise.
+        (
+            "\"bad\"",
+            "\"wrong\"",
+            "text = str(caught.value)\n    assert text == \"neg\"",
+        ),
+        // The literal run that did not change.
+        (
+            "f\"{x} bad\"",
+            "f\"{x}  bad\"",
+            "text = str(caught.value)\n    assert text == \"neg\"",
+        ),
+    ] {
+        assert_ne!(
+            local_error_class(old, new, "", check)?,
+            ExposureClass::Exposed,
+            "{old} {check}"
+        );
+    }
+    for (old, new, check) in [
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args[1] == \"bad\"",
+        ),
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args == (404, \"bad\")",
+        ),
+        // The second comparison is the one that pins.
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args[0] == 404\n    assert err.args[1] == \"bad\"",
+        ),
+        (
+            "\"bad\"",
+            "\"wrong\"",
+            "text = str(caught.value)\n    assert text == \"bad\"",
+        ),
+        (
+            "f\"bad {x}\"",
+            "f\"wrong {x}\"",
+            "text = str(caught.value)\n    assert text == \"bad 10\"",
+        ),
+    ] {
+        assert_eq!(
+            local_error_class(old, new, "", check)?,
+            ExposureClass::Exposed,
+            "{old} {check}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_expected_text_built_without_the_owner_pins_the_error() -> Result<(), String> {
+    let class =
+        |before: &str, check: &str| local_error_class("\"bad 1\"", "\"wrong 1\"", before, check);
+    let helper = "def text(value):\n    \"\"\"The text.\"\"\"\n    value = value.strip()\n    return dedent(value)\n\n\n";
+    for (before, check) in [
+        ("", "assert str(caught.value) == dedent(\"bad 1\")"),
+        (
+            "",
+            "expected = dedent(\"bad 1\")\n    assert str(caught.value) == expected",
+        ),
+        ("", "assert str(caught.value) == f\"bad {abs(-1)}\""),
+        ("", "assert str(caught.value) == f\"bad {min(1, 2)}\""),
+        (
+            "",
+            "code = Code.A\n    assert str(caught.value) == f\"bad {code.value}\"",
+        ),
+        (helper, "assert str(caught.value) == text(\"bad 1\")"),
+    ] {
+        assert_eq!(class(before, check)?, ExposureClass::Exposed, "{check}");
+    }
+    for (before, check) in [
+        // A helper that may run the owner, and one that is given a function.
+        (
+            "def text(value):\n    return again(value)\n\n\n",
+            "assert str(caught.value) == text(10)",
+        ),
+        (
+            "def text(run):\n    return run(10)\n\n\n",
+            "assert str(caught.value) == text(again)",
+        ),
+        (
+            "",
+            "with pytest.raises(ValueError) as other:\n        f(10)\n    assert str(caught.value) == str(other.value)",
+        ),
+    ] {
+        assert_ne!(class(before, check)?, ExposureClass::Exposed, "{check}");
+    }
+    Ok(())
+}
+
+/// #20586: the expected value may change with the error, or the comparison
+/// never runs.
+#[test]
+fn a_caught_error_compared_with_a_value_that_follows_it_pins_nothing() -> Result<(), String> {
+    for body in [
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert str(exc.value) == \"'{}'\".format(\"empty\")\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert str(exc.value) == str(KeyError(\"empty\"))\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    expected = str(KeyError(\"empty\"))\n    assert str(exc.value) == expected\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert exc.value.args[0] == Message.EMPTY.value\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    log(\"raised\")\n    assert str(exc.value) == \"'empty'\"\n",
+    ] {
+        assert_eq!(message_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    for body in [
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert str(exc.value) == parse_message(\"\")\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    expected = parse_message(\"\")\n    assert str(exc.value) == expected\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    with pytest.raises(KeyError) as other:\n        parse(\"\")\n    assert str(exc.value) == str(other.value)\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    pytest.skip(\"later\")\n    assert str(exc.value) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    pytest.xfail(\"later\")\n    assert str(exc.value) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    return\n    assert str(exc.value) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    str = lambda error: \"'empty'\"\n    assert str(exc.value) == \"'empty'\"\n",
+        "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with self.assertRaises(KeyError) as cm:\n            parse(\"\")\n        self.skipTest(\"later\")\n        self.assertEqual(str(cm.exception), \"'empty'\")\n",
+    ] {
+        assert_ne!(message_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    Ok(())
+}
+
 const QUOTE: &str = "FREE_SHIPPING_CENTS = 5000\n\n\ndef shipping_fee(subtotal_cents):\n    \"\"\"Orders at or above the threshold ship free.\"\"\"\n    if subtotal_cents >= FREE_SHIPPING_CENTS:\n        return 0\n    return 499\n\n\ndef handling_fee(subtotal_cents):\n    return subtotal_cents // 100\n\n\ndef quote(subtotal_cents):\n    return {\"total_cents\": subtotal_cents}\n";
 const QUOTE_OLD_SHIPPING: &str =
     "    return {\"total_cents\": subtotal_cents + shipping_fee(subtotal_cents)}";
@@ -3651,6 +3853,179 @@ fn a_rebound_constructor_receiver_gets_no_constructor_rows() -> Result<(), Strin
         )?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{source}");
     }
+    Ok(())
+}
+
+/// #21868: a store the changed check never reads (the checked parameter's own
+/// store after the check, a lock or a list beside it) leaves the call's
+/// argument as the check's input, so a call on the boundary is credited and a
+/// test without one is not.
+#[test]
+fn a_constructor_check_before_its_store_reads_the_call_argument() -> Result<(), String> {
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let raised = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n\n\ndef test_kept():\n    assert Config(retries=2).retries == 2\n";
+    let at = format!("{raised}\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n");
+    let class = |before: &str, read: &str, after: &str| {
+        format!(
+            "class Config:\n    def __init__(self, retries=3):\n{before}        if {read} <= 0:\n            raise ValueError(\"retries must be non-negative\")\n{after}"
+        )
+    };
+    let grade = |before: &str, read: &str, after: &str, tests: &str| {
+        let source = class(before, read, after);
+        classify_finding_with_source(
+            &source,
+            3 + before.lines().count(),
+            &format!("        if {read} < 0:"),
+            &test_module(imports, tests),
+            false,
+            Some(&source),
+        )
+        .map(|finding| (finding.class, source))
+    };
+    let store = "        self.retries = retries\n";
+    let typed = "        self.retries: int = retries\n";
+    let list = "        self.items = []\n";
+    let list_then_store = format!("{list}{store}");
+    let store_then_list = format!("{store}{list}");
+    for (before, read, after) in [
+        ("", "retries", store),
+        ("", "retries", typed),
+        (list, "retries", store),
+        (store, "retries", list),
+        (list_then_store.as_str(), "self.retries", ""),
+        (store_then_list.as_str(), "self.retries", ""),
+    ] {
+        let (credited, source) = grade(before, read, after, &at)?;
+        assert_eq!(credited, ExposureClass::Exposed, "{source}");
+        let (missed, _) = grade(before, read, after, raised)?;
+        assert_eq!(missed, ExposureClass::WeaklyExposed, "{source}");
+    }
+    // Deliberately cautious: some of these tests do catch the edit when run,
+    // but the reader cannot tell, so none is credited.
+    // The check reads something the call did not pass: a value computed from
+    // it, a class default, or a field another store or call may have written.
+    for (before, read, after) in [
+        ("        self.limit = retries - 1\n", "self.limit", store),
+        (
+            list,
+            "self.retries",
+            "        self.retries = retries\n\n    retries = 3\n",
+        ),
+        (
+            "        self.retries = retries\n        self.items = []\n        self.retries = retries - 1\n",
+            "self.retries",
+            "",
+        ),
+        // A stored flag read on another line than the changed one, spelled
+        // out or as a lambda's default.
+        (
+            "        self.strict = bool(retries)\n        on = lambda flag=self.strict: flag\n        if on():\n            pass\n",
+            "retries",
+            store,
+        ),
+        // A stored value an `except` clause names.
+        (
+            "        self.kind = ValueError\n        try:\n            pass\n        except self.kind:\n            pass\n",
+            "retries",
+            store,
+        ),
+        // Another operand may decide the check for the call on the boundary.
+        ("", "retries is not None and retries", store),
+        ("", "retries == 9 or retries", store),
+        (
+            "        if retries == 9 and retries > 8:\n            pass\n",
+            "retries",
+            store,
+        ),
+        // A check the call on the boundary may not get to.
+        (
+            "        if retries is None:\n            if retries < 9:\n                pass\n",
+            "retries",
+            store,
+        ),
+        (
+            "        if retries is None:\n            return\n",
+            "retries",
+            store,
+        ),
+        // A comparison whose result the test on the boundary may not look at.
+        (
+            "        self.kind = \"a\" if retries < 9 else \"b\"\n",
+            "retries",
+            store,
+        ),
+        (
+            "        def reset():\n            self.retries = 7\n",
+            "retries",
+            store,
+        ),
+        // A call, a subscript or `in` in the check itself.
+        ("", "int(retries)", store),
+        ("", "[retries][0]", store),
+        (
+            "        self.strict = False\n        if self.strict:\n            pass\n",
+            "retries",
+            store,
+        ),
+        // A local computed from an input a store may have changed.
+        ("        size = retries\n", "size", store),
+        (
+            "        size = retries\n        self.first = size\n",
+            "size",
+            store,
+        ),
+        (
+            "        self.retries = retries\n        self.items = register(self)\n",
+            "self.retries",
+            "",
+        ),
+    ] {
+        let (class, source) = grade(before, read, after, &at)?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{source}");
+    }
+    // The old line decides too: a test at the new value of these edits may
+    // pass before and after them.
+    let raised_at_one = "def test_one():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=1)\n\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n";
+    let equal = |before: &str, old: &str, new: &str, tests: &str| {
+        let source = class(before, "retries", store).replace("if retries <= 0:", new);
+        classify_finding_with_source(
+            &source,
+            3 + before.lines().count(),
+            &format!("        {old}"),
+            &test_module(imports, tests),
+            false,
+            Some(&source),
+        )
+        .map(|finding| finding.class)
+    };
+    let size = "        self.size = abs(retries)\n";
+    for (before, old) in [
+        ("", "if not retries == 0:"),
+        ("", "elif retries == 0:"),
+        ("", "if retries == 0 and retries:"),
+        // A field the new body stores but never reads, and a class default
+        // read before the store.
+        (size, "if self.size == 1:"),
+        ("", "if self.retries == 5:"),
+    ] {
+        let class = equal(before, old, "if retries == 1:", raised_at_one)?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{old}");
+    }
+    let plain = equal("", "if retries == 0:", "if retries == 1:", raised_at_one)?;
+    assert_eq!(plain, ExposureClass::Exposed);
+    // A word inside a literal is not an operator.
+    let quoted = raised_at_one
+        .replace("retries=1", "retries=\"in\"")
+        .replace("retries=0", "retries=\"off\"");
+    assert_eq!(
+        equal(
+            "",
+            "if retries == \"out\":",
+            "if retries == \"in\":",
+            &quoted
+        )?,
+        ExposureClass::Exposed
+    );
     Ok(())
 }
 

@@ -58,17 +58,28 @@ The two phases use the same required context and native Actions job lifetime:
 
 | Subject | Phase | Required work |
 | --- | --- | --- |
-| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then formatting and product-independent workflow and agent-skill source policy plus the `ripr` test-file layout rules (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
+| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, the indirect-owner check for affected previews, then formatting and product-independent workflow and agent-skill source policy plus the `ripr` test-file layout rules (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
 | H based on a trusted bundle without the capability | `qualification` | Existing full selected PR qualification. This includes the enabling PR itself. |
 | Actual native G | `qualification` | Existing selected hosted gates and both test shards, or the docs gate, plus applicable extension proof and final constituent currentness checks. |
 | History-sync H or allowed manual main request | `qualification` | Existing full qualification and all route-specific authorization/composition checks. |
+
+**Relocation inventory on H (#19956).** After selecting ordinary admission,
+`Admit PR Candidate` compares the preview with its first parent. A change to
+any tracked `.rs` file (including a deletion or rename), `Cargo.toml`,
+`.gitattributes`, the relocation helper or `policy/relocation-indirect-owners.txt`
+runs the protected first parent's `indirect-owners --check` on the whole preview.
+An unknown comparison, stale inventory or unreadable check fails admission.
+For a stale list, run
+`python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --write`
+and commit the updated list. Product-scoped G still checks its own tree
+in `xtask ci-policy` and the test shard.
 
 **Product-independent H source policy (#17709).** The job `Repository policy
 preflight for the admitted head` checks out only the preview and its parents
 (depth two). It verifies that the second parent of `github.sha` is the admitted
 head, then runs `cargo fmt --check` and
 `cargo run --locked -p repo-policy -- preflight`. These check formatting,
-workflow and agent-skill policy. The job skips the product cache, fixture
+workflow and agent-skill policy, and test-file layout. The job skips the product cache, fixture
 fetch, RIPR build and native test compilation. Result requires success on H
 and a skipped job on every qualification. G still needs its own applicable
 formatting proof.
@@ -246,28 +257,93 @@ readback. No resident polling worker is needed while native CI owns the wait.
 
 ### Focused tests before enqueue
 
-The `ripr` lib test does not build in a 15 GB cloud session container, so a
-change that touches it can otherwise reach the merge queue with its unit tests
-never run. A failing test there ejects the entry and rebuilds every entry behind
-it. Before the final review and enqueue, run the tests the change touches on a
-GitHub-hosted runner with the manual `Focused Tests` workflow
-(`focused-tests.yml`) on the pushed branch:
+Run the tests the change touches during development. On a 15 GB host, try
+the [local test-area route](agent-context/validation.md#lib-unit-tests-on-a-small-host)
+for `ripr` library tests (#17707). This Bash command checks the LSP area.
+
+```bash
+RIPR_LIB_TEST_AREAS=lsp CARGO_INCREMENTAL=0 cargo test --locked -j1 -p ripr --lib -- lsp::
+```
+
+The area limits compilation. The trailing filter limits execution. Check the
+partial-build warning and confirm the intended tests actually ran. Keep the
+variable scoped to that command. For integration tests,
+`cargo test -p ripr --test <name>` still selects one target, including
+a standalone suite member.
+
+If local proof does not fit or you need another platform, the manual
+`Focused Tests` workflow (`focused-tests.yml`) is available on the pushed
+branch. Neither route is a required admission check on H (#17709). Full
+qualification on G remains authoritative.
+
+The `ripr` lib test does not build in a 15 GB cloud session container, and its
+strict Clippy unit does not fit there either, so a change can otherwise reach
+the merge queue with its unit tests and lints never run. A failure there ejects
+the entry and rebuilds every entry behind it. Between 2026-12-17 and 2026-12-24,
+67 of about 80 pull requests that broke a queue group had run no hosted check
+first (#19956). Before the final review and before applying `merge-ready`, run
+the pre-queue check on the pushed branch with the manual `Focused Tests`
+workflow (`focused-tests.yml`). One command, no inputs:
 
 ```bash
 gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
-  -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
+  -f ref=<branch>
 ```
 
-`packages` is a space-separated list of workspace packages (default `ripr`), and
-`filter` is a nextest filterset (default `all()`). The run has two jobs: `lib`
+The default filter is `touched`. It reads the paths the branch changed since its
+merge base with `main` and selects from them (`cargo policy focused-selection`):
+
+| The branch changes | The run executes |
+| --- | --- |
+| `crates/ripr/**` outside `tests/`, `crates/ripr-contract/**` (which adds that crate's own unit tests), `fixtures/**`, `tests/fixtures/**`, `schemas/**`, `ripr.toml.example`, `.github/actions/**`, or `crates/ripr/tests/{fixtures,data,lsp_lifecycle}/**` | every `ripr` library unit test |
+| `crates/ripr/tests/<name>.rs` or `crates/ripr/tests/<name>/**`, where `<name>.rs` or `<name>/main.rs` is a test target | that integration test binary only |
+| `xtask/**` | every `xtask` test (and every `repo-policy` test for `xtask/src/policy/**`, which that package also compiles) |
+| `tools/repo-policy/**` | every `repo-policy` test |
+| `.github/**`, `policy/**`, `.config/**` or other `tools/**` | every `xtask` and `repo-policy` test |
+| root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `.cargo/**` | every library, `xtask` and `repo-policy` test (no integration test binary) |
+
+With `touched`, the `Focused checks` job also runs `cargo fmt --check`, the
+queue's three Clippy commands and, when `crates/ripr/**` outside `tests/`,
+`crates/ripr-contract/**`, `fixtures/**`, `tests/fixtures/**` or a workspace
+input from the last table row changed, `cargo xtask goldens check-with-fixtures`.
+Each of
+those steps runs even when an earlier one failed, so one dispatch reports every
+class. The checks job took about 12 minutes on its first hosted run (cold,
+without goldens), and every `ripr` library unit test takes about 17. What `touched` does not run: an existing integration test or `xtask`
+test that a library change breaks, tests that embed a changed file outside the
+table (`docs/**`, `AGENTS.md`, `CLAUDE.md`, `packaging/**`, `metrics/**`,
+`benchmarks/**`, `editors/**`),
+a change under shared test support (`crates/ripr/tests/common`, `support`,
+`fixtures`, `data`, or a directory another test file mounts; the selection step
+warns and prints those paths as `unmapped`), doctests, the repository policy
+gates of `precommit`, the verdict and honesty corpora, the editor suite, and
+anything that depends on entries queued ahead. It checks the branch head as pushed, so merge `main`
+first when the branch is behind. Widen with an explicit filterset when the
+change calls for it; this example requests only the hosted library leg for the
+same LSP area on the pushed branch:
+
+```bash
+gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
+  -f "ref=$(git branch --show-current)" -f 'inputs[packages]=ripr' -f 'inputs[legs]=lib' \
+  -f 'inputs[filter]=test(/lsp::/)'
+```
+
+`packages` is a space-separated list of workspace packages (default `ripr`; not
+read by `touched`), and `filter` is `touched` or a nextest filterset (`all()`
+runs every test of the packages and costs about as much as the queue's own two
+shards). `checks` is `auto` (the checks job runs with `touched` only), `yes` or
+`no`. The test run has two jobs: `lib`
 builds only the library unit tests and runs the filter's `kind(lib)` tests, and
 `other` builds every target and runs the rest. One job for both stopped fitting
 its time limit (#19693). When a filter can match on one side only, add
 `-f 'inputs[legs]=lib'` or `-f 'inputs[legs]=other'` to skip the other build;
 the `lib` job skips a named package that has no library target, such as
 `xtask`, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
-in any job fails the `Focused tests result` job rather than passing, and that
-job is the one verdict to cite. A change to path handling, line endings,
+in any job fails the `Focused tests result` job rather than passing (`touched`
+may select no test, for a prose-only branch, and only warns when a selected
+binary holds no test under the default features), and that job is the one verdict to
+cite: it also fails when the checks job failed. Record the run link and its
+`head_sha` in the pull request. A change to path handling, line endings,
 process control or a `cfg`-gated branch can run the same selection on a native
 host with `-f 'inputs[runner]=windows-latest'` or
 `-f 'inputs[runner]=macos-latest'` (#5427). Those builds are cold, and a
@@ -423,15 +499,6 @@ exact reviewed head immediately before issuing it:
    surfaces where that shape is valid, and prove it hides no unrelated drift.
    `VERIFY_CONFIDENCE_SPLIT_MIGRATIONS` is the installed example (#17363); do
    not widen one into a generic line rewriter without a second use.
-   A wording PR that only adds a per-fixture line no old text can stand for
-   uses an inserted-line rule (`INSERTED_LINE_MIGRATIONS`, #20283): the exact
-   label that opens the new line and the exact line it must directly follow,
-   on `human.txt` only. It never applies to a golden that already carries
-   the line, so blessed fixtures keep pinning its values. Unlike the rules
-   above it does hide drift in the inserted line itself for goldens not yet
-   re-blessed (any text after the label, no line, or a line where there
-   should be none), so the wording PR blesses a representative set and the
-   sweep follows promptly.
 
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: an exact check written through `.unwrap()` no longer earns `exposed` when a macro call in the function's module may have given `Option` or `Result` another meaning (`mk!(Option);` declaring a type of that name with its own `unwrap`). What the macro writes is not read, so any module-level macro call other than a standard one such as `thread_local!` withholds this reading (#21901).
