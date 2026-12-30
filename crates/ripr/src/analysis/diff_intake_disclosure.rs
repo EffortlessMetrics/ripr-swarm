@@ -129,14 +129,16 @@ pub(crate) const DELETED_SOURCE_RECOVERY: &str =
 
 /// The detail of the `deleted_source_files` disclosure. Each path is escaped
 /// before the listing is bounded, so the detail stays inside the length cap.
+/// The paths come early: the agent format cuts a long reason at its end.
 pub(crate) fn deleted_source_detail(paths: &[PathBuf]) -> String {
     let escaped = paths
         .iter()
         .map(|path| terminal_safe(deleted_path_text(path)))
         .collect::<Vec<_>>();
     format!(
-        "the diff deleted {} source file(s), so their removed behavior was not analyzed: {}",
+        "deleted source not analyzed ({} file{}): {}",
         paths.len(),
+        if paths.len() == 1 { "" } else { "s" },
         bounded_path_listing(&escaped)
     )
 }

@@ -207,7 +207,7 @@ fn discarded_last_commit_retry_prints_no_deletion_note() -> Result<(), Box<dyn s
     let _ = std::fs::remove_dir_all(&root);
 
     assert!(
-        bare_out.contains("0 changed file(s)"),
+        bare_out.contains("Counts: 0 changed files, "),
         "fixture must reach the empty diff: {bare_out}"
     );
     assert!(

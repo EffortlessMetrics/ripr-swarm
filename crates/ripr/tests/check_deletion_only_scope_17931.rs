@@ -510,7 +510,7 @@ fn deleted_source_beside_a_change_is_carried_in_json_and_agent() -> Result<(), S
         assert_eq!(records[0]["affected_items"], 2, "{text}");
         assert_eq!(
             records[0]["bounded_detail"],
-            "the diff deleted 2 source file(s), so their removed behavior was not analyzed: src/old.rs, tool.go"
+            "deleted source not analyzed (2 files): src/old.rs, tool.go"
         );
         assert_eq!(after["analysis_outcome"]["analysis_complete"], true);
         assert_eq!(after["findings"], before["findings"], "{text}");

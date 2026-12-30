@@ -1,0 +1,2 @@
+crates/ripr/tests/wrapping_helper_20329.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against an isolated temp package to prove the shape a helper builds around the changed value lends no credit. No shell, network, or user-repository mutation.
+crates/ripr/tests/wrapping_helper_20329.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

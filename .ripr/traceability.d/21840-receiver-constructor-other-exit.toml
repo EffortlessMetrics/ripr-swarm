@@ -1,0 +1,11 @@
+# A name in the inputs of an owner call does not confirm the changed value (#21840).
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/receiver_constructor_other_exit_21840.rs::a_constructor_in_the_owner_call_input_does_not_observe_the_tail",
+  "crates/ripr/tests/receiver_constructor_other_exit_21840.rs::a_test_that_reaches_the_tail_and_pins_it_stays_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+  "crates/ripr/src/analysis/classify/reveal/owner_call_inputs.rs",
+]

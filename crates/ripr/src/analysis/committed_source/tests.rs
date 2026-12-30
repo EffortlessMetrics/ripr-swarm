@@ -1,5 +1,11 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::committed_source"))]
 use super::*;
+#[cfg(feature = "lang-typescript")]
+use crate::domain::OracleStrength;
+// Submodule setup clones a local fixture repository, which the production git
+// environment refuses (`GIT_ALLOW_PROTOCOL`).
+#[cfg(feature = "lang-typescript")]
+use crate::testing::fixture_git::fixture_git_ok;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));
 
@@ -530,6 +536,333 @@ fn committed_parent_runner_config_is_checked_for_a_nested_analysis_root() -> Res
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink() -> Result<(), String>
+{
+    let source = fixture_root("snapshot-submodule-source")?;
+    write(&source.0, "pkg/src/lib.ts", "export const price = 1;")?;
+    commit_all(&source.0, "child")?;
+    let repo = fixture_root("snapshot-superproject")?;
+    let source_path = source.0.to_str().ok_or("non-UTF-8 fixture path")?;
+    fixture_git_ok(
+        &repo.0,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source_path,
+            "apps/child",
+        ],
+    )?;
+    write(
+        &repo.0,
+        "jest.config.cjs",
+        "module.exports = {snapshotResolver: './resolver'};",
+    )?;
+    write(&repo.0, ".gitignore", "apps/unit-vitest.config.ts\n")?;
+    commit_all(&repo.0, "parent")?;
+    let child = repo.0.join("apps/child");
+    let check = |expected: bool| -> Result<(), String> {
+        for root in [&child, &child.join("pkg")] {
+            let overlay = probe(root, DEADLINE)?;
+            let changed = overlay.is_some_and(|o| o.superproject_unverified);
+            assert_eq!(changed, expected, "root {}", root.display());
+        }
+        Ok(())
+    };
+    check(false)?;
+    write(
+        &repo.0,
+        "apps/sibling/jest.config.js",
+        "module.exports = {};",
+    )?;
+    check(false)?;
+    write(&repo.0, "jest.config.cjs", "module.exports = {};")?;
+    check(true)?;
+    std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+    check(true)?;
+    git(&repo.0, &["restore", "jest.config.cjs"])?;
+    write(&repo.0, "apps/unit-vitest.config.ts", "export default {};")?;
+    check(true)?;
+    std::fs::remove_file(repo.0.join("apps/unit-vitest.config.ts")).map_err(|e| e.to_string())?;
+    check(false)?;
+    git(
+        &child,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "unrecorded child",
+        ],
+    )?;
+    check(true)?;
+    git(&repo.0, &["add", "apps/child"])?;
+    check(true)?;
+    commit_all(&repo.0, "update tracked child")?;
+    check(false)
+}
+
+/// The credit itself, not only the overlay flag. No runner config is on disk
+/// in any case below, so nothing but the superproject check can withhold it.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn submodule_snapshot_credit_requires_a_verified_superproject() -> Result<(), String> {
+    const TEST: &str = "import { price } from \"../src/price\";\n\ntest(\"price\", () => {\n  expect(price(150)).toMatchSnapshot();\n});\n";
+    let source = fixture_root("snapshot-credit-source")?;
+    write(&source.0, "test/price.test.ts", TEST)?;
+    write(
+        &source.0,
+        "test/__snapshots__/price.test.ts.snap",
+        "// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing\n\nexports[`price 1`] = `140`;\n\n",
+    )?;
+    commit_all(&source.0, "child")?;
+    let repo = fixture_root("snapshot-credit-superproject")?;
+    let source_path = source.0.to_str().ok_or("non-UTF-8 fixture path")?;
+    fixture_git_ok(
+        &repo.0,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source_path,
+            "apps/child",
+        ],
+    )?;
+    // Selected by the `*.config.*` pathspec, but no runner reads it.
+    write(&repo.0, "local.config.yaml", "debug: false\n")?;
+    commit_all(&repo.0, "parent without runner configs")?;
+    let child = repo.0.join("apps/child");
+    let check = |expected: OracleStrength, case: &str| -> Result<(), String> {
+        let overlay = probe(&child, DEADLINE)?.map(Arc::new);
+        with_overlay(overlay, || {
+            assert_eq!(
+                crate::analysis::language::committed_snapshot_strengths(
+                    &child,
+                    Path::new("test/price.test.ts"),
+                    TEST,
+                ),
+                vec![expected],
+                "{case}"
+            );
+            // The superproject verdict stays with the snapshot reader: other
+            // manifest readers of the root are not told its inputs differ.
+            assert!(!snapshot_inputs_differ_in(&child, Path::new("")), "{case}");
+        });
+        Ok(())
+    };
+    check(OracleStrength::Strong, "verified superproject")?;
+    for (mark, unmark) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(&repo.0, &["update-index", mark, "local.config.yaml"])?;
+        check(OracleStrength::Strong, "hidden file no runner reads")?;
+        git(&repo.0, &["update-index", unmark, "local.config.yaml"])?;
+    }
+
+    write(
+        &repo.0,
+        "jest.config.cjs",
+        "module.exports = {snapshotResolver: './resolver'};",
+    )?;
+    commit_all(&repo.0, "parent resolver")?;
+    for (mark, unmark) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(&repo.0, &["update-index", mark, "jest.config.cjs"])?;
+        std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+        assert!(
+            git(&repo.0, &["status", "--porcelain"])?.is_empty(),
+            "{mark}: fixture must hide the removal from status"
+        );
+        check(OracleStrength::Medium, mark)?;
+        git(&repo.0, &["update-index", unmark, "jest.config.cjs"])?;
+        git(&repo.0, &["restore", "jest.config.cjs"])?;
+    }
+    git(&repo.0, &["rm", "-q", "jest.config.cjs"])?;
+    commit_all(&repo.0, "remove parent resolver")?;
+    check(OracleStrength::Strong, "committed removal")?;
+
+    git(
+        &child,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "unrecorded child",
+        ],
+    )?;
+    check(OracleStrength::Medium, "child ahead of the gitlink")?;
+    commit_all(&repo.0, "record child")?;
+    check(OracleStrength::Strong, "recorded child")
+}
+
+/// The check climbs every submodule level: a config changed only in the
+/// outermost superproject withholds credit from a child two levels down.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn nested_submodule_snapshot_is_checked_up_to_the_outermost_superproject() -> Result<(), String> {
+    const TEST: &str = "import { price } from \"../src/price\";\n\ntest(\"price\", () => {\n  expect(price(150)).toMatchSnapshot();\n});\n";
+    let child_source = fixture_root("snapshot-nested-child-source")?;
+    write(&child_source.0, "test/price.test.ts", TEST)?;
+    write(
+        &child_source.0,
+        "test/__snapshots__/price.test.ts.snap",
+        "// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing\n\nexports[`price 1`] = `140`;\n\n",
+    )?;
+    commit_all(&child_source.0, "child")?;
+    let add = |repo: &Path, source: &Path, path: &str| -> Result<(), String> {
+        let source = source.to_str().ok_or("non-UTF-8 fixture path")?;
+        fixture_git_ok(
+            repo,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                source,
+                path,
+            ],
+        )
+    };
+    let mid_source = fixture_root("snapshot-nested-mid-source")?;
+    add(&mid_source.0, &child_source.0, "child")?;
+    commit_all(&mid_source.0, "mid")?;
+    let repo = fixture_root("snapshot-nested-outer")?;
+    add(&repo.0, &mid_source.0, "mid")?;
+    fixture_git_ok(
+        &repo.0,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+            "-q",
+        ],
+    )?;
+    commit_all(&repo.0, "outer without runner configs")?;
+    let child = repo.0.join("mid/child");
+    assert!(child.join(".git").is_file(), "fixture needs a pointer");
+    assert!(
+        repo.0.join("mid/.git").is_file(),
+        "fixture needs a second pointer"
+    );
+    let check = |unverified: bool, expected: OracleStrength, case: &str| -> Result<(), String> {
+        let overlay = probe(&child, DEADLINE)?.map(Arc::new);
+        assert_eq!(
+            overlay.as_ref().is_some_and(|o| o.superproject_unverified),
+            unverified,
+            "{case}"
+        );
+        with_overlay(overlay, || {
+            assert_eq!(
+                crate::analysis::language::committed_snapshot_strengths(
+                    &child,
+                    Path::new("test/price.test.ts"),
+                    TEST,
+                ),
+                vec![expected],
+                "{case}"
+            );
+        });
+        Ok(())
+    };
+    check(false, OracleStrength::Strong, "verified at both levels")?;
+    write(
+        &repo.0,
+        "jest.config.cjs",
+        "module.exports = {snapshotResolver: './resolver'};",
+    )?;
+    commit_all(&repo.0, "outer resolver")?;
+    std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+    check(
+        true,
+        OracleStrength::Medium,
+        "outer resolver removed locally",
+    )?;
+    git(&repo.0, &["restore", "jest.config.cjs"])?;
+    git(
+        &repo.0,
+        &["update-index", "--skip-worktree", "jest.config.cjs"],
+    )?;
+    std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+    check(
+        true,
+        OracleStrength::Medium,
+        "outer resolver removal hidden",
+    )
+}
+
+/// A plain linked worktree has a `.git` pointer file but no superproject. A
+/// root spelling without a final name (`.`, `src/..`) must not change that.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn linked_worktree_snapshot_is_verified_however_the_root_is_spelled() -> Result<(), String> {
+    const TEST: &str = "import { price } from \"../src/price\";\n\ntest(\"price\", () => {\n  expect(price(150)).toMatchSnapshot();\n});\n";
+    let repo = fixture_root("snapshot-worktree-main")?;
+    write(&repo.0, "src/price.ts", "export const price = 1;")?;
+    write(&repo.0, "test/price.test.ts", TEST)?;
+    write(
+        &repo.0,
+        "test/__snapshots__/price.test.ts.snap",
+        "// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing\n\nexports[`price 1`] = `140`;\n\n",
+    )?;
+    commit_all(&repo.0, "base")?;
+    let linked = RepoGuard(repo.0.with_extension("linked"));
+    let linked_path = linked.0.to_str().ok_or("non-UTF-8 fixture path")?;
+    git(&repo.0, &["worktree", "add", "-q", "--detach", linked_path])?;
+    assert!(linked.0.join(".git").is_file(), "fixture needs a pointer");
+    // Inside the main checkout the enclosing index is consulted, and it holds
+    // no gitlink for the worktree. `repo` removes it on drop.
+    let inner = repo.0.join("inner-linked");
+    let inner_path = inner.to_str().ok_or("non-UTF-8 fixture path")?;
+    git(&repo.0, &["worktree", "add", "-q", "--detach", inner_path])?;
+    assert!(inner.join(".git").is_file(), "fixture needs a pointer");
+    // `src/..` stands in for the CLI's "." without changing this process's
+    // directory: neither has a file name.
+    for root in [
+        linked.0.clone(),
+        linked.0.join("src/.."),
+        linked.0.join(""),
+        inner,
+    ] {
+        let overlay = probe(&root, DEADLINE)?;
+        assert!(overlay.is_none(), "root {}: {overlay:?}", root.display());
+        assert_eq!(
+            crate::analysis::language::committed_snapshot_strengths(
+                &root,
+                Path::new("test/price.test.ts"),
+                TEST,
+            ),
+            vec![OracleStrength::Strong],
+            "root {}",
+            root.display()
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn nested_root_keys_are_relative_to_the_analyzed_root() -> Result<(), String> {
     let repo = fixture_root("nested")?;
@@ -686,6 +1019,8 @@ fn missing_on_disk_disclosure_names_bounded_paths() {
         untracked: BTreeSet::new(),
         snapshot_inputs: BTreeSet::new(),
         parent_snapshot_config_changed: false,
+        #[cfg(feature = "lang-typescript")]
+        superproject_unverified: false,
         head_regular_files: OnceLock::new(),
         entries: BTreeMap::from([
             ("gone.rs".to_string(), Some(b"x".to_vec())),
@@ -1233,6 +1568,133 @@ fn toolchain_files_are_cargo_authority_inputs() {
     for path in ["rust-toolchain.md", "docs/toolchain.toml", "README.md"] {
         assert!(!cargo_authority_input(path.as_bytes()), "{path}");
     }
+}
+
+/// Every kind of ignored file that is not a hand-written source stays out of
+/// the list, also when Git reports it as its own record instead of inside an
+/// ignored directory.
+#[test]
+fn ignored_file_records_leave_out_tool_output_and_unrouted_files() -> Result<(), String> {
+    let repo = fixture_root("ignored-records")?;
+    write(&repo.0, ".gitignore", "*.log\nlocal_*.rs\n")?;
+    write(&repo.0, "src/lib.rs", "pub fn one() -> u8 { 1 }\n")?;
+    for tracked in ["vendor/kept.rs", "target/kept.rs"] {
+        write(&repo.0, tracked, "pub fn kept() {}\n")?;
+    }
+    commit_all(&repo.0, "base")?;
+    write(&repo.0, "target/CACHEDIR.TAG", "")?;
+    write(&repo.0, "run.log", "")?;
+    let source = "#[test]\nfn local() {}\n";
+    write(&repo.0, "vendor/local_dependency.rs", source)?;
+    write(&repo.0, "target/local_build.rs", source)?;
+    write(&repo.0, "tests/local_probe.rs", source)?;
+    write(
+        &repo.0,
+        "tests/local_generated.rs",
+        &format!("// @generated by a tool\n{source}"),
+    )?;
+    let overlay = probe(&repo.0, DEADLINE)?.ok_or("ignored files need an overlay")?;
+    let recorded = &overlay.ignored.files;
+    for path in ["vendor/local_dependency.rs", "target/local_build.rs"] {
+        assert!(recorded.contains(path), "control: {path} is a file record");
+    }
+    assert_eq!(overlay.ignored_source_paths(), ["tests/local_probe.rs"]);
+    Ok(())
+}
+
+#[test]
+fn ignored_authority_file_absence_needs_an_ignored_missing_file_in_the_served_root()
+-> Result<(), String> {
+    let repo = fixture_root("ignored-authority")?;
+    let config = Path::new(".cargo/config.toml");
+    let absent = |root: &Path, overlay: CommittedSourceOverlay, path: &Path| {
+        with_overlay(Some(Arc::new(overlay)), || {
+            ignored_authority_file_is_absent(root, path)
+        })
+    };
+    let ignoring = |entries: Vec<(&'static str, Option<&'static [u8]>)>| {
+        let mut overlay = CommittedSourceOverlay::from_entries(&repo.0, entries);
+        overlay.ignored.directories = vec![".cargo".to_string()];
+        overlay
+    };
+
+    assert!(absent(&repo.0, ignoring(Vec::new()), config));
+    assert!(!ignored_authority_file_is_absent(&repo.0, config));
+    assert!(
+        !absent(&repo.0, ignoring(Vec::new()), Path::new("app/Cargo.toml")),
+        "a path that is not ignored says nothing about the file"
+    );
+    assert!(
+        !absent(
+            &repo.0,
+            ignoring(vec![(".cargo/config.toml", None)]),
+            config
+        ),
+        "an explicit entry records a change, not an unrelated ignored directory"
+    );
+    assert!(
+        !absent(&repo.0.join("src"), ignoring(Vec::new()), config),
+        "the overlay does not speak for another root"
+    );
+    write(&repo.0, ".cargo/config.toml", "[build]\n")?;
+    assert!(
+        !absent(&repo.0, ignoring(Vec::new()), config),
+        "a config file on disk is not absent"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn ignored_untracked_paths_cover_ignored_files_and_not_their_neighbours() -> Result<(), String> {
+    let repo = fixture_root("ignored-untracked")?;
+    write(&repo.0, "app/.gitignore", "out/\nlocal.js\nmixed/\n")?;
+    write(&repo.0, "app/out2/index.js", "export {};\n")?;
+    write(&repo.0, "app/mixed/kept.js", "export {};\n")?;
+    git(&repo.0, &["add", "-f", "app/mixed/kept.js"])?;
+    commit_all(&repo.0, "base")?;
+    write(&repo.0, "app/out/index.js", "export {};\n")?;
+    write(&repo.0, "app/local.js", "export {};\n")?;
+    write(&repo.0, "app/mixed/emitted.js", "export {};\n")?;
+    write(&repo.0, "app/fresh.js", "export {};\n")?;
+
+    let ignored = ignored_untracked_paths(&repo.0.join("app")).ok_or("git must answer")?;
+    let answers = [
+        "out/index.js",
+        "local.js",
+        "mixed/emitted.js",
+        "mixed/kept.js",
+        "out2/index.js",
+        "fresh.js",
+    ]
+    .map(|path| (path, ignored.contains(path)));
+    assert_eq!(
+        answers,
+        [
+            ("out/index.js", true),
+            ("local.js", true),
+            ("mixed/emitted.js", true),
+            ("mixed/kept.js", false),
+            ("out2/index.js", false),
+            ("fresh.js", false),
+        ]
+    );
+    Ok(())
+}
+
+/// Git skips a stub `.git` directory and answers for the repository above it.
+/// That answer is about other files, so it must read as unknown.
+#[test]
+fn a_stub_git_directory_makes_the_tracked_files_unknown() -> Result<(), String> {
+    let repo = fixture_root("stub-git")?;
+    write(&repo.0, "app/view.snap", "one\n")?;
+    commit_all(&repo.0, "base")?;
+    let app = repo.0.join("app");
+    let tracked = tracked_snapshot_files(&app).ok_or("control: git answers without the stub")?;
+    assert!(tracked.contains("view.snap"));
+    std::fs::create_dir(app.join(".git")).map_err(|error| error.to_string())?;
+    assert_eq!(tracked_snapshot_files(&app), None);
+    Ok(())
 }
 
 /// #20414: unchanged paths are answered from one `HEAD` listing. It must give

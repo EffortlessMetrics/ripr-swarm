@@ -49,17 +49,25 @@ pub(crate) fn changed_line_is_free_of_mocks(
     let Some(edit) = Edit::locate(source, line, old_line, new_line) else {
         return false;
     };
+    // One reading serves every changed line of the file in this run.
+    super::related_tests::run_cached_mock_reader(file, source, carriers, || {
+        read_file(file, source, carriers).map(std::rc::Rc::new)
+    })
+    .is_some_and(|reader| reader.edit_is_free(&edit))
+}
+
+fn read_file(file: &Path, source: &str, carriers: &[String]) -> Option<Reader> {
     let carriers = carriers.to_vec();
     parse_on_worker(file, source, move |file, source, allocator: &Allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
-            return false;
+            return None;
         }
         let mut tree = Tree::default();
         tree.visit_program(&parsed.program);
-        Reader::new(tree, &carriers).edit_is_free(&edit)
+        Some(Reader::new(tree, &carriers))
     })
-    .unwrap_or(false)
+    .flatten()
 }
 
 /// The changed text of one line: where it sits in the new file, and what it
@@ -323,17 +331,26 @@ fn holds(outer: Span, inner: Span) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
 
-struct Reader {
+pub(super) struct Reader {
     nodes: Vec<Node>,
+    /// The nodes in the order they start in.
+    by_start: Vec<usize>,
+    /// The names this file declares other than by an import.
+    local: BTreeSet<String>,
     carried: BTreeSet<String>,
 }
 
 impl Reader {
     fn new(tree: Tree, carriers: &[String]) -> Self {
+        let mut by_start: Vec<usize> = (0..tree.nodes.len()).collect();
+        by_start.sort_by_key(|at| tree.nodes[*at].span.start);
         let mut reader = Self {
             nodes: tree.nodes,
+            by_start,
+            local: BTreeSet::new(),
             carried: BTreeSet::new(),
         };
+        reader.local = reader.declared_here();
         let imports: Vec<Span> = reader
             .nodes
             .iter()
@@ -358,9 +375,7 @@ impl Reader {
     /// Marks every name the file itself binds inside `span`.
     fn carry(&mut self, span: Span) {
         let names: Vec<String> = self
-            .nodes
-            .iter()
-            .filter(|node| holds(span, node.span))
+            .within(span)
             .filter_map(|node| match &node.shape {
                 Shape::Binding(name) => Some(name.clone()),
                 Shape::Name(name) if name == "this" || self.is_local(name) => Some(name.clone()),
@@ -373,12 +388,38 @@ impl Reader {
     /// Declared in this file other than by an import. A global or another
     /// import is not changed by the value it is called with.
     fn is_local(&self, name: &str) -> bool {
-        self.nodes.iter().any(|node| {
-            matches!(&node.shape, Shape::Binding(bound) if bound == name)
-                && !self
+        self.local.contains(name)
+    }
+
+    fn declared_here(&self) -> BTreeSet<String> {
+        self.nodes
+            .iter()
+            .filter(|node| {
+                !self
                     .ancestors(node)
                     .any(|above| matches!(above.shape, Shape::Import(_)))
-        })
+            })
+            .filter_map(|node| match &node.shape {
+                Shape::Binding(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The nodes that lie inside `span`.
+    fn within(&self, span: Span) -> impl Iterator<Item = &Node> {
+        self.places_within(span).map(|at| &self.nodes[at])
+    }
+
+    fn places_within(&self, span: Span) -> impl Iterator<Item = usize> {
+        let from = self
+            .by_start
+            .partition_point(|at| self.nodes[*at].span.start < span.start);
+        self.by_start[from..]
+            .iter()
+            .copied()
+            .take_while(move |at| self.nodes[*at].span.start <= span.end)
+            .filter(move |at| self.nodes[*at].span.end <= span.end)
     }
 
     fn ancestors<'t>(&'t self, node: &'t Node) -> impl Iterator<Item = &'t Node> {
@@ -388,29 +429,25 @@ impl Reader {
     }
 
     fn names_carried(&self, span: Span) -> bool {
-        self.nodes.iter().any(|node| {
-            holds(span, node.span)
-                && match &node.shape {
-                    Shape::Name(name) => self.carried.contains(name),
-                    Shape::Loader => true,
-                    _ => false,
-                }
+        self.within(span).any(|node| match &node.shape {
+            Shape::Name(name) => self.carried.contains(name),
+            Shape::Loader => true,
+            _ => false,
         })
     }
 
     /// A carried name in `span` outside the functions it holds: a closure
     /// passed to a call hands over no value until its own statements run.
     fn hands_over_carried(&self, span: Span) -> bool {
-        self.nodes.iter().any(|node| {
-            holds(span, node.span)
-                && match &node.shape {
-                    Shape::Name(name) => self.carried.contains(name),
-                    Shape::Loader => true,
-                    _ => false,
-                }
-                && !self.ancestors(node).any(|above| {
-                    holds(span, above.span) && matches!(above.shape, Shape::Function(..))
-                })
+        self.within(span).any(|node| {
+            match &node.shape {
+                Shape::Name(name) => self.carried.contains(name),
+                Shape::Loader => true,
+                _ => false,
+            }
+            &&!self
+                .ancestors(node)
+                .any(|above| holds(span, above.span) && matches!(above.shape, Shape::Function(..)))
         })
     }
 
@@ -464,9 +501,8 @@ impl Reader {
                 (Shape::Tag(tag), Some(element)) => (self.nodes[element].span, *tag, true),
                 _ => continue,
             };
-            let hands_over = self.nodes.iter().any(|inner| {
-                holds(span, inner.span)
-                    && inner.span != callee
+            let hands_over = self.within(span).any(|inner| {
+                inner.span != callee
                     && match &inner.shape {
                         Shape::Name(name) => self.carried.contains(name),
                         Shape::Loader => true,
@@ -475,16 +511,15 @@ impl Reader {
             });
             if hands_over {
                 let reach = if tag_only { callee } else { span };
-                fed.extend(self.nodes.iter().filter_map(|inner| match &inner.shape {
-                    Shape::Name(name) if holds(reach, inner.span) => Some(name.as_str()),
+                fed.extend(self.within(reach).filter_map(|inner| match &inner.shape {
+                    Shape::Name(name) => Some(name.as_str()),
                     _ => None,
                 }));
             }
         }
         let is_fed = |target: Span| {
-            self.nodes.iter().any(|node| {
-                holds(target, node.span)
-                    && matches!(&node.shape, Shape::Binding(name) | Shape::Name(name)
+            self.within(target).any(|node| {
+                matches!(&node.shape, Shape::Binding(name) | Shape::Name(name)
                         if fed.contains(name.as_str()))
             })
         };
@@ -521,9 +556,7 @@ impl Reader {
     }
 
     fn targets_in(&self, span: Span) -> Vec<Span> {
-        self.nodes
-            .iter()
-            .filter(|node| holds(span, node.span))
+        self.within(span)
             .filter_map(|node| match &node.shape {
                 Shape::Store { target, .. } => Some(*target),
                 _ => None,
@@ -551,9 +584,8 @@ impl Reader {
             return false;
         };
         let owner_span = self.nodes[owner].span;
-        if self.nodes.iter().any(|node| {
-            holds(owner_span, node.span)
-                && matches!(&node.shape, Shape::Branch(tests)
+        if self.within(owner_span).any(|node| {
+            matches!(&node.shape, Shape::Branch(tests)
                     if tests.iter().any(|test| self.names_carried(*test)))
                 && self.leaves_early(node.span)
         }) {
@@ -575,11 +607,10 @@ impl Reader {
                 if !followed.insert(name.clone()) {
                     continue;
                 }
-                pending.extend(self.nodes.iter().enumerate().filter_map(|(at, node)| {
-                    (holds(owner_span, node.span)
-                        && matches!(&node.shape, Shape::Name(read) if *read == name)
-                        && !self.is_store_target(node))
-                    .then_some(at)
+                pending.extend(self.places_within(owner_span).filter(|at| {
+                    let node = &self.nodes[*at];
+                    matches!(&node.shape, Shape::Name(read) if *read == name)
+                        && !self.is_store_target(node)
                 }));
             }
         }
@@ -599,9 +630,8 @@ impl Reader {
     }
 
     fn leaves_early(&self, span: Span) -> bool {
-        self.nodes
-            .iter()
-            .any(|node| holds(span, node.span) && matches!(node.shape, Shape::Exit))
+        self.within(span)
+            .any(|node| matches!(node.shape, Shape::Exit))
     }
 
     fn is_store_target(&self, node: &Node) -> bool {
@@ -666,7 +696,7 @@ impl Reader {
                     returned = false;
                 }
                 Shape::Aggregate => {
-                    if self.nodes.iter().any(|part| {
+                    if self.within(node.span).any(|part| {
                         part.parent.is_some_and(|above| {
                             above == parent
                                 || (self.nodes[above].parent == Some(parent)
@@ -726,9 +756,7 @@ impl Reader {
     }
 
     fn names_in(&self, span: Span) -> Vec<String> {
-        self.nodes
-            .iter()
-            .filter(|node| holds(span, node.span))
+        self.within(span)
             .filter_map(|node| match &node.shape {
                 Shape::Binding(name) | Shape::Name(name) => Some(name.clone()),
                 _ => None,
@@ -761,10 +789,7 @@ impl Reader {
             return None;
         }
         let mut names = Vec::new();
-        for node in &self.nodes {
-            if !holds(self.nodes[at].span, node.span) {
-                continue;
-            }
+        for node in self.within(self.nodes[at].span) {
             match &node.shape {
                 Shape::Store {
                     target,

@@ -5,7 +5,7 @@ root: fixtures/currentness_matrix_whole_delete/input
 Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 1 no test path. 1 found, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
-  Limitation: source files the diff also deleted were not analyzed during parsing the diff; affected items: 1; the diff deleted 1 source file(s), so their removed behavior was not analyzed: src/gone.rs; recovery: check these changes another way — Review the removed behavior and the tests that covered it by hand.
+  Limitation: source files the diff also deleted were not analyzed during parsing the diff; affected items: 1; deleted source not analyzed (1 file): src/gone.rs; recovery: check these changes another way — Review the removed behavior and the tests that covered it by hand.
 
 Start here:
   State: ripr found no Rust tests in the analyzed workspace
