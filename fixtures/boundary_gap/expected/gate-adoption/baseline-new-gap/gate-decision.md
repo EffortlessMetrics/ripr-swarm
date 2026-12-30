@@ -7,6 +7,8 @@ Blocking: 1
 Acknowledged: 0
 Advisory: 0
 
+The commands below write into `target/ripr/workflow`. Create that directory first if this checkout does not have it.
+
 ## Blocking
 
 - src/pricing.rs:88 weakly_gripped — new policy-eligible gap blocks under baseline-check

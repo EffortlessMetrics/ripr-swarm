@@ -16,8 +16,9 @@ use causal::CausalDeltaAuthority;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode, GuidanceOrigin};
 pub(crate) use presentation::{
-    gate_decision_inline_detail, gate_decision_other_commit_warning, gate_decision_should_fail,
-    gate_decision_status, gate_decision_unavailable_inputs, markdown_path_for,
+    GATE_DECISION_MARKDOWN_TITLE, gate_decision_inline_detail, gate_decision_other_commit_warning,
+    gate_decision_prints_workflow_commands, gate_decision_should_fail, gate_decision_status,
+    gate_decision_unavailable_inputs, gate_decision_unjudged_files, markdown_path_for,
     render_gate_decision_json, render_gate_decision_markdown,
 };
 use repair_route::{
@@ -458,6 +459,10 @@ pub(crate) fn build_gate_decision_report_for(
             warnings.push(ABSENT_BLOCK_WARNING.to_string());
         }
         warnings.extend(absent);
+        // #21218: ripr has no adapter for these files. Warning-only in every
+        // mode: making the change judgeable is not in the author's hands, so a
+        // block would stop every change to them for good.
+        warnings.extend(excluded_language_scope_warning(scope));
         // #21216: files `ripr.toml` left out, and a `ripr.toml` the range
         // itself changes. Configured scope never blocks, but it is not a
         // clean result either.
@@ -1937,6 +1942,36 @@ fn absent_changed_scope_warning(scope: &Value) -> Option<String> {
         None => "analysis_scope has a malformed absent_changed_files, so which changed files \
                  were read is not established and the absence of a gate candidate is not \
                  evidence that the changes are tested; regenerate the gate input, then rerun"
+            .to_string(),
+    })
+}
+
+/// The gate warning for an analysis scope that discloses changed files in a
+/// language ripr does not read (`excluded_languages`, #6589, #21218). `None`
+/// when the key is absent or an empty list; a malformed value warns too, by
+/// the `parser_declined_files` rule.
+fn excluded_language_scope_warning(scope: &Value) -> Option<String> {
+    let languages = match scope.get("excluded_languages")? {
+        Value::Array(rows) if rows.is_empty() => return None,
+        Value::Array(rows) => rows
+            .iter()
+            .map(|row| {
+                let language = row.get("language")?.as_str()?.trim();
+                (!language.is_empty()).then(|| format!("`{language}`"))
+            })
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    Some(match languages {
+        Some(languages) => format!(
+            "analysis_scope lists excluded_languages: {}; ripr does not read these languages, \
+             so nothing was judged in the changed files and the absence of a gate candidate \
+             there is not evidence that their changes are tested; review them by hand",
+            languages.join(", ")
+        ),
+        None => "analysis_scope has a malformed excluded_languages, so which changed files were \
+                 left out is not established and the absence of a gate candidate is not evidence \
+                 that the changes are tested; regenerate the gate input, then rerun"
             .to_string(),
     })
 }

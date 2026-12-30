@@ -7,6 +7,8 @@ Blocking: 0
 Acknowledged: 1
 Advisory: 0
 
+The commands below write into `target/ripr/workflow`. Create that directory first if this checkout does not have it.
+
 ## Acknowledged
 
 - src/pricing.rs:88 weakly_gripped — policy-eligible gap acknowledged by ripr-waive (global_scope=true legacy compatibility)
