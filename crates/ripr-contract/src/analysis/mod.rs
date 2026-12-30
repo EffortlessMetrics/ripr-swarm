@@ -4,8 +4,6 @@
 
 pub mod cancellation;
 pub mod command_words;
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-pub mod disk_spelling;
 pub mod input_boundary;
 pub mod language_outcome;
 pub mod language_run;

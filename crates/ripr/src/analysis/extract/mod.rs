@@ -42,6 +42,9 @@ pub(crate) use oracles::{
 };
 #[cfg(test)]
 pub(crate) use oracles::{contains_macro_invocation, table_builds};
+pub(in crate::analysis) use oracles::{
+    delimited_contents_at, delimited_range, split_top_level_commas,
+};
 pub(crate) use returns::extract_return_facts;
 pub(crate) use shadow::{
     ShadowAuthority, direct_call_start_offset_in_body, extract_pattern_words,

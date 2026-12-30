@@ -13,6 +13,8 @@ use super::*;
 use crate::analysis::language::typescript::related_tests::ReExportIndex;
 use std::collections::HashMap;
 
+mod commonjs;
+
 #[path = "namespace_function_entries.rs"]
 mod namespace_function_entries;
 
@@ -190,7 +192,7 @@ fn assert_no_static_path(label: &str, files: &Files<'_>) -> Result<(), String> {
         "{label}: no importer reach is established, related: {:?}",
         finding.related_tests
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    assert!(finds_no_call(&finding), "{label}: {:?}", finding.class);
     Ok(())
 }
 

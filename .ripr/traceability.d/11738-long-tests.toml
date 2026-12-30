@@ -1,0 +1,23 @@
+# Readers that went over a whole long test for each assertion (#11738).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/syntax/owner_pin/literal_range/tests.rs::the_names_a_loop_varies_are_read_once_per_loop",
+  "crates/ripr/src/analysis/syntax/owner_pin/long_test_tests.rs::a_closure_body_is_read_once_for_all_its_assertions",
+  "crates/ripr/src/analysis/syntax/owner_pin/long_test_tests.rs::a_kept_answer_is_not_used_for_another_body",
+  "crates/ripr/src/analysis/syntax/owner_pin/long_test_tests.rs::a_disabled_exit_through_a_wrapper_still_ends_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin/literal_range.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0154"
+tests = ["crates/ripr/src/analysis/extract/oracles/discarded_matches_tests.rs::nested_blocks_without_a_matcher_keep_their_assertion"]
+code = ["crates/ripr/src/analysis/extract/oracles/scan.rs"]
+
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = ["crates/ripr/src/analysis/language/python/related_tests/assignment_counts_tests.rs::one_pass_counts_what_a_pass_per_name_counts"]
+code = ["crates/ripr/src/analysis/language/python/related_tests.rs"]

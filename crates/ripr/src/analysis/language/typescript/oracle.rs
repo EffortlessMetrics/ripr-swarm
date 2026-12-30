@@ -115,7 +115,22 @@ pub(crate) fn weak_oracle_missing_summary(
     mock_payload_oracle: Option<&str>,
     jest_matcher_form: bool,
     error_payload_callback_mismatch: bool,
+    error_path_failure_may_be_handled: Option<bool>,
 ) -> String {
+    // A test that already checks for an error, or a mock, keeps the advice
+    // that names what its own check lacks (#17576).
+    if matches!(probe_family, ProbeFamily::ErrorPath)
+        && !error_payload_callback_mismatch
+        && !matches!(
+            oracle_kind,
+            OracleKind::BroadError | OracleKind::ExactErrorVariant | OracleKind::MockExpectation
+        )
+    {
+        return super::throws_advice::error_path_missing_summary(
+            owner_name,
+            error_path_failure_may_be_handled.unwrap_or(true),
+        );
+    }
     match oracle_kind {
         OracleKind::Snapshot => format!(
             "Related test reaches `{owner_name}` with snapshot evidence; keep the snapshot as weak preview evidence and add an exact-value assertion for the changed behavior before routing a repair packet."
@@ -329,6 +344,8 @@ pub(crate) fn collect_callback_assertions(
 /// withholds it, fail closed like a constant-falsy branch (#8714). Conditional
 /// exits (`if (x) return;`) are not decidable and keep the later credit.
 pub(crate) fn statement_completes_abruptly(stmt: &Statement<'_>) -> bool {
+    #[cfg(test)]
+    COMPLETION_READS.with(|reads| reads.set(reads.get() + 1));
     match stmt {
         Statement::ReturnStatement(_)
         | Statement::ThrowStatement(_)
@@ -343,13 +360,12 @@ pub(crate) fn statement_completes_abruptly(stmt: &Statement<'_>) -> bool {
                 .alternate
                 .as_ref()
                 .is_some_and(statement_completes_abruptly),
-            None => {
-                statement_completes_abruptly(&if_stmt.consequent)
-                    && if_stmt
-                        .alternate
-                        .as_ref()
-                        .is_some_and(statement_completes_abruptly)
-            }
+            // Read the `else` first: without one the answer is no, and callers
+            // ask again at every nesting level.
+            None => if_stmt.alternate.as_ref().is_some_and(|alternate| {
+                statement_completes_abruptly(alternate)
+                    && statement_completes_abruptly(&if_stmt.consequent)
+            }),
         },
         // A finalizer that exits replaces the try completion. Otherwise the
         // block must exit and so must any catch (the catch is the only other
@@ -369,6 +385,14 @@ pub(crate) fn statement_completes_abruptly(stmt: &Statement<'_>) -> bool {
         }
         _ => false,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test witness: statements [`statement_completes_abruptly`] has read on
+    /// this thread.
+    pub(super) static COMPLETION_READS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// `true` when the handler is `catch (e) { throw e; }`: its one statement
@@ -1888,6 +1912,7 @@ pub(crate) fn expect_assertion_from_expression(
         context.projection_scope,
         matcher,
         async_modifier == Some("resolves"),
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -2096,6 +2121,7 @@ pub(crate) fn ava_assertion_from_expression(
         projection_scope,
         method,
         false,
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -2186,6 +2212,9 @@ pub(crate) enum AssertFlavor {
     Chai,
     /// `uvu/assert`: `is` uses strict equality, `equal` compares deeply.
     Uvu,
+    /// ubq's `assert` (`import { assert } from "ubqtest"`, #21703): `equal` is
+    /// `Object.is` and `deepEqual` is strict deep equality.
+    Ubq,
 }
 
 /// Module-level bindings through which a test file reaches an assertion
@@ -2370,6 +2399,23 @@ impl TypeScriptAssertionBindings {
                                 ));
                             }
                             _ => {}
+                        }
+                    }
+                }
+                if import.source.value == "ubqtest"
+                    && import.import_kind != ImportOrExportKind::Type
+                {
+                    for specifier in import.specifiers.iter().flatten() {
+                        if let ImportDeclarationSpecifier::ImportSpecifier(named) = specifier
+                            && named.import_kind != ImportOrExportKind::Type
+                            && super::owners::module_export_name_text(&named.imported).as_deref()
+                                == Some("assert")
+                        {
+                            bindings.assert_objects.push((
+                                named.local.name.to_string(),
+                                true,
+                                AssertFlavor::Ubq,
+                            ));
                         }
                     }
                 }
@@ -2834,6 +2880,19 @@ pub(crate) fn oracle_for_assert_method(
             _ => (OracleKind::Unknown, OracleStrength::Unknown),
         };
     }
+    if flavor == AssertFlavor::Ubq {
+        return match method {
+            "equal" | "deepEqual" => exact,
+            "notEqual" | "match" | "matchOnly" | "contains" | "notContains" | "containsMatch"
+            | "greaterThan" | "greaterThanOrEqual" | "lessThan" | "lessThanOrEqual" | "close" => {
+                relational
+            }
+            // The callable `assert(value)`; ubq has no `assert.ok`.
+            "ok" => smoke,
+            "throws" | "rejects" => broad_error,
+            _ => (OracleKind::Unknown, OracleStrength::Unknown),
+        };
+    }
     let chai = flavor == AssertFlavor::Chai;
     match method {
         "strictEqual" | "deepStrictEqual" => exact,
@@ -2982,6 +3041,11 @@ pub(crate) fn module_assert_assertion_from_expression(
         Expression::StaticMemberExpression(member) => {
             let (receiver, flavor) = bindings.assert_object_text(&member.object)?;
             let method = member.property.name.as_str();
+            // `ok` stands for the callable form below; `assert.ok(..)` throws
+            // in ubq whatever the value is.
+            if flavor == AssertFlavor::Ubq && method == "ok" {
+                return None;
+            }
             (method, flavor, format!("{receiver}.{method}"))
         }
         _ => return None,
@@ -3037,6 +3101,11 @@ fn assert_call_assertion(
     // string `message` pins the error. chai's `assert.throws` signature
     // differs and keeps the broad reading.
     let error_payload = match method {
+        // ubq tests a regex against the message alone, as `toThrow` does.
+        "throws" | "rejects" if flavor == AssertFlavor::Ubq => call
+            .arguments
+            .get(1)
+            .and_then(|arg| ubq_error_payload(method == "rejects", arg, source)),
         "throws" | "rejects" if flavor != AssertFlavor::Chai => call
             .arguments
             .get(1)
@@ -3153,6 +3222,7 @@ fn assert_call_assertion(
         context.projection_scope,
         method,
         false,
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -3185,9 +3255,35 @@ fn assert_call_assertion(
         loose_literal_pin,
         expected_object_const: None,
         settles_subject: false,
+        // ubq's `equal` is `Object.is` (#21703).
         compares_reference_identity: (flavor == AssertFlavor::Uvu && method == "is")
+            || (flavor == AssertFlavor::Ubq && method == "equal")
             || TypeScriptAssertion::node_assert_compares_reference_identity(method),
     })
+}
+
+/// The exact error payload of a ubq `assert.throws` / `assert.rejects` second
+/// argument (#21703). A regex is tested against `error.message`, so an
+/// anchored one reads as `toThrow(/^..$/)` does. An object is a partial
+/// pattern whose string `message` is compared exactly, as in `node:assert`.
+/// A class or an error instance stays broad.
+fn ubq_error_payload(
+    rejects: bool,
+    arg: &Argument<'_>,
+    source: &str,
+) -> Option<TypeScriptErrorPayload> {
+    match arg {
+        Argument::RegExpLiteral(_) => Some(TypeScriptErrorPayload {
+            expected: anchored_regex_payload_text(arg, source)?,
+            kind: if rejects {
+                TypeScriptErrorPayloadKind::RejectsThrowRegex
+            } else {
+                TypeScriptErrorPayloadKind::ThrowsRegex
+            },
+        }),
+        Argument::ObjectExpression(_) => node_assert_error_payload(rejects, arg, source),
+        _ => None,
+    }
 }
 
 /// The exact error payload of a `node:assert` `throws` / `rejects` second
@@ -3543,6 +3639,7 @@ pub(crate) fn chai_expect_assertion_from_expression(
         context.projection_scope,
         terminal,
         false,
+        source,
     );
     let oracle_confidence = derive_oracle_confidence(
         &oracle_strength,
@@ -5042,6 +5139,18 @@ fn repair_callable_evidence(
     let Some(observed) = assertion.observed_expression.as_deref() else {
         return Vec::new();
     };
+    // Beside a check that names no thrown error, the repair calls the owner as
+    // if it returned its value. A test that waits for a promise says it may
+    // not, so an index import does not complete that repair. Nor does it in a
+    // test with a `return`, after which nothing runs.
+    let waits_or_returns = || {
+        let body = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+        ["await", ".resolves", ".rejects", ".then("]
+            .iter()
+            .any(|wait| body.contains(wait))
+            || super::throw_reach::holds_return(&body)
+    };
+    let index_import_completes = assertion.error_payload.is_some() || !waits_or_returns();
     let imports: Vec<_> = test
         .imports_in_file
         .iter()
@@ -5059,7 +5168,18 @@ fn repair_callable_evidence(
                         "default" => owner.exported_as_default && !owner.commonjs_whole_function,
                         _ => false,
                     })
-                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                && (import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                    // The package's index file hands on the owner's own name.
+                    || import.imported.as_deref() == Some(owner.name.as_str())
+                        && index_import_completes
+                        && reexport_index.resolve_to_owner(
+                            test,
+                            &import.source,
+                            &owner.name,
+                            owner,
+                            alias_map,
+                            workspace_root,
+                        ))
         })
         .collect();
     let erased: std::collections::BTreeSet<_> = test
@@ -5386,8 +5506,8 @@ fn selected_repair_call(
                     _ => None,
                 }
             }
-            Expression::ArrowFunctionExpression(arrow) if arrow.expression => {
-                arrow.get_expression().and_then(direct_operand)
+            Expression::ArrowFunctionExpression(arrow) => {
+                arrow_body_call(arrow).and_then(direct_operand)
             }
             Expression::CallExpression(call) => site(call).filter(|call| call.candidate),
             _ => None,
@@ -5417,6 +5537,28 @@ fn selected_repair_call(
     }
     // A different bare call is also a candidate: its binding must be refused.
     outer_site.bare.then_some(outer_site)
+}
+
+/// The one call inside a parameterless arrow, whether `() => call()` or
+/// `() => { call(); }` / `() => { return call(); }`.
+pub(crate) fn arrow_body_call<'a>(
+    arrow: &'a oxc_ast::ast::ArrowFunctionExpression<'a>,
+) -> Option<&'a Expression<'a>> {
+    if !arrow.params.items.is_empty() {
+        return None;
+    }
+    if arrow.expression {
+        return arrow.get_expression();
+    }
+    let [only] = arrow.body.statements.as_slice() else {
+        return None;
+    };
+    use oxc_ast::ast::Statement;
+    match only {
+        Statement::ExpressionStatement(statement) => Some(&statement.expression),
+        Statement::ReturnStatement(statement) => statement.argument.as_ref(),
+        _ => None,
+    }
 }
 
 /// The syntax admitted for both selection and declaration resolution.

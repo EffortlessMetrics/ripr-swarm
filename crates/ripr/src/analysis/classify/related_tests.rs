@@ -596,6 +596,13 @@ impl RelatedTestCandidateIndex {
         self
     }
 
+    /// Record what the diff edits for the followed owner names (#21350).
+    pub(in crate::analysis) fn with_edited_files(mut self, edited: super::EditedFiles) -> Self {
+        self.owner_pin_syntax =
+            std::mem::take(&mut self.owner_pin_syntax).with_edited_files(edited);
+        self
+    }
+
     /// The run-scoped per-(test, owner) value facts shared by every probe
     /// classified against this index.
     pub(in crate::analysis) fn test_value_facts(&self) -> &super::TestValueFacts {
@@ -1153,6 +1160,45 @@ pub(in crate::analysis) fn find_related_tests_with_candidate_index<'a>(
     )
 }
 
+/// [`find_related_tests_with_candidate_index`] that also names the tests only
+/// a helper-built value connects to the change (#5334).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the related-test finder's explicit inputs and the route switch"
+)]
+pub(in crate::analysis) fn find_related_tests_marking_helper_values<'a>(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &'a RustIndex,
+    workspace_complete: bool,
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidate_index: &RelatedTestCandidateIndex,
+    helper_values: bool,
+) -> RelatedWithHelperValues<'a> {
+    let mut helper_value_only = Vec::new();
+    let related = collect_related_tests(
+        probe,
+        owner_fn,
+        index,
+        workspace_complete,
+        helper_chain,
+        dependency_edges,
+        RelatedTestCandidates::Indexed(candidate_index),
+        helper_values.then_some(&mut helper_value_only),
+    );
+    RelatedWithHelperValues {
+        related,
+        helper_value_only,
+    }
+}
+
+/// Related tests, and which of them are related only by a helper-built value.
+pub(in crate::analysis) struct RelatedWithHelperValues<'a> {
+    pub(in crate::analysis) related: Vec<(&'a TestSummary, RelationReason)>,
+    pub(in crate::analysis) helper_value_only: Vec<&'a TestSummary>,
+}
+
 /// A helper-chain hop whose caller is a `Display`/`Debug` `fmt` owner (#8999):
 /// the caller, the indexed functions named like it (the exactly-one-impl gate)
 /// and its memoized dispatch context.
@@ -1219,6 +1265,33 @@ fn find_related_tests_with_candidates<'a>(
     dependency_edges: Option<&DependencyEdgeContext<'_>>,
     candidates: RelatedTestCandidates<'_>,
 ) -> Vec<(&'a TestSummary, RelationReason)> {
+    collect_related_tests(
+        probe,
+        owner_fn,
+        index,
+        workspace_complete,
+        helper_chain,
+        dependency_edges,
+        candidates,
+        None,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the related-test finder's explicit inputs and its one mark list"
+)]
+fn collect_related_tests<'a>(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &'a RustIndex,
+    workspace_complete: bool,
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidates: RelatedTestCandidates<'_>,
+    mut helper_value_only: Option<&mut Vec<&'a TestSummary>>,
+) -> Vec<(&'a TestSummary, RelationReason)> {
+    let reads_helper_values = helper_value_only.is_some();
     let mut related: Vec<(&TestSummary, RelationReason)> = Vec::new();
     let owner_name = owner_fn.map(|f| f.name.as_str()).unwrap_or("");
     // A language keyword (`return`, `while`) names no behavior: relating a
@@ -2239,6 +2312,40 @@ fn find_related_tests_with_candidates<'a>(
                         index,
                     )
             });
+        // #5334: the same entry read with test-side helper values typed too.
+        // Asked only where the rules above give no relation or only a
+        // `weak_token_substring` one. It counts only below `fmt`: a changed
+        // `fmt` (called by another `fmt`) is not related through a helper
+        // value. The classifier keeps what it adds out of every finding these
+        // rules relate to some test without it; callers that pass no mark list
+        // never read it.
+        let formats_a_helper_value = || {
+            reads_helper_values
+                && !calls_helper_entry
+                && !property_only_owner_call
+                && test_in_owner_package
+                && !owner_fn.is_some_and(fmt_dispatch::is_fmt_dispatch_owner)
+                && fmt_entry_hops.iter().any(|entry| {
+                    Option::as_ref(&entry.context).is_some_and(|context| {
+                        fmt_dispatch::test_dispatches_to_fmt_with_helpers(
+                            test,
+                            entry.caller,
+                            &entry.same_name_ids,
+                            context,
+                            index,
+                        )
+                    }) && !impl_identity_is_shadowed(
+                        test,
+                        entry.caller,
+                        &entry.self_type,
+                        index
+                            .files()
+                            .get(&test.file)
+                            .map(|facts| facts.data().source.as_ref()),
+                        index,
+                    )
+                })
+        };
         // #8999: a plain inherent method entry is judged separately too, on
         // the same in-package terms. The receiver must be bound to the impl's
         // self type by the established receiver rules, and the test must not
@@ -2371,6 +2478,13 @@ fn find_related_tests_with_candidates<'a>(
             && !helper_chain_reaches
             && !calls_seam_callee
         {
+            if formats_a_helper_value()
+                && let Some(marks) = helper_value_only.as_deref_mut()
+            {
+                marks.push(test);
+                related.push((test, RelationReason::HelperOwnerCall));
+                continue;
+            }
             let substring_named = (!file_name.is_empty()
                 && normalize_path(&test.file).contains(&file_name))
                 || probe_tokens
@@ -2460,6 +2574,15 @@ fn find_related_tests_with_candidates<'a>(
             // precise match branch. `same_file_or_named` guarantees that one
             // of those weak signals is present here.
             RelationReason::WeakTokenSubstring
+        };
+        let reason = match helper_value_only.as_deref_mut() {
+            Some(marks)
+                if reason == RelationReason::WeakTokenSubstring && formats_a_helper_value() =>
+            {
+                marks.push(test);
+                RelationReason::HelperOwnerCall
+            }
+            _ => reason,
         };
 
         related.push((test, reason));
@@ -3737,15 +3860,24 @@ fn library_root_names_owner_type(
     let Some(root) = index.files().get(&lib_root) else {
         return false;
     };
-    if !owner_impl_is_top_level_item(index, owner) {
-        return false;
-    }
-    let root_count = super::owner_pin::source_type_declaration_count(&root.source, name);
-    if owner.file == lib_root {
+    owner_impl_is_top_level_item(index, owner)
+        && library_root_names_type_of_file(index, &root.source, &owner.file, package, name)
+}
+
+/// [`library_root_names_owner_type`] for the type `name` of the library file
+/// `file`, which the caller knows holds it at top level.
+fn library_root_names_type_of_file(
+    index: &RustIndex,
+    root_source: &str,
+    file: &Path,
+    package: &Path,
+    name: &str,
+) -> bool {
+    let root_count = super::owner_pin::source_type_declaration_count(root_source, name);
+    if file == package.join("src/lib.rs") {
         return root_count == 1;
     }
-    let Some(module) = owner
-        .file
+    let Some(module) = file
         .strip_prefix(package)
         .ok()
         .and_then(|relative| indexed_library_module_path(index, relative))
@@ -3753,11 +3885,11 @@ fn library_root_names_owner_type(
     else {
         return false;
     };
-    let Some(owner_facts) = index.files().get(&owner.file) else {
+    let Some(owner_facts) = index.files().get(file) else {
         return false;
     };
     let target = format!("{}::{name}", module.join("::"));
-    let reexports = super::reveal::flattened_pub_use_paths(&root.source)
+    let reexports = super::reveal::flattened_pub_use_paths(root_source)
         .into_iter()
         .filter(|item| {
             item.alias
@@ -3800,6 +3932,10 @@ pub(in crate::analysis) fn library_root_binds_type_name(index: &RustIndex, name:
 /// crate-qualified struct literal head (`krate::Ty { .. }`): no associated
 /// function can be spelled `{`, so it never collides with a constructor name.
 const CRATE_QUALIFIED_STRUCT_LITERAL: &str = "{";
+
+/// The factory name for a crate-qualified annotation (`let x: krate::Ty`).
+/// Like the literal's, no associated function can be spelled so.
+const CRATE_QUALIFIED_ANNOTATION: &str = ":";
 
 /// The root package's library name when `test` may spell the owner's impl type
 /// through it (`krate::Ty`): the owner is a top-level item of a file of the
@@ -6191,6 +6327,25 @@ fn unqualified_annotation_type_name(ty: &str) -> Option<String> {
     compact_impl_type_name(ty)
 }
 
+/// The path of an annotation written `krate::Type`, `&krate::Type` or
+/// `krate::Type<..>` (#22588). `crate`, `self` and `super` name a module, and
+/// a longer path names one the caller does not read.
+fn crate_qualified_annotation(ty: &str) -> Option<&str> {
+    let ty = ty.trim();
+    let ty = ty.strip_prefix('&').unwrap_or(ty).trim_start();
+    let ty = ty.strip_prefix("mut ").unwrap_or(ty);
+    let path = ty.split('<').next()?.trim();
+    let (krate, name) = path.split_once("::")?;
+    let plain = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .chars()
+                .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+    };
+    (plain(krate) && plain(name) && !matches!(krate, "crate" | "self" | "super" | "Self"))
+        .then_some(path)
+}
+
 fn compact_impl_type_name(ty: &str) -> Option<String> {
     let ty = ty.trim();
     let ty = ty.strip_prefix('&').unwrap_or(ty).trim();
@@ -8575,6 +8730,12 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             // `Result<Self, _>` types the receiver, when the test file binds
             // `Ty` to nothing else.
             if let Some(ty) = ty.strip_prefix(unwrapped_constructor::REQUEST_PREFIX) {
+                if let Some((krate, ty)) = ty.split_once("::") {
+                    return unwrapped_constructor::returns_wrapped_own_type(index, ty, name)
+                        && super::owner_pin::factory_receiver::test_path_names_type(
+                            krate, ty, test, index,
+                        );
+                }
                 return !root_rebinding::file_respells_type(index, &test.file, ty, test)
                     && unwrapped_constructor::returns_wrapped_own_type(index, ty, name);
             }
@@ -8616,6 +8777,13 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                             .is_some_and(|tree| {
                                 root_type_rival::root_declares_rival_type(&tree, impl_type)
                             }))
+            } else if name == CRATE_QUALIFIED_ANNOTATION {
+                // #22588: the annotation states the type, so only the path's
+                // meaning is asked: the workspace's one type of that name,
+                // through its library, read where the test stands.
+                ty.split_once("::").is_some_and(|(krate, ty)| {
+                    super::owner_pin::factory_receiver::test_path_names_type(krate, ty, test, index)
+                })
             } else if let Some((krate, ty)) = ty.split_once("::") {
                 // A crate-qualified constructor head (`krate::Ty::new()`,
                 // #14036) or struct literal (`krate::Ty { .. }`, #14407): the
@@ -8632,6 +8800,10 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                         || name != CRATE_QUALIFIED_STRUCT_LITERAL
                             && member_qualifier::member_test_names_owner_type(
                                 index, test, owner, krate, ty,
+                            )
+                        || name != CRATE_QUALIFIED_STRUCT_LITERAL
+                            && super::owner_pin::factory_receiver::test_path_names_type(
+                                krate, ty, test, index,
                             ))
                         && if name == CRATE_QUALIFIED_STRUCT_LITERAL {
                             // The literal checks no constructor, so the crate
@@ -9551,7 +9723,7 @@ fn unwrapped_constructor_names_type(
     factory: &dyn Fn(&str, &str) -> bool,
 ) -> bool {
     unwrapped_constructor::unwrapped_constructor_call(expression).is_some_and(|(ty, name)| {
-        ty == impl_type
+        ty.rsplit("::").next() == Some(impl_type)
             && !enclosing_fn_rebinds_type_name(call, impl_type)
             && factory(
                 &format!("{}{ty}", unwrapped_constructor::REQUEST_PREFIX),
@@ -11610,10 +11782,12 @@ fn visible_receiver_binding_names_type(
                     return false;
                 }
                 if let Some(annotation) = binding.ty() {
-                    return unqualified_annotation_type_name(
-                        &annotation.syntax().text().to_string(),
-                    )
-                    .as_deref()
+                    let annotation = annotation.syntax().text().to_string();
+                    if let Some(path) = crate_qualified_annotation(&annotation) {
+                        return path.rsplit("::").next() == Some(impl_type)
+                            && factory(path, CRATE_QUALIFIED_ANNOTATION);
+                    }
+                    return unqualified_annotation_type_name(&annotation).as_deref()
                         == Some(impl_type)
                         && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
                 }

@@ -150,8 +150,8 @@ impl FindingsBoundInfo {
         format!(
             "rendered {} of {} findings within the findings-array byte budget ({setting}); \
              kept the highest-priority findings (candidate-current first, then \
-             reachable_unrevealed, weakly_exposed, no_static_path, the unknown classes, \
-             exposed last, then a recommended next step) in sort order; {}",
+             no_static_path without a named limit, reachable_unrevealed, weakly_exposed, \
+             other no_static_path, the unknown classes, exposed last, then a recommended next step) in sort order; {}",
             self.rendered, self.total, self.omitted
         )
     }
@@ -655,7 +655,8 @@ pub(crate) fn render_with_config(
     }
     // Additive advisory field: emitted when routed source or test files are
     // untracked in the live repository, on both committed-history and
-    // working-tree reads, since neither read analyzes them (RIPR-SPEC-0112
+    // working-tree reads, since neither read analyzes them as changed code
+    // (a working-tree read still relates their tests, #20437; RIPR-SPEC-0112
     // #5258, RIPR-SPEC-0116 amendment). Absent when the list is empty. This
     // is the machine-readable form of the human/GitHub untracked-files notes;
     // without it a zero-finding JSON report reads as complete while routed

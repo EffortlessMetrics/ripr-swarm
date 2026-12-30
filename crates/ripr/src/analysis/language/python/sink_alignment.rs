@@ -2337,6 +2337,12 @@ pub(super) fn sink_alignment_and_rows(
                         !super::effect_alignment::test_may_read_effect(effect, test, owner)
                     })
     };
+    // Code outside the test may put a stand-in where the owner was: what the
+    // test then reads says nothing about the owner (#22176, #22236).
+    let replaced_in_setup = per_related_test(|unit: &AlignmentUnit<'_>| {
+        unit.test
+            .is_some_and(|test| super::bound_receiver_guard::setup_replaces_owner(test, owner))
+    });
     // The branches that read the call's result (name, method, alias, protocol
     // entry, module call). The changed-token branch reads the written field
     // itself and keeps `gates_ok` alone.
@@ -2344,6 +2350,7 @@ pub(super) fn sink_alignment_and_rows(
         !result_cannot_observe_write
             && !changed_local_unread
             && !unread_by_test(unit)
+            && !replaced_in_setup(unit)
             && gates_ok(unit)
     };
     // What each related test can read of the changed effect, with its owner
@@ -2370,6 +2377,10 @@ pub(super) fn sink_alignment_and_rows(
             && field_construction_credit_ok(unit)
             && fstring_credit_ok(unit)
             && !assertion_calls_stand_in(unit, owner)
+            // A stand-in can store the field too (#22236).
+            && !unit.test.is_some_and(|test| {
+                super::bound_receiver_guard::setup_replaces_storing_owner(test, owner)
+            })
     };
     // A route handler returning a changed dict literal is observed by an
     // identified client's response (#13869, #10237 gap 5): the JSON body of
@@ -2552,6 +2563,8 @@ pub(super) fn sink_alignment_and_rows(
                         && observes_body_scoped(unit, &fallback_parameter_tokens))
                     || global_target_read(unit))
                     && change_only_credit_ok(unit)
+                    // A stand-in can return the changed text too (#22176).
+                    && !replaced_in_setup(unit)
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).
                     && !unread_by_test(unit)
@@ -2908,6 +2921,8 @@ pub(super) fn pattern_binds_name(pattern: &ast::Pattern, name: &str) -> bool {
 }
 
 pub(super) fn parse_test_function_scope(body_text: &str) -> Option<(Vec<String>, Vec<Stmt>)> {
+    #[cfg(test)]
+    UNCACHE_TEST_BODY_PARSES.with(|count| count.set(count.get() + 1));
     let source = dedent_python(body_text);
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<python-test-body>"), &source)
     else {
@@ -2925,7 +2940,7 @@ pub(super) fn parse_test_function_scope(body_text: &str) -> Option<(Vec<String>,
     }
 }
 
-fn argument_names(args: &ast::Arguments) -> Vec<String> {
+pub(super) fn argument_names(args: &ast::Arguments) -> Vec<String> {
     args.posonlyargs
         .iter()
         .chain(&args.args)
@@ -3083,6 +3098,22 @@ pub(super) mod equality_blind;
 
 #[cfg(test)]
 mod builtin_token_tests;
+
+#[cfg(test)]
+thread_local! {
+    static UNCACHE_TEST_BODY_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Real [`parse_test_function_scope`] calls on this thread (memo misses).
+#[cfg(test)]
+pub(in crate::analysis::language::python) fn uncached_test_body_parses() -> usize {
+    UNCACHE_TEST_BODY_PARSES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(in crate::analysis::language::python) fn reset_uncached_test_body_parses() {
+    UNCACHE_TEST_BODY_PARSES.with(|count| count.set(0));
+}
 
 #[cfg(test)]
 mod helper_origin_tests;

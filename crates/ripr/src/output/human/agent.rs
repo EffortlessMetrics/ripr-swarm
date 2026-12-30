@@ -44,6 +44,8 @@ use crate::output::python_repair_card::{
 use std::collections::BTreeMap;
 use std::path::Path;
 
+mod hidden_rows;
+
 /// Suppressed-finding preview lines when an explicit `--suppression-policy`
 /// ran (#13185). Further entries keep an exact omitted count.
 pub(super) const MAX_SUPPRESSED_PREVIEW_LINES: usize = 5;
@@ -323,10 +325,7 @@ fn render_report(
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
     }
     if rows.len() > budget {
-        out.push_str(&format!(
-            "+{} more gaps not shown; `--format json` lists all\n",
-            rows.len() - budget
-        ));
+        out.push_str(&hidden_rows::line(&output.root, "gaps", &rows[budget..]));
     }
     push_limits(&mut out, &considered, &gaps);
     if let Some(line) = next {
@@ -643,6 +642,23 @@ pub(super) fn render_finding(
         (
             "open=preview-language evidence is advisory, but a related test asserts too weakly to notice this change; tests may still help; static advisory, not runtime proof",
             weak_row,
+        )
+    } else if is_unconfirmed_preview_gap(finding)
+        && !finding.activation.missing_discriminators.is_empty()
+        && matches!(
+            finding.language,
+            Some(crate::domain::LanguageId::TypeScript | crate::domain::LanguageId::JavaScript)
+        )
+        && let Some(row) = finding.headline_related_test()
+        && crate::output::preview_actionability::preview_actionability_for(finding)
+            .is_some_and(|action| action.repair_packet_ready)
+    {
+        // #21930: an exact assertion can use the wrong input. Honor the
+        // producer's discriminator and the shared validator just as the
+        // human packet does, without describing the exact matcher as weak.
+        (
+            "open=preview-language evidence is advisory only. Verify the missing check independently in the related test.",
+            Some(row),
         )
     } else if finding.class == ExposureClass::Exposed && !triage::is_static_limited(finding) {
         // An exposed preview finding has no test-side gap either; it keeps
@@ -1008,9 +1024,10 @@ fn render_open_limited(
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
     }
     if open.len() > MIN_GAP_LINES {
-        out.push_str(&format!(
-            "+{} more open findings not shown; `--format json` lists all\n",
-            open.len() - MIN_GAP_LINES
+        out.push_str(&hidden_rows::line(
+            &output.root,
+            "open findings",
+            &open[MIN_GAP_LINES..],
         ));
     }
     push_limits(&mut out, considered, &[]);
@@ -1143,10 +1160,20 @@ fn render_limited_records(
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
     }
     if records.len() > MIN_GAP_LINES {
-        out.push_str(&format!(
-            "+{} more limited findings not shown; `--format json` lists all\n",
-            records.len() - MIN_GAP_LINES
-        ));
+        // The header counts `unconfirmed_gaps=` apart from other limited
+        // findings, so the hidden ones are named apart too.
+        let (unconfirmed, other): (Vec<&Finding>, Vec<&Finding>) = records[MIN_GAP_LINES..]
+            .iter()
+            .copied()
+            .partition(|finding| is_unconfirmed_preview_gap(finding));
+        for (kind, hidden) in [
+            ("unconfirmed gaps", unconfirmed),
+            ("limited findings", other),
+        ] {
+            if !hidden.is_empty() {
+                out.push_str(&hidden_rows::line(&output.root, kind, &hidden));
+            }
+        }
     }
     out.push_str(terminal);
     push_limits(&mut out, considered, &[]);
@@ -1225,8 +1252,9 @@ fn should_emit_stop(gaps: &[&Finding]) -> bool {
 /// current, `weakly_exposed` or `reachable_unrevealed`, not static-limited.
 /// Preview evidence is advisory, so it is never a counted `gaps=` entry. Like
 /// `gaps=`, membership is by class; explain's `open=` drill-in additionally
-/// needs a missing discriminator and a weak related test, so a preview
-/// finding without those counts here while explain ends in `stop=`.
+/// needs a missing discriminator and a related test with a weak assertion
+/// or a validated TypeScript packet. Other preview findings count here
+/// while explain ends in `stop=`.
 fn is_unconfirmed_preview_gap(finding: &Finding) -> bool {
     finding.is_candidate_actionable()
         && matches!(

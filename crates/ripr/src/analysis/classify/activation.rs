@@ -4972,6 +4972,16 @@ pub(super) fn moved_limit_inputs(
     Some(inputs.iter().map(i128::to_string).collect())
 }
 
+/// What a moved threshold's boundary is read from.
+pub(in crate::analysis) enum MovedThreshold {
+    /// The comparison at an input where the two versions differ.
+    ReadAt(Box<Probe>),
+    /// The branches the comparison picks between return the same value at
+    /// every input it now decides differently (`if n >= 11 { return 10; } n`
+    /// moved from 10), so no input tells the versions apart (#20308).
+    NoInputDiffers,
+}
+
 /// The probe to read a moved threshold's boundary from (#19067): the new
 /// comparison with its threshold replaced by an input the old and the new
 /// line treat differently, so the equality reading asks for a row that
@@ -4996,7 +5006,7 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     related_tests: &[&TestSummary],
     old_line: &str,
     new_line: &str,
-) -> Option<Probe> {
+) -> Option<MovedThreshold> {
     if !matches!(probe.family, ProbeFamily::Predicate) {
         return None;
     }
@@ -5009,19 +5019,29 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
         return None;
     }
     let moved = moved_threshold::ThresholdMove::read(before, &probe.expression)?;
-    let named = moved.separating_input()?;
     if !function_parameters(owner).contains(&moved.left)
         || parameter_may_be_rebound(owner, &moved.left, probe.location.line)
     {
         return None;
     }
+    // #20308: an input where the two branches the comparison picks between
+    // return the same value does not tell the versions apart.
+    let agreement =
+        branch_agreement::BranchAgreement::read(owner, probe.location.line, &moved.left);
+    let differs = |value: i128| !agreement.as_ref().is_some_and(|read| read.agrees_at(value));
+    // An edit whose comparisons agree everywhere keeps the equality reading.
+    moved.separating_input()?;
+    let Some(named) = moved.separating_input_where(differs) else {
+        return Some(MovedThreshold::NoInputDiffers);
+    };
     let value = observed_separating_inputs(&moved, probe, owner, related_tests, false)
         .into_iter()
+        .filter(|value| differs(*value))
         .min()
         .unwrap_or(named);
     let mut stand_in = probe.clone();
     stand_in.expression = moved.comparison_at(value);
-    Some(stand_in)
+    Some(MovedThreshold::ReadAt(Box::new(stand_in)))
 }
 
 #[allow(
@@ -5901,8 +5921,14 @@ fn missing_boundary_discriminator_in(
                             related_tests,
                             helper_chain,
                             index,
-                            &unknown_operands,
-                            [None, None],
+                            UnresolvedBoundaryOperands {
+                                unknown: &unknown_operands,
+                                parameters: [None, None],
+                                predicate_body_line: probe
+                                    .location
+                                    .line
+                                    .saturating_sub(owner.start_line),
+                            },
                         )
                     })
                     .flatten()
@@ -6254,8 +6280,11 @@ fn missing_boundary_discriminator_in(
         related_tests,
         helper_chain,
         index,
-        &unknown_operands,
-        [left_parameter.as_deref(), right_parameter.as_deref()],
+        UnresolvedBoundaryOperands {
+            unknown: &unknown_operands,
+            parameters: [left_parameter.as_deref(), right_parameter.as_deref()],
+            predicate_body_line: probe.location.line.saturating_sub(owner.start_line),
+        },
     ) {
         *unresolved = Some(reason);
         return None;
@@ -6784,10 +6813,18 @@ fn unresolved_call_identity(
         || helper_chain
             .and_then(|chain| chain.hops.last())
             .is_some_and(|entry| refused(&entry.caller)))
-    .then(|| {
-        "call identity does not resolve to the owner, so ripr cannot establish the boundary inputs"
-            .to_string()
-    })
+    .then(|| UNRESOLVED_CALL_IDENTITY.to_string())
+}
+
+/// The reason when a call may be another function's.
+pub(super) const UNRESOLVED_CALL_IDENTITY: &str =
+    "call identity does not resolve to the owner, so ripr cannot establish the boundary inputs";
+
+struct UnresolvedBoundaryOperands<'a> {
+    unknown: &'a [&'a str],
+    parameters: [Option<&'a str>; 2],
+    /// Zero-based line in `owner.body` for the changed comparison.
+    predicate_body_line: usize,
 }
 
 /// Why a changed boundary's inputs cannot be read, when they cannot
@@ -6801,9 +6838,13 @@ fn unresolved_boundary_input(
     related_tests: &[&TestSummary],
     helper_chain: Option<&super::helper_transfer::HelperChain>,
     index: &crate::analysis::rust_index::RustIndex,
-    unknown_operands: &[&str],
-    operand_parameters: [Option<&str>; 2],
+    operands: UnresolvedBoundaryOperands<'_>,
 ) -> Option<String> {
+    let UnresolvedBoundaryOperands {
+        unknown: unknown_operands,
+        parameters: operand_parameters,
+        predicate_body_line,
+    } = operands;
     if !unknown_operands.is_empty() {
         // A predicate the operand splitter cannot cut cleanly (a `let`
         // statement, a closure with its own comparison) is not named.
@@ -6819,14 +6860,22 @@ fn unresolved_boundary_input(
         return Some(match unknown_operands {
             // #20297: a loop makes this value anew on each pass, so no
             // literal test input sits on either side of the boundary.
-            [unmapped] if loop_operand::operand_is_loop_bound(&owner.body, unmapped) => format!(
-                "boundary operand `{unmapped}` is {} in `{}` and changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
-                loop_operand::LOOP_BOUND_MARK,
-                owner.name
-            ),
-            _ if unknown_operands
-                .iter()
-                .any(|operand| loop_operand::operand_is_loop_bound(&owner.body, operand)) =>
+            [unmapped]
+                if loop_operand::operand_is_loop_bound(
+                    &owner.body,
+                    unmapped,
+                    predicate_body_line,
+                ) =>
+            {
+                format!(
+                    "boundary operand `{unmapped}` is {} in `{}` and changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
+                    loop_operand::LOOP_BOUND_MARK,
+                    owner.name
+                )
+            }
+            _ if unknown_operands.iter().any(|operand| {
+                loop_operand::operand_is_loop_bound(&owner.body, operand, predicate_body_line)
+            }) =>
             {
                 format!(
                     "boundary operands {} read a value {} in `{}` that changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
@@ -7434,7 +7483,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
 /// cannot settle (`cfg_attr(not(feature = "slow"), ignore)`); a known-false
 /// predicate (`cfg_attr(any(), ignore)`) does not. Arm credit fails closed, so
 /// a test that may not run selects no arm.
-fn test_may_be_ignored(test: &TestSummary) -> bool {
+pub(super) fn test_may_be_ignored(test: &TestSummary) -> bool {
     super::gap_admission::is_ignored(test)
         || test.attrs.iter().any(|attr| {
             crate::analysis::facts::cfg_predicates::attribute_may_introduce(attr, "ignore")
@@ -13315,6 +13364,8 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
         return None;
     }
     let (expression, _) = strip_explicit_return(&probe.expression);
+    // #19481: `10 < input` is read as `input > 10`, before and after alike.
+    let expression = mirrored_comparison::literal_on_the_right(&expression);
     // A genuine returned comparison only: the operator must sit at the top
     // level of both texts, explicit `return` or implicit tail alike. A
     // turbofish `sum::<u64>() + 25 * 2`, a call/index-nested comparison or
@@ -13325,7 +13376,10 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
     }
     let before = probe.before.as_deref().map(|before| {
         let (before, before_explicit) = strip_explicit_return(before);
-        (before, before_explicit)
+        (
+            mirrored_comparison::literal_on_the_right(&before),
+            before_explicit,
+        )
     });
     if let Some((before, _)) = &before
         && !is_top_level_comparison(before)
@@ -14000,6 +14054,35 @@ fn boundary_constant(
         lookup,
         offset,
     })
+}
+
+/// The integers that the constants compared in `condition` hold (#21321):
+/// `50` for `n > LIMIT` with `const LIMIT: i32 = 50;`.
+pub(super) fn constant_boundary_literals(
+    condition: &str,
+    owner: &FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Vec<String> {
+    let Some((left, right)) = comparison_operands(condition) else {
+        return Vec::new();
+    };
+    [left, right]
+        .iter()
+        .filter_map(|operand| {
+            let constant = boundary_constant(owner, operand, index);
+            let own = constant.as_ref().is_none_or(|constant| {
+                index.files().get(&owner.file).is_some_and(|file| {
+                    super::argument_fold::declared_beside(
+                        &file.data().source,
+                        owner,
+                        &constant.name,
+                    )
+                })
+            });
+            visible_operand(operand, constant.as_ref()).filter(|_| own)
+        })
+        .map(|operand| operand.value.replace('_', ""))
+        .collect()
 }
 
 /// The statically visible value of the right-hand boundary operand: its
@@ -15549,6 +15632,9 @@ mod method_hop_rows;
 mod receiver_boundary;
 
 mod moved_threshold;
+
+mod branch_agreement;
+mod mirrored_comparison;
 
 #[cfg(test)]
 mod moved_threshold_tests;
