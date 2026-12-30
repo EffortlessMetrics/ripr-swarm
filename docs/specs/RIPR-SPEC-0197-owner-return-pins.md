@@ -308,7 +308,18 @@ wrong credits.
    definitions name the crate admits no path-qualified call, and a test
    written by a macro, a property block and a doc example (which has no
    manifest check of its own) stay refused. So does a path-qualified call
-   in a check helper: only a test's own body is read this way. Its oracle kind is exact-value,
+   in a check helper: only a test's own body is read this way.
+   `tokio::join!(..)` and `tokio::try_join!(..)` in a test's own body do not
+   refuse the assertions after them (#20595): both poll their operands and
+   yield the outputs. The file has to keep the `tokio` path as it does for
+   `tokio::spawn`. An operand that spells `return`, `break`, `continue` or
+   `yield`, or a `?` in an `async` block or a closure, refuses. Which output a compared name holds is not
+   followed, so an assertion on the outputs is no pin.
+   `tokio_test::assert_ready!(..)`, or the name imported from there, does not
+   refuse the assertions after it either. One around it is read when the whole
+   compared operand is `assert_ready!(task.poll())`, the other is a constant,
+   and `task` is bound once, to `tokio_test::task::spawn(f(..))`. Any other
+   operand that holds the macro refuses. Its oracle kind is exact-value,
    whole-object or `exact_error_variant`, on a line
    inside the test's own body (or borrowed from a check helper under
    rule 7), in a test without `#[should_panic]`. The
