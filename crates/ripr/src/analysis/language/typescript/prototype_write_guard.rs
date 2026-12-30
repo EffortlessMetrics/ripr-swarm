@@ -994,7 +994,7 @@ fn prototype_alias_lhs_wires_class(
     class_name: &str,
 ) -> bool {
     let alias_key = format!("{alias}.prototype");
-    if idx + alias_key.len() > source.len() || &source[idx..idx + alias_key.len()] != alias_key {
+    if !source[idx..].starts_with(alias_key.as_str()) {
         return false;
     }
     if !bounded_class_prototype_token(source, idx, alias_key.len()) {
