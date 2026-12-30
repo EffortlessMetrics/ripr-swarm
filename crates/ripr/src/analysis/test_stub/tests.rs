@@ -6045,7 +6045,7 @@ fn integration_stub_copies_inputs_from_the_existing_test_file() -> Result<(), St
             crate_name: "shop".to_string(),
             source: test_file.clone(),
         };
-        let stub = rust_test_stub_for_target(&seam, Some(target), owner, None)
+        let stub = rust_test_stub_for_target(&seam, Some(target), owner, None, None)
             .map_err(|r| r.reason().to_string())?;
         assert!(
             matches!(
@@ -6129,6 +6129,7 @@ fn integration_rerun_is_already_present(
             }),
             owner,
             None,
+            None,
         )
         .map_err(|r| r.reason().to_string())
     };
@@ -6190,6 +6191,7 @@ fn copied_inputs_that_hide_the_boundary_are_dropped_not_refused() -> Result<(), 
                     source: test_file,
                 }),
                 owner,
+                None,
                 None,
             ),
         ];
