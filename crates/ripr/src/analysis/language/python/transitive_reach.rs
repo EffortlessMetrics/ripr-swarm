@@ -176,45 +176,12 @@ fn find_enclosing_factory_witness(
             break;
         };
         if let Some(witness) = enclosing_function_witness(parent, owners, tests) {
-            best = Some(match best {
-                None => witness,
-                Some(current) => preferred_enclosing_factory_witness(current, witness, tests),
-            });
+            // Climbing outward: keep the outermost witness (#17437 cachetools depth).
+            best = Some(witness);
         }
         inner = parent;
     }
     best
-}
-
-fn witness_test<'a>(
-    witness: &PythonTransitiveWitness,
-    tests: &'a [PythonTest],
-) -> Option<&'a PythonTest> {
-    tests.iter().find(|test| {
-        test.name == witness.test_name
-            && test.file == witness.test_file
-            && test.line == witness.test_line
-    })
-}
-
-/// When a test reaches nested factories via inline `outer(...)(...)`, keep the
-/// limitation entry on the outer factory the test spells by bare name (#21866).
-fn preferred_enclosing_factory_witness(
-    inner: PythonTransitiveWitness,
-    outer: PythonTransitiveWitness,
-    tests: &[PythonTest],
-) -> PythonTransitiveWitness {
-    let inner_bare = witness_test(&inner, tests)
-        .is_some_and(|test| contains_call_name(&test.body_text, &inner.entry_symbol));
-    let outer_bare = witness_test(&outer, tests)
-        .is_some_and(|test| contains_call_name(&test.body_text, &outer.entry_symbol));
-    if outer_bare && !inner_bare {
-        outer
-    } else if inner_bare && !outer_bare {
-        inner
-    } else {
-        outer
-    }
 }
 
 /// Whether a relation says the test runs the owner, for the enclosing-factory
@@ -229,6 +196,14 @@ fn relation_calls_the_owner(relation: PythonRelationKind) -> bool {
             | PythonRelationKind::FixtureName
             | PythonRelationKind::ActivationLimited
     )
+}
+
+/// Like [`relation_calls_the_owner`], but inline factory-return relations
+/// (#21866) still link the nested owner they return; they must not pick the
+/// enclosing-factory limitation entry (`cached(store)(f)` names `cached`, not
+/// the middle `decorator` factory).
+fn enclosing_factory_relation_calls_the_owner(relation: PythonRelationKind) -> bool {
+    relation_calls_the_owner(relation) && relation != PythonRelationKind::InlineFactoryReturn
 }
 
 /// The first test (by file, line and name) that reaches `parent`, an
@@ -246,7 +221,8 @@ fn enclosing_function_witness(
         .iter()
         .filter(|test| {
             super::test_activation::never_runs(test).is_none()
-                && related_test_relation(test, parent).is_some_and(relation_calls_the_owner)
+                && related_test_relation(test, parent)
+                    .is_some_and(enclosing_factory_relation_calls_the_owner)
                 // A method name alone does not identify the class
                 // (`other.escape(...)`): the test must also import it.
                 && class.is_none_or(|class| !owner_class_locals(test, parent, class).is_empty())
@@ -268,7 +244,7 @@ fn enclosing_function_witness(
         helper_owner_call_candidates(parent, owners, tests)
             .into_iter()
             .filter(|found| {
-                relation_calls_the_owner(found.candidate.relation)
+                enclosing_factory_relation_calls_the_owner(found.candidate.relation)
                     && super::test_activation::never_runs(found.candidate.test).is_none()
             })
             .map(|found| PythonTransitiveWitness {
