@@ -28,6 +28,7 @@ use super::declaration_bindings::DeclarationBindings;
 use super::wrapped_identifier_write::wrapped_identifier_write as wrapped_write;
 use hook_identity::HookCalls;
 
+mod receiver_changes;
 mod wrapped_callee;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -540,7 +541,13 @@ fn extract_tests_expanding_suite_factories(
             .map(|span| span.start as usize..span.end as usize)
             .chain(scope.names.iter().cloned())
             .collect();
-        withhold_rebound_scope_receivers(source, &masked, &scope.sites, &mut tests);
+        let replaced_on_receivers = withhold_rebound_scope_receivers(
+            &ret.program,
+            source,
+            &masked,
+            &scope.sites,
+            &mut tests,
+        );
         // File-wide lists are held once and shared by every test of the file.
         let shared_mocks: Shared<TypeScriptMockRegistration> = mocks.into();
         let named_imports = imports
@@ -723,6 +730,8 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
+        // Also in a file whose any-name marker hides the names (#22386).
+        replaced_on_receivers.add_replaced_members_to(&mut tests);
         let harmless_spies =
             super::method_replacement_guard::harmless_spy_members(&ret.program, source);
         if !harmless_spies.is_empty() {
@@ -3070,21 +3079,21 @@ fn constructed_value(expression: &Expression<'_>) -> ScopeValue {
 }
 
 /// Withhold every scope receiver the file could rebind in a way the syntax
-/// walk did not record. Outside comments and describe/test names, each
-/// occurrence of a credited name must be a recorded declaration or hook
-/// write, a member read (`cart.total()`, not `cart.total = ...`),
-/// `expect(cart)` or `typeof cart`; anything else (a parameter, a cast
-/// target, another declaration, an unrecorded write, text in a string an
-/// `eval` could run) may rebind it. The constructor must not be declared or
-/// written anywhere in the file either (`class Cart {}` or `function Cart()`
-/// in a hook, `const { Cart } = ...`, `shop.Cart = ...`). A file with `eval`
-/// or an escaped identifier (`\u0063art`) withholds every receiver.
+/// walk did not record: a parameter or another declaration of a credited
+/// name, an unrecorded write to it, or a call that may put other methods on
+/// the object (`receiver_changes`, #22386). The constructor must not be
+/// declared or written anywhere in the file either (`class Cart {}` or
+/// `function Cart()` in a hook, `const { Cart } = ...`, `shop.Cart = ...`). A
+/// file with `eval` or an escaped identifier (`\u0063art`) withholds every
+/// receiver. Returns the members that the file replaces one by one on a
+/// receiver that is kept.
 fn withhold_rebound_scope_receivers(
+    program: &oxc_ast::ast::Program<'_>,
     source: &str,
     masked: &[std::ops::Range<usize>],
     sites: &[usize],
     tests: &mut [TypeScriptTest],
-) {
+) -> receiver_changes::ReplacedMembers {
     let code = blank_ranges(source, masked);
     let opaque = identifier_occurrences(&code, "eval").next().is_some() || code.contains("\\u");
     let rebound: std::collections::HashSet<String> = identifier_writes(&code)
@@ -3093,6 +3102,8 @@ fn withhold_rebound_scope_receivers(
         .chain(declared_names(&code))
         .collect();
     let sites: std::collections::HashSet<usize> = sites.iter().copied().collect();
+    let changes = receiver_changes::ReceiverChanges::of_test_program(program);
+    let mut receivers = std::collections::HashSet::new();
     // Both verdicts depend on the file and the name alone, not on the test,
     // so each is computed once. A file-level binding is listed on every test,
     // and rescanning the file for it per test was cubic (#10017).
@@ -3135,18 +3146,22 @@ fn withhold_rebound_scope_receivers(
                 || *name_verdicts
                     .entry(binding.name.clone())
                     .or_insert_with(|| {
-                        identifier_occurrences(&code, &binding.name).any(|at| {
-                            !sites.contains(&at) && !is_plain_read(&code, at, &binding.name)
-                        })
+                        changes
+                            .found
+                            .get(&binding.name)
+                            .is_some_and(|found| found.iter().any(|at| !sites.contains(at)))
                     })
             {
                 binding.constructed_by = None;
+            } else {
+                receivers.insert(binding.name.clone());
             }
         }
         let rewritten = ScopeBindings::from(bindings);
         withheld.insert(identity, rewritten.clone());
         test.scope_bindings = rewritten;
     }
+    changes.replaced_on_receivers(receivers)
 }
 
 /// RIPR-SPEC-0249 / RIPR-SPEC-0250 (amended 2026-10-15): the test-local
@@ -3999,33 +4014,6 @@ pub(super) fn identifier_occurrences<'a>(
             code[..at].trim_end().ends_with('.') && !code[..at].trim_end().ends_with("...");
         (!word(before) && !word(after) && !member).then_some(at)
     })
-}
-
-/// `cart.x` / `cart?.x` that is not itself assigned, `expect(cart)` or
-/// `typeof cart`: reads that neither rebind the name nor replace a method.
-fn is_plain_read(code: &str, at: usize, identifier: &str) -> bool {
-    let before = code[..at].trim_end();
-    let after = code[at + identifier.len()..].trim_start();
-    let member = after.strip_prefix("?.").or_else(|| {
-        after
-            .strip_prefix('.')
-            .filter(|rest| !rest.starts_with(".."))
-    });
-    if let Some(mut member) = member {
-        // Walk the whole chain: `cart.constructor.prototype.total = ...`
-        // replaces a method as surely as `cart.total = ...`.
-        loop {
-            let end = member
-                .find(|ch: char| !(ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch)))
-                .unwrap_or(member.len());
-            let rest = member[end..].trim_start();
-            match rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.')) {
-                Some(next) if !next.starts_with('.') => member = next.trim_start(),
-                _ => return !assigns_next(rest),
-            }
-        }
-    }
-    (before.ends_with("expect(") && after.starts_with(')')) || before.ends_with("typeof")
 }
 
 /// `true` when `rest` starts with an assignment operator (`=`, `+=`, `??=`),
