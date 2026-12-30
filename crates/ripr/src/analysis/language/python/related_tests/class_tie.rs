@@ -7,13 +7,14 @@
 //! finding names that file.
 
 use super::{
-    PythonRelatedCandidate, imports_owner_class, imports_owner_module, is_dunder_name,
-    strongest_rank, test_may_reach_owner_class,
+    PythonRelatedCandidate, import_source_module_matches_owner, imports_owner_class,
+    imports_owner_module, is_dunder_name, strongest_rank, test_may_reach_owner_class,
 };
 use crate::analysis::language::python::admission::PYTEST_BUILTIN_FIXTURES;
-use crate::analysis::language::python::{PythonOwner, PythonTest, normalized_path};
+use crate::analysis::language::python::{PythonImport, PythonOwner, PythonTest, normalized_path};
 use crate::domain::OwnerKind;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 /// The class of a method owner that a test reaches by a call on an instance.
 /// A dunder method is run by syntax and has its own relations.
@@ -31,6 +32,17 @@ fn called_method_class(owner: &PythonOwner) -> Option<&str> {
         .map(|(class, _)| class)
 }
 
+fn top_class(class: &str) -> &str {
+    class.split_once('.').map_or(class, |(top, _)| top)
+}
+
+/// Whether the import binds the owner's class, from its module or a package
+/// that hands it on.
+fn imports_class(import: &PythonImport, owner: &PythonOwner, top: &str, test_file: &Path) -> bool {
+    imports_owner_class(import, owner, top)
+        || (import.imported == top && import_source_module_matches_owner(import, owner, test_file))
+}
+
 /// A fixture of pytest itself. `request` can hand over any fixture.
 fn builtin_fixture(name: &str) -> bool {
     name != "request" && PYTEST_BUILTIN_FIXTURES.contains(&name)
@@ -40,7 +52,14 @@ fn builtin_fixture(name: &str) -> bool {
 /// module. A fixture ripr did not read may build the class, so it counts; a
 /// parametrized value or a fixture of pytest itself is not one.
 fn test_has_tie(test: &PythonTest, owner: &PythonOwner, class: &str) -> bool {
+    let top = top_class(class);
     test.file == owner.file
+        // A member of a mixin runs on the class its subclass names.
+        || test.collected_from.is_some()
+        || test
+            .imports
+            .iter()
+            .any(|import| imports_class(import, owner, top, &test.file))
         || test_may_reach_owner_class(test, owner, class)
         || test.fixtures.iter().any(|name| {
             !test.direct_parametrized.contains(name)
@@ -89,12 +108,12 @@ pub(in crate::analysis::language::python) fn unrelated_test_file_of_class<'a>(
     {
         return None;
     }
-    let top = class.split_once('.').map_or(class, |(top, _)| top);
+    let top = top_class(class);
     let mut files: BTreeMap<String, usize> = BTreeMap::new();
     for test in all_tests {
         if test.imports.iter().any(|import| {
             import.imported != "*"
-                && (imports_owner_class(import, owner, top)
+                && (imports_class(import, owner, top, &test.file)
                     || (imports_owner_module(import, owner)
                         && test.body_text.contains(&format!(".{top}"))))
         }) {

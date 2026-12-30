@@ -21,7 +21,7 @@ const OWN: (&str, &str) = (
 );
 
 fn finding(files: &[(&str, &str)]) -> Result<Finding, String> {
-    let owner_file = Path::new("libs/b/tools/tool.py");
+    let owner_file = Path::new("libs/b/src/tools/tool.py");
     let owners = extract_owners(owner_file, OWNER);
     let tests: Vec<PythonTest> = files
         .iter()
