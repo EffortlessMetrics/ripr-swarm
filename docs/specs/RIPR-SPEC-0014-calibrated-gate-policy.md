@@ -48,6 +48,10 @@ The contract is:
   success;
 - configured-off and suppressed evidence cannot block and must remain visible
   in decision metadata when present in inputs;
+- a change that hides its own gap through `ripr.toml` never reads `pass`: the
+  decision names each switched-off changed gap, each changed file that
+  `generated_file_patterns` left out, and a `ripr.toml` the range changes
+  (issue #21216). None of the three blocks;
 - imported runtime mutation calibration is confidence evidence only; the gate
   never runs a mutation tool;
 - when targeted mutation is routed, the evidence packet carries a structured
@@ -96,6 +100,16 @@ It does not resolve ancestor symlinks, compare hard links or case-fold names;
 it does not guarantee filesystem alias detection. Distinct parent/local paths
 and, on Unix, backslash filenames versus directory separators remain distinct.
 
+Every single-file gate input or output flag is named once. A repeat with a
+different value is refused as a usage error (exit 2) naming both values, in
+`gate evaluate` and `gate check`, before evaluation or either output write,
+and an identical repeat is absorbed. A later file never silently replaces an
+earlier one (#21621). Values are compared as written. `--mode` keeps its
+last-wins override and the label flags accumulate. The commands around the
+gate follow the same rule: `review-comments` and `baseline diff` and `update`
+for their range, input and output flags, and `baseline create` for `--out`
+(#21654).
+
 The evaluator must not:
 
 - post GitHub comments;
@@ -129,6 +143,10 @@ Missing optional inputs must remain visible as warnings, omitted input fields,
 or unknown confidence. They must not invent evidence. Missing required inputs
 for a configured mode should produce `config_error` with a repair command in
 the Markdown output.
+
+An exception policy's `status` is `active` (the default) or `final`. Any
+other value is a load error, so a misspelled `final` cannot load as a ledger
+without final enforcement (#21197).
 
 Only `--pr-guidance` and `--gap-ledger` feed gate candidates. `--repo-exposure`
 is advisory context, never a gate candidate source, so `gate evaluate` refuses
@@ -185,6 +203,13 @@ opt-in.
 Future acknowledgement labels may be configurable, but every configured label
 must be explicit in the decision report.
 
+The labels JSON is an array of labels, or an object with a `labels` array.
+Each label is a string, or an object with a string `name` (the shape
+`gh pr view --json labels` and the GitHub API write). A document or entry in
+any other shape adds a warning to the decision, repeated on stderr, and
+contributes no label; it never acknowledges a candidate. A blank label is
+dropped, as a blank `--label` is (#21198).
+
 `ripr-waive` does not override `visible-only` into blocking behavior. `full-ci`
 or an equivalent future exhaustive label may opt into stricter modes only when
 the generated workflow explicitly maps that label to a gate mode.
@@ -195,6 +220,35 @@ A policy-eligible candidate must satisfy all of these conditions:
 
 1. Current PR guidance or a gap ledger supplies the candidate. Repo exposure
    provides advisory context only. A baseline supplies comparison data.
+   When both are supplied, the ledger's records are the candidates and the
+   guidance supplies its scope disclosures. A guidance finding whose seam,
+   canonical gap identity and gap id name no ledger record is not left
+   undecided: it becomes a candidate from the guidance and gets the decision
+   it gets without a ledger, in every mode. The gate then warns with the
+   count and the first location, so the status is never `pass` (#21215).
+   The same holds for a guidance finding whose only ledger records are ones
+   the gate does not judge: a record that is not gate-candidate eligible
+   (every repo-exposure record is `repo_scoped_not_pr_local`), fails the
+   safe gate predicate, or lacks a complete repair route. The finding is
+   judged from the guidance, with the labels, baseline and acknowledgements
+   given to the gate; the unjudged records naming it are dropped rather than
+   shown as a second `not_applicable` decision, and the warning names the
+   first record's reason. A suppressed guidance row that names its gap only
+   by gap id, such as the `not_pr_comment_eligible` row that
+   `ripr review-comments --gap-ledger` writes for a record it declines, is
+   the record restated: it cannot block and has no seam or canonical
+   identity, so the ledger keeps its record, with its identities, and the
+   row is not judged in its place. The status is then the ledger's own,
+   which can be `pass` where that row alone reads `advisory`; neither can
+   block. A record the ledger suppresses or configures off
+   is the ledger's decision: it stays the finding's one visible `suppressed`
+   decision and the guidance finding is not judged beside it. A supplied
+   ledger therefore never leaves a guidance finding that can block less
+   judged than the guidance alone does, except by a suppression it records
+   (#21652). A record in policy state `waived`, `acknowledged`, `baseline_known` or
+   `resolved` is not such a decision unless it is also suppressed: the
+   guidance finding it names is judged with the acknowledgement and
+   baseline inputs given to the gate.
 2. The candidate is visible under configured severity and suppression policy.
 3. The candidate is tied to a changed seam, changed owner function, or accepted
    PR-guidance changed-line fallback.
@@ -341,9 +395,11 @@ Top-level decision values are:
   `advisory`, including one that recorded nothing; there the token describes
   the mode, not a finding (#7445).
 - `acknowledged` - at least one policy-eligible candidate was acknowledged by a
-  configured label and no candidate blocked.
+  configured label or an acknowledgement ledger row and nothing blocked.
 - `blocked` - at least one policy-eligible candidate blocks under the explicit
-  mode.
+  mode, a blocking exception-policy violation is present, or `calibrated-gate` finds in
+  `analysis_scope` a changed file that was not read or parsed, or a malformed
+  `parser_declined_files` or `absent_changed_files` list.
 - `config_error` - required input or policy configuration is invalid.
 
 Per-candidate decision values are:
@@ -367,6 +423,10 @@ Top-level decision derivation order:
 
 The evaluator may return a non-zero exit code only for `blocked` or
 `config_error`.
+
+The PR guidance warning `preview_language_findings_not_projected` is copied
+verbatim into `warnings[]` (#20346), so the status is never `pass`. It is
+warning-only: no candidate is added, changed or blocked because of it.
 
 The Markdown report discloses the one case where `advisory` says nothing about
 findings (#7445): when the mode is `visible-only`, the status is `advisory`,
@@ -477,13 +537,16 @@ The gate decision JSON uses schema version `0.1`:
 - `summary.evaluated` - candidate count considered after parsing inputs.
 - `summary.blocking` - count of candidate decisions that make the gate fail.
 - `summary.acknowledged` - count of candidate decisions made non-failing by an
-  acknowledgement label.
+  acknowledgement label or an acknowledgement ledger row.
 - `summary.advisory` - count of visible non-blocking decisions.
 - `summary.suppressed` - count of suppressed or configured-hidden candidates
   preserved in the gate report.
 - `summary.not_applicable` - count of parsed records that are outside the
   configured policy scope, including gap-ledger records that are not
-  gate-candidate eligible, such as an already-observed gap.
+  gate-candidate eligible, such as an already-observed gap. A record the gate
+  does not judge is not counted when it names a supplied PR-guidance finding
+  that no ledger record decides; that finding is counted by its guidance
+  decision.
 - `summary.unknown_confidence` - count of candidates that could not satisfy
   high-confidence requirements.
 - `decisions[].source` - source artifact family such as `pr_guidance`,
@@ -605,6 +668,9 @@ Calibrated gates must not:
   when no acknowledgement applies.
 - A configured-off or suppressed seam does not block and is counted as
   suppressed or not applicable.
+- A change that adds a boundary gap and switches its class off in `ripr.toml`
+  exits 0 with status `advisory`, one suppressed decision for the gap and a
+  warning that the range changes `ripr.toml`.
 - Ambiguous mutation calibration does not raise confidence enough to block.
 - Missing optional mutation calibration does not invent runtime confidence.
 - A severe RIPR gap with a safe Rust predicate/operator fact emits a bounded

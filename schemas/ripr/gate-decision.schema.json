@@ -100,7 +100,10 @@
         "root_identity": { "type": ["string", "null"] },
         "base_sha": { "type": "string", "minLength": 1 },
         "head_sha": { "type": "string", "minLength": 1 },
-        "reusable_cache_identity": { "type": ["string", "null"] }
+        "reusable_cache_identity": { "type": ["string", "null"] },
+        "worktree_limitation": {
+          "enum": ["worktree_differs_from_head", "worktree_head_unverified"]
+        }
       }
     },
     "inputs": {

@@ -4050,7 +4050,7 @@ fn pilot_packets_withhold_repairs_beside_an_unreadable_skipped_path() -> Result<
         &[],
         None,
         &[limitation],
-        None,
+        None.into(),
     );
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     assert_eq!(doc["run_status"], "limited_seam_evidence", "{text}");
@@ -5750,6 +5750,39 @@ fn rust_insertion_focus_and_discriminator_lines_fence_backtick_text() -> Result<
             !packet_json.contains(unfenced),
             "unfenced {unfenced:?} in {packet_json}"
         );
+    }
+    Ok(())
+}
+
+/// #21103: a test matched only by a shared assertion word is a form to copy,
+/// not a test of the changed function, and the packet says so.
+#[test]
+fn packet_says_when_the_test_to_imitate_does_not_call_the_changed_function() -> Result<(), String> {
+    use crate::analysis::test_grip_evidence::RelationReason;
+    let warning = super::IMITATE_FORM_ONLY_NOTE;
+    let mut entry = weakly_gripped_classified();
+    let called = render_agent_seam_packets_json(&[entry.clone()], None);
+    if called.contains(warning) {
+        return Err(format!("a direct caller was called unrelated: {called}"));
+    }
+    for test in &mut entry.evidence.related_tests {
+        std::sync::Arc::make_mut(test).relation_reason = RelationReason::AssertionTargetAffinity;
+    }
+    let unrelated = render_agent_seam_packets_json(&[entry], None);
+    let packets: serde_json::Value =
+        serde_json::from_str(&unrelated).map_err(|error| error.to_string())?;
+    let packet = &packets["packets"][0];
+    // Both places that name the test carry it: the nearest strong test, and
+    // the pattern list `ripr pilot` prints under "Imitate:".
+    for reason in [
+        &packet["nearest_strong_test_to_imitate"]["reason"],
+        &packet["patterns_to_imitate"][0]["reason"],
+    ] {
+        if !reason.as_str().is_some_and(|text| text.contains(warning)) {
+            return Err(format!(
+                "the unrelated test carries no warning: {reason} in {unrelated}"
+            ));
+        }
     }
     Ok(())
 }
