@@ -2429,6 +2429,14 @@ fn collect_owned_observer_statement<'a, I>(
 where
     I: Iterator<Item = (usize, &'a str)> + Clone,
 {
+    // Joining a block reads it to its end, and each nested block asks again.
+    // Only a `matches!` somewhere ahead can make the joined text a matcher.
+    if !admitted_observer
+        && !statement.contains("matches")
+        && !lines.clone().any(|(_, row)| row.contains("matches"))
+    {
+        return false;
+    }
     let mut candidate = statement.clone();
     let mut lookahead = lines.clone();
     collect_multiline_assertion(&mut candidate, &mut lookahead);
