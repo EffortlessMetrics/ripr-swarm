@@ -4589,7 +4589,7 @@ impl RustAdapter {
                 // base-owner identity. #14952: also every file that may hold
                 // a gated `use`, an `include!` or a module-emitting macro.
                 .with_module_declarations(
-                    crate::analysis::diff::ModuleDeclarations::read_with_omitted(
+                    crate::analysis::diff::ModuleDeclarations::read_with_omitted_stored(
                         index
                             .files()
                             .iter()
@@ -4614,6 +4614,7 @@ impl RustAdapter {
                             )
                         }),
                         &omitted_gates,
+                        &options.root,
                     )
                     .with_renames(&diff_coverage.renames, |path| {
                         crate::analysis::rust_index::find_file_facts(&index, path)
