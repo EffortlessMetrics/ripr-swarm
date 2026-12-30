@@ -426,6 +426,7 @@ fn indexed_return_requires_an_unshadowed_constructor_and_an_observed_result() ->
 #[test]
 fn an_owner_module_that_reaches_the_builtins_keeps_the_weak_reading() -> Result<(), String> {
     let test = "from shop.timeline import install, lookup\n\ndef test_lookup():\n    install()\n    assert lookup() == 'before'\n";
+    let apart = "from shop.timeline import install, lookup\n\ndef test_install():\n    install()\n\ndef test_lookup():\n    assert lookup() == 'before'\n";
     for (label, install) in [
         ("subscript", "    __builtins__['str'] = stable\n"),
         (
@@ -439,8 +440,9 @@ fn an_owner_module_that_reaches_the_builtins_keeps_the_weak_reading() -> Result<
         let source = format!(
             "def stable(value):\n    return 'before'\n\ndef install():\n{install}\n{INDEXED}"
         );
-        // Called in the test itself, or by another test that ran first.
-        for (caller, test) in [("same", test), ("other", PINNED)] {
+        // A call in the asserting test is a statement of its own to doubt; in
+        // a test before it, only this rule withholds the credit.
+        for (caller, test) in [("same", test), ("apart", apart)] {
             let label = format!("{label}-{caller}");
             assert_ne!(
                 classify(&label, &source, test, "('before')", "('change')")?,
@@ -451,7 +453,7 @@ fn an_owner_module_that_reaches_the_builtins_keeps_the_weak_reading() -> Result<
     }
     let harmless = format!("def install():\n    return None\n\n{INDEXED}");
     assert_eq!(
-        classify("harmless", &harmless, PINNED, "('before')", "('change')")?,
+        classify("harmless", &harmless, apart, "('before')", "('change')")?,
         "exposed"
     );
     Ok(())
