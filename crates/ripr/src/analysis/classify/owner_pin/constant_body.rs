@@ -7,6 +7,8 @@
 //! another constant, or both versions are evaluated at the call and differ.
 //! The same constant can also decide `assert!(owner(..).is_some())`: when it
 //! makes the assertion fail, the test notices the change (#21084).
+//! `0.0` and a default (`Default::default()`, read through the declared return
+//! type) are constants too (#21207).
 //! An expected value that is not read as the constant keeps today's reading.
 
 mod old_at_call;
@@ -19,7 +21,7 @@ use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::analysis::test_grip_evidence::PointerReturnChange;
 use crate::domain::{Probe, ProbeFamily};
 use ra_ap_syntax::{
-    AstNode,
+    AstNode, AstToken,
     ast::{self, HasArgList},
 };
 
@@ -27,6 +29,8 @@ use ra_ap_syntax::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Constant {
     Integer(i128),
+    /// The bits of a float, with `-0.0` as `0.0`.
+    Float(u64),
     Bool(bool),
     Char(char),
     Text(String),
@@ -35,8 +39,58 @@ pub(super) enum Constant {
     None,
     /// `vec![]`, `Vec::new()`, `[]`.
     EmptyList,
+    /// The default of the named type, when ripr does not know its value.
+    DefaultOf(String),
+    /// `Default::default()` where no type is at hand.
+    AnyDefault,
     /// `Some(..)`, `Ok(..)`, `Err(..)`.
     Wrapped(&'static str, Box<Constant>),
+}
+
+impl Constant {
+    /// Whether this is the default of its own type.
+    fn is_default(&self) -> bool {
+        match self {
+            Self::Integer(value) => *value == 0,
+            Self::Float(bits) => *bits == 0,
+            Self::Bool(value) => !value,
+            Self::Char(value) => *value == '\0',
+            Self::Text(text) => text.is_empty(),
+            Self::Unit | Self::None | Self::EmptyList | Self::DefaultOf(_) | Self::AnyDefault => {
+                true
+            }
+            Self::Wrapped(..) => false,
+        }
+    }
+
+    /// Whether the spelling leaves the value open.
+    fn is_open(&self) -> bool {
+        match self {
+            Self::DefaultOf(_) | Self::AnyDefault => true,
+            Self::Wrapped(_, inner) => inner.is_open(),
+            _ => false,
+        }
+    }
+
+    /// Whether both spell one value of one type. `type Id = u64` makes the
+    /// default of `Id` equal to `0`.
+    fn same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Wrapped(side, inner), Self::Wrapped(other_side, other_inner)) => {
+                side == other_side && inner.same_as(other_inner)
+            }
+            _ if self.is_open() || other.is_open() => self.is_default() && other.is_default(),
+            _ => self == other,
+        }
+    }
+
+    /// Whether the two values are known to differ.
+    fn differs_from(&self, other: &Self) -> bool {
+        match (side(self), side(other)) {
+            (Some(one), Some(two)) if one != two => true,
+            _ => !self.is_open() && !other.is_open() && self != other,
+        }
+    }
 }
 
 /// The constant an owner returns, and what its old body is known to return.
@@ -73,9 +127,11 @@ impl ConstantBody {
                 .count()
                 <= 2
         });
-        let old = before
-            .filter(|_| old_is_known)
-            .and_then(|before| expression_constant(before).or_else(|| body_constant(before)));
+        let old = before.filter(|_| old_is_known).and_then(|before| {
+            expression(before)
+                .and_then(|before| constant(&before, returned_type(definition).as_deref()))
+                .or_else(|| body_constant(before))
+        });
         let old_is_another_side = before
             .filter(|_| old_is_known)
             .and_then(built_side)
@@ -96,7 +152,11 @@ impl ConstantBody {
     /// Whether the old body is another constant, or the other side of an
     /// `Option` or `Result`, so every call tells the versions apart.
     pub(super) fn old_is_another_constant(&self) -> bool {
-        self.old_is_another_side || self.old.as_ref().is_some_and(|old| *old != self.new)
+        self.old_is_another_side
+            || self
+                .old
+                .as_ref()
+                .is_some_and(|old| old.differs_from(&self.new))
     }
 
     /// Whether `!owner(..).method()` or `owner(..).method()` is false on the new
@@ -162,7 +222,7 @@ impl ConstantBody {
             Constant::Wrapped("Some" | "Ok", inner) if unwrapped => inner,
             whole => whole,
         };
-        if *returned != expected {
+        if !returned.same_as(&expected) {
             return false;
         }
         let old_differs = self.old_is_another_constant()
@@ -175,7 +235,7 @@ impl ConstantBody {
                 .as_ref()
                 .zip(operand)
                 .and_then(|(old, call)| old.at(call))
-                .is_some_and(|old| old != self.new);
+                .is_some_and(|old| old.differs_from(&self.new));
         !old_differs
     }
 }
@@ -244,7 +304,20 @@ pub(in crate::analysis) fn changes_whole_boolean_body(
 
 /// The constant that is the whole body of the function `definition`.
 fn body_constant(definition: &str) -> Option<Constant> {
-    constant(&tail_expression(definition)?)
+    constant(
+        &tail_expression(definition)?,
+        returned_type(definition).as_deref(),
+    )
+}
+
+/// The declared return type of the function `definition`.
+fn returned_type(definition: &str) -> Option<String> {
+    let function = parse_clean_source_file_memoized(definition)?
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    Some(function.ret_type()?.ty()?.syntax().text().to_string())
 }
 
 fn expression(text: &str) -> Option<ast::Expr> {
@@ -253,7 +326,7 @@ fn expression(text: &str) -> Option<ast::Expr> {
 }
 
 fn expression_constant(text: &str) -> Option<Constant> {
-    constant(&expression(text)?)
+    constant(&expression(text)?, None)
 }
 
 fn side(constant: &Constant) -> Option<&'static str> {
@@ -273,6 +346,12 @@ fn built_side(text: &str) -> Option<&'static str> {
         .syntax()
         .descendants()
         .any(|node| ast::TryExpr::can_cast(node.kind()) || ast::ReturnExpr::can_cast(node.kind()))
+        // `Some(vec![s?])`: a macro's arguments are tokens, not nodes.
+        || tail
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| matches!(token.text(), "?" | "return"))
     {
         return None;
     }
@@ -305,13 +384,18 @@ fn tail_expression(source: &str) -> Option<ast::Expr> {
     body.statements().next().is_none().then_some(tail)
 }
 
-fn constant(expression: &ast::Expr) -> Option<Constant> {
+/// The constant `expression` spells. `ty` is the type it must have, when known.
+fn constant(expression: &ast::Expr, ty: Option<&str>) -> Option<Constant> {
     match expression {
-        ast::Expr::ParenExpr(inner) => constant(&inner.expr()?),
-        ast::Expr::RefExpr(inner) if inner.mut_token().is_none() => constant(&inner.expr()?),
+        ast::Expr::ParenExpr(inner) => constant(&inner.expr()?, ty),
+        ast::Expr::RefExpr(inner) if inner.mut_token().is_none() => {
+            let ty = ty.and_then(|ty| ty.trim().strip_prefix('&'));
+            constant(&inner.expr()?, ty)
+        }
         ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(ast::UnaryOp::Neg) => {
-            match constant(&prefix.expr()?)? {
+            match constant(&prefix.expr()?, ty)? {
                 Constant::Integer(value) => value.checked_neg().map(Constant::Integer),
+                Constant::Float(bits) => Some(float(-f64::from_bits(bits))),
                 _ => None,
             }
         }
@@ -342,42 +426,107 @@ fn constant(expression: &ast::Expr) -> Option<Constant> {
             let name = call.name_ref()?;
             let bare = call.arg_list()?.args().next().is_none();
             let kept = matches!(name.text(), "to_string" | "to_owned" | "into");
-            match constant(&call.receiver()?)? {
+            match constant(&call.receiver()?, None)? {
                 Constant::Text(text) if bare && kept => Some(Constant::Text(text)),
                 _ => None,
             }
         }
-        ast::Expr::CallExpr(call) => call_constant(call),
+        ast::Expr::CallExpr(call) => call_constant(call, ty),
         _ => None,
     }
 }
 
-fn call_constant(call: &ast::CallExpr) -> Option<Constant> {
+fn call_constant(call: &ast::CallExpr, ty: Option<&str>) -> Option<Constant> {
     let ast::Expr::PathExpr(callee) = call.expr()? else {
         return None;
     };
-    let callee: String = callee
-        .syntax()
-        .text()
-        .to_string()
-        .split_whitespace()
-        .collect();
+    let callee = path_without_generics(&callee.path()?)?;
+    // `std::collections::HashMap::new` is `HashMap::new`.
+    let callee = match callee.strip_prefix("std::") {
+        Some(rest) => rest.rsplitn(3, "::").take(2).collect::<Vec<_>>(),
+        None => vec![callee.as_str()],
+    };
+    let callee = callee.into_iter().rev().collect::<Vec<_>>().join("::");
+    let payload = match callee.as_str() {
+        "Some" | "Ok" => ty.and_then(first_type_argument),
+        _ => None,
+    };
     let mut arguments = call.arg_list()?.args();
     let argument = match (arguments.next(), arguments.next()) {
         (_, Some(_)) => return None,
-        (first, None) => first.map(|argument| constant(&argument)),
+        (first, None) => first.map(|argument| constant(&argument, payload.as_deref())),
     };
     match (callee.as_str(), argument) {
-        ("String::new" | "String::default", None) => Some(Constant::Text(String::new())),
+        ("Default::default", None) => Some(ty.map_or(Constant::AnyDefault, default_of)),
+        ("String::new", None) => Some(Constant::Text(String::new())),
         ("Vec::new", None) => Some(Constant::EmptyList),
+        (
+            "HashMap::new" | "HashSet::new" | "BTreeMap::new" | "BTreeSet::new" | "VecDeque::new"
+            | "BinaryHeap::new",
+            None,
+        ) => Some(default_of(callee.split("::").next()?)),
         ("String::from" | "Cow::Borrowed" | "Cow::Owned" | "Cow::from", Some(Some(inner))) => {
             matches!(inner, Constant::Text(_)).then_some(inner)
         }
         ("Some", Some(Some(inner))) => Some(Constant::Wrapped("Some", Box::new(inner))),
         ("Ok", Some(Some(inner))) => Some(Constant::Wrapped("Ok", Box::new(inner))),
         ("Err", Some(Some(inner))) => Some(Constant::Wrapped("Err", Box::new(inner))),
+        (named, None) => named.strip_suffix("::default").map(default_of),
         _ => None,
     }
+}
+
+/// `Vec::new` for `Vec::<u8>::new`.
+fn path_without_generics(path: &ast::Path) -> Option<String> {
+    let name = path.segment()?.name_ref()?.text().to_string();
+    match path.qualifier() {
+        Some(qualifier) => Some(format!("{}::{name}", path_without_generics(&qualifier)?)),
+        None => Some(name),
+    }
+}
+
+/// The default of the type written `ty`.
+fn default_of(ty: &str) -> Constant {
+    let ty = ty.trim();
+    let name = ty.split('<').next().unwrap_or(ty).trim();
+    match name.rsplit("::").next().unwrap_or(name).trim() {
+        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128"
+        | "isize" => Constant::Integer(0),
+        "f32" | "f64" => Constant::Float(0),
+        "bool" => Constant::Bool(false),
+        "char" => Constant::Char('\0'),
+        "String" | "&str" | "&'static str" => Constant::Text(String::new()),
+        "()" => Constant::Unit,
+        "Option" => Constant::None,
+        "Vec" => Constant::EmptyList,
+        other => Constant::DefaultOf(other.to_string()),
+    }
+}
+
+/// `u8` for `Option<u8>`, `Result<u8, E>` and `io::Result<u8>`.
+fn first_type_argument(ty: &str) -> Option<String> {
+    let (name, arguments) = ty.trim().strip_suffix('>')?.split_once('<')?;
+    if !["Option", "Result"].contains(&name.trim().rsplit("::").next()?) {
+        return None;
+    }
+    let mut depth = 0_i32;
+    let end = arguments
+        .char_indices()
+        .find(|(_, character)| {
+            match character {
+                '<' | '(' | '[' => depth += 1,
+                '>' | ')' | ']' => depth -= 1,
+                _ => {}
+            }
+            *character == ',' && depth == 0
+        })
+        .map_or(arguments.len(), |(at, _)| at);
+    Some(arguments[..end].trim().to_string())
+}
+
+fn float(value: f64) -> Constant {
+    // `0.0 == -0.0`.
+    Constant::Float(if value == 0.0 { 0 } else { value.to_bits() })
 }
 
 fn literal_constant(literal: &ast::Literal) -> Option<Constant> {
@@ -395,11 +544,19 @@ fn literal_constant(literal: &ast::Literal) -> Option<Constant> {
                 .suffix()
                 .is_some_and(|suffix| suffix.starts_with('f'))
             {
-                return None;
+                return number.value().ok().map(|value| float(value as f64));
             }
             i128::try_from(number.value().ok()?)
                 .ok()
                 .map(Constant::Integer)
+        }
+        ast::LiteralKind::FloatNumber(number) => {
+            let text = number.text().replace('_', "");
+            let text = number
+                .suffix()
+                .and_then(|suffix| text.strip_suffix(suffix))
+                .unwrap_or(&text);
+            text.parse().ok().map(float)
         }
         _ => None,
     }

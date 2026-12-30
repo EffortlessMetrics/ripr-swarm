@@ -7148,14 +7148,19 @@ version returns something else there:
 
 - the old body is a different constant (`10` to `20`),
 - the old body builds the other side of the `Option` or `Result`, with no `?`
-  or `return` inside (`Err(..)` to `Ok(())`), or
+  or `return` inside, a macro's arguments included (`Err(..)` to `Ok(())`), or
 - one line changed, and both versions are evaluated at the test's literal
   arguments and differ (`x + 1` to `0` at 4). An old body that only
   wraps an argument, or takes the length of one that is a text, is read too:
   `Some(s.len())` gave `Some(3)` for `n("abc")`.
 
-A constant is an integer, `bool`, `char` or string literal, `None`, `()`, an
-empty `String` or list, or one of these inside `Some`, `Ok` or `Err`.
+A constant is an integer, float, `bool`, `char` or string literal, `None`, `()`,
+an empty `String` or list, or one of these inside `Some`, `Ok` or `Err`.
+`Default::default()` is read through the declared return type, and
+`usize::default()` through its own path (#21207). The default of a type ripr
+does not know, such as `Config` or `HashMap`, equals another spelling of a
+default (`Config::default()`, `HashMap::new()`) and is never read as different
+from a constant.
 `"x".into()`, `.to_string()`, `.to_owned()`, `String::from` and
 `Cow::Borrowed` keep the text they are given. An expected value ripr does not
 read as a constant keeps its earlier reading, except a local that the test

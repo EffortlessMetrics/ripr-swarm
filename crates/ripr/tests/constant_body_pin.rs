@@ -180,6 +180,179 @@ fn a_pin_on_the_constant_itself_is_not_credited() -> Result<(), String> {
     Ok(())
 }
 
+/// #21207: the constant is a float, a default or an empty collection.
+#[test]
+fn a_default_that_the_old_body_gave_too_is_not_credited() -> Result<(), String> {
+    let cases = [
+        // Each of these tests passes on both versions.
+        (
+            case(
+                "default_exit_in_vec",
+                "fn a(s: Option<u8>) -> Option<Vec<u8>>",
+                "Some(vec![s?])",
+                "None",
+                "assert_eq!(a(None), None);",
+            ),
+            false,
+        ),
+        (
+            case(
+                "default_exit_in_format",
+                "fn a(s: Option<u8>) -> Option<String>",
+                "Some(format!(\"{}\", s?))",
+                "None",
+                "assert_eq!(a(None), None);",
+            ),
+            false,
+        ),
+        (
+            case(
+                "default_float",
+                "fn a(s: f64) -> f64",
+                "s * 2.0",
+                "0.0",
+                "assert_eq!(a(0.0), 0.0);",
+            ),
+            false,
+        ),
+        (
+            case(
+                "default_negative_zero",
+                "fn a(s: f64) -> f64",
+                "s * 2.0",
+                "-0.0",
+                "assert_eq!(a(0.0), 0.0);",
+            ),
+            false,
+        ),
+        (
+            case(
+                "default_untyped",
+                "fn a(s: usize) -> usize",
+                "s * 2",
+                "Default::default()",
+                "assert_eq!(a(0), 0);",
+            ),
+            false,
+        ),
+        (
+            case(
+                "default_typed",
+                "fn a(s: usize) -> usize",
+                "s * 2",
+                "usize::default()",
+                "assert_eq!(a(0), 0);",
+            ),
+            false,
+        ),
+        (
+            case(
+                "default_expected",
+                "fn a(s: usize) -> usize",
+                "s * 2",
+                "0",
+                "assert_eq!(a(0), Default::default());",
+            ),
+            false,
+        ),
+        (
+            case(
+                "default_text",
+                "fn a(s: &str) -> String",
+                "s.repeat(2)",
+                "Default::default()",
+                "assert_eq!(a(\"\"), \"\");",
+            ),
+            false,
+        ),
+        (
+            case(
+                "default_list",
+                "fn a(s: &[u8]) -> Vec<u8>",
+                "s.iter().map(|b| b + 1).collect()",
+                "Vec::new()",
+                "assert_eq!(a(&[]), Vec::<u8>::new());",
+            ),
+            false,
+        ),
+        (
+            case(
+                "default_map",
+                "fn a(s: &[u8]) -> std::collections::HashMap<u8, u8>",
+                "s.iter().map(|b| (*b, 1)).collect()",
+                "Default::default()",
+                "assert_eq!(a(&[]), std::collections::HashMap::new());",
+            ),
+            false,
+        ),
+        (
+            case(
+                "default_in_ok",
+                "fn a(s: &str) -> Result<usize, String>",
+                "Ok(s.trim().len())",
+                "Ok(Default::default())",
+                "assert_eq!(a(\" \"), Ok(0));",
+            ),
+            false,
+        ),
+        (
+            case(
+                "default_alias",
+                "type Id = u64; pub fn a(s: u64) -> Id",
+                "s * 2",
+                "Default::default()",
+                "assert_eq!(a(0), 0);",
+            ),
+            false,
+        ),
+        // Each of these fails on the new version.
+        (
+            case(
+                "default_other_float",
+                "fn a(s: f64) -> f64",
+                "s * 2.0",
+                "0.0",
+                "assert_eq!(a(1.5), 3.0);",
+            ),
+            true,
+        ),
+        (
+            case(
+                "default_other_number",
+                "fn a(s: usize) -> usize",
+                "s * 2",
+                "Default::default()",
+                "assert_eq!(a(3), 6);",
+            ),
+            true,
+        ),
+        (
+            case(
+                "default_other_list",
+                "fn a(s: &[u8]) -> Vec<u8>",
+                "s.iter().map(|b| b + 1).collect()",
+                "Vec::new()",
+                "assert_eq!(a(&[1]), vec![2]);",
+            ),
+            true,
+        ),
+        (
+            case(
+                "default_other_side",
+                "fn a(s: Option<u8>) -> Option<Vec<u8>>",
+                "Some(vec![s?])",
+                "None",
+                "assert_eq!(a(Some(1)), Some(vec![1]));",
+            ),
+            true,
+        ),
+    ];
+    for (case, exposed) in cases {
+        assert_eq!(reads_exposed(&case)?, exposed, "{}", case.name);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_pin_that_separates_the_constant_reads_exposed() -> Result<(), String> {
     let cases = [
