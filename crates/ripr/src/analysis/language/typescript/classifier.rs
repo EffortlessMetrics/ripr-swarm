@@ -16169,7 +16169,7 @@ fn classify_resolved_owner_once(
             "TypeScript preview advisory: every related call passes the argument whose default changed, so the default never applies; add a test call that omits it before strengthening any assertion. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if prototype_written_unknown => {
-            no_static_path_recommendation(owner)
+            no_static_path_recommendation(owner, workspace_root)
         }
         ExposureClass::ReachableUnrevealed if infection.is_some() => {
             "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.".to_string()
