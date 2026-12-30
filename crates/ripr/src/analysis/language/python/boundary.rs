@@ -3234,7 +3234,7 @@ fn bind_call_arguments(
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(name.clone(), keys);
         }
-        if let Some(length) = length_boundary::static_length(value) {
+        if let Some(length) = length_boundary::display_length(value) {
             lengths.insert(name.clone(), length);
         }
         if let Some(literals) = literal_elements(value) {
