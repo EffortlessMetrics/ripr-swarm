@@ -2257,13 +2257,15 @@ call spells a builtin type (`f(int)`); any other value may bring its own
 equality, as `numpy.dtype("float64") == float` does. It holds for a name bound once to `object()`, a member of a plain
 `Enum` of the owner's file, also through one local (`YEARS = Unit.YEARS`), a
 flag of `A, B, C = range(3)`, and a string of at most one Latin-1 character
-against a subscript or slice of an unrebound parameter that every strong call
-binds to a string literal. CPython shares the character `text[0]` reads, not
-one that `text.lower()` or `str(5)` builds.
+that is read from another string. CPython shares the character `text[0]`,
+`text.split(":")[0]` or `chr(97)` gives, not one that `text.lower()`,
+`text.replace(..)`, `str(5)` or an f-string builds. An element of a parameter
+counts when every strong call binds it to a display of literals.
 It holds for a name-like or one-character string or an int from -5 to 256
 against an unrebound parameter that every strong call binds to a literal.
 The rules that read what the tests pass apply only when direct calls are the
-only way a test reaches the owner: a test of `g`, which returns
+only way a test reaches the owner, or a function of its module hands its own
+parameter on (`return f(t)`): a test of `g`, which returns
 `f(text.lower())`, may pass a value no direct call shows. The finding is
 `weakly_exposed`, names no input and carries no repair card, since no ordinary
 input tells the two spellings apart. Two plain names, a longer computed

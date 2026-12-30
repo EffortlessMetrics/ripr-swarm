@@ -15,16 +15,19 @@
 //! - a sentinel bound to `object()`, or a member of an `Enum` of the owner's
 //!   file, whichever value it meets;
 //! - a flag unpacked from `range(<n>)`, `A, B, C = range(3)`;
-//! - a string of at most one Latin-1 character, against a subscript or slice of
-//!   a parameter that every strong call binds to a string literal: CPython
-//!   shares the character that `text[0]` reads, but not one that
-//!   `text.lower()` or `str(5)` builds (#21963);
+//! - a string of at most one Latin-1 character, which CPython shares when it is
+//!   read from another string (`text[0]`, `text.split(":")[0]`, `chr(97)`), but
+//!   not when `text.lower()`, `text.replace(..)`, `str(5)` or an f-string builds
+//!   it (#21963);
+//! - an element of a parameter that every strong call binds to a display of
+//!   literals, `f(["y"])`;
 //! - a name-like string, a string of at most one Latin-1 character or a small
 //!   int, against a parameter that every strong call binds to a literal of its
 //!   own.
 //!
 //! What the tests pass is known only when every path to the owner is a direct
-//! call of a test: `g("BUILD")` may reach it as `f(text.lower())` (#21963).
+//! call of a test, or a function that hands its own parameter on:
+//! `g("BUILD")` may reach it as `f(text.lower())` (#21963).
 //!
 //! Anything else keeps the reading it had: two plain names, a longer computed
 //! string, `LIMIT = 1000`, an `IntEnum`, a list display. So does a string or
@@ -35,9 +38,12 @@
 
 use super::super::bool_oracle::count_bindings;
 use super::super::expr_full_name;
-use super::super::module_constants::{ModuleBindingFacts, visit_exprs_in_statements};
+use super::super::module_constants::{
+    ModuleBindingFacts, visit_exprs_in_statements, visit_statements,
+};
 use super::super::owner_method_result::owner_function_body;
 use super::super::related_tests::builtin_is_shadowed;
+use super::super::sink_alignment::dedent_python;
 use super::super::source_facts::parse_module_result;
 use super::super::source_utils::{SourceText, line_for_range_start};
 use super::{
@@ -45,7 +51,7 @@ use super::{
     PythonOwner, PythonRelatedCandidate, literal_value, python_string_literal_value,
     strong_owner_call_rows_with_gaps, unrebound_constants,
 };
-use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
 use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::HashMap;
 
@@ -66,6 +72,20 @@ const BUILTIN_TYPES: [&str; 12] = [
     "str",
     "tuple",
 ];
+
+/// String methods that build a new object even for one character.
+/// `"y:1".split(":")[0]`, `chr(121)` and `" y ".strip()` give the shared one.
+const BUILDING_METHODS: [&str; 7] = [
+    "capitalize",
+    "casefold",
+    "lower",
+    "replace",
+    "swapcase",
+    "title",
+    "upper",
+];
+
+const BUILDING_FUNCTIONS: [&str; 3] = ["format", "repr", "str"];
 
 /// Evidence that no strong related call can tell the two spellings apart.
 /// `only_direct_calls` answers whether no other path reaches the owner.
@@ -97,7 +117,10 @@ pub(in crate::analysis::language::python) fn same_object_gap(
     let constants = unrebound_constants(owner, candidates);
     let (rows, gaps) = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
     let inputs = Inputs {
-        rows: if gaps || rows.is_empty() || !only_direct_calls() {
+        rows: if gaps
+            || rows.is_empty()
+            || !(only_direct_calls() || scope.handed_on_unchanged(candidates))
+        {
             &[]
         } else {
             &rows
@@ -119,7 +142,7 @@ pub(in crate::analysis::language::python) fn same_object_gap(
         Some(Operand::Name(name)) => name.clone(),
         Some(Operand::Literal(value)) => value.clone(),
         Some(Operand::TypeOf) => "type(...)".to_string(),
-        Some(Operand::PartOf(_)) | None => "the other operand".to_string(),
+        Some(Operand::PartOf(_) | Operand::Built) | None => "the other operand".to_string(),
     };
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
@@ -146,6 +169,8 @@ enum Operand {
     TypeOf,
     /// `name[...]`, a subscript or slice of a plain name.
     PartOf(String),
+    /// A call or f-string that builds a new string: `name.lower()`, `str(x)`.
+    Built,
 }
 
 struct Swap {
@@ -277,7 +302,7 @@ fn operand_after(tokens: &[Token]) -> Option<Operand> {
         let whole = tokens
             .get(close + 1)
             .is_none_or(|(tok, _)| ends_comparison(tok) && !matches!(tok, Tok::Lpar));
-        return (whole && names_type(&tokens[..end])).then_some(Operand::TypeOf);
+        return whole.then(|| called(&tokens[..end])).flatten();
     }
     operand(&tokens[..end])
 }
@@ -294,7 +319,9 @@ fn operand_before(tokens: &[Token]) -> Option<Operand> {
             .iter()
             .rposition(|(tok, _)| ends_comparison(tok))
             .map_or(0, |at| at + 1);
-        return (start == tokens.len() && names_type(&head[from..])).then_some(Operand::TypeOf);
+        return (start == tokens.len())
+            .then(|| called(&head[from..]))
+            .flatten();
     }
     operand(&tokens[start..])
 }
@@ -312,12 +339,25 @@ fn closing(tokens: &[Token]) -> Option<usize> {
     })
 }
 
-fn names_type(tokens: &[Token]) -> bool {
-    matches!(tokens, [(Tok::Name { .. }, name)] if name == "type")
+/// The operand a call of the callee `tokens` ends with gives.
+fn called(tokens: &[Token]) -> Option<Operand> {
+    match tokens {
+        [(Tok::Name { .. }, name)] if name == "type" => Some(Operand::TypeOf),
+        [(Tok::Name { .. }, name)] if BUILDING_FUNCTIONS.contains(&name.as_str()) => {
+            Some(Operand::Built)
+        }
+        [.., (Tok::Dot, _), (Tok::Name { .. }, method)]
+            if BUILDING_METHODS.contains(&method.as_str()) =>
+        {
+            Some(Operand::Built)
+        }
+        _ => None,
+    }
 }
 
 fn operand(tokens: &[Token]) -> Option<Operand> {
     match tokens {
+        [(Tok::String { .. }, value)] if value.starts_with(['f', 'F']) => Some(Operand::Built),
         [(Tok::String { .. } | Tok::Int { .. }, value)] => Some(Operand::Literal(value.clone())),
         [(Tok::Minus, _), (Tok::Int { .. }, value)] => Some(Operand::Literal(format!("-{value}"))),
         [(Tok::Name { .. }, name), part @ ..]
@@ -369,9 +409,10 @@ impl Scope<'_> {
         match fixed {
             Some(Operand::Literal(value)) => {
                 !inputs.warning_may_fail
-                    && ((one_character(value) || cached_literal(value))
-                        && self.reads_literals(other, inputs)
-                        || one_character(value) && self.reads_part_of_text(other, inputs))
+                    && (one_character(value) || cached_literal(value))
+                    && (self.reads_literals(other, inputs)
+                        || self.reads_shared_part(value, other, inputs)
+                        || one_character(value) && self.shares_a_character(other))
             }
             Some(Operand::Name(name)) if self.unpacked_from_range(name) => {
                 // A caller may hand in `1.0`, which equals the flag.
@@ -384,7 +425,7 @@ impl Scope<'_> {
                 _ => false,
             },
             Some(Operand::Name(name)) => self.compares_by_identity(name),
-            Some(Operand::TypeOf | Operand::PartOf(_)) | None => false,
+            Some(Operand::TypeOf | Operand::PartOf(_) | Operand::Built) | None => false,
         }
     }
 
@@ -406,18 +447,122 @@ impl Scope<'_> {
     }
 
     /// Whether `other` is a subscript or slice of an unrebound parameter that
-    /// every strong call binds to a string literal.
-    fn reads_part_of_text(&self, other: &Option<Operand>, inputs: &Inputs<'_>) -> bool {
+    /// gives `value` itself for every strong call: a character of a string
+    /// literal, or an element of a display that holds only literals.
+    fn reads_shared_part(&self, value: &str, other: &Option<Operand>, inputs: &Inputs<'_>) -> bool {
         let Some(Operand::PartOf(name)) = other else {
             return false;
         };
+        let of_text = |row: &CallRow| {
+            row.bindings
+                .get(name)
+                .is_some_and(|binding| python_string_literal_value(&binding.value).is_some())
+        };
         self.owner.term_facts.is_stable_parameter(name)
             && !inputs.rows.is_empty()
-            && inputs.rows.iter().all(|row| {
-                row.bindings
-                    .get(name)
-                    .is_some_and(|binding| python_string_literal_value(&binding.value).is_some())
-            })
+            && (one_character(value) && inputs.rows.iter().all(of_text)
+                || self.every_argument(name, inputs, &mut |argument| {
+                    is_display_of_literals(argument)
+                        || one_character(value)
+                            && matches!(argument, Expr::Constant(text) if matches!(text.value, Constant::Str(_)))
+                }))
+    }
+
+    /// Whether `other` gives the shared object for one character whatever the
+    /// tests pass. A parameter gives what they pass, and `text.lower()` or a
+    /// local bound to it is new.
+    fn shares_a_character(&self, other: &Option<Operand>) -> bool {
+        match other {
+            Some(Operand::Built) => false,
+            Some(Operand::PartOf(name)) => !self.owner.term_facts.is_stable_parameter(name),
+            Some(Operand::Name(name)) => {
+                !self.owner.term_facts.is_stable_parameter(name) && !self.binds_new_text(name)
+            }
+            Some(Operand::TypeOf | Operand::Literal(_)) | None => true,
+        }
+    }
+
+    /// `name = text.lower()` anywhere in the owner.
+    fn binds_new_text(&self, name: &str) -> bool {
+        let mut found = false;
+        visit_statements(self.body, &mut |stmt| {
+            if let Stmt::Assign(assign) = stmt {
+                found |= builds_text(&assign.value)
+                    && assign.targets.iter().any(
+                        |target| matches!(target, Expr::Name(target) if target.id.as_str() == name),
+                    );
+            }
+        });
+        found
+    }
+
+    /// Whether the only other way to the owner is a function of its module
+    /// that hands its own parameters on, `def h(t): return f(t)`, and every
+    /// test passes that function literals.
+    fn handed_on_unchanged(&self, candidates: &[PythonRelatedCandidate<'_>]) -> bool {
+        if !matches!(self.owner.owner_kind, Some(OwnerKind::Function)) {
+            return false;
+        }
+        let owner = self.owner.name.as_str();
+        let mut through: Vec<&str> = Vec::new();
+        for stmt in self.module {
+            let hands_on = |function: &ast::StmtFunctionDef| {
+                let own = |argument: &Expr| match argument {
+                    Expr::Name(read) => {
+                        count_bindings(&function.body, read.id.as_str()) == 0
+                            && function
+                                .args
+                                .args
+                                .iter()
+                                .any(|parameter| parameter.def.arg == read.id)
+                    }
+                    argument => is_shared_literal(argument),
+                };
+                function.decorator_list.is_empty()
+                    && only_calls_with(&function.body, owner, &own) == Some(true)
+            };
+            match stmt {
+                Stmt::FunctionDef(function) if function.name.as_str() == owner => {}
+                Stmt::FunctionDef(function) if hands_on(function) => {
+                    through.push(function.name.as_str());
+                }
+                stmt if only_calls_with(std::slice::from_ref(stmt), owner, &|_| false)
+                    .is_some() =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        let mentioned = |name: &&str| only_calls_with(self.module, name, &|_| false).is_some();
+        !through.is_empty()
+            && !through.iter().any(mentioned)
+            && candidates
+                .iter()
+                .map(|candidate| candidate.test)
+                .all(|test| {
+                    let outside = test.constant_rebinding.outside_test_names.as_deref();
+                    test.fixture_defs.is_empty()
+                        && test.value_helpers.is_empty()
+                        && test.imports.iter().all(|import| {
+                            import.source_module.is_empty() || import.alias == import.imported
+                        })
+                        && outside.is_some_and(|names| {
+                            !names
+                                .iter()
+                                .any(|name| name == owner || through.contains(&name.as_str()))
+                        })
+                        && parse_module_result(&test.file, &dedent_python(&test.body_text))
+                            .is_ok_and(|parsed| {
+                                let Mod::Module(body) = parsed else {
+                                    return false;
+                                };
+                                through.iter().all(|name| {
+                                    only_calls_with(&body.body, name, &is_shared_literal)
+                                        != Some(false)
+                                })
+                            })
+                })
     }
 
     fn free_name(&self, name: &str) -> bool {
@@ -431,20 +576,10 @@ impl Scope<'_> {
     /// Whether `name` is an unrebound parameter for which every strong call
     /// spells a builtin type, `f(int)`.
     fn reads_builtin_types(&self, name: &str, inputs: &Inputs<'_>) -> bool {
-        let skip = usize::from(!matches!(self.owner.owner_kind, Some(OwnerKind::Function)));
-        let Some(position) = self
-            .owner
-            .parameters
-            .iter()
-            .position(|parameter| parameter.name == name)
-            .and_then(|at| at.checked_sub(skip))
-        else {
-            return false;
-        };
         // One answer a type, not one a call: each asks every related test
         // (#21963).
         let mut shadowed: HashMap<&str, bool> = HashMap::new();
-        let mut is_type = |argument: &Expr| {
+        self.every_argument(name, inputs, &mut |argument| {
             let Expr::Name(read) = argument else {
                 return false;
             };
@@ -460,6 +595,26 @@ impl Scope<'_> {
                     .iter()
                     .any(|candidate| builtin_is_shadowed(candidate.test, builtin))
             })
+        })
+    }
+
+    /// Whether `name` is an unrebound parameter and `accepts` holds for the
+    /// argument every strong call spells for it.
+    fn every_argument(
+        &self,
+        name: &str,
+        inputs: &Inputs<'_>,
+        accepts: &mut dyn FnMut(&Expr) -> bool,
+    ) -> bool {
+        let skip = usize::from(!matches!(self.owner.owner_kind, Some(OwnerKind::Function)));
+        let Some(position) = self
+            .owner
+            .parameters
+            .iter()
+            .position(|parameter| parameter.name == name)
+            .and_then(|at| at.checked_sub(skip))
+        else {
+            return false;
         };
         self.owner.term_facts.is_stable_parameter(name)
             && !inputs.rows.is_empty()
@@ -482,7 +637,7 @@ impl Scope<'_> {
                         types += usize::from(
                             argument
                                 .or_else(|| call.args.get(position))
-                                .is_some_and(&mut is_type),
+                                .is_some_and(&mut *accepts),
                         );
                     }
                 });
@@ -614,6 +769,76 @@ impl Scope<'_> {
                         name.name.as_str() == "Enum" && name.asname.is_none()
                     }))
             })
+    }
+}
+
+/// Whether every mention of the function `name` in `body` is a call whose
+/// arguments all pass `accepts`. `None` when `body` does not mention it.
+fn only_calls_with(body: &[Stmt], name: &str, accepts: &impl Fn(&Expr) -> bool) -> Option<bool> {
+    let names_it = |part: &Expr| match part {
+        Expr::Name(read) => read.id.as_str() == name,
+        Expr::Attribute(read) => read.attr.as_str() == name,
+        _ => false,
+    };
+    let (mut mentions, mut calls) = (0, 0);
+    visit_exprs_in_statements(body, &mut |part| {
+        mentions += usize::from(names_it(part));
+        if let Expr::Call(call) = part
+            && names_it(&call.func)
+            && call.args.iter().all(accepts)
+            && call
+                .keywords
+                .iter()
+                .all(|keyword| keyword.arg.is_some() && accepts(&keyword.value))
+        {
+            calls += 1;
+        }
+    });
+    (mentions > 0).then_some(mentions == calls)
+}
+
+/// A literal whose equal copies are one object.
+fn is_shared_literal(argument: &Expr) -> bool {
+    let Expr::Constant(constant) = argument else {
+        return false;
+    };
+    match &constant.value {
+        Constant::None | Constant::Bool(_) => true,
+        Constant::Str(text) => {
+            text.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                || (text.chars().count() == 1 && text.chars().all(|ch| u32::from(ch) < 256))
+        }
+        Constant::Int(number) => number
+            .to_string()
+            .parse::<i64>()
+            .is_ok_and(|number| (-5..=256).contains(&number)),
+        _ => false,
+    }
+}
+
+/// `["y", "n"]`, `("y",)` or `{"k": "y"}`.
+fn is_display_of_literals(argument: &Expr) -> bool {
+    match argument {
+        Expr::List(list) => list.elts.iter().all(is_shared_literal),
+        Expr::Tuple(tuple) => tuple.elts.iter().all(is_shared_literal),
+        Expr::Dict(dict) => {
+            dict.keys.iter().all(Option::is_some) && dict.values.iter().all(is_shared_literal)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `value` is itself a call or f-string that builds a new string.
+fn builds_text(value: &Expr) -> bool {
+    match value {
+        Expr::JoinedStr(_) => true,
+        Expr::Call(call) => match call.func.as_ref() {
+            Expr::Name(name) => BUILDING_FUNCTIONS.contains(&name.id.as_str()),
+            Expr::Attribute(method) => BUILDING_METHODS.contains(&method.attr.as_str()),
+            _ => false,
+        },
+        _ => false,
     }
 }
 
