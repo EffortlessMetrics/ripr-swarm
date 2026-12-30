@@ -290,12 +290,12 @@ fn helper_small_reverse_edit_stays_exposed_with_resolved_helper_raise() -> Resul
 }
 
 #[test]
-fn helper_small_forward_edit_stays_exposed_with_resolved_helper_raise() -> Result<(), String> {
-    let new_source = "def helper_small():\n    raise ValueError('bad small')\n\n\ndef fee(n):\n    if n <= 10:\n        return helper_small()\n    raise ValueError('bad big')\n";
+fn helper_small_else_arm_widen_edit_stays_exposed_with_resolved_helper_raise() -> Result<(), String> {
+    let new_source = "def helper_small():\n    raise ValueError('bad small')\n\n\ndef fee(n):\n    if n <= 10:\n        raise ValueError('bad big')\n    return helper_small()\n";
     let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='bad small'):\n        fee(10)\n";
     let owners = extract_owners(Path::new("fee.py"), new_source);
     let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
-    let forward = classify_change_with_source(
+    let widen = classify_change_with_source(
         Path::new("fee.py"),
         6,
         "    if n <= 10:",
@@ -304,8 +304,8 @@ fn helper_small_forward_edit_stays_exposed_with_resolved_helper_raise() -> Resul
         &tests,
         Some(new_source),
     )
-    .ok_or_else(|| "helper_small forward edit must classify".to_string())?;
-    assert_eq!(forward.class, ExposureClass::Exposed, "{forward:?}");
+    .ok_or_else(|| "helper_small else-arm widen edit must classify".to_string())?;
+    assert_eq!(widen.class, ExposureClass::Exposed, "{widen:?}");
     Ok(())
 }
 
