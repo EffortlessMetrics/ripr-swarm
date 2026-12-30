@@ -1,0 +1,7 @@
+# Registers the joined comparison under a wrapper (#21991) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_boolean_projection.rs::a_joined_exact_comparison_keeps_its_credit_under_a_wrapper",
+  "crates/ripr/tests/typescript_boolean_projection.rs::a_blind_comparison_earns_nothing_under_a_wrapper",
+]

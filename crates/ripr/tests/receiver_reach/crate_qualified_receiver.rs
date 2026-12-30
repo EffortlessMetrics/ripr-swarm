@@ -198,20 +198,29 @@ fn renamed_import_of_the_crate_name_keeps_no_direct_call() -> Result<(), String>
 }
 
 #[test]
-fn test_module_child_file_keeps_no_direct_call() -> Result<(), String> {
+fn test_module_child_file_needs_the_library_to_own_the_name() -> Result<(), String> {
     let test = "#[test]\nfn rng_digit() {\n    let mut rng = rg::Rng::new();\n    assert_eq!(rng.digit(10), 2);\n}\n";
     // `tests/sub/main.rs` is the test-crate root and declares `t`, so the
-    // child is a linked module rather than an orphan file. The test must be
-    // related for the guard to be what withholds the direct call: an unrelated
-    // orphan passed with the guard removed (#14083 T8).
-    let found = finding_with_files(
-        OWNER,
-        &[("tests/sub/main.rs", "mod t;\n"), ("tests/sub/t.rs", test)],
-    )?;
+    // child is a linked module rather than an orphan file. An expression in it
+    // reaches the library `rg` unless its own module has that name (#20447).
+    let reason = |child: &str| -> Result<_, String> {
+        let found = finding_with_files(
+            OWNER,
+            &[
+                ("tests/sub/main.rs", "mod other;\nmod t;\n"),
+                ("tests/sub/other.rs", "pub use rg::*;\n"),
+                ("tests/sub/t.rs", child),
+            ],
+        )?;
+        Ok(related_reason(&found, "rng_digit")?.0)
+    };
+    assert_eq!(reason(test)?, Some(RelationReason::DirectOwnerCall));
+    // The test must be related for the guard to be what withholds the direct
+    // call: an unrelated orphan passed with the guard removed (#14083 T8).
     assert_ne!(
-        related_reason(&found, "rng_digit")?.0,
+        reason(&format!("use super::other as rg;\n{test}"))?,
         Some(RelationReason::DirectOwnerCall),
-        "a module child of a test crate is not a test-crate root: {found:#?}"
+        "`rg` is another module here"
     );
     // Control: the same body in the test-crate root itself is a direct call.
     let root = finding_at("tests/sub/main.rs", test)?;

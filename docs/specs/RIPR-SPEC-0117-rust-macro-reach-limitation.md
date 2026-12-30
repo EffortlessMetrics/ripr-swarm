@@ -55,6 +55,15 @@ no_static_path + static_limit_kind: rust_macro_reach_unresolved
 When the only witness is an opaque property macro (`proptest!`, `quickcheck!`)
 that lexically mentions the owner, the class is `static_unknown` with the same
 `static_limit_kind` (#11544): unresolved macro reach is not ruled-out reach.
+A `macro_rules!` of the same file that hands its input to `proptest!` or
+`quickcheck!`, such as indexmap's `quickcheck_limit!`, is read the same way
+(#21352). The definition in scope at the invocation decides, by the arm the
+input matches; when more than one may match, each must hand the input on. An
+arm hands it on when every fragment it matches (`$n:ident` as much as
+`$($c:tt)*`) is used inside the property macro, and that macro is under no
+`cfg`, in no attribute and in no other macro's input, such as `stringify!`. An
+invocation that a `cfg` may remove from the test build is not read this way. It
+names the limit only; no test and no credit comes from it.
 
 ## Behavior
 
@@ -171,29 +180,52 @@ owner; the separate mixed weak-direct rule below can still name an independent
 unresolved macro path. The subprocess-binary and property-macro limits stay
 `no_static_path`-only.
 
+#### Which proximity-test macros leave reach undecided (#20861)
+
+Reach for an owner that only proximity tests relate to is `no` only when no
+proximity test invokes a macro that might expand to a call of the owner. The
+assertion, formatting and panic macros already listed are read as calling
+nothing. So are the compiler built-ins that expand to a literal (`cfg!`,
+`line!`, `column!`, `file!`, `module_path!`, `option_env!`,
+`include_bytes!`), but only as a bare name the workspace does not rebind. A
+user `macro_rules! cfg` may build the owner's call with `paste!`, and a
+path-qualified call (`my::cfg!`) may name a user macro; either keeps reach
+`weak`. The name and path come from rust-analyzer's lexer, not from the bytes
+before the `!`: `écfg!` and `a·cfg!` are other identifiers, `r#cfg!` is a raw
+name that matches no listed built-in, and a comment or an invisible mark after
+`::` still leaves the call path-qualified. Each keeps reach `weak` (#20997
+review). The other readers of test-body macros keep the shorter list, so they
+still treat the seven built-ins as unread.
+
+Known limit: the older names (`dbg!`, `env!`, `matches!` and the rest) are
+still read without the rebinding check. The shared rebinding scan counts
+`use alloc::{format, ..}` as a binding. Applying it to the older names moved
+six `no_std` bytesize verdict-corpus rows from `no_static_path` to
+`weakly_exposed`, with no user macro involved.
+
 #### `infection_unknown` with an owner-named test (#11481)
 
 The same trigger also admits an `infection_unknown` finding with `weak` reach
 whose related tests are all proximity-only or `owner_named_test` (a test
-related only by naming the owner; it never has to call it). Only the
-`infection_unknown` class admits `owner_named_test`: a `weakly_exposed`
-finding related solely by `owner_named_test`, and any set that also holds a
-non-proximity relation (`import_path_affinity`, `fixture_owner_affinity`, a
-direct or helper owner call), stays unlimited. The `weakly_exposed` asymmetry is
-a decided, fail-closed boundary (#11481 follow-up), not a pending extension.
-Whether an owner-named test runs the owner is equally unknown for both classes.
-The difference is the claim at stake: `infection_unknown` makes no assertion
-claim, while `weakly_exposed` exists only because a related test carries a
-credited weak assertion and publishes a gap for it. The witness is repo-wide
-and not tied to that test, so limiting the finding would withdraw that gap and
-its next step on name evidence alone, a change to actionable output that no
-corpus case justifies. Soundness of the extension is therefore not established
-and the finding is left unchanged; a corpus case showing a mislabeled gap would
-reopen it. The pinned pair
-`a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`
-shows the owner-named shape unlimited and the proximity-only twin limited. The
-witness walk is name-only, so a same-named function in another module can name
-the limit; the finding stays advisory.
+related only by naming the owner; it never has to call it). Any set that also
+holds a non-proximity relation (`import_path_affinity`,
+`fixture_owner_affinity`, a direct or helper owner call) stays unlimited.
+
+A `weakly_exposed` finding with an owner-named test is admitted too, but only a
+test that does not name the owner can be its witness. While only owner-named
+tests reach the owner, the gap is about their weak assertions and stays
+(`a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`).
+Once another test reaches it, that test may already check the change, so the
+finding names the limit instead of a gap, whichever test sorts first
+(`the_reading_does_not_depend_on_which_reaching_test_sorts_first`). Often the
+owner-named test only shares a word with the owner (`read`, `walk`) and never
+runs it. Without a witness the finding is unchanged. A `reachable_unrevealed`
+finding with an owner-named test stays unlimited.
+
+This revises the earlier #11481 decision to admit no `weakly_exposed`
+owner-named test: ripr's own code supplied the mislabeled gaps that decision
+asked for (#14116). The witness walk is name-only, so a same-named function in
+another module can name the limit; the finding stays advisory.
 
 ### Weak direct test beside a macro witness (#7542)
 
@@ -400,7 +432,10 @@ comma-separated metavariables (an `expr` outside a group needs a `,`, `;` or
 `=>` after it, as rustc requires, or the row separator); the transcriber is exactly one
 separator-free `$( body )*` over those variables. The invocation must split
 into rows with nothing left over, and every fragment must fit as for a plain
-arm. Each row becomes one expansion of the body, so a table of ten rows
+arm. The repetition may be followed by one optional trailing separator,
+`$(,)?` or `$(;)?` (#20304): the invocation may then end in that one token.
+A token more than that, a different token, or another ending such as `$(,)*`
+index nothing. Each row becomes one expansion of the body, so a table of ten rows
 indexes ten tests, up to 512 rows and 128 KiB of expansion text per
 invocation; a larger table indexes nothing. A token tree keeps `=>` as two
 puncts, so it matches only an `=` immediately followed by `>` and not the tail
@@ -410,11 +445,26 @@ the invocation (`::` is one token to rustc, so `:` and `: :` do not match it,
 and a matcher `::` is refused whole). An arrow-row table is indexed only when each substituted row (written in the transcriber or supplied by a bound `tt`) parses as exactly one top-level `#[test] fn`: no other attribute, generics, `where` clause, return type or parameters, and no sibling item such as a macro invocation beside it, and a body whose statements are all unqualified `assert!`, `assert_eq!`, `assert_ne!` or their `debug_` forms, with no macro call nested in an argument. A row that declares a `mod`, `use`, `let`, `static`, `const`, item keyword, `for`, `match`, a closure `|` or a second `fn` is refused too, because the registered test keeps
 no lexical scope and could call a different function of the same name (#9967). That scan skips the content of string, raw string, byte string and C string literals, which is data: `"ABCD!"` invokes no macro and `"let it"` binds nothing, so a row that passes such a string is still indexed, while a macro call, scope word or `|` beside the string is still refused (#18979). Full macro name resolution is not modeled. The existing context-ambiguity, generated-test refusal and macro-binding checks detect recognized rebinding of an admitted assertion name and withhold oracle credit; they do not establish complete macro resolution or remove the remaining legacy generated-test scope limits tracked in #9967. Any other
 row layout (`=>` as the repetition separator, nested repetition, a trailing
-separator, a leftover token, a group of the wrong arity) indexes nothing. A
-matcher that ends in a literal `,`, or an invocation that ends in one the
-matcher does not take, indexes nothing for
-that arm, because rustc would match a different arm. A row group is the same:
+separator the matcher does not take, a leftover token, a group of the wrong arity) indexes nothing. An
+invocation that ends in a `,` the matcher does not take, or lacks the one the
+matcher requires, indexes nothing, because rustc would match a different arm. A
+row group may not end in one:
 `edge(10,)` does not fit `($v:expr)`.
+
+A plain arm may put one literal label before a variable (#21249): axum's
+`test!(root, uri = "/", expected = Some(""),)` fits `($name:ident, uri =
+$uri:literal, expected = $expected:expr,)`. A label is one identifier followed
+by `=` or `:`. An argument with another label, or with none, does not fit the
+arm, and a comment beside the label or a joined sign (`==`, `=>`, `::`) indexes
+nothing. A comma that ends the matcher must then end the invocation, one the
+matcher does not end with must not, and `$(,)?` or `$(,)*` takes either.
+
+A generated body may hold a closure whose parameter it only calls methods on
+(#21380): `.map(|uri| uri.to_string())` hides no call. Any other name bound
+outside a `let` keeps the test from borrowing the names in scope at the
+invocation, so its calls relate by name alone, as before. A test whose every
+mention of the function is such a local (`for gate in ..`) does not call it, as
+in a hand-written test.
 
 A one-row matcher is the table row without the repetition (#18064), heck's
 `($t:ident : $s1:expr => $s2:expr)` invoked as `t!(test1: "CamelCase" =>
@@ -1036,9 +1086,13 @@ unresolved rather than credited.
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_through_a_macro_names_the_macro_limit`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_weak_direct_test_preserves_the_unresolved_macro_witness`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_without_a_witness_keeps_the_gap`
-- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_owner_named_admission_is_limited_to_infection_unknown_all_owner_named`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_owner_named_admission_needs_every_row_and_excludes_reachable_unrevealed`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_infection_unknown_private_helper_behind_a_public_entry_names_the_limit`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_test_that_only_shares_the_owner_name_does_not_hide_the_test_that_reaches_it`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_shared_owner_name_without_any_reaching_test_keeps_its_gap`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_reading_does_not_depend_on_which_reaching_test_sorts_first`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_through_a_helper_names_the_transitive_limit`
 - `crates/ripr/src/analysis/classify/call_identity/tests.rs::attribute_macro_on_a_generated_test_takes_no_invocation_scopes`
 - `crates/ripr/src/analysis/classify/call_identity/tests.rs::std_rooted_import_keeps_invocation_scopes_unless_the_root_is_shadowed`
 - `crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::expands_each_invocation_with_its_arguments_and_lines`

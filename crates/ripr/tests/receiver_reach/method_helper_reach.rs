@@ -107,15 +107,15 @@ fn smoke_assertion_through_entry_stays_weak() -> Result<(), String> {
 }
 
 #[test]
-fn variable_receiver_entry_is_not_credited() -> Result<(), String> {
-    // A let-bound receiver's type is not established here, so the hop
-    // fails closed: no helper relation, no exposed credit.
+fn variable_receiver_entry_lends_reach_and_no_credit() -> Result<(), String> {
+    // #21301: the caller builds the value in a local, so the test is seen
+    // reaching the method. The hop lends no value: no exposed credit.
     let source = secs_source("        assert_eq!(entry(1), 1_209_600);").replace(
         "    Parser { n }.total()",
         "    let p = Parser { n };\n    p.total()",
     );
     let f = finding(&source, SECS_DIFF, "return_value")?;
-    assert_ne!(
+    assert_eq!(
         relation_of(&f, "fortnight_total"),
         Some("helper_owner_call"),
         "{f}"

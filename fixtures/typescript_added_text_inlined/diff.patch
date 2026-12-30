@@ -1,0 +1,13 @@
+diff --git a/src/cookie.ts b/src/cookie.ts
+--- a/src/cookie.ts
++++ b/src/cookie.ts
+@@ -2,6 +2,8 @@
+ 
+ export function serialize(name: string, value: string, httpOnly?: boolean): string {
+   let text = name + "=" + value;
+-  text += flags(httpOnly);
++  if (httpOnly) {
++    text += "; HttpOnly";
++  }
+   return text;
+ }
