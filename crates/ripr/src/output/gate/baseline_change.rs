@@ -236,17 +236,23 @@ fn base_copy(
     path: &Path,
     range: Option<&GateProducerSubject>,
 ) -> Result<BaseCopy, &'static str> {
-    let range = range.ok_or("the gate input records no evaluated base revision")?;
+    let range = range.ok_or("the gate input records no evaluated base revision (regenerate it with `--base <revision>`)")?;
     let is_object_id = |sha: &str| sha.len() >= 7 && sha.bytes().all(|b| b.is_ascii_hexdigit());
     if !is_object_id(&range.base_sha) || !is_object_id(&range.head_sha) {
-        return Err("the gate input records no resolved base and head commits");
+        return Err(
+            "the gate input records no resolved base and head commits (regenerate it with `--base <revision>`)",
+        );
     }
     let top = crate::git::run_git(root, &["rev-parse", "--show-toplevel"])
         .map(PathBuf::from)
-        .map_err(|_error| "the gate root is not a readable Git checkout")?;
+        .map_err(
+            |_error| "the gate root is not a readable Git checkout (pass a `--root` inside one)",
+        )?;
     let paths = paths_in_repository(&top, root, path);
     if paths.is_empty() {
-        return Err("the baseline is not inside the evaluated repository");
+        return Err(
+            "the baseline is not inside the evaluated repository (pass a `--baseline` path inside it)",
+        );
     }
     let commit = format!("{}^{{commit}}", range.base_sha);
     crate::git::run_git(&top, &["rev-parse", "--verify", "--quiet", &commit]).map_err(|_error| {
@@ -326,7 +332,9 @@ fn copy_at(
         let copy: Value = crate::bounded_input::decode_artifact_text(&bytes)
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .ok_or("the base revision's baseline is not readable JSON")?;
+            .ok_or(
+                "the base revision's baseline is not readable JSON (fix it on the base branch)",
+            )?;
         return Ok(Some(baseline_index_from_value(&copy)));
     }
     Ok(None)
@@ -408,7 +416,7 @@ fn blob(top: &Path, object: &str) -> Result<Vec<u8>, &'static str> {
     .ok()
     .filter(|output| output.status.success())
     .map(|output| output.stdout)
-    .ok_or("the base revision's baseline could not be read")
+    .ok_or("the base revision's baseline could not be read (fetch that revision in full)")
 }
 
 /// The names the baseline can have in the repository, in Git's spelling and
@@ -493,7 +501,7 @@ fn tree_entry(
             relative,
         ],
     )
-    .map_err(|_error| "a revision of the evaluated range could not be listed")?;
+    .map_err(|_error| "a revision of the evaluated range could not be listed (fetch it in full)")?;
     let mut fields = listing.split_whitespace();
     Ok(match (fields.next(), fields.next(), fields.next()) {
         (Some(mode), Some(_kind), Some(object)) => Some((mode.to_string(), object.to_string())),

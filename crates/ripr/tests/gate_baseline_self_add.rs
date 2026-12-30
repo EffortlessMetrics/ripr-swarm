@@ -680,6 +680,9 @@ fn a_base_link_out_of_the_repository_is_reported_as_not_checked() -> Result<(), 
     std::os::unix::fs::symlink(outside.0.join("gate-baseline.json"), root.join(BASELINE))
         .map_err(|error| error.to_string())?;
     let base = commit(root, "outward baseline")?;
+    // The gate itself refuses such a link, so the change brings the file back.
+    std::fs::remove_file(root.join(BASELINE)).map_err(|error| error.to_string())?;
+    write(root, BASELINE, &baseline)?;
     write(
         root,
         "src/lib.rs",
