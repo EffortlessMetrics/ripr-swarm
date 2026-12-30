@@ -274,6 +274,7 @@ fn an_unseen_edit_comes_with_a_call_that_tells_the_versions_apart() -> Result<()
             call: "f(\"c\")".to_string(),
             before: "false".to_string(),
             after: "true".to_string(),
+            given: None,
         })
     );
     Ok(())

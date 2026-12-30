@@ -23,21 +23,134 @@ const OTHER_HOOKS: [&str; 7] = [
     "suiteTeardown",
 ];
 
+/// A test whose hooks have run, right before its first statement.
+struct Entered<'a> {
+    inside: usize,
+    body: &'a [Statement<'a>],
+    /// Its call, and the hooks that ran.
+    spans: Vec<Range<usize>>,
+    /// The statements of the file and of each suite around it.
+    around: Vec<&'a [Statement<'a>]>,
+}
+
+/// The parts of a test file that ran from start to end, so that nothing in
+/// them can notice more than the assertions ripr judges.
+#[derive(Default)]
+pub(crate) struct ReadThrough {
+    pub(crate) spans: Vec<Range<usize>>,
+    /// The tests and hooks among them.
+    ran: Vec<Range<usize>>,
+    /// Names around the tests that can hold an object between them.
+    pub(crate) shared: BTreeSet<String>,
+}
+
+impl ReadThrough {
+    pub(super) fn covers(&self, at: u32) -> bool {
+        self.spans.iter().any(|span| span.contains(&(at as usize)))
+    }
+
+    /// Whether `at` stands in a test or hook that ran.
+    pub(super) fn runs(&self, at: u32) -> bool {
+        self.ran.iter().any(|span| span.contains(&(at as usize)))
+    }
+
+    /// `None` when two versions did not both run through.
+    pub(super) fn add(&mut self, both: Option<(Self, Self)>) {
+        if let Some((old, _)) = both {
+            self.spans.extend(old.spans);
+            self.ran.extend(old.ran);
+            self.shared.extend(old.shared);
+        }
+    }
+}
+
+pub(super) fn range(span: oxc_span::Span) -> Range<usize> {
+    span.start as usize..span.end as usize
+}
+
 impl<'a> TestFile<'a> {
     /// The frame in which the assertion at `at` runs, after everything before
     /// it did.
     pub(super) fn replayed(&self, at: u32, version: &mut Version<'a>) -> Option<usize> {
+        let entered = self.entered(at, version)?;
+        for statement in entered.body {
+            if holds(statement.span(), at) {
+                return Some(entered.inside);
+            }
+            run_before(statement, entered.inside, version)?;
+        }
+        None
+    }
+
+    /// Runs the test around `at` to its end. Every `expect` in it must be one
+    /// of `judged`, against a value that is written down.
+    pub(super) fn read_through(
+        &self,
+        at: u32,
+        judged: &[Observed],
+        version: &mut Version<'a>,
+    ) -> Option<ReadThrough> {
+        version.run.made = 0;
+        let entered = self.entered(at, version)?;
+        for statement in entered.body {
+            if is_expect(statement) {
+                let mut named = NamedInMatcher::default();
+                named.visit_statement(statement);
+                let mut starts = judged.iter().filter_map(|observed| observed.start);
+                if named.found || !starts.any(|start| holds(statement.span(), start)) {
+                    return None;
+                }
+            }
+            run_before(statement, entered.inside, version)?;
+        }
+        let mut through = ReadThrough {
+            ran: entered.spans.clone(),
+            spans: entered.spans,
+            shared: BTreeSet::new(),
+        };
+        let declarators = entered
+            .around
+            .iter()
+            .flat_map(|statements| statements.iter())
+            .filter_map(|statement| match statement {
+                Statement::VariableDeclaration(variables) => Some(&variables.declarations),
+                _ => None,
+            })
+            .flatten();
+        for declarator in declarators {
+            let value = declarator.init.as_ref();
+            let mut head = range(declarator.span);
+            if let Some(value) = value {
+                head.end = value.span().start as usize;
+            }
+            through.spans.push(head);
+            if !value.is_some_and(Expression::is_literal) {
+                let names = declarator.id.get_binding_identifiers();
+                let names = names.iter().map(|name| name.name.to_string());
+                through.shared.extend(names);
+            }
+        }
+        let mut types = Types::default();
+        types.visit_program(self.program());
+        through.spans.extend(types.0);
+        Some(through)
+    }
+
+    /// Runs what comes before the first statement of the test around `at`.
+    fn entered(&self, at: u32, version: &mut Version<'a>) -> Option<Entered<'a>> {
         // Tests that run side by side share what the hooks assign.
         if self.source().contains("concurrent") {
             return None;
         }
         let mut statements = self.statements();
+        let mut around = Vec::new();
         let mut outer = None;
         let mut hooks = Vec::new();
         loop {
             let position = statements
                 .iter()
                 .position(|statement| holds(statement.span(), at))?;
+            around.push(statements);
             let mut names = self.outer_names(statements);
             if outer.is_none() {
                 names.splice(0..0, self.own_builtins());
@@ -74,7 +187,9 @@ impl<'a> TestFile<'a> {
                 statements = &body.statements;
                 continue;
             }
+            let mut spans = vec![range(call.span)];
             for (hook, frame) in hooks {
+                spans.push(range(hook.span()));
                 let hook = version.run.value(hook, frame)?;
                 version.run.call(&hook, Vec::new())?;
             }
@@ -86,13 +201,12 @@ impl<'a> TestFile<'a> {
             let given = version.run.frame(Some(frame), true, names);
             let inside = version.run.frame(Some(given), false, Vec::new());
             version.run.open(&body.statements, inside)?;
-            for statement in &body.statements {
-                if holds(statement.span(), at) {
-                    return Some(inside);
-                }
-                run_before(statement, inside, version)?;
-            }
-            return None;
+            return Some(Entered {
+                inside,
+                body: &body.statements,
+                spans,
+                around,
+            });
         }
     }
 
@@ -211,6 +325,46 @@ impl<'a> Visit<'a> for HiddenHook {
         self.found |= self.calls > 0;
         walk::walk_assignment_expression(self, assignment);
     }
+}
+
+/// The types of a file, which name a class and do nothing with it.
+#[derive(Default)]
+struct Types(Vec<Range<usize>>);
+
+impl<'a> Visit<'a> for Types {
+    fn visit_ts_type_annotation(&mut self, annotation: &TSTypeAnnotation<'a>) {
+        self.0.push(range(annotation.span));
+    }
+}
+
+/// Whether an assertion's matcher is given anything but written values.
+#[derive(Default)]
+struct NamedInMatcher {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for NamedInMatcher {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if matches!(&call.callee, Expression::Identifier(name) if name.name == "expect") {
+            return;
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        self.found |= !matches!(name.name.as_str(), "undefined" | "NaN" | "Infinity");
+    }
+}
+
+fn is_expect(statement: &Statement<'_>) -> bool {
+    let Statement::ExpressionStatement(only) = statement else {
+        return false;
+    };
+    let expression = match &only.expression {
+        Expression::AwaitExpression(awaited) => &awaited.argument,
+        other => other,
+    };
+    matches!(expression, Expression::CallExpression(call) if root_name(&call.callee) == Some("expect"))
 }
 
 /// One statement of the test before the assertion. Of an earlier assertion

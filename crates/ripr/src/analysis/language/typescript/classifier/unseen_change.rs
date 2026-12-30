@@ -16,7 +16,8 @@ use super::{
         expected_moves_with_owner, identifier_offsets, other_names_of_owner,
         owner_call_left_unread,
     },
-    ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
+    ts_mask_keeping_byte_offsets, ts_mask_literals_and_comments, ts_owner_call_names,
+    unshadowed_owner_namespace_receivers,
 };
 use crate::analysis::language::typescript::related_tests::default_import_locals;
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
@@ -81,17 +82,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         return None;
     }
     let versions = owner_versions(line.number, line.text, line.old_text?, owner, root)?;
-    if class.is_some()
-        // Another name in the file could hand out an object of the class.
-        && identifier_offsets(
-            &ts_mask_literals_and_comments(&versions.new_source),
-            &owner.name,
-        )
-        .len()
-            != 1
-    {
-        return None;
-    }
+    let source = versions.new_source.clone();
     let mut files: Vec<ObservingFile> = Vec::new();
     let mut mentions: Vec<OwnerMentions<'_>> = Vec::new();
     for candidate in candidates {
@@ -184,17 +175,20 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             named.lines.push(assertion.line);
         }
     }
-    let other_names = other_names_of_owner(owner, &versions.new_source);
+    let other_names = other_names_of_owner(owner, &source);
     for (file, named) in files.iter().zip(&mut mentions) {
         named
             .names
             .extend(class.as_ref().map(|class| class.name.as_str()));
         named.names.extend(other_names.iter().map(String::as_str));
-        if owner_call_left_unread(
-            &file.source,
-            &named.names,
-            &reads(&file.observed, &named.lines),
-        ) || expected_moves_with_owner(&file.source, &named.names, &named.expected)
+        // What else a test does with an object is known once it has run.
+        if class.is_none()
+            && owner_call_left_unread(
+                &file.source,
+                &named.names,
+                &reads(&file.observed, &named.lines),
+            )
+            || expected_moves_with_owner(&file.source, &named.names, &named.expected)
         {
             return None;
         }
@@ -206,7 +200,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         judged.push((file.path.clone(), observed.collect::<Vec<_>>()));
     }
     let unseen = change_is_unseen(versions, files)?;
-    let judged: Vec<(&Path, Vec<Read<'_>>)> = judged
+    let mut judged: Vec<(&Path, Vec<Read<'_>>)> = judged
         .iter()
         .zip(&mentions)
         .map(|((path, observed), named)| {
@@ -214,6 +208,31 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             (path.as_path(), places(observed, &named.lines))
         })
         .collect();
+    if class.is_some() {
+        // Another name in the file could hand out an object of the class.
+        let named = identifier_offsets(&ts_mask_keeping_byte_offsets(&source), &owner.name);
+        if !named.iter().all(|at| unseen.class.contains(at)) {
+            return None;
+        }
+        for (((_, reads), named), (source, through)) in judged
+            .iter_mut()
+            .zip(&mentions)
+            .zip(test_sources.iter().zip(&unseen.read))
+        {
+            reads.extend(through.spans.iter().filter_map(|span| {
+                Some(Read {
+                    text: source.get(span.clone())?,
+                    start: Some(span.start),
+                    line: 1,
+                })
+            }));
+            let mut names = named.names.clone();
+            names.extend(through.shared.iter().map(String::as_str));
+            if owner_call_left_unread(source, &names, reads) {
+                return None;
+            }
+        }
+    }
     if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources, alias_map))
     {
         return None;
@@ -226,10 +245,18 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         return None;
     }
     let example = match unseen.example {
-        Some(example) => format!(
-            " For example, `{}` gives `{}` before the change and `{}` after it.",
-            example.call, example.before, example.after
-        ),
+        Some(example) => {
+            let given = example.given.map(|(old, new)| {
+                format!(", when the test starts from `{new}` instead of `{old}`,")
+            });
+            format!(
+                " For example, `{}`{} gives `{}` before the change and `{}` after it.",
+                example.call,
+                given.unwrap_or_default(),
+                example.before,
+                example.after
+            )
+        }
         None => String::new(),
     };
     Some(format!(

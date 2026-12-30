@@ -222,6 +222,37 @@ impl<'a> Run<'a> {
         self.call(&method, args)
     }
 
+    /// `Account.open(5)`. In a static method `this` has no value here.
+    pub(super) fn call_static(
+        &mut self,
+        of: &ClassOf<'a>,
+        name: &str,
+        args: Vec<Value<'a>>,
+    ) -> Option<Value<'a>> {
+        if !is_plain(of.class) {
+            return None;
+        }
+        let mut named = of.class.body.body.iter().filter_map(|element| {
+            let (key, method) = match element {
+                ClassElement::MethodDefinition(method) if method.r#static => {
+                    (&method.key, Some(method))
+                }
+                ClassElement::PropertyDefinition(field) if field.r#static => (&field.key, None),
+                _ => return None,
+            };
+            (key_name(key).as_deref() == Some(name)).then_some(method)
+        });
+        // Overloads and a field of the same name stay unread.
+        let (Some(Some(method)), None) = (named.next(), named.next()) else {
+            return None;
+        };
+        if method.kind != MethodDefinitionKind::Method {
+            return None;
+        }
+        let method = self.function(&method.value, of.frame)?;
+        self.call(&method, args)
+    }
+
     /// Changes in place what `target` names: a local of a running call, or a
     /// field of an object (`this.items`, `this.byName`).
     pub(super) fn change<R>(

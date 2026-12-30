@@ -26,6 +26,7 @@ use super::*;
 use interpreter::{Binding, Call, Run, declared_names, unwrapped};
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
+use replay::ReadThrough;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use values::{Value, text};
@@ -90,6 +91,10 @@ pub(super) struct Unseen {
     /// Built-in globals the reading used; the caller checks that no test
     /// file replaces one.
     pub(super) globals: BTreeSet<&'static str>,
+    /// For a class, what of each test file ran from start to end.
+    pub(super) read: Vec<ReadThrough>,
+    /// Where the class stands in the new source.
+    pub(super) class: Range<usize>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -97,6 +102,8 @@ pub(super) struct Example {
     pub(super) call: String,
     pub(super) before: String,
     pub(super) after: String,
+    /// The value the test has to write another way for it, and that way.
+    pub(super) given: Option<(String, String)>,
 }
 
 const MAX_SOURCE: usize = 200_000;
@@ -117,11 +124,17 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
     parse_on_worker(&path, &source, move |path, _, allocator| {
         budget::start();
         let (mut old, mut new) = both_versions(path, &owner, allocator)?;
-        let is_class = matches!(new.owner, Value::Class(_));
+        let class = match &new.owner {
+            Value::Class(of) => replay::range(of.class.span),
+            _ => 0..0,
+        };
+        let is_class = !class.is_empty();
         let mut on_an_object = None;
         let mut makes_an_object = false;
+        let mut read = Vec::new();
         for file in &files {
             let test = test_scope::TestFile::read(file, &owner.name, allocator)?;
+            let mut through = ReadThrough::default();
             for observed in &file.observed {
                 let before = test.value(observed, &mut old, allocator)?;
                 let after = test.value(observed, &mut new, allocator)?;
@@ -130,12 +143,24 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
                 }
                 if is_class {
                     makes_an_object |= new.run.made > 0;
+                    if let Some(at) = observed.start
+                        && !through.covers(at)
+                    {
+                        let runs = |version| test.read_through(at, &file.observed, version);
+                        through.add(runs(&mut old).zip(runs(&mut new)));
+                    }
                     on_an_object = on_an_object.or_else(|| {
                         separating_input(observed, &test, &mut old, &mut new, allocator)
                     });
                 }
             }
             test.leaves_alone(&new.run.shared_in_test)?;
+            if is_class && on_an_object.is_none() {
+                on_an_object = file.observed.iter().find_map(|observed| {
+                    separating_setup(observed, &test, &through, &mut old, &mut new, allocator)
+                });
+            }
+            read.push(through);
         }
         if !makes_an_object && new.run.owner_calls.is_empty() && new.run.held_calls.is_empty()
             || !new.keeps_shared()
@@ -176,6 +201,8 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             called,
             example,
             globals,
+            read,
+            class,
         })
     })
     .ok()
@@ -583,6 +610,7 @@ fn separating_owner_input<'a>(
                             call: format!("{made}({})", list(call)?),
                             before: before.written()?,
                             after: after.written()?,
+                            given: None,
                         })
                     };
                     if let Some(example) = example()
@@ -694,12 +722,67 @@ fn separating_call<'a>(
                     call: format!("{name}({})", written.join(", ")),
                     before,
                     after,
+                    given: None,
                 }));
             }
             unwritten = true;
         }
     }
     unwritten.then_some(None)
+}
+
+/// What a changed input of a class's test may be made of. An object keeps what
+/// it was made with, so a limit in its code may hide a small difference.
+fn drawn_on(old: &Version<'_>, new: &Version<'_>) -> (Vec<String>, Vec<f64>) {
+    let mut words = old.literals.words.clone();
+    words.extend(new.literals.words.iter().cloned());
+    let mut numbers = old.literals.numbers.clone();
+    numbers.extend(&new.literals.numbers);
+    numbers.extend([100.0, -100.0]);
+    (words, numbers)
+}
+
+/// Literals of a test's own statements to try another value for.
+const SETUP_LITERALS: usize = 8;
+
+/// The observed text as it is, after a literal before it was changed so that
+/// the two versions give different values: `new Account(100)` for
+/// `new Account(0)`.
+fn separating_setup<'a>(
+    observed: &Observed,
+    test: &test_scope::TestFile<'a>,
+    through: &ReadThrough,
+    old: &mut Version<'a>,
+    new: &mut Version<'a>,
+    allocator: &'a Allocator,
+) -> Option<Example> {
+    let (words, numbers) = drawn_on(old, new);
+    let start = observed.start?;
+    let literals = facts::literals_of(test.program())
+        .into_iter()
+        .filter(|literal| literal.span.start < start && through.runs(literal.span.start))
+        .take(SETUP_LITERALS);
+    for literal in literals {
+        for near in near(&literal.value, &words, &numbers) {
+            let value = |version: &mut Version<'a>| {
+                version.run.moved = Some((literal.node, near.clone()));
+                let value = test.value(observed, version, allocator);
+                version.run.moved = None;
+                value?.written()
+            };
+            if let (Some(before), Some(after)) = (value(old), value(new))
+                && before != after
+            {
+                return Some(Example {
+                    call: observed.text.trim().to_string(),
+                    before,
+                    after,
+                    given: Some((literal.value.written()?, near.written()?)),
+                });
+            }
+        }
+    }
+    None
 }
 
 /// The observed text of a class's test with one of its literals changed, so
@@ -712,12 +795,10 @@ fn separating_input<'a>(
     allocator: &'a Allocator,
 ) -> Option<Example> {
     let text = observed.text.trim();
-    let mut words = old.literals.words.clone();
-    words.extend(new.literals.words.iter().cloned());
-    let mut numbers = old.literals.numbers.clone();
-    numbers.extend(&new.literals.numbers);
-    for (span, literal) in facts::literals_of(parsed(&test.path, text, allocator)?) {
-        for near in near(&literal, &words, &numbers) {
+    let (words, numbers) = drawn_on(old, new);
+    for literal in facts::literals_of(parsed(&test.path, text, allocator)?) {
+        let span = literal.span;
+        for near in near(&literal.value, &words, &numbers) {
             let call = format!(
                 "{}{}{}",
                 text.get(..span.start as usize)?,
@@ -745,6 +826,7 @@ fn separating_input<'a>(
                     call,
                     before,
                     after,
+                    given: None,
                 });
             }
         }

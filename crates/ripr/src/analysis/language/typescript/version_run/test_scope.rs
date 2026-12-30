@@ -187,6 +187,10 @@ impl<'a> TestFile<'a> {
         version.run.call(&callback, Vec::new())
     }
 
+    pub(super) fn program(&self) -> &'a Program<'a> {
+        self.program
+    }
+
     pub(super) fn statements(&self) -> &'a [Statement<'a>] {
         &self.program.body
     }

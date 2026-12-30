@@ -99,6 +99,8 @@ pub(super) struct Run<'a> {
     /// Set by a `throw` that nothing between it and the observed expression
     /// caught or turned into a promise.
     pub(super) thrown: Option<Thrown<'a>>,
+    /// A literal of the test file and the value to read in its place.
+    pub(super) moved: Option<(*const (), Value<'a>)>,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
     /// Module `const`s that hold an array or an object.
@@ -132,6 +134,7 @@ impl<'a> Run<'a> {
             made: 0,
             looped: false,
             thrown: None,
+            moved: None,
             owner_calls: Vec::new(),
             held: None,
             held_calls: Vec::new(),
@@ -145,6 +148,13 @@ impl<'a> Run<'a> {
             settled_call: None,
             settles: false,
             awaited: false,
+        }
+    }
+
+    fn unless_moved<T>(&self, literal: &T, value: Option<Value<'a>>) -> Option<Value<'a>> {
+        match &self.moved {
+            Some((at, moved)) if *at == std::ptr::from_ref(literal).cast() => Some(moved.clone()),
+            _ => value,
         }
     }
 
@@ -404,7 +414,10 @@ impl<'a> Run<'a> {
                 let mut taken = Vec::new();
                 for property in &object.properties {
                     let name = self.key(&property.key, property.computed, frame)?;
-                    let part = self.member(&value, &name)?;
+                    let part = match &value {
+                        Value::Instance(object) => self.field(object, &name)?,
+                        value => self.member(value, &name)?,
+                    };
                     taken.push(name);
                     self.bind(&property.value, part, frame)?;
                 }
@@ -700,9 +713,15 @@ impl<'a> Run<'a> {
             Expression::TSSatisfiesExpression(inner) => self.value(&inner.expression, frame),
             Expression::TSNonNullExpression(inner) => self.value(&inner.expression, frame),
             Expression::TSTypeAssertion(inner) => self.value(&inner.expression, frame),
-            Expression::NumericLiteral(literal) => Some(Value::Num(literal.value)),
-            Expression::StringLiteral(literal) => text(literal.value.as_str()),
-            Expression::BooleanLiteral(literal) => Some(Value::Bool(literal.value)),
+            Expression::NumericLiteral(literal) => {
+                self.unless_moved(literal.as_ref(), Some(Value::Num(literal.value)))
+            }
+            Expression::StringLiteral(literal) => {
+                self.unless_moved(literal.as_ref(), text(literal.value.as_str()))
+            }
+            Expression::BooleanLiteral(literal) => {
+                self.unless_moved(literal.as_ref(), Some(Value::Bool(literal.value)))
+            }
             Expression::NullLiteral(_) => Some(Value::Null),
             Expression::RegExpLiteral(literal) => {
                 let raw = literal.raw.as_ref()?.as_str();
@@ -1006,6 +1025,7 @@ impl<'a> Run<'a> {
                 _ => builtins::array_method(self, items, name, &args),
             },
             Value::Instance(object) if !call.optional => self.call_method(object, name, args),
+            Value::Class(of) if !call.optional => self.call_static(of, name, args),
             Value::Obj(_) | Value::Builtin(_) => {
                 let method = self.member(&object, name)?;
                 if call.optional && method.nullish() {
