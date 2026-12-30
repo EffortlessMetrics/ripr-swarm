@@ -1,5 +1,11 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+use super::super::super::assertion_selection::PythonAssertionFocus;
+use super::super::super::owners_tests::{extract_owners, extract_tests};
+use super::super::super::probe_shape::classify_probe_shape;
+use super::super::super::related_tests::related_test_candidates;
+use super::super::python_message_pin_gap;
 use super::*;
+use std::path::Path;
 
 fn found(pattern: &str, message: &str) -> Option<bool> {
     let message: Vec<char> = message.chars().collect();
@@ -93,4 +99,45 @@ fn a_value_may_give_part_of_a_match() {
         );
     }
     assert_eq!(found("got.*items", "got \u{E000} items"), Some(false));
+}
+
+#[test]
+fn a_pattern_that_fits_both_messages_is_a_gap_unless_the_error_is_read_again() -> Result<(), String>
+{
+    let source = "def check(s):\n    raise ValueError(\"f() got two\")\n";
+    let owner = extract_owners(Path::new("subject.py"), source)
+        .into_iter()
+        .find(|owner| owner.name == "check")
+        .ok_or("no owner")?;
+    let (old, new) = (
+        "    raise ValueError(\"f() got one\")",
+        "    raise ValueError(\"f() got two\")",
+    );
+    let focus = PythonAssertionFocus::for_change(classify_probe_shape(new).0, new, Some(old));
+    for (pattern, after, gap) in [
+        (r#"r"f\(\) got""#, "", true),
+        (r#"re.escape("f() got")"#, "", true),
+        (r#"r"^f.*got \w+$""#, "", true),
+        (r#"r"f\(\) got one""#, "", false),
+        (r#"re.escape("got one")"#, "", false),
+        (
+            r#"r"f\(\) got""#,
+            "    text = str(caught.value)\n    assert \"one\" in text\n",
+            false,
+        ),
+        (r#""got|had""#, "", false),
+    ] {
+        let test = format!(
+            "import re\n\nimport pytest\n\nfrom subject import check\n\n\ndef test_check():\n    with pytest.raises(ValueError, match={pattern}) as caught:\n        check(1)\n{after}"
+        );
+        let tests = extract_tests(Path::new("tests/test_check.py"), &test);
+        let candidates = related_test_candidates(&owner, &tests);
+        if candidates.is_empty() {
+            return Err(format!("no related test for {pattern}"));
+        }
+        let found =
+            python_message_pin_gap(new, Some(old), &owner, Some(source), 2, &candidates, &focus);
+        assert_eq!(found.is_some(), gap, "{pattern} {after}");
+    }
+    Ok(())
 }
