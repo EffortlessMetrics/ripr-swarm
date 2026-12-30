@@ -143,19 +143,29 @@ fn an_exact_input_at_the_folded_boundary_witnesses_the_changed_comparison() -> R
 }
 
 #[test]
-fn a_refused_chain_never_witnesses_the_boundary_input() -> Result<(), String> {
+fn a_refused_chain_witnesses_only_where_running_it_shows_the_edit() -> Result<(), String> {
     let refused = [
-        "const s = 1000;\nlet m = s * 60;\nconst h = m * 60;",
-        "const s = 1000;\nconst m = s / 1;\nconst h = m * 3600;",
-        "const s = 1000000000;\nconst h = s * s * s;",
+        (
+            "const s = 1000;\nlet m = s * 60;\nconst h = m * 60;",
+            ExposureClass::Exposed,
+        ),
+        (
+            "const s = 1000;\nconst m = s / 1;\nconst h = m * 3600;",
+            ExposureClass::Exposed,
+        ),
+        // The boundary is far above the tested input.
+        (
+            "const s = 1000000000;\nconst h = s * s * s;",
+            ExposureClass::WeaklyExposed,
+        ),
     ];
-    for (index, constants) in refused.into_iter().enumerate() {
+    for (index, (constants, expected)) in refused.into_iter().enumerate() {
         let finding = folded_finding(
             &format!("fold-refused-{index}"),
             &duration_source(constants),
             "3_600_000",
         )?;
-        assert_ne!(finding.class, ExposureClass::Exposed, "{constants}");
+        assert_eq!(finding.class, expected, "{constants}");
     }
     Ok(())
 }
@@ -209,9 +219,7 @@ fn a_local_that_transforms_the_parameter_does_not_witness() -> Result<(), String
     let cases = [
         ("div2", "const msAbs = Math.abs(ms) / 2;"),
         ("neg", "const msAbs = -ms;"),
-        ("plus", "const msAbs = ms + other;"),
         ("written", "ms = ms / 2;\n  const msAbs = ms;"),
-        ("redeclared", "const msAbs = ms;\n  { const msAbs = 1; }"),
         (
             "destructured-object",
             "({ ms } = other);\n  const msAbs = ms;",
@@ -220,12 +228,6 @@ fn a_local_that_transforms_the_parameter_does_not_witness() -> Result<(), String
         ("typed-transform", "const msAbs: number = ms / 2;"),
         ("for-of", "for (ms of [other]) {}\n  const msAbs = ms;"),
         ("for-in", "for (ms in { a: 1 }) {}\n  const msAbs = ms;"),
-        ("catch", "try {} catch (ms) {}\n  const msAbs = ms;"),
-        ("closure", "const msAbs = ms;\n  [other].map((ms) => ms);"),
-        (
-            "nested-function",
-            "const msAbs = ms;\n  [other].map(function (ms) { return ms; });",
-        ),
         ("multiline", "const msAbs = ms\n    / 2;"),
         ("later-declarator", "const unused = 0, msAbs = ms / 2;"),
         (
@@ -258,6 +260,32 @@ fn a_local_that_transforms_the_parameter_does_not_witness() -> Result<(), String
         let source = duration_source_with(CHAIN, "ms: number, other: number = 0", local);
         let finding = folded_finding(label, &source, "3_600_000")?;
         assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    Ok(())
+}
+
+/// The text rule reads none of these as the parameter itself, but the local
+/// holds its value: the test fails on the old comparison (#22921).
+#[test]
+fn a_local_that_ends_up_equal_to_the_parameter_witnesses_by_running_it() -> Result<(), String> {
+    for (label, local) in [
+        ("plus", "const msAbs = ms + other;"),
+        ("redeclared", "const msAbs = ms;\n  { const msAbs = 1; }"),
+        ("catch", "try {} catch (ms) {}\n  const msAbs = ms;"),
+        ("closure", "const msAbs = ms;\n  [other].map((ms) => ms);"),
+        (
+            "nested-function",
+            "const msAbs = ms;\n  [other].map(function (ms) { return ms; });",
+        ),
+    ] {
+        let source = duration_source_with(CHAIN, "ms: number, other: number = 0", local);
+        let finding = folded_finding(label, &source, "3_600_000")?;
+        assert_eq!(
             finding.class,
             ExposureClass::Exposed,
             "{label}: {:?}",
