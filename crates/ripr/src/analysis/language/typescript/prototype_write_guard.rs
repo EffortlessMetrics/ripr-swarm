@@ -20,7 +20,7 @@
 //! `Object.assign({}, o)`, `const [a, b] = x` and `arr[i] = v` are not writes.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::related_tests::is_javascript_identifier_char;
 
@@ -923,7 +923,7 @@ pub(crate) fn same_file_class_prototype_may_be_mutated(source: &str, class_name:
     if !source.contains(class_name) || !source.contains("prototype") {
         return false;
     }
-    if foreign_prototype_member_assignment(source, class_name) {
+    if wired_prototype_alias_has_disallowed_mention(source, class_name) {
         return true;
     }
     let key = format!("{class_name}.prototype");
@@ -934,37 +934,82 @@ pub(crate) fn same_file_class_prototype_may_be_mutated(source: &str, class_name:
     })
 }
 
-/// A write to `other.prototype.member` can replace methods after
-/// `other.prototype = Class.prototype`, without another class mention.
-fn foreign_prototype_member_assignment(source: &str, class_name: &str) -> bool {
-    let class_proto = format!("{class_name}.prototype");
-    for (idx, _) in source.match_indices(".prototype") {
-        let base = base_expression(&source[..idx]).trim();
-        if base.is_empty() || base == class_proto {
-            continue;
-        }
-        let after = &source[idx + ".prototype".len()..];
-        if class_prototype_member_access_follows(after) && member_assignment_follows(after) {
+/// After `X.prototype = Class.prototype`, every other `X.prototype` mention must
+/// be the same wire shape or a read-only intrinsic call (#21710).
+fn wired_prototype_alias_has_disallowed_mention(source: &str, class_name: &str) -> bool {
+    for alias in prototype_aliases_wired_to_class(source, class_name) {
+        let key = format!("{alias}.prototype");
+        if source.match_indices(&key).any(|(idx, _)| {
+            !bounded_class_prototype_token(source, idx, key.len())
+                || !prototype_wired_alias_mention_is_allowlisted(source, idx, &alias, class_name)
+        }) {
             return true;
         }
     }
     false
 }
 
-fn member_assignment_follows(rest: &str) -> bool {
-    let rest = rest.trim_start();
-    let Some(member) = rest.strip_prefix('.') else {
-        return false;
-    };
-    let name_len: usize = member
-        .chars()
-        .take_while(|ch| is_javascript_identifier_char(*ch))
-        .map(char::len_utf8)
-        .sum();
-    if name_len == 0 {
+fn prototype_aliases_wired_to_class(source: &str, class_name: &str) -> BTreeSet<String> {
+    let class_key = format!("{class_name}.prototype");
+    let mut aliases = BTreeSet::new();
+    for (idx, _) in source.match_indices(&class_key) {
+        if !bounded_class_prototype_token(source, idx, class_key.len())
+            || !class_prototype_rhs_wires_another_prototype(source, idx, &class_key)
+        {
+            continue;
+        }
+        let Some(before) = source[..idx].trim_end().strip_suffix('=') else {
+            continue;
+        };
+        let Some(alias) = before.trim_end().strip_suffix(".prototype") else {
+            continue;
+        };
+        let alias = alias.trim();
+        if alias.is_empty()
+            || alias == class_name
+            || !alias.chars().all(is_javascript_identifier_char)
+        {
+            continue;
+        }
+        aliases.insert(alias.to_string());
+    }
+    aliases
+}
+
+fn prototype_wired_alias_mention_is_allowlisted(
+    source: &str,
+    idx: usize,
+    alias: &str,
+    class_name: &str,
+) -> bool {
+    prototype_alias_lhs_wires_class(source, idx, alias, class_name)
+        || class_prototype_mention_in_read_only_call(source, idx)
+}
+
+/// `alias.prototype = Class.prototype` with the class token as the whole RHS.
+fn prototype_alias_lhs_wires_class(
+    source: &str,
+    idx: usize,
+    alias: &str,
+    class_name: &str,
+) -> bool {
+    let alias_key = format!("{alias}.prototype");
+    if idx + alias_key.len() > source.len() || &source[idx..idx + alias_key.len()] != alias_key {
         return false;
     }
-    assignment_follows(&member[name_len..])
+    if !bounded_class_prototype_token(source, idx, alias_key.len()) {
+        return false;
+    }
+    let class_key = format!("{class_name}.prototype");
+    let rest = source[idx + alias_key.len()..].trim_start();
+    let Some(after_eq) = rest.strip_prefix('=') else {
+        return false;
+    };
+    let after_eq = after_eq.trim_start();
+    if !after_eq.starts_with(class_key.as_str()) {
+        return false;
+    }
+    class_prototype_rhs_expression_ends(&after_eq[class_key.len()..])
 }
 
 fn bounded_class_prototype_token(source: &str, idx: usize, key_len: usize) -> bool {

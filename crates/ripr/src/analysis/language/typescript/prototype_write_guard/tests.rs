@@ -415,6 +415,7 @@ fn same_file_class_prototype_allowlisted_reads_are_not_mutations() {
         "class Num { min() {} }\nimport assert from 'node:assert';\nassert.strictEqual(Num.prototype, p);\n",
         "class Num { min() {} }\nObject.keys(Num.prototype);\n",
         "class Num { min() {} }\nconst p = Object.getPrototypeOf(Num.prototype);\n",
+        "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype;\nObject.keys(create.prototype);\n",
     ] {
         assert!(!mutated(src, "Num"), "{src}");
     }
@@ -467,6 +468,10 @@ fn same_file_class_prototype_disallowed_mentions_still_mutate() {
         "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype; (create.prototype as any).min = () => true;\n",
         "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype;\n(create.prototype as any).min = () => true;\n",
         "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype export const other = 1;\n",
+        "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype;\ncreate.prototype[\"min\"] = () => true;\n",
+        "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype;\nObject.assign(create.prototype, { min: () => true });\n",
+        "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype;\nObject.defineProperty(create.prototype, 'min', { value: () => true });\n",
+        "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype;\nconst p = create.prototype;\np.min = () => true;\n",
     ] {
         assert!(mutated(src, "Num"), "{src}");
     }
