@@ -54,15 +54,16 @@ fn classify(
     .ok_or_else(|| "expected a finding".to_string())
 }
 
-const HASHLIB_PREFIX: &str = "import hashlib\n\ndef f(n, m):\n    hashlib.md5(b'x').hexdigest()\n";
+const HASHLIB_PREFIX: &str =
+    "import hashlib\n\ndef f(n, enabled):\n    hashlib.md5(b'x').hexdigest()\n";
 
 const HASHLIB_THREE_ARG: &str =
-    "import hashlib\n\ndef f(n, flag, m):\n    hashlib.md5(b'x').hexdigest()\n";
+    "import hashlib\n\ndef f(n, flag, enabled):\n    hashlib.md5(b'x').hexdigest()\n";
 
 #[test]
 fn truthy_guard_on_another_parameter_sends_boundary_call_away() -> Result<(), String> {
     let source = format!(
-        "{HASHLIB_PREFIX}    if m:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
+        "{HASHLIB_PREFIX}    if enabled:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let tests = "def test_guarded():\n    assert f(10, True) == 0\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
     let finding = classify(&source, tests, 7, "    if n < 10:", "    if n <= 10:")?;
@@ -73,7 +74,7 @@ fn truthy_guard_on_another_parameter_sends_boundary_call_away() -> Result<(), St
 #[test]
 fn none_guard_on_another_parameter_sends_boundary_call_away() -> Result<(), String> {
     let source = format!(
-        "{HASHLIB_PREFIX}    if m is None:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
+        "{HASHLIB_PREFIX}    if enabled is None:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let tests = "def test_guarded():\n    assert f(10, None) == 0\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
     let finding = classify(&source, tests, 7, "    if n < 10:", "    if n <= 10:")?;
@@ -84,7 +85,7 @@ fn none_guard_on_another_parameter_sends_boundary_call_away() -> Result<(), Stri
 #[test]
 fn chained_range_after_guard_on_another_parameter_is_weakly_exposed() -> Result<(), String> {
     let source = format!(
-        "{HASHLIB_PREFIX}    if m:\n        return 0\n    if 0 <= n < 10:\n        return 'in'\n    return 'out'\n"
+        "{HASHLIB_PREFIX}    if enabled:\n        return 0\n    if 0 <= n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let tests = "def test_guarded():\n    assert f(10, True) == 0\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
     let finding = classify(
@@ -101,7 +102,7 @@ fn chained_range_after_guard_on_another_parameter_is_weakly_exposed() -> Result<
 #[test]
 fn inserting_guard_while_widening_comparison_is_weakly_exposed() -> Result<(), String> {
     let source = format!(
-        "{HASHLIB_PREFIX}    if m:\n        return 0\n    if n <= 10:\n        return 'in'\n    return 'out'\n"
+        "{HASHLIB_PREFIX}    if enabled:\n        return 0\n    if n <= 10:\n        return 'in'\n    return 'out'\n"
     );
     let guarded = "from demo import f\n\ndef test_guarded():\n    assert f(10, True) == 0\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
     let finding = classify(&source, guarded, 7, "    if n < 10:", "    if n <= 10:")?;
@@ -115,7 +116,7 @@ fn inserting_guard_while_widening_comparison_is_weakly_exposed() -> Result<(), S
 #[test]
 fn non_exiting_guard_does_not_skip_a_later_exiting_guard() -> Result<(), String> {
     let source = format!(
-        "{HASHLIB_THREE_ARG}    if flag:\n        _ = 0\n    if m:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
+        "{HASHLIB_THREE_ARG}    if flag:\n        _ = 0\n    if enabled:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let tests = "from demo import f\n\ndef test_sent_away():\n    assert f(10, True, True) == 0\n";
     let finding = classify(&source, tests, 9, "    if n < 10:", "    if n <= 10:")?;
@@ -126,7 +127,7 @@ fn non_exiting_guard_does_not_skip_a_later_exiting_guard() -> Result<(), String>
 #[test]
 fn call_that_passes_another_parameters_guard_stays_exposed() -> Result<(), String> {
     let source = format!(
-        "{HASHLIB_PREFIX}    if m:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
+        "{HASHLIB_PREFIX}    if enabled:\n        return 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let tests = "from demo import f\n\ndef test_boundary():\n    assert f(10, False) == 'in'\n\ndef test_in():\n    assert f(5, False) == 'in'\n";
     let finding = classify(&source, tests, 7, "    if n < 10:", "    if n <= 10:")?;
@@ -137,7 +138,7 @@ fn call_that_passes_another_parameters_guard_stays_exposed() -> Result<(), Strin
 #[test]
 fn non_exiting_guard_still_lets_boundary_call_through() -> Result<(), String> {
     let source = format!(
-        "{HASHLIB_PREFIX}    if m:\n        _ = 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
+        "{HASHLIB_PREFIX}    if enabled:\n        _ = 0\n    if n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let tests = "from demo import f\n\ndef test_boundary():\n    assert f(10, True) == 'in'\n";
     let finding = classify(&source, tests, 7, "    if n < 10:", "    if n <= 10:")?;
@@ -148,7 +149,7 @@ fn non_exiting_guard_still_lets_boundary_call_through() -> Result<(), String> {
 #[test]
 fn split_places_guarded_boundary_row_in_unreached() -> Result<(), String> {
     let source = format!(
-        "{HASHLIB_PREFIX}    if m:\n        return 0\n    if n <= 10:\n        return 'in'\n    return 'out'\n"
+        "{HASHLIB_PREFIX}    if enabled:\n        return 0\n    if n <= 10:\n        return 'in'\n    return 'out'\n"
     );
     let file = Path::new("demo.py");
     let owner = extract_owners(file, &source)
@@ -156,8 +157,8 @@ fn split_places_guarded_boundary_row_in_unreached() -> Result<(), String> {
         .find(|owner| owner.name == "f")
         .ok_or("f")?;
     let rows = [
-        row(1, &[("n", "10"), ("m", "True")]),
-        row(2, &[("n", "5"), ("m", "False")]),
+        row(1, &[("n", "10"), ("enabled", "True")]),
+        row(2, &[("n", "5"), ("enabled", "False")]),
     ];
     let reach = after_guards::split(
         ("    if n <= 10:", Some("    if n < 10:")),
@@ -171,7 +172,7 @@ fn split_places_guarded_boundary_row_in_unreached() -> Result<(), String> {
     .ok_or("split")?;
     assert!(reach.unreached.iter().any(|row| {
         row.bindings
-            .get("m")
+            .get("enabled")
             .is_some_and(|binding| binding.value == "True")
     }));
     assert!(reach.reaching.iter().all(|row| {
@@ -185,7 +186,7 @@ fn split_places_guarded_boundary_row_in_unreached() -> Result<(), String> {
 #[test]
 fn rows_after_earlier_guards_drop_sent_away_calls() -> Result<(), String> {
     let source = format!(
-        "{HASHLIB_PREFIX}    if m:\n        return 0\n    if 0 <= n < 10:\n        return 'in'\n    return 'out'\n"
+        "{HASHLIB_PREFIX}    if enabled:\n        return 0\n    if 0 <= n < 10:\n        return 'in'\n    return 'out'\n"
     );
     let file = Path::new("demo.py");
     let owner = extract_owners(file, &source)
@@ -193,8 +194,8 @@ fn rows_after_earlier_guards_drop_sent_away_calls() -> Result<(), String> {
         .find(|owner| owner.name == "f")
         .ok_or("f")?;
     let rows = [
-        row(1, &[("n", "10"), ("m", "True")]),
-        row(2, &[("n", "5"), ("m", "False")]),
+        row(1, &[("n", "10"), ("enabled", "True")]),
+        row(2, &[("n", "5"), ("enabled", "False")]),
     ];
     let kept = after_guards::rows_after_earlier_guards(
         "    if 0 <= n <= 10:",
