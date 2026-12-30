@@ -3817,6 +3817,17 @@ fn cross_language_owner_agent_surfaces_keep_the_producer_step() {
         assert!(text.lines().any(|line| line == expected), "{text}");
         assert!(!text.contains("co-located test"), "{text}");
     }
+
+    // Beside a finding that names no edge the step carries its count (#20723).
+    let mut plain = finding("probe:plain", ExposureClass::StaticUnknown, 3);
+    plain.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
+    let mixed = rendered(&output(vec![plain, exposed_owner]));
+    assert!(
+        mixed.contains(
+            "stop=1 of 2 remaining findings share one analyzer limit: Verify the external oracle rather than adding a same-language test; 1 other does not share it"
+        ),
+        "{mixed}"
+    );
 }
 
 /// #18998: when the producer names a direct test that ripr can read, the Note
@@ -3881,7 +3892,18 @@ fn unreported_gap_agent_stops_carry_the_producers_check_first_step() {
         "stop={}; static advisory, not runtime proof",
         step.trim_end_matches('.')
     );
-    assert_eq!(stops(&withheld), vec![expected.clone(), expected]);
+    assert_eq!(stops(&withheld), vec![expected.clone(), expected.clone()]);
+
+    // Selected beside findings that share an analyzer limit, it still names
+    // the assertion to check, not the cause of a group it is not in (#20723).
+    let mut leading = withheld.clone();
+    leading.confidence = 1.0;
+    let beside = rendered(&output(vec![
+        leading,
+        analyzer_limited_no_path("probe:a", 8),
+        analyzer_limited_no_path("probe:b", 9),
+    ]));
+    assert!(beside.lines().any(|line| line == expected), "{beside}");
 
     let mut control = withheld.clone();
     control.stop_reasons.clear();
