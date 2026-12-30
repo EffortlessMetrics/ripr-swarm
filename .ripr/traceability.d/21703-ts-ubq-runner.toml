@@ -1,0 +1,20 @@
+# Reads tests written for the ubq runner (#21703).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/ubq_runner_tests.rs::ubq_assertions_read_by_their_own_strength",
+  "crates/ripr/src/analysis/language/typescript/tests/ubq_runner_tests.rs::a_ubq_test_that_is_skipped_or_must_fail_gives_no_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/ubq_runner_tests.rs::a_function_ubq_replaces_is_not_the_changed_one",
+  "crates/ripr/src/analysis/language/typescript/tests/ubq_runner_tests.rs::a_ubq_throws_payload_reads_the_message",
+  "crates/ripr/src/analysis/language/typescript/tests/ubq_runner_tests.rs::a_ubq_test_takes_no_other_runners_command",
+  "crates/ripr/src/analysis/language/typescript/tests/ubq_runner_tests.rs::an_unread_runner_is_named_instead_of_a_nested_test",
+  "crates/ripr/src/analysis/language/typescript/tests/ubq_runner_tests.rs::a_static_method_ubq_replaces_anywhere_in_the_file_is_not_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/ubq_runner_tests.rs::a_getter_ubq_replaces_by_a_computed_key_is_not_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/ubq_runner_tests.rs::ubq_replacement_and_identity_details",
+  "crates/ripr/src/analysis/language/typescript/tests/ubq_runner_tests.rs::a_comment_that_names_ubq_changes_no_runner",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle.rs::ubq_error_payload",
+  "crates/ripr/src/analysis/language/typescript/admission.rs::name_bound_by_unmodelled_package",
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs::ubq_replaces_an_unnamed_member",
+]

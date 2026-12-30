@@ -49,6 +49,15 @@ impl GuardCondition {
         }
     }
 
+    /// `text` must hold (`want`), or must not, for a line to run.
+    pub(super) fn needed(text: String, want: bool) -> Self {
+        Self {
+            text,
+            want,
+            ..Self::default()
+        }
+    }
+
     /// The condition as a reader would write the arm's guard.
     pub(crate) fn display(&self) -> String {
         let text = self.shown.as_ref().unwrap_or(&self.text);
@@ -195,6 +204,13 @@ pub(crate) fn inline_throw_guard(
         want: true,
         ..GuardCondition::default()
     })
+}
+
+/// Whether this call is shown to meet every condition. An unread one is not met.
+pub(crate) fn call_meets_all(inputs: &CallInputs<'_>, conditions: &[GuardCondition]) -> bool {
+    conditions
+        .iter()
+        .all(|condition| inputs.evaluate(condition) == Some(condition.want))
 }
 
 /// The `if` / `else if` / `else` conditions enclosing the changed line, from
@@ -1310,7 +1326,68 @@ fn opens_body_after_paren(chars: &[char], next: usize) -> bool {
 /// What the owner's parameter list shows: per parameter, whether it has a
 /// default. `None` when the list cannot be read against `params`.
 pub(crate) fn parameter_defaults(owner_source: &str, params: &[String]) -> Option<Vec<bool>> {
-    let masked = ts_mask_literals_and_comments(owner_source);
+    let parts = parameter_texts(owner_source, params)?;
+    Some(
+        parts
+            .iter()
+            .map(|(part, _)| default_offset(part).is_some())
+            .collect(),
+    )
+}
+
+/// Per parameter, the text of its default as written. `None` when the list
+/// cannot be read against `params`.
+pub(crate) fn parameter_default_texts(
+    owner_source: &str,
+    params: &[String],
+) -> Option<Vec<Option<String>>> {
+    parameter_texts(owner_source, params)?
+        .iter()
+        .map(|(part, start)| {
+            let Some(offset) = default_offset(part) else {
+                return Some(None);
+            };
+            let default = owner_source.get(start + offset + 1..start + part.len())?;
+            Some(Some(default.trim().to_string()))
+        })
+        .collect()
+}
+
+/// Per parameter, the type its signature declares (`d?: string | null` reads
+/// `string | null`), with literals and comments blanked. `None` when the list
+/// cannot be read against `params`.
+pub(crate) fn parameter_annotations(
+    owner_source: &str,
+    params: &[String],
+) -> Option<Vec<Option<String>>> {
+    let parts = parameter_texts(owner_source, params)?;
+    Some(
+        parts
+            .iter()
+            .zip(params)
+            .map(|((part, _), name)| {
+                let head = &part[..default_offset(part).unwrap_or(part.len())];
+                let rest = head.get(name.len()..)?.trim_start();
+                let rest = rest.strip_prefix('?').unwrap_or(rest).trim_start();
+                Some(rest.strip_prefix(':')?.trim().to_string())
+            })
+            .collect(),
+    )
+}
+
+/// Where a parameter's default `= v` starts; `=>` inside a type is not one.
+fn default_offset(part: &str) -> Option<usize> {
+    part.match_indices('=').map(|(at, _)| at).find(|at| {
+        let after = &part[at + 1..];
+        !after.starts_with(['>', '=']) && !part[..*at].ends_with(['=', '!'])
+    })
+}
+
+/// The text of each parameter in the owner's list, trimmed, with literals and
+/// comments blanked, and the byte where it starts in the owner text. `None`
+/// when the names are not `params` in order.
+fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<(String, usize)>> {
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(owner_source);
     let open = masked.find('(')?;
     let mut depth = 0usize;
     let mut end = None;
@@ -1336,20 +1413,21 @@ pub(crate) fn parameter_defaults(owner_source: &str, params: &[String]) -> Optio
             '(' | '[' | '{' | '<' => depth += 1,
             ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                parts.push(&list[start..at]);
+                parts.push((&list[start..at], start));
                 start = at + 1;
             }
             _ => {}
         }
     }
     if !list[start..].trim().is_empty() {
-        parts.push(&list[start..]);
+        parts.push((&list[start..], start));
     }
     if parts.len() != params.len() {
         return None;
     }
-    let mut defaults = Vec::new();
-    for (part, name) in parts.iter().zip(params) {
+    let mut texts = Vec::new();
+    for ((part, start), name) in parts.into_iter().zip(params) {
+        let at = open + 1 + start + (part.len() - part.trim_start().len());
         let part = part.trim();
         let ident: String = part
             .chars()
@@ -1358,15 +1436,9 @@ pub(crate) fn parameter_defaults(owner_source: &str, params: &[String]) -> Optio
         if ident != *name {
             return None;
         }
-        // A default `= v` after the optional annotation; `=>` inside a type
-        // is not one.
-        let has_default = part.match_indices('=').any(|(at, _)| {
-            let after = &part[at + 1..];
-            !after.starts_with(['>', '=']) && !part[..at].ends_with(['=', '!'])
-        });
-        defaults.push(has_default);
+        texts.push((part.to_string(), at));
     }
-    Some(defaults)
+    Some(texts)
 }
 
 /// How a destructured property gets its value when the call omits it.
@@ -1727,7 +1799,7 @@ fn object_property(text: &str, key: &str) -> Option<Option<Lit>> {
 
 /// The value text a plain object literal writes for `key`, with the same
 /// refusals as [`object_property`] but any value expression.
-fn object_property_text<'a>(text: &'a str, key: &str) -> Option<Option<&'a str>> {
+pub(super) fn object_property_text<'a>(text: &'a str, key: &str) -> Option<Option<&'a str>> {
     if INHERITED_KEYS.contains(&key) {
         return None;
     }
@@ -2476,6 +2548,18 @@ pub(crate) fn call_excludes_arm(inputs: &CallInputs<'_>, conditions: &[GuardCond
         .any(|condition| inputs.evaluate(condition) == Some(!condition.want))
 }
 
+/// Whether `inputs` provably enter the arm: every needed condition is
+/// provably what the arm needs. The proof is [`call_excludes_arm`] failing the
+/// opposite of each condition, so an unreadable one proves nothing (#20478).
+pub(crate) fn call_enters_arm(inputs: &CallInputs<'_>, conditions: &[GuardCondition]) -> bool {
+    !conditions.is_empty()
+        && conditions.iter().all(|condition| {
+            let mut opposite = condition.clone();
+            opposite.want = !condition.want;
+            call_excludes_arm(inputs, std::slice::from_ref(&opposite))
+        })
+}
+
 /// #18186: the conditions under which each `return` / `throw` before the
 /// changed line leaves the owner, one condition list per exit (all must hold
 /// for the exit to be taken). `Some(vec![])` means no exit precedes the line;
@@ -2547,7 +2631,7 @@ pub(crate) fn early_exits_before(
 
 /// `x.exit(` / `x.abort(` calls (`process.exit`, `Deno.exit`, ...): they end
 /// the run like a `return`.
-fn exit_call_count(masked_line: &str) -> usize {
+pub(super) fn exit_call_count(masked_line: &str) -> usize {
     ["exit", "abort"]
         .iter()
         .map(|word| {
@@ -2564,7 +2648,7 @@ fn exit_call_count(masked_line: &str) -> usize {
 
 /// A statement call to `assert` / `invariant` / `expect` (also `assert.ok(`):
 /// it throws on a failed check, so the line after it may never run.
-fn implicit_throw_call(masked_line: &str) -> bool {
+pub(super) fn implicit_throw_call(masked_line: &str) -> bool {
     ["assert", "invariant", "expect"].iter().any(|word| {
         word_offsets(masked_line, word).into_iter().any(|at| {
             let rest = masked_line[at + word.len()..].trim_start();

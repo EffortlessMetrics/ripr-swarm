@@ -1,0 +1,6 @@
+# A line that only reports does not hide an expected exception (#22262).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_reporting_line_above_does_not_hide_an_expected_exception",
+]

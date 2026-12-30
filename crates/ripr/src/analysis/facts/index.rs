@@ -157,6 +157,9 @@ pub struct RustIndex {
     /// The identifier the root package's library is imported as (#8999);
     /// `None` when not established. Not serialized, like `macro_owned_crates`.
     pub(crate) root_library_name: Option<String>,
+    /// What a package-narrowed index leaves out (#21287); `None` when it
+    /// leaves out nothing or the caller did not say. Not serialized.
+    pub(crate) package_scope: Option<std::sync::Arc<super::PackageScope>>,
     /// `package_names` plus the crate names of workspace members that have
     /// at least one indexed file. Only the trusted-macro binding scan reads
     /// it: a glob import from such a crate brings in macros whose
@@ -700,6 +703,12 @@ impl RustIndex {
             order: Some(&self.function_order),
         }
     }
+    /// Read the doc examples of `other`, an index of the same files at another
+    /// time, as this index's own. Each is a crate of its own in `other`'s lines.
+    pub(crate) fn adopt_doctests_of(&mut self, other: &Self) {
+        self.doctest_sources = other.doctest_sources.clone();
+    }
+
     /// The synthetic source of `test` when it is a registered doc example
     /// (`facts::doctests`), else `None`. The source declares one `#[test]`
     /// function named [`super::DOCTEST_FUNCTION_NAME`] spanning the test's

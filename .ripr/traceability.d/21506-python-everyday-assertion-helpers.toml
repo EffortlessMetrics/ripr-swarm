@@ -1,0 +1,34 @@
+# RIPR-SPEC-0028: everyday shapes of a same-file assertion helper (#21506).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_local_below_a_kept_helper_call_is_read_for_the_inherited_test",
+  "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::a_helper_read_into_its_tests_hides_no_input",
+  "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::a_helper_another_test_file_may_call_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::an_inherited_test_keeps_the_helper_calls_its_consumer_may_replace",
+  "crates/ripr/src/analysis/language/python/derived_expectation_tests.rs::a_helper_that_compares_a_function_with_itself_is_demoted",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::an_argument_is_placed_as_the_call_gives_it",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_name_bound_for_the_next_statement_is_folded_into_it",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_helper_is_read_through_another_helper_and_a_class",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_call_whose_meaning_would_change_stays_as_written",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_kept_binding_does_not_capture_a_name_of_another_helper",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::an_argument_that_may_raise_keeps_its_place",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_method_helper_needs_its_own_object",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_helper_of_several_calls_or_bindings_is_written_whole",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_value_computed_from_a_result_keeps_its_binding",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::a_value_that_may_raise_in_a_with_block_keeps_its_place",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::an_unrelated_class_or_comprehension_leaves_the_helper_readable",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::an_assert_that_computes_from_a_result_keeps_the_binding",
+  "crates/ripr/src/analysis/language/python/helper_inline_shape_tests.rs::what_surrounds_a_call_is_read_before_it_is_replaced",
+]
+fixtures = [
+  "fixtures/python_assertion_helper_saved_result_exposed",
+  "fixtures/python_assertion_helper_saved_result_far_input",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_assertion_helper_saved_result_exposed",
+  "fixtures/python_assertion_helper_saved_result_far_input",
+]

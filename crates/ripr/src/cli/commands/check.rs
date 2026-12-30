@@ -2440,7 +2440,7 @@ fn check_inner(
             let elapsed = route_budget_tests::elapsed(elapsed);
             budget.saturating_sub(elapsed)
         });
-        let (repair_route, stub_routes) =
+        let (repair_route, displaced_repair, stub_routes) =
             super::check_budget::run_routes_within(route_budget, || {
                 #[cfg(test)]
                 route_budget_tests::observe_lookup_entry();
@@ -2451,13 +2451,20 @@ fn check_inner(
                     &output,
                     &mut seam_index,
                 );
+                let displaced_repair = crate::app::task_first::displaced_repair_route(
+                    &limited_check_input.root,
+                    &config,
+                    &output,
+                    &repair_route,
+                    &mut seam_index,
+                );
                 let stub_routes = app::test_stub::check_stub_routes(
                     &limited_check_input.root,
                     &config,
                     &output,
                     &mut seam_index,
                 );
-                (repair_route, stub_routes)
+                (repair_route, displaced_repair, stub_routes)
             });
         navigation
             .with_stub_routes(stub_routes)
@@ -2469,6 +2476,7 @@ fn check_inner(
             // no repair start renders one advisory line naming why,
             // instead of a silent gap on the triage screen.
             .with_repair_route_outcome(repair_route)
+            .with_displaced_repair_route(displaced_repair)
     } else {
         navigation
     };
