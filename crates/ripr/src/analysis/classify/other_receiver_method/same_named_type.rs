@@ -342,7 +342,7 @@ impl NamedType<'_> {
             }
             ast::Expr::MethodCallExpr(call) => {
                 call.name_ref()
-                    .is_some_and(|name| name.text() == "clone" || self.returns_it(&name.text()))
+                    .is_some_and(|name| name.text() == "clone" || self.returns_it(name.text()))
                     && call
                         .receiver()
                         .is_some_and(|receiver| self.is_a_value(&receiver, depth))
