@@ -1299,3 +1299,35 @@ fn a_gate_on_a_declaring_file_or_a_chained_declaration_gates_the_example()
     }
     Ok(())
 }
+
+/// The files are read on the worker pool; the registered examples must
+/// still come out in file order and then line order, as a serial walk of
+/// the index gives them.
+#[test]
+fn examples_of_many_files_register_in_file_then_line_order() -> Result<(), Box<dyn Error>> {
+    let dir = temp_dir("doctest-many-files")?;
+    let modules: Vec<String> = (0..24).map(|at| format!("m{at:02}")).collect();
+    let lib: String = modules
+        .iter()
+        .map(|name| format!("pub mod {name};\n"))
+        .collect();
+    package(&dir.0, "", &lib)?;
+    let mut files = vec!["src/lib.rs".to_string()];
+    let mut expected: Doctests = Vec::new();
+    for name in &modules {
+        let example = |function: &str| {
+            format!(
+                "/// ```\n/// assert_eq!(wire::{name}::{function}(&[0, 1]), 1);\n/// ```\npub fn {function}(bytes: &[u8]) -> u16 {{\n    u16::from(bytes[1])\n}}\n"
+            )
+        };
+        let source = format!("{}\n{}", example("read_u16"), example("read_low"));
+        let path = format!("src/{name}.rs");
+        fs::write(dir.0.join(&path), source)?;
+        expected.push((format!("{path} - read_u16 (line 1)"), 1, true));
+        expected.push((format!("{path} - read_low (line 8)"), 8, false));
+        files.push(path);
+    }
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    assert_eq!(doctests(&dir.0, &files)?, expected);
+    Ok(())
+}
