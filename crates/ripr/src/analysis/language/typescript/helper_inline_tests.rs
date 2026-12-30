@@ -292,11 +292,82 @@ fn ts_callbacks_that_are_not_plain_sync_arrows_are_not_inlined() {
 }
 
 #[test]
-fn ts_a_test_nested_in_describe_is_not_inlined() {
-    let text = format!(
-        "{IMPORTS}{HELPER}describe(\"suite\", () => {{\n  test(\"pass mark\", () => {{\n    checkPass(50, true);\n  }});\n}});\n"
-    );
-    assert_eq!(inline_rewrites(&text), 0);
+fn ts_a_test_in_a_plain_describe_is_inlined() {
+    let suite = |head: &str, first: &str| {
+        format!(
+            "{IMPORTS}{HELPER}{head}{first}\n  test(\"pass mark\", () => {{\n    checkPass(50, true);\n  }});\n}});\n"
+        )
+    };
+    let plain = "describe(\"suite\", () => {";
+    for text in [
+        suite(plain, ""),
+        suite(plain, "\n  beforeEach(() => {});"),
+        format!(
+            "{})\n",
+            suite("describe(\"outer\", () => describe(\"suite\", () => {", "")
+                .trim_end_matches(";\n")
+        ),
+    ] {
+        assert_eq!(inline_rewrites(&text), 1, "{text}");
+    }
+    // A name the suite binds may be the one the helper reads.
+    for text in [
+        suite(plain, "\n  const passes = () => true;"),
+        suite("describe(\"suite\", (passes) => {", ""),
+        suite("describe.each([1])(\"suite\", () => {", ""),
+    ] {
+        assert_eq!(inline_rewrites(&text), 0, "{text}");
+    }
+}
+
+/// A list or an object of literals is inlined where the helper reads it once.
+#[test]
+fn ts_a_list_or_object_argument_is_inlined_where_it_is_read_once() {
+    let helper =
+        |body: &str| format!("const checkAll = (list: any, want: any) => {{\n  {body}\n}};\n\n");
+    let once = "assert.deepEqual(all(list), want);";
+    for (body, call, inlined) in [
+        (
+            once,
+            "checkAll([1, 2], [true, false]);",
+            "assert.deepEqual(all([1, 2]), [true, false]);",
+        ),
+        (
+            once,
+            "checkAll({ a: \"b\" }, null);",
+            "assert.deepEqual(all({ a: \"b\" }), null);",
+        ),
+        (
+            "assert.equal(max(...list), want);",
+            "checkAll([-1], -1);",
+            "assert.equal(max(...[-1]), (-1));",
+        ),
+    ] {
+        let text = source(&helper(body), &format!("  {call}\n"));
+        let rewritten = without_helpers(&text);
+        assert!(
+            rewritten
+                .as_deref()
+                .is_some_and(|text| text.contains(inlined)),
+            "{call} {rewritten:?}"
+        );
+    }
+    for (body, call) in [
+        // Two reads of one list are not two lists.
+        ("assert.equal(first(list), list);", "checkAll([1], 1);"),
+        (
+            "mark(list);\n  assert.equal(first(list), want);",
+            "checkAll([1], 1);",
+        ),
+        ("assert.equal(list.length, want);", "checkAll([1], 1);"),
+        (once, "checkAll([one], 1);"),
+        (once, "checkAll([...one], 1);"),
+        (once, "checkAll([() => 1], 1);"),
+        (once, "checkAll([\n    1,\n  ], 1);"),
+    ] {
+        let text = source(&helper(body), &format!("  {call}\n"));
+        assert_eq!(inline_rewrites(&text), 0, "{body} {call}");
+    }
 }
 
 #[test]

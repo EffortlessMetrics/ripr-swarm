@@ -25,14 +25,18 @@
 //! - the call is a top-level statement of a top-level `test`/`it` callback
 //!   that takes no parameters and holds only expression statements (no
 //!   declaration can shadow what the helper's assertions read), with exactly
-//!   as many literal arguments as the helper has parameters;
+//!   as many literal arguments as the helper has parameters. A test in a
+//!   `describe` whose callback takes no parameters and holds only expression
+//!   statements counts too;
+//! - a list or an object of literals is such an argument when the helper reads
+//!   that parameter once, as a whole;
 //! - a parameter appears in the helper's assertions only as a plain value
 //!   (never as a member name, in a string or template, or assigned), and the
 //!   assertions hold no closure or object literal;
 //! - the file does not use `eval`, `with` or `\u` escapes.
 //!
 //! A helper defined in another file, passed as a value, called under a
-//! condition or loop, or reached from a nested `describe` is never inlined.
+//! condition or loop is never inlined.
 //!
 //! #17569: a value helper, `function textFor(n) { return badgeText(n); }`,
 //! is read the same way. Its body is one single-line `return <expr>;`, and
@@ -44,6 +48,7 @@
 //! The same parameter, mention and substitution rules apply.
 
 use super::named_helper::named_helper;
+use super::oracle::is_literal_container_argument;
 use super::suite_factory::SuiteFactoryExpansion;
 use super::tests_extract::{
     byte_preserving_code_mask, file_is_opaque, identifier_occurrences, word_occurrences,
@@ -131,10 +136,7 @@ fn inline_with_helpers(
         return None;
     }
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for stmt in program {
-        let Some(callback) = test_callback_body(stmt) else {
-            continue;
-        };
+    for callback in test_bodies(program) {
         if !callback
             .iter()
             .all(|statement| matches!(statement, Statement::ExpressionStatement(_)))
@@ -196,10 +198,30 @@ fn finish(_source: &str, rewritten: String) -> String {
     rewritten
 }
 
+/// The callback of each test in `statements` and in the suites it holds. A
+/// suite counts when its callback takes no parameter and holds only expression
+/// statements, so nothing in it can shadow what a helper reads.
+fn test_bodies<'s, 'a>(statements: &'s [Statement<'a>]) -> Vec<&'s [Statement<'a>]> {
+    let mut bodies = Vec::new();
+    let mut pending: Vec<&'s Statement<'a>> = statements.iter().rev().collect();
+    while let Some(statement) = pending.pop() {
+        if let Some(body) = test_callback_body(statement) {
+            bodies.push(body);
+        } else if let Some(suite) = callback_body(statement, &["describe", "suite"], false)
+            && suite
+                .iter()
+                .all(|statement| matches!(statement, Statement::ExpressionStatement(_)))
+        {
+            pending.extend(suite.iter().rev());
+        }
+    }
+    bodies
+}
+
 /// The statements of a top-level `test(title, () => {...})` / `it(...)`
 /// callback with no parameters.
 pub(super) fn test_callback_body<'s, 'a>(stmt: &'s Statement<'a>) -> Option<&'s [Statement<'a>]> {
-    callback_body(stmt, false)
+    callback_body(stmt, &["test", "it"], false)
 }
 
 /// [`test_callback_body`], also for an `async` callback. Without an `await`
@@ -207,10 +229,14 @@ pub(super) fn test_callback_body<'s, 'a>(stmt: &'s Statement<'a>) -> Option<&'s 
 pub(super) fn test_callback_body_or_async<'s, 'a>(
     stmt: &'s Statement<'a>,
 ) -> Option<&'s [Statement<'a>]> {
-    callback_body(stmt, true)
+    callback_body(stmt, &["test", "it"], true)
 }
 
-fn callback_body<'s, 'a>(stmt: &'s Statement<'a>, async_too: bool) -> Option<&'s [Statement<'a>]> {
+fn callback_body<'s, 'a>(
+    stmt: &'s Statement<'a>,
+    names: &[&str],
+    async_too: bool,
+) -> Option<&'s [Statement<'a>]> {
     let Statement::ExpressionStatement(statement) = stmt else {
         return None;
     };
@@ -220,7 +246,7 @@ fn callback_body<'s, 'a>(stmt: &'s Statement<'a>, async_too: bool) -> Option<&'s
     let Expression::Identifier(callee) = &call.callee else {
         return None;
     };
-    if !matches!(callee.name.as_str(), "test" | "it") || call.arguments.len() != 2 {
+    if !names.contains(&callee.name.as_str()) || call.arguments.len() != 2 {
         return None;
     }
     match call.arguments.get(1)? {
@@ -443,7 +469,8 @@ impl<'a> Visit<'a> for ValueHelperCalls<'_> {
 }
 
 /// The source text of each literal argument (negative numbers
-/// parenthesised), or `None` when any argument is not a literal.
+/// parenthesised), or `None` when any argument is not a literal or a list or
+/// object of literals on one line.
 fn literal_arguments(arguments: &[Argument<'_>], source: &str) -> Option<Vec<String>> {
     let mut texts = Vec::new();
     for argument in arguments {
@@ -460,9 +487,13 @@ fn literal_arguments(arguments: &[Argument<'_>], source: &str) -> Option<Vec<Str
             {
                 (unary.span, true)
             }
+            list if is_literal_container_argument(list) => (list.span(), false),
             _ => return None,
         };
         let text = source.get(span.start as usize..span.end as usize)?;
+        if text.contains('\n') {
+            return None;
+        }
         texts.push(if negative {
             format!("({text})")
         } else {
@@ -508,7 +539,23 @@ fn statement_owns_its_lines(source: &str, start: usize, end: usize) -> bool {
         && !source[start..end].contains('\n')
 }
 
+/// Whether the argument is a list or an object. Written twice it would be two
+/// values, where the helper reads one.
+fn is_container(argument: &str) -> bool {
+    argument.starts_with(['[', '{'])
+}
+
 fn substitute_all(helper: &Helper, arguments: &[String]) -> Option<String> {
+    let reads = |parameter: &str| -> usize {
+        (helper.statements.iter())
+            .map(|(_, masked)| identifier_occurrences(masked, parameter).count())
+            .sum()
+    };
+    if (helper.parameters.iter().zip(arguments))
+        .any(|(parameter, argument)| is_container(argument) && reads(parameter) > 1)
+    {
+        return None;
+    }
     let mut parts = Vec::new();
     for (text, masked) in &helper.statements {
         let mut part = substitute(text, masked, &helper.parameters, arguments)?;
@@ -553,6 +600,10 @@ fn substitute(
         if any != in_code || in_code != plain {
             return None;
         }
+        let container = is_container(arguments.get(position)?);
+        if container && plain > 1 {
+            return None;
+        }
         for at in identifier_occurrences(masked, parameter) {
             // `{` was refused, so a key or shorthand cannot occur; a ternary
             // `?:` or call argument keeps its operand.
@@ -562,7 +613,7 @@ fn substitute(
                 .get(position)?
                 .starts_with(|c: char| c.is_ascii_digit() || c == '(');
             let after = masked[at + parameter.len()..].trim_start();
-            if numeric && after.starts_with(['.', '?', '[', '(']) {
+            if (numeric || container) && after.starts_with(['.', '?', '[', '(']) {
                 return None;
             }
             spans.push((at, at + parameter.len(), position));

@@ -124,6 +124,12 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 }
             }
             let at = files.iter().position(|file| file.path == test.file)?;
+            if let Some(file) = files.get_mut(at)
+                && let Some(last) = file.observed.last_mut()
+                && last.start.is_none()
+            {
+                last.start = place_on_line(&file.source, assertion.line, &last.text);
+            }
             let named = mentions.get_mut(at)?;
             named.names.extend(ts_owner_call_names(
                 candidate,
@@ -371,15 +377,21 @@ fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
 /// stands as its assertions in each test that calls it (#9636, #21474).
 fn analyzed_test_source(root: &Path, file: &Path) -> Option<String> {
     let source = analyzed_source(root, file)?;
-    let inlined = super::super::parse::parse_on_worker(file, &source, |file, text, allocator| {
-        let kind = super::super::source_type_for(file);
-        let parsed = oxc_parser::Parser::new(allocator, text, kind).parse();
-        if !parsed.errors.is_empty() {
-            return None;
-        }
-        super::super::helper_inline::inlined_source_without_helpers(&parsed.program.body, text)
-    });
-    Some(inlined.ok().flatten().unwrap_or(source))
+    Some(super::super::tests_extract::source_with_helpers_inlined(
+        file, source,
+    ))
+}
+
+/// Where `text` stands on the 1-based `line` of `source`, when it stands there
+/// once. An assertion moved out of a helper has a line but no place of its own.
+fn place_on_line(source: &str, line: usize, text: &str) -> Option<u32> {
+    let mut lines = source.split_inclusive('\n');
+    let before: usize = (lines.by_ref().take(line.checked_sub(1)?).map(str::len)).sum();
+    let mut found = lines.next()?.match_indices(text);
+    match (found.next(), found.next()) {
+        (Some((at, _)), None) => u32::try_from(before + at).ok(),
+        _ => None,
+    }
 }
 
 /// The owner's file with the changed line, and with the old line in its

@@ -31,9 +31,41 @@ struct Helper<'a> {
 /// The source with each eligible helper call replaced, or `None` when nothing
 /// is. Line numbers are unchanged: a call and its replacement are one line.
 pub(crate) fn expand_assertion_helpers(program: &[Statement<'_>], source: &str) -> Option<String> {
+    expand(program, source).map(|(expanded, _)| expanded)
+}
+
+/// [`expand_assertion_helpers`] with the declaration of every replaced helper
+/// blanked: no call of it remains, so it is dead text. `None` when nothing is
+/// replaced or a declaration is not found exactly once.
+pub(crate) fn expanded_source_without_helpers(
+    program: &[Statement<'_>],
+    source: &str,
+) -> Option<String> {
+    let (mut expanded, declarations) = expand(program, source)?;
+    for declaration in declarations {
+        let text = source.get(declaration)?;
+        let mut found = expanded.match_indices(text);
+        let (Some((start, _)), None) = (found.next(), found.next()) else {
+            return None;
+        };
+        let blank: String = text
+            .bytes()
+            .map(|byte| if byte == b'\n' { '\n' } else { ' ' })
+            .collect();
+        expanded.replace_range(start..start + text.len(), &blank);
+    }
+    Some(expanded)
+}
+
+/// The expanded source and the declaration of each helper it replaced.
+fn expand(
+    program: &[Statement<'_>],
+    source: &str,
+) -> Option<(String, Vec<std::ops::Range<usize>>)> {
     if source.contains("\\u") {
         return None;
     }
+    let mut declarations = Vec::new();
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut bindings = Bindings::default();
     for stmt in program {
@@ -61,6 +93,7 @@ pub(crate) fn expand_assertion_helpers(program: &[Statement<'_>], source: &str) 
             break;
         }
         edits.extend(replacements);
+        declarations.push(helper.declaration);
     }
     if edits.is_empty() {
         return None;
@@ -70,7 +103,7 @@ pub(crate) fn expand_assertion_helpers(program: &[Statement<'_>], source: &str) 
     for (start, end, text) in edits {
         expanded.replace_range(start..end, &text);
     }
-    Some(expanded)
+    Some((expanded, declarations))
 }
 
 fn helper_of<'a>(helper: &NamedHelper<'_, '_>, source: &'a str) -> Option<Helper<'a>> {

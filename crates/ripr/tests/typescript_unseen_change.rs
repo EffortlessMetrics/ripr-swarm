@@ -1528,6 +1528,29 @@ fn a_check_helper_is_read_with_the_inputs_it_passes() -> Result<(), String> {
         };
         assert_class(&[(label, &edit, test("0", "0"))], "weakly_exposed")?;
         assert_class(&[(label, &edit, test("4", "12"))], "exposed")?;
+        // The same call in a suite, and with a local of the test.
+        for (place, open, close) in [
+            (
+                "in a suite",
+                "describe(\"d\", () => {\n  it(\"c\", () => {\n    check(N, WANT);",
+                "\n  });\n});",
+            ),
+            (
+                "with a local",
+                "it(\"c\", () => {\n  const n = N;\n  check(n, WANT);",
+                "\n});",
+            ),
+        ] {
+            let test = |input: &str, want: &str| {
+                let call = open.replace("WANT", want).replace('N', input);
+                file(&format!(
+                    "import {{ fee }} from \"./m\";\n\n{helper}\n\n{call}{close}\n"
+                ))
+            };
+            let label = format!("{label} {place}");
+            assert_class(&[(&label, &edit, test("0", "0"))], "weakly_exposed")?;
+            assert_class(&[(&label, &edit, test("4", "12"))], "exposed")?;
+        }
     }
     // A helper that only returns the call.
     let value = |input: &str, want: &str| {
@@ -1540,4 +1563,21 @@ fn a_check_helper_is_read_with_the_inputs_it_passes() -> Result<(), String> {
         "weakly_exposed",
     )?;
     assert_class(&[("a value helper", &edit, value("4", "12"))], "exposed")
+}
+
+/// A list handed to a check helper is read like one written in the assertion.
+#[test]
+fn a_check_helper_is_read_with_the_list_it_passes() -> Result<(), String> {
+    let edit = Edit {
+        source: "export function weigh(xs: number[]): number {\n  return xs.length * @@;\n}\n",
+        old: "2",
+        new: "3",
+    };
+    let test = |input: &str, want: &str| {
+        file(&format!(
+            "import {{ weigh }} from \"./m\";\n\nconst check = (xs: number[], want: number) => {{\n  expect(weigh(xs)).toBe(want);\n}};\n\ndescribe(\"d\", () => {{\n  it(\"c\", () => {{\n    check({input}, {want});\n  }});\n}});\n"
+        ))
+    };
+    assert_class(&[("no item", &edit, test("[]", "0"))], "weakly_exposed")?;
+    assert_class(&[("one item", &edit, test("[7]", "3"))], "exposed")
 }

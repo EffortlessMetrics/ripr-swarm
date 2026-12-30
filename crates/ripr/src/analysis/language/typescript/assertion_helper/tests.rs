@@ -11,6 +11,13 @@ fn expand(source: &str) -> Option<String> {
     expand_assertion_helpers(&ret.program.body, source)
 }
 
+fn without_helpers(source: &str) -> Option<String> {
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, SourceType::ts()).parse();
+    assert!(ret.errors.is_empty(), "fixture must parse");
+    expanded_source_without_helpers(&ret.program.body, source)
+}
+
 const HELPER: &str = "function check(stats, want) {\n  assert.equal(stats.writes, want);\n}\n";
 
 #[test]
@@ -143,4 +150,20 @@ fn a_helper_held_in_a_const_is_replaced() {
             "{helper} {expanded:?}"
         );
     }
+}
+
+/// The declaration of a replaced helper is dead text; every line stays.
+#[test]
+fn the_declaration_of_a_replaced_helper_can_be_blanked() -> Result<(), String> {
+    let source = "const check = (stats, want) => {\n  assert.equal(stats.writes, want);\n};\ntest('t', () => {\n  check(s, 2);\n});\n";
+    let blanked = without_helpers(source).ok_or("the helper was not replaced")?;
+    assert!(!blanked.contains("stats"), "{blanked}");
+    assert!(
+        blanked.contains("  assert.equal(s.writes, 2);\n"),
+        "{blanked}"
+    );
+    assert_eq!(blanked.lines().count(), source.lines().count());
+    // A call this module does not replace needs the declaration.
+    assert_eq!(without_helpers(&format!("{source}check(...rows);\n")), None);
+    Ok(())
 }
