@@ -348,6 +348,10 @@ fn an_input_that_hides_the_edit_is_not_credited() -> Result<(), String> {
             "await waitFor(() => { return expect(send).toHaveBeenCalledWith(PAY); });",
         ),
         (
+            TESTING_LIBRARY,
+            "await waitFor(async () => { await waitFor(() => { expect(send).toHaveBeenCalledWith(PAY); }); });",
+        ),
+        (
             VITEST,
             "await vi.waitFor(() => { expect(send).toHaveBeenCalledWith(PAY); });",
         ),

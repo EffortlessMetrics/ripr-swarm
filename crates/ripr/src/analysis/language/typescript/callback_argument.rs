@@ -253,19 +253,23 @@ impl CallbackChange {
         let change = self.clone();
         let wait_for = WaitForBindings::of_test(test);
         parse_on_worker(&test.file, &test.body_text, move |file, source, arena| {
-            let registration = Parser::new(arena, source, source_type_for(file))
-                .parse_expression()
-                .ok()?;
             // `waitFor` is an import that calls a callback of the test, so it
-            // would be a name nothing accounts for (#21732).
-            let inlined = with_callbacks_inlined(&registration, source, &wait_for);
-            let source: &str = match inlined {
-                Some(text) => arena.alloc_str(&text),
-                None => source,
+            // would be a name nothing accounts for (#21732). One pass opens
+            // the outermost calls.
+            let mut source = source;
+            let parse = |source| {
+                Parser::new(arena, source, source_type_for(file))
+                    .parse_expression()
+                    .ok()
             };
-            let registration = Parser::new(arena, source, source_type_for(file))
-                .parse_expression()
-                .ok()?;
+            let mut registration = parse(source)?;
+            for _ in 0..4 {
+                let Some(text) = with_callbacks_inlined(&registration, source, &wait_for) else {
+                    break;
+                };
+                source = arena.alloc_str(&text);
+                registration = parse(source)?;
+            }
             let (params, body) = test_callback(&registration)?;
             TestBody::read(&change, file, source, params, body)?.blind()
         })
