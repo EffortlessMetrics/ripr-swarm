@@ -40,12 +40,37 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     pub(in crate::analysis::language::python) methods: std::sync::Arc<Vec<String>>,
     /// Whether the class's `__enter__` is a bare `return self`.
     pub(in crate::analysis::language::python) enter_returns_self: bool,
+    /// For a method of a class nested in a class: the enclosing class's
+    /// methods that reach it (`Spec.__init__` for `Spec.Parser.parse`,
+    /// #20581). Reach only; empty when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) nested_class_entries:
+        Vec<super::super::same_class_callees::nested_class::NestedClassEntry>,
     /// The class has no decorators, metaclass or other class keywords, a body
     /// of only methods and plain attributes (no dunder assigned or defined
     /// conditionally), and is the only definition of its path in the file.
     /// Anything else may run a regenerated or replaced method. Set at
     /// extraction; `false` when unknown.
     pub(in crate::analysis::language::python) plain: bool,
+    /// For a method: another branch of the class body's `if` or `try` blocks
+    /// defines it too, so a test that calls it may run the other version
+    /// (`conditional_methods.rs`, #21803). Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) other_branch_defines: bool,
+    /// For a method: a later statement of the class body always replaces it
+    /// (`dump = alt`, a second `def dump`), so no call by name runs it. Set at
+    /// extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) replaced_in_class: bool,
+    /// For a method: the class body may skip its `def`, so a call may raise
+    /// instead of running it. Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) definition_may_be_skipped: bool,
+    /// For a method the class body may skip: a base class, `__getattr__`, a
+    /// class decorator or an assignment may supply the name instead. Set at
+    /// extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) another_source_may_supply: bool,
     /// The class lists no base class. A base may define `__ne__`.
     pub(in crate::analysis::language::python) no_bases: bool,
     /// Every class name the class's bases lead to, as far as its file shows

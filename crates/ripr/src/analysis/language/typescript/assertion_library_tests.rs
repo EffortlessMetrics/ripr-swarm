@@ -241,8 +241,8 @@ it('totals', function () {
     );
     assert_oracle(
         &assertions[1],
-        OracleKind::SmokeOnly,
-        OracleStrength::Smoke,
+        OracleKind::ExactValue,
+        OracleStrength::Strong,
         "assert.isTrue(...)",
     );
     assert_oracle(
@@ -297,7 +297,7 @@ it('totals', () => {
                 OracleKind::ExactValue,
                 "expect(...).to.eql(...)".to_string()
             ),
-            (OracleKind::SmokeOnly, "expect(...).to.be.true".to_string()),
+            (OracleKind::ExactValue, "expect(...).to.be.true".to_string()),
             (
                 OracleKind::BroadError,
                 "expect(...).to.throw(...)".to_string()
@@ -593,8 +593,8 @@ it('totals', () => {
                 "expect(...).to.deep.equal(...)".to_string()
             ),
             (
-                OracleKind::SmokeOnly,
-                OracleStrength::Smoke,
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
                 "expect(...).to.be.true".to_string()
             ),
             (
@@ -752,6 +752,11 @@ fn advice_names_jest_matchers_only_for_jest_style_assertions() {
         (
             "jest negated matcher",
             "import { expect, it } from 'vitest'\nit('s', () => { expect(score(1)).not.toBe(0) })\n",
+            true,
+        ),
+        (
+            "jest awaited rejection matcher",
+            "import { expect, it } from 'vitest'\nit('s', async () => { await expect(score(1)).rejects.toThrow() })\n",
             true,
         ),
         (

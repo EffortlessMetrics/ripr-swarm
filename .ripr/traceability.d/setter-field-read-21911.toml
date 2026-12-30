@@ -1,0 +1,9 @@
+# Registers the setter field-read controls (#21911) under RIPR-SPEC-0094's
+# shared-name reading.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/setter_field_read_21911.rs::an_assertion_that_reads_nothing_the_setter_wrote_reads_weak",
+  "crates/ripr/tests/setter_field_read_21911.rs::an_assertion_that_may_read_what_the_setter_wrote_keeps_its_reading",
+]
+code = ["crates/ripr/src/analysis/classify/written_field_read.rs::assertion_misses_written_field"]

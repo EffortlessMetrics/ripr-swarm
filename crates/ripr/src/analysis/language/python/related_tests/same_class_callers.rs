@@ -9,8 +9,11 @@
 //!
 //! Fail-closed:
 //! - an edge is a `self.` / `cls.` call or bound-method alias the extractor
-//!   records in `same_class_callees` (no `getattr`, `super()`, nested function
-//!   or lambda edges);
+//!   records in `same_class_callees`, or a called name dispatch
+//!   `getattr(self, "_led_%s" % kind)` whose literal prefix and suffix the
+//!   method's name fits (`same_class_dispatch`, #18358; none where a
+//!   `__getattribute__` in the owner's file may answer the lookup); no
+//!   `super()`, nested function or lambda edges;
 //! - the owner's name is defined once in its class body, and no class in the
 //!   owner's file that may descend from the owner's class defines a method of
 //!   that name: a subclass override would take the `self.` call when the
@@ -43,11 +46,13 @@
 
 use super::super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::super::source_facts::parse_module_result;
-use super::super::{PythonOwner, PythonTest};
+use super::super::{PythonImport, PythonOwner, PythonTest};
 use super::{instance_bound_receivers, owner_class_locals, test_references_owner_class};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::path::Path;
+
+pub(super) mod nested_class;
 
 /// Most `self.` hops followed backwards from the owner, the bound RIPR-SPEC-0201
 /// and the dunder-entry search use.
@@ -112,6 +117,11 @@ pub(super) fn same_class_method_callers<'o>(
                 && defined_once_in_class(&other.name)
         })
         .collect();
+    // A `__getattribute__` of the class or a base may hand back anything for a
+    // built name.
+    let dispatch_read = !owners
+        .iter()
+        .any(|other| other.file == owner.file && other.name == "__getattribute__");
     let mut callers: Vec<&'o PythonOwner> = Vec::new();
     let mut frontier: Vec<&str> = vec![owner.name.as_str()];
     for _ in 0..MAX_SAME_CLASS_CALL_DEPTH {
@@ -120,10 +130,15 @@ pub(super) fn same_class_method_callers<'o>(
             .copied()
             .filter(|method| {
                 !callers.iter().any(|seen| std::ptr::eq(*seen, *method))
-                    && method
+                    && (method
                         .same_class_callees
                         .iter()
                         .any(|callee| frontier.contains(&callee.as_str()))
+                        || dispatch_read
+                            && method
+                                .same_class_dispatch
+                                .iter()
+                                .any(|pattern| frontier.iter().any(|name| pattern.matches(name))))
             })
             .collect();
         if hop.is_empty() {
@@ -356,14 +371,10 @@ fn chain_may_be_replaced(
     inherited: &[PythonOwner],
 ) -> bool {
     let body = test.body_text.as_str();
-    let aliased_patch_import = test.imports.iter().any(|import| {
-        [&import.imported, &import.alias, &import.source_module]
-            .iter()
-            .any(|name| {
-                let lower = name.to_ascii_lowercase();
-                lower.contains("patch") || lower.contains("mock")
-            })
-    });
+    let aliased_patch_import = test
+        .imports
+        .iter()
+        .any(|import| is_mocking_import(import) && !spells_its_patches(import));
     let route_replaced = |name: &str| {
         replaces_owner_name(body, name) || (aliased_patch_import && contains_word(body, name))
     };
@@ -409,6 +420,40 @@ fn may_descend_from_class(method: &PythonOwner, class: &str) -> bool {
 
 fn owner_class_name(owner: &PythonOwner) -> &str {
     owner.class_path.rsplit('.').next().unwrap_or_default()
+}
+
+fn is_mocking_import(import: &PythonImport) -> bool {
+    [&import.imported, &import.alias, &import.source_module]
+        .iter()
+        .any(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower.contains("patch") || lower.contains("mock")
+        })
+}
+
+/// Whether a use of this mocking import that replaces something must spell
+/// `patch` in the test body, where the readers of the body see it: the module
+/// `unittest.mock` (`mock.patch(...)`, `m.patch(...)`), `patch` under its own
+/// name, and the stand-in classes, which replace nothing by themselves
+/// (#21329).
+fn spells_its_patches(import: &PythonImport) -> bool {
+    match (import.source_module.as_str(), import.imported.as_str()) {
+        ("", "unittest.mock" | "mock") | ("unittest", "mock") => true,
+        ("unittest.mock" | "mock", "patch") => import.alias == "patch",
+        ("unittest.mock" | "mock", name) => matches!(
+            name,
+            "ANY"
+                | "AsyncMock"
+                | "DEFAULT"
+                | "MagicMock"
+                | "Mock"
+                | "NonCallableMock"
+                | "PropertyMock"
+                | "call"
+                | "sentinel"
+        ),
+        _ => false,
+    }
 }
 
 fn has_patch_writer(body: &str) -> bool {
