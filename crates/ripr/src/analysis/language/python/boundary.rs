@@ -1308,7 +1308,7 @@ fn boundary_evidence_from_test_calls(
     if let (Some(line), Some(source)) = (inserted_guard.or(wrapped_guard), owner_source)
         && !equality_gate
     {
-        let mut read = |rows: &[&CallRow], calls: &mut ObservedCalls| {
+        let read = |rows: &[&CallRow], calls: &mut ObservedCalls| {
             inserted_guard::evidence(
                 line,
                 wrapped_guard.is_some(),
