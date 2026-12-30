@@ -651,6 +651,15 @@ impl TsAliasMap {
         self.packages.resolve(specifier)
     }
 
+    /// Whether a `paths` key (exact or single-`*` pattern) owns `specifier`.
+    /// The wrong-owner safeguard (`normalized_relative_import_module`,
+    /// #12754 slice) consults this to withhold the root map when a nearer
+    /// config owns the specifier's compilation unit.
+    pub(crate) fn paths_key_matches(&self, specifier: &str) -> bool {
+        self.projects()
+            .any(|project| project.own_key_matches(specifier))
+    }
+
     /// The one file a bare specifier names under `baseUrl`, when no `paths`
     /// key claims it.
     pub(crate) fn resolve_under_base_url(&self, specifier: &str) -> Option<PathBuf> {
@@ -664,15 +673,6 @@ impl TsAliasMap {
         }
         let stem = strip_ts_ext(specifier);
         self.unique_file_for(&stem, specifier.strip_prefix(stem.as_str())?)
-    }
-
-    /// Whether a `paths` key (exact or single-`*` pattern) owns `specifier`.
-    /// The wrong-owner safeguard (`normalized_relative_import_module`,
-    /// #12754 slice) consults this to withhold the root map when a nearer
-    /// config owns the specifier's compilation unit.
-    pub(crate) fn paths_key_matches(&self, specifier: &str) -> bool {
-        self.projects()
-            .any(|project| project.own_key_matches(specifier))
     }
 
     /// Whether this one project's own `paths` keys own `specifier`.
