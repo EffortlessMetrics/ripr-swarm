@@ -322,25 +322,7 @@ impl<'a> Module<'a> {
 /// How a block ends.
 enum Exit {
     Returned(Value),
-    Raised(String),
     Through,
-}
-
-/// The observable result of one owner call.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Outcome {
-    Return(Value),
-    Raise(String),
-}
-
-impl Outcome {
-    fn same_observable(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Return(left), Self::Return(right)) => left == right,
-            (Self::Raise(left), Self::Raise(right)) => left == right,
-            _ => false,
-        }
-    }
 }
 
 type Names = BTreeMap<String, Value>;
@@ -379,7 +361,7 @@ impl<'m, 'a> Run<'m, 'a> {
     }
 
     /// How a call of the module's function `name` ends.
-    fn answer(
+    pub(super) fn answer(
         &mut self,
         name: &str,
         positional: Vec<Value>,
@@ -399,27 +381,10 @@ impl<'m, 'a> Run<'m, 'a> {
         keywords: Vec<(String, Value)>,
     ) -> Option<Value> {
         let function = self.module.functions.get(name)?;
-        self.finish_call(function, positional, keywords)
-            .and_then(|exit| match exit {
-                Exit::Returned(value) => Some(value),
-                Exit::Raised(_class) => None,
-                Exit::Through => Some(Value::None),
-            })
-    }
-
-    /// The return value or the raised exception of one call.
-    pub(super) fn outcome_call(
-        &mut self,
-        name: &str,
-        positional: Vec<Value>,
-        keywords: Vec<(String, Value)>,
-    ) -> Option<Outcome> {
-        self.finish_call(self.module.functions.get(name)?, positional, keywords)
-            .map(|exit| match exit {
-                Exit::Returned(value) => Outcome::Return(value),
-                Exit::Raised(class) => Outcome::Raise(class),
-                Exit::Through => Outcome::Return(Value::None),
-            })
+        self.finish_call(function, positional, keywords).map(|exit| match exit {
+            Exit::Returned(value) => value,
+            Exit::Through => Value::None,
+        })
     }
 
     fn finish_call(
@@ -478,7 +443,6 @@ impl<'m, 'a> Run<'m, 'a> {
         self.calls -= 1;
         if function.name.as_str() == "__init__" {
             return match exit {
-                Exit::Raised(class) => Some(Exit::Raised(class)),
                 Exit::Returned(value) if !matches!(value, Value::None) => {
                     Some(Exit::Returned(value))
                 }
@@ -536,10 +500,6 @@ impl<'m, 'a> Run<'m, 'a> {
                         Exit::Through => {}
                         other => return Some(other),
                     }
-                }
-                Stmt::Raise(raised) => {
-                    let raised = raised_observable(raised, self, names)?;
-                    return Some(Exit::Raised(raised));
                 }
                 Stmt::Expr(expression) => {
                     let Expr::Constant(_) = expression.value.as_ref() else {
@@ -877,60 +837,6 @@ fn bind(target: &Expr, value: Value, names: &mut Names) -> Option<()> {
             entries.push((key, value));
             Some(())
         }
-        _ => None,
-    }
-}
-
-/// How a raised exception reads when the test matches `match=` on the class
-/// and message (`pytest.raises(ValueError, match="negative")`).
-fn raised_observable(
-    raised: &ast::StmtRaise,
-    run: &mut Run<'_, '_>,
-    names: &Names,
-) -> Option<String> {
-    let exc = raised.exc.as_deref()?;
-    let (class, arguments) = match exc {
-        Expr::Call(call) => {
-            let class = exception_type_name(&call.func)?;
-            let arguments: Vec<String> = call
-                .args
-                .iter()
-                .chain(call.keywords.iter().map(|keyword| &keyword.value))
-                .map(|argument| value_observable(&run.value(argument, names)?))
-                .collect::<Option<_>>()?;
-            (class, arguments)
-        }
-        Expr::Name(_) => (exception_type_name(exc)?, Vec::new()),
-        Expr::Attribute(_) => (exception_type_name(exc)?, Vec::new()),
-        _ => return None,
-    };
-    match arguments.as_slice() {
-        [] => Some(class),
-        [one] => Some(format!("{class}({one})")),
-        many => Some(format!("{class}({})", many.join(", "))),
-    }
-}
-
-fn exception_type_name(expression: &Expr) -> Option<String> {
-    let name = match expression {
-        Expr::Call(call) => super::expr_full_name(&call.func)?,
-        Expr::Name(name) => name.id.to_string(),
-        Expr::Attribute(attribute) => attribute.attr.to_string(),
-        _ => return None,
-    };
-    name.rsplit('.')
-        .next()
-        .filter(|part| !part.is_empty())
-        .map(str::to_string)
-}
-
-fn value_observable(value: &Value) -> Option<String> {
-    match value {
-        Value::None => Some("None".to_string()),
-        Value::Bool(value) => Some(if *value { "True" } else { "False" }.to_string()),
-        Value::Int(value) => Some(value.to_string()),
-        Value::Float(value) => Some(value.to_string()),
-        Value::Str(text) => Some(format!("{text:?}")),
         _ => None,
     }
 }

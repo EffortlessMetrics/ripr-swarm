@@ -1,7 +1,8 @@
 //! What the interpreter answers, beside what Python answers.
 
 use super::super::module_parse::parse_module_shared;
-use super::{Module, Outcome, Run, Value};
+use super::raised::Answer;
+use super::{Module, Run, Value};
 use rustpython_parser::ast::Mod;
 use std::path::Path;
 
@@ -227,9 +228,9 @@ fn init_outcome_returns_self_state() -> Result<(), String> {
     let module = Module::read(source, &tree.body);
     let mut run = Run::new(&module);
     let outcome = run
-        .outcome_call("Cap", vec![Value::Int(0)], vec![])
+        .answer("Cap", vec![Value::Int(0)], vec![])
         .ok_or("Cap(0)")?;
-    let Outcome::Return(Value::Dict(entries)) = outcome else {
+    let Answer::Returned(Value::Dict(entries)) = outcome else {
         return Err("expected self dict".to_string());
     };
     let flag = entries
@@ -249,9 +250,9 @@ fn init_outcome_returns_self_state() -> Result<(), String> {
     let module = Module::read(&new_source, &tree.body);
     let mut run = Run::new(&module);
     let outcome = run
-        .outcome_call("Cap", vec![Value::Int(0)], vec![])
+        .answer("Cap", vec![Value::Int(0)], vec![])
         .ok_or("Cap(0) new")?;
-    let Outcome::Return(Value::Dict(entries)) = outcome else {
+    let Answer::Returned(Value::Dict(entries)) = outcome else {
         return Err("expected self dict on new".to_string());
     };
     let flag = entries
@@ -275,14 +276,13 @@ fn raised_outcomes_include_literal_messages() -> Result<(), String> {
     let module = Module::read(source, &tree.body);
     let mut run = Run::new(&module);
     let negative = run
-        .outcome_call("f", vec![Value::Int(-1)], vec![])
+        .answer("f", vec![Value::Int(-1)], vec![])
         .ok_or("negative call")?;
     let zero = run
-        .outcome_call("f", vec![Value::Int(0)], vec![])
+        .answer("f", vec![Value::Int(0)], vec![])
         .ok_or("zero call")?;
-    let (Outcome::Raise(negative_text), Outcome::Raise(zero_text)) = (negative, zero) else {
-        return Err("expected raises".to_string());
-    };
+    let negative_text = negative.repr().ok_or("negative repr")?;
+    let zero_text = zero.repr().ok_or("zero repr")?;
     if negative_text == zero_text {
         return Err("messages must differ".to_string());
     }
