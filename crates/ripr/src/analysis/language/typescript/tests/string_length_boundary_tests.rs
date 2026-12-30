@@ -104,7 +104,6 @@ fn only_the_stable_receiver_can_supply_a_literal_length() -> Result<(), String> 
         ("repeat-long", "'ab'.repeat(2), ''", ""),
         ("repeat-name", "'a'.repeat(count), ''", ""),
         ("repeat-negative", "'a'.repeat(-2), ''", ""),
-        ("other-method", "'ab'.padEnd(2), ''", ""),
         ("optional-call", "'a'?.repeat(2), ''", ""),
         ("template-name", "`a${tail}`, ''", ""),
         ("tagged", "String.raw`ab`, ''", ""),
@@ -175,6 +174,8 @@ fn a_string_built_from_literals_reaches_the_length_it_spells() -> Result<(), Str
         ("plain-template", "`ab`, ''", 2),
         // The escape is one character.
         ("escape", "'a\\n', ''", 2),
+        // The old line returns and the new one throws (#21437).
+        ("other-method", "'ab'.padEnd(2), ''", 2),
     ] {
         let finding = length_finding(label, args, length, "pad: string", "")?;
         assert_eq!(
@@ -216,8 +217,9 @@ fn a_local_bound_once_to_such_a_string_is_read_through() -> Result<(), String> {
         ),
         (
             "shadowed",
+            // The inner name ends with its block.
             "const longest = '1'.repeat(100); { const longest = 'a'; use(longest); }",
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
         ),
     ] {
         let test = format!("{setup} expect(parse(longest)).toBe(1);");
