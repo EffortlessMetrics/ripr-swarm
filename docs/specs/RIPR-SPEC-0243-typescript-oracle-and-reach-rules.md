@@ -5047,8 +5047,8 @@ when:
   object holds another object that changes;
 - a test calls the member after its last assertion, or without one;
 - a check that may see the object is not read: one in an `afterEach`, in a local
-  function or after the last assertion read, or a call there that may hold one
-  (`verify(box)`);
+  function or after the last assertion read, a `throw` there, or a call there
+  that may hold one (`verify(box)`, `helpers.verify(box)` of an import);
 - another test makes the object, and a file without tests of its own under a test
   folder names the member, or a test file calls a member whose name it works out
   (`box[member]()`).

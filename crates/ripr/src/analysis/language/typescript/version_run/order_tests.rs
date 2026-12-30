@@ -344,6 +344,9 @@ fn a_check_that_is_not_read_keeps_the_credit() {
             "check();",
         ),
         ("", "", "verify(box);"),
+        ("import * as u from './u';", "", "u.verify(box);"),
+        ("import { u } from './u';", "", "u.verify(box);"),
+        ("", "", "if (box.items[0] !== 1) throw new Error('first');"),
         ("", "", "if (box.size) { expect(box.items).toEqual([1]); }"),
     ] {
         assert!(!read(around, before, after), "{around}{before}{after}");
@@ -351,6 +354,7 @@ fn a_check_that_is_not_read_keeps_the_credit() {
     // Neither sees what the call left behind.
     for around in [
         "afterEach(() => { cleanup(); vi.restoreAllMocks(); });",
+        "import * as u from './u';\nafterEach(() => { u.cleanup(); });",
         "it(\"is empty\", () => { expect(new Box().items).toEqual([]); });",
     ] {
         assert!(read(around, "", "box.empty();"), "{around}");

@@ -10,11 +10,14 @@ use oxc_span::Span;
 
 struct Checks<'n> {
     member: &'n str,
+    /// Names the file imports, without the runner's own.
+    imported: BTreeSet<String>,
     /// The callbacks of the tests, and those of the hooks after them.
     tests: Vec<Span>,
     after: Vec<Span>,
     checks: Vec<u32>,
-    /// `verify(box)`: a function that may check what it gets.
+    /// `verify(box)`, `helpers.verify(box)`: a function that may check what it
+    /// gets. A `throw` is a check too.
     handed: Vec<u32>,
     /// `verify()`: one that may check what is around it.
     called: Vec<u32>,
@@ -27,6 +30,17 @@ struct Checks<'n> {
 pub(super) fn may_miss_a_check(program: &Program<'_>, ran: &[Range<u32>], member: &str) -> bool {
     let mut found = Checks {
         member,
+        imported: program
+            .body
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::ImportDeclaration(import) => import.specifiers.as_ref(),
+                _ => None,
+            })
+            .flatten()
+            .map(|specifier| specifier.local().name.to_string())
+            .filter(|name| !matches!(name.as_str(), "vi" | "jest" | "vitest"))
+            .collect(),
         tests: Vec::new(),
         after: Vec::new(),
         checks: Vec::new(),
@@ -96,7 +110,11 @@ impl<'a> Visit<'a> for Checks<'_> {
                 "afterEach" | "afterAll" | "after" => {
                     self.after.extend(call.arguments.iter().map(GetSpan::span));
                 }
-                _ if is_member => {}
+                name if is_member => {
+                    if self.imported.contains(name) && !call.arguments.is_empty() {
+                        self.handed.push(at);
+                    }
+                }
                 _ if call.arguments.is_empty() => self.called.push(at),
                 _ => self.handed.push(at),
             }
@@ -111,6 +129,11 @@ impl<'a> Visit<'a> for Checks<'_> {
             self.tests.extend(callbacks.map(GetSpan::span));
         }
         walk::walk_call_expression(self, call);
+    }
+
+    fn visit_throw_statement(&mut self, throw: &ThrowStatement<'a>) {
+        self.handed.push(throw.span.start);
+        walk::walk_throw_statement(self, throw);
     }
 
     fn visit_identifier_name(&mut self, name: &IdentifierName<'a>) {
