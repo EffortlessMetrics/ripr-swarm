@@ -872,6 +872,57 @@ fn a_guard_after_a_semicolon_free_statement_is_read() -> Result<(), String> {
     Ok(())
 }
 
+/// #21961: `if (!opts) return` without a semicolon is an early exit, read as
+/// `return;` is. A test that only leaves through it cannot see the edit.
+#[test]
+fn a_guard_after_a_bare_return_is_read() -> Result<(), String> {
+    for (form, guard) in [
+        ("same-line", "if (!coupon) return"),
+        ("own-line", "if (!coupon)\n    return"),
+    ] {
+        let source = format!(
+            "export function price(qty: number, coupon?: string) {{\n  {guard}\n  if (qty === 1) {{\n    return 'uno'\n  }}\n  return 'other'\n}}\n"
+        );
+        let line = source
+            .lines()
+            .position(|line| line.trim() == "return 'uno'")
+            .ok_or("changed line")?
+            + 1;
+        for (label, calls, class) in [
+            (
+                "leaves",
+                vec![("price(1)", "undefined")],
+                ExposureClass::ReachableUnrevealed,
+            ),
+            (
+                "passes",
+                vec![("price(1, 'x')", "'one'")],
+                ExposureClass::Exposed,
+            ),
+            (
+                "sibling-passes",
+                vec![("price(1)", "undefined"), ("price(1, 'x')", "'one'")],
+                ExposureClass::Exposed,
+            ),
+        ] {
+            let finding = finding_at(
+                &format!("bare-return-{form}-{label}"),
+                &source,
+                line,
+                "    return 'one'",
+                "    return 'uno'",
+                &test_with(&calls),
+            )?;
+            assert_eq!(
+                finding.class, class,
+                "{form} {label}: {:?}",
+                finding.missing
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
     let source = "export function price(opts: { kind?: unknown }): number {\n  if (typeof opts.kind === 'string') {\n    return opts.kind.length + 1;\n  }\n  return 2;\n}\n";

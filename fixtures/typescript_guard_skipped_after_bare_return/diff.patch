@@ -1,0 +1,10 @@
+diff --git a/src/price.ts b/src/price.ts
+--- a/src/price.ts
++++ b/src/price.ts
+@@ -2,5 +2,5 @@ export function price(qty: number, coupon?: string) {
+   if (!coupon) return
+   if (qty === 1) {
+-    return 'one'
++    return 'uno'
+   }
+   return 'other'

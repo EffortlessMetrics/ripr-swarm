@@ -436,7 +436,7 @@ pub(crate) fn enclosing_conditions(
 const LINE_HEADS: [&str; 5] = ["if", "else", "for", "while", "switch"];
 /// Words that leave the statement open at a line end, so the next line
 /// continues it.
-const OPEN_ENDS: [&str; 38] = [
+const OPEN_ENDS: [&str; 37] = [
     "const",
     "let",
     "var",
@@ -461,7 +461,6 @@ const OPEN_ENDS: [&str; 38] = [
     "keyof",
     "else",
     "do",
-    "return",
     "throw",
     "typeof",
     "in",
@@ -552,12 +551,23 @@ fn last_statement_start(masked: &[char], span: std::ops::Range<usize>) -> usize 
 }
 
 /// Whether masked text ends in `else` or in the `)` of an `if` head, so a
-/// control head on the next line is the arm's one-statement body.
+/// control head on the next line is the arm's one-statement body. Text that
+/// only holds an `if (..)` further back (`if (a) x++`) does not.
 fn continues_head(before: &str) -> bool {
     if let Some(rest) = before.strip_suffix("else") {
         return !rest.ends_with(|c: char| is_identifier_char(c) || c == '.');
     }
-    closing_callee(before) == Some("if")
+    before.ends_with(')') && closing_callee(before) == Some("if")
+}
+
+/// Whether masked text ends in the keyword `return`, not in a member name
+/// (`a.return`) or a longer identifier. JavaScript always ends the statement
+/// at a line break there, whatever the next line starts with.
+fn ends_in_bare_return(before: &str) -> bool {
+    before.strip_suffix("return").is_some_and(|rest| {
+        !rest.ends_with(|c: char| is_identifier_char(c) || c == '#')
+            && !rest.trim_end().ends_with('.')
+    })
 }
 
 /// The word before the `(` that the closing `)` of `before` matches.
@@ -590,7 +600,8 @@ fn closing_callee(before: &str) -> Option<&str> {
 /// #21149: the statements of `text` that end at a line break, as ranges
 /// into `text`. A break splits only at bracket depth zero, where the text
 /// so far ends a statement ([`ends_statement`]) and the next line starts
-/// with a name that is not a binary keyword operator. Every other break
+/// with a name that is not a binary keyword operator; a break after a bare
+/// `return` ([`ends_in_bare_return`]) always splits. Every other break
 /// stays inside its piece, so an unreadable run is one coarse piece.
 fn line_statements(text: &[char]) -> Vec<std::ops::Range<usize>> {
     let mut pieces = Vec::new();
@@ -611,12 +622,13 @@ fn line_statements(text: &[char]) -> Vec<std::ops::Range<usize>> {
                     .chars()
                     .next()
                     .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '$'));
-                if starts_name
-                    && !matches!(
-                        next.as_str(),
-                        "in" | "of" | "instanceof" | "as" | "satisfies" | "is" | "extends"
-                    )
-                    && ends_statement(before.trim_end())
+                if ends_in_bare_return(before.trim_end())
+                    || (starts_name
+                        && !matches!(
+                            next.as_str(),
+                            "in" | "of" | "instanceof" | "as" | "satisfies" | "is" | "extends"
+                        )
+                        && ends_statement(before.trim_end()))
                 {
                     pieces.push(start..at);
                     start = at + 1;

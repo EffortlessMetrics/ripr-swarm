@@ -7028,7 +7028,7 @@ keys); do not take the next number.
   instead of a semicolon. The reader starts the guard's segment at the last
   line that begins with `if`, `else`, `for`, `while` or `switch` when the
   text before that line is a complete statement: it ends in a name or a
-  number that is not an open keyword (`return`, `else`, `typeof`, `in` and
+  number that is not an open keyword (`else`, `typeof`, `in` and
   the like, unless it is a member name after `.`), in `]`, in a string or
   template, or in the `)` of a call. A line that ends in an operator, a
   comma, `=>`, a regex literal, a parenthesized expression or the head of
@@ -7050,6 +7050,17 @@ keys); do not take the next number.
   production-path positive with entered, computed and rebound controls, and
   the honesty-corpus fixture `typescript_guard_skipped_without_semicolons`
   refuses promotion independently.
+- #21961. A line that ends in the bare keyword `return` ends its statement,
+  since JavaScript allows no line break between `return` and its value. This
+  holds whatever the next line starts with, including `(`, `[` or a
+  template, and across a block comment that holds a line break. A member
+  name (`a.return`) or a longer identifier is not the keyword. So
+  `if (c) return` is the same early exit as `if (c) return;`. A head is the
+  body of an `if (..)` above it only when the text before it ends in `)` or
+  `else`. `a_bare_return_ends_its_statement_at_the_line_break` holds the
+  shapes, `a_guard_after_a_bare_return_is_read` is the production-path case
+  with entered and sibling-test controls, and the honesty-corpus fixture
+  `typescript_guard_skipped_after_bare_return` refuses promotion.
 - #17972, #17777. A standalone `'use strict'` or `"use strict"` on the
   first nonblank line of the test file leaves the set of observed inputs
   unchanged. Without a semicolon, the next line of code must start with
