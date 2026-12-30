@@ -525,7 +525,7 @@ pub(in crate::analysis::classify::related_tests) fn std_macros_only(
     file_source: Option<&str>,
 ) -> bool {
     let file_root = file_source
-        .and_then(|source| parse_clean_source_file(source))
+        .and_then(parse_clean_source_file)
         .map(|parsed| parsed.tree().syntax().clone());
     scopes.iter().all(|scope| {
         parse_clean_source_file(&scope.body).is_some_and(|parsed| {
@@ -1786,7 +1786,7 @@ fn parse_locals(body: &str, receivers: &[&str], impl_type: &str) -> Vec<String> 
 fn macro_operands(text: &str) -> Option<(String, Vec<String>)> {
     let masked = mask_comments_and_strings(text);
     let bang = masked.find('!')?;
-    let name: String = masked[..bang].trim().split_whitespace().collect();
+    let name: String = masked[..bang].split_whitespace().collect();
     if name.is_empty() || !name.bytes().all(|byte| is_ident_byte(byte) || byte == b':') {
         return None;
     }
