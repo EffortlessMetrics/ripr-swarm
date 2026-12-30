@@ -433,6 +433,41 @@ fn classify_with_owner(
         );
         saw_helper_value |= polled.saw_helper_value;
     }
+    // #5330: a method that delegates to the free function of its own name
+    // is read only when nothing else reaches the owner. Where another test
+    // does, the finding is the one without the edge, so a test that enters
+    // through it never lends its assertions to theirs.
+    let mut namesake_delegation_only_reach = false;
+    if let Some(owner) = owner_fn
+        && !polled
+            .related
+            .iter()
+            .any(|(_, reason)| reason.establishes_reach(true))
+        && let Some(chain) = resolved_chain.as_ref().and_then(|chain| {
+            super::classify::namesake_delegation_chain(chain, owner, index, workspace_complete)
+        })
+    {
+        let delegated = super::classify::related_through_polled_hops(
+            probe,
+            owner_fn,
+            index,
+            workspace_complete,
+            Some(chain.clone()),
+            dependency_edges,
+            candidate_index,
+            // Two weak links in one path are not read.
+            false,
+        );
+        if delegated
+            .related
+            .iter()
+            .any(|(_, reason)| *reason == RelationReason::HelperOwnerCall)
+        {
+            namesake_delegation_only_reach = true;
+            resolved_chain = Some(chain);
+            polled = delegated;
+        }
+    }
     let super::classify::PolledHops {
         related: mut related_tests,
         chain: helper_chain,
@@ -687,6 +722,7 @@ fn classify_with_owner(
     // return. Evaluate related tests under the old and new initializer.
     let mut binding_return_flow = None;
     if const_flow.is_none()
+        && !namesake_delegation_only_reach
         && let Some(owner) = owner_fn
         && let Some(helpers) = same_file_binding_helpers(owner, index)
         && let Some(facts) = find_file_facts(index, &owner.file)
@@ -798,6 +834,7 @@ fn classify_with_owner(
     context.propagation_origin = propagation_origin;
     context.whole_function_arm = whole_function_arm;
     context.generic_dispatch_only_reach = generic_dispatch_only_reach;
+    context.namesake_delegation_only_reach = namesake_delegation_only_reach;
     context.helper_value_only = helper_value_only;
     context.const_readers = const_readers;
     context.const_flow = const_flow;
@@ -1210,6 +1247,7 @@ fn classify_with_owner(
     #[cfg(feature = "lang-rust")]
     {
         context.tier_flow = changed_file
+            .filter(|_| !context.namesake_delegation_only_reach)
             .and_then(|changed| {
                 let owner = owner_fn?;
                 let tests: Vec<&TestSummary> = context
