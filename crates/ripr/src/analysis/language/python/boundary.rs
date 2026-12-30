@@ -3326,6 +3326,19 @@ fn candidate_call_rows(
             }
         }
     }
+    // A literal the forwarder adds is an input, not an owner default (#22645).
+    // A test call that passes that parameter too raises and is no input.
+    if let Some(fixed) = candidate
+        .forwarder
+        .and_then(|forwarder| super::forwarder_rows::fixed_arguments(forwarder.owner, owner))
+    {
+        for parameter in fixed.iter().filter_map(|(at, _)| owner.parameters.get(*at)) {
+            rows.retain_mut(|row| match row.bindings.get_mut(&parameter.name) {
+                Some(binding) => std::mem::replace(&mut binding.from_default, false),
+                None => true,
+            });
+        }
+    }
     (rows, gaps, unbound)
 }
 
