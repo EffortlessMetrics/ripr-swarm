@@ -167,6 +167,21 @@ impl McpServer {
                 })),
             ));
         }
+        // No revision holds a NUL byte and no process argument can carry one,
+        // so the value is refused here: started, the attempt fails inside Git
+        // and its recovery repeats the value (#21582).
+        if let Some(base) = &base
+            && base.contains('\0')
+        {
+            return Err(ErrorData::invalid_params(
+                "base must not contain a NUL byte",
+                Some(serde_json::json!({
+                    "argument": "base",
+                    "expected": "a revision with no NUL byte",
+                    "recovery": "call ripr_refresh with a `base` that names a revision, such as a branch or commit, or omit `base` to use the default",
+                })),
+            ));
+        }
         let root = match workspace::available_root(self.analysis_root.as_deref(), &self.status) {
             Ok(root) => root.to_path_buf(),
             Err(failure) => {
