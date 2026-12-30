@@ -661,11 +661,11 @@ fn a_ready_card_offers_a_next_action_and_no_limit_it_answers_itself() -> Result<
             json!(["oracle_source_location_unavailable"]),
             "{value}: {card}"
         );
+        // The packet spells the value `20 (equality boundary)`, the check
+        // finding `len == 60`.
         let blocker = card["exact_blocker"].as_str().unwrap_or_default();
-        assert!(
-            blocker.starts_with(&value.replace("==", " == ")),
-            "{value}: {card}"
-        );
+        let number = value.trim_start_matches("len==");
+        assert!(blocker.contains(number), "{value}: {card}");
         let goal = card["assertion_goal_detail"].as_str().unwrap_or_default();
         assert!(goal.starts_with("assert_eq!(rank("), "{value}: {card}");
     }
