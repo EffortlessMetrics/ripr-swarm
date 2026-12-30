@@ -470,8 +470,8 @@ mod positional_only_marker;
 mod probe_shape;
 mod property_read;
 mod raised_local;
-mod raised_response;
 mod raised_message;
+mod raised_response;
 mod reexports;
 mod related_tests;
 mod replaced_checks;
@@ -3100,6 +3100,8 @@ impl PythonAdapter {
                     || (!counterparts.contains_key(&added.line)
                         && opens_added_definition(&changed.added_lines, added))
             });
+            // One slot per added line: the results below keep each line's context.
+            let raised_literals = vec![std::cell::OnceCell::new(); changed.added_lines.len()];
             let mut additions = Vec::new();
             // Header span per owner, computed once per changed file.
             let mut header_spans: BTreeMap<usize, Option<(usize, usize)>> = BTreeMap::new();
@@ -3160,9 +3162,10 @@ impl PythonAdapter {
                         line_is_direct_header_parameter(source, def_line, added.line)
                             && is_annotation_only_header_line_change(old, &added.text)
                     });
-                let raised_literal = (production_changes == 1
-                    && unshadowed_modules.contains(&changed.path))
-                .then(|| {
+                let raised_literal = raised_literals[added_index].get_or_init(|| {
+                    if production_changes != 1 || !unshadowed_modules.contains(&changed.path) {
+                        return None;
+                    }
                     raised_response::raised_literal_edit(
                         &module_value::ModuleEdit {
                             file: &changed.path,
@@ -3175,8 +3178,7 @@ impl PythonAdapter {
                         &all_owners,
                         &workspace_read.sources,
                     )
-                })
-                .flatten();
+                });
                 let no_behavior = PythonNoBehaviorContext {
                     raised_literal: raised_literal.as_ref(),
                     old_source: old_source.as_deref(),
