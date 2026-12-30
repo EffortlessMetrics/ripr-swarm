@@ -472,6 +472,7 @@ fn same_file_class_prototype_disallowed_mentions_still_mutate() {
         "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype;\nObject.assign(create.prototype, { min: () => true });\n",
         "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype;\nObject.defineProperty(create.prototype, 'min', { value: () => true });\n",
         "class Num { min() {} }\nfunction create() {}\ncreate.prototype = Num.prototype;\nconst p = create.prototype;\np.min = () => true;\n",
+        "class Num { min() {} }\na.b.prototype = Num.prototype;\n",
     ] {
         assert!(mutated(src, "Num"), "{src}");
     }

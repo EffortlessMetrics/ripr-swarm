@@ -923,7 +923,9 @@ pub(crate) fn same_file_class_prototype_may_be_mutated(source: &str, class_name:
     if !source.contains(class_name) || !source.contains("prototype") {
         return false;
     }
-    if wired_prototype_alias_has_disallowed_mention(source, class_name) {
+    if dotted_prototype_alias_wire_refuses_admission(source, class_name)
+        || wired_prototype_alias_has_disallowed_mention(source, class_name)
+    {
         return true;
     }
     let key = format!("{class_name}.prototype");
@@ -949,6 +951,16 @@ fn wired_prototype_alias_has_disallowed_mention(source: &str, class_name: &str) 
     false
 }
 
+fn dotted_prototype_alias_wire_refuses_admission(source: &str, class_name: &str) -> bool {
+    let class_key = format!("{class_name}.prototype");
+    source.match_indices(&class_key).any(|(idx, _)| {
+        bounded_class_prototype_token(source, idx, class_key.len())
+            && class_prototype_rhs_wires_another_prototype(source, idx, &class_key)
+            && prototype_wire_lhs_assigns_to_class(source, idx, class_name)
+                .is_some_and(|lhs| prototype_wire_lhs_is_dotted(lhs))
+    })
+}
+
 fn prototype_aliases_wired_to_class(source: &str, class_name: &str) -> BTreeSet<String> {
     let class_key = format!("{class_name}.prototype");
     let mut aliases = BTreeSet::new();
@@ -958,22 +970,68 @@ fn prototype_aliases_wired_to_class(source: &str, class_name: &str) -> BTreeSet<
         {
             continue;
         }
-        let Some(before) = source[..idx].trim_end().strip_suffix('=') else {
+        let Some(lhs) = prototype_wire_lhs_assigns_to_class(source, idx, class_name) else {
             continue;
         };
-        let Some(alias) = before.trim_end().strip_suffix(".prototype") else {
+        if prototype_wire_lhs_is_dotted(lhs) {
+            continue;
+        }
+        let Some(alias) = prototype_wire_lhs_simple_name(lhs) else {
             continue;
         };
-        let alias = alias.trim();
-        if alias.is_empty()
-            || alias == class_name
-            || !alias.chars().all(is_javascript_identifier_char)
-        {
+        if alias == class_name {
             continue;
         }
         aliases.insert(alias.to_string());
     }
     aliases
+}
+
+/// Text immediately before `{class}.prototype` on a `lhs.prototype = {class}.prototype` wire.
+fn prototype_wire_lhs_assigns_to_class<'a>(
+    source: &'a str,
+    class_idx: usize,
+    class_name: &str,
+) -> Option<&'a str> {
+    let class_key = format!("{class_name}.prototype");
+    let before = source[..class_idx].trim_end().strip_suffix('=')?.trim_end();
+    if !before.ends_with(".prototype") {
+        return None;
+    }
+    let lhs = before.strip_suffix(".prototype")?.trim_end();
+    if lhs.is_empty() {
+        return None;
+    }
+    if !source[class_idx..].starts_with(class_key.as_str()) {
+        return None;
+    }
+    Some(lhs)
+}
+
+fn prototype_wire_lhs_identifier_start(lhs: &str) -> Option<usize> {
+    let start = lhs
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| is_javascript_identifier_char(*ch))
+        .last()
+        .map(|(at, _)| at)?;
+    let alias = lhs.get(start..)?.trim();
+    if alias.is_empty() || !alias.chars().all(is_javascript_identifier_char) {
+        return None;
+    }
+    Some(start)
+}
+
+fn prototype_wire_lhs_simple_name(lhs: &str) -> Option<&str> {
+    let start = prototype_wire_lhs_identifier_start(lhs)?;
+    Some(lhs[start..].trim())
+}
+
+fn prototype_wire_lhs_is_dotted(lhs: &str) -> bool {
+    let Some(start) = prototype_wire_lhs_identifier_start(lhs) else {
+        return false;
+    };
+    start > 0 && lhs[..start].chars().next_back().is_some_and(|ch| ch == '.')
 }
 
 fn prototype_wired_alias_mention_is_allowlisted(
