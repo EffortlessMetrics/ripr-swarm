@@ -16,6 +16,8 @@ mod javascript_loose_literal_type_change;
 mod javascript_node_test_selection;
 #[path = "javascript_owner_double_object_assign.rs"]
 mod javascript_owner_double_object_assign;
+#[path = "javascript_require_other_file.rs"]
+mod javascript_require_other_file;
 #[path = "javascript_shared_keyword_token.rs"]
 mod javascript_shared_keyword_token;
 #[path = "javascript_strict_value_witnesses.rs"]

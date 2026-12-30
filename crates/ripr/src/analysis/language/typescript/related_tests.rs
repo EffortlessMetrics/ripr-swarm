@@ -9456,6 +9456,11 @@ fn relative_owner_file(
     }
     let joined = normalized_path(&base);
     let candidates = if joined == module {
+        // Node takes a file of exactly this name before it tries an
+        // extension (#22594).
+        if import_file_present(root, &base) == Some(true) {
+            return OtherModule;
+        }
         &DIRECTORY_MODULE_EXTENSIONS[..]
     } else if strip_typescript_module_extension(&joined) == module {
         match import_file_present(root, &base) {
@@ -10194,8 +10199,22 @@ fn normalized_relative_import_module_uncached(
                 // A declared source is not the loaded build artifact.
                 return None;
             }
-            if let Some(resolved) = resolve_directory_module(root, &module) {
+            // `./parse/`, `.` and `..` name the directory also beside a file
+            // `parse.js` (#22594).
+            let directory_only =
+                matches!(normalized_source.rsplit('/').next(), Some("" | "." | ".."))
+                    && !module.is_empty();
+            let looked_up = if directory_only {
+                format!("{module}/")
+            } else {
+                module.clone()
+            };
+            if let Some(resolved) = resolve_directory_module(root, &looked_up) {
                 return Some(resolved);
+            }
+            if directory_only {
+                // Not the file module of the same name.
+                return Some(looked_up);
             }
         }
         return Some(if absolute {
@@ -10276,6 +10295,9 @@ pub(super) const DIRECTORY_MODULE_EXTENSIONS: [&str; 8] =
 /// that is absolute, escapes the workspace root, or does not resolve to a
 /// supported source file also yields `None`: the specifier stays unresolved
 /// rather than being credited to a guessed module (fail-closed).
+///
+/// A trailing `/` on `module` asks for the directory alone, so a sibling file
+/// module does not win (#22594).
 ///
 /// Memoized per analysis run by [`DirectoryModuleCacheScope`] (#4638
 /// review): the owners x tests x imports loop asks the same question for
@@ -10779,12 +10801,16 @@ impl Drop for DirectoryModuleCacheScope {
 }
 
 fn resolve_directory_module_uncached(root: &Path, module: &str) -> Option<String> {
+    let (module, directory_only) = match module.strip_suffix('/') {
+        Some(module) => (module, true),
+        None => (module, false),
+    };
     let directory = if module.is_empty() {
         root.to_path_buf()
     } else {
         root.join(module)
     };
-    if !is_real_directory(&directory) || file_module_exists(root, module) {
+    if !is_real_directory(&directory) || (!directory_only && file_module_exists(root, module)) {
         return None;
     }
     let manifest = directory.join("package.json");

@@ -375,6 +375,12 @@ unreadable or invalid manifest, a non-string, absolute, root-escaping or
 unresolvable `main`, a symlink, or a join that escaped the root keeps the
 lexical module (fail-closed). The alias branch is unchanged.
 
+Node's lookup order amendment (#22594): `.`, `..` and a specifier that ends in
+`/`, `/.` or `/..` name the directory also beside a file module of the same
+name, so they never relate a test to that file. A file named exactly like the
+extensionless specifier (`lib/parse` beside `lib/parse.js`) is what such a
+specifier loads, so it does not relate a test to `lib/parse.js` either.
+
 Own-package build entry (#15342): when a relative directory import names the
 importer's own package and its JavaScript `main` names unindexed build output,
 the adapter can attribute the import to the manifest's single `source` or a

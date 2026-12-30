@@ -267,6 +267,7 @@ test = [
   { name = "javascript_loose_literal_type_change", path = "tests/javascript_loose_literal_type_change.rs", test = false },
   { name = "javascript_node_test_selection", path = "tests/javascript_node_test_selection.rs", test = false },
   { name = "javascript_owner_double_object_assign", path = "tests/javascript_owner_double_object_assign.rs", test = false },
+  { name = "javascript_require_other_file", path = "tests/javascript_require_other_file.rs", test = false },
   { name = "javascript_shared_keyword_token", path = "tests/javascript_shared_keyword_token.rs", test = false },
   { name = "javascript_strict_value_witnesses", path = "tests/javascript_strict_value_witnesses.rs", test = false },
   { name = "json_artifact_encoding", path = "tests/json_artifact_encoding.rs", test = false },

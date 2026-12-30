@@ -2673,7 +2673,11 @@ key, may write every member of `x`. The target must be rooted at an
 identifier, so `Object.assign({}, defaults, options)` records nothing. A
 write to the loader (`Module.prototype.require = ...`) anywhere in the file
 can hand a later `require` a substitute module, so it replaces every member
-of every object. A write to the CommonJS module table
+of every object. So does a write to `Module._load` or
+`Module._resolveFilename`, or a stub that names one of them (#22594). Two
+writes replace nothing: the saved loader put back, and a function that answers
+only requests equal to bare package names (`request === 'vscode'`) and returns
+the saved loader's call for all others. A write to the CommonJS module table
 (`require.cache[key] = ...`) does so for an owner whose module `key` may name
 (#21706). The table is keyed by absolute resolved file names, so a key is
 ruled out only when it is read as a relative or bare string whose last
