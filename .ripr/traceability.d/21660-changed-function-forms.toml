@@ -1,0 +1,17 @@
+# Enums, arrays, boxes, type parameters, loops and own items in the changed function (#21660).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/changed_function_forms_21660.rs::a_changed_function_of_these_forms_is_run_on_both_versions",
+]
+fixtures = [
+  "fixtures/enum_parameter_agreeing",
+  "fixtures/enum_parameter_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/enum_parameter_agreeing",
+  "fixtures/enum_parameter_separating",
+]

@@ -58,6 +58,8 @@ mod helper_name_clash_test_target;
 mod helper_oracle_confirmation;
 #[path = "helper_wrapper_reach.rs"]
 mod helper_wrapper_reach;
+#[path = "hidden_result_same_value_21262.rs"]
+mod hidden_result_same_value_21262;
 #[path = "hostile_repos.rs"]
 mod hostile_repos;
 #[path = "human_output_no_route_names.rs"]
@@ -102,6 +104,8 @@ mod invisible_change_let_bound_argument;
 mod invisible_change_prose_mentions;
 #[path = "invisible_change_repeated_local_argument.rs"]
 mod invisible_change_repeated_local_argument;
+#[path = "items_of_another_file_21792.rs"]
+mod items_of_another_file_21792;
 #[path = "iterator_adaptor_propagation.rs"]
 mod iterator_adaptor_propagation;
 #[path = "iterator_call_credit.rs"]

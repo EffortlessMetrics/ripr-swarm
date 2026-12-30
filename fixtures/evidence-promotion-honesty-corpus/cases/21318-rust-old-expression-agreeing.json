@@ -1,0 +1,25 @@
+{
+  "id": "21318-rust-old-expression-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/old_expression_agreeing",
+  "vector": "old_returned_expression_calls_a_function_with_the_tested_value",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

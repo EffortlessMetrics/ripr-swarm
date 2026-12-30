@@ -1,0 +1,25 @@
+{
+  "id": "21900-rust-method-builds-with-constructor-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/method_builds_with_constructor_agreeing",
+  "vector": "a_method_that_builds_with_a_constructor_at_an_input_both_versions_agree_on",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
