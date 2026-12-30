@@ -16,7 +16,7 @@ impl Drop for Subject {
 
 /// `ripr check` for a change in `packages/vue`, with the manifest of
 /// `packages/react`, whose build entry leads to no source file.
-fn check(react_manifest: &str) -> Result<String, String> {
+fn check(react_manifest: &str) -> Result<serde_json::Value, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let subject = Subject(std::env::temp_dir().join(format!(
         "ripr-ts-unrelated-package-{}-{}",
@@ -46,26 +46,42 @@ fn check(react_manifest: &str) -> Result<String, String> {
     }
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(&subject.0)
-        .args(["check", "--quiet", "--json", "--diff", "change.diff"])
+        .args([
+            "check",
+            "--quiet",
+            "--json",
+            "--diff",
+            "change.diff",
+            "--root",
+        ])
+        .arg(&subject.0)
         .output()
         .map_err(|error| error.to_string())?;
-    String::from_utf8(output.stdout).map_err(|error| error.to_string())
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    match report["findings"].as_array().map(Vec::as_slice) {
+        Some([finding]) => Ok(finding.clone()),
+        _ => Err(format!("expected one finding: {report}")),
+    }
 }
 
 #[test]
 fn a_same_named_import_of_an_unrelated_package_is_not_named() -> Result<(), String> {
-    let json = check("{\"name\":\"@ui/react\",\"main\":\"dist/bundle.js\"}")?;
-    assert!(json.contains("\"no_static_path\""), "{json}");
-    assert!(!json.contains("@ui/react"), "{json}");
+    let finding = check("{\"name\":\"@ui/react\",\"main\":\"dist/bundle.js\"}")?;
+    assert_eq!(finding["classification"], "no_static_path", "{finding}");
+    assert!(!finding.to_string().contains("@ui/react"), "{finding}");
     Ok(())
 }
 
 #[test]
 fn an_import_of_a_package_that_depends_on_the_changed_one_still_is() -> Result<(), String> {
-    let json = check(
+    let finding = check(
         "{\"name\":\"@ui/react\",\"main\":\"dist/bundle.js\",\"dependencies\":{\"@ui/vue\":\"workspace:*\"}}",
     )?;
-    assert!(json.contains("\"static_unknown\""), "{json}");
-    assert!(json.contains("packages/react/package.json"), "{json}");
+    assert_eq!(finding["classification"], "static_unknown", "{finding}");
+    assert!(
+        finding.to_string().contains("packages/react/package.json"),
+        "{finding}"
+    );
     Ok(())
 }
