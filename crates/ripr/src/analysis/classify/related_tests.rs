@@ -7341,6 +7341,10 @@ fn skip_generic_args(bytes: &[u8], open: usize) -> Option<usize> {
 /// and cut at line ends, so a bracketed receiver read from it could lose the
 /// callee before `(` (`f /* c */ (Site::new())` or `f\n(Site::new())`); only
 /// the whole masked body may resolve one.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "receiver resolution threads anchor and UFCS owner through the established text walk"
+)]
 fn text_resolves_method_to_type(
     text: &str,
     method: &str,
@@ -8631,10 +8635,8 @@ pub(in crate::analysis) fn method_call_site_resolves_to_impl_type_and_trait_in(
     )
 }
 
-/// Whether an assertion line's alias-expanded owner-name call facts resolve
-/// the owner's inherent type (#22216 function-item paths).
-/// Whether some assertion in `test` resolves an inherent call of `owner` on
-/// the owner's type (including alias-expanded facts on the assertion line).
+/// Whether some assertion in `test` resolves an executable inherent call of
+/// `owner` on the owner's type (#22216 function-item paths).
 pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -8646,7 +8648,6 @@ pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
     if test_body_asserts_owner_method_result_binding(index, owner, test, &impl_type) {
         return true;
     }
-    let impl_trait = owner_dispatch_trait(owner);
     test.assertions.iter().any(|assertion| {
         if super::call_identity::assertion_settles_on_rival_inherent_method(
             index, owner, test, assertion,
@@ -8661,14 +8662,6 @@ pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
             Some(owner),
             false,
             Some(assertion),
-        ) || assertion_line_owner_calls_resolve_to_impl(
-            index,
-            test,
-            owner,
-            assertion,
-            &owner.name,
-            &impl_type,
-            impl_trait.as_deref(),
         ) || assertion_reads_owner_method_result_binding(index, owner, test, assertion, &impl_type)
     })
 }
@@ -8775,47 +8768,6 @@ fn test_body_asserts_owner_method_result_binding(
         }
     }
     false
-}
-
-fn assertion_line_owner_calls_resolve_to_impl(
-    index: &RustIndex,
-    test: &TestSummary,
-    owner: &FunctionSummary,
-    assertion: &OracleFact,
-    method: &str,
-    impl_type: &str,
-    impl_trait: Option<&str>,
-) -> bool {
-    let masked_body = mask_comments_and_strings(&test.body);
-    let anchor = ufcs_inherent_anchor_for_owner(index, owner, test);
-    let ufcs_resolution = Some((index, owner, test));
-    let resolves = |text: &str| {
-        text_resolves_method_to_type(
-            text,
-            method,
-            impl_type,
-            impl_trait,
-            &masked_body,
-            &test.body,
-            false,
-            anchor.as_ref(),
-            ufcs_resolution,
-        )
-    };
-    if test
-        .calls
-        .iter()
-        .filter(|call| call.line == assertion.line && call.name == method)
-        .any(|call| resolves(&call.text))
-    {
-        return true;
-    }
-    let line_text = assertion
-        .line
-        .checked_sub(test.start_line)
-        .and_then(|offset| test.body.lines().nth(offset))
-        .unwrap_or(assertion.text.as_ref());
-    resolves(line_text)
 }
 
 fn method_call_resolves_to_impl_in(
