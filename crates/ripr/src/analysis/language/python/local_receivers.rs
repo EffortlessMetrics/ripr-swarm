@@ -225,6 +225,40 @@ fn binds_elsewhere(statements: &[Stmt], name: &str, import: &Stmt) -> bool {
     found
 }
 
+/// Whether a module-level statement other than `class_def` binds `name`: a
+/// second class or function definition, an import or an assignment.
+fn module_binds_name_elsewhere(statements: &[Stmt], name: &str, class_def: &Stmt) -> bool {
+    let target_is =
+        |target: &Expr| matches!(target, Expr::Name(target) if target.id.as_str() == name);
+    statements
+        .iter()
+        .filter(|statement| !std::ptr::eq(*statement, class_def))
+        .any(|statement| match statement {
+            Stmt::ClassDef(other) => other.name.as_str() == name,
+            Stmt::FunctionDef(other) => other.name.as_str() == name,
+            Stmt::AsyncFunctionDef(other) => other.name.as_str() == name,
+            Stmt::Import(import) => import.names.iter().any(|alias| {
+                alias.asname.as_ref().map_or_else(
+                    || alias.name.split('.').next() == Some(name),
+                    |asname| asname.as_str() == name,
+                )
+            }),
+            Stmt::ImportFrom(import) => import.names.iter().any(|alias| {
+                alias.name.as_str() == "*"
+                    || alias
+                        .asname
+                        .as_ref()
+                        .map_or(alias.name.as_str() == name, |asname| {
+                            asname.as_str() == name
+                        })
+            }),
+            Stmt::Assign(assign) => assign.targets.iter().any(target_is),
+            Stmt::AnnAssign(assign) => target_is(&assign.target),
+            Stmt::AugAssign(assign) => target_is(&assign.target),
+            _ => false,
+        })
+}
+
 /// Whether a statement assigns an attribute called `name`.
 fn stores_attribute(statements: &[Stmt], name: &str) -> bool {
     let is_it = |target: &Expr| matches!(target, Expr::Attribute(attribute) if attribute.attr.as_str() == name);
