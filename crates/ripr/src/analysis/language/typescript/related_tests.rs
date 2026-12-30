@@ -7960,27 +7960,23 @@ fn require_source_from_text(init: &str) -> Option<(String, &str)> {
     Some((body[..end].to_string(), after))
 }
 
-/// Whether `const { owner } = <module><tail>` binds the owner: it reads the
-/// module itself, or an object of the module that holds the owner under its own
-/// name (`export const api = { owner }`). `ns.other` may hold another function
-/// of that name (#22791).
+/// Whether `const { owner } = <module><tail>` may bind the owner. It does not
+/// when it reads an object of the module that holds something else under that
+/// name (`export const other = { owner: () => 2 }`, #22791).
 fn destructure_reads_owner(
     tail: &str,
     owner: &TypeScriptOwner,
     workspace_root: Option<&Path>,
 ) -> bool {
-    match module_objects::read_after(tail) {
-        module_objects::Read::Whole => true,
-        module_objects::Read::Beyond => false,
-        module_objects::Read::Member(object) => workspace_root.is_some_and(|root| {
-            run_memoized(
-                &owner.file,
-                |cache| &mut cache.module_objects,
-                || std::sync::Arc::new(module_objects::objects_with_own_names(root, &owner.file)),
-            )
-            .contains(&(object.to_string(), owner.name.clone()))
-        }),
-    }
+    let (Some(object), Some(root)) = (module_objects::member_after(tail), workspace_root) else {
+        return true;
+    };
+    !run_memoized(
+        &owner.file,
+        |cache| &mut cache.module_objects,
+        || std::sync::Arc::new(module_objects::ModuleObjects::read(root, &owner.file)),
+    )
+    .hold_another(object, &owner.name, owner.start_line)
 }
 
 /// The locals of every `import { owner as local }` from the owner's module
@@ -10389,8 +10385,8 @@ pub(super) fn build_output_at(root: &Path, joined: &str, module: &str) -> (Strin
 struct RunResolverCache {
     import_files: HashMap<(PathBuf, PathBuf), Option<bool>>,
     sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
-    /// Objects of a module that hold its own functions (#22791).
-    module_objects: HashMap<PathBuf, std::sync::Arc<BTreeSet<(String, String)>>>,
+    /// The objects a module writes out (#22791).
+    module_objects: HashMap<PathBuf, std::sync::Arc<module_objects::ModuleObjects>>,
     stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
     build_output_layouts: HashMap<PathBuf, std::sync::Arc<BuildOutputLayouts>>,

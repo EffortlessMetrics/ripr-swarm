@@ -5,50 +5,38 @@
 //! const { run } = ns.other;   // whatever `other` holds under that name
 //! ```
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use oxc_ast::ast::{
-    Argument, AssignmentExpression, AssignmentTarget, ExportDefaultDeclaration, ExportSpecifier,
-    Expression, Function, FunctionBody, IdentifierReference, ObjectExpression, ObjectProperty,
-    ObjectPropertyKind, Program, Statement, VariableDeclarator,
+    Argument, AssignmentExpression, AssignmentTarget, Class, ExportDefaultDeclaration,
+    ExportDefaultDeclarationKind, ExportSpecifier, Expression, Function, FunctionBody,
+    IdentifierReference, ObjectExpression, ObjectProperty, ObjectPropertyKind, Program,
+    PropertyKind, Statement, StaticMemberExpression, TSTypeQuery, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
+use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::ScopeFlags;
 
 use super::parse::parse_on_worker;
 use super::{decode_source_bytes, normalize_crlf};
 
-/// What is read off the module an initializer starts with.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Read<'a> {
-    /// The module itself: `ns`, `ns as any`, `ns ?? {}`.
-    Whole,
-    /// One member of it, or what that member gives: `ns.other`,
-    /// `ns?.["other"]`, `ns.make()`.
-    Member(&'a str),
-    /// Anything behind that: `ns.a.b`, `ns[key]`.
-    Beyond,
-}
-
-/// Reads what follows the name or the `require(..)` of a module.
-pub(super) fn read_after(tail: &str) -> Read<'_> {
-    let Some((name, rest)) = member(tail) else {
-        return if past_wrappers(tail)
-            .trim_start_matches("?.")
-            .starts_with(['(', '['])
-        {
-            Read::Beyond
-        } else {
-            Read::Whole
-        };
-    };
-    let rest = past_call(rest);
-    if member(rest).is_some() || past_wrappers(rest).starts_with(['(', '[', '`']) {
-        Read::Beyond
-    } else {
-        Read::Member(name)
+/// The last member that is read off the module an initializer starts with, or
+/// what that member gives: `other` for `ns.other`, `ns?.["other"]`,
+/// `ns.a.other` and `ns.other()`. `None` for the module itself (`ns`,
+/// `ns as any`) and for what the text does not name (`ns[key]`).
+pub(super) fn member_after(tail: &str) -> Option<&str> {
+    let mut named = None;
+    let mut rest = tail;
+    while let Some((name, after)) = member(rest) {
+        named = Some(name);
+        rest = past_call(after);
     }
+    let beyond = past_wrappers(rest)
+        .trim_start_matches("?.")
+        .starts_with(['(', '[', '`']);
+    named.filter(|_| !beyond)
 }
 
 /// `text` behind the brackets that close around the module, `!` and `as T)`.
@@ -119,81 +107,220 @@ fn member(text: &str) -> Option<(&str, &str)> {
     (end > 0).then(|| (&key[..end], &key[end..]))
 }
 
-/// The objects written out in `file` that hold a name of the file, or a
-/// function that uses it, under that same name: `("api", "run")` for `export const api = { run }`, `"default"`
-/// for the default export.
-pub(super) fn objects_with_own_names(root: &Path, file: &Path) -> BTreeSet<(String, String)> {
-    crate::analysis::committed_source::read_source_bytes(root, file)
-        .ok()
-        .flatten()
-        .and_then(decode_source_bytes)
-        .map(normalize_crlf)
-        .and_then(|source| {
-            parse_on_worker(file, &source, |file, source, allocator| {
-                let kind = super::source_type_for(file);
-                let parsed = oxc_parser::Parser::new(allocator, source, kind).parse();
-                objects_of(&parsed.program)
-            })
+/// The objects written out in a file, each by its name and one of its keys.
+#[derive(Debug, Default)]
+pub(crate) struct ModuleObjects {
+    /// The lines of each function or literal under the key that has nothing to
+    /// do with what the file calls so: `("other", "run")` for
+    /// `export const other = { run: () => 2 }`.
+    others: BTreeMap<(String, String), Vec<RangeInclusive<usize>>>,
+    /// What may be the file's own: `{ run }`, `{ run: (x) => run(x) }`, and
+    /// what is not read.
+    own: BTreeSet<(String, String)>,
+}
+
+impl ModuleObjects {
+    pub(super) fn read(root: &Path, file: &Path) -> Self {
+        crate::analysis::committed_source::read_source_bytes(root, file)
             .ok()
+            .flatten()
+            .and_then(decode_source_bytes)
+            .map(normalize_crlf)
+            .map(|source| Self::of(file, &source))
+            .unwrap_or_default()
+    }
+
+    fn of(file: &Path, source: &str) -> Self {
+        parse_on_worker(file, source, |file, source, allocator| {
+            let kind = super::source_type_for(file);
+            let parsed = oxc_parser::Parser::new(allocator, source, kind).parse();
+            objects_of(&parsed.program, source)
         })
         .unwrap_or_default()
+    }
+
+    /// Whether each `object` of the file holds under `name` something else than
+    /// the function that starts on `line`.
+    pub(super) fn hold_another(&self, object: &str, name: &str, line: usize) -> bool {
+        let key = (object.to_string(), name.to_string());
+        !self.own.contains(&key)
+            && self
+                .others
+                .get(&key)
+                .is_some_and(|places| !places.iter().any(|lines| lines.contains(&line)))
+    }
 }
 
-fn objects_of(program: &Program<'_>) -> BTreeSet<(String, String)> {
-    let mut objects = Objects::default();
-    objects.visit_program(program);
+fn objects_of(program: &Program<'_>, source: &str) -> ModuleObjects {
+    let mut declared = Declared::default();
+    declared.visit_program(program);
+    let mut reader = Reader {
+        source,
+        declared: declared.0,
+        objects: ModuleObjects::default(),
+        other_names: Vec::new(),
+    };
+    reader.visit_program(program);
+    let mut objects = reader.objects;
     // `export { api as tools }`, `export default api`
-    for (exported, local) in &objects.other_names {
-        let held: Vec<String> = objects
-            .found
+    for (exported, local) in &reader.other_names {
+        let named = |(object, key): &(String, String)| {
+            (object == local).then(|| (exported.clone(), key.clone()))
+        };
+        let own: Vec<_> = objects.own.iter().filter_map(named).collect();
+        objects.own.extend(own);
+        let others: Vec<_> = objects
+            .others
             .iter()
-            .filter(|(object, _)| object == local)
-            .map(|(_, held)| held.clone())
+            .filter_map(|(key, lines)| Some((named(key)?, lines.clone())))
             .collect();
-        for held in held {
-            objects.found.insert((exported.clone(), held));
+        for (key, lines) in others {
+            objects.others.entry(key).or_default().extend(lines);
         }
     }
-    objects.found
+    objects
 }
 
-/// Whether `value` is the file's own `name`, or runs it (`(x) => name(x)`).
-fn reads_name(value: &Expression<'_>, name: &str) -> bool {
-    struct Reads<'n> {
-        name: &'n str,
-        found: bool,
+/// The names that code reads, members included. A type names nothing that runs.
+#[derive(Default)]
+struct Reads(BTreeSet<String>);
+
+impl<'a> Visit<'a> for Reads {
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.0.insert(id.name.to_string());
     }
-    impl<'a> Visit<'a> for Reads<'_> {
-        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-            self.found |= id.name.as_str() == self.name;
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        self.0.insert(member.property.name.to_string());
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_ts_type_query(&mut self, _: &TSTypeQuery<'a>) {}
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        let mut inside = Self::default();
+        walk::walk_function(&mut inside, function, flags);
+        // `function run() { .. run() .. }` calls itself.
+        if let Some(own) = &function.id {
+            inside.0.remove(own.name.as_str());
         }
-        fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-            // `run: function run() { .. run() .. }` calls itself.
-            let is_itself = function.id.as_ref().is_some_and(|id| id.name == self.name);
-            if !is_itself {
-                walk::walk_function(self, function, flags);
+        self.0.extend(inside.0);
+    }
+}
+
+/// What each function, class and variable of the file reads.
+#[derive(Default)]
+struct Declared(BTreeMap<String, BTreeSet<String>>);
+
+impl Declared {
+    fn note(&mut self, name: &str, reads: Reads) {
+        self.0.entry(name.to_string()).or_default().extend(reads.0);
+    }
+}
+
+impl<'a> Visit<'a> for Declared {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if let Some(name) = &function.id {
+            let mut reads = Reads::default();
+            reads.visit_function(function, flags);
+            self.note(name.name.as_str(), reads);
+        }
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let Some(name) = &class.id {
+            let mut reads = Reads::default();
+            reads.visit_class(class);
+            self.note(name.name.as_str(), reads);
+        }
+        walk::walk_class(self, class);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let Some(value) = &declarator.init {
+            for name in declarator.id.get_binding_identifiers() {
+                let mut reads = Reads::default();
+                reads.visit_expression(value);
+                self.note(name.name.as_str(), reads);
             }
         }
+        walk::walk_variable_declarator(self, declarator);
     }
-    let mut reads = Reads { name, found: false };
-    reads.visit_expression(value);
-    reads.found
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(name) = &assignment.left {
+            let mut reads = Reads::default();
+            reads.visit_expression(&assignment.right);
+            self.note(name.name.as_str(), reads);
+        }
+        walk::walk_assignment_expression(self, assignment);
+    }
 }
 
-#[derive(Default)]
-struct Objects {
-    found: BTreeSet<(String, String)>,
+struct Reader<'s> {
+    source: &'s str,
+    declared: BTreeMap<String, BTreeSet<String>>,
+    objects: ModuleObjects,
     /// The exported and the local name of what the file gives another name.
     other_names: Vec<(String, String)>,
 }
 
-impl Objects {
+impl Reader<'_> {
+    /// Whether `value` plainly has nothing to do with what the file calls
+    /// `name`: a literal or a function that does not lead to it, or the name of
+    /// such a function of the file.
+    fn is_another(&self, value: &Expression<'_>, name: &str) -> bool {
+        let value = value.get_inner_expression();
+        let is_plain = match value {
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => true,
+            Expression::Identifier(id) => self.declared.contains_key(id.name.as_str()),
+            _ => value.is_literal(),
+        };
+        if !is_plain {
+            return false;
+        }
+        let mut reads = Reads::default();
+        reads.visit_expression(value);
+        let mut open: Vec<String> = reads.0.into_iter().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(read) = open.pop() {
+            if read == name {
+                return false;
+            }
+            if let Some(further) = self.declared.get(&read)
+                && seen.insert(read)
+            {
+                open.extend(further.iter().cloned());
+            }
+        }
+        true
+    }
+
+    fn lines(&self, span: Span) -> RangeInclusive<usize> {
+        let line = |at: u32| {
+            let before = self.source.get(..at as usize).unwrap_or_default();
+            1 + before.matches('\n').count()
+        };
+        line(span.start)..=line(span.end)
+    }
+
+    fn note_key(&mut self, object: &str, name: &str, value: &Expression<'_>, stays: bool) {
+        let key = (object.to_string(), name.to_string());
+        if stays && self.is_another(value, name) {
+            let lines = self.lines(value.span());
+            self.objects.others.entry(key).or_default().push(lines);
+        } else {
+            self.objects.own.insert(key);
+        }
+    }
+
     fn note(&mut self, name: &str, value: &Expression<'_>) {
         match value.get_inner_expression() {
             Expression::ObjectExpression(object) => self.note_object(name, object),
             // `Object.freeze({ run })`
             Expression::CallExpression(call) => {
-                if let Some(Argument::ObjectExpression(object)) = call.arguments.first() {
+                if let [Argument::ObjectExpression(object)] = call.arguments.as_slice() {
                     self.note_object(name, object);
                 }
             }
@@ -226,18 +353,24 @@ impl Objects {
     }
 
     fn note_object(&mut self, name: &str, object: &ObjectExpression<'_>) {
-        for property in &object.properties {
+        let last_spread = object
+            .properties
+            .iter()
+            .rposition(ObjectPropertyKind::is_spread);
+        for (at, property) in object.properties.iter().enumerate() {
             if let ObjectPropertyKind::ObjectProperty(property) = property
                 && let Some(key) = property.key.static_name()
-                && reads_name(&property.value, &key)
             {
-                self.found.insert((name.to_string(), key.to_string()));
+                // `{ run: () => 2, ...api }`: the later one wins.
+                let stays = last_spread.is_none_or(|spread| spread < at)
+                    && property.kind == PropertyKind::Init;
+                self.note_key(name, &key, &property.value, stays);
             }
         }
     }
 }
 
-impl<'a> Visit<'a> for Objects {
+impl<'a> Visit<'a> for Reader<'_> {
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         if let (Some(name), Some(value)) = (declarator.id.get_identifier_name(), &declarator.init) {
             self.note(name.as_str(), value);
@@ -267,18 +400,23 @@ impl<'a> Visit<'a> for Objects {
         walk::walk_object_property(self, property);
     }
 
-    // `exports.api = { run }`
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
         match &assignment.left {
             AssignmentTarget::StaticMemberExpression(member) => {
-                // `api.run = run`
-                if let Expression::Identifier(object) = &member.object
-                    && reads_name(&assignment.right, member.property.name.as_str())
-                {
-                    self.found
-                        .insert((object.name.to_string(), member.property.name.to_string()));
+                let key = member.property.name.as_str();
+                // `api.run = run`, `exports.api.run = run`
+                let object = match &member.object {
+                    Expression::Identifier(object) => Some(object.name.as_str()),
+                    Expression::StaticMemberExpression(object) => {
+                        Some(object.property.name.as_str())
+                    }
+                    _ => None,
+                };
+                if let Some(object) = object {
+                    self.note_key(object, key, &assignment.right, true);
                 }
-                self.note(member.property.name.as_str(), &assignment.right);
+                // `exports.api = { run }`
+                self.note(key, &assignment.right);
             }
             AssignmentTarget::AssignmentTargetIdentifier(name) => {
                 self.note(name.name.as_str(), &assignment.right);
@@ -295,6 +433,11 @@ impl<'a> Visit<'a> for Objects {
                 self.other_names
                     .push(("default".to_string(), local.name.to_string()));
             }
+        }
+        if let ExportDefaultDeclarationKind::FunctionDeclaration(function) = &export.declaration
+            && let Some(body) = &function.body
+        {
+            self.note_returned("default", body);
         }
         walk::walk_export_default_declaration(self, export);
     }
