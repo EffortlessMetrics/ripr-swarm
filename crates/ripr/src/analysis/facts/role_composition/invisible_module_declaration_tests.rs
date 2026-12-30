@@ -221,8 +221,8 @@ fn unicode_path_mapped_x_rs_matches_reference() -> Result<(), String> {
     let stems = package_direct_src_stems(&index, &package_dir());
     let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir(), &stems);
     assert!(
-        scan.may_hide_declaration(Path::new("src/x.rs")),
-        "mod {stem} must still hide the path-mapped x.rs stem via literal mod x"
+        !scan.may_hide_declaration(Path::new("src/x.rs")),
+        "mod {stem} is a distinct identifier from path-mapped stem `x` under is_name_letter boundaries"
     );
     assert!(
         !scan.may_hide_declaration(Path::new("src/stray.rs")),
@@ -266,7 +266,10 @@ fn combining_mark_mod_mentions_short_and_full_stems() -> Result<(), String> {
     }
     let stems = package_direct_src_stems(&index, &package_dir());
     let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir(), &stems);
-    assert!(scan.may_hide_declaration(Path::new("src/x.rs")));
+    assert!(
+        !scan.may_hide_declaration(Path::new("src/x.rs")),
+        "combining-mark module name must not truncate to the shorter `x` stem"
+    );
     assert!(scan.may_hide_declaration(Path::new(&format!("src/{stem}.rs"))));
     let _ = fs::remove_dir_all(&root);
     Ok(())
