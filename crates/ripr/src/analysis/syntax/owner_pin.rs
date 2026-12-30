@@ -7107,9 +7107,6 @@ fn hands_exit_through_pointer(
     else {
         return false;
     };
-    if node_cfg_disabled(call.syntax(), test.syntax()) {
-        return false;
-    }
     let Some(arguments) = call.arg_list() else {
         return false;
     };
@@ -7118,7 +7115,9 @@ fn hands_exit_through_pointer(
     let hands_exiting = arguments.args().any(|argument| {
         pointer_argument_path(&argument).is_some_and(|spelled| exiting.contains(&spelled))
     });
-    if !hands_exiting {
+    // The attribute reading walks every enclosing node's children, so only a
+    // call that hands a helper over asks for it.
+    if !hands_exiting || node_cfg_disabled(call.syntax(), test.syntax()) {
         return false;
     }
     let root = test
@@ -11869,7 +11868,30 @@ struct ForEachTable {
 /// `?`, `break`, `continue`, `yield`, inner closure or process exit that
 /// could end the test (or the closure) after the first call or row. Macro
 /// arguments are token trees, so the exits are also matched as tokens.
+///
+/// Every assertion under a closure asks this about the same body, so the last
+/// answer is kept.
 fn body_runs_to_completion(body: &ast::Expr) -> bool {
+    thread_local! {
+        static LAST_BODY: std::cell::RefCell<Option<(SyntaxNode, bool)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let known = LAST_BODY.with(|last| {
+        last.borrow()
+            .as_ref()
+            .filter(|(read, _)| read == body.syntax())
+            .map(|(_, runs)| *runs)
+    });
+    known.unwrap_or_else(|| {
+        let runs = reads_no_early_end(body);
+        LAST_BODY.with(|last| last.replace(Some((body.syntax().clone(), runs))));
+        runs
+    })
+}
+
+fn reads_no_early_end(body: &ast::Expr) -> bool {
+    #[cfg(test)]
+    BODY_END_SCANS.with(|count| count.set(count.get() + 1));
     if body.syntax().descendants().any(|node| {
         matches!(
             node.kind(),
@@ -14164,6 +14186,14 @@ mod closure_invocation_tests;
 
 #[cfg(test)]
 mod closure_call_rows_tests;
+
+#[cfg(test)]
+thread_local! {
+    static BODY_END_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod long_test_tests;
 
 #[cfg(test)]
 mod for_each_table_tests;
