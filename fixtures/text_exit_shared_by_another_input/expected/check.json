@@ -48,14 +48,14 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach label: another_input", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: \"0sec\"", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)", "local flow reaches returned value: \"0sec\" (line 3)", "related test tests/label.rs:4 another_input uses weak exact value oracle: assert_eq!(label(3), \"0sec\");", "source assertion argument value \"0sec\" at line 5", "source function argument value minutes = 3 at line 5"],
+      "evidence_path": ["reach yes: Related tests appear to reach label: another_input", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: \"0sec\"", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)", "local flow reaches returned value: \"0sec\" (line 3)", "related test tests/label.rs:4 another_input uses weak exact value oracle: assert_eq!(label(1 + 2), \"0sec\");", "source assertion argument value \"0sec\" at line 5"],
       "flow_sinks": [
         {"kind":"return_value","text":"\"0sec\"","line":3}
       ],
       "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: \"0sec\"", "Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach label: another_input"],
       "missing": ["No strong discriminator was detected"],
       "assertion_texts": {
-        "5": "assert_eq!(label(3), \"0sec\");"
+        "5": "assert_eq!(label(1 + 2), \"0sec\");"
       },
       "activation": {
         "observed_values": [
@@ -63,11 +63,6 @@
             "line": 5,
             "value": "\"0sec\"",
             "context": "assertion_argument"
-          },
-          {
-            "line": 5,
-            "value": "minutes = 3",
-            "context": "function_argument"
           }
         ],
         "missing_discriminators": [
@@ -78,11 +73,6 @@
           "line": 5,
           "value": "\"0sec\"",
           "context": "assertion_argument"
-        },
-        {
-          "line": 5,
-          "value": "minutes = 3",
-          "context": "function_argument"
         }
       ],
       "missing_discriminators": [
@@ -95,7 +85,7 @@
           "line": 4,
           "oracle_strength": "weak",
           "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(label(3), \"0sec\");",
+          "oracle": "assert_eq!(label(1 + 2), \"0sec\");",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "observation_unconfirmed",
