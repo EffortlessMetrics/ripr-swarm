@@ -162,6 +162,8 @@ mod typescript_related_test_discovery;
 mod typescript_related_test_one_selection;
 #[path = "typescript_related_test_reports.rs"]
 mod typescript_related_test_reports;
+#[path = "typescript_render_credit.rs"]
+mod typescript_render_credit;
 #[path = "typescript_replaced_methods.rs"]
 mod typescript_replaced_methods;
 #[path = "typescript_replaced_owner_function.rs"]
@@ -192,6 +194,8 @@ mod typescript_tsconfig_alias_default;
 mod typescript_type_test_stems;
 #[path = "typescript_uninvoked_expect.rs"]
 mod typescript_uninvoked_expect;
+#[path = "typescript_unread_check.rs"]
+mod typescript_unread_check;
 #[path = "typescript_unrecognized_runner.rs"]
 mod typescript_unrecognized_runner;
 #[path = "typescript_vitest_match_object.rs"]
