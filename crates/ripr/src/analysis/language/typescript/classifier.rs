@@ -150,6 +150,7 @@ pub(crate) struct CreditFacts<'a> {
     pub(crate) mock_facts: &'a MockCallFacts,
     pub(crate) pin_facts: &'a PinFacts,
     pub(crate) push_facts: &'a super::push_argument_guard::PushArgumentFacts,
+    pub(crate) old_line_text: Option<&'a str>,
     /// The one field of a single-line returned object literal whose value
     /// changed, when the old line is known (RIPR-SPEC-0243 rule 17).
     pub(crate) changed_field: Option<&'a TypeScriptChangedField>,
@@ -287,12 +288,22 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         mock_facts,
         pin_facts,
         push_facts,
+        old_line_text,
         changed_field,
         changed_fields,
         unchanged_shorthand,
         changed_return,
         key_change,
     } = credits;
+    let inline_changed_field = (changed_field.is_none() && old_line_text.is_some())
+        .then(|| {
+            super::parameter_stored_field_witness::inline_object_field_change(
+                old_line_text,
+                line_text,
+            )
+        })
+        .flatten();
+    let witness_field = changed_field.or(inline_changed_field.as_ref());
     let owner_name = owner.name.as_str();
     let change_facts = super::exact_actual_guard::change_facts(line_text, changed_fields);
     // Apply the guard to effect families (SideEffect / CallDeletion) and value
@@ -617,6 +628,31 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                             )
                         })
                     },
+                )
+            {
+                return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
+            }
+            if let Some(field) = witness_field
+                && matches!(
+                    candidate.relation,
+                    TypeScriptRelationKind::DirectOwnerCall
+                        | TypeScriptRelationKind::ImportAliasOwnerCall
+                        | TypeScriptRelationKind::ImportedOwnerCall
+                )
+                && let Some(sink) = super::parameter_stored_field_witness::read_sink(
+                    owner,
+                    line_text,
+                    field,
+                    workspace_root,
+                )
+                && super::parameter_stored_field_witness::witnesses(
+                    candidate.test,
+                    assertion,
+                    &sink,
+                    field,
+                    owner,
+                    &owner_names,
+                    &namespace_receivers,
                 )
             {
                 return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
@@ -1675,7 +1711,7 @@ fn ts_masked_reads_changed_field_as_member(
 /// syntax (#14814 F1). Only a bracket whose contents are a bare identifier is
 /// rewritten; index expressions, computed keys and keys with spaces are left
 /// alone.
-fn ts_normalize_bracket_field_reads(text: &str) -> String {
+pub(super) fn ts_normalize_bracket_field_reads(text: &str) -> String {
     fn is_ident_char(ch: char) -> bool {
         crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'
     }
@@ -14219,6 +14255,7 @@ fn classify_resolved_owner_once(
                     mock_facts: &mock_facts,
                     pin_facts: &pin_facts,
                     push_facts: &push_facts,
+                    old_line_text,
                     changed_field: changed_field.as_ref(),
                     changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                     unchanged_shorthand,
@@ -14810,6 +14847,7 @@ fn classify_resolved_owner_once(
             mock_facts: &mock_facts,
             pin_facts: &pin_facts,
             push_facts: &push_facts,
+            old_line_text,
             changed_field: changed_field.as_ref(),
             changed_fields: changed_fields.as_deref().unwrap_or(&[]),
             unchanged_shorthand,
@@ -15615,6 +15653,7 @@ fn classify_resolved_owner_once(
                 mock_facts: &mock_facts,
                 pin_facts: &pin_facts,
                 push_facts: &push_facts,
+                old_line_text,
                 changed_field: changed_field.as_ref(),
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
@@ -21378,6 +21417,7 @@ struct Rule8LadderFacts<'a> {
     mock_facts: &'a MockCallFacts,
     pin_facts: &'a PinFacts,
     push_facts: &'a super::push_argument_guard::PushArgumentFacts,
+    old_line_text: Option<&'a str>,
     changed_field: Option<&'a TypeScriptChangedField>,
     changed_fields: &'a [TypeScriptChangedField],
     unchanged_shorthand: Option<&'a str>,
@@ -21410,6 +21450,7 @@ fn ts_rule8_mocked_changed_callee(
         mock_facts,
         pin_facts,
         push_facts,
+        old_line_text,
         changed_field,
         changed_fields,
         unchanged_shorthand,
@@ -21475,6 +21516,7 @@ fn ts_rule8_mocked_changed_callee(
                     mock_facts,
                     pin_facts,
                     push_facts,
+                    old_line_text,
                     changed_field,
                     changed_fields,
                     unchanged_shorthand,
