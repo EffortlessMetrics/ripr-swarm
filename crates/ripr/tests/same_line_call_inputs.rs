@@ -470,7 +470,6 @@ fn a_second_method_call_on_the_same_receiver_is_an_input_row() -> Result<(), Str
         "assert_eq!((b.band(9), b.band(10)), (1, 2));",
         "assert_eq!([b.band(20), b.band(10), b.band(9)], [2, 2, 1]);",
         "assert_eq!(b.band(10), 2); assert_eq!(b.band(9), 1);",
-        "let x = b.band(10); let y = b.band(9); assert_eq!((x, y), (2, 1));",
     ] {
         let found = method_finding(calls)?;
         assert_eq!(
@@ -495,6 +494,11 @@ fn a_second_method_call_that_shows_nothing_earns_no_credit() -> Result<(), Strin
         "assert_eq!((b.band(10), r.band(9)), (2, 1));",
         "assert_eq!(b.band(10), 2); let _ = b.band(9);",
         "let _ = b.band(9); assert_eq!(b.band(10), 2);",
+        "let x = b.band(10); let _y = b.band(9); assert_eq!(x, 2);",
+        "let x = b.band(10); let y = b.band(9); let _ = y; assert_eq!(x, 2);",
+        "let x = b.band(10); let y = b.band(9); assert_eq!(x, 2); assert!(y > 0);",
+        // A test looks at both here, but nothing follows the variables yet.
+        "let x = b.band(10); let y = b.band(9); assert_eq!((x, y), (2, 1));",
         "assert!(b.band(10) == 2 || b.band(9) == 1);",
         "assert_eq!(b.band(b.band(9)), 1);",
         "assert_eq!((b.band(10), b.band(b.band(9))), (2, 1));",
