@@ -11940,7 +11940,7 @@ impl FreeOwnerBinding<'_> {
         }
         if !globs.is_empty() {
             // An item of the module itself hides what every glob brings in.
-            if beside_owner && self.is_always_compiled(index, syntax) {
+            if beside_owner && self.is_always_compiled(index) {
                 return true;
             }
             let context = ScopeContext {

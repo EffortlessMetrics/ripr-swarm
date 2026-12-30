@@ -30,7 +30,7 @@ impl FreeOwnerBinding<'_> {
         let (_, conditional) = partition_name_uses(&scope.conditional_uses, self.name);
         conditional.is_empty()
             && !context.source.contains(AMBIGUITY_LINT)
-            && self.is_always_compiled(index, syntax)
+            && self.is_always_compiled(index)
             && globs.iter().any(|glob| {
                 self.glob_delivers_owner(glob, context, owner_inline, index, syntax)
                     && self.is_visible_through(glob, context, owner_inline, index, syntax)
@@ -38,10 +38,21 @@ impl FreeOwnerBinding<'_> {
     }
 
     /// Whether no `cfg` may leave the owner to another item of its name.
-    pub(super) fn is_always_compiled(&self, index: &RustIndex, syntax: &OwnerPinSyntax) -> bool {
-        syntax
-            .item_nesting(index, self.owner_file, self.name, self.owner_start_line)
-            .is_some_and(|nesting| !nesting.cfg_gated)
+    pub(super) fn is_always_compiled(&self, index: &RustIndex) -> bool {
+        let (file, line) = (self.owner_file, self.owner_start_line);
+        indexed_item_nesting(index, file, self.name, line, false).is_some_and(|nesting| {
+            // #17464: a gate every default `cargo test` build satisfies holds.
+            !nesting.cfg_gated
+                || index.files().get(file).is_some_and(|facts| {
+                    crate::analysis::diff::function_gates_hold_by_default(
+                        &facts.source,
+                        self.name,
+                        line,
+                        index.member_crates.features_possibly_enabled(file).as_ref(),
+                        index.member_crates.default_test_features(file).as_ref(),
+                    )
+                })
+        })
     }
 
     /// Whether the module that `glob` names shows the owner to the test: a
