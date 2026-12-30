@@ -120,6 +120,8 @@ struct Replaced {
 struct File<'a> {
     source: &'a str,
     imports: &'a [PythonImport],
+    /// The statements of the file.
+    module: &'a [Stmt],
     functions: Vec<Def<'a>>,
     classes: Vec<(&'a StmtClassDef, Vec<Def<'a>>)>,
 }
@@ -269,6 +271,7 @@ impl<'a> File<'a> {
         Self {
             source,
             imports,
+            module: statements,
             functions: definitions(statements, nearest_fixture::global_names(statements)),
             classes: statements
                 .iter()
@@ -512,7 +515,7 @@ impl<'a> File<'a> {
     /// does, `depth` helpers deep at most.
     fn skips(&self, def: &Def, within: Within<'a>, depth: usize) -> bool {
         let parameters = parameter_names(def.args);
-        body_skips_through(def.body, &parameters, self.imports, &|value| {
+        body_skips_through(def.body, &parameters, self.imports, self.module, &|value| {
             let (call, awaited) = match value {
                 Expr::Await(awaited) => (awaited.value.as_ref(), true),
                 other => (other, false),
