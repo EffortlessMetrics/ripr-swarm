@@ -8,6 +8,7 @@ use super::{
 use crate::analysis::facts::{FunctionSummary, OracleFact, TestFact};
 use crate::analysis::syntax::{LiteralRangeInputs, literal_range_inputs_at};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// How many calls of one assertion are read, from the first iteration on.
 /// Every one of them runs, so stopping early can only miss a credit.
@@ -82,7 +83,7 @@ pub(in crate::analysis) fn literal_range_operands_vary(
 
 /// The inputs of the literal-range loops around `assertion` when one of its
 /// operands (its message aside) reads a name that varies between iterations.
-fn varying_inputs(test: &TestFact, assertion: &OracleFact) -> Option<LiteralRangeInputs> {
+fn varying_inputs(test: &TestFact, assertion: &OracleFact) -> Option<Rc<LiteralRangeInputs>> {
     let line = assertion.line.checked_sub(test.start_line)?;
     let inputs = literal_range_inputs_at(&test.body, line)?;
     let varies = match equality_assertion_shape(&assertion.text) {
