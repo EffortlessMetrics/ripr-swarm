@@ -43,8 +43,8 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/predicate_oracle_disabled_mod_refused/input --diff <cwd>/fixtures/predicate_oracle_disabled_mod_refused/diff.patch --mode fast --at probe:src_lib.rs:predicate:574ee60a
   no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; safe test target; new test proposal blocked: package has no established tests/ layout; follow the Next step above, then rerun `ripr check`
 Write a test for it:
-  Inputs from the changed code: value = 11
-  ripr agent stub --root <cwd>/fixtures/predicate_oracle_disabled_mod_refused/input --at src/lib.rs:5 --kind predicate
+  Inputs from the changed code: value = 10
+  ripr agent stub --root <cwd>/fixtures/predicate_oracle_disabled_mod_refused/input --at src/lib.rs:5 --kind predicate --was '10 <= value'
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
