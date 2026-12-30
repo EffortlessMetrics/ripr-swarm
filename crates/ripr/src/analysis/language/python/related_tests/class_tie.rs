@@ -1,0 +1,101 @@
+//! Which tests have a tie to a changed method's class (#22984).
+//!
+//! A `.process(` call relates a test to every class with a `process` method.
+//! When the test's file names neither the owner's class nor its module, the
+//! call may run any of them. Such tests keep their relation, but a test with a
+//! tie is listed first, and when only an unrelated test file has one, the
+//! finding names that file.
+
+use super::{
+    PythonRelatedCandidate, imports_owner_class, imports_owner_module, is_dunder_name,
+    strongest_rank, test_may_reach_owner_class,
+};
+use crate::analysis::language::python::{PythonOwner, PythonTest, normalized_path};
+use crate::domain::OwnerKind;
+use std::collections::BTreeMap;
+
+/// The class of a method owner that a test reaches by a call on an instance.
+/// A dunder method is run by syntax and has its own relations.
+fn called_method_class(owner: &PythonOwner) -> Option<&str> {
+    if !matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    ) || is_dunder_name(&owner.name)
+    {
+        return None;
+    }
+    owner
+        .qualified_name
+        .rsplit_once('.')
+        .map(|(class, _)| class)
+}
+
+/// Whether the test's file, or a fixture it uses, names the class or its
+/// module. A fixture ripr did not read may build the class, so it counts.
+fn test_has_tie(test: &PythonTest, owner: &PythonOwner, class: &str) -> bool {
+    test.file == owner.file
+        || test_may_reach_owner_class(test, owner, class)
+        || test
+            .fixtures
+            .iter()
+            .any(|name| !test.fixture_defs.iter().any(|def| def.name == *name))
+        || test.fixture_defs.iter().any(|def| {
+            let mut view = test.clone();
+            view.body_text = def.body_text.clone();
+            view.imports = def.imports.clone();
+            test_may_reach_owner_class(&view, owner, class)
+        })
+}
+
+/// Among candidates of equal rank, lists the ones with a tie first. The order
+/// is kept otherwise.
+pub(super) fn list_tied_tests_first(
+    candidates: &mut [PythonRelatedCandidate<'_>],
+    owner: &PythonOwner,
+) {
+    let Some(class) = called_method_class(owner) else {
+        return;
+    };
+    let rank = |candidate: &PythonRelatedCandidate<'_>| {
+        (candidate.relation.rank(), strongest_rank(candidate.test))
+    };
+    for equal in candidates.chunk_by_mut(|left, right| rank(left) == rank(right)) {
+        if equal.len() > 1 {
+            equal.sort_by_cached_key(|candidate| !test_has_tie(candidate.test, owner, class));
+        }
+    }
+}
+
+/// The class and the test file that imports it, when no related test has a
+/// tie to the class. The file with the most tests is named.
+pub(in crate::analysis::language::python) fn unrelated_test_file_of_class<'a>(
+    owner: &'a PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+    all_tests: &[PythonTest],
+) -> Option<(&'a str, String)> {
+    let class = called_method_class(owner)?;
+    if candidates.is_empty()
+        || candidates
+            .iter()
+            .any(|candidate| test_has_tie(candidate.test, owner, class))
+    {
+        return None;
+    }
+    let top = class.split_once('.').map_or(class, |(top, _)| top);
+    let mut files: BTreeMap<String, usize> = BTreeMap::new();
+    for test in all_tests {
+        if test.imports.iter().any(|import| {
+            import.imported != "*"
+                && (imports_owner_class(import, owner, top)
+                    || (imports_owner_module(import, owner)
+                        && test.body_text.contains(&format!(".{top}"))))
+        }) {
+            *files.entry(normalized_path(&test.file)).or_default() += 1;
+        }
+    }
+    let most = files.values().copied().max()?;
+    files
+        .into_iter()
+        .find(|(_, count)| *count == most)
+        .map(|(file, _)| (class, file))
+}
