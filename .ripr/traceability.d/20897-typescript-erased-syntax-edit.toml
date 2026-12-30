@@ -1,0 +1,13 @@
+# Registers the erased expression syntax tests and fixture (#20897) under RIPR-SPEC-0027.
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::edits_of_erased_expression_syntax_emit_the_same_javascript",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::edits_that_reach_the_output_keep_their_probe",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::plain_javascript_is_never_read_this_way",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::a_line_with_another_change_beside_it_keeps_only_that_other_line",
+  "crates/ripr/src/analysis/language/typescript/erased_syntax_tests.rs::a_cast_line_of_a_longer_expression_and_crlf_are_read",
+]
+fixtures = [
+  "fixtures/typescript_erased_syntax_edit",
+]

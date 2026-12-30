@@ -573,7 +573,20 @@ parameter and return types are emitted as runtime metadata. Return types, parame
 markers, generic parameter lists, and `this` parameters are ignored. Type
 syntax inside an expression (`as`, `satisfies`, generic call arguments) and
 multi-line signature fragments are not compared this way and keep their probe,
-except as the next paragraph says.
+except as the next two paragraphs say.
+
+An edit of syntax the compiler erases inside an expression gets no finding
+either (#20897): a non-null `!`, `as T` (with `as const` and chains such as
+`as unknown as T`), `satisfies T`, `<T>x`, and explicit type arguments on
+calls, `new`, tagged templates, JSX elements and `extends`. Both versions of
+the file are parsed, that syntax is taken out of both trees and the trees are
+compared, so parentheses that no longer matter are equal while a change of
+precedence or value is not. When the whole file compares equal, no line of it
+is probed. Otherwise a line is dropped only when putting its old text back
+leaves the tree equal, and all such lines put back together do too; other
+changed lines keep their findings. Plain JavaScript files are never read this
+way, and a version that does not parse or a file with a decorator keeps every
+probe. Enum and namespace bodies are compared as written.
 
 The same holds for a line inside a type that is wrapped over several lines
 (`Omit<`, the key list, `>`), when the whole line belongs to an erased type both
