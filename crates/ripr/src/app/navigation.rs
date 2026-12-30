@@ -415,11 +415,11 @@ pub(crate) enum RepairRouteRefusal {
     PreviewPacketNotComplete {
         language: String,
         reason: String,
-        /// The observed TypeScript calls skip the changed input.
-        missed_input: bool,
         /// The blocker is a static limit raised from the changed production
         /// code, which no test change clears (#17693).
         production_side_limit: bool,
+        /// A source-backed TypeScript input to try before changing an assertion.
+        input_step: Option<&'static str>,
         /// The finding reads `static_unknown` with no structured static limit:
         /// its Next step says whether a test notices the change is not
         /// established and asks for a hand check, so the line must not ask for
@@ -604,14 +604,14 @@ impl RepairRouteRefusal {
             Self::PreviewPacketNotComplete {
                 language,
                 reason,
-                missed_input,
+                input_step,
                 exposure_not_established,
                 ..
             } => {
                 let action = if language == "Python" {
                     "follow the Safe next action above"
-                } else if *missed_input {
-                    "add the missing input described in the Next step above"
+                } else if let Some(step) = input_step {
+                    step
                 } else if *exposure_not_established {
                     "whether a test notices this change is not established, so check it by hand \
                      as the Next step above says before adding or strengthening a test"
