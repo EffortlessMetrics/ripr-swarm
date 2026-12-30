@@ -187,6 +187,35 @@ fn pilot_out_refuses_nested_links_and_other_spellings() -> Result<(), String> {
             None,
             "target/../target/ripr/pilot",
         ),
+        // Leads out of `target/ripr`, but its `..` climbs from a link.
+        (
+            "climb-from-target",
+            "target",
+            "repo",
+            None,
+            "target/ripr/../reports",
+        ),
+        (
+            "climb-from-tree",
+            "target/ripr",
+            "repo",
+            None,
+            "target/ripr/../reports",
+        ),
+        (
+            "climb-from-nested",
+            nested,
+            "repo",
+            None,
+            "target/ripr/pilot/nested/../../../reports",
+        ),
+        (
+            "enter-from-beside",
+            "target/ripr/pilot",
+            "repo",
+            None,
+            "src/../target/ripr/pilot",
+        ),
     ] {
         let fixture = pilot_fixture(label, Some(link))?;
         fs::create_dir_all(fixture.repo.join("crates/a")).map_err(|e| e.to_string())?;
@@ -203,7 +232,7 @@ fn pilot_out_refuses_nested_links_and_other_spellings() -> Result<(), String> {
             args.extend_from_slice(&["--root", root]);
         }
         let output = fixture.run_in(&fixture.base.join(cwd), &args)?;
-        if label == "dot-dot" {
+        if matches!(label, "dot-dot" | "climb-from-nested") {
             let stderr = String::from_utf8_lossy(&output.stderr);
             if output.status.success()
                 || !stderr.contains("contains a `..` component")
@@ -242,6 +271,12 @@ fn pilot_out_writes_nested_and_respelled_directories_without_links() -> Result<(
             "ok-member",
             "repo/crates/a",
             "../../target/ripr/pilot/nested",
+        ),
+        ("ok-climbs-out", "repo", "target/ripr/../reports"),
+        (
+            "ok-climbs-out-deeper",
+            "repo",
+            "target/ripr/pilot/new/../../../reports",
         ),
     ] {
         let fixture = pilot_fixture(label, None)?;

@@ -55,12 +55,17 @@ pub(crate) fn ensure_report_output_contained(root: &Path) -> Result<(), String> 
 /// `{root}/target/ripr` is judged as well, whether it is the default or a typed
 /// `--out`: ripr prints `ripr pilot --out <root>/target/ripr/pilot` itself
 /// (#9365). Every existing component of that directory must stay inside the
-/// workspace, and a `..` below the root is refused. Any other `--out` is the
-/// caller's own choice.
+/// workspace, and a `..` below the root is refused. A path that only starts
+/// under that tree and climbs out of it (`target/ripr/../reports`) is the
+/// caller's own choice like any other `--out`, unless a `..` in it climbs from
+/// a link, where the path leads somewhere else than it reads.
 pub(crate) fn ensure_pilot_output_contained(root: &Path, out_dir: &Path) -> Result<(), String> {
     ensure_default_output_contained_recovering(root, OutputRecovery::Pilot)?;
     if let Some((spelled_root, below_root)) = spelled_under_output_tree(root, out_dir) {
         pilot_report_output_refusal(root)?;
+        if leaves_output_tree_as_spelled(&spelled_root, &below_root) {
+            return Ok(());
+        }
         ensure_path_within_root(&spelled_root, &spelled_root.join(below_root), "ripr output")
             .map_err(|refusal| {
                 format!(
@@ -104,6 +109,29 @@ fn spelled_under_output_tree(
         (rest.starts_with(DEFAULT_OUTPUT_ROOT) || collapsed.starts_with(DEFAULT_OUTPUT_ROOT))
             .then(|| (prefix.to_path_buf(), rest.to_path_buf()))
     })
+}
+
+/// Whether `below_root` ends outside `target/ripr` once its `..` parts are
+/// taken, and none of them climbs from a link or a path that can't be read.
+fn leaves_output_tree_as_spelled(root: &Path, below_root: &Path) -> bool {
+    use std::path::Component;
+    let mut collapsed = std::path::PathBuf::new();
+    for part in below_root.components() {
+        if part != Component::ParentDir {
+            collapsed.push(part);
+            continue;
+        }
+        match std::fs::symlink_metadata(root.join(&collapsed)) {
+            Ok(entry) if entry.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+        if !collapsed.pop() {
+            return false;
+        }
+    }
+    !collapsed.starts_with(DEFAULT_OUTPUT_ROOT)
 }
 
 /// Why `ripr pilot` would refuse its default report directory, without writing.
