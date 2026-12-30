@@ -20,10 +20,11 @@ no body-local class.
 
 The test is related to the owner by a direct owner call, so the shadow rule
 withholds credit only when the body declares a class of the imported name. The
-finding reads `weakly_exposed`.
+finding reads `exposed`: the constructor lower-cases the scheme, the test expects
+`https`, and the old line gives `HTTPS`.
 
 ```expected-classes
-probe:src_url.ts:typescript_preview:c3882ec3 -> weakly_exposed
+probe:src_url.ts:typescript_preview:c3882ec3 -> exposed
 ```
 
 ## Must Not

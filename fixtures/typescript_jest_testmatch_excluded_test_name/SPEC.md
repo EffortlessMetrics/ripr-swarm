@@ -20,13 +20,13 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 
 `src/scripts/test.js` is read as production code because the readable Jest
 config excludes it, so its changed line is probed. The finding is
-`weakly_exposed` with `src/__tests__/script.test.js` as the related test,
+`exposed` with `src/__tests__/script.test.js` as the related test,
 the same verdict as the file renamed `cli.js`.
 
 ## Must Not
 
 - Report "no changed behavior" for an edit to a file Jest does not run as a
   test.
-- Promote the finding past `weakly_exposed`: the assertion does not observe
-  the changed condition directly.
+- Credit an assertion that both versions pass. This one expects no `--watch`,
+  which the new line adds.
 - Infer a runtime mutation result from static evidence.
