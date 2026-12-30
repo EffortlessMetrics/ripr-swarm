@@ -80,7 +80,13 @@ pub(super) fn doctest_calls_inherent_owner(
             let line = call.text.as_str();
             helper_transfer::mentions_only_as_receiver_call(line, &owner.name)
                 && !helper_transfer::test_call_is_shadowed(index, test, &owner.name, call.line)
-                && helper_transfer::receivers_are_entry_type(index, test, owner, line)
+                && helper_transfer::receivers_are_entry_type(
+                    index,
+                    test,
+                    owner,
+                    line,
+                    &super::super::owner_pin::OwnerPinSyntax::default(),
+                )
         })
         && example_imports_owner_type(index, owner, test, &type_name)
 }

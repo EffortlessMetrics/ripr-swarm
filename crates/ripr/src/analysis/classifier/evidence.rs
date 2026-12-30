@@ -2861,7 +2861,9 @@ impl ClassifiedProbeEvidence {
                         );
                         owner_reach
                             .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                            .assertion_reads_other_receiver_method(owner, test, assertion, &text)
+                            .assertion_reads_other_receiver_method(
+                                owner, test, assertion, &text, pin_syntax,
+                            )
                     })
                 },
                 closed_constant_call: &|test, assertion, path| {

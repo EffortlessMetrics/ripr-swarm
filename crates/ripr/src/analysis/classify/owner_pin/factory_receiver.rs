@@ -26,7 +26,7 @@
 //!   `Duration` from `use std::time::*`) types nothing.
 
 use super::type_binding::{
-    CrateAliases, Declaration, call_names_function, crate_aliases, crate_path_names_type,
+    CrateAliases, Declaration, PathUse, call_names_function, crate_aliases, crate_path_names_type,
     declaration_bound_in_scope, workspace_type_declaration,
 };
 use super::{
@@ -295,8 +295,23 @@ pub(in crate::analysis::classify) fn test_path_names_type(
     index: &RustIndex,
 ) -> bool {
     let syntax = &index.call_identity_memos.receiver_pin_syntax;
-    known_declaration(type_name, index)
-        .is_some_and(|declaration| crate_path_names_type(&declaration, krate, test, index, syntax))
+    known_declaration(type_name, index).is_some_and(|declaration| {
+        crate_path_names_type(&declaration, PathUse::Type, krate, test, index, syntax)
+    })
+}
+
+/// A value path can name a constant even when a record of the same
+/// name is in scope. Require the unit constructor at this exact path.
+pub(super) fn test_path_names_unit_struct(
+    krate: &str,
+    type_name: &str,
+    test: &TestSummary,
+    index: &RustIndex,
+) -> bool {
+    let syntax = &index.call_identity_memos.receiver_pin_syntax;
+    known_declaration(type_name, index).is_some_and(|declaration| {
+        crate_path_names_type(&declaration, PathUse::UnitValue, krate, test, index, syntax)
+    })
 }
 
 /// A file, a module stack in it and `krate::Type`.

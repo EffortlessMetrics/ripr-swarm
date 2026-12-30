@@ -1,0 +1,34 @@
+# Same-named methods preserve the exact receiver and test occurrence.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_qualified_local_unit_can_be_private",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_qualified_constant_is_not_a_same_named_record_constructor",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_method_on_a_qualified_unit_can_return_the_owner",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_local_module_can_shadow_the_library_of_a_unit_struct",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_body_local_type_can_own_the_constant_instead_of_the_library",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_binding_inside_the_assertion_can_shadow_a_library_unit",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_qualified_receiver_never_loses_its_outer_module",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_library_unit_keeps_its_path_across_trivia_and_raw_identifiers",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_sibling_block_cannot_bind_an_assertion_receiver",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::an_absolute_receiver_can_follow_an_expression_boundary",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_multiline_sibling_can_share_a_boundary_line_with_an_assertion",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_generic_operand_can_precede_an_absolute_receiver",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::same_line_tests_with_identical_assertions_keep_their_own_receivers",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_borrowed_receiver_counts_each_same_named_method_once",
+  "crates/ripr/src/analysis/classify/other_receiver_method/tests.rs::a_trait_method_on_the_rival_still_makes_dispatch_ambiguous",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer.rs",
+  "crates/ripr/src/analysis/classify/other_receiver_method.rs",
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/factory_receiver.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/type_binding.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_qualified_unit_other_receiver",
+  "fixtures/rust_qualified_constant_owner_receiver",
+]

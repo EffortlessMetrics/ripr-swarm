@@ -22,12 +22,18 @@
 
 use super::super::rust_index::{RustIndex, TestSummary};
 use super::helper_transfer::{impl_self_type, receiver_expression};
+use super::owner_pin::{OwnerPinSyntax, receiver_test_key};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact};
 use ra_ap_syntax::{
     AstNode,
     ast::{self, HasAttrs, HasName},
 };
+
+#[cfg(test)]
+std::thread_local! {
+    static METHOD_TYPE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Whether `assertion_text` reads only other types' same-named methods.
 /// `reaches_owner` answers whether a function name has a name path to the
@@ -48,6 +54,7 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     assertion: &OracleFact,
     assertion_text: &str,
     reaches_owner: &dyn Fn(&str) -> bool,
+    syntax: &OwnerPinSyntax,
 ) -> bool {
     if !matches!(owner.item.container, FunctionContainer::Inherent { .. }) {
         return false;
@@ -55,7 +62,15 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     let Some(owner_type) = impl_self_type(owner) else {
         return false;
     };
-    if assertion_calls_bind_other_type(index, test, owner, &owner_type, assertion, reaches_owner) {
+    if assertion_calls_bind_other_type(
+        index,
+        test,
+        owner,
+        &owner_type,
+        assertion,
+        reaches_owner,
+        syntax,
+    ) {
         return true;
     }
     let masked = mask_comments_and_strings(assertion_text);
@@ -84,7 +99,8 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         let Some(receiver) = receiver_expression(&masked, dot) else {
             return false;
         };
-        let Some(other) = other_type_method(index, test, owner, &owner_type, &receiver) else {
+        let Some(other) = other_type_method(index, test, owner, &owner_type, &receiver, syntax)
+        else {
             // #20159: a receiver the test wrote as a primitive number runs
             // that primitive's own method, which wins over any trait's.
             // The names are read in the test function, so the assertion
@@ -124,11 +140,53 @@ fn assertion_calls_bind_other_type(
     owner_type: &str,
     assertion: &OracleFact,
     reaches_owner: &dyn Fn(&str) -> bool,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let resolve = || {
+        assertion_calls_bind_other_type_uncached(
+            index,
+            test,
+            owner,
+            owner_type,
+            assertion,
+            reaches_owner,
+            syntax,
+        )
+    };
+    let Some(test_key) = receiver_test_key(index, test) else {
+        return resolve();
+    };
+    let bind_key = (
+        owner.id.0.to_string(),
+        test_key,
+        assertion.line,
+        assertion.text.clone(),
+    );
+    if let Some(known) = syntax.other_receiver_bind_other.borrow().get(&bind_key) {
+        return *known;
+    }
+    let verdict = resolve();
+    syntax
+        .other_receiver_bind_other
+        .borrow_mut()
+        .insert(bind_key, verdict);
+    verdict
+}
+
+fn assertion_calls_bind_other_type_uncached(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    owner_type: &str,
+    assertion: &OracleFact,
+    reaches_owner: &dyn Fn(&str) -> bool,
+    syntax: &OwnerPinSyntax,
 ) -> bool {
     let masked = mask_comments_and_strings(&assertion.text);
     let name = owner.name.as_str();
     let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
     let mut calls = 0usize;
+    let mut single_receiver = None::<String>;
     for (at, _) in masked.match_indices(name) {
         if masked[..at].chars().next_back().is_some_and(is_word)
             || masked[at + name.len()..]
@@ -138,38 +196,116 @@ fn assertion_calls_bind_other_type(
         {
             continue;
         }
-        if !masked[..at].trim_end().ends_with('.')
-            || !masked[at + name.len()..].trim_start().starts_with('(')
-        {
+        let before = masked[..at].trim_end();
+        let Some(dot) = before.strip_suffix('.').map(str::len) else {
+            return false;
+        };
+        if !masked[at + name.len()..].trim_start().starts_with('(') {
             return false;
         }
         calls += 1;
+        if calls == 1 {
+            single_receiver = receiver_expression(&masked, dot);
+        } else {
+            single_receiver = None;
+        }
     }
     if calls == 0 {
         return false;
     }
     let functions = index.functions();
-    index
-        .call_identity_memos
-        .function_positions_named(index, &owner.name)
-        .iter()
-        .filter_map(|&position| functions.get(position))
-        .filter(|candidate| {
-            candidate.id != owner.id
-                && candidate.item.has_self_param
-                && matches!(candidate.item.container, FunctionContainer::Inherent { .. })
+    let positions_by_type = inherent_other_type_positions_by_type(syntax, owner, index);
+    let candidate_admits = |candidate: &FunctionSummary| {
+        impl_self_type(candidate).is_some_and(|candidate_type| {
+            candidate_type != owner_type
+                && sole_method_of_type(index, candidate, &candidate_type, syntax)
+                && !method_may_run_owner(candidate, name, reaches_owner)
+                && super::owner_pin::workspace_type_name_count(&candidate_type, index) == 1
+                && assertion_inherent_owner_calls_resolve_memo(
+                    syntax, test, assertion, candidate, index,
+                )
         })
-        .any(|candidate| {
-            impl_self_type(candidate).is_some_and(|candidate_type| {
-                candidate_type != owner_type
-                    && sole_method_of_type(index, candidate, &candidate_type)
-                    && !method_may_run_owner(candidate, name, reaches_owner)
-                    && super::owner_pin::workspace_type_name_count(&candidate_type, index) == 1
-                    && super::related_tests::assertion_inherent_owner_calls_resolve(
-                        test, assertion, candidate, index,
-                    )
-            })
-        })
+    };
+    let owner_scope = super::owner_pin::OwnerScope::new(&owner.name, owner.start_line, &owner.file);
+    if calls == 1
+        && let Some(receiver) = single_receiver.as_deref()
+        && let Some(type_name) =
+            super::owner_pin::test_receiver_named_type(test, receiver, owner_scope, index, syntax)
+    {
+        if type_name == owner_type {
+            return false;
+        }
+        if let Some(&position) = positions_by_type.get(&type_name)
+            && let Some(candidate) = functions.get(position)
+        {
+            return candidate_admits(candidate);
+        }
+    }
+    positions_by_type
+        .values()
+        .any(|&position| functions.get(position).is_some_and(candidate_admits))
+}
+
+fn inherent_other_type_positions_by_type(
+    syntax: &OwnerPinSyntax,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> std::sync::Arc<std::collections::BTreeMap<String, usize>> {
+    let key = (owner.id.0.to_string(), owner.name.clone());
+    syntax.inherent_candidates_by_type.get_or_build(&key, || {
+        let functions = index.functions();
+        let mut map = std::collections::BTreeMap::new();
+        for &position in index
+            .call_identity_memos
+            .function_positions_named(index, &owner.name)
+        {
+            let Some(candidate) = functions.get(position) else {
+                continue;
+            };
+            if candidate.id == owner.id
+                || !candidate.item.has_self_param
+                || !matches!(candidate.item.container, FunctionContainer::Inherent { .. })
+            {
+                continue;
+            }
+            if let Some(type_name) = impl_self_type(candidate) {
+                map.entry(type_name).or_insert(position);
+            }
+        }
+        map
+    })
+}
+
+fn assertion_inherent_owner_calls_resolve_memo(
+    syntax: &OwnerPinSyntax,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    candidate: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let resolve = || {
+        super::related_tests::assertion_inherent_owner_calls_resolve(
+            test, assertion, candidate, index, syntax,
+        )
+    };
+    let Some(test_key) = receiver_test_key(index, test) else {
+        return resolve();
+    };
+    let key = (
+        candidate.id.0.to_string(),
+        test_key,
+        assertion.line,
+        assertion.text.clone(),
+    );
+    if let Some(known) = syntax.inherent_owner_calls_resolve.borrow().get(&key) {
+        return *known;
+    }
+    let verdict = resolve();
+    syntax
+        .inherent_owner_calls_resolve
+        .borrow_mut()
+        .insert(key, verdict);
+    verdict
 }
 
 /// The one inherent method named like the owner on the workspace type the
@@ -181,35 +317,40 @@ fn other_type_method<'a>(
     owner: &FunctionSummary,
     owner_type: &str,
     receiver: &str,
+    syntax: &OwnerPinSyntax,
 ) -> Option<&'a FunctionSummary> {
     let functions = index.functions();
-    let mut candidates = index
-        .call_identity_memos
-        .function_positions_named(index, &owner.name)
-        .iter()
-        .filter_map(|&position| functions.get(position))
-        .filter(|function| {
-            function.id != owner.id
-                && function.item.has_self_param
-                && matches!(function.item.container, FunctionContainer::Inherent { .. })
-        });
-    candidates.find(|candidate| {
-        let Some(candidate_type) = impl_self_type(candidate) else {
-            return false;
-        };
-        if candidate_type == owner_type {
-            return false;
+    let positions_by_type = inherent_other_type_positions_by_type(syntax, owner, index);
+    let owner_scope = super::owner_pin::OwnerScope::new(&owner.name, owner.start_line, &owner.file);
+    if let Some(resolved) =
+        super::owner_pin::test_receiver_named_type(test, receiver, owner_scope, index, syntax)
+    {
+        if resolved == owner_type {
+            return None;
         }
-        // The receiver reader resolves the name as the candidate's scope
-        // sees it and refuses a foreign, renamed, aliased or ambiguous type.
+        return positions_by_type
+            .get(&resolved)
+            .and_then(|&position| functions.get(position))
+            .and_then(|candidate| {
+                sole_method_of_type(index, candidate, &resolved, syntax).then_some(candidate)
+            });
+    }
+    positions_by_type.values().find_map(|&position| {
+        let candidate = functions.get(position)?;
+        let candidate_type = impl_self_type(candidate)?;
+        if candidate_type == owner_type {
+            return None;
+        }
         let scope = super::owner_pin::OwnerScope::new(
             &candidate.name,
             candidate.start_line,
             &candidate.file,
         );
-        super::owner_pin::test_receiver_named_type(test, receiver, scope, index)
-            .is_some_and(|named| named == candidate_type)
-            && sole_method_of_type(index, candidate, &candidate_type)
+        super::owner_pin::test_receiver_named_type(test, receiver, scope, index, syntax)
+            .filter(|named| named == &candidate_type)
+            .and_then(|_| {
+                sole_method_of_type(index, candidate, &candidate_type, syntax).then_some(candidate)
+            })
     })
 }
 
@@ -593,16 +734,30 @@ fn reads_only_numbers(lets: &SoleLets, text: &str, name: &str, result_locals: bo
 
 /// Whether `candidate` is the only function named like it in an `impl` of
 /// `type_name`, inherent or trait: a second one makes the dispatch unread.
-fn sole_method_of_type(index: &RustIndex, candidate: &FunctionSummary, type_name: &str) -> bool {
-    let functions = index.functions();
-    index
-        .call_identity_memos
-        .function_positions_named(index, &candidate.name)
-        .iter()
-        .filter_map(|&position| functions.get(position))
-        .filter(|function| impl_self_type(function).as_deref() == Some(type_name))
-        .count()
-        == 1
+fn sole_method_of_type(
+    index: &RustIndex,
+    candidate: &FunctionSummary,
+    type_name: &str,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let counts = syntax.method_type_counts.get_or_build(&candidate.name, || {
+        let functions = index.functions();
+        let mut counts = std::collections::BTreeMap::new();
+        for function in index
+            .call_identity_memos
+            .function_positions_named(index, &candidate.name)
+            .iter()
+            .filter_map(|&position| functions.get(position))
+        {
+            #[cfg(test)]
+            METHOD_TYPE_VISITS.with(|visits| visits.set(visits.get() + 1));
+            if let Some(name) = impl_self_type(function) {
+                *counts.entry(name).or_default() += 1;
+            }
+        }
+        counts
+    });
+    counts.get(type_name) == Some(&1)
 }
 
 /// Whether the body of `method` calls the owner's name again or any function
@@ -623,3 +778,6 @@ fn method_may_run_owner(
             .iter()
             .any(|called| called == owner_name || reaches_owner(called))
 }
+
+#[cfg(test)]
+mod tests;

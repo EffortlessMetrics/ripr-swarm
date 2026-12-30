@@ -113,6 +113,7 @@ fn an_assertion_on_another_types_same_named_method_is_not_credited() -> Result<(
         // constructor, with no import of the type names.
         "    let m = chan::Meta::new(1);\n    let f = chan::Flag::new(1);\n    let _ = m.discount(100);\n    assert_eq!(f.discount(100), 100);\n",
         "    let m = chan::Meta::new(1);\n    let _ = m.discount(100);\n    assert_eq!(chan::Flag::new(1).discount(100), 100);\n",
+        "    let m = Meta::new(1);\n    let f = Flag::new(1);\n    m.discount(5);\n    assert_eq!((&f).discount(100), 100);\n",
     ] {
         assert_ne!(
             class_with(body)?,

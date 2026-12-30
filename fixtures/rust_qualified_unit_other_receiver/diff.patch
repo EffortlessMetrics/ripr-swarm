@@ -1,0 +1,13 @@
+diff --git a/src/target.rs b/src/target.rs
+index 6621c13..eab9e16 100644
+--- a/src/target.rs
++++ b/src/target.rs
+@@ -2,7 +2,7 @@ pub struct T;
+ impl T {
+     pub fn new() -> Self { T }
+     pub fn read(&self, a: u64) -> u64 {
+-        if a > 0 {
++        if a > 1 {
+             3
+         } else {
+             4

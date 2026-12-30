@@ -463,7 +463,15 @@ fn test_calls_are_the_owners(
             rivals.all(|rival| !rival.impl_context.may_be_target_of_type_path(self_type))
                 && (path_qualified_call_types(&test.body, &owner.name)
                     .is_some_and(|types| types.iter().all(|spelled| spelled == self_type))
-                    || calls.all(|call| receivers_are_entry_type(index, test, owner, &call.text)))
+                    || calls.all(|call| {
+                        receivers_are_entry_type(
+                            index,
+                            test,
+                            owner,
+                            &call.text,
+                            &crate::analysis::classify::OwnerPinSyntax::default(),
+                        )
+                    }))
         }
     }
 }

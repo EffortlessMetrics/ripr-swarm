@@ -45,7 +45,7 @@ use crate::analysis::facts::cfg_predicates::{
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
     AstNode, Edition, SyntaxKind, SyntaxNode,
-    ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility},
+    ast::{self, HasAttrs, HasGenericParams, HasModuleItem, HasName, HasVisibility},
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -65,6 +65,8 @@ enum Kind {
 #[derive(Debug)]
 pub(super) struct Declaration {
     kind: Kind,
+    /// A path to this type also names its unit constructor in value position.
+    unit_struct: bool,
     name: String,
     file: PathBuf,
     modules: Vec<String>,
@@ -138,6 +140,11 @@ pub(super) fn workspace_type_declaration(name: &str, index: &RustIndex) -> Optio
             }
             Some(Declaration {
                 kind: Kind::Type,
+                unit_struct: ast::Struct::cast(node.clone()).is_some_and(|item| {
+                    item.field_list().is_none()
+                        && item.semicolon_token().is_some()
+                        && item.generic_param_list().is_none()
+                }),
                 name: name.to_string(),
                 file: file.clone(),
                 modules: enclosing_modules(&node)?,
@@ -237,19 +244,30 @@ fn crate_name_is_an_alias(krate: &str, library: &Path, index: &RustIndex) -> boo
             .is_some_and(|files| files.iter().any(|(file, own)| !own || file != library))
 }
 
+/// In value position, only a unit struct name supplies a constructor value.
+pub(super) enum PathUse {
+    Type,
+    UnitValue,
+}
+
 /// Whether the path `krate::Type`, spelled in a body of `test`, means the
-/// declaration through the library named `krate`.
+/// declaration. Unit values can also be spelled relative to the test.
 ///
 /// An expression looks the crate's name up in the test's module before the
 /// crates it links, so an import, an item, or a glob that may supply another
 /// `krate` refuses. So does an `extern crate` that gives the name to another.
 pub(super) fn crate_path_names_type(
     declaration: &Declaration,
+    usage: PathUse,
     krate: &str,
     test: &TestSummary,
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
 ) -> bool {
+    let unit = matches!(usage, PathUse::UnitValue);
+    if unit && !declaration.unit_struct {
+        return false;
+    }
     let read = || {
         if index.doctest_source(test).is_some() || !krate.is_ascii() {
             return None;
@@ -265,14 +283,24 @@ pub(super) fn crate_path_names_type(
             syntax,
             strict: true,
         };
+        // These keywords always name the current module or an ancestor.
+        // Private items are visible here. Keep this answer out of the
+        // library-path memo, whose callers require a public export.
+        if unit && matches!(krate, "crate" | "self" | "super") {
+            return Some(walk.module_reads_crate_path(krate).is_some());
+        }
         let key = (
             test.file.clone(),
             around.modules.clone(),
             format!("{krate}::{}", declaration.name),
         );
+        if unit && let Some(name) = krate.strip_prefix("::") {
+            return Some(known_crate_path(index, key, || walk.absolute_unit(name)));
+        }
         Some(
-            known_crate_path(index, key, || walk.module_reads_crate_path(krate).is_some())
-                && walk.body_leaves_alone(krate, test),
+            known_crate_path(index, key, || {
+                walk.module_reads_crate_path(krate) == Some(Visible::Everywhere)
+            }) && walk.body_leaves_alone(krate, test, unit),
         )
     };
     read().unwrap_or(false)
@@ -304,6 +332,7 @@ fn call_target_visibility(
         syntax.item_nesting(index, &function.file, &function.name, function.start_line)?;
     let mut declaration = Declaration {
         kind: Kind::Function,
+        unit_struct: false,
         name: strip_raw(&function.name).to_string(),
         file: function.file.clone(),
         modules: nesting.modules,
@@ -439,9 +468,37 @@ impl NameWalk<'_> {
         (!head_bound).then(|| Some(import.clone()))
     }
 
+    /// Since Rust 2018, `::p::Unit` looks up `p` in the extern prelude.
+    /// The test's local modules and imports cannot supply that name.
+    fn absolute_unit(self, name: &str) -> bool {
+        let crates = &self.index.member_crates;
+        let root = composed_root(&self.declaration.file, self.index);
+        if !self.crate_root_is_known()
+            || crates.use_paths_start_at_the_root(self.from.file)
+            || root == composed_root(self.from.file, self.index)
+            || crates.library_links_to_no_target(&root)
+            || crate_name_is_an_alias(name, &root, self.index)
+        {
+            return false;
+        }
+        let linked = if crates.has_manifest_root() {
+            crates
+                .test_import_names(self.from.file, &root, false)
+                .iter()
+                .any(|krate| krate == name)
+        } else {
+            self.index.package_names.contains(name)
+        };
+        let library = Place {
+            file: &root,
+            modules: &[],
+        };
+        linked && self.visibility_in(library, HOPS) == Some(Visible::Everywhere)
+    }
+
     /// `Some` when `krate::Type` in the spelling module, outside of any body, is
     /// the declaration.
-    fn module_reads_crate_path(self, krate: &str) -> Option<()> {
+    fn module_reads_crate_path(self, krate: &str) -> Option<Visible> {
         let context = ScopeContext {
             file: self.from.file,
             source: self
@@ -466,13 +523,13 @@ impl NameWalk<'_> {
             file: &file,
             modules: &modules,
         };
-        (self.visibility_in(library, HOPS)? == Visible::Everywhere).then_some(())
+        self.visibility_in(library, HOPS)
     }
 
     /// Whether nothing in the test's own body may bind the module name `name`:
-    /// no glob import, no module or crate item, no import of it, and no macro
-    /// that takes the place of an item.
-    fn body_leaves_alone(self, name: &str, test: &TestSummary) -> bool {
+    /// no glob import, module or crate item, or import of it. In value
+    /// position a local type may also supply an associated constant.
+    fn body_leaves_alone(self, name: &str, test: &TestSummary, unit: bool) -> bool {
         let Some(items) = self.module_items(self.from) else {
             return false;
         };
@@ -498,13 +555,70 @@ impl NameWalk<'_> {
                     || may_be_rewritten(&item)
                     || import_is_unread(&ast::Item::Use(item));
             }
-            ast::Module::can_cast(node.kind())
-                || ast::ExternCrate::can_cast(node.kind())
-                || (ast::MacroCall::can_cast(node.kind())
-                    && contains_as_whole_word(
-                        &mask_comments_and_strings(&node.text().to_string()),
-                        "use",
-                    ))
+            match ast::Item::cast(node) {
+                Some(ast::Item::Module(_) | ast::Item::ExternCrate(_)) => true,
+                Some(ast::Item::MacroCall(call)) if unit => {
+                    macro_may_bind_root(&call, name, &self.declaration.name)
+                }
+                Some(ast::Item::MacroCall(call)) => contains_as_whole_word(
+                    &mask_comments_and_strings(&call.syntax().text().to_string()),
+                    "use",
+                ),
+                Some(item) => {
+                    unit && type_binds_root(&item, name)
+                        && item.syntax().parent().is_none_or(|scope| {
+                            scope_reads_path(&scope, name, &self.declaration.name)
+                                && !self.independent_block(&scope, test)
+                        })
+                }
+                None => false,
+            }
+        })
+    }
+
+    /// A standalone block with no assertion or outward transfer cannot
+    /// bind a later receiver. Its locals stay in the block, whether dropped,
+    /// borrowed or named. Keep initializers, arguments and ambiguous flow.
+    fn independent_block(self, scope: &SyntaxNode, test: &TestSummary) -> bool {
+        let Some(block) = scope.parent().and_then(ast::BlockExpr::cast) else {
+            return false;
+        };
+        if !block
+            .syntax()
+            .parent()
+            .is_some_and(|node| ast::ExprStmt::can_cast(node.kind()))
+        {
+            return false;
+        }
+        let Some(source) = self.index.source_syntax.get(self.index, &test.file) else {
+            return false;
+        };
+        let span = scope.text_range();
+        let start = source.line(span.start());
+        let end = source.line(span.end());
+        // A statement outside the block can share either boundary line.
+        // Check the spelling inside the braces on those lines only.
+        !test.assertions.iter().any(|oracle| {
+            (start..=end).contains(&oracle.line)
+                && ((start < oracle.line && oracle.line < end)
+                    || oracle.text.lines().next().is_none_or(|first| {
+                        scope
+                            .text()
+                            .to_string()
+                            .contains(first.trim().trim_end_matches(';'))
+                    }))
+        }) && !scope.descendants().any(|node| {
+            ast::MacroCall::can_cast(node.kind())
+                || ast::ReturnExpr::can_cast(node.kind())
+                || ast::BreakExpr::can_cast(node.kind())
+                || ast::YieldExpr::can_cast(node.kind())
+                || ast::TryExpr::can_cast(node.kind())
+                || ast::BinExpr::cast(node).is_some_and(|expr| {
+                    matches!(
+                        expr.op_kind(),
+                        Some(ast::BinaryOp::Assignment { .. }) | None
+                    )
+                })
         })
     }
 
@@ -582,13 +696,8 @@ impl NameWalk<'_> {
                         && contains_as_whole_word(&item.syntax().text().to_string(), name)
                 }
                 ast::Item::Module(item) => named(item.name()) || may_be_rewritten(item),
-                ast::Item::Struct(item) => named(item.name()),
-                ast::Item::Enum(item) => named(item.name()),
-                ast::Item::Union(item) => named(item.name()),
-                ast::Item::Trait(item) => named(item.name()),
-                ast::Item::TypeAlias(item) => named(item.name()),
                 ast::Item::Use(_) => import_is_unread(item) || import_may_be_rewritten(item),
-                _ => false,
+                _ => type_binds_root(item, name),
             });
             let scopes = self.syntax.file_scopes(self.index, place.file)?;
             let scope = scopes.scope_with_stack(place.modules)?;
@@ -1127,6 +1236,78 @@ fn binds_module(uses: &[UsePath], name: &str) -> bool {
             .unwrap_or(path);
         strip_raw(bound.trim()) == name && strip_raw(path.trim()) != name
     })
+}
+
+/// In `p::FLAG`, a local type can supply an associated constant.
+fn type_binds_root(item: &ast::Item, name: &str) -> bool {
+    let ident = match item {
+        ast::Item::Struct(item) => item.name(),
+        ast::Item::Enum(item) => item.name(),
+        ast::Item::Union(item) => item.name(),
+        ast::Item::Trait(item) => item.name(),
+        ast::Item::TypeAlias(item) => item.name(),
+        _ => None,
+    };
+    ident.is_some_and(|it| strip_raw(it.text()) == name)
+}
+
+/// A declaration in a sibling block cannot shadow a path outside that
+/// block. Only look for a complete relative path when the declaration
+/// matches. Neither `::p::FLAG` nor `p::OTHER` reads a local `p::FLAG`.
+fn scope_reads_path(scope: &SyntaxNode, name: &str, leaf: &str) -> bool {
+    let mut colons = 0;
+    let mut after_root = false;
+    scope
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .any(|token| {
+            let word = token.text();
+            // A token tree can keep the two colons as separate tokens.
+            if matches!(word, ":" | "::") {
+                colons += word.len();
+                return false;
+            }
+            let found = after_root && colons == 2 && strip_raw(word) == leaf;
+            after_root = colons < 2 && strip_raw(word) == name;
+            colons = 0;
+            found
+        })
+}
+
+/// A block in an assertion macro is a token tree, not a parsed item list.
+/// Ignore comments and strings, and keep unrelated declarations harmless.
+fn macro_may_bind_root(call: &ast::MacroCall, name: &str, leaf: &str) -> bool {
+    // A discarded stringify! input contributes only token text.
+    if call
+        .path()
+        .and_then(|path| path.as_single_name_ref())
+        .is_some_and(|it| it.text() == "stringify")
+        && call
+            .syntax()
+            .parent()
+            .and_then(|expr| expr.parent())
+            .and_then(ast::LetStmt::cast)
+            .is_some_and(|binding| matches!(binding.pat(), Some(ast::Pat::WildcardPat(_))))
+    {
+        return false;
+    }
+    let mut declaration = false;
+    call.syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .any(|token| {
+            let word = token.text();
+            let binds = word == "use"
+                || (declaration
+                    && strip_raw(word) == name
+                    && token
+                        .parent()
+                        .is_none_or(|scope| scope_reads_path(&scope, name, leaf)));
+            declaration = matches!(word, "mod" | "struct" | "enum" | "union" | "trait" | "type");
+            binds
+        })
 }
 
 fn root_of(node: &SyntaxNode) -> SyntaxNode {

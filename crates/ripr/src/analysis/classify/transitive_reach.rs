@@ -1845,6 +1845,7 @@ impl OwnerReach<'_, '_> {
         test: &TestFact,
         assertion: &OracleFact,
         assertion_text: &str,
+        syntax: &super::OwnerPinSyntax,
     ) -> bool {
         if self.dispatch.implicit_dispatch || self.dispatch.path_untraced {
             return false;
@@ -1859,6 +1860,7 @@ impl OwnerReach<'_, '_> {
             assertion,
             assertion_text,
             &|name| self.reaching.contains(name) || closure.contains(name),
+            syntax,
         )
     }
 
@@ -1884,7 +1886,11 @@ impl OwnerReach<'_, '_> {
             }
             FunctionContainer::Inherent { .. } => {
                 super::related_tests::assertion_inherent_owner_calls_resolve(
-                    test, assertion, candidate, self.index,
+                    test,
+                    assertion,
+                    candidate,
+                    self.index,
+                    &self.index.call_identity_memos.receiver_pin_syntax,
                 )
             }
             _ => false,

@@ -61,6 +61,7 @@ fn calls_through_typed_value(
         let_bindings: caller.let_bindings.clone(),
         generated: None,
     };
+    let syntax = super::super::owner_pin::OwnerPinSyntax::default();
     caller
         .calls
         .iter()
@@ -73,7 +74,8 @@ fn calls_through_typed_value(
                     &as_test_fact,
                     owner,
                     &call.text,
-                    super::super::owner_pin::helper_receiver_named_type,
+                    &syntax,
+                    true,
                     true,
                 )
         })
