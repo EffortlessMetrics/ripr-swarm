@@ -893,7 +893,12 @@ and single-platform CI was the root cause enabling both.
   institutionalize the #2337 drift it exists to catch. There is one required
   `cargo xtask` step, `windows-advisory-summary`, which validates the two run
   logs and their captured exit statuses; it is evidence validation, not a test
-  gate, and it fails the job when the evidence is missing or unusable.
+  gate, and it fails the job when the evidence is missing or unusable. It also
+  compares the failures with `policy/windows-known-failures.txt` (#19665): a
+  test that failed in both runs and is not on the list fails the job, and so
+  does a listed test that passed in both or that neither run started. The job
+  still gates no merge. Run a new failure down first; list it only with the
+  issue that owns the repair.
 - **Case-insensitive host controls (#18027).** Linux CI runs on a
   case-sensitive filesystem. There the Python control
   `python_case_variant_sibling` still passes if the analyzer probes the disk

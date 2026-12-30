@@ -30,7 +30,9 @@
 //!
 //! # Missing evidence is a failure, not a pass
 //!
-//! Test failures are advisory: the lane does not gate merges on them. Failure to
+//! Known test failures are advisory, and the lane gates no merge. With
+//! `--known-failures` a repeated failure that the checked-in list does not name
+//! fails the command, and so does an entry that passed twice. Failure to
 //! *produce trustworthy evidence* is different, and this command exits non-zero
 //! for it — a missing log, a missing exit status, an unreadable file, or a zero
 //! exit status over a log that does not show a test run ([`RunState::
@@ -55,6 +57,8 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::windows_advisory_run::is_runner_diagnostic_line;
+
+mod known_failures;
 
 /// One named native-Windows control for a release seam (#3922).
 pub(crate) struct SeamControl {
@@ -407,6 +411,8 @@ struct Inputs {
     /// the unsplit workspace run would start, and that build's captured exit
     /// status (`--expected-targets <log> <status>`).
     expected_targets: Option<(String, String)>,
+    /// The checked-in list the night's failures are compared with.
+    known_failures: Option<String>,
 }
 
 /// Parse the argument list exhaustively.
@@ -423,6 +429,7 @@ fn parse_inputs(args: &[String]) -> Result<Inputs, String> {
     let mut run1_parts: Vec<(String, String)> = Vec::new();
     let mut run2_parts: Vec<(String, String)> = Vec::new();
     let mut expected_targets: Option<(String, String)> = None;
+    let mut known_failures: Option<String> = None;
 
     fn path_value(args: &[String], index: usize, flag: &str) -> Result<String, String> {
         let value = args
@@ -472,9 +479,10 @@ fn parse_inputs(args: &[String]) -> Result<Inputs, String> {
             "--run1-status" => &mut run1_status,
             "--run2" => &mut run2_log,
             "--run2-status" => &mut run2_status,
+            "--known-failures" => &mut known_failures,
             other => {
                 return Err(format!(
-                    "windows-advisory-summary got unexpected argument {other:?}; expected only --run1, --run1-status, --run2, --run2-status, --run1-part, --run2-part, --expected-targets"
+                    "windows-advisory-summary got unexpected argument {other:?}; expected only --run1, --run1-status, --run2, --run2-status, --run1-part, --run2-part, --expected-targets, --known-failures"
                 ));
             }
         };
@@ -523,6 +531,7 @@ fn parse_inputs(args: &[String]) -> Result<Inputs, String> {
         run1_parts,
         run2_parts,
         expected_targets,
+        known_failures,
     };
 
     // Every role must be a distinct artifact. Two runs sharing a log would
@@ -573,6 +582,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         run1_parts,
         run2_parts,
         expected_targets,
+        known_failures,
     } = parse_inputs(args)?;
 
     let mut first = load_sample((run1_log, run1_status), run1_parts);
@@ -584,8 +594,20 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         }
     }
     print!("{}", render(&first, &second));
+    // Both halves travel the pipe: the comparison is printed before a refusal.
+    let comparison = match &known_failures {
+        Some(path) if first.state.is_usable() && second.state.is_usable() => {
+            let list = std::fs::read_to_string(path)
+                .map_err(|error| format!("windows-advisory-summary: read {path}: {error}"))?;
+            let known = known_failures::parse(&list)?;
+            let difference = known_failures::compare(&known, &first, &second);
+            print!("{}", difference.render(path, known.len()));
+            difference.verdict(path)
+        }
+        _ => Ok(()),
+    };
 
-    // Advisory applies to test outcomes, not to evidence. A run whose log or
+    // A known test failure is advisory; missing evidence is not. A run whose log or
     // status is missing means this lane cannot be trusted, so fail loudly.
     let mut unusable = Vec::new();
     for (label, outcome) in [("run 1", &first), ("run 2", &second)] {
@@ -595,7 +617,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
     unusable.extend(unobserved_controls(&first, &second, RELEASE_SEAM_CONTROLS));
     if unusable.is_empty() {
-        Ok(())
+        comparison
     } else {
         Err(format!(
             "windows-advisory-summary could not produce trustworthy evidence: {}",
@@ -4012,6 +4034,7 @@ mod tests {
                 run1_parts: Vec::new(),
                 run2_parts: Vec::new(),
                 expected_targets: None,
+                known_failures: None,
             })
         );
     }
@@ -4044,6 +4067,7 @@ mod tests {
                 run1_parts: vec![("a1.log".to_string(), "a1.status".to_string())],
                 run2_parts: vec![("a2.log".to_string(), "a2.status".to_string())],
                 expected_targets: Some(("build.log".to_string(), "build.status".to_string())),
+                known_failures: None,
             })
         );
     }
