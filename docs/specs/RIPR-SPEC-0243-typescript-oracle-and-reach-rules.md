@@ -2187,7 +2187,16 @@ Candidates come from the first non-empty tier:
    and a name that is only mentioned (module level, string, comment) all add no
    edge. The whole chain (X's calls to the call site, the import, and Y's calls
    to the owner) is at most 3 call edges, counted once across modules, and
-   chains through further importers within the same total. A test in another
+   chains through further importers within the same total. Rendering an
+   imported component (`<Svg />`) is such a call (2026-12-25, #20984), also
+   inside `memo(...)` or `forwardRef(...)`, unless the function binds that name
+   anywhere; other mentions of the component do not remove it. `memo` and
+   `forwardRef` count when imported from React or read off its module object
+   (`React.memo(...)`), also as the default export itself. A class component
+   renders what its `render` method, or a member `render` uses through `this`,
+   renders (2026-12-30). What it renders through another component of its own
+   module is named as code that leads to the change, never as a relation. A
+   test in another
    workspace package can reach the owner through that resolved caller when its
    own import and call identify the caller. Sharing a package, filename or
    function name alone supplies no such edge (#12955). A test that mocks
@@ -2303,6 +2312,24 @@ Candidates come from the first non-empty tier:
    modules. A static member read into a variable or argument preserves it,
    while a write, a computed member, a use of the object as a value or an
    inherited member refuses it. A shadowed receiver cannot establish a call.
+   **React class components (2026-12-25, #20703).** A method of a
+   top-level class that extends `Component` or `PureComponent` imported from
+   `react`, `preact` or `preact/compat` has the exported class itself as an
+   entry: a test that renders `<Greeting />` or passes `Greeting` on
+   (`createElement(Greeting)`) relates to it. React runs the constructor,
+   `getDerivedStateFromProps`, `render` and `componentDidMount` on every
+   mount; any other method is a closure entry, because whether it runs is
+   not modeled. Every export whose code uses the class by name and does not
+   bind that name itself (`memo(Greeting)`, `connect(...)(Greeting)`, a
+   subclass, a component that renders it), directly or through the module's
+   other declarations, is a closure entry as well, and so is such an export
+   of a module that imports the class, within the closure bound. That import
+   is matched by declaration, so `export { Greeting as Hello }` counts. A test
+   that replaces the changed method (`spyOn(Greeting.prototype, 'render')`
+   with an implementation) does not reach it. None of
+   these is ever `exposed`. A wrapper declared in the test file is not
+   followed. A method is never matched to an import of its own bare name, so
+   a `render` imported from a testing library names no missing path alias.
    **Closure continuation (#13592).** The same-module graph also records
    closure edges: a reference to another top-level declaration that is not a
    recorded bare call, read from the AST of the declaration's code (a
@@ -2433,6 +2460,14 @@ Candidates come from the first non-empty tier:
    owner module, with no shadow (including an enclosing describe-level or
    test-callback binding), mock or comment/string-only mention; it reads at
    most `weakly_exposed`.
+   Amended 2026-12-25 (#20701): for a value built by a call that receives
+   functions, the import may also reach the owner module through the
+   re-export index, unless the test mocks a module on the chain. A plain
+   constant used through a barrel keeps `no_static_path` and the advice to
+   assert it.
+   A `defineComponent({...})` owner, also under another local name or as
+   `Vue.defineComponent({...})`, is never advised to add an owner call or
+   an assertion on the constant; the advice is to mount the component.
 
    A named exported class can also be the terminal importer (#18519). Calling
    its public static method reaches a named value import that the implementation
