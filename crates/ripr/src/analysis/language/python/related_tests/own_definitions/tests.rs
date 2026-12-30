@@ -61,6 +61,43 @@ fn a_function_that_may_hand_the_call_on_does_not_stand_alone() {
 }
 
 #[test]
+fn a_name_the_file_replaces_by_a_workspace_value_does_not_stand_alone() {
+    let file = |change: &str| {
+        format!(
+            "import os\nfrom pkg.alpha import quote as base\n\nclass K:\n    @staticmethod\n    def go(x):\n        return x\n\n{change}\n\ndef quote(total):\n    return K.go(total) + len(os.sep)\n"
+        )
+    };
+    for change in [
+        "K.go = staticmethod(base)",
+        "setattr(K, 'go', staticmethod(base))",
+        "os.sep = base",
+        "setattr(os, 'sep', base)",
+        "k = K\nk.go = base",
+        "K.__dict__['go'] = base",
+        "if os.name:\n    K.go = base",
+        "def swap(new):\n    K.go = new\n\nswap(base)",
+        "def swap():\n    K.go = base",
+        "def swap(new):\n    os.sep = new\n\ndef swap_all():\n    swap(base)\n\nswap_all()",
+        "def swap(new):\n    def put(old):\n        K.go = new\n    return put\n\n@swap(base)\ndef other():\n    pass",
+        "globals()['K'] = base",
+        "del K.go\nregister(K)",
+    ] {
+        assert!(!stands_alone(&file(change)), "{change}");
+    }
+    for change in [
+        "",
+        "print(base(1))",
+        "NAME = os.path.join('a', str(base(1)))",
+        "K.go = staticmethod(abs)",
+        "ROWS = {}\nROWS['a'] = 1",
+        "class Client:\n    def __init__(self):\n        self.call = base\n        self.kind = K",
+        "import pytest\n\n@pytest.fixture\ndef made():\n    return base(K)",
+    ] {
+        assert!(stands_alone(&file(change)), "{change}");
+    }
+}
+
+#[test]
 fn a_file_is_read_once_and_only_for_a_name_of_production() -> Result<(), String> {
     let production = extract_owners(Path::new("pkg/alpha.py"), "def quote(t):\n    return t\n");
     let source = |last: &str| {

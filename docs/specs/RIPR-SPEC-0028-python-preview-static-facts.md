@@ -849,11 +849,14 @@ of the file it uses, reads nothing but its own names, builtins that compute and
 standard library modules that start no other code, and calls no parameter, nor a
 method of one other than a text or collection method. A helper that wraps an
 operation under its own name (`return Client().post("/quote", total)`) may run
-the owner, so it rules nothing out. Such a function rules the owner out only for
-a test that has no workspace object to hand it: the test's file imports nothing
-but that name, pytest, `unittest` and self-contained standard library modules,
-and the test asks for no project fixture (`quote(Order(5))` runs the owner when
-`quote` reads `order.total` and that property calls it). A facade
+the owner, so it rules nothing out. Nor does one whose names the file replaces
+with anything it does not read here (`K.go = base`, `setattr(os, "sep", base)`,
+a helper called for that while the file loads). Such a function rules the owner
+out only for a test that no fixture, hook or `conftest.py` replaces a name
+around and that has no workspace object to hand it: the test's file imports
+nothing but that name, pytest, `unittest` and self-contained standard library
+modules, and the test asks for no project fixture (`quote(Order(5))` runs the
+owner when `quote` reads `order.total` and that property calls it). A facade
 or package re-export, an unresolved or third-party source, a source the owner's
 path could also be spelled as under an import root the adapter cannot see, an
 ambiguous src-layout name, a test with no import of the name, a star import, and

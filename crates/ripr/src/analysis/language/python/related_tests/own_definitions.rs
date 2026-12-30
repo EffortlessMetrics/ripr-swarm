@@ -12,12 +12,19 @@
 //! call a parameter, nor a method of one other than a text or collection
 //! method. Anything else is unknown and rules nothing out.
 //!
+//! A statement of the module can also change what a name does: after
+//! `K.go = staticmethod(base)` a function that calls `K.go(x)` runs `base`.
+//! When such a statement reads anything unknown, everything it could change
+//! is unknown too ([`Effect`]).
+//!
 //! What such a function is handed may still run the owner, so the test must
-//! have no workspace object to hand it ([`reads_no_workspace_object`]).
+//! have no workspace object to hand it, and nothing around the test may
+//! replace a name of the file ([`reads_no_workspace_object`]).
 
 use super::super::admission::INERT_BUILTINS;
 use super::super::module_constants::{visit_statement_exprs, visit_statements, walk_expr};
 use super::super::module_parse::parse_module_shared;
+use super::super::static_limits::test_has_mocked_module;
 use super::{PythonOwner, PythonTest, is_free_function};
 use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,8 +127,18 @@ pub(in crate::analysis::language::python) fn own_definitions<'s>(
 /// workspace file: `quote(Order(5))` runs whatever `Order` defines once
 /// `quote` reads `order.total`. So the test's file imports nothing but `name`,
 /// pytest, `unittest` and modules that run no workspace code, and the test
-/// asks for no fixture that may build such an object.
+/// asks for no fixture that may build such an object. A test around which a
+/// fixture, a hook or a `conftest.py` replaces names may run the owner in the
+/// function's place, so it keeps the `mocked_module` limit instead.
 pub(super) fn reads_no_workspace_object(test: &PythonTest, name: &str) -> bool {
+    let replaced = &test.constant_rebinding;
+    if replaced.fixture_substitution
+        || !replaced.around_stores.indirect.is_empty()
+        || !replaced.around_stores.plain.is_empty()
+        || test_has_mocked_module(test)
+    {
+        return false;
+    }
     let known = |module: &str| {
         let first = module.split('.').next().unwrap_or(module);
         SELF_CONTAINED_MODULES.contains(&first) || matches!(first, "pytest" | "unittest")
@@ -149,6 +166,19 @@ struct Definition {
     unknown: bool,
     /// The other names it uses that its own scope does not bind.
     uses: BTreeSet<String>,
+    /// Those of `uses` it may change: read whole (`setattr(os, ..)`), or the
+    /// root of a store (`os.go = ..`).
+    open: BTreeSet<String>,
+    /// Bound by an import and nothing else.
+    imported: bool,
+}
+
+/// A module-level statement that may change what another name does: one that
+/// calls something or stores to an attribute or an item as the file is
+/// loaded, or a definition with a decorator or such a store.
+struct Effect {
+    uses: BTreeSet<String>,
+    open: BTreeSet<String>,
 }
 
 /// The names a file binds at module level.
@@ -165,8 +195,46 @@ impl FileDefinitions {
             return None;
         };
         let mut by_name = BTreeMap::new();
-        read_module_level(&module.body, &mut by_name)?;
-        Some(Self { by_name })
+        let mut effects = Vec::new();
+        read_module_level(&module.body, &mut by_name, &mut effects)?;
+        let mut read = Self { by_name };
+        read.apply(effects);
+        Some(read)
+    }
+
+    /// Makes unknown what a statement that reads something unknown can change.
+    fn apply(&mut self, mut effects: Vec<Effect>) {
+        loop {
+            let (changing, rest): (Vec<_>, Vec<_>) = effects
+                .into_iter()
+                .partition(|effect| effect.uses.iter().any(|name| !self.stands_alone(name)));
+            if changing.is_empty() {
+                return;
+            }
+            for effect in changing {
+                self.forget(&effect);
+            }
+            effects = rest;
+        }
+    }
+
+    /// A module it only reads a member of stays as it is; a definition of the
+    /// file, and what that one uses, does not.
+    fn forget(&mut self, effect: &Effect) {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut open = vec![(effect.uses.clone(), effect.open.clone())];
+        while let Some((uses, changed)) = open.pop() {
+            for name in uses {
+                let Some(definition) = self.by_name.get_mut(&name) else {
+                    continue;
+                };
+                if (definition.imported && !changed.contains(&name)) || !seen.insert(name) {
+                    continue;
+                }
+                definition.unknown = true;
+                open.push((definition.uses.clone(), definition.open.clone()));
+            }
+        }
     }
 
     /// Whether the module-level `name` and everything it uses can be read
@@ -205,17 +273,23 @@ fn computes(name: &str) -> bool {
 }
 
 /// Adds the bindings of `statements` and of the blocks nested in them, function
-/// and class bodies excluded. None at a star import.
+/// and class bodies excluded. None at a star import, or when the file can
+/// bind its names through `globals()`, `exec` or `eval`.
 fn read_module_level(
     statements: &[Stmt],
     by_name: &mut BTreeMap<String, Definition>,
+    effects: &mut Vec<Effect>,
 ) -> Option<()> {
     for statement in statements {
         let mut bound = BTreeSet::new();
         match statement {
             Stmt::Import(_) | Stmt::ImportFrom(_) => {
                 for (name, known) in imported_names(statement)? {
-                    by_name.entry(name).or_default().unknown |= !known;
+                    let definition = by_name.entry(name).or_insert_with(|| Definition {
+                        imported: true,
+                        ..Definition::default()
+                    });
+                    definition.unknown |= !known;
                 }
                 continue;
             }
@@ -237,12 +311,9 @@ fn read_module_level(
                     }
                 });
                 for block in super::super::admission::nested_blocks(statement) {
-                    read_module_level(block, by_name)?;
+                    read_module_level(block, by_name, effects)?;
                 }
             }
-        }
-        if bound.is_empty() {
-            continue;
         }
         // `global impl` in one function changes what `impl` is for the others.
         visit_statements(std::slice::from_ref(statement), &mut |inner| {
@@ -253,13 +324,71 @@ fn read_module_level(
             }
         });
         let read = Scope::read(statement);
+        if ["globals", "exec", "eval"]
+            .iter()
+            .any(|name| read.uses.contains(*name))
+        {
+            return None;
+        }
+        if has_effect(statement) {
+            effects.push(Effect {
+                uses: read.uses.clone(),
+                open: read.open.clone(),
+            });
+        }
         for name in bound {
             let definition = by_name.entry(name).or_default();
+            definition.imported = false;
             definition.unknown |= read.unknown;
             definition.uses.extend(read.uses.iter().cloned());
+            definition.open.extend(read.open.iter().cloned());
         }
     }
     Some(())
+}
+
+/// Whether loading the file may change an object through `statement`. A
+/// decorator of pytest only marks what it decorates, and a store to `self` or
+/// `cls` changes no other name.
+fn has_effect(statement: &Stmt) -> bool {
+    let decorators = match statement {
+        Stmt::FunctionDef(function) => Some(&function.decorator_list),
+        Stmt::AsyncFunctionDef(function) => Some(&function.decorator_list),
+        Stmt::ClassDef(class) => Some(&class.decorator_list),
+        _ => None,
+    };
+    let is_definition = decorators.is_some();
+    let mut changes = decorators
+        .into_iter()
+        .flatten()
+        .any(|decorator| store_root(decorator) != Some("pytest"));
+    let changes_other = |target: &Expr| !matches!(store_root(target), Some("self" | "cls"));
+    visit_statements(std::slice::from_ref(statement), &mut |inner| {
+        visit_statement_exprs(inner, &mut |expression| {
+            changes |= match expression {
+                Expr::Attribute(attribute) => {
+                    !matches!(attribute.ctx, ExprContext::Load) && changes_other(expression)
+                }
+                Expr::Subscript(subscript) => {
+                    !matches!(subscript.ctx, ExprContext::Load) && changes_other(expression)
+                }
+                Expr::Call(_) => !is_definition,
+                _ => false,
+            };
+        });
+    });
+    changes
+}
+
+/// The name an expression such as `K.go` or `pytest.mark.slow(..)` starts from.
+fn store_root(expression: &Expr) -> Option<&str> {
+    match expression {
+        Expr::Name(name) => Some(name.id.as_str()),
+        Expr::Attribute(attribute) => store_root(&attribute.value),
+        Expr::Subscript(subscript) => store_root(&subscript.value),
+        Expr::Call(call) => store_root(&call.func),
+        _ => None,
+    }
 }
 
 /// The names an import statement binds, and whether each comes from a module
@@ -329,6 +458,9 @@ impl Scope {
         let mut values: Vec<(String, BTreeSet<String>)> = Vec::new();
         let mut stores: BTreeMap<String, usize> = BTreeMap::new();
         let mut loads: BTreeSet<String> = BTreeSet::new();
+        // How often a name is read, and how often only for a member of it.
+        let mut reads: BTreeMap<String, usize> = BTreeMap::new();
+        let mut member_reads: BTreeMap<String, usize> = BTreeMap::new();
         let mut value_of = |target: &Expr, value: &Expr| {
             if let Expr::Name(name) = target {
                 let mut names = BTreeSet::new();
@@ -386,7 +518,13 @@ impl Scope {
             }
             visit_statement_exprs(inner, &mut |expression| match expression {
                 Expr::Name(name) if matches!(name.ctx, ExprContext::Load) => {
+                    *reads.entry(name.id.to_string()).or_default() += 1;
                     loads.insert(name.id.to_string());
+                }
+                Expr::Attribute(attribute) if matches!(attribute.ctx, ExprContext::Load) => {
+                    if let Expr::Name(name) = attribute.value.as_ref() {
+                        *member_reads.entry(name.id.to_string()).or_default() += 1;
+                    }
                 }
                 Expr::Name(name) => *stores.entry(name.id.to_string()).or_default() += 1,
                 Expr::Lambda(lambda) => given.extend(parameter_names(&lambda.args)),
@@ -440,6 +578,12 @@ impl Scope {
                     && !defined.contains(name)
                     && !imported.contains(name)
             })
+            .collect();
+        result.open = result
+            .uses
+            .iter()
+            .filter(|name| reads.get(*name) != member_reads.get(*name))
+            .cloned()
             .collect();
         result
     }

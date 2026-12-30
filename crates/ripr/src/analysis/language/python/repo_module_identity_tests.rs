@@ -116,6 +116,38 @@ fn given_import_from_module_named_like_a_test_when_repo_mode_then_no_relation_el
     Ok(())
 }
 
+/// #20405: a fixture or a `conftest.py` that puts the owner in the place of
+/// the test-named file's `quote` makes the test one of the owner's. It keeps
+/// its relation, and the `mocked_module` limit with it.
+#[test]
+fn given_a_replacement_around_the_test_when_repo_mode_then_a_file_named_like_a_test_rules_nothing_out()
+-> Result<(), String> {
+    let test = QUOTE_TEST.replace("pkg.a", "pkg.ends_in_test");
+    for (tag, conftest, expected) in [
+        ("no-replacement", "import pytest\n", 0),
+        (
+            "replaced-by-conftest",
+            "from pkg import b, ends_in_test\n\nends_in_test.quote = b.quote\n",
+            1,
+        ),
+        (
+            "replaced-by-fixture",
+            "import pytest\nfrom pkg import b, ends_in_test\n\n\n@pytest.fixture(autouse=True)\ndef swap(monkeypatch):\n    monkeypatch.setattr(ends_in_test, \"quote\", b.quote)\n",
+            1,
+        ),
+    ] {
+        let files = [
+            ("pkg/ends_in_test.py", QUOTE),
+            ("pkg/b.py", QUOTE),
+            ("tests/conftest.py", conftest),
+            ("tests/ends_in_test_test.py", test.as_str()),
+        ];
+        let found = repo_finding(tag, &files, "pkg/b.py", 2)?;
+        assert_eq!(found.related_tests.len(), expected, "{tag}: {found:?}");
+    }
+    Ok(())
+}
+
 /// #20405: `tests/helpers.py::quote` hands nothing on itself, but reading
 /// `order.total` runs `pkg/b.py::quote`. Only a test with no workspace object
 /// to give rules the owner out.
