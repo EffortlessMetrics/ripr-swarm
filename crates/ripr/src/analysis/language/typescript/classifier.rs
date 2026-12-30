@@ -14224,25 +14224,6 @@ fn classify_resolved_owner_once(
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {
         ts_lookup_table_witnessed(change, owner, related_candidates, alias_map, workspace_root)
     });
-    // #18936, #20427, #20428, #20429: the last question for a credited
-    // finding. Both versions of a small function are run on the inputs the
-    // strong assertions write; the same value everywhere is a change none
-    // sees.
-    let unseen_by_tested_inputs = || {
-        (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
-            .then(|| {
-                unseen_change::ts_change_unseen_by_tested_inputs(
-                    &replaced_line,
-                    owner,
-                    related_candidates,
-                    sources,
-                    alias_map,
-                    workspace_root,
-                )
-            })
-            .flatten()
-    };
-
     // #15306: a changed literal return of one arm of a literal-return lookup
     // is seen only by an assertion that expects that arm's old result.
     // Only a lone one-for-one line replacement: another changed line could
@@ -14265,7 +14246,20 @@ fn classify_resolved_owner_once(
         })
         // Where both versions of an early exit can be run on the tested inputs,
         // that reading names the input to change (#20427).
-        .filter(|(change, _)| change.sole_literal || unseen_by_tested_inputs().is_none());
+        .filter(|(change, _)| {
+            change.sole_literal
+                || !pin_facts.is_empty()
+                || lookup_change.is_some()
+                || unseen_change::ts_change_unseen_by_tested_inputs(
+                    &replaced_line,
+                    owner,
+                    related_candidates,
+                    sources,
+                    alias_map,
+                    workspace_root,
+                )
+                .is_none()
+        });
     // #17759 / #17784 / #16969 / #17985: a conditional collapsed to one arm,
     // a dropped or added additive term and a dropped or added `&&` / `||`
     // operand are left to their own post-ladder rules. Each withdraws the
@@ -14509,6 +14503,25 @@ fn classify_resolved_owner_once(
                     key_change: key_change.as_ref(),
                 },
             ));
+
+    // #18936, #20427, #20428, #20429: the last question for a credited
+    // finding. Both versions of a small function are run on the inputs the
+    // strong assertions write; the same value everywhere is a change none
+    // sees.
+    let unseen_by_tested_inputs = || {
+        (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
+            .then(|| {
+                unseen_change::ts_change_unseen_by_tested_inputs(
+                    &replaced_line,
+                    owner,
+                    related_candidates,
+                    sources,
+                    alias_map,
+                    workspace_root,
+                )
+            })
+            .flatten()
+    };
 
     let spread_limitation = if !boundary_witnessed
         && let TsPredicateBoundary::Parsed { left, right, .. } = &predicate_boundary
