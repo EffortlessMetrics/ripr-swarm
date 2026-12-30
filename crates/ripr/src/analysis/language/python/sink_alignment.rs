@@ -13,8 +13,8 @@ use super::related_tests::TestLookup;
 use super::related_tests::{
     exception_body_calls, exception_body_observes_token, oracle_operand_calls,
     oracle_operand_name_count, oracle_operand_names, oracle_operand_protocol_entry,
-    owner_method_bound_locals, owner_method_result_locals, owner_module_callees,
-    owner_result_locals, setup_bound_receivers,
+    owner_class_locals, owner_method_bound_locals, owner_method_result_locals,
+    owner_module_callees, owner_result_locals, setup_bound_receivers,
 };
 use super::source_facts::parse_module_result;
 use super::wrapped_call::owner_call_only_inside_opaque_wrapper;
@@ -1815,6 +1815,8 @@ pub(super) fn sink_alignment_and_rows(
     // every token is part of the delta.
     let mut fallback_parameter_tokens: Vec<String> = Vec::new();
     let mut global_target: Option<String> = None;
+    // The tokens below are words the edit kept, not words it added.
+    let mut kept_words_only = false;
     let delta_tokens: Vec<String> = match old_line_text {
         Some(old) => {
             let old_tokens: std::collections::BTreeSet<String> =
@@ -1849,6 +1851,7 @@ pub(super) fn sink_alignment_and_rows(
             // parameter sees whether the guarded raise fired (#18850's argument
             // gate then checks the message it expects).
             if delta.is_empty() {
+                kept_words_only = true;
                 // An edit inside the arguments of a `raise` that keeps its
                 // class changes neither whether the raise fires nor which
                 // class it raises, so no line token in an error assertion
@@ -2055,6 +2058,23 @@ pub(super) fn sink_alignment_and_rows(
     let method_owner_identity = per_related_test(|unit: &AlignmentUnit<'_>| {
         is_method_owner
             && !strong_tests_import_only_rival_modules(owner, &[unit.related], test_lookup)
+    });
+    // A word that a condition kept (`mode` in `self.mode == 0`) says nothing
+    // about a method when the test has no tie to its class: `mode` is then a
+    // word of the test's own data (#22966). A function needs its import for the
+    // same reason. An error assertion sees whether the guarded raise ran.
+    let kept_word_may_be_owners = per_related_test(|unit: &AlignmentUnit<'_>| {
+        !is_method_owner
+            || binds_method_receiver(unit)
+            || unit
+                .test
+                .zip(owner_class_token.as_ref())
+                .is_none_or(|(test, class)| {
+                    !owner_class_locals(test, owner, class).is_empty()
+                        || test.imports.iter().any(|import| {
+                            import_source_module_matches_owner(import, owner, &test.file)
+                        })
+                })
     });
     // A coroutine owner's result is what `await` hands back.
     let owner_is_coroutine = owner.decorators.iter().any(|name| name == "async_def");
@@ -2598,6 +2618,9 @@ pub(super) fn sink_alignment_and_rows(
                     || (matches!(unit.kind, OracleKind::ExactErrorVariant)
                         && observes_body_scoped(unit, &fallback_parameter_tokens))
                     || global_target_read(unit))
+                    && (!kept_words_only
+                        || matches!(unit.kind, OracleKind::ExactErrorVariant)
+                        || kept_word_may_be_owners(unit))
                     && change_only_credit_ok(unit)
                     // A stand-in can return the changed text too (#22176).
                     && !replaced_in_setup(unit)
@@ -3154,6 +3177,9 @@ pub(in crate::analysis::language::python) fn reset_uncached_test_body_parses() {
 
 #[cfg(test)]
 mod helper_origin_tests;
+
+#[cfg(test)]
+mod kept_word_tests;
 
 #[cfg(test)]
 mod list_subscript_tests;
