@@ -46,6 +46,7 @@ pub(crate) mod go_package;
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 mod linguist_attributes;
+pub(crate) use linguist_attributes::{partition_linguist_marked, with_attributes_from_head};
 mod name_letter;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
