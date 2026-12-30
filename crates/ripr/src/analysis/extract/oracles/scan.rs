@@ -2528,7 +2528,7 @@ pub(crate) fn call_result_variables(body: &str) -> std::collections::BTreeSet<St
         // such as `r`.
         patterns.push(
             pattern
-                .split(|ch: char| !(crate::analysis::is_name_letter(&ch) || ch == '_'))
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .collect::<Vec<_>>(),
         );
         if let Some((name, value)) = let_binding_parts(binding) {
