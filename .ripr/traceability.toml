@@ -10243,6 +10243,7 @@ tests = [
   "crates/ripr/src/analysis/extract/oracles/patterns/spec_0106_tests.rs::is_unwrap_err_bound_error_assertion_upgrades_named_variant",
   "crates/ripr/src/analysis/extract/oracles/patterns/spec_0106_tests.rs::generic_assertion_on_bound_var_not_upgraded",
   "crates/ripr/src/analysis/extract/oracles/patterns/spec_0106_tests.rs::empty_bound_vars_returns_false",
+  "crates/ripr/src/analysis/extract/oracles/patterns/spec_0106_tests.rs::bound_call_result_unwrap_err_pins_the_same_error",
   "crates/ripr/src/analysis/extract/oracles/patterns/spec_0106_tests.rs::contains_named_enum_variant_recognizes_qualified_variant",
   "crates/ripr/src/analysis/extract/oracles/scan/spec_0106_scan_tests.rs::unwrap_err_binding_recognized_and_variable_collected",
   "crates/ripr/src/analysis/extract/oracles/scan/spec_0106_scan_tests.rs::expect_err_binding_also_recognized",
@@ -22366,6 +22367,7 @@ id = "RIPR-SPEC-0259"
 name = "Next step follows the related oracle shape"
 spec = "docs/specs/RIPR-SPEC-0259-next-step-oracle-shape.md"
 tests = [
+  "crates/ripr/src/analysis/classify/decision/tests.rs::recommended_next_step_covers_targeted_weak_guidance_families",
   "crates/ripr/src/analysis/classify/decision/tests.rs::exact_related_oracle_names_the_missing_input_for_error_path",
   "crates/ripr/src/analysis/classify/decision/tests.rs::exact_related_oracle_names_the_missing_input_for_return_value",
   "crates/ripr/src/analysis/classify/decision/tests.rs::exact_related_oracle_replaces_the_strengthen_template",

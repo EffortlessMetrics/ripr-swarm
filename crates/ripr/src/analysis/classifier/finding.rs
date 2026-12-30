@@ -2,11 +2,11 @@ use super::evidence::{AssertionRefusalNote, ClassifiedProbeEvidence};
 use crate::analysis::classify::{
     ASSERTION_CONTEXT_UNESTABLISHED, CallTarget, OwnerPinSyntax, ProbeContext,
     asserted_error_next_step, body_contains_owner_call, bool_owner_exact_result_next_step,
-    ensure_unknown_stop_reason, exact_error_variant, exact_oracle_gap_next_step,
-    is_free_function_call_at, is_partial_eq_method, missing_evidence, oracle_crediting_relations,
-    recommended_next_step, recommended_next_step_with_boundary, self_comparison_next_step,
-    shared_owner_call_identity, stop_reasons, targeted_name_is_alias, whole_word_offsets,
-    wrapper_error_seam_expression,
+    ensure_unknown_stop_reason, error_path_step_for_listed_tests, exact_error_variant,
+    exact_oracle_gap_next_step, is_free_function_call_at, is_partial_eq_method, missing_evidence,
+    oracle_crediting_relations, recommended_next_step, recommended_next_step_with_boundary,
+    self_comparison_next_step, shared_owner_call_identity, stop_reasons, targeted_name_is_alias,
+    whole_word_offsets, wrapper_error_seam_expression,
 };
 use crate::analysis::extract::mask::mask_comments_and_strings;
 use crate::analysis::rust_index::TestSummary;
@@ -473,7 +473,8 @@ pub(in crate::analysis) fn build_finding_with_origins(
             ) && weak_oracle_test_supplies_boundary_input(context, &evidence, &related_tests),
             collection_contents_check_side_effect,
         )
-    };
+    }
+    .map(|step| error_path_step_for_listed_tests(step, context.probe, &related_tests));
     let invalid_propagation_witness = evidence.propagation_witness().is_some_and(|diagnostic| {
         diagnostic.is_invalid() || !diagnostic.witness().digest_matches()
     });

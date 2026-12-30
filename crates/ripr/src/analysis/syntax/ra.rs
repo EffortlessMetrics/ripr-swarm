@@ -53,11 +53,12 @@ use crate::analysis::body_memo::BodyMemo;
 use crate::analysis::facts::probe_shape_position;
 use crate::analysis::rust_index::{
     FunctionFact, LazyDecls, OracleFact, ProbeShapeFact, ProbeShapeKind, SharedFactSlice,
-    SourceText, TestFact, classify_assertion_with, err_return_guard_oracles, extract_call_facts,
-    extract_identifier_tokens, extract_line_scanned_oracles, extract_literal_facts,
-    extract_return_facts, guarded_result_match_scan_with_shadow_authority,
-    is_inline_unwrap_err_error_assertion, is_unwrap_err_bound_error_assertion,
-    unwrap_err_bound_variables, without_unfilled_expected, without_unfilled_expected_parts,
+    SourceText, TestFact, call_result_variables, classify_assertion_with, err_return_guard_oracles,
+    extract_call_facts, extract_identifier_tokens, extract_line_scanned_oracles,
+    extract_literal_facts, extract_return_facts, guarded_result_match_scan_with_shadow_authority,
+    is_bound_result_error_assertion, is_inline_unwrap_err_error_assertion,
+    is_unwrap_err_bound_error_assertion, unwrap_err_bound_variables, without_unfilled_expected,
+    without_unfilled_expected_parts,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3906,6 +3907,7 @@ fn extract_parser_oracles(
         &original_function_text,
     );
     let bound_error_vars = unwrap_err_bound_variables(&function_text);
+    let call_results = call_result_variables(&function_text);
     let function_offset = function.syntax().text_range().start();
     let scope = crate::analysis::extract::PlaceholderScope::from_node(
         function.syntax(),
@@ -3942,7 +3944,8 @@ fn extract_parser_oracles(
             OracleKind::ExactValue | OracleKind::WholeObjectEquality
         ) && classification.strength == OracleStrength::Strong
             && (is_unwrap_err_bound_error_assertion(&assertion_text, &bound_error_vars)
-                || is_inline_unwrap_err_error_assertion(&assertion_text))
+                || is_inline_unwrap_err_error_assertion(&assertion_text)
+                || is_bound_result_error_assertion(&assertion_text, &call_results))
         {
             classification.kind = OracleKind::ExactErrorVariant;
             classification.strength = OracleStrength::Strong;
