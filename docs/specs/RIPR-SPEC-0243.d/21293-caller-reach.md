@@ -61,7 +61,8 @@ not count either, in the spellings listed here:
   except a module that merely throws.
 
 The related-test graph refuses one call of the function itself: with type
-arguments and over several lines (`create<State>(` with the arguments below).
+arguments and over several lines (`create<State>(` with the arguments below),
+unless an assertion reads its result directly or through one constant.
 A TypeScript test file that imports the function and makes such a call counts
 too, and the finding names it (#22899).
 
