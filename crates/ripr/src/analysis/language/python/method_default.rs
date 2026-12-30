@@ -171,19 +171,23 @@ fn receiver_fills_first(owner: &PythonOwner) -> Option<bool> {
     }
 }
 
-/// Sets `method_named_elsewhere` on each method and class method of a changed
-/// file: whether a workspace file other than its own spells the name other
+/// Sets `method_named_elsewhere` on each method and class method whose header
+/// (its `def` line or a decorator line) is among the added lines of a changed
+/// file, the only lines the default reading reads: whether a workspace file other than its own spells the name other
 /// than as a method call (`.dump(`) in a test file. Another module's
 /// `def main(): return Box().dump()` or a test file's `g = b.dump` may run the
 /// default where no related test body shows it.
 pub(super) fn mark_method_uses_elsewhere<'c>(
     owners: &mut [PythonOwner],
-    changed: impl Iterator<Item = &'c Path>,
+    changed: impl Iterator<Item = (&'c Path, Vec<usize>)>,
     sources: &HashMap<PathBuf, String>,
 ) {
-    for file in changed {
+    for (file, added) in changed {
         for owner in owners.iter_mut().filter(|owner| {
             owner.file == file
+                && added.iter().any(|line| {
+                    (owner.start_line..=owner.start_line + owner.decorators.len()).contains(line)
+                })
                 && matches!(
                     owner.owner_kind,
                     Some(OwnerKind::Method | OwnerKind::ClassMethod)

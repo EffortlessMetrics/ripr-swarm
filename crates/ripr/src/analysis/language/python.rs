@@ -809,10 +809,10 @@ struct PythonOwner {
     /// Only filled for the functions of a changed file.
     #[serde(default)]
     used_otherwise: bool,
-    /// For a method of a changed file: whether a file other than its own
-    /// spells its name other than as a method call in a test file
-    /// (`method_default::mark_method_uses_elsewhere`, #21821). `None` when not
-    /// read.
+    /// For a method whose header line the diff adds: whether a file other
+    /// than its own spells its name other than as a method call in a test
+    /// file (`method_default::mark_method_uses_elsewhere`, #21821). `None`
+    /// when not read.
     #[serde(default)]
     method_named_elsewhere: Option<bool>,
     /// [`Self::used_otherwise`], except that a call `raises(Error, f, ...)` of
@@ -2685,9 +2685,12 @@ impl PythonAdapter {
         );
         method_default::mark_method_uses_elsewhere(
             &mut all_owners,
-            python_changed_files
-                .iter()
-                .map(|changed| changed.path.as_path()),
+            python_changed_files.iter().map(|changed| {
+                (
+                    changed.path.as_path(),
+                    changed.added_lines.iter().map(|added| added.line).collect(),
+                )
+            }),
             &workspace_read.sources,
         );
         let glob_doctests = std::cell::OnceCell::new();

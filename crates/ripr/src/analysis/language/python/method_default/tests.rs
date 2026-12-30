@@ -196,7 +196,7 @@ fn another_file_that_names_the_method_is_marked() {
         ]);
         super::mark_method_uses_elsewhere(
             &mut owners,
-            std::iter::once(Path::new(OWNER_FILE)),
+            std::iter::once((Path::new(OWNER_FILE), vec![2])),
             &sources,
         );
         owners
@@ -226,4 +226,17 @@ fn another_file_that_names_the_method_is_marked() {
         Some(false)
     );
     assert_eq!(marked("cli.py", "def main():\n    return 1\n"), Some(false));
+    // A method whose header the diff does not touch is not searched.
+    let mut owners = extract_owners(Path::new(OWNER_FILE), METHOD);
+    let sources = HashMap::from([(PathBuf::from("cli.py"), "Box().dump()\n".to_string())]);
+    super::mark_method_uses_elsewhere(
+        &mut owners,
+        std::iter::once((Path::new(OWNER_FILE), vec![3])),
+        &sources,
+    );
+    assert!(
+        owners
+            .iter()
+            .all(|owner| owner.method_named_elsewhere.is_none())
+    );
 }
