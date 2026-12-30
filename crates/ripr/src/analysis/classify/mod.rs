@@ -113,6 +113,7 @@ mod self_copy_comparison;
 mod shared_owner_value;
 mod tolerance_macro;
 pub(in crate::analysis) use activation::MovedConstant;
+pub(in crate::analysis) use boundary_pairing::condition_edit;
 pub(in crate::analysis) use returned_local::changes_the_returned_local;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
 pub(in crate::analysis) use shared_owner_value::both_sides_read_one_owner_value;

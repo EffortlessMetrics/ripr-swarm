@@ -1672,8 +1672,7 @@ fn call_that_reaches_the_edit(
     related_tests: &[&TestSummary],
     index: &RustIndex,
 ) -> Option<String> {
-    let before = probe.before.as_deref()?.trim();
-    let after = probe.expression.trim();
+    let (before, after) = super::boundary_pairing::condition_edit(probe)?;
     [before, after]
         .iter()
         .any(|condition| super::boundary_pairing::is_read_as_a_whole(owner, condition))

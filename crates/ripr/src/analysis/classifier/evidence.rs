@@ -1496,10 +1496,10 @@ impl ClassifiedProbeEvidence {
             && context.probe.family == ProbeFamily::Predicate
             && let Some(owner) = context.owner_fn
             && crate::analysis::classify::changes_the_returned_local(owner, context.probe)
-            && let Some(before) = context.probe.before.as_deref()
+            && let Some(edit) = crate::analysis::classify::condition_edit(context.probe)
             && crate::analysis::test_grip_evidence::call_that_separates_the_edit(
                 owner,
-                (before.trim(), context.probe.expression.trim()),
+                edit,
                 &test_summaries,
                 Some(context.index),
                 &|name| crate::analysis::classify::constant_of_owner(context.index, owner, name),
@@ -1731,10 +1731,10 @@ impl ClassifiedProbeEvidence {
             // Where the condition is not read (`x > 0.5`), an `assert_eq!` may be
             // credited for a call that shows nothing, and this form is not. New
             // code has no old version to pass on.
-            if let Some(before) = context.probe.before.as_deref() {
+            if context.probe.before.is_some() {
                 crate::analysis::test_grip_evidence::call_that_separates_the_edit(
                     context.owner_fn?,
-                    (before.trim(), context.probe.expression.trim()),
+                    crate::analysis::classify::condition_edit(context.probe)?,
                     &[test],
                     Some(context.index),
                     &|name| {

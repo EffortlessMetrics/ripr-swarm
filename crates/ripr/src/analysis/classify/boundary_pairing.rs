@@ -2709,6 +2709,21 @@ pub(super) fn is_read_as_a_whole(owner: &FunctionSummary, condition: &str) -> bo
         || owner.body.contains("iter()")
 }
 
+/// The old and the new text of the condition that `probe` is about. `None` for
+/// new code, and for a changed `let` that is probed at the condition which
+/// reads it: there `before` is the old initializer (`n - 5` of `let d = n - 5;`
+/// at `if d > limit`), which never stood in the condition's place.
+pub(in crate::analysis) fn condition_edit(probe: &Probe) -> Option<(&str, &str)> {
+    let before = probe.before.as_deref()?.trim();
+    let now = probe.expression.trim();
+    let holds_it = |after: &str| after.contains(now) || now.contains(after.trim());
+    probe
+        .after
+        .as_deref()
+        .is_none_or(holds_it)
+        .then_some((before, now))
+}
+
 /// Whether the old and the new condition of `probe` answer differently for
 /// `arguments`. A condition with several parts, or on a field or method of a
 /// parameter, is read this way whichever part the edit touched. The operands
@@ -2721,14 +2736,14 @@ fn call_separates_the_edit(
     arguments: &[String],
     scope: super::argument_fold::FoldScope<'_>,
 ) -> Option<bool> {
-    let before = probe.before.as_deref()?;
-    [before, &probe.expression]
+    let edit = condition_edit(probe)?;
+    [edit.0, edit.1]
         .iter()
         .any(|condition| is_read_as_a_whole(owner, condition))
         .then(|| {
             crate::analysis::test_grip_evidence::condition_edit_separates_at(
                 owner,
-                (before.trim(), probe.expression.trim()),
+                edit,
                 test,
                 arguments,
                 scope.index,
