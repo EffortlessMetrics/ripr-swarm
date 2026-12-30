@@ -5420,6 +5420,7 @@ fn classify_change_for_owner_inner<'a>(
         // Resolved above, before the probe moved into the finding (#3281).
         source_currentness,
         base_line: None,
+        base_file: None,
     };
     if focus.feeds_only_a_raise() && finding.canonical_gap.is_some() {
         // One name whether or not a check is missing. A gap that changes its
@@ -5568,7 +5569,7 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
 /// leaves the row order as it was. A continuation line of a longer statement
 /// stores nothing as far as this line shows, so all its attributes read.
 fn self_attribute_names(line: &str) -> Vec<String> {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let targets_end = assignment_targets_end(line);
     let code = attribute_code_mask(line);
     let mut names = Vec::new();
@@ -5726,7 +5727,7 @@ fn assignment_targets_end(line: &str) -> Option<usize> {
     let bytes = line.as_bytes();
     let first_word = line
         .trim_start()
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .split(|c: char| !crate::analysis::is_name_letter(c) && c != '_')
         .next();
     if matches!(first_word, Some("return" | "yield" | "assert" | "raise")) {
         return None;
@@ -5802,7 +5803,7 @@ fn scan_line_code(line: &str, mut visit: impl FnMut(usize, u8, usize) -> bool) {
 
 /// Whether `text` holds `name` as a whole identifier, not inside a longer one.
 fn text_names_identifier(text: &str, name: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices(name).any(|(index, _)| {
         !text[..index].chars().next_back().is_some_and(is_ident)
             && !text[index + name.len()..]

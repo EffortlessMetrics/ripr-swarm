@@ -1085,8 +1085,8 @@ pub(super) fn test_may_read_effect(
                         return true;
                     };
                     let root_start = receiver
-                        .rfind(|ch: char| !is_python_identifier_char(ch) && ch != '.')
-                        .map_or(0, |at| at + 1);
+                        .trim_end_matches(|ch: char| is_python_identifier_char(ch) || ch == '.')
+                        .len();
                     let root = receiver[root_start..].split('.').next().unwrap_or_default();
                     if root.is_empty() {
                         // `C().add(3)`: only a constructed temporary.
