@@ -611,7 +611,7 @@ fn a_value_worked_out_from_the_owner_is_read_where_its_name_is() {
             vec!["() => f(1).trim()"],
         ),
         (
-            "const r = { a() { return f(1); } };\nexpect(seen).toBe(2);",
+            "const r = { a() { return f(1); } };\ncheck(r.a());\nexpect(seen).toBe(2);",
             vec!["{ a() { return f(1); } }"],
         ),
         // Nothing holds it.
