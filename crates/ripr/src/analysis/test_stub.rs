@@ -3204,8 +3204,8 @@ fn escape(text: &str) -> String {
 
 mod boundary_reads;
 mod expected_value;
-pub(in crate::analysis) use expected_value::condition_value;
 use expected_value::{Replaced, Siblings, expected_value, logical_extent, siblings};
+pub(in crate::analysis) use expected_value::{TEXT_METHODS, condition_value_with_text_methods};
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;
