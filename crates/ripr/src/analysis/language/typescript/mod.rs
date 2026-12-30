@@ -361,6 +361,7 @@ mod ternary_arm_guard;
 #[cfg(test)]
 mod tests;
 mod type_check_files;
+mod type_only_lines;
 mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
@@ -2138,6 +2139,7 @@ impl TypeScriptAdapter {
                     .all(|(&line, removed)| line == removed.line);
             let mut old_file: Option<Option<old_owner::OldFile>> = None;
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
+            let mut type_lines: Option<Option<type_only_lines::TypeOnlyLines>> = None;
             // #11250: one facts lookup and one line-table build per
             // changed file, not per added line. `file_facts_cached`
             // re-hashes the whole source for its key on every call and
@@ -2276,6 +2278,43 @@ impl TypeScriptAdapter {
                         &added.text,
                         file_has_decorators,
                     )
+                }) {
+                    continue;
+                }
+                // The same for a line inside a type that is wrapped over
+                // several lines, read from both versions of the file (#21212).
+                if counterparts.get(&added.line).is_some_and(|removed| {
+                    type_lines
+                        .get_or_insert_with(|| {
+                            let source = source_by_normalized.get(&changed_norm)?;
+                            let is_private = |line: usize| {
+                                inside_private_member_boundary(&private_boundaries, line)
+                            };
+                            type_only_lines::TypeOnlyLines::read(
+                                changed,
+                                source,
+                                &counterparts,
+                                |line| {
+                                    !is_private(line.line)
+                                        && is_probe_candidate(line.line, &line.text)
+                                        && (enum_member_lines.contains_key(&line.line)
+                                            || owner_plan
+                                                .owner_index_and_ref_for_line(line.line)
+                                                .is_some())
+                                },
+                                || {
+                                    deleted_lines::recorded_removed_lines(
+                                        changed,
+                                        &counterparts,
+                                        Some(source.as_str()),
+                                        &all_owners,
+                                        is_private,
+                                    )
+                                },
+                            )
+                        })
+                        .as_ref()
+                        .is_some_and(|lines| lines.only_a_type_changed(removed.line, added.line))
                 }) {
                     continue;
                 }
