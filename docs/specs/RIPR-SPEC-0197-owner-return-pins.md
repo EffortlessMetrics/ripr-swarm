@@ -4804,6 +4804,14 @@ although both names match. It is set aside like an assertion on another type
 - none of those methods may run the owner, and no trait of the workspace has a
   method of the name.
 
+A changed `match` arm that no related test enters reads as weak also when
+another function has the method's name (#22961), a method of any other type or a
+free function, provided no trait method has it. Each related test must then be
+read: it holds only plain `let`s and standard assertions, and its calls of the
+name are all on values of the changed method's own type, or all on values of
+another type. A test of the second kind is left out of the question; the inputs
+of the first kind must each select another arm.
+
 Left as before: a `mut` local, a value from a helper or a field, and two types
 of one name in two modules of one file.
 

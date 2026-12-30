@@ -16,6 +16,9 @@
 //! - none of those methods may run the owner, no trait gives the name to a
 //!   type, and every local in the assertion is bound once, by a plain `let`
 //!   whose initializer is read the same way.
+//!
+//! [`test_runs_only_another_type`] and [`test_calls_only_the_owner`] read a
+//! whole test the same way, for a type of any name (#22961).
 
 use super::super::call_identity::{test_names_type_beside, type_declared_beside};
 use super::super::helper_transfer::impl_self_type;
@@ -31,7 +34,7 @@ use ra_ap_syntax::{
 /// How many locals one operand is followed through.
 const MAX_LOCALS: usize = 4;
 
-struct OtherType<'a> {
+struct NamedType<'a> {
     index: &'a RustIndex,
     name: &'a str,
     /// The type's own method of the owner's name.
@@ -51,71 +54,209 @@ pub(super) fn assertion_reads_it(
     assertion: &OracleFact,
     reaches_owner: &dyn Fn(&str) -> bool,
 ) -> bool {
-    if !owner.item.has_self_param || !test.body.contains(type_name) {
+    NamedType::named_in(index, test, owner, type_name, reaches_owner).is_some_and(|other| {
+        let lets = assertion_is_written_in_test(test, assertion).then(|| SoleLets::of_test(test));
+        NamedType { lets, ..other }
+            .owner_calls_in_assertion(&assertion.text)
+            .is_some_and(|calls| calls > 0)
+    })
+}
+
+/// Whether every call of the owner's name in `test` is a call on a value of
+/// one other type of the workspace, whatever that type is named (#22961), so
+/// that the test never runs the owner.
+///
+/// The test must consist of plain `let`s and standard assertions, each read
+/// as [`assertion_reads_it`] reads one assertion. No other function of the
+/// workspace it names may run the owner: this is asked where the call paths
+/// to the owner are not known, so [`may_run`] reads them by name.
+pub(in crate::analysis::classify) fn test_runs_only_another_type(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+) -> bool {
+    if !matches!(owner.item.container, FunctionContainer::Inherent { .. }) {
         return false;
     }
     let functions = index.functions();
-    let named: Vec<&FunctionSummary> = index
+    let types: std::collections::BTreeSet<String> = index
         .call_identity_memos
         .function_positions_named(index, &owner.name)
         .iter()
         .filter_map(|&position| functions.get(position))
         .filter(|function| function.id != owner.id)
+        .filter_map(impl_self_type)
         .collect();
-    let mut others = named.iter().filter(|function| {
-        function.file != owner.file
-            && function.item.has_self_param
-            && matches!(function.item.container, FunctionContainer::Inherent { .. })
-            && impl_self_type(function).as_deref() == Some(type_name)
-            && !method_may_run_owner(function, &owner.name, reaches_owner)
-            && test_names_type_beside(index, test, function, type_name)
-    });
-    let (Some(method), None) = (others.next(), others.next()) else {
-        return false;
-    };
-    // A trait method taken by value is found before an inherent `&self` one.
-    if named.iter().any(|function| {
-        !matches!(
-            function.item.container,
-            FunctionContainer::Inherent { .. } | FunctionContainer::Free
-        )
-    }) || type_declared_beside(index, owner, type_name).is_none()
-    {
-        return false;
-    }
-    let Some(declared) = type_declared_beside(index, method, type_name) else {
-        return false;
-    };
-    let other = OtherType {
-        index,
-        name: type_name,
-        method,
-        declared,
-        owner_name: &owner.name,
-        reaches_owner,
-        lets: assertion_is_written_in_test(test, assertion).then(|| SoleLets::of_test(test)),
-    };
-    other.is_read_by(&assertion.text)
+    let reaches_owner = |name: &str| may_run(index, name, &owner.name, MAX_CALLS);
+    types.iter().any(|type_name| {
+        NamedType::named_in(index, test, owner, type_name, &reaches_owner)
+            .and_then(|other| {
+                let lets = Some(SoleLets::of_test(test));
+                NamedType { lets, ..other }.owner_calls_in_test(test)
+            })
+            .is_some_and(|calls| calls > 0)
+    })
 }
 
-impl OtherType<'_> {
-    fn is_read_by(&self, assertion_text: &str) -> bool {
-        // The operands of `assert_eq!(a, b)`, read as those of a call.
-        let Some((head, operands)) = assertion_text.trim().trim_end_matches(';').split_once('!')
-        else {
-            return false;
+/// Whether every call of the owner's name in `test` is a call on a value of
+/// the owner's own type (#22961). The test is read as
+/// [`test_runs_only_another_type`] reads it. What else it names may still run
+/// the owner; the caller asks that.
+pub(in crate::analysis::classify) fn test_calls_only_the_owner(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+) -> bool {
+    let Some(owner_type) = impl_self_type(owner) else {
+        return false;
+    };
+    if !test_names_type_beside(index, test, owner, &owner_type) {
+        return false;
+    }
+    let Some(declared) = type_declared_beside(index, owner, &owner_type) else {
+        return false;
+    };
+    let own = NamedType {
+        index,
+        name: &owner_type,
+        method: owner,
+        declared,
+        owner_name: &owner.name,
+        reaches_owner: &|_| false,
+        lets: Some(SoleLets::of_test(test)),
+    };
+    own.owner_calls_in_test(test).is_some_and(|calls| calls > 0)
+}
+
+/// How many calls deep a function named in a test is followed.
+const MAX_CALLS: usize = 3;
+
+/// Whether any workspace function named `name` may call a function named
+/// `owner_name`, itself or within `depth` further calls. What lies deeper
+/// counts as a call.
+fn may_run(index: &RustIndex, name: &str, owner_name: &str, depth: usize) -> bool {
+    let functions = index.functions();
+    index
+        .call_identity_memos
+        .function_positions_named(index, name)
+        .iter()
+        .filter_map(|&position| functions.get(position))
+        .any(|function| {
+            depth == 0
+                || method_may_run_owner(function, owner_name, &|called| {
+                    may_run(index, called, owner_name, depth - 1)
+                })
+        })
+}
+
+impl<'a> NamedType<'a> {
+    /// The type other than the owner's that `type_name` means in `test`, when
+    /// it has its own closed method of the owner's name. Its `lets` are not read.
+    fn named_in(
+        index: &'a RustIndex,
+        test: &TestSummary,
+        owner: &'a FunctionSummary,
+        type_name: &'a str,
+        reaches_owner: &'a dyn Fn(&str) -> bool,
+    ) -> Option<Self> {
+        if !owner.item.has_self_param
+            || !test.body.contains(type_name)
+            || !test.body.contains(owner.name.as_str())
+        {
+            return None;
+        }
+        let functions = index.functions();
+        let named: Vec<&FunctionSummary> = index
+            .call_identity_memos
+            .function_positions_named(index, &owner.name)
+            .iter()
+            .filter_map(|&position| functions.get(position))
+            .filter(|function| function.id != owner.id)
+            .collect();
+        // A trait method taken by value is found before an inherent `&self`
+        // one.
+        if named.iter().any(|function| {
+            !matches!(
+                function.item.container,
+                FunctionContainer::Inherent { .. } | FunctionContainer::Free
+            )
+        }) {
+            return None;
+        }
+        let owner_type = impl_self_type(owner)?;
+        let mut others = named.iter().filter(|function| {
+            (function.file != owner.file || owner_type != type_name)
+                && function.item.has_self_param
+                && matches!(function.item.container, FunctionContainer::Inherent { .. })
+                && impl_self_type(function).as_deref() == Some(type_name)
+                && !method_may_run_owner(function, &owner.name, reaches_owner)
+                && test_names_type_beside(index, test, function, type_name)
+        });
+        let (Some(method), None) = (others.next(), others.next()) else {
+            return None;
         };
+        type_declared_beside(index, owner, &owner_type)?;
+        Some(Self {
+            index,
+            name: type_name,
+            method,
+            declared: type_declared_beside(index, method, type_name)?,
+            owner_name: &owner.name,
+            reaches_owner,
+            lets: None,
+        })
+    }
+}
+
+impl NamedType<'_> {
+    /// The owner-named calls of one standard assertion, `None` when one of
+    /// them, or anything else in it, may run the owner.
+    fn owner_calls_in_assertion(&self, assertion_text: &str) -> Option<usize> {
+        // The operands of `assert_eq!(a, b)`, read as those of a call.
+        let (head, operands) = assertion_text
+            .trim()
+            .trim_end_matches(';')
+            .split_once('!')?;
         // `let s = ..; assert_eq!(..)` on one line is read as one text.
         let head = head.rsplit(';').next().unwrap_or(head).trim();
         if !super::STANDARD_ASSERTIONS.contains(&head) {
-            return false;
+            return None;
         }
-        let Some(call) =
-            crate::analysis::syntax::parse_clean_expression(&format!("operands{operands}"))
-        else {
-            return false;
+        let call = crate::analysis::syntax::parse_clean_expression(&format!("operands{operands}"))?;
+        self.owner_calls_in(&call, 0)
+    }
+
+    /// The owner-named calls of a whole test made of plain `let`s and
+    /// standard assertions.
+    fn owner_calls_in_test(&self, test: &TestSummary) -> Option<usize> {
+        let parse = crate::analysis::syntax::parse_clean_source_file_memoized(&test.body)?;
+        let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
+        let body = function.body()?;
+        let mut calls = 0usize;
+        let asserted = |expression: ast::Expr| match expression {
+            ast::Expr::MacroExpr(call) => {
+                self.owner_calls_in_assertion(&call.syntax().text().to_string())
+            }
+            _ => None,
         };
-        self.owner_calls_in(&call, 0).is_some_and(|calls| calls > 0)
+        for statement in body.statements() {
+            calls += match statement {
+                ast::Stmt::LetStmt(statement) => {
+                    let Some(ast::Pat::IdentPat(pattern)) = statement.pat() else {
+                        return None;
+                    };
+                    // Only a plain `let` is among the read ones.
+                    let name = pattern.name()?.text().to_string();
+                    self.owner_calls_in(&self.initializer(&name, 0)?, 1)?
+                }
+                ast::Stmt::ExprStmt(statement) => asserted(statement.expr()?)?,
+                ast::Stmt::Item(_) => return None,
+            };
+        }
+        if let Some(tail) = body.tail_expr() {
+            calls += asserted(tail)?;
+        }
+        Some(calls)
     }
 
     /// How many calls of the owner's name `operand` and the locals it reads

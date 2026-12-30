@@ -33,6 +33,7 @@ use ra_ap_syntax::{
 };
 
 mod same_named_type;
+pub(super) use same_named_type::{test_calls_only_the_owner, test_runs_only_another_type};
 
 /// Whether `assertion_text` reads only other types' same-named methods.
 /// `reaches_owner` answers whether a function name has a name path to the

@@ -2,6 +2,7 @@
 //! (#22947; RIPR-SPEC-0197). `door::State::step` changed. A test that calls
 //! `lamp::State::step` passes whichever way the change goes, so it does not
 //! credit the change, although the type name and the method name both match.
+//! It does not count as a test of the changed type either (#22961).
 //! The rows were checked with real `cargo test` runs on both versions.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
@@ -52,13 +53,11 @@ fn unit(import: &str, body: &str) -> String {
 
 /// `door.rs` with a test that never enters the changed arm.
 fn door() -> String {
-    format!(
-        "{STATE}{}",
-        unit(
-            "use super::*;",
-            "assert_eq!(State::Done.step(), State::Done);"
-        )
-    )
+    door_asserting("assert_eq!(State::Done.step(), State::Done);")
+}
+
+fn door_asserting(body: &str) -> String {
+    format!("{STATE}{}", unit("use super::*;", body))
 }
 
 /// The class of the changed arm for these files.
@@ -171,10 +170,73 @@ fn an_import_of_the_other_files_type_is_not_credited() -> Result<(), String> {
     Ok(())
 }
 
+/// The test in `door.rs` alone never enters the changed arm. A test of the
+/// other `State` beside it changes nothing about that (#22961), whichever arm
+/// of its own type it enters.
+#[test]
+fn a_test_of_the_other_type_does_not_hide_an_arm_never_entered() -> Result<(), String> {
+    let mut wrong = Vec::new();
+    let door = door_asserting("assert_eq!(State::Idle.step(), State::Busy(1));");
+    for body in [
+        CALL,
+        "assert_eq!(State::Busy(2).step(), State::Busy(3));",
+        "assert_eq!(State::Idle.step(), State::Busy(1));",
+        "assert_eq!(State::Done.step(), State::Done);",
+        "assert_eq!(State::Idle.step().step().step(), State::Busy(3));",
+        "let s = State::new(2); let got = s.step(); assert_eq!(got, State::Busy(3));",
+    ] {
+        let lamp = format!("{STATE}{}", unit(PARENT, body));
+        let class = class_of(&[
+            ("src/lib.rs", LIBRARY),
+            ("src/door.rs", &door),
+            ("src/lamp.rs", &lamp),
+        ])?;
+        if class == ExposureClass::Exposed {
+            wrong.push(body);
+        }
+    }
+    assert!(wrong.is_empty(), "credited: {wrong:#?}");
+    Ok(())
+}
+
+/// The method name alone is shared here: any other type with a `step`, or a
+/// free `step`, once hid that the test never enters the changed arm (#22961).
+#[test]
+fn another_type_with_the_method_does_not_hide_an_arm_never_entered() -> Result<(), String> {
+    let mode = STATE.replace("State", "Mode");
+    let tested = format!(
+        "{mode}{}",
+        unit(PARENT, "assert_eq!(Mode::Busy(2).step(), Mode::Busy(3));")
+    );
+    let free = "pub fn step(n: i32) -> i32 {\n    n + 1\n}\n";
+    let idle = door_asserting("assert_eq!(State::Idle.step(), State::Busy(1));");
+    let entering = door_asserting(CALL);
+    for (name, lamp) in [
+        ("an untested type", mode.as_str()),
+        ("a tested type", tested.as_str()),
+        ("a free function", free),
+    ] {
+        for (door, credited) in [(&idle, false), (&entering, true)] {
+            let class = class_of(&[
+                ("src/lib.rs", LIBRARY),
+                ("src/door.rs", door),
+                ("src/lamp.rs", lamp),
+            ])?;
+            assert_eq!(
+                class == ExposureClass::Exposed,
+                credited,
+                "{name}, credited: {credited}, read {class:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Each of these tests fails when the changed line is wrong.
 #[test]
 fn a_test_that_runs_the_changed_type_keeps_its_credit() -> Result<(), String> {
     let own = format!("{STATE}{}", unit(PARENT, CALL));
+    let other_arm = door_asserting("assert_eq!(State::Idle.step(), State::Busy(1));");
     let imported = format!("{STATE}{}", unit("use crate::door::State;", CALL));
     // `lamp::State` hands its step to the changed one.
     let handing_over = format!(
@@ -204,6 +266,13 @@ impl State {{
     );
     for (name, library, door, lamp, test) in [
         ("its own test", LIBRARY, own.as_str(), own.as_str(), ""),
+        (
+            "its own test beside another arm of the other type",
+            LIBRARY,
+            own.as_str(),
+            other_arm.as_str(),
+            "",
+        ),
         (
             "an import in lamp.rs",
             LIBRARY,
