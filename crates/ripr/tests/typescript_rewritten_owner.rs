@@ -311,6 +311,69 @@ fn a_condition_on_a_parameter_names_its_input() -> Result<(), String> {
     }
 }
 
+/// Other ways for a test to pass without running the changed line.
+#[test]
+fn a_line_the_test_may_skip_stays_a_gap() -> Result<(), String> {
+    let old = "export function runs(xs: number[]): string {
+  return 'few';
+}
+";
+    let mut misses = Vec::new();
+    for (body, at, assertion, expected) in [
+        // The test may leave through the `return` of the same text.
+        (
+            "if (isSmall(xs)) return 'few';\n  const most = Math.max(...xs);\n  return named(most);",
+            "const most",
+            "expect(runs([1])).toBe('few');",
+            "weakly_exposed",
+        ),
+        (
+            "if (isSmall(xs)) return 'none';\n  const most = Math.max(...xs);\n  return named(most);",
+            "const most",
+            "expect(runs([1])).toBe('few');",
+            "infection_unknown",
+        ),
+        // The `return` leaves the callback, not the function.
+        (
+            "const names = xs.map((x) => {\n    return 'few';\n  });\n  const most = Math.max(...xs);\n  return named(most, names);",
+            "const most",
+            "expect(runs([1])).toBe('few');",
+            "infection_unknown",
+        ),
+        // The condition runs, its arm on the same line need not.
+        (
+            "let name = 'few';\n  if (isBig(xs)) name = 'huge';\n  return name;",
+            "if (isBig",
+            "expect(runs([1])).toBe('few');",
+            "weakly_exposed",
+        ),
+        // Nothing to loop over: the start value is the result.
+        (
+            "let name = 'few';\n  for (const x of xs) {\n    if (isBig(x)) {\n      name = 'huge';\n    }\n  }\n  return name;",
+            "if (isBig",
+            "expect(runs([])).toBe('few');",
+            "weakly_exposed",
+        ),
+        (
+            "let name = 'few';\n  for (const x of xs) {\n    if (isBig(x)) {\n      name = 'huge';\n    }\n  }\n  return name;",
+            "if (isBig",
+            "expect(runs([1])).toBe('few');",
+            "infection_unknown",
+        ),
+    ] {
+        let new = format!("export function runs(xs: number[]): string {{\n  {body}\n}}\n");
+        let class = class_of(old, &new, assertion, at)?;
+        if class != expected {
+            misses.push(format!("`{at}` in `{body}` beside `{assertion}`: {class}"));
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("\n"))
+    }
+}
+
 /// `true` and `null` tell too little about the lines that led to them.
 #[test]
 fn a_result_of_one_plain_value_does_not_make_a_line_unknown() -> Result<(), String> {
