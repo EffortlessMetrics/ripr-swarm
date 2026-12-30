@@ -34,8 +34,11 @@
 use super::super::seams::RepoSeam;
 use super::super::syntax::fn_signature::OwnerSignature;
 use super::super::syntax::parse_clean_source_file;
+use super::is_integer_type;
+use super::length_inputs::root_constant;
 use super::match_inputs::{full_use_path, mentions, parse_integer, unit_variants, unraw};
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
+use super::separating::type_range;
+use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, TextRange, TextSize};
 
 /// A value an input or a pattern names.
@@ -51,6 +54,9 @@ enum Val {
 
 struct Context<'a> {
     file: &'a SourceFile,
+    /// The integer parameters with their type's range, and the owner, for
+    /// comparing two results.
+    owner: Option<(&'a ast::Fn, &'a OwnerSignature)>,
     /// `(parameter, written text, value)` for each input the stub wrote.
     inputs: Vec<(String, String, Option<Val>)>,
     allow_paths: bool,
@@ -61,6 +67,23 @@ struct Context<'a> {
     /// Only a caller that has checked the parameter is declared `&str` sets
     /// it, since another type may define its own method of that name.
     text_methods: bool,
+    /// The changed comparison, evaluated as its opposite when set.
+    negate: Option<TextRange>,
+    /// The changed comparison, when two results are being compared. A returned
+    /// expression that is no constant then still has a name to compare by:
+    /// its value when it is a condition or integer arithmetic on written
+    /// inputs, else its place in the source if it does not read the comparison.
+    compares: Option<TextRange>,
+}
+
+/// What is known about the condition the changed comparison replaced.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Replaced<'a> {
+    Unknown,
+    /// It differs from the changed one on the changed one's own boundary.
+    AtBoundary,
+    /// It differs at the written inputs; the text names it in a label.
+    By(&'a str),
 }
 
 /// The `str` methods [`condition_value_with_text_methods`] decides.
@@ -73,9 +96,10 @@ pub(in crate::analysis) const TEXT_METHODS: &[&str] =
 pub(super) struct ExpectedHint {
     /// The constant the changed code returns.
     pub(super) changed: String,
-    /// `(neighbor operator, constant)` with the changed comparison's
-    /// operator replaced by its neighbor, for a relational boundary.
-    pub(super) neighbor: Option<(&'static str, String)>,
+    /// `(alternative, constant)`: what the owner returns with the changed
+    /// comparison's operator replaced by its neighbor (``with `>` ``), for a
+    /// relational boundary, or with the condition the change replaced.
+    pub(super) neighbor: Option<(String, String)>,
 }
 
 impl ExpectedHint {
@@ -196,14 +220,24 @@ enum Flow {
 /// The constant the owner returns for `inputs` (`(binding, value text)`),
 /// and for a relational boundary what it returns with the neighbor
 /// operator, or `None` when the path or the value is not decided.
+///
+/// `old` says that `inputs` were chosen so that the changed comparison and
+/// the condition it replaced differ (#21814). The old result is then the
+/// owner's with the changed comparison negated. The two results are compared
+/// even where neither is a constant: a path that never reads the comparison
+/// ends at the same expression both times.
 pub(super) fn expected_value(
     seam: &RepoSeam,
     signature: &OwnerSignature,
     source: &str,
     inputs: &[(String, String)],
     allow_paths: bool,
+    old: Replaced<'_>,
 ) -> Option<ExpectedHint> {
-    if signature.receiver.is_some() || signature.has_type_generics || signature.is_async {
+    // Two results are compared for any owner; a constant is named for a free
+    // function only.
+    let named = signature.receiver.is_none() && !signature.has_type_generics && !signature.is_async;
+    if !named && old == Replaced::Unknown {
         return None;
     }
     // Predicate seams are measured in the same CRLF/BOM-normalized source
@@ -309,6 +343,7 @@ pub(super) fn expected_value(
     }
     let mut context = Context {
         file: &file,
+        owner: Some((&owner, signature)),
         inputs: inputs
             .iter()
             .map(|(name, text)| (name.clone(), text.clone(), input_value(text, &file)))
@@ -316,11 +351,48 @@ pub(super) fn expected_value(
         allow_paths,
         flip: None,
         text_methods: false,
+        negate: None,
+        compares: None,
     };
+    let own = match old {
+        Replaced::Unknown => None,
+        Replaced::AtBoundary | Replaced::By(_) => {
+            seam_comparison(body.syntax(), seam, offset).map(|own| own.syntax().text_range())
+        }
+    };
+    if let Some(own) = own {
+        context.compares = Some(own);
+        let list = body.stmt_list()?;
+        let now = context.block(&list, true);
+        context.negate = Some(own);
+        let before = context.block(&list, true);
+        context.negate = None;
+        context.compares = None;
+        if let (Some(Flow::Return(now)), Some(Flow::Return(before))) = (now, before) {
+            let hint = ExpectedHint {
+                changed: now,
+                neighbor: Some((String::new(), before)),
+            };
+            if hint.same_boundary_output() {
+                return Some(hint);
+            }
+        }
+    }
+    if !named {
+        return None;
+    }
     let changed = match context.block(&body.stmt_list()?, true)? {
         Flow::Return(value) => value,
         Flow::Next => return None,
     };
+    if let Replaced::By(old) = old {
+        context.negate = Some(own?);
+        let neighbor = match context.block(&body.stmt_list()?, true)? {
+            Flow::Return(value) => Some((old.to_string(), value)),
+            Flow::Next => None,
+        };
+        return Some(ExpectedHint { changed, neighbor });
+    }
     // The innermost relational comparison at the seam, if any.
     let boundary = body
         .syntax()
@@ -343,9 +415,130 @@ pub(super) fn expected_value(
             Flow::Return(value) => value,
             Flow::Next => return None,
         };
-        Some((operator(ordering, !strict), value))
+        Some((format!("with `{}`", operator(ordering, !strict)), value))
     });
     Some(ExpectedHint { changed, neighbor })
+}
+
+/// What the other operands of the changed comparison's `&&`/`||` do with the
+/// inputs chosen for the comparison alone (#21814).
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Siblings {
+    /// They leave the answer to the comparison, or to an input that is open.
+    Leave,
+    /// One of them reads a chosen input in a way ripr cannot evaluate.
+    Unread,
+    /// One of them decides the whole condition, whatever the comparison says.
+    Decide,
+}
+
+/// How the operands beside the seam's comparison read `inputs`.
+pub(super) fn siblings(
+    seam: &RepoSeam,
+    signature: &OwnerSignature,
+    source: &str,
+    inputs: &[(String, String)],
+) -> Siblings {
+    read_siblings(seam, signature, source, inputs).unwrap_or(Siblings::Leave)
+}
+
+/// The seam's own comparison under `within`. It starts at the seam's offset;
+/// an enclosing comparison may start there too, so the one the seam's text
+/// ends with is the seam's.
+fn seam_comparison(
+    within: &ra_ap_syntax::SyntaxNode,
+    seam: &RepoSeam,
+    offset: TextSize,
+) -> Option<ast::BinExpr> {
+    let changed_text = one_spaced(seam.expression());
+    within
+        .descendants()
+        .filter_map(ast::BinExpr::cast)
+        .filter(|bin| bin.syntax().text_range().contains(offset))
+        .filter(|bin| {
+            matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_)))
+                && changed_text.ends_with(&one_spaced(&bin.syntax().text().to_string()))
+        })
+        .max_by_key(|bin| bin.syntax().text_range().len())
+}
+
+/// Whether the seam's condition is one part of a longer `&&`/`||` condition,
+/// and whether it holds such an operator itself.
+pub(super) fn logical_extent(seam: &RepoSeam, source: &str) -> Option<(bool, bool)> {
+    let indexed = crate::analysis::facts::rust_source_text(source.as_bytes());
+    let file = parse_clean_source_file(indexed.text.as_ref())?.tree();
+    let offset = TextSize::try_from(seam.byte_offset()).ok()?;
+    let is_logical = |node: ra_ap_syntax::SyntaxNode| {
+        ast::BinExpr::cast(node)
+            .is_some_and(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
+    };
+    let seam_text = one_spaced(seam.expression());
+    let own = file
+        .syntax()
+        .descendants()
+        .filter(|node| ast::Expr::can_cast(node.kind()) && node.text_range().contains(offset))
+        .filter(|node| seam_text.ends_with(&one_spaced(&node.text().to_string())))
+        .max_by_key(|node| node.text_range().len())?;
+    let is_part = own
+        .ancestors()
+        .skip(1)
+        .find(|node| {
+            !ast::ParenExpr::can_cast(node.kind()) && !ast::PrefixExpr::can_cast(node.kind())
+        })
+        .is_some_and(is_logical);
+    Some((is_part, own.descendants().any(is_logical)))
+}
+
+fn read_siblings(
+    seam: &RepoSeam,
+    signature: &OwnerSignature,
+    source: &str,
+    inputs: &[(String, String)],
+) -> Option<Siblings> {
+    let indexed = crate::analysis::facts::rust_source_text(source.as_bytes());
+    let file = parse_clean_source_file(indexed.text.as_ref())?.tree();
+    let offset = TextSize::try_from(seam.byte_offset()).ok()?;
+    let owner = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.syntax().text_range().contains(offset))
+        .max_by_key(|function| function.syntax().text_range().start())?;
+    let own = seam_comparison(owner.syntax(), seam, offset)?;
+    let context = Context {
+        file: &file,
+        owner: Some((&owner, signature)),
+        inputs: inputs
+            .iter()
+            .map(|(name, text)| (name.clone(), text.clone(), input_value(text, &file)))
+            .collect(),
+        allow_paths: false,
+        flip: None,
+        text_methods: false,
+        negate: None,
+        compares: Some(own.syntax().text_range()),
+    };
+    let mut effect = Siblings::Leave;
+    let mut child = own.syntax().clone();
+    while let Some(parent) = child.parent() {
+        if let Some(bin) = ast::BinExpr::cast(parent.clone()) {
+            let ast::BinaryOp::LogicOp(op) = bin.op_kind()? else {
+                break;
+            };
+            let sibling = [bin.lhs()?, bin.rhs()?]
+                .into_iter()
+                .find(|side| *side.syntax() != child)?;
+            // The comparison counts only where `&& sibling` holds, or where
+            // `|| sibling` does not.
+            effect = effect.max(context.reaches(&sibling, op == ast::LogicOp::And));
+        } else if !ast::ParenExpr::can_cast(parent.kind())
+            && !ast::PrefixExpr::can_cast(parent.kind())
+        {
+            break;
+        }
+        child = parent;
+    }
+    Some(effect)
 }
 
 /// A path condition's value for `inputs` (`(binding, value text)`), when
@@ -358,6 +551,7 @@ pub(super) fn condition_value(
 ) -> Option<bool> {
     let context = Context {
         file,
+        owner: None,
         inputs: inputs
             .iter()
             .map(|(name, text)| (name.clone(), text.clone(), input_value(text, file)))
@@ -365,6 +559,8 @@ pub(super) fn condition_value(
         allow_paths: false,
         flip: None,
         text_methods: false,
+        negate: None,
+        compares: None,
     };
     context.condition(condition)
 }
@@ -380,6 +576,7 @@ pub(in crate::analysis) fn condition_value_with_text_methods(
 ) -> Option<bool> {
     let context = Context {
         file,
+        owner: None,
         inputs: inputs
             .iter()
             .map(|(name, text)| (name.clone(), text.clone(), input_value(text, file)))
@@ -387,8 +584,14 @@ pub(in crate::analysis) fn condition_value_with_text_methods(
         allow_paths: false,
         flip: None,
         text_methods: true,
+        negate: None,
+        compares: None,
     };
     context.condition(condition)
+}
+
+fn one_spaced(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn operator(ordering: ast::Ordering, strict: bool) -> &'static str {
@@ -423,7 +626,7 @@ impl Context<'_> {
         }
         match list.tail_expr() {
             Some(tail) if has_attrs(&tail) => None,
-            Some(ast::Expr::ReturnExpr(ret)) => self.constant(&ret.expr()?).map(Flow::Return),
+            Some(ast::Expr::ReturnExpr(ret)) => self.result(&ret.expr()?).map(Flow::Return),
             Some(tail) if value => self.tail(&tail).map(Flow::Return),
             Some(_) => None,
             None => Some(Flow::Next),
@@ -434,7 +637,7 @@ impl Context<'_> {
     fn statement(&self, expr: &ast::Expr) -> Option<Flow> {
         match expr {
             ast::Expr::IfExpr(if_expr) => self.if_flow(if_expr, false),
-            ast::Expr::ReturnExpr(ret) => self.constant(&ret.expr()?).map(Flow::Return),
+            ast::Expr::ReturnExpr(ret) => self.result(&ret.expr()?).map(Flow::Return),
             ast::Expr::BlockExpr(block) if block.modifier().is_none() => {
                 self.block(&block.stmt_list()?, false)
             }
@@ -471,9 +674,9 @@ impl Context<'_> {
                 }
             }
             ast::Expr::MatchExpr(match_expr) => self.match_value(match_expr),
-            ast::Expr::ReturnExpr(ret) => self.constant(&ret.expr()?),
+            ast::Expr::ReturnExpr(ret) => self.result(&ret.expr()?),
             ast::Expr::ParenExpr(paren) => self.tail(&paren.expr()?),
-            other => self.constant(other),
+            other => self.result(other),
         }
     }
 
@@ -512,6 +715,100 @@ impl Context<'_> {
         }
     }
 
+    /// Whether `expr` can be `wanted` with the written inputs: `Decide` when it
+    /// cannot. Each operand is read by itself, so an open one hides no other.
+    fn reaches(&self, expr: &ast::Expr, wanted: bool) -> Siblings {
+        let parts = || match expr {
+            ast::Expr::ParenExpr(paren) => Some(self.reaches(&paren.expr()?, wanted)),
+            ast::Expr::PrefixExpr(prefix) if prefix.op_kind()? == ast::UnaryOp::Not => {
+                Some(self.reaches(&prefix.expr()?, !wanted))
+            }
+            ast::Expr::BinExpr(bin) => {
+                let ast::BinaryOp::LogicOp(op) = bin.op_kind()? else {
+                    return None;
+                };
+                let left = self.reaches(&bin.lhs()?, wanted);
+                let right = self.reaches(&bin.rhs()?, wanted);
+                // `a && b` is true only with both, and false with either.
+                Some(if (op == ast::LogicOp::And) == wanted {
+                    left.max(right)
+                } else {
+                    left.min(right)
+                })
+            }
+            _ => None,
+        };
+        parts().unwrap_or_else(|| match self.condition(expr) {
+            Some(value) if value == wanted => Siblings::Leave,
+            Some(_) => Siblings::Decide,
+            None => self.unread(expr),
+        })
+    }
+
+    /// An operand ripr cannot evaluate: an input still open may satisfy it.
+    fn unread(&self, expr: &ast::Expr) -> Siblings {
+        let written = |name: &str| {
+            self.inputs
+                .iter()
+                .any(|(input, _, _)| unraw(input) == unraw(name))
+        };
+        let open = self.owner.is_some_and(|(_, signature)| {
+            signature
+                .params
+                .iter()
+                .filter_map(|param| param.name.as_deref())
+                .any(|name| !written(name) && mentions(expr.syntax(), name))
+        });
+        let mut names = self.inputs.iter().map(|(name, _, _)| name.as_str());
+        // A local may hold an input: `let n = s.len();`.
+        let body = self.owner.and_then(|(owner, _)| owner.body());
+        let reads = names.any(|name| mentions(expr.syntax(), name))
+            || body.is_some_and(|body| {
+                let mut locals = body.syntax().descendants().filter_map(ast::Name::cast);
+                locals.any(|local| mentions(expr.syntax(), local.text()))
+            });
+        if reads && !open {
+            Siblings::Unread
+        } else {
+            Siblings::Leave
+        }
+    }
+
+    /// The length of a string the stub writes: its bytes, or its characters
+    /// for `chars().count()`.
+    fn written_length(&self, call: &ast::MethodCallExpr) -> Option<i128> {
+        self.compares?;
+        let plain = |call: &ast::MethodCallExpr| {
+            let no_arguments = call.arg_list()?.args().next().is_none();
+            (no_arguments && call.generic_arg_list().is_none())
+                .then(|| Some((call.receiver()?, call.name_ref()?.text().to_string())))?
+        };
+        let (mut receiver, method) = plain(call)?;
+        let chars = method == "count";
+        if chars {
+            let ast::Expr::MethodCallExpr(inner) = receiver else {
+                return None;
+            };
+            let (inner, view) = plain(&inner)?;
+            if view != "chars" {
+                return None;
+            }
+            receiver = inner;
+        } else if !matches!(method.as_str(), "len" | "is_empty") {
+            return None;
+        }
+        let Val::Text(text) = self.param_value(&receiver)? else {
+            return None;
+        };
+        let text = text.strip_prefix('"')?.strip_suffix('"')?;
+        let length = if chars {
+            text.chars().count()
+        } else {
+            text.len()
+        };
+        i128::try_from(length).ok()
+    }
+
     fn condition(&self, expr: &ast::Expr) -> Option<bool> {
         match expr {
             ast::Expr::ParenExpr(paren) => self.condition(&paren.expr()?),
@@ -526,6 +823,9 @@ impl Context<'_> {
                 _ => None,
             },
             ast::Expr::MethodCallExpr(call) if self.text_methods => self.text_method(call),
+            ast::Expr::MethodCallExpr(call) if call.name_ref()?.text() == "is_empty" => {
+                self.written_length(call).map(|length| length == 0)
+            }
             ast::Expr::BinExpr(bin) => {
                 let (lhs, rhs) = (bin.lhs()?, bin.rhs()?);
                 match bin.op_kind()? {
@@ -547,7 +847,8 @@ impl Context<'_> {
                             }
                             other => other,
                         };
-                        compare(op, &self.operand(&lhs)?, &self.operand(&rhs)?)
+                        let holds = compare(op, &self.operand(&lhs)?, &self.operand(&rhs)?)?;
+                        Some(holds != (self.negate == Some(bin.syntax().text_range())))
                     }
                     _ => None,
                 }
@@ -562,6 +863,9 @@ impl Context<'_> {
             ast::Expr::ParenExpr(paren) => self.operand(&paren.expr()?),
             ast::Expr::Literal(_) => literal_value(&expr.syntax().text().to_string(), expr),
             ast::Expr::PathExpr(_) => self.param_value(expr),
+            ast::Expr::MethodCallExpr(call) if call.name_ref()?.text() != "is_empty" => {
+                self.written_length(call).map(Val::Int)
+            }
             ast::Expr::PrefixExpr(prefix) if prefix.op_kind()? == ast::UnaryOp::Neg => {
                 let ast::Expr::Literal(_) = prefix.expr()? else {
                     return None;
@@ -617,10 +921,26 @@ impl Context<'_> {
     /// The value of a written parameter named by a bare path.
     fn param_value(&self, expr: &ast::Expr) -> Option<Val> {
         let name = self.param_name(expr)?;
-        self.inputs
+        let input = self
+            .inputs
             .iter()
-            .find(|(input, _, _)| unraw(input) == unraw(&name))
-            .and_then(|(_, _, value)| value.clone())
+            .find(|(input, _, _)| unraw(input) == unraw(&name));
+        match input {
+            Some((_, text, value)) => value
+                .clone()
+                .or_else(|| self.named_constant(text).map(Val::Int)),
+            None if self.is_parameter(&name) => None,
+            None => self.named_constant(&name).map(Val::Int),
+        }
+    }
+
+    fn is_parameter(&self, name: &str) -> bool {
+        self.owner.is_some_and(|(_, signature)| {
+            signature
+                .params
+                .iter()
+                .any(|param| param.name.as_deref().map(unraw) == Some(unraw(name)))
+        })
     }
 
     fn param_name(&self, expr: &ast::Expr) -> Option<String> {
@@ -632,6 +952,101 @@ impl Context<'_> {
             return None;
         }
         Some(path.segment()?.name_ref()?.text().to_string())
+    }
+
+    /// The text that stands for a returned expression.
+    fn result(&self, expr: &ast::Expr) -> Option<String> {
+        let Some(comparison) = self.compares else {
+            return self.constant(expr);
+        };
+        if let Some(value) = self.condition(expr) {
+            return Some(value.to_string());
+        }
+        if let Some((value, _)) = self.arithmetic(expr) {
+            return Some(value.to_string());
+        }
+        if let Some(constant) = self.constant(expr) {
+            return Some(constant);
+        }
+        // A call back into the owner reads the comparison again.
+        let (owner, _) = self.owner?;
+        if mentions(expr.syntax(), owner.name()?.text()) {
+            return None;
+        }
+        let range = expr.syntax().text_range();
+        (!range.contains_range(comparison)).then(|| format!("the expression at {range:?}"))
+    }
+
+    /// Integer arithmetic on literals, constants and written parameters, with
+    /// the range of its type when an operand shows it. `None` where a step
+    /// leaves that range: the code panics or wraps there.
+    fn arithmetic(&self, expr: &ast::Expr) -> Option<(i128, Option<(i128, i128)>)> {
+        let within = |value: i128, range: Option<(i128, i128)>| {
+            range
+                .is_none_or(|(low, high)| (low..=high).contains(&value))
+                .then_some((value, range))
+        };
+        match expr {
+            ast::Expr::ParenExpr(paren) => self.arithmetic(&paren.expr()?),
+            ast::Expr::PrefixExpr(prefix) if prefix.op_kind()? == ast::UnaryOp::Neg => {
+                let (value, range) = self.arithmetic(&prefix.expr()?)?;
+                within(value.checked_neg()?, range)
+            }
+            ast::Expr::CastExpr(cast) => {
+                let (value, _) = self.arithmetic(&cast.expr()?)?;
+                let ty = cast.ty()?.syntax().text().to_string();
+                is_integer_type(&ty)
+                    .then(|| within(value, Some(type_range(&ty))))
+                    .flatten()
+            }
+            ast::Expr::BinExpr(bin) => {
+                let ast::BinaryOp::ArithOp(op) = bin.op_kind()? else {
+                    return None;
+                };
+                let (lhs, left) = self.arithmetic(&bin.lhs()?)?;
+                let (rhs, right) = self.arithmetic(&bin.rhs()?)?;
+                let value = match op {
+                    ast::ArithOp::Add => lhs.checked_add(rhs),
+                    ast::ArithOp::Sub => lhs.checked_sub(rhs),
+                    ast::ArithOp::Mul => lhs.checked_mul(rhs),
+                    ast::ArithOp::Div => lhs.checked_div(rhs),
+                    ast::ArithOp::Rem => lhs.checked_rem(rhs),
+                    _ => None,
+                };
+                within(value?, left.or(right))
+            }
+            _ => {
+                let Val::Int(value) = self.operand(expr)? else {
+                    return None;
+                };
+                let length = matches!(expr, ast::Expr::MethodCallExpr(_));
+                let range = self.param_name(expr).and_then(|name| {
+                    let (_, signature) = self.owner?;
+                    let param = signature
+                        .params
+                        .iter()
+                        .find(|param| param.name.as_deref().map(unraw) == Some(unraw(&name)))?;
+                    let ty = param.ty.trim();
+                    is_integer_type(ty).then(|| type_range(ty))
+                });
+                Some((value, range.or(length.then(|| type_range("usize")))))
+            }
+        }
+    }
+
+    /// The value of `NAME`, `NAME + 1` or `NAME - 1` for a constant this file
+    /// shows, while two results are compared.
+    fn named_constant(&self, text: &str) -> Option<i128> {
+        self.compares?;
+        let (owner, _) = self.owner?;
+        let mut words = text.split_whitespace();
+        let value = root_constant(self.file, owner, words.next()?)?;
+        match (words.next(), words.next(), words.next()) {
+            (None, None, None) => Some(value),
+            (Some("+"), Some(step), None) => value.checked_add(parse_integer(step)?),
+            (Some("-"), Some(step), None) => value.checked_sub(parse_integer(step)?),
+            _ => None,
+        }
     }
 
     /// The text of a constant expression, as the test writes it.
@@ -666,6 +1081,11 @@ impl Context<'_> {
                     let name = path_node.segment()?.name_ref()?.text().to_string();
                     if name == "None" {
                         return Some(name);
+                    }
+                    if self.compares.is_some()
+                        && let Some(Val::Int(value)) = self.param_value(expr)
+                    {
+                        return Some(value.to_string());
                     }
                     return self
                         .inputs

@@ -1,0 +1,22 @@
+# Registers the character-inside-a-text infection reading (#5305): a related
+# test that passes the changed character inside a text reads unknown, not a
+# missing boundary input, under RIPR-SPEC-0001.
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::a_text_holds_a_boundary_only_where_the_comparison_reads",
+  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::only_the_changed_comparisons_name_a_character_boundary",
+  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::a_compared_operand_is_traced_to_the_text_it_reads",
+  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::an_operand_from_elsewhere_has_no_text_origin",
+  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::a_walk_over_many_rebindings_ends",
+  "crates/ripr/src/analysis/classify/text_boundary/tests.rs::only_a_checked_call_gives_its_text",
+  "crates/ripr/tests/text_input_character_boundary.rs::a_text_holding_the_changed_character_is_not_a_missing_input",
+  "crates/ripr/tests/text_input_character_boundary.rs::other_inputs_keep_their_reading",
+  "crates/ripr/tests/text_input_character_boundary.rs::a_call_that_nothing_checks_keeps_its_own_gap",
+  "crates/ripr/tests/text_input_character_boundary.rs::the_checked_call_passes_the_text_to_the_compared_parameter",
+]
+code = [
+  "crates/ripr/src/analysis/classify/text_boundary.rs",
+  "crates/ripr/src/analysis/classify/text_boundary/checked.rs",
+  "crates/ripr/src/analysis/classify/text_boundary/origin.rs",
+]

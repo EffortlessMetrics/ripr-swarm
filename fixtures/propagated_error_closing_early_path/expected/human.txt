@@ -29,9 +29,7 @@ Start here:
   Changed behavior: value.ok_or( Failure::Missing )?
   Missing check: No assertion of the exact error variant was detected
   Related test: src/lib.rs:16 observes_only_the_early_error (ripr could not confirm that this assertion observes the changed behavior)
-  Next step: The related test `observes_only_the_early_error` already asserts an exact value; the
-    gap is not the assertion shape. Add a test input that executes the changed error arm and assert
-    the exact variant or payload it produces
+  Next step: Inspect existing tests for activation of the changed `?` exit and whether their oracle constrains that path; static activation is unestablished
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion weak
     - reach yes: Related tests appear to reach check: observes_only_the_early_error
     - infection yes: Reachable tests can plausibly activate this changed behavior
@@ -42,8 +40,8 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/propagated_error_closing_early_path/input --diff <cwd>/fixtures/propagated_error_closing_early_path/diff.patch --mode fast probe:src_lib.rs:error_path:107ffe09
   ripr context --root <cwd>/fixtures/propagated_error_closing_early_path/input --diff <cwd>/fixtures/propagated_error_closing_early_path/diff.patch --mode fast --at probe:src_lib.rs:error_path:107ffe09
   no repair start offered: ripr found 5 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/propagated_error_closing_early_path/input --at src/lib.rs:5 --kind error_path
+No test stub here: the changed line has no spot a stub can target, and the nearest one in this function (src/lib.rs:5) is one existing tests already appear to check, so a stub there would not check your change
+Write this test by hand: call the function with an input that reaches the changed line and assert the exact value it returns; then rerun `ripr check`.
 
 Hidden:
   All 1 omitted finding(s) are base-side evidence, not candidate edit targets.

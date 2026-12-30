@@ -1,0 +1,24 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_cfg_twin_effect_feature_twin_not_credited/input
+
+Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 2 unclear. 2 found, 0 suppressed by your settings (2 base-side evidence, not candidate edit targets)
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 1 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Start here:
+  State: every finding left is on removed code, so ripr suggests no new test
+  Safe next action: the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the removed code: 2 unclear. Rerun with --format human-full for the evidence on each removed line
+  Removed code (static evidence on the old lines, not a test result):
+    - ./src/lib.rs (old line 9) `values.push(x);` (kind: call_deletion): ripr could not tell whether a test checks it (analysis limited, not a verdict)
+    - ./src/lib.rs (old line 9) `values.push(x);` (kind: side_effect): ripr could not tell whether a test checks it (analysis limited, not a verdict)
+
+Hidden:
+  All 2 finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence.
+    - ./src/lib.rs (old line 9) (unknown: propagation unclear); kind: call_deletion; reason: No clear propagation path from changed behavior to an observable sink
+    - ./src/lib.rs (old line 9) (unknown: propagation unclear); kind: side_effect; reason: same as above
+  Hidden classes:
+    unknown: propagation unclear = ripr could not follow the change through an opaque boundary
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json

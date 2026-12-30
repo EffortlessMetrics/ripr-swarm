@@ -218,7 +218,7 @@ fn lookalike_validator_is_not_reached_by_construction() -> Result<(), String> {
 #[test]
 fn permission_decorated_view_names_a_request_test() -> Result<(), String> {
     let views = "from flask import Flask\nfrom app.auth import admins_only\n\napp = Flask(__name__)\n\n\n@app.route(\"/flags\")\n@admins_only\ndef flags():\n    return {\"count\": 4}\n";
-    let auth = "def admins_only(fn):\n    return fn\n";
+    let auth = "from functools import wraps\nfrom flask import abort, session\n\n\ndef admins_only(fn):\n    @wraps(fn)\n    def guarded(*args, **kwargs):\n        if session.get(\"role\") != \"admin\":\n            abort(403)\n        return fn(*args, **kwargs)\n\n    return guarded\n";
     let tests = "from app.views import app\n\n\ndef test_flags():\n    client = app.test_client()\n    assert client.get(\"/flags\").json == {\"count\": 3}\n";
     let diff = one_line_diff(
         "app/views.py",
@@ -243,5 +243,51 @@ fn permission_decorated_view_names_a_request_test() -> Result<(), String> {
         return Err(format!("expected the request-test next step:\n{out}"));
     }
     let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+const TABLE: &str = "TABLE = {}\n\n\ndef command(f):\n    TABLE[f.__name__] = f\n    return f\n\n\ndef run(name, *args):\n    return TABLE[name](*args)\n";
+const SHOP: &str =
+    "from app.marks import command\n\n\n@command\ndef price(amount):\n    return amount + 2\n";
+
+fn command_workspace(label: &str, test: &str) -> Result<String, String> {
+    let diff = one_line_diff(
+        "app/shop.py",
+        6,
+        "    return amount + 1",
+        "    return amount + 2",
+    );
+    let files = [
+        ("app/marks.py", TABLE),
+        ("app/shop.py", SHOP),
+        ("tests/test_shop.py", test),
+        ("change.diff", diff.as_str()),
+    ];
+    let root = workspace(label, &files)?;
+    let out = check(&root)?;
+    let _ = fs::remove_dir_all(&root);
+    Ok(out)
+}
+
+#[test]
+fn a_function_that_its_table_hands_out_is_not_called_unread() -> Result<(), String> {
+    // `run("price", 3)` tests the function and shows no call of it (#21932).
+    let by_name = "from app import shop\nfrom app.marks import run\n\n\ndef test_price():\n    assert run(\"price\", 3) == 4\n";
+    let out = command_workspace("table", by_name)?;
+    if !out.contains("Static exposure\n  static_unknown (")
+        || !out.contains("decorator_indirection")
+    {
+        return Err(format!("expected the decorator limit:\n{out}"));
+    }
+    let also_called = "from app.marks import run\nfrom app.shop import price\n\n\ndef test_runs():\n    price(3)\n\n\ndef test_price():\n    assert run(\"price\", 3) == 4\n";
+    let out = command_workspace("table-smoke", also_called)?;
+    if !out.contains("Static exposure\n  static_unknown (") {
+        return Err(format!("expected no advice to add a test:\n{out}"));
+    }
+    let direct = "from app.shop import price\n\n\ndef test_price():\n    assert price(3) == 4\n";
+    let out = command_workspace("table-direct", direct)?;
+    if !out.contains("Static exposure\n  exposed (") {
+        return Err(format!("expected the direct test to count:\n{out}"));
+    }
     Ok(())
 }

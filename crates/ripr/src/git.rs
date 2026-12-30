@@ -26,12 +26,18 @@ use std::time::{Duration, Instant};
 use crate::core_error::CoreError;
 use crate::process_owner::OwnedProcess;
 
-/// Grace period for draining stdout/stderr after a timed process-tree kill.
+/// Grace period for joining the stdout/stderr readers after a timed
+/// process-tree kill.
 ///
-/// A descendant can briefly retain an inherited pipe handle after the parent
-/// is terminated. The bounded drain keeps a Windows timeout from blocking the
-/// LSP worker indefinitely while still allowing normal output to finish.
-const POST_KILL_DRAIN_GRACE: Duration = Duration::from_secs(5);
+/// Every caller discards the output of a call that did not exit on its own,
+/// so this wait only lets a reader whose pipe closed at the kill finish
+/// before its thread is left behind. A descendant can keep an inherited pipe
+/// open for as long as it lives: an ordinary Unix run leaves children in the
+/// caller's process group, so a helper that Git started survives the kill.
+/// Waiting five seconds for it made each timed-out call cost its deadline
+/// plus five seconds, and one `check` makes several calls (#21208). The
+/// bound also keeps a Windows timeout from blocking the LSP worker.
+const POST_KILL_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
 /// Public Display / LSP kind token; semantic consumers use CoreError.
 pub(crate) const GIT_INVOCATION_TIMEOUT_PREFIX: &str =
@@ -71,7 +77,7 @@ const GIT_OUTPUT_DISPLAY_MAX_CHARS: usize = 500;
 /// Bound and terminal-escape one git output stream for the unified failure
 /// message. Control characters are escaped before the cap so the displayed
 /// prefix is exactly what is limited.
-fn bounded_git_output(bytes: &[u8], max_chars: usize) -> String {
+pub(crate) fn bounded_git_output(bytes: &[u8], max_chars: usize) -> String {
     let text = String::from_utf8_lossy(bytes);
     let escaped = crate::terminal_text::terminal_safe(text.trim().to_string());
     if escaped.chars().count() <= max_chars {
@@ -916,6 +922,9 @@ fn git_command_with_filter_pins(
         // an empty value still tries to open a file, so use Git's null device.
         // #9375: match `hooksPath` and use `NUL` on native Windows git builds.
         .args(["-c", &format!("diff.orderFile={null_device}")])
+        // Keep unscoped patches and path inventories repository-wide even
+        // from a subdirectory (#21742). An explicit --relative still wins.
+        .args(["-c", "diff.relative=false"])
         // #14242: a repository's `log.showSignature=true` makes `git log` and
         // `git show` run its `gpg.program` on every signed commit they print.
         // ripr never reads signature status.
@@ -996,6 +1005,54 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
         .filter(|output| output.status.success())?;
     let top = String::from_utf8(output.stdout).ok()?;
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
+}
+
+/// `rev-parse --verify` of `revision`, answered by the repository `dir` itself
+/// belongs to (#20553).
+///
+/// `revision` is passed as typed: a caller that wants a commit resolves the
+/// spelling first and peels the returned id, because a `^{commit}` appended to
+/// a path or message pattern (`HEAD:a`, `:/text`) changes what it names.
+/// `--end-of-options` keeps a spelling that starts with `-` from being read as
+/// an option.
+pub(crate) fn rev_parse_verify(
+    dir: &Path,
+    revision: &str,
+    timeout: Duration,
+) -> Result<Output, CoreError> {
+    let args = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        revision,
+    ];
+    rev_parse_in_own_repository(dir, &args, timeout)
+}
+
+/// `rev-parse --is-shallow-repository` for `dir`: `true` or `false` in any
+/// repository Git can read, bare ones included, and Git's refusal otherwise
+/// (#20553).
+pub(crate) fn rev_parse_shallow(dir: &Path, timeout: Duration) -> Result<Output, CoreError> {
+    rev_parse_in_own_repository(dir, &["rev-parse", "--is-shallow-repository"], timeout)
+}
+
+/// A `rev-parse` call with inherited repository selectors removed, as in
+/// [`discovered_work_tree_toplevel`], so a hook's `GIT_DIR` cannot answer for
+/// another repository. A promisor clone is not asked to fetch a missing
+/// object. A non-zero exit is `Ok`.
+fn rev_parse_in_own_repository(
+    dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, CoreError> {
+    let (mut command, remaining) = git_command_within(dir, args, Some(timeout));
+    clear_repository_selectors(&mut command);
+    command
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
+    let describe = format!("git revision probe in {}", dir.display());
+    collect_output_with_deadline(command, remaining, &describe)
 }
 
 /// Test the exact checkout path in the enclosing index and HEAD. An
@@ -1406,17 +1463,44 @@ pub(crate) fn probe_work_tree_root(root: &Path) -> Result<WorkTreeRootProbe, Str
 /// output past the cap, or Git missing inside a marked work tree): the
 /// caller cannot establish the answer and must not assume `false`.
 ///
+/// Git treats a directory laid out as a Git directory as a repository of its
+/// own, and a work tree can ship that layout as ordinary tracked files. Such
+/// a `dir`, or one below it inside the same work tree, is an `Err`: Git would
+/// not answer for the enclosing work tree there (#17514).
+///
 /// Answers for the repository containing `dir` itself, not an inherited
 /// `GIT_DIR`, so a hook or wrapper cannot point the probe elsewhere.
 pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
-    let args = ["ls-files", "-z", "--", "."];
+    if let Some(layout) = repository_layout_below_work_tree(dir) {
+        return Err(format!(
+            "{} has the layout of a Git repository (HEAD with objects and refs, or \
+             commondir), so the enclosing work tree's tracked files cannot be listed \
+             from {}; point RIPR_CACHE_DIR outside the repository, or remove those \
+             entries if it is not a repository you meant to keep",
+            layout.display(),
+            dir.display()
+        ));
+    }
+    // The second layer for the same case: Git 2.38 and later refuse to treat
+    // a discovered directory of that layout as a repository, and the
+    // non-zero exit is an `Err` below.
+    let args = [
+        "-c",
+        "safe.bareRepository=explicit",
+        "ls-files",
+        "-z",
+        "--",
+        ".",
+    ];
     // #15251: as in `probe_work_tree_root`, one deadline bounds the whole wait.
     let (mut command, remaining) = git_command_within(dir, &args, Some(ROOT_PROBE_DEADLINE));
     command
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE");
+        .env_remove("GIT_INDEX_FILE")
+        // It would stand in for the `objects` entry of the layout test.
+        .env_remove("GIT_OBJECT_DIRECTORY");
     let describe = format!("git tracked-file probe in {}", dir.display());
     // One path proves the answer; the cap only bounds a repository that
     // tracks a large cache tree, which is itself the refusal.
@@ -1458,11 +1542,42 @@ pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
     ))
 }
 
+/// The first directory laid out as a Git directory on the way from `dir` up
+/// to the first directory carrying a `.git` marker (or to the filesystem
+/// root). Without a marker, as in an extracted archive, every ancestor is
+/// judged.
+fn repository_layout_below_work_tree(dir: &Path) -> Option<PathBuf> {
+    let start = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    start
+        .ancestors()
+        .take_while(|ancestor| !has_git_marker(ancestor))
+        .find(|ancestor| has_git_directory_layout(ancestor))
+        .map(Path::to_path_buf)
+}
+
+/// Git's test for "this directory is a repository", read no more strictly
+/// than Git reads it: a `HEAD` file or link, with `objects` and `refs`
+/// entries, or a `commondir` file that names where those live.
+fn has_git_directory_layout(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join("HEAD")).is_ok_and(|head| !head.is_dir())
+        && (dir.join("commondir").exists()
+            || (dir.join("objects").exists() && dir.join("refs").exists()))
+}
+
+/// Whether `dir` holds a validated `.git` marker. A directory named `.git` is
+/// one. A regular file named `.git` is one only when it is a gitfile
+/// (`gitdir: <path>`), as linked worktrees and submodules write; a stray file
+/// of that name is not authority.
+fn has_git_marker(dir: &Path) -> bool {
+    let marker = dir.join(".git");
+    marker.is_dir()
+        || (marker.is_file()
+            && std::fs::read_to_string(&marker).is_ok_and(|text| text.starts_with("gitdir:")))
+}
+
 /// Nearest validated `.git` marker at or above `dir`, without running Git.
 ///
-/// A directory named `.git` is a marker. A regular file named `.git` is a
-/// marker only when it is a gitfile (`gitdir: <path>`), as linked worktrees
-/// and submodules write; a stray file of that name is not authority. Used
+/// Markers are the ones [`has_git_marker`] accepts. Used
 /// only when the git binary itself is missing: presence proves a work tree
 /// exists, never that any particular file is tracked, so callers must fail
 /// closed rather than treat it as a tracked-file answer.
@@ -1477,18 +1592,10 @@ fn git_marker_above(dir: &Path) -> Option<PathBuf> {
         }
         Err(_) => dir,
     };
-    for ancestor in start.ancestors() {
-        let marker = ancestor.join(".git");
-        if marker.is_dir() {
-            return Some(marker);
-        }
-        if marker.is_file()
-            && std::fs::read_to_string(&marker).is_ok_and(|text| text.starts_with("gitdir:"))
-        {
-            return Some(marker);
-        }
-    }
-    None
+    start
+        .ancestors()
+        .find(|ancestor| has_git_marker(ancestor))
+        .map(|ancestor| ancestor.join(".git"))
 }
 
 #[cfg(test)]

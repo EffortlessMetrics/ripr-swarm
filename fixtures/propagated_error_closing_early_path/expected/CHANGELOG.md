@@ -490,12 +490,10 @@ Updated:
 ## Pending — propagated_error_closing_early_path (38)
 
 Reason:
-RIPR-SPEC-0164: #20277 reads the literal check(true, None) as taking the earlier return, so the next step asks for an input that reaches the changed ? exit; the fixture's own #[test] no longer counts as re-entering check
+RIPR-SPEC-0122: check prints no stub command for an unchanged neighbor line the tests already check (#20570)
 
 Command:
 `cargo xtask goldens bless propagated_error_closing_early_path --reason "..."`
 
 Updated:
-- `expected/check.json`
 - `expected/human.txt`
-- `expected/human-full.txt`
