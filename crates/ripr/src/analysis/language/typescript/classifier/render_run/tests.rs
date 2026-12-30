@@ -398,6 +398,10 @@ fn an_object_that_outlives_a_test_is_known_only_when_nothing_changes_it() {
             unknown,
         ),
         ("const Same = Kid; const D = () => <Same o={S} />;", unknown),
+        (
+            "const D = () => React.cloneElement(<Kid />, { o: S });",
+            unknown,
+        ),
         ("const D = () => <Kid size=\"2\"><b>go</b></Kid>;", Ok(true)),
         ("const D = (p: Kid) => <b>{p.n}</b>;", Ok(true)),
     ] {

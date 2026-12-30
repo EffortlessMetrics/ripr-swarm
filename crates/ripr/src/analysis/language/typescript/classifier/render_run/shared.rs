@@ -8,9 +8,10 @@
 use oxc_ast::ast::{
     Argument, AssignmentExpression, AssignmentTarget, BindingPattern, CallExpression, Declaration,
     Expression, ForInStatement, ForOfStatement, ForStatementLeft, FormalParameter, Function,
-    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, ImportExpression,
-    JSXElement, JSXElementName, Program, SimpleAssignmentTarget, Statement, TSInterfaceDeclaration,
-    TSType, TaggedTemplateExpression, UnaryExpression, UpdateExpression, VariableDeclarator,
+    IdentifierName, IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier,
+    ImportExpression, JSXElement, JSXElementName, Program, SimpleAssignmentTarget, Statement,
+    TSInterfaceDeclaration, TSType, TaggedTemplateExpression, UnaryExpression, UpdateExpression,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::{operator::UnaryOperator, scope::ScopeFlags};
@@ -587,6 +588,11 @@ impl<'a> Visit<'a> for Unread {
         } else {
             walk::walk_jsx_element(self, it);
         }
+    }
+
+    /// `cloneElement(element, { rows })` gives a tag what it does not show.
+    fn visit_identifier_name(&mut self, it: &IdentifierName<'a>) {
+        self.may_write |= it.name == "cloneElement";
     }
 
     fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
