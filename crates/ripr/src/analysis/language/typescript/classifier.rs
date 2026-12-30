@@ -12341,12 +12341,17 @@ pub(crate) enum UntracedReach {
     /// A test loads a component file ripr does not read (`.vue`, `.svelte`)
     /// and that component reaches the owner (#20700).
     Component(String),
+    /// A test of the owner's package loads its file, and ripr follows no call
+    /// from it (#22896).
+    OwnPackage(String),
 }
 
 impl UntracedReach {
     fn missing(&self) -> &str {
         match self {
-            Self::ComputedLoad(missing) | Self::Component(missing) => missing,
+            Self::ComputedLoad(missing) | Self::Component(missing) | Self::OwnPackage(missing) => {
+                missing
+            }
         }
     }
 }
@@ -16010,6 +16015,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: a test loads modules by a computed path and one of the modules it may load imports the changed owner; which modules it loads is not modeled, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if let Some(UntracedReach::Component(_)) = untraced_reach {
         "TypeScript preview adapter: a test loads a component file ripr does not read, and the changed owner is reached from that component, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
+    } else if let Some(UntracedReach::OwnPackage(_)) = untraced_reach {
+        "TypeScript preview adapter: a test of this package loads the changed file, but ripr follows no call from it to the changed owner, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if caller_reach_unknown {
         "TypeScript preview adapter: tests reach the changed owner only through other functions ripr does not follow; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if unrecognized_runner_unknown {
@@ -16248,6 +16255,11 @@ fn classify_resolved_owner_once(
             if matches!(untraced_reach, Some(UntracedReach::Component(_))) =>
         {
             "TypeScript preview advisory: tests may reach this change through a component file ripr does not read. Check by hand whether a test that renders that component asserts what this change affects, before adding a test. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown
+            if matches!(untraced_reach, Some(UntracedReach::OwnPackage(_))) =>
+        {
+            "TypeScript preview advisory: a test of this package loads the changed file. Check by hand whether one of its tests asserts what this change affects, before adding a test. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if untraced_reach.is_some() => {
             "TypeScript preview advisory: a test loads modules by a computed path (for example `import(resolve(dir, name))` over a directory listing), and a module it may load imports the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()

@@ -15,6 +15,16 @@ test loads, an export no file below a component imports, and a component named
 only through a bundler alias that no tsconfig `paths` carries keep the
 confident negative. Rule 21b is read first, then this rule, then rules 21b-2 and 21c.
 
+**The owner's own package first (#22896).** When the test on the component route
+is in another package than the owner, a route that starts in the owner's package
+is named instead. If there is none, and a test of the owner's package loads the
+owner's file through module imports alone, the finding names that test: the one
+named after the changed file, else the nearest. A type test (`*.test-d.ts`) does
+not count, as it never runs. It stays `static_unknown`, its
+next step is to check that package's tests, and it adds no component
+limitation to the run. Without such a test the component route is named as
+before. Package means the nearest `package.json`.
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/typescript/unread_components.rs`

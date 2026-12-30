@@ -648,9 +648,17 @@ fn changed_owner_line_context<'a>(
             });
     }
     if context.untraced_reach.is_none() && context.related_candidates.is_empty() {
-        context.untraced_reach = unread_components
-            .reach(owner, reexport_index)
-            .map(|reach| classifier::UntracedReach::Component(reach.missing));
+        context.untraced_reach =
+            unread_components
+                .reach(owner, reexport_index)
+                .map(|reach| match reach {
+                    unread_components::ComponentReach::Component(missing) => {
+                        classifier::UntracedReach::Component(missing)
+                    }
+                    unread_components::ComponentReach::OwnPackage(missing) => {
+                        classifier::UntracedReach::OwnPackage(missing)
+                    }
+                });
     }
     // #21293: read only for an owner that would say "no test found".
     if context.related_candidates.is_empty() {

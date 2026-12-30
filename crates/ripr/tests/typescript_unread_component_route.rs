@@ -282,3 +282,83 @@ fn a_directly_tested_owner_keeps_its_verdict() -> Result<(), String> {
     assert_class_on_a_complete_run(&report, "exposed");
     Ok(())
 }
+
+const CACHE: &str =
+    "export class Cache {\n  canRun(count: number): boolean {\n    return count > 0;\n  }\n}\n";
+const CLIENT: &str = "import { Cache } from './label';\nexport const makeClient = () => {\n  const parts = { cache: new Cache() };\n  return (count: number) => Object.values(parts).map((part) => part['can' + 'Run'](count));\n};\n";
+const CLIENT_TEST: &str = "import { expect, it } from 'vitest';\nimport { makeClient } from '../src/client';\nit('runs', () => {\n  expect(makeClient()(1)).toEqual([true]);\n});\n";
+
+/// A monorepo: `src/label.ts` is in the root package, and `packages/vue`
+/// mounts a component that uses it.
+fn with_an_adapter_package<'a>(own: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut files = vec![
+        ("src/client.ts", CLIENT),
+        ("packages/vue/package.json", r#"{"name":"vue-adapter"}"#),
+        (
+            "packages/vue/Badge.vue",
+            "<script setup lang=\"ts\">\nimport { makeClient } from '../../src/client'\nconst run = makeClient()\n</script>\n<template><p>{{ run(1) }}</p></template>\n",
+        ),
+        (
+            "packages/vue/Badge.test.ts",
+            "import { mount } from '@vue/test-utils';\nimport { expect, it } from 'vitest';\nimport Badge from './Badge.vue';\nit('shows', () => {\n  expect(mount(Badge).text()).toBe('true');\n});\n",
+        ),
+    ];
+    files.extend_from_slice(own);
+    files
+}
+
+/// TanStack Query: a change in `query-core` was answered with a test of
+/// `svelte-query` (#22896).
+#[test]
+fn a_test_of_the_owners_package_is_named_before_another_packages_component() -> Result<(), String> {
+    for (own, named) in [
+        (
+            &[("test/label.test.ts", CLIENT_TEST)][..],
+            "test/label.test.ts",
+        ),
+        (
+            &[("test/client.test.ts", CLIENT_TEST)],
+            "test/client.test.ts",
+        ),
+        (
+            &[
+                ("test/client.test.ts", CLIENT_TEST),
+                ("test/label.test-d.ts", CLIENT_TEST),
+                ("test/label.test.ts", CLIENT_TEST),
+            ],
+            "test/label.test.ts",
+        ),
+    ] {
+        let report = report(&with_an_adapter_package(own), CACHE, "> 0", ">= 0")?;
+        let finding = &report["findings"][0];
+        assert_class_on_a_complete_run(&report, "static_unknown");
+        let missing = finding["missing"].to_string();
+        assert!(
+            missing.contains(&format!("`{named}` loads `src/label.ts`"))
+                && !missing.contains("Badge"),
+            "{finding}"
+        );
+        assert!(
+            finding["recommended_next_step"]
+                .to_string()
+                .contains("a test of this package loads the changed file"),
+            "{finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_component_is_named_when_no_own_test_loads_the_file() -> Result<(), String> {
+    let elsewhere =
+        "import { expect, it } from 'vitest';\nit('adds', () => {\n  expect(1 + 1).toBe(2);\n});\n";
+    for own in [
+        &[][..],
+        &[("test/label.test.ts", elsewhere)],
+        &[("test/label.test-d.ts", CLIENT_TEST)],
+    ] {
+        let report = report(&with_an_adapter_package(own), CACHE, "> 0", ">= 0")?;
+        assert_unknown_through(&report, "packages/vue/Badge.vue");
+    }
+    Ok(())
+}
