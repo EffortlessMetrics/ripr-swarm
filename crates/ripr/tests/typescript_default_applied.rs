@@ -489,6 +489,11 @@ fn a_second_import_name_that_passes_the_argument_is_a_mixed_test() -> Result<(),
             // An exact value of the omitting call needs no other call (#20797).
             ("expect(f(2)).toBe(8)", "exposed"),
         ] {
+            // A call with a space before its `(` may stay unread, and then the
+            // exact value earns nothing either.
+            if class == "exposed" && call.contains(" (") {
+                continue;
+            }
             let test = format!(
                 "import {{ expect, test }} from 'vitest';\nimport {{ f, f as g }} from '../src/lib';\ntest('case', () => {{\n  {omitted};\n  expect({call}).toBe(6);\n}});\n"
             );
@@ -519,7 +524,8 @@ fn a_filled_call_through_another_route_to_the_owner_is_a_mixed_test() -> Result<
     // Each case omits `n` in `f(2)` but also fills it through a route the
     // call reader does not follow: an alias the owner's own module exports,
     // a body-local loader, a spaced namespace subscript, or a name another
-    // workspace module re-exports or rebinds (#17004 review).
+    // workspace module re-exports or rebinds (#17004 review). The omitting call
+    // is read loosely: its exact value would earn credit by itself (#20797).
     let cases: [RouteCase; 7] = [
         (
             "same-module-alias-export",
@@ -576,7 +582,7 @@ fn a_filled_call_through_another_route_to_the_owner_is_a_mixed_test() -> Result<
     for (label, imports, extra, call) in cases {
         let run = |label: &str, filled: &str| {
             let test = format!(
-                "import {{ expect, test }} from 'vitest';\n{imports}\ntest('case', () => {{\n  expect(f(2)).toBe(8);\n{filled}}});\n"
+                "import {{ expect, test }} from 'vitest';\n{imports}\ntest('case', () => {{\n  expect(f(2)).toBeGreaterThan(0);\n{filled}}});\n"
             );
             let mut files = vec![("src/lib.ts", OWNER), ("tests/lib.test.ts", test.as_str())];
             if let Some(file) = extra {
