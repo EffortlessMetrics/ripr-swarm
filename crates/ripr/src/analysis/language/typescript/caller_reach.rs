@@ -15,14 +15,17 @@
 //! `Ky.create(..)`, `new Ky(..)`. A test file that calls the changed function
 //! outside any test, as immer's do with `enableMapSet()`, is named too, also
 //! when the call stands in a suite or in a hook before the tests (#21923). A
-//! function that a suite declares is read like one of the file (#22909).
+//! function that a suite declares is read like one of the file (#22909). A test
+//! file whose tests a helper of the project declares counts too (#22955).
 
 use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
+use super::owners::extract_imports_for_test_file;
 use super::parse::parse_on_worker;
 use super::paths::normalized_path;
 use super::related_tests::normalized_module_path;
 use super::source_type_for;
+use super::tests_extract::extract_mocks_from_statements;
 use super::types::{TypeScriptOwner, TypeScriptTest};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -45,8 +48,19 @@ const MAX_WORK: usize = 200_000;
 pub(crate) struct CallerReach {
     pub(crate) caller: String,
     pub(crate) test_file: PathBuf,
-    /// The test file calls the changed function itself, outside any test.
-    pub(crate) setup: bool,
+    pub(crate) how: ReachedBy,
+}
+
+/// How the test file uses the changed function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReachedBy {
+    /// Through `caller`.
+    Caller,
+    /// It calls the function itself, outside any test.
+    Setup,
+    /// It uses the function itself, in tests that a helper of the project
+    /// declares or hands `it` to, so ripr reads none of them (#22955).
+    HelperTests,
 }
 
 /// What one module declares, imports and exports, by name only.
@@ -57,6 +71,8 @@ struct ModuleNames {
     links: OnceCell<BTreeMap<String, Vec<(String, bool)>>>,
     /// What the other top-level statements use: `describe(..)` in a test file.
     loose: Uses,
+    /// The modules a test file mocks.
+    mocks: Vec<String>,
     supplied: Supplied,
     imports: Vec<Imported>,
     /// `export { local as exported }`; a declaration's own export is here too.
@@ -130,6 +146,8 @@ struct Declared {
     function: bool,
     /// A function that does nothing but throw.
     throws: bool,
+    /// Declares a test that asserts something.
+    has_tests: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -304,6 +322,8 @@ pub(crate) struct CallerReachIndex<'a> {
     /// Test files with a test that asserts something, and the modules each
     /// one mocks.
     asserting: HashMap<String, Vec<String>>,
+    /// Files with any test that ripr reads.
+    read: HashSet<String>,
     /// Module path to the files that name it in a specifier.
     importers: OnceCell<HashMap<String, Vec<&'a PathBuf>>>,
     modules: RefCell<HashMap<String, Rc<ModuleNames>>>,
@@ -329,6 +349,10 @@ impl<'a> CallerReachIndex<'a> {
         Self {
             graph: ModuleGraph::new(inputs),
             asserting,
+            read: tests
+                .iter()
+                .map(|test| normalized_path(&test.file))
+                .collect(),
             importers: OnceCell::new(),
             modules: RefCell::default(),
             links: RefCell::default(),
@@ -386,6 +410,7 @@ impl<'a> CallerReachIndex<'a> {
         for declared in &mut names.declarations {
             let members = declared.members.iter_mut().map(|(_, uses)| uses);
             for uses in members.chain([&mut declared.uses]) {
+                declared.has_tests |= uses.tests.iter().any(|test| test.asserts);
                 for test in std::mem::take(&mut uses.tests) {
                     uses.merge_uses(test.uses);
                 }
@@ -502,7 +527,9 @@ impl<'a> CallerReachIndex<'a> {
 
     /// The nearest test that uses something whose code leads to `owner`.
     pub(crate) fn caller_reach_of(&self, owner: &TypeScriptOwner) -> Option<CallerReach> {
-        if self.asserting.is_empty() {
+        let unread =
+            |file: &PathBuf| is_test_file(file) && !self.read.contains(&normalized_path(file));
+        if self.asserting.is_empty() && !self.graph.inputs.sources.keys().any(unread) {
             return None;
         }
         // A method starts from its class.
@@ -544,7 +571,7 @@ impl<'a> CallerReachIndex<'a> {
                             tests.push((test_file, through));
                         }
                     }
-                    User::Setup(test_file) => {
+                    User::Itself(test_file, how) => {
                         used = true;
                         if !self.replaces(&test_file, &place, &seen)
                             && !self.supplies(&test_file, &place, &seen, owner)
@@ -552,7 +579,7 @@ impl<'a> CallerReachIndex<'a> {
                             return Some(CallerReach {
                                 caller: shown(&place),
                                 test_file,
-                                setup: true,
+                                how,
                             });
                         }
                     }
@@ -582,7 +609,7 @@ impl<'a> CallerReachIndex<'a> {
                 return Some(CallerReach {
                     caller: through.unwrap_or_else(|| shown(&place)),
                     test_file,
-                    setup: false,
+                    how: ReachedBy::Caller,
                 });
             }
         }
@@ -637,11 +664,13 @@ impl<'a> CallerReachIndex<'a> {
         seen: &HashMap<Place, Option<Place>>,
     ) -> bool {
         let key = normalized_path(test_file);
-        let mocks = self.asserting.get(&key).into_iter().flatten();
-        let mocks = mocks.map(|mock| self.graph.resolve(test_file, mock));
-        let mocked: Vec<Edge> = mocks.collect();
         let module = self.graph.files.get(&normalized_module_path(test_file));
         let module = module.and_then(|file| self.names_of(file));
+        let mocks = self.asserting.get(&key);
+        let mocks = mocks.or(module.as_ref().map(|module| &module.mocks));
+        let mocks = mocks.into_iter().flatten();
+        let mocks = mocks.map(|mock| self.graph.resolve(test_file, mock));
+        let mocked: Vec<Edge> = mocks.collect();
         let mut spied: BTreeSet<&str> = BTreeSet::new();
         for uses in module.iter().flat_map(|module| module.all_uses()) {
             spied.extend(uses.spied.iter().map(String::as_str));
@@ -798,15 +827,27 @@ impl<'a> CallerReachIndex<'a> {
         callee: &str,
         member: &str,
     ) -> bool {
-        let calls = |module: &ModuleNames, name: &str| {
+        self.any_declared(file, module, callee, |it| {
+            let mut takes = it.uses.takes.get(member).into_iter().flatten();
+            it.function && takes.any(|take| take.run && take.root == UNKNOWN && !take.result)
+        })
+    }
+
+    /// Whether `is` holds for a declaration that `callee` stands for in `file`:
+    /// one of the file or one it imports by name.
+    fn any_declared(
+        &self,
+        file: &Path,
+        module: &ModuleNames,
+        callee: &str,
+        is: impl Fn(&Declared) -> bool,
+    ) -> bool {
+        let any = |module: &ModuleNames, name: &str| {
             let mut named = module.declarations.iter().filter(|it| it.name == name);
-            named.any(|it| {
-                let mut takes = it.uses.takes.get(member).into_iter().flatten();
-                it.function && takes.any(|take| take.run && take.root == UNKNOWN && !take.result)
-            })
+            named.any(&is)
         };
         if module.declarations.iter().any(|it| it.name == callee) {
-            return calls(module, callee);
+            return any(module, callee);
         }
         module.imports.iter().any(|import| {
             let Some(name) = import
@@ -822,9 +863,31 @@ impl<'a> CallerReachIndex<'a> {
             let helper = self.graph.files.get(&helper);
             helper.and_then(|it| self.names_of(it)).is_some_and(|it| {
                 let mut locals = it.exports.iter().filter(|(exported, _)| exported == name);
-                locals.any(|(_, local)| calls(&it, local))
+                locals.any(|(_, local)| any(&it, local))
             })
         })
+    }
+
+    /// Whether ripr reads no test of the test file `file` because a helper of
+    /// the project declares them, `defineTests(transform, names)`, or hands
+    /// out what does: `describeMatrix("utils", (t, { it, expect }) => ..)`
+    /// (#22955).
+    fn has_helper_tests(&self, file: &Path, module: &ModuleNames) -> bool {
+        if self.read.contains(&normalized_path(file)) {
+            return false;
+        }
+        // `it` of a package or a global is a runner ripr does not know.
+        let handed_out = ["it", "test", "specify"].iter().all(|name| {
+            let mut imports = module.imports.iter().filter(|it| it.local == *name);
+            let of_project = imports
+                .any(|import| matches!(self.graph.resolve(file, &import.source), Edge::Module(_)));
+            of_project || !module.loose.names.contains_key(*name)
+        });
+        if handed_out && module.loose.tests.iter().any(|test| test.asserts) {
+            return true;
+        }
+        let mut called = module.loose.started.iter().filter(|(_, of)| of.is_none());
+        called.any(|(name, _)| self.any_declared(file, module, name, |it| it.has_tests))
     }
 
     /// Everything that uses `place` directly.
@@ -954,7 +1017,9 @@ impl<'a> CallerReachIndex<'a> {
         };
         let locals = std::slice::from_ref(&import.local);
         let mut found = declarations_using(module, path, locals, member.as_deref(), place);
-        if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
+        let helper_tests = is_test_file(file) && self.has_helper_tests(file, module);
+        if helper_tests || is_test_file(file) && self.asserting.contains_key(&normalized_path(file))
+        {
             // `lib.parse(..)` runs one member of a default export, and which
             // one leads to the owner is not known here.
             let whole = matches!(import.imported.as_deref(), None | Some(DEFAULT));
@@ -970,10 +1035,14 @@ impl<'a> CallerReachIndex<'a> {
                 found.retain(|user| !module.called_for(user, &import.local));
             }
             if place.owner && module.calls_as_setup(locals, member.as_deref()) {
-                users.push(User::Setup(file.clone()));
+                users.push(User::Itself(file.clone(), ReachedBy::Setup));
             }
             if module.tests_use(locals, member.as_deref(), place) {
-                users.push(User::Test(file.clone(), None));
+                users.push(if helper_tests && place.owner {
+                    User::Itself(file.clone(), ReachedBy::HelperTests)
+                } else {
+                    User::Test(file.clone(), None)
+                });
                 return;
             }
             if let Some(member) = member.as_deref() {
@@ -1011,8 +1080,9 @@ enum User {
     /// A test file, and its own declaration that stands between its tests and
     /// the place: `function Probe() { useLabel("a") }`.
     Test(PathBuf, Option<String>),
-    /// A test file that calls the changed function outside any test.
-    Setup(PathBuf),
+    /// A test file that uses the changed function itself, outside any test or
+    /// in tests ripr does not read.
+    Itself(PathBuf, ReachedBy),
     Place(Place),
 }
 
@@ -1188,6 +1258,12 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
         module.supplied.visit_program(&ret.program);
         let helpers = std::mem::take(&mut module.loose.helpers);
         module.declarations.extend(helpers);
+        if is_test_file(file) {
+            let imports = extract_imports_for_test_file(&ret.program.body);
+            let mocks = extract_mocks_from_statements(&ret.program.body, &imports, source, file);
+            let mocks = mocks.iter().map(|mock| mock.specifier().to_string());
+            module.mocks = mocks.collect();
+        }
         Some(module)
     })
     .ok()

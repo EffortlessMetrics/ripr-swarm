@@ -806,3 +806,86 @@ fn an_object_that_a_test_hands_to_a_helper_leads_to_the_owner() -> Result<(), St
     }
     Ok(())
 }
+
+/// The first two layouts are cut down from h3 and from valibot's codemod.
+#[test]
+fn tests_that_a_helper_of_the_project_declares_are_named() -> Result<(), String> {
+    const MATRIX: &str = "import { describe, expect, it } from \"vitest\";\nexport function matrix(title: string, run: (tools: any) => void) {\n  describe(title, () => run({ it, expect }));\n}\nexport function defineTests(owner: any, inputs: number[]) {\n  for (const input of inputs) {\n    it(`adds ${input}`, () => { expect(owner(input)).toBe(input + 1); });\n  }\n}\nexport function each(owner: any, inputs: number[]) {\n  inputs.forEach((input) => owner(input));\n}\n";
+    const PERSIST: &str =
+        "import { width } from \"./width\";\nexport const persist = (n: number) => width(n);\n";
+    let run = |label: &str, test: &str| {
+        let files = [
+            ("src/width.ts", CHANGED),
+            ("src/persist.ts", PERSIST),
+            ("test/helpers.ts", MATRIX),
+            ("test/width.test.ts", test),
+        ];
+        finding(label, "src/width.ts", &files)
+    };
+    let owner = "import { width } from \"../src/width\";\n";
+    let declares =
+        "`test/width.test.ts` uses `width`, but a helper of the project declares its tests";
+    for (label, test, says) in [
+        (
+            "helper-hands-it",
+            format!(
+                "import {{ matrix }} from \"./helpers\";\n{owner}matrix(\"w\", ({{ it, expect }}) => {{\n  it(\"adds\", () => {{ expect(width(1)).toBe(2); }});\n}});\n"
+            ),
+            declares,
+        ),
+        (
+            "helper-declares",
+            format!("import {{ defineTests }} from \"./helpers\";\n{owner}defineTests(width, [1, 2]);\n"),
+            declares,
+        ),
+        (
+            "helper-through-caller",
+            "import { defineTests } from \"./helpers\";\nimport { persist } from \"../src/persist\";\ndefineTests(persist, [1, 2]);\n".to_string(),
+            "`test/width.test.ts` uses `persist`, whose code leads to it",
+        ),
+    ] {
+        reached_in_helper_tests(&run(label, &test)?, label, says);
+    }
+    for (label, test) in [
+        (
+            "helper-no-tests",
+            format!("import {{ each }} from \"./helpers\";\n{owner}each(width, [1, 2]);\n"),
+        ),
+        (
+            "helper-import-only",
+            format!(
+                "import {{ defineTests }} from \"./helpers\";\n{owner}defineTests((n: number) => n + 1, [1]);\n"
+            ),
+        ),
+        (
+            "helper-mocked",
+            format!(
+                "import {{ vi }} from \"vitest\";\nimport {{ defineTests }} from \"./helpers\";\n{owner}vi.mock(\"../src/width\");\ndefineTests(width, [1, 2]);\n"
+            ),
+        ),
+        (
+            "helper-unknown-runner",
+            format!(
+                "import {{ it }} from \"some-runner\";\nimport {{ expect }} from \"some-assert\";\n{owner}it(\"adds\", () => {{ expect(width(1)).toBe(2); }});\n"
+            ),
+        ),
+    ] {
+        let finding = run(label, &test)?;
+        let named = finding
+            .missing
+            .iter()
+            .any(|line| line.contains("helper of the project"));
+        assert!(!named, "{label}: {:?}", finding.missing);
+        if label != "helper-unknown-runner" {
+            assert_eq!(finding.class, GAP, "{label}: {:?}", finding.missing);
+        }
+    }
+    Ok(())
+}
+
+fn reached_in_helper_tests(finding: &Finding, label: &str, says: &str) {
+    assert_eq!(finding.class, UNKNOWN, "{label}: {:?}", finding.missing);
+    let named = finding.missing.iter().any(|line| line.contains(says));
+    assert!(named, "{label}: {:?}", finding.missing);
+    assert!(finding.related_tests.is_empty(), "{label}");
+}

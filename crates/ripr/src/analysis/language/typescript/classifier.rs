@@ -8,6 +8,7 @@ mod changed_constant;
 mod owner_mentions;
 mod unseen_change;
 
+use super::caller_reach::ReachedBy;
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
 use super::local_constant::{
     BodyConstant, test_body_integer_constant, test_body_string_constant, test_file_integer_constant,
@@ -14857,10 +14858,12 @@ fn classify_resolved_owner_once(
         && related.is_empty()
         && alias_gap.is_none()
         && context.caller_reach.is_some();
-    let called_as_setup = context
-        .caller_reach
-        .as_ref()
-        .is_some_and(|reach| reach.setup);
+    let reached_by = |how| {
+        let reach = context.caller_reach.as_ref();
+        reach.is_some_and(|reach| reach.how == how)
+    };
+    let called_as_setup = reached_by(ReachedBy::Setup);
+    let in_helper_tests = reached_by(ReachedBy::HelperTests);
     // #16962: the unrecognised-runner arm, the last empty-relation unknown.
     let unrecognized_runner_unknown = ladder_unresolved_unknown
         && !private_member_unknown
@@ -15925,6 +15928,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: a test loads a component file ripr does not read, and the changed owner is reached from that component, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if caller_reach_unknown && called_as_setup {
         "TypeScript preview adapter: a test file calls the changed owner outside any test, and ripr does not follow which of its tests rely on that; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
+    } else if caller_reach_unknown && in_helper_tests {
+        "TypeScript preview adapter: a test file uses the changed owner, but a helper of the project declares its tests, so ripr reads none of them; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if caller_reach_unknown {
         "TypeScript preview adapter: tests reach the changed owner only through other functions ripr does not follow; reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if unrecognized_runner_unknown {
@@ -16169,6 +16174,9 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::StaticUnknown if caller_reach_unknown && called_as_setup => {
             "TypeScript preview advisory: a test file calls the changed owner outside any test; check by hand whether one of its tests observes the change. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if caller_reach_unknown && in_helper_tests => {
+            "TypeScript preview advisory: a test file whose tests come from a helper of the project uses the changed owner; check by hand whether one of them observes the change. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if caller_reach_unknown => {
             "TypeScript preview advisory: a test uses a function whose code leads to the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()
@@ -21660,10 +21668,18 @@ fn caller_reach_missing(
         Some(class) => format!("{class}.{}", owner.name),
         None => owner.name.clone(),
     };
-    if reach.setup {
-        return format!(
-            "`{test}` calls `{called}` outside any test. ripr cannot tell whether one of its tests would notice this change.",
-        );
+    match reach.how {
+        ReachedBy::Setup => {
+            return format!(
+                "`{test}` calls `{called}` outside any test. ripr cannot tell whether one of its tests would notice this change.",
+            );
+        }
+        ReachedBy::HelperTests => {
+            return format!(
+                "`{test}` uses `{called}`, but a helper of the project declares its tests, so ripr cannot read them. It cannot tell whether one of them would notice this change.",
+            );
+        }
+        ReachedBy::Caller => {}
     }
     // `utils.toJSONObject(..)` through an object the owner is a member of.
     if reach.caller.rsplit('.').next() == Some(owner.name.as_str()) {

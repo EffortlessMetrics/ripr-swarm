@@ -104,6 +104,14 @@ is followed too. An object inside another
 one (`{ providers: [Service] }`) and a function that only passes its parameter
 on are not followed.
 
+A test file of which ripr reads no test counts as well when a helper of the
+project declares its tests (#22955): the file calls a function of the project
+that holds a test with an assertion, `defineTests(transform, names)`, or its own
+`it(..)` comes from a parameter or from a module of the project,
+`describeMatrix("utils", (t, { it, expect }) => ..)`. A changed function it uses
+itself reads `static_unknown` with that reason. An `it` of a package ripr does not
+know is the unrecognised-runner rule's to read.
+
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), one taken from a parameter
 (`[s].map((it) => it.save())`), an object used whole (`{ ...base }`), what a
