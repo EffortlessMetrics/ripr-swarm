@@ -620,43 +620,6 @@ def gh_api_json(path: str, paginate: bool = False) -> Any:
     return data
 
 
-def refresh_missing_identity(
-    current: dict[str, Any],
-    repository: str,
-    fetch: Callable[[str], Any] = gh_api_json,
-) -> tuple[dict[str, Any], bool]:
-    """Re-read the PR snapshot once when its claim identity is missing.
-
-    The snapshot is fetched once before admission and that read is not
-    self-evidencing: a transient API read can serve a body without the
-    required lines while the live PR carries them (PR #22286 was refused
-    claim_identity_missing on a body that never changed and admits on
-    every re-read), and the false refusal strips merge-ready while
-    accusing the body. One fresh read must therefore agree before the
-    refusal stands: the fresh object is adopted only when it positively
-    carries both required lines, and an unread or still-incomplete read
-    keeps the original snapshot, so a genuinely incomplete body is still
-    refused exactly as before."""
-    fields = effective_fields(current)
-    if not invalid(fields["claim"]) and not invalid(fields["delta"]):
-        return current, False
-    number = current.get("number")
-    if (
-        not repository
-        or not isinstance(number, int)
-        or isinstance(number, bool)
-        or number <= 0
-    ):
-        return current, False
-    fresh = fetch(f"repos/{repository}/pulls/{number}")
-    if not isinstance(fresh, dict):
-        return current, False
-    fresh_fields = effective_fields(fresh)
-    if invalid(fresh_fields["claim"]) or invalid(fresh_fields["delta"]):
-        return current, False
-    return fresh, True
-
-
 def history_sync_check(
     current: dict[str, Any],
     repository: str,
@@ -1202,30 +1165,6 @@ def self_test(
         [],
     )["detail"]
     assert "Acceptance delta (one sentence):" in placeholder_detail
-    # A transient snapshot read can serve a body without the required lines
-    # while the live PR carries them (#22286): one fresh read must agree
-    # before claim identity refuses, and a fresh read that positively
-    # carries both lines replaces the snapshot.
-    anomalous = fixture(body="", head=head)
-    compliant = fixture(body=fixture_body(), head=head)
-    identity_reads: list[str] = []
-
-    def fresh_ok(path: str) -> dict[str, Any]:
-        identity_reads.append(path)
-        return compliant
-
-    adopted, refreshed = refresh_missing_identity(anomalous, "o/r", fresh_ok)
-    assert refreshed and adopted is compliant
-    assert identity_reads == ["repos/o/r/pulls/10"]
-    kept, refreshed = refresh_missing_identity(anomalous, "o/r", lambda path: None)
-    assert not refreshed and kept is anomalous, "an unread fresh read keeps the snapshot"
-    kept, refreshed = refresh_missing_identity(anomalous, "o/r", lambda path: anomalous)
-    assert not refreshed and kept is anomalous, "a still-incomplete fresh read keeps the snapshot"
-    kept, refreshed = refresh_missing_identity(compliant, "o/r", fresh_ok)
-    assert not refreshed and kept is compliant, "a snapshot with the identity is never re-read"
-    assert identity_reads == ["repos/o/r/pulls/10"], "the last case made no read"
-    kept, refreshed = refresh_missing_identity(anomalous, "", fresh_ok)
-    assert not refreshed and kept is anomalous, "no fresh read without a repository"
     oversized = fixture(body=fixture_body(), head=head, changed_files=161)
     assert run(oversized, [oversized])["reason"] == "qualification_scope_oversized"
     oversized_detail = run(oversized, [oversized])["detail"]
@@ -2164,15 +2103,6 @@ def main() -> int:
         parser.error("qualification limits must be positive")
     current = load_json(args.current)
     repository = os.environ.get("ADMISSION_REPOSITORY", "")
-    current, snapshot_refreshed = refresh_missing_identity(current, repository)
-    if snapshot_refreshed:
-        # stderr only: stdout is the parsed result JSON.
-        print(
-            "::warning::the PR snapshot body lacked the required claim identity"
-            " lines while the live PR carries them; admission judged a fresh"
-            " snapshot read",
-            file=sys.stderr,
-        )
     claims = live_claims(
         load_json(args.comments) if args.comments else [], datetime.now(timezone.utc)
     )

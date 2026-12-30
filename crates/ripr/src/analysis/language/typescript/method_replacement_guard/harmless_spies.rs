@@ -17,9 +17,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingIdentifier,
     BindingPattern, BindingProperty, CallExpression, ComputedMemberExpression, Declaration,
-    Expression, ExpressionStatement, FormalParameter, IdentifierReference,
-    ImportDeclaration, ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement,
-    StaticMemberExpression, VariableDeclarationKind, VariableDeclarator,
+    Expression, ExpressionStatement, FormalParameter, IdentifierReference, ImportDeclaration,
+    ImportDeclarationSpecifier, Program, SimpleAssignmentTarget, Statement, StaticMemberExpression,
+    VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
