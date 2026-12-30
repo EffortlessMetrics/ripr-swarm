@@ -21,6 +21,7 @@ pub(super) fn ts_computed_value_witness(
     line: usize,
     line_text: &str,
     old_line_text: Option<&str>,
+    math_patched_elsewhere: bool,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
@@ -76,9 +77,10 @@ pub(super) fn ts_computed_value_witness(
         globals,
     } = change_is_witnessed(versions, files)?;
     if globals.iter().any(|global| {
-        sources
-            .iter()
-            .any(|(_, source)| !source_only_reads_global(source, global))
+        (math_patched_elsewhere && *global == "Math")
+            || sources
+                .iter()
+                .any(|(_, source)| !source_only_reads_global(source, global))
     }) {
         return None;
     }

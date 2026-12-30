@@ -15340,6 +15340,7 @@ fn classify_resolved_owner_once(
             line,
             line_text,
             old_line_text,
+            context.math_patched_elsewhere,
             owner,
             related_candidates,
             alias_map,

@@ -4978,7 +4978,8 @@ passes on exactly one of the two versions:
 - neither the owner's module nor the test file may replace a built-in method:
   neither writes `prototype` or `__proto__`, and neither loads a project file
   only for its effect (`import "./patch"`). Style sheets and packages do not
-  count.
+  count. A reading that uses `Math` grants nothing when any file of the
+  workspace may replace a member of it.
 
 `expect(f(" abc ")).toBe("short")` is such an assertion for `text.length <= 3`
 made `text.length < 3`; `expect(f(" ab ")).toBe("short")` is not. The finding
