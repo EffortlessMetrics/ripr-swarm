@@ -639,6 +639,20 @@ fn review_comments_with_admission(
     // `started` is observed immediately before admission, making the run's
     // full budget the remaining budget at this point.
     let revision_budget = Some(Duration::from_millis(options.timeout_ms));
+    // #21186: Git reads a name that is both a tag and a branch as the tag. The
+    // names are looked at before the receipt pins their commits (#18667).
+    let ambiguous_name_warnings = [("--base", &options.base), ("--head", &options.head)]
+        .into_iter()
+        .filter(|_| options.gap_ledger.is_none())
+        .filter_map(|(flag, revision)| {
+            crate::app::ambiguous_revision::ambiguous_name_warning(
+                &input.root,
+                flag,
+                revision,
+                Duration::from_millis(options.timeout_ms),
+            )
+        })
+        .collect::<Vec<_>>();
     let mut receipt = ReviewCommentsReceiptRun::new(
         &input.root,
         &options.base,
@@ -869,13 +883,6 @@ fn review_comments_with_admission(
             }
         }
     })?;
-    // #21186: Git reads a name that is both a tag and a branch as the tag.
-    let ambiguous_name_warnings = [("--base", &options.base), ("--head", &options.head)]
-        .into_iter()
-        .filter_map(|(flag, revision)| {
-            crate::app::ambiguous_revision::ambiguous_name_warning(&input.root, flag, revision)
-        })
-        .collect::<Vec<_>>();
     for warning in &ambiguous_name_warnings {
         eprintln!("ripr: warning: {warning}");
     }

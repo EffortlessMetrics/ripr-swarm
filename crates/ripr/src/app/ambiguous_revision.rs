@@ -24,7 +24,13 @@ pub(crate) fn is_ambiguous_name_warning(message: &str) -> bool {
 /// The warning for `flag`'s `revision` when its name is a tag and a branch at
 /// different commits. `None` when it is not, or when Git gives no answer: the
 /// revision itself is resolved and refused elsewhere.
-pub(crate) fn ambiguous_name_warning(root: &Path, flag: &str, revision: &str) -> Option<String> {
+/// `budget` is the time the whole run has.
+pub(crate) fn ambiguous_name_warning(
+    root: &Path,
+    flag: &str,
+    revision: &str,
+    budget: Duration,
+) -> Option<String> {
     let name = ref_name(revision)?;
     let tag = format!("refs/tags/{name}");
     let branch = format!("refs/heads/{name}");
@@ -36,7 +42,7 @@ pub(crate) fn ambiguous_name_warning(root: &Path, flag: &str, revision: &str) ->
             &tag,
             &branch,
         ],
-        Some(PROBE_DEADLINE),
+        Some(budget.min(PROBE_DEADLINE)),
     )
     .ok()
     .filter(|output| output.status.success())?;
