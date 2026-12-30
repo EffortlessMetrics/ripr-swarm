@@ -201,6 +201,9 @@ impl ChangedCall {
             .take(owner.end_line - owner.start_line + 1)
             .collect();
         let changed = line - owner.start_line;
+        if opens_another_statement(lines.get(changed)?) {
+            return None;
+        }
         // `if 1:` keeps a method's indentation valid; either form adds one
         // line.
         let head = if lines.first()?.starts_with(char::is_whitespace) {
@@ -286,6 +289,17 @@ impl ChangedCall {
         }
         Some(call)
     }
+}
+
+/// Whether a line shows without a parse that it opens a statement other than
+/// a call or an assignment, as most changed lines do.
+fn opens_another_statement(line: &str) -> bool {
+    let line = line.trim();
+    let (word, _) = line.split_once([' ', '(']).unwrap_or((line, ""));
+    matches!(
+        word,
+        "return" | "raise" | "assert" | "while" | "elif" | "with"
+    ) || (word == "if" && line.ends_with(':'))
 }
 
 /// The arguments of the two calls side by side, when both bind alike.
