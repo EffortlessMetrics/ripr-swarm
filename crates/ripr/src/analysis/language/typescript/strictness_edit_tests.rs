@@ -291,3 +291,17 @@ fn an_untaken_else_exit_does_not_block_credit() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn a_member_guard_before_the_comparison_keeps_credit_when_the_exit_is_skipped() -> Result<(), String>
+{
+    assert_eq!(
+        analyze(
+            "d: any, e: any",
+            "  if (e.on) return 9;",
+            "  expect(f(undefined, { on: false })).toBe(2);"
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

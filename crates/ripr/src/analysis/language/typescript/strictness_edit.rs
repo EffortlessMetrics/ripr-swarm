@@ -11,10 +11,10 @@
 use super::classifier::{
     argument_stands_alone_as_literal, is_boundary_literal, object_literal_field_value,
 };
-use super::clause_witness::{HeldValue, condition_value, held_value};
+use super::clause_witness::{condition_value, held_value, HeldValue};
 use super::guard_entry_guard::{
-    CallInputs, GuardCondition, call_excludes_arm, call_meets_all, exit_call_count,
-    implicit_throw_call, object_property_text, parameter_annotations, parameter_default_texts,
+    call_excludes_arm, call_meets_all, exit_call_count, implicit_throw_call, object_property_text,
+    parameter_annotations, parameter_default_texts, CallInputs, GuardCondition,
 };
 use super::*;
 use oxc_ast::ast::{Expression, SimpleAssignmentTarget, Statement, VariableDeclarationKind};
@@ -753,6 +753,18 @@ impl PathReader<'_> {
         (!code.contains("=>") && identifier_offsets(&code, "function").is_empty()).then_some(())
     }
 
+    /// The true arm of an outer guard nests another guard that may exit before
+    /// the comparison (for example `if (enabled) { if (skip) return 9; }`).
+    fn consequent_nests_guarded_exit(&self, arm: &Statement<'_>) -> bool {
+        match arm {
+            Statement::IfStatement(_) => true,
+            Statement::BlockStatement(block) => block.body.iter().any(|statement| {
+                matches!(statement, Statement::IfStatement(_)) && self.may_exit(statement)
+            }),
+            _ => false,
+        }
+    }
+
     /// A statement above the comparison: it must not leave the owner, unless
     /// it is an `if` whose test says when it does.
     fn pass(
@@ -782,6 +794,12 @@ impl PathReader<'_> {
         if !self.may_exit(&branch.consequent) {
             needed.push(GuardCondition::needed(test, true));
             return Some(());
+        }
+        if !self.consequent_nests_guarded_exit(&branch.consequent) {
+            needed.push(GuardCondition::needed(test, false));
+            return otherwise.map_or(Some(()), |otherwise| {
+                self.pass(otherwise, needed, exit_paths)
+            });
         }
         let when_true = [GuardCondition::needed(test.clone(), true)];
         match self.exit_paths_in_arm(&branch.consequent, &when_true) {
