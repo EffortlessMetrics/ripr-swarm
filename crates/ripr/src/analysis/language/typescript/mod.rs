@@ -196,6 +196,7 @@ mod focused_registration;
 mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
+mod generator_yield_forward;
 mod getter_query_guard;
 mod guard_decided_guard;
 #[cfg(test)]
