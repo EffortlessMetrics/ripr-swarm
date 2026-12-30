@@ -4123,7 +4123,7 @@ pub(super) fn inline_factory_return_calls_owner(test: &PythonTest, owner: &Pytho
         return false;
     };
     let mut callees = module_callees_named(test, owner, factory, true);
-    if callees.is_empty() && !test_binds_local(test, factory) {
+    if callees.is_empty() && bare_name_is_the_owner_modules(test, owner, factory) {
         callees.push(factory.to_string());
     }
     callees.into_iter().any(|callee| {
@@ -4137,6 +4137,35 @@ pub(super) fn inline_factory_return_calls_owner(test: &PythonTest, owner: &Pytho
         } else {
             body_has_inline_chained_factory_call(&test.body_text, None, &callee)
         }
+    })
+}
+
+/// Whether the bare `name` in the test is the one the owner's module defines:
+/// the test sits in that module, or a star import or an import of the name
+/// brings it from that module or a package above it. A `make` from another
+/// module, one the test file defines, or one nothing imports is another
+/// function (#21866).
+fn bare_name_is_the_owner_modules(test: &PythonTest, owner: &PythonOwner, name: &str) -> bool {
+    if test_binds_local(test, name) || test.constant_rebinding.rebinds(name) {
+        return false;
+    }
+    if test.file == owner.file {
+        return true;
+    }
+    test.imports.iter().any(|import| {
+        module_contains_owner(&import.source_module, owner)
+            && if import.imported == "*" {
+                !test.imports.iter().any(|other| other.alias == name)
+                    && !test
+                        .constant_rebinding
+                        .module_bound
+                        .iter()
+                        .any(|bound| bound == name)
+            } else {
+                import.imported == name
+                    && import.alias == name
+                    && !another_import_binds(test, import)
+            }
     })
 }
 

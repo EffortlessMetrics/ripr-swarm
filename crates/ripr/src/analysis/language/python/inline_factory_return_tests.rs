@@ -148,3 +148,47 @@ fn sibling_nested_function_not_returned_stays_unlinked() -> Result<(), String> {
     assert_eq!(related_test_relation(&tests[0], other), None);
     Ok(())
 }
+
+/// The factory's name can stand for another function in the test: nothing
+/// there runs the changed closure (#21866).
+#[test]
+fn another_function_of_the_factorys_name_stays_unlinked() -> Result<(), String> {
+    let mut owners = extract_owners(Path::new("m.py"), OPTIONAL_SOURCE);
+    apply_class_facts(&mut owners);
+    let owner = conv_owner(&owners)?;
+    let body = "\n\ndef test_conv():\n    assert optional(int)(\"\") is None\n";
+    let local = "def optional(f):\n    return lambda v: None\n";
+    for (label, header, linked) in [
+        (
+            "another module",
+            "from other import optional\n".to_string(),
+            false,
+        ),
+        ("the test file", local.to_string(), false),
+        (
+            "the test file after a star",
+            format!("from m import *\n\n\n{local}"),
+            false,
+        ),
+        (
+            "a later import",
+            "from m import *\nfrom other import optional\n".to_string(),
+            false,
+        ),
+        ("nothing", "import pytest\n".to_string(), false),
+        (
+            "the owner's module",
+            "from m import optional\n".to_string(),
+            true,
+        ),
+        ("a star import", "from m import *\n".to_string(), true),
+    ] {
+        let tests = extract_tests(Path::new("test_m.py"), &format!("{header}{body}"));
+        assert_eq!(
+            related_test_relation(&tests[0], owner),
+            linked.then_some(PythonRelationKind::InlineFactoryReturn),
+            "{label}"
+        );
+    }
+    Ok(())
+}
