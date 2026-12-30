@@ -64,7 +64,7 @@ fn is_help_argument(text: &SyntaxToken) -> bool {
     call.and_then(ast::MethodCallExpr::cast)
         .and_then(|call| {
             let name = ast::MethodCallExpr::name_ref(&call)?;
-            Some(HELP_METHODS.contains(&&*name.text()))
+            Some(HELP_METHODS.contains(&name.text()))
         })
         .unwrap_or(false)
 }
