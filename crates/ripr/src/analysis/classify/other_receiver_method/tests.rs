@@ -774,6 +774,16 @@ fn two_hundred_fifty_same_named_methods_finish_within_budget() {
         .collect();
     assert_eq!(owners.len(), 1);
     let owner = owners[0];
+    assert_eq!(index.tests().len(), COUNT);
+    let assertion_total: usize = index
+        .tests()
+        .iter()
+        .map(|test| test.assertions.len())
+        .sum();
+    assert_eq!(
+        assertion_total, COUNT,
+        "scaling fixture must exercise one assertion per test"
+    );
     let syntax = OwnerPinSyntax::default();
     let started = Instant::now();
     for test in index.tests().iter() {
@@ -792,9 +802,13 @@ fn two_hundred_fifty_same_named_methods_finish_within_budget() {
     let elapsed = started.elapsed();
     let bind_memo = syntax.other_receiver_bind_other.borrow().len();
     let inherent_memo = syntax.inherent_owner_calls_resolve.borrow().len();
+    assert_eq!(
+        bind_memo, COUNT,
+        "bind-other memo should retain one verdict per scaling assertion, got {bind_memo}"
+    );
     assert!(
-        bind_memo <= COUNT,
-        "bind-other memo must not retain more than one verdict per assertion, got {bind_memo}"
+        inherent_memo > 0,
+        "inherent resolve memo should reflect nonempty traversal, got {inherent_memo}"
     );
     assert!(
         inherent_memo <= COUNT,
