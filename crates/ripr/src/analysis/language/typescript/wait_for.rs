@@ -16,6 +16,7 @@
 //! a `waitFor` the test does not await stands in front of is.
 
 use super::*;
+use oxc_span::GetSpan;
 
 /// Modules whose `waitFor` export rejects when its callback never passes.
 /// `@testing-library/react-hooks` is absent: its `waitFor` reads the
@@ -61,6 +62,24 @@ pub(crate) struct WaitForBindings {
 }
 
 impl WaitForBindings {
+    /// The bindings `test` sees: its file's imports, without the names the test
+    /// or its suites bind again.
+    pub(super) fn of_test(test: &TypeScriptTest) -> Self {
+        let mut bindings = Self::default();
+        for import in test
+            .imports_in_file
+            .iter()
+            .filter(|import| !import.namespace)
+        {
+            bindings.bind(&import.source, import.imported.as_deref(), &import.local);
+        }
+        bindings.without_shadowed(|local| {
+            test.scope_bindings
+                .iter()
+                .any(|binding| binding.name == local)
+        })
+    }
+
     /// Record one named import of `module`.
     pub(super) fn bind(&mut self, module: &str, imported: Option<&str>, local: &str) {
         match imported {
@@ -234,6 +253,106 @@ impl<'c, 'a> PolledCallback<'c, 'a> {
                 _ => false,
             })
     }
+}
+
+/// `source` (one test registration) with each awaited or returned polling call
+/// of the test body replaced by the statements of its callback, for a reader
+/// that must account for every name of the test. The text keeps its length.
+/// `None` when there is no such call, or one this cannot spell as statements.
+pub(super) fn with_callbacks_inlined(
+    registration: &Expression<'_>,
+    source: &str,
+    bindings: &WaitForBindings,
+) -> Option<String> {
+    let Expression::CallExpression(registration) = registration.get_inner_expression() else {
+        return None;
+    };
+    let mut edited = source.as_bytes().to_vec();
+    let mut found = false;
+    for argument in &registration.arguments {
+        let body = match argument {
+            Argument::ArrowFunctionExpression(arrow) if !arrow.expression => &arrow.body,
+            Argument::FunctionExpression(function) => match function.body.as_ref() {
+                Some(body) => body,
+                None => continue,
+            },
+            _ => continue,
+        };
+        for statement in &body.statements {
+            let (span, value) = match statement {
+                Statement::ExpressionStatement(statement) => {
+                    match statement.expression.get_inner_expression() {
+                        value @ Expression::AwaitExpression(_) => (statement.span, value),
+                        _ => continue,
+                    }
+                }
+                Statement::ReturnStatement(statement) => match statement.argument.as_ref() {
+                    Some(value) => (statement.span, value.get_inner_expression()),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let value = match value {
+                Expression::AwaitExpression(awaited) => awaited.argument.get_inner_expression(),
+                value => value,
+            };
+            let Expression::CallExpression(call) = value else {
+                continue;
+            };
+            let Some(polled) = polled_callback(call, bindings) else {
+                continue;
+            };
+            // Options can hold code (`onTimeout`).
+            let plain_options = call.arguments.iter().skip(1).all(|options| {
+                matches!(options, Argument::ObjectExpression(object)
+                if object.properties.iter().all(|property| {
+                    matches!(property, oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property)
+                        if matches!(property.value, Expression::NumericLiteral(_)))
+                }))
+            });
+            if !plain_options {
+                return None;
+            }
+            let mut kept = Vec::new();
+            for statement in polled.statements {
+                let span = match statement {
+                    Statement::ExpressionStatement(statement) => statement.expression.span(),
+                    Statement::ReturnStatement(statement) => match statement.argument.as_ref() {
+                        Some(value) => value.span(),
+                        None => return None,
+                    },
+                    // A local of the callback can hide one of the test.
+                    _ => return None,
+                };
+                kept.push((span.start as usize, span.end as usize));
+            }
+            blank_except(&mut edited, (span.start as usize, span.end as usize), &kept)?;
+            found = true;
+        }
+    }
+    found.then(|| String::from_utf8(edited).ok()).flatten()
+}
+
+/// Blanks the statement at `whole`, keeping line ends and the text of each
+/// `kept` range, which a `;` ends.
+fn blank_except(text: &mut [u8], whole: (usize, usize), kept: &[(usize, usize)]) -> Option<()> {
+    let mut at = whole.0;
+    for (start, end) in kept.iter().copied().chain([(whole.1, whole.1)]) {
+        for byte in text.get_mut(at..start)? {
+            if *byte != b'\n' && *byte != b'\r' {
+                *byte = b' ';
+            }
+        }
+        // The callback's own `}` or the call's `)` leaves room for it.
+        if at > whole.0
+            && let Some(byte) = text.get_mut(at)
+            && *byte == b' '
+        {
+            *byte = b';';
+        }
+        at = end;
+    }
+    Some(())
 }
 
 fn no_parameters(parameters: &FormalParameters<'_>) -> bool {

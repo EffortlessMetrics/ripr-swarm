@@ -316,3 +316,59 @@ fn a_value_the_test_already_holds_is_not_collected() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A check that passes on both versions is no witness, inside a `waitFor` as
+/// outside one: `2 * 2` and `2 + 2` are the same payload.
+#[test]
+fn an_input_that_hides_the_edit_is_not_credited() -> Result<(), String> {
+    for (header, check) in [
+        (VITEST, "expect(send).toHaveBeenCalledWith(PAY);"),
+        (
+            TESTING_LIBRARY,
+            "await waitFor(() => { expect(send).toHaveBeenCalledWith(PAY); });",
+        ),
+        (
+            TESTING_LIBRARY,
+            "await waitFor(() => expect(send).toHaveBeenCalledWith(PAY));",
+        ),
+        (
+            TESTING_LIBRARY,
+            "await waitFor(() => {\n    expect(send).toHaveBeenCalledWith(PAY);\n  }, { timeout: 100 });",
+        ),
+        (
+            TESTING_LIBRARY,
+            "return waitFor(() => { expect(send).toHaveBeenCalledWith(PAY); });",
+        ),
+        (
+            TESTING_LIBRARY,
+            "await waitFor(() => { expect(send).toHaveBeenCalled(); expect(send).toHaveBeenCalledWith(PAY); });",
+        ),
+        (
+            TESTING_LIBRARY,
+            "await waitFor(() => { return expect(send).toHaveBeenCalledWith(PAY); });",
+        ),
+        (
+            VITEST,
+            "await vi.waitFor(() => { expect(send).toHaveBeenCalledWith(PAY); });",
+        ),
+    ] {
+        for (input, payload, expected) in [("2", "4", "weakly_exposed"), ("3", "5", "exposed")] {
+            let found = finding_for(
+                "export function run(q: number, send: (n: number) => void) {\n",
+                ["  send(q * 2);", "  send(q + 2);"],
+                "}\n",
+                header,
+                &format!(
+                    "  const send = vi.fn();\n  run({input}, send);\n  {}\n",
+                    check.replace("PAY", payload)
+                ),
+            )?;
+            assert_eq!(
+                found["classification"].as_str(),
+                Some(expected),
+                "{input}: {check}: {found}"
+            );
+        }
+    }
+    Ok(())
+}

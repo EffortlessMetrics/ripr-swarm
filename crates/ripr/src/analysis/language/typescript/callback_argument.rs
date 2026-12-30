@@ -42,6 +42,7 @@ use super::classifier::ts_mask_literals_and_comments;
 use super::mock_payload_guard::{
     identifier_offsets, is_identifier_part, runs_changed_line_once, trailing_identifier,
 };
+use super::wait_for::{WaitForBindings, with_callbacks_inlined};
 use super::{TypeScriptOwner, TypeScriptTest, literal_eval, parse_on_worker, source_type_for};
 
 /// Why no assertion of a test tells the two versions apart.
@@ -250,7 +251,18 @@ impl CallbackChange {
             return None;
         }
         let change = self.clone();
+        let wait_for = WaitForBindings::of_test(test);
         parse_on_worker(&test.file, &test.body_text, move |file, source, arena| {
+            let registration = Parser::new(arena, source, source_type_for(file))
+                .parse_expression()
+                .ok()?;
+            // `waitFor` is an import that calls a callback of the test, so it
+            // would be a name nothing accounts for (#21732).
+            let inlined = with_callbacks_inlined(&registration, source, &wait_for);
+            let source: &str = match inlined {
+                Some(text) => arena.alloc_str(&text),
+                None => source,
+            };
             let registration = Parser::new(arena, source, source_type_for(file))
                 .parse_expression()
                 .ok()?;

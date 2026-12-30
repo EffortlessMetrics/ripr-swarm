@@ -5181,7 +5181,11 @@ only two observations are: a mock's recorded calls, which stay recorded, and a
 fresh call of a function the file imports, `owner(args)`, with an optional
 `await` and member path. An imported getter of changing state
 (`expect(getTotal())`) is read as such a call; its passing attempt can be an
-intermediate one, as with the direct spelling. (Before this limit was set, an
+intermediate one, as with the direct spelling. The reader that finds a changed
+callback argument unread, or the same on both versions for the test's input,
+reads the callback's statements in place of the `waitFor`: `run(2, send)` with
+`await waitFor(() => expect(send).toHaveBeenCalledWith(4))` is no witness of
+`send(q * 2)` becoming `send(q + 2)`. (Before this limit was set, an
 exact check of `result.current.data` credited an unrelated changed call in
 refinedev/refine `useLogout` and `useForgotPassword`, through the effect
 reading #20694 tracks.)
