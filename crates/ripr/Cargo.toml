@@ -767,6 +767,7 @@ include = [
   "src/analysis/language/python/owners_tests.rs",
   "src/analysis/language/python/related_tests.rs",
   "src/analysis/language/rust/program_tests.rs",
+  "src/analysis/language/rust/trait_value_tests.rs",
   "src/analysis/language/typescript/related_tests.rs",
   "src/analysis/test_grip_evidence/related_tests.rs",
   "vendor/**",
