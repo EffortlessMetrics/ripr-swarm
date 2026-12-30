@@ -1834,6 +1834,29 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
 `opaque_wrapper_*` and `value_preserving_wrapper_*` classify tests and the
 `wrapped_call` unit table.
 
+A whole-dict `==` on a changed dict-literal return also credits nothing when
+the compared dict no longer holds the owner's value under a changed key
+(#21905): a local bound to the result that the test writes or drops there
+before the assertion (`r["size"] = 6`, `del r["size"]`,
+`r.pop("size")`, `r.update(size=6)`, `r.update({"size": 6})`), or a compared
+operand that puts its own value there (`{**f(2), "size": 6}`,
+`f(2) | {"size": 6}`, `dict(f(2), size=6)`) or leaves the key out
+(`{k: v for k, v in f(2).items() if k != "size"}` or `k not in (...)`).
+An augmented write (`r["size"] += 1`) or a write whose value reads the local
+(`r["size"] = r["size"] + 1`) still reads the owner's value. Only a key both
+versions of the line spell, with only its value changed, is read; after a
+renamed, added or dropped key the key names are what changed. Only a compared
+side that carries the owner's value counts: an owner call in it, or a local
+bound once to one, so `info(2) == {**BASE, "size": 5}` keeps its credit.
+Writing or dropping a key that did not change, a write after the assertion, and
+a key spelled before the `**` unpacking keep the earlier reading. The rule only
+withholds. A comparison of the keys alone credits nothing either (#21906):
+`list(..)`, `set(..)`, `frozenset(..)`, `sorted(..)` or `tuple(..)` of the
+owner's dict or of its `.keys()`, or `.keys()` itself, where the dict is an
+owner call or a local the test binds once, before the assertion, to an owner
+call (`r = info(2)`). `.values()`, `.items()` and a local bound to anything
+else keep the earlier reading. Pinned by the `key_overridden` unit table.
+
 9. **A method owner's class token is not identity alone.** For a method
    or class-method owner, the class name in the assertion does not
    credit the identity branch. Such an owner credits `direct` only

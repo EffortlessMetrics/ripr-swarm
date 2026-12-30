@@ -32,6 +32,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+mod key_overridden;
 mod list_subscript;
 mod owner_name_reference;
 mod raise_arguments;
@@ -2201,6 +2202,15 @@ pub(super) fn sink_alignment_and_rows(
             list_equality_discriminates
         } else if let Some((changed_keys, changed_values)) = &dict_change {
             oracle_observes_changed_dict_element(&unit.text, changed_keys, changed_values)
+                // The compared dict holds the test's own value there, or only the
+                // keys (#21905, #21906).
+                && !key_overridden::changed_key_overridden(
+                    &unit.text,
+                    unit.line,
+                    unit.test,
+                    (gate_old, gate_new),
+                    &owner.name,
+                )
         } else if let Some((changed_indices, changed_values, len)) = &list_change {
             // A literal slice or negative index on the owner's own result names
             // the elements it reads, so the assertion observes the change
