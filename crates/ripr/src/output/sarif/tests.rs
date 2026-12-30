@@ -3382,3 +3382,36 @@ fn sarif_lowers_infection_unknown_without_established_reach_to_note() -> Result<
     }
     Ok(())
 }
+
+/// A viewer reads `[text](target)` in `message.text` as a link, so a literal
+/// in the changed code must not supply one; the rest of the text stays.
+#[test]
+fn result_message_holds_no_link_from_the_changed_code() -> Result<(), String> {
+    let mut output = sample_output();
+    output.findings.truncate(1);
+    let finding = output
+        .findings
+        .first_mut()
+        .ok_or("fixture finding missing")?;
+    finding.probe.expression = "Err(\"[docs](https://example.invalid/a)\")".to_string();
+    finding
+        .activation
+        .missing_discriminators
+        .first_mut()
+        .ok_or("fixture discriminator missing")?
+        .reason = "no test uses [value](https://example.invalid/b)".to_string();
+    let sarif = parse_json(&render_findings_sarif(&output, &RiprConfig::default(), &[]))?;
+    let message = sarif["runs"][0]["results"][0]["message"]["text"]
+        .as_str()
+        .ok_or("message text missing")?;
+    assert!(!message.contains("]("), "{message}");
+    assert!(
+        message.contains("no test uses [value] (https://example.invalid/b)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("`Err(\"[docs] (https://example.invalid/a)\")`"),
+        "{message}"
+    );
+    Ok(())
+}
