@@ -888,21 +888,70 @@ fn review_comments_with_admission(
     )?;
     receipt.phase("diff_discovery", "language_facts");
     receipt.write_atomic(&receipt_path)?;
-    let changed_lines = agent_brief_lines_from_diff(&input.root, &diff_text);
-    // Admit before either owner attribution or canonical inventory builds
-    // an index. Changed paths can include generated/excluded files the
-    // canonical corpus skips, so count their union without dropping owners.
     // The annotation working set contains added lines only. A removal or a
     // pure rename still needs a language disclosure in the human report.
     let parsed = analysis::parse_unified_diff_with_metadata(&diff_text);
+    let exclusions = crate::app::review_config_scope::diff_scoped_review_exclusions(
+        &input.root,
+        &config,
+        &parsed,
+        &options.base,
+        &options.head,
+        true,
+        None,
+    )
+    .map_err(|error| {
+        record_review_comments_error(&mut receipt, &receipt_path, "diff_discovery", error)
+    })?;
+    let config_scope = exclusions.scope;
+    let judgment_excluded = exclusions.judgment_excluded_paths;
+    let changed_lines = agent_brief_lines_from_diff(&input.root, &diff_text)
+        .into_iter()
+        .filter(|line| {
+            !crate::app::review_config_scope::path_excluded_from_review_judgment(
+                &line.file,
+                &judgment_excluded,
+            )
+        })
+        .collect::<Vec<_>>();
+    // Admit before either owner attribution or canonical inventory builds
+    // an index. Changed paths can include generated/excluded files the
+    // canonical corpus skips, so count their union without dropping owners.
+    let judged_diff_path = |path: &std::path::Path| {
+        !crate::app::review_config_scope::path_excluded_from_review_judgment(
+            path,
+            &judgment_excluded,
+        )
+    };
     let python_changed = parsed
         .changed_files
         .iter()
         .map(|file| &file.path)
-        .chain(&parsed.deleted_paths)
-        .chain(&parsed.pure_rename_paths)
-        .chain(&parsed.copy_destination_paths)
-        .chain(&parsed.binary_paths)
+        .filter(|path| judged_diff_path(path))
+        .chain(
+            parsed
+                .deleted_paths
+                .iter()
+                .filter(|path| judged_diff_path(path)),
+        )
+        .chain(
+            parsed
+                .pure_rename_paths
+                .iter()
+                .filter(|path| judged_diff_path(path)),
+        )
+        .chain(
+            parsed
+                .copy_destination_paths
+                .iter()
+                .filter(|path| judged_diff_path(path)),
+        )
+        .chain(
+            parsed
+                .binary_paths
+                .iter()
+                .filter(|path| judged_diff_path(path)),
+        )
         .any(|path| analysis::language::route(path) == Some(LanguageId::Python));
     let artifact_roots = analysis::ripr_artifact_roots(
         &input.root,
@@ -913,6 +962,10 @@ fn review_comments_with_admission(
         parsed.changed_files.iter().filter(|file| {
             !parsed.pure_rename_paths.contains(&file.path)
                 && !analysis::is_ripr_artifact_path_under(&file.path, &artifact_roots)
+                && !crate::app::review_config_scope::path_excluded_from_review_judgment(
+                    &file.path,
+                    &judgment_excluded,
+                )
         }),
         "diff_scoped_changed_files",
     )
@@ -923,13 +976,6 @@ fn review_comments_with_admission(
         (row, files)
     })
     .collect();
-    let config_scope = crate::app::review_config_scope::review_config_scope(
-        &input.root,
-        &config,
-        &parsed,
-        &options.base,
-        &options.head,
-    );
     // #20561: changed-line seams are read against this diff, so a moved
     // threshold names the value `ripr check` names for it.
     let changed_line_reading = analysis::ChangedLineReading::new(
@@ -947,7 +993,11 @@ fn review_comments_with_admission(
                 .path
                 .extension()
                 .is_some_and(|extension| extension == "rs")
-                && (!file.added_lines.is_empty() || !file.removed_lines.is_empty()))
+                && (!file.added_lines.is_empty() || !file.removed_lines.is_empty())
+                && !crate::app::review_config_scope::path_excluded_from_review_judgment(
+                    &file.path,
+                    &judgment_excluded,
+                ))
             .then_some(file.path)
         }))
         .collect::<Vec<_>>();
