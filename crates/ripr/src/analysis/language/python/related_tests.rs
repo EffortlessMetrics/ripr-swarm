@@ -313,7 +313,10 @@ impl<'a> RelatedCandidateMemo<'a> {
             .clone()
     }
 
-    fn caller_facts(&mut self, owners: &'a [PythonOwner]) -> Rc<PythonCallerFactsIndex<'a>> {
+    pub(super) fn caller_facts(
+        &mut self,
+        owners: &'a [PythonOwner],
+    ) -> Rc<PythonCallerFactsIndex<'a>> {
         Rc::clone(
             self.caller_facts
                 .get_or_insert_with(|| Rc::new(PythonCallerFactsIndex::build(owners))),
@@ -1428,14 +1431,20 @@ pub(super) fn enclosing_function_shadows_bare_name(
     caller: &PythonOwner,
     name: &str,
     owners: &[PythonOwner],
+    caller_facts: Option<&PythonCallerFactsIndex<'_>>,
 ) -> bool {
     let mut scope = caller.qualified_name.as_str();
     loop {
-        if let Some(enclosing) = owners.iter().find(|owner| {
-            owner.file == caller.file
-                && owner.owner_kind == Some(OwnerKind::Function)
-                && owner.qualified_name == scope
-        }) && enclosing_function_scope_binds_name(enclosing, name, owners)
+        let enclosing = match caller_facts {
+            Some(facts) => facts.function_in_file(caller.file.as_path(), scope),
+            None => owners.iter().find(|owner| {
+                owner.file == caller.file
+                    && owner.owner_kind == Some(OwnerKind::Function)
+                    && owner.qualified_name == scope
+            }),
+        };
+        if let Some(enclosing) = enclosing
+            && enclosing_function_scope_binds_name(enclosing, name, owners, caller_facts)
         {
             return true;
         }
@@ -1451,6 +1460,7 @@ fn enclosing_function_scope_binds_name(
     scope: &PythonOwner,
     name: &str,
     owners: &[PythonOwner],
+    caller_facts: Option<&PythonCallerFactsIndex<'_>>,
 ) -> bool {
     if scope
         .parameters
@@ -1468,9 +1478,12 @@ fn enclosing_function_scope_binds_name(
         return true;
     }
     let nested = format!("{}.{}", scope.qualified_name, name);
-    owners
-        .iter()
-        .any(|owner| owner.file == scope.file && owner.qualified_name == nested)
+    match caller_facts {
+        Some(facts) => facts.qualified_name_defined_in_file(scope.file.as_path(), &nested),
+        None => owners
+            .iter()
+            .any(|owner| owner.file == scope.file && owner.qualified_name == nested),
+    }
 }
 
 /// Whether the routed handler `caller` calls `name` in its own scope, and

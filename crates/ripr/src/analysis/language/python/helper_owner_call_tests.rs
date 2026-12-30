@@ -1746,7 +1746,7 @@ fn given_a_caller_matching_a_clean_and_a_crossed_path_then_the_crossed_path_name
     let tests = "from src.version import both\n\n\ndef test_both():\n    assert both(1)\n";
     let all_tests = extract_tests(Path::new("tests/test_version.py"), tests);
     let limit =
-        super::static_limits::opaque_decorated_caller_limit(helper, &owners, &all_tests, &[])
+        super::static_limits::opaque_decorated_caller_limit(helper, &owners, &all_tests, &[], None)
             .ok_or("expected the decorator_indirection limit")?;
     assert_eq!(limit.kind, StaticLimitKind::DecoratorIndirection);
     assert_eq!(
@@ -1852,7 +1852,7 @@ fn given_global_leaf_then_enclosing_shadow_check_allows_the_module_name() -> Res
         .find(|owner| owner.qualified_name == "bridge.entry")
         .ok_or("expected nested `bridge.entry`")?;
     assert!(
-        !related_tests::enclosing_function_shadows_bare_name(entry, "leaf", &owners),
+        !related_tests::enclosing_function_shadows_bare_name(entry, "leaf", &owners, None),
         "`global leaf` must not count as an enclosing shadow"
     );
     Ok(())
@@ -1868,7 +1868,7 @@ fn given_a_shadow_only_in_an_unrelated_function_then_enclosing_shadow_check_is_f
         .find(|owner| owner.name == "make")
         .ok_or("expected module `make`")?;
     assert!(
-        !related_tests::enclosing_function_shadows_bare_name(make, "leaf", &owners),
+        !related_tests::enclosing_function_shadows_bare_name(make, "leaf", &owners, None),
         "a shadow in an unrelated function must not suppress limits on the module helper"
     );
     Ok(())

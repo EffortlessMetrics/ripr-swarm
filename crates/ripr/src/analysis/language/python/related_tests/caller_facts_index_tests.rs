@@ -11,6 +11,7 @@ use super::{
     MAX_CROSS_MODULE_CALLERS, PythonCallerFactsIndex, RelatedCandidateMemo, cross_module_callers,
     helper_caller_chain_cut, helper_owner_is_unique_top_level_function, owner_key,
 };
+use crate::domain::OwnerKind;
 use std::path::Path;
 
 fn linear_chain_source(function_count: usize) -> String {
@@ -326,6 +327,28 @@ fn indexed_caller_chain_enforces_cross_module_cap_at_thirty_three_callers() -> R
         helper_caller_chain_cut(owner, &over_cap, None),
         "indexed chain must enforce the cross-module cap like the legacy path"
     );
+    Ok(())
+}
+
+#[test]
+fn enclosing_shadow_lookup_matches_legacy_scan_on_fixture() -> Result<(), String> {
+    let source = "def f0(x):\n    return x\n\n\ndef outer(x):\n    inner = f0\n    return inner(x)\n\n\ndef shadowed(x, f0):\n    return f0(x)\n";
+    let owners = extract_owners(Path::new("m.py"), source);
+    let facts = PythonCallerFactsIndex::build(&owners);
+    for owner in &owners {
+        if owner.owner_kind != Some(OwnerKind::Function) {
+            continue;
+        }
+        for name in ["f0", "inner", "outer"] {
+            assert_eq!(
+                super::enclosing_function_shadows_bare_name(owner, name, &owners, Some(&facts)),
+                super::enclosing_function_shadows_bare_name(owner, name, &owners, None),
+                "shadow parity for {} calling {}",
+                owner.name,
+                name
+            );
+        }
+    }
     Ok(())
 }
 

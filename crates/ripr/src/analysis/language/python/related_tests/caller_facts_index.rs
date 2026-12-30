@@ -9,6 +9,7 @@ use super::{
     OwnerKey, calls_owner_through_local_import, cross_module_attribute_binding,
     cross_module_owner_binding, owner_key, top_level_function,
 };
+use crate::domain::OwnerKind;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -44,6 +45,10 @@ pub(crate) struct PythonCallerFactsIndex<'o> {
     /// Callers in `file` whose bare or alias callees name a callee.
     same_file_callers_by_bare_name: HashMap<(PathBuf, String), Vec<usize>>,
     top_level_name_count: HashMap<(PathBuf, String), usize>,
+    /// Function owners in a file keyed by `qualified_name`.
+    function_by_qualified_name: HashMap<(PathBuf, String), usize>,
+    /// Any parsed owner in a file keyed by `qualified_name` (nested defs).
+    owner_by_qualified_name: HashMap<(PathBuf, String), usize>,
 }
 
 impl<'o> PythonCallerFactsIndex<'o> {
@@ -53,11 +58,21 @@ impl<'o> PythonCallerFactsIndex<'o> {
         let mut same_file_callers_by_bare_name: HashMap<(PathBuf, String), Vec<usize>> =
             HashMap::new();
         let mut owner_key_to_position = HashMap::new();
+        let mut function_by_qualified_name = HashMap::new();
+        let mut owner_by_qualified_name = HashMap::new();
 
         for (position, owner) in owners.iter().enumerate() {
             #[cfg(test)]
             INDEX_BUILD_OWNER_TOUCHES.with(|touches| touches.set(touches.get() + 1));
             owner_key_to_position.insert(owner_key(owner), position);
+            if owner.owner_kind.is_some() && !owner.is_module_owner() {
+                owner_by_qualified_name
+                    .insert((owner.file.clone(), owner.qualified_name.clone()), position);
+            }
+            if owner.owner_kind == Some(OwnerKind::Function) && !owner.is_module_owner() {
+                function_by_qualified_name
+                    .insert((owner.file.clone(), owner.qualified_name.clone()), position);
+            }
             if top_level_function(owner) {
                 let key = (owner.file.clone(), owner.name.clone());
                 *top_level_name_count.entry(key).or_default() += 1;
@@ -96,7 +111,24 @@ impl<'o> PythonCallerFactsIndex<'o> {
             cross_module_lazy: RefCell::new((0..owners.len()).map(|_| None).collect()),
             same_file_callers_by_bare_name,
             top_level_name_count,
+            function_by_qualified_name,
+            owner_by_qualified_name,
         }
+    }
+
+    pub(super) fn function_in_file<'a>(
+        &'a self,
+        file: &Path,
+        qualified_name: &str,
+    ) -> Option<&'a PythonOwner> {
+        self.function_by_qualified_name
+            .get(&(file.to_path_buf(), qualified_name.to_string()))
+            .and_then(|position| self.owners.get(*position))
+    }
+
+    pub(super) fn qualified_name_defined_in_file(&self, file: &Path, qualified_name: &str) -> bool {
+        self.owner_by_qualified_name
+            .contains_key(&(file.to_path_buf(), qualified_name.to_string()))
     }
 
     pub(super) fn owner_position(&self, owner: &PythonOwner) -> Option<usize> {

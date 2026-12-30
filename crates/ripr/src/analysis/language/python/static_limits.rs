@@ -2611,6 +2611,7 @@ pub(super) fn opaque_decorated_caller_limit(
     owners: &[PythonOwner],
     all_tests: &[super::PythonTest],
     related_candidates: &[PythonRelatedCandidate<'_>],
+    caller_facts: Option<&super::related_tests::PythonCallerFactsIndex<'_>>,
 ) -> Option<PythonStaticLimit> {
     if !related_candidates.is_empty()
         || owner.is_module_owner()
@@ -2646,7 +2647,7 @@ pub(super) fn opaque_decorated_caller_limit(
             let mut matched = false;
             let mut crossed: Option<&PythonOwner> = None;
             for (name, earlier) in &frontier {
-                if enclosing_function_shadows_bare_name(caller, name, owners) {
+                if enclosing_function_shadows_bare_name(caller, name, owners, caller_facts) {
                     continue;
                 }
                 if caller.module_callees.iter().any(|callee| callee == name) {

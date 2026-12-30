@@ -1104,7 +1104,11 @@ fn classify_change_for_owner_inner<'a>(
         .as_deref_mut()
         .map(|memo| memo.membership_sites(file))
         .unwrap_or_default();
-    let memo = related;
+    let mut memo = related;
+    let caller_facts = memo
+        .as_deref_mut()
+        .map(|candidate_memo| candidate_memo.caller_facts(owners));
+    let caller_facts_ref = caller_facts.as_deref();
     let mut related = related_tests_for_candidates(&related_candidates, Some(&focus));
     // A class-only exception assertion is exact only for this raised-type
     // replacement, with its own context call reaching the edited statement.
@@ -1540,7 +1544,15 @@ fn classify_change_for_owner_inner<'a>(
             &helper_callers,
             cross_module_over_cap,
         )
-        .or_else(|| opaque_decorated_caller_limit(owner, owners, all_tests, &related_candidates))
+        .or_else(|| {
+            opaque_decorated_caller_limit(
+                owner,
+                owners,
+                all_tests,
+                &related_candidates,
+                caller_facts_ref,
+            )
+        })
         .or_else(|| {
             let method_caller = caller_chain_cut
                 .then(|| unfollowed_method_caller(owner, owners))
