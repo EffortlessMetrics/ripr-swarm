@@ -29,4 +29,4 @@ the changed body out for the twin the test runs.
 - Credit the constant tail's direct-return edge for a `cfg`-gated owner or
   report the finding as `exposed` or `weakly_exposed`.
 - Withhold the credit from an ungated owner (see
-  `crates/ripr/tests/constant_tail_cfg_twin.rs` controls).
+  `crates/ripr/tests/return_value_contracts/constant_tail_cfg_twin.rs` controls).

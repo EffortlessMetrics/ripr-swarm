@@ -559,8 +559,8 @@ boundary credit.
 - `fixtures/returned_comparison_same_test_boundary_pin`
 - `fixtures/rust_moved_threshold_returned_comparison_at_new_bound` (#19799)
 - `fixtures/rust_moved_threshold_returned_comparison_separating_control` (#19799)
-- `crates/ripr/tests/returned_comparison_boundary.rs`
-- `crates/ripr/tests/check_helper_argument_pins.rs`
+- `crates/ripr/tests/return_value_contracts/returned_comparison_boundary.rs`
+- `crates/ripr/tests/assertion_contracts/check_helper_argument_pins.rs`
 - `fixtures/predicate_boundary_oracle_refused`
 - `fixtures/predicate_boundary_oracle_admitted`
 - `fixtures/predicate_pairing_reassigned_binding`

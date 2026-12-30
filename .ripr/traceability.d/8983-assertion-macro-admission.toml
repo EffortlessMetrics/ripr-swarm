@@ -4,6 +4,6 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/tests/dead_context_assertion_admission.rs::dead_context_assertions_never_credit_and_live_ones_keep_credit",
-  "crates/ripr/tests/dead_context_assertion_admission.rs::helper_borne_assertions_keep_credit_for_every_admitted_macro",
+  "crates/ripr/tests/assertion_contracts/dead_context_assertion_admission.rs::dead_context_assertions_never_credit_and_live_ones_keep_credit",
+  "crates/ripr/tests/assertion_contracts/dead_context_assertion_admission.rs::helper_borne_assertions_keep_credit_for_every_admitted_macro",
 ]

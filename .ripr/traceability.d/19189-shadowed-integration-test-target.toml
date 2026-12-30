@@ -2,8 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0153"
 tests = [
-  "crates/ripr/tests/assertion_helper_credit.rs::integration_file_shadowed_by_an_explicit_test_target_does_not_expose",
-  "crates/ripr/tests/assertion_helper_credit.rs::integration_file_that_no_explicit_test_target_shadows_still_exposes",
+  "crates/ripr/tests/assertion_contracts/assertion_helper_credit.rs::integration_file_shadowed_by_an_explicit_test_target_does_not_expose",
+  "crates/ripr/tests/assertion_contracts/assertion_helper_credit.rs::integration_file_that_no_explicit_test_target_shadows_still_exposes",
 ]
 code = [
   "crates/ripr/src/analysis/workspace/module_graph.rs",

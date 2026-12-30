@@ -22,8 +22,6 @@ mod generator_header_skip;
 mod generic_trait_dispatch_reach;
 #[path = "glob_call_identity.rs"]
 mod glob_call_identity;
-#[path = "guard_return_closed_pin.rs"]
-mod guard_return_closed_pin;
 #[path = "guard_side_flip.rs"]
 mod guard_side_flip;
 #[path = "guarded_boundary_13037.rs"]
@@ -50,12 +48,8 @@ mod helper_boundary_callback_pairing_15777;
 mod helper_call_fold;
 #[path = "helper_chain_closure_shadow_19913.rs"]
 mod helper_chain_closure_shadow_19913;
-#[path = "helper_computed_expected_owner_pin.rs"]
-mod helper_computed_expected_owner_pin;
 #[path = "helper_name_clash_test_target.rs"]
 mod helper_name_clash_test_target;
-#[path = "helper_oracle_confirmation.rs"]
-mod helper_oracle_confirmation;
 #[path = "helper_wrapper_reach.rs"]
 mod helper_wrapper_reach;
 #[path = "hostile_repos.rs"]
@@ -82,8 +76,6 @@ mod inherent_receiver_parsing_cost;
 mod inherited_config_reduced_build;
 #[path = "init_agents_block_smoke.rs"]
 mod init_agents_block_smoke;
-#[path = "inline_const_assertion_probe_family.rs"]
-mod inline_const_assertion_probe_family;
 #[path = "inline_receiver_bool_pin.rs"]
 mod inline_receiver_bool_pin;
 #[path = "inline_tail_if_qualified_pin_16968.rs"]

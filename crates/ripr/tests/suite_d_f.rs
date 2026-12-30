@@ -8,10 +8,6 @@
 
 #![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
 
-#[path = "dead_context_assertion_admission.rs"]
-mod dead_context_assertion_admission;
-#[path = "debug_assertion_limit.rs"]
-mod debug_assertion_limit;
 #[path = "declared_target_owner_pin.rs"]
 mod declared_target_owner_pin;
 #[path = "declared_test_target_crate_name.rs"]
@@ -72,8 +68,6 @@ mod early_return_len_guard;
 mod early_return_literal_guard;
 #[path = "early_return_param_eq_guard.rs"]
 mod early_return_param_eq_guard;
-#[path = "early_return_scalar_literal_credit.rs"]
-mod early_return_scalar_literal_credit;
 #[path = "early_return_tolerance_macro.rs"]
 mod early_return_tolerance_macro;
 #[path = "effect_carrier_std_name_shadowing.rs"]

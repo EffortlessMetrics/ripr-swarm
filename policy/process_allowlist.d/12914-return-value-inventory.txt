@@ -1,0 +1,2 @@
+crates/ripr/tests/return_value_contracts/inventory.rs|Command::new|1|return-value-inventory|#12914: list this integration test executable with fixed complete and ignored-only libtest arguments to check its original cases.
+crates/ripr/tests/return_value_contracts/inventory.rs|use std::process::Command|1|return-value-inventory|#12914: Command imports the native self-listing process above.

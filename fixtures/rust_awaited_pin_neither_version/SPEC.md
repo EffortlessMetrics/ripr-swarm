@@ -28,4 +28,4 @@ returns notices nothing, and `.await` does not hide that (#12716).
 
 - Credit either awaited `Ok(99)` assertion as an exposing owner-return pin.
 - Withhold credit from an awaited pin on the baseline value (see
-  `crates/ripr/tests/awaited_matches_pin.rs` controls).
+  `crates/ripr/tests/return_value_contracts/awaited_matches_pin.rs` controls).
