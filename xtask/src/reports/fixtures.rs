@@ -27,6 +27,7 @@ mod human_compaction;
 mod next_step_lift;
 mod observation_tail_return;
 mod preparation;
+mod row_ids;
 mod shared_lines;
 mod transitional;
 mod undecided_preview_state;
@@ -396,12 +397,14 @@ pub(crate) fn goldens_check_failure_message(
         let expected_text = read_text_lossy(Path::new(&entry.expected));
         let actual_text = read_text_lossy(Path::new(&entry.actual));
         if let (Ok(expected_text), Ok(actual_text)) = (expected_text, actual_text)
+            && let expected_text = normalize_golden_text(&expected_text)
             && let Some(hint) = first_line_difference(
-                &wording_migrations::in_current_wording(
+                &wording_migrations::in_current_wording(&entry.surface, &expected_text),
+                &row_ids::as_blessed(
                     &entry.surface,
-                    &normalize_golden_text(&expected_text),
+                    &expected_text,
+                    &normalize_golden_text(&actual_text),
                 ),
-                &normalize_golden_text(&actual_text),
             )
         {
             message.push_str(&format!("  first difference: {hint}\n"));
@@ -2111,12 +2114,12 @@ fn compare_golden_with(
                 && undecided_preview_state::matches_after_migration(
                     surface,
                     &normalized_expected,
-                    &normalized_actual,
+                    &row_ids::as_blessed(surface, &normalized_expected, &normalized_actual),
                 )),
         first_difference: if allow_wording_migrations {
             first_line_difference(
                 &wording_migrations::in_current_wording(surface, &normalized_expected),
-                &normalized_actual,
+                &row_ids::as_blessed(surface, &normalized_expected, &normalized_actual),
             )
         } else {
             first_line_difference(&normalized_expected, &normalized_actual)

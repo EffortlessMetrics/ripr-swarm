@@ -264,11 +264,12 @@ remainder that does not exist:
   print one row per file and class, with every line and no kind or reason:
   `./src/set.rs:972, 999, 1001 (weak)`. Past 12 separate runs of lines, a row
   gives their span and count instead. At most five rows print, best first in
-  the shared check-JSON priority order.   Below the rows, one line says that the `explain` command above, with
-  `FILE:LINE` in place of the finding id, gives the reason behind a row; when
-  another finding shares that line, the row also prints `id: <finding id>` so
-  `explain` with that id works in one step (#22376). It repeats no flag, so the analyzed range cannot
-  be lost. The `Not listed:` line then counts
+  the shared check-JSON priority order. Below the rows, one line says that the
+  `explain` command above, with `FILE:LINE` in place of the finding id, gives
+  the reason behind a row. When another finding shares that line, the row
+  stands alone and ends with `id: <finding id>`, so `explain` with that id
+  works in one step (#22376). The line repeats no flag, so the analyzed range
+  cannot be lost. The `Not listed:` line then counts
   everything else by kind: possible gaps past the fifth row, changes ripr
   could not judge, changes the tests appear to notice, old code, and changes
   ripr could not tie to current code. Every finding in the count line
