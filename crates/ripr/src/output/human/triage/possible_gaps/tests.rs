@@ -148,7 +148,8 @@ fn unique_line_hidden_row_stays_file_line_only() {
 fn shared_line_hidden_row_prints_finding_id() {
     let on_line = finding("hidden", "src/lib.rs", 2, ExposureClass::NoStaticPath);
     let sibling = finding("visible", "src/lib.rs", 2, ExposureClass::NoStaticPath);
-    let shown = text_with_all(&[on_line.clone()], &[on_line, sibling]);
+    let all = [on_line, sibling];
+    let shown = text_with_all(std::slice::from_ref(&all[0]), &all);
     assert!(shown.contains("; id: hidden\n"), "{shown}");
     assert!(shown.contains("row's `id:` when shown"), "{shown}");
 }
@@ -169,7 +170,8 @@ fn multiple_hidden_rows_on_the_same_line_each_print_an_id() {
 fn hidden_row_sharing_a_line_with_a_visible_finding_prints_id() {
     let hidden = finding("hidden", "src/lib.rs", 2, ExposureClass::NoStaticPath);
     let visible = finding("visible", "src/lib.rs", 2, ExposureClass::WeaklyExposed);
-    let shown = text_with_all(&[hidden.clone()], &[hidden, visible]);
+    let all = [hidden, visible];
+    let shown = text_with_all(std::slice::from_ref(&all[0]), &all);
     assert!(shown.contains("; id: hidden\n"), "{shown}");
 }
 
