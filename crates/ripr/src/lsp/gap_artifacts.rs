@@ -2850,6 +2850,7 @@ fn known_static_limit_kind(kind: &str) -> bool {
         StaticLimitKind::PythonTransitiveReachUnresolved,
         StaticLimitKind::RustAssertionContextUnresolved,
         StaticLimitKind::RustLogCaptureUnresolved,
+        StaticLimitKind::RustReceiverStateUnresolved,
         StaticLimitKind::RustPanicOutcomeUnresolved,
         StaticLimitKind::RustDebugAssertionProfileUnresolved,
         StaticLimitKind::RustCallFactBudget,
