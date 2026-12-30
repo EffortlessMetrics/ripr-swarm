@@ -3715,6 +3715,8 @@ mod collection_config_tests;
 
 #[cfg(test)]
 mod conftest_admission_tests;
+#[cfg(test)]
+mod everyday_shapes_tests;
 
 #[cfg(test)]
 mod source_facts_tests;

@@ -3650,7 +3650,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     rebinding inside a loop around it, and any rebinding after a `while`
     comparison places no input. A plain `val = val in (...)` assigns after
     the comparison reads the call input, so it keeps the input. Every altered
-    member needs a hit, or the change reads `weakly_exposed` with the first
+    member needs a hit (one of the two, when the edit writes a single member
+    over another at the same place, #21441), or the change reads
+    `weakly_exposed` with the first
     unhit member named as the boundary discriminator (`val == "y"`),
     including when no strong row binds a literal, some strong call goes
     unread, or the rebinding is not modelled. A changed line that holds
