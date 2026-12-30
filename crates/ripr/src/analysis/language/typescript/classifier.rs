@@ -5501,6 +5501,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         &owner_receivers,
         alias_map,
         workspace_root,
+        owner_module_names_owner_once,
     )
 }
 
@@ -5929,6 +5930,10 @@ pub(crate) fn ts_loop_bound_witnessed(
 /// A visible owner call at the boundary is checked first: the input is
 /// present (`reached_without_discriminator`) whatever else the test does.
 /// Anything else the fact cannot read leaves the row unresolved.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the row context the one caller above already holds, plus the module reading"
+)]
 fn row_boundary_input_activation(
     boundary_fact: Option<&TypeScriptBoundaryFact>,
     owner: &TypeScriptOwner,
@@ -5937,6 +5942,7 @@ fn row_boundary_input_activation(
     owner_receivers: &[String],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    module_names_owner_once: fn(&TypeScriptOwner, &Path) -> bool,
 ) -> TypeScriptPredicateActivation {
     let unresolved = TypeScriptPredicateActivation::Unresolved;
     let (Some(fact), Some(root)) = (boundary_fact, workspace_root) else {
@@ -5976,7 +5982,7 @@ fn row_boundary_input_activation(
     }
     if test.assertions.is_empty()
         || test.assertion_admission != TypeScriptAssertionAdmission::Recognized
-        || !owner_module_names_owner_once(owner, root)
+        || !module_names_owner_once(owner, root)
     {
         return unresolved;
     }
@@ -6138,6 +6144,26 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
     // own name is the declaration's export, not a second use.
     let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
     word_occurrences(&source, &owner.name) == 1 + exported
+}
+
+/// [`owner_module_names_owner_once`] with the name left out of account in
+/// comments and in string literals, as in `return "big";` of a function
+/// `big`. A string that may name a member (`api["big"]`) still counts.
+fn owner_module_names_owner_once_outside_text(owner: &TypeScriptOwner, root: &Path) -> bool {
+    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
+        .ok()
+        .flatten()
+        .and_then(super::decode_source_bytes)
+        .map(super::bounded_read::normalize_crlf)
+    else {
+        return false;
+    };
+    let code = ts_mask_literals_and_comments_for_source_type(&source, source_type_for(&owner.file));
+    let named_member = ['"', '\'', '`']
+        .iter()
+        .any(|quote| source.contains(&format!("[{quote}{}{quote}", owner.name)));
+    let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
+    !named_member && word_occurrences(&code, &owner.name) == 1 + exported
 }
 
 /// #17978: [`owner_module_names_owner_once`] for an owner that shares its
@@ -13246,39 +13272,6 @@ fn classify_resolved_owner_once(
         verdict.discriminate_state = StageState::Yes;
         verdict.missing = vec![witness];
     }
-    // #17571: a weak reading whose related test holds an assertion the adapter
-    // does not read (an unknown matcher, a page query, a callback the page
-    // calls). The test may notice the change, so no gap is claimed. A changed
-    // comparison whose boundary input no related call passes is a gap whatever
-    // the matcher reads.
-    let every_call_misses_the_boundary = matches!(&boundary_fact, Some(Some(_)))
-        && related_candidates.iter().all(|candidate| {
-            // The missed-boundary reading wants a recognized matcher. Which
-            // input the calls pass does not depend on the matcher.
-            let mut test = candidate.test.clone();
-            test.assertion_admission = TypeScriptAssertionAdmission::Recognized;
-            let mut candidate = *candidate;
-            candidate.test = &test;
-            let fact = boundary_fact.as_ref().and_then(Option::as_ref);
-            row_activation(&candidate, fact) == TypeScriptPredicateActivation::MissedBoundary
-        });
-    let unread_check = (matches!(verdict.class, ExposureClass::WeaklyExposed)
-        && matches!(
-            strongest_kind,
-            OracleKind::Unknown | OracleKind::SmokeOnly | OracleKind::RelationalCheck
-        )
-        && render_reading.is_none()
-        && !push_raw_eligible
-        && closure_count.is_none()
-        && !every_call_misses_the_boundary)
-        .then(|| unread_check::first_unread_check(owner, &strongest_kind, related_candidates))
-        .flatten();
-    if let Some(check) = &unread_check {
-        verdict.class = ExposureClass::StaticUnknown;
-        verdict.observe_state = StageState::Unknown;
-        verdict.discriminate_state = StageState::Unknown;
-        verdict.missing = vec![check.missing(&owner.name)];
-    }
     // #19164: the input can reach the changed fallback, but direct equality
     // on the call alone does not establish discrimination of that value.
     if static_limit.is_none()
@@ -13304,6 +13297,77 @@ fn classify_resolved_owner_once(
         next_step: post_ladder_next_step,
         input_not_shown,
     } = verdict;
+    // #17571: a weak reading whose related test holds an assertion the adapter
+    // does not read (an unknown matcher, a page query, a callback the page
+    // calls). The test may notice the change, so no gap is claimed. A changed
+    // comparison whose boundary input no related call passes is a gap whatever
+    // the matcher reads.
+    let every_call_misses_the_boundary = matches!(&boundary_fact, Some(Some(_)))
+        && related_candidates.iter().all(|candidate| {
+            // The missed-boundary reading wants a recognized matcher. Which
+            // input the calls pass does not depend on the matcher.
+            let mut test = candidate.test.clone();
+            test.assertion_admission = TypeScriptAssertionAdmission::Recognized;
+            let mut candidate = *candidate;
+            candidate.test = &test;
+            let fact = boundary_fact.as_ref().and_then(Option::as_ref);
+            row_activation(&candidate, fact) == TypeScriptPredicateActivation::MissedBoundary
+                // A function `big` that returns "big" does not call itself.
+                || row_boundary_input_activation(
+                    fact,
+                    owner,
+                    &candidate,
+                    all_tests,
+                    &unshadowed_owner_namespace_receivers(
+                        &test,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    ),
+                    alias_map,
+                    workspace_root,
+                    owner_module_names_owner_once_outside_text,
+                ) == TypeScriptPredicateActivation::MissedBoundary
+        });
+    let unread_check = (matches!(class, ExposureClass::WeaklyExposed)
+        && matches!(
+            strongest_kind,
+            OracleKind::Unknown | OracleKind::SmokeOnly | OracleKind::RelationalCheck
+        )
+        && render_reading.is_none()
+        && !push_raw_eligible
+        && closure_count.is_none()
+        && !every_call_misses_the_boundary)
+        .then(|| {
+            // A literal text query is compared with the text the line renders.
+            let rendered_text: Vec<&str> = if probe_shape.family == ProbeFamily::ReturnValue
+                && owner.owner_kind == OwnerKind::Component
+            {
+                std::iter::once(line_text).chain(old_line_text).collect()
+            } else {
+                Vec::new()
+            };
+            unread_check::first_unread_check(
+                owner,
+                &strongest_kind,
+                related_candidates,
+                &rendered_text,
+                alias_map,
+                workspace_root,
+            )
+        })
+        .flatten();
+    let (class, observe_state, discriminate_state) = match &unread_check {
+        Some(check) => {
+            missing = vec![check.missing(&owner.name)];
+            (
+                ExposureClass::StaticUnknown,
+                StageState::Unknown,
+                StageState::Unknown,
+            )
+        }
+        None => (class, observe_state, discriminate_state),
+    };
     let infection_unknown_class = matches!(class, ExposureClass::InfectionUnknown);
     let static_unknown_by_mock = matches!(class, ExposureClass::StaticUnknown)
         && !alias_gap_unknown

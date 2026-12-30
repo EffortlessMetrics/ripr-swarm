@@ -1133,3 +1133,50 @@ fn a_mixin_after_testcase_cannot_override_the_runner() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A setup skip controls an inherited test where the runner collects it
+/// (#17964): the consumer's module and conftest skip it, the module that
+/// writes the body does not.
+#[test]
+fn a_setup_skip_controls_an_inherited_test_from_the_collecting_module() -> Result<(), String> {
+    const SKIP: &str = "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef gate():\n    pytest.skip(\"no\")\n\n\n";
+    const SETUP: &str = "import pytest\n\n\ndef setup_module():\n    pytest.skip(\"no\")\n\n\n";
+    let consumer = SIZE_CONSUMER.replace("from . import", "from .mixins import");
+    for (label, mixin, collecting, conftest, runs) in [
+        ("plain", "", "", None, true),
+        ("fixture beside the body", SKIP, "", None, true),
+        ("hook beside the body", SETUP, "", None, true),
+        ("fixture in the consumer", "", SKIP, None, false),
+        ("hook in the consumer", "", SETUP, None, false),
+        ("conftest", "", "", Some("tests/conftest.py"), false),
+    ] {
+        let mixin = format!("{mixin}{SIZE_MIXIN}");
+        let collecting = format!("{collecting}{consumer}");
+        let mut files = vec![
+            ("pkg/__init__.py", ""),
+            ("pkg/sizes.py", SIZES_PY),
+            ("tests/__init__.py", ""),
+            ("tests/mixins.py", mixin.as_str()),
+            ("tests/test_sizes.py", collecting.as_str()),
+        ];
+        files.extend(conftest.map(|path| (path, SKIP)));
+        let finding = analyze_one_line(
+            &format!("mixin-setup-skip-{}", label.replace(' ', "-")),
+            &files,
+            "pkg/sizes.py",
+            3,
+        )?;
+        let want = if runs {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::StaticUnknown
+        };
+        if finding.class != want {
+            return Err(format!(
+                "{label}: got {:?}, want {want:?}: {:?}",
+                finding.class, finding.evidence
+            ));
+        }
+    }
+    Ok(())
+}

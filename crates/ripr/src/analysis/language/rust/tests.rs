@@ -7561,3 +7561,88 @@ fn probe_and_oracle_limit_sequence_lets_ffi_replace_wrapper_error() {
         "cross-language must replace a Rust-gap wrapper-error limitation"
     );
 }
+
+/// Loaded files for the mention-read tests: `count` files, every one with a
+/// declaration, a path literal and an `include!`, plus edge-free neighbours.
+fn mention_read_fixture(count: usize) -> Vec<(PathBuf, Vec<u8>)> {
+    (0..count)
+        .map(|n| {
+            let source = if n % 3 == 0 {
+                format!("fn plain_{n}() -> u8 {{ 1 }}\n")
+            } else {
+                format!(
+                    "mod child_{n};\n#[path = \"moved/target_{n}.rs\"]\nmod moved_{n};\n\
+                     include!(\"frag_{n}.rs\");\n#[test]\nfn check_{n}() {{}}\n"
+                )
+            };
+            (
+                PathBuf::from(format!("pkg/src/file_{n}.rs")),
+                source.into_bytes(),
+            )
+        })
+        .collect()
+}
+
+/// #13738: the pool reads each file's mentions as the in-line loop does, in
+/// input order.
+#[test]
+fn parallel_mention_reads_equal_the_in_line_reads() {
+    let loaded = mention_read_fixture(96);
+    let files: Vec<&(PathBuf, Vec<u8>)> = loaded.iter().collect();
+    let in_line = super::read_file_mentions(&files, false);
+    assert_eq!(super::read_file_mentions(&files, true), in_line);
+    assert_eq!(in_line.len(), 96);
+    assert_eq!(in_line[0], super::FileMentions::default());
+    assert_eq!(in_line[1].declared, ["child_1", "moved_1"]);
+    assert_eq!(in_line[1].path_stems, ["target_1", "frag_1"]);
+    assert_eq!(
+        in_line[1].targets,
+        [
+            PathBuf::from("pkg/src/child_1.rs"),
+            PathBuf::from("pkg/src/child_1/mod.rs"),
+            PathBuf::from("pkg/src/file_1/child_1.rs"),
+            PathBuf::from("pkg/src/file_1/child_1/mod.rs"),
+            PathBuf::from("pkg/src/moved/target_1.rs"),
+            PathBuf::from("pkg/src/frag_1.rs"),
+        ]
+    );
+}
+
+/// The merged mentions do not depend on how many files are read at once:
+/// a set past the fan-out bound merges to what its files give one by one.
+#[test]
+fn mentions_of_a_fanned_out_set_equal_the_union_of_single_file_mentions() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let loaded = mention_read_fixture(super::MENTION_FAN_OUT_MIN_FILES * 2);
+    let root = Path::new("/nonexistent-ripr-root");
+    let whole = super::mentioned_module_names(root, loaded.iter(), &mut BTreeMap::new());
+    let mut declared = BTreeMap::new();
+    let mut path_stems = BTreeSet::new();
+    let mut path_targets = BTreeMap::new();
+    for file in &loaded {
+        let one = super::mentioned_module_names(root, std::iter::once(file), &mut BTreeMap::new());
+        for (package, names) in one.declared {
+            let merged: &mut BTreeMap<String, BTreeSet<PathBuf>> =
+                declared.entry(package).or_default();
+            for (name, files) in names {
+                merged.entry(name).or_default().extend(files);
+            }
+        }
+        path_stems.extend(one.path_stems);
+        for (target, files) in one.path_targets {
+            let merged: &mut BTreeSet<PathBuf> = path_targets.entry(target).or_default();
+            merged.extend(files);
+        }
+    }
+    assert_eq!(whole.declared, declared);
+    assert_eq!(whole.path_stems, path_stems);
+    assert_eq!(whole.path_targets, path_targets);
+    assert!(
+        whole
+            .path_targets
+            .contains_key(Path::new("pkg/src/moved/target_1.rs")),
+        "{:?}",
+        whole.path_targets.keys().take(8).collect::<Vec<_>>()
+    );
+    assert!(whole.mentions(&None, "child_1"));
+}

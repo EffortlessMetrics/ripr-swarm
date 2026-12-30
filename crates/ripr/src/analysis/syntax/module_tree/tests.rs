@@ -323,3 +323,78 @@ fn scan_ignores_non_item_text_and_resolves_raw_identifiers() {
         ]
     );
 }
+
+/// #13738: the edges-only reader answers exactly what a fresh scan finds,
+/// for texts the word check passes on to the scan and for texts it answers
+/// alone.
+#[test]
+fn edges_reader_equals_a_fresh_scans_edges() {
+    let mut with_edges = 0;
+    for source in [
+        "mod a;\n#[path = \"b.rs\"]\nmod b;\n",
+        "mod a { mod b; }\n",
+        "pub(crate)mod tight;\n",
+        "#[cfg(test)]mod\ttabbed;\n",
+        "mod r#type;\nmod r#async { mod r#match; }\n",
+        "std::include!(\"frag.rs\");\nr#include!(\"raw_frag.rs\");\n",
+        "fn f() { include!(\"body.rs\"); }\n",
+        "fn caf\u{e9}() {}\u{2028}mod after_unicode_space;\n",
+        "mod broken {",
+        "cfg_if::cfg_if! { if #[cfg(unix)] { mod unix; } }\n",
+        "// mod commented;\nconst TEXT: &str = \"mod quoted;\";\n",
+        "fn model() { modify(); x_mod(); mod_x(); modulo(1); }\n",
+        "fn plain() -> u8 { 1 }\n",
+        "",
+    ] {
+        let fresh = scan_module_tree(source).edges;
+        with_edges += usize::from(!fresh.is_empty());
+        assert_eq!(rust_module_tree_edges(source), fresh, "{source}");
+    }
+    assert_eq!(with_edges, 8, "the table must hold real edges to compare");
+}
+
+/// A text that spells neither word is answered without a parse; one that
+/// spells `mod` is still scanned, so the count below is a live witness.
+#[test]
+fn edges_reader_parses_only_a_text_that_may_spell_an_edge() {
+    let before = UNCACHED_SCANS.with(std::cell::Cell::get);
+    assert_eq!(
+        rust_module_tree_edges("fn model_only_edges_reader() { modify(); x_mod(); }\n"),
+        Vec::new()
+    );
+    assert_eq!(
+        UNCACHED_SCANS.with(std::cell::Cell::get) - before,
+        0,
+        "no `mod` or `include` word: no scan"
+    );
+    assert_eq!(
+        rust_module_tree_edges("mod only_edges_reader_witness;\n"),
+        vec![default(&[], "only_edges_reader_witness")]
+    );
+    assert_eq!(UNCACHED_SCANS.with(std::cell::Cell::get) - before, 1);
+}
+
+#[test]
+fn word_check_reads_mod_at_identifier_boundaries_and_include_anywhere() {
+    for (text, expected) in [
+        ("mod", true),
+        ("mod x;", true),
+        ("pub(crate)mod x;", true),
+        ("]mod\tx;", true),
+        ("\u{e9}mod x;", true),
+        ("mod\u{e9}", true),
+        ("r#include!(\"x.rs\")", true),
+        ("core::include!(\"x.rs\")", true),
+        ("include_str!(\"x.txt\")", true),
+        ("model", false),
+        ("xmod", false),
+        ("_mod", false),
+        ("mod_", false),
+        ("mod9", false),
+        ("9mod", false),
+        ("fn f() {}", false),
+        ("", false),
+    ] {
+        assert_eq!(may_spell_module_tree_edge(text), expected, "{text:?}");
+    }
+}
