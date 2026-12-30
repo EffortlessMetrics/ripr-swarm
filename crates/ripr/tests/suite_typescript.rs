@@ -160,6 +160,8 @@ mod typescript_preview_refusal_circle;
 mod typescript_prototype_replacement;
 #[path = "typescript_push_argument_observation.rs"]
 mod typescript_push_argument_observation;
+#[path = "typescript_push_onto_returned_array.rs"]
+mod typescript_push_onto_returned_array;
 #[path = "typescript_query_string_guard.rs"]
 mod typescript_query_string_guard;
 #[path = "typescript_read_budget.rs"]

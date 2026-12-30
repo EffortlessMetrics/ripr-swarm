@@ -702,6 +702,7 @@ test = [
   { name = "typescript_preview_refusal_circle", path = "tests/typescript_preview_refusal_circle.rs", test = false },
   { name = "typescript_prototype_replacement", path = "tests/typescript_prototype_replacement.rs", test = false },
   { name = "typescript_push_argument_observation", path = "tests/typescript_push_argument_observation.rs", test = false },
+  { name = "typescript_push_onto_returned_array", path = "tests/typescript_push_onto_returned_array.rs", test = false },
   { name = "typescript_query_string_guard", path = "tests/typescript_query_string_guard.rs", test = false },
   { name = "typescript_read_budget", path = "tests/typescript_read_budget.rs", test = false },
   { name = "typescript_ref_write_later_read", path = "tests/typescript_ref_write_later_read.rs", test = false },
