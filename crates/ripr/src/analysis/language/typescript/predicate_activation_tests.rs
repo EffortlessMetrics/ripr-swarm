@@ -1038,7 +1038,7 @@ fn input_built_outside_the_body_is_unresolved_not_missed() -> Result<(), String>
             "test helper",
             concat!(
                 "import { applyDiscount } from '../src/pricing';\n",
-                "const discounted = (n: number) => applyDiscount(n);\n",
+                "let discounted = (n: number) => applyDiscount(n);\n",
             ),
             "  expect(applyDiscount(150)).toBe(135);\n  expect(discounted(100)).toBe(90);",
         ),
@@ -1058,6 +1058,23 @@ fn input_built_outside_the_body_is_unresolved_not_missed() -> Result<(), String>
         let evaluated = evaluate(&DISCOUNT, &source, true)?;
         assert_eq!(evaluated.row(name)?.1, R::DirectOwnerCall, "{name}");
         assert_eq!(evaluated.activation(name)?, A::Unresolved, "{name}");
+    }
+    Ok(())
+}
+
+/// #21528: a helper held in a `const` that only returns the owner call is
+/// read as that call, so its boundary input is seen.
+#[test]
+fn an_arrow_helper_that_returns_the_owner_call_shows_its_input() -> Result<(), String> {
+    let imports = concat!(
+        "import { applyDiscount } from '../src/pricing';\n",
+        "const discounted = (n: number) => applyDiscount(n);\n",
+    );
+    for (input, expected) in [("100", A::Witnessed), ("150", A::MissedBoundary)] {
+        let body = format!("  expect(discounted({input})).toBe(90);");
+        let source = one_test("arrow helper", imports, &body);
+        let evaluated = evaluate(&DISCOUNT, &source, true)?;
+        assert_eq!(evaluated.activation("arrow helper")?, expected, "{input}");
     }
     Ok(())
 }
