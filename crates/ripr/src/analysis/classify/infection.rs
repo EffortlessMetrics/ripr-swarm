@@ -1,4 +1,4 @@
-use super::super::rust_index::{FunctionSummary, TestSummary, extract_literals};
+use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary, extract_literals};
 use super::activation::{
     OperatorEditRows, boundary_constant_operand_name, comparison_operands,
     definite_unread_argument_reason, has_observed_boundary_equality, is_computed_value_expression,
@@ -1122,6 +1122,11 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 |new, old| {
                     super::activation::moved_limit_inputs(new, old, probe, owner?, related_tests)
                 },
+                |condition| {
+                    owner.map_or_else(Vec::new, |owner| {
+                        super::activation::constant_boundary_literals(condition, owner, index)
+                    })
+                },
             );
             // #11519: a predicate that spells no literal can still compare
             // against a local whose live initializer does
@@ -1200,6 +1205,20 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     owner_has_other_callers,
                     assertion_rebinding.possible,
                     index,
+                )
+            } else if !assertion_rebinding.possible
+                && let Some(call) = owner.and_then(|owner| {
+                    call_that_reaches_the_edit(probe, owner, related_tests, index)
+                })
+            {
+                StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    format!(
+                        "`{}` and `{}` give different answers at `{call}`, which a related test calls",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim()
+                    ),
                 )
             } else if activation
                 .missing_discriminators
@@ -1648,6 +1667,28 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             }
         }
     }
+}
+
+/// A related test's call at which the old and the new text of a condition with
+/// several parts answer differently, whatever its operands compute.
+fn call_that_reaches_the_edit(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &RustIndex,
+) -> Option<String> {
+    let after = probe.expression.trim();
+    ["&&", "||"]
+        .iter()
+        .any(|part| after.contains(part))
+        .then_some(())?;
+    crate::analysis::test_grip_evidence::call_that_separates_the_edit(
+        owner,
+        (probe.before.as_deref()?.trim(), after),
+        related_tests,
+        Some(index),
+        &|name| super::argument_fold::constant_of_owner(index, owner, name),
+    )
 }
 
 /// #14815: infection for a prefix `-`/`!` added to or removed from the
@@ -2764,11 +2805,14 @@ fn conditional_literal_results(initializer: &str) -> Vec<String> {
 ///
 /// Where the limit of a condition moved (`n > 5` to `n > 7`), `moved_limit`
 /// gives the inputs that tell the versions apart, and they stand for its
-/// boundary: `6` separates them, although neither version spells it.
+/// boundary: `6` separates them, although neither version spells it. Where a
+/// changed condition compares with a named constant, `constants` gives its
+/// value (#21321).
 fn changed_boundary_literals(
     expression: &str,
     before: Option<&str>,
     moved_limit: impl Fn(&str, &str) -> Option<Vec<String>>,
+    constants: impl Fn(&str) -> Vec<String>,
 ) -> Vec<String> {
     let new = boolean_conditions(expression);
     let old = before.map(boolean_conditions).unwrap_or_default();
@@ -2783,9 +2827,17 @@ fn changed_boundary_literals(
                 literals.extend(inputs);
                 continue;
             }
-            literals.extend(boundary_literals(new));
+            let limits = |condition: &str| {
+                let spelled = boundary_literals(condition);
+                if spelled.is_empty() {
+                    constants(condition)
+                } else {
+                    spelled
+                }
+            };
+            literals.extend(limits(new));
             if [new, old].into_iter().all(is_equality_condition) {
-                literals.extend(boundary_literals(old));
+                literals.extend(limits(old));
             }
         }
     }
