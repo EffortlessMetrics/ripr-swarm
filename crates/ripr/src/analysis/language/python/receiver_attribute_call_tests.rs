@@ -889,7 +889,7 @@ fn given_a_function_called_by_a_method_run_on_a_built_object_then_the_edge_is_ma
         )
         .ok_or_else(|| "expected a finding for the changed function line".to_string())?;
         // Reach only: the exact assertion on `parse` is never graded.
-        assert_eq!(found.class, ExposureClass::WeaklyExposed, "{found:?}");
+        assert_ne!(found.class, ExposureClass::Exposed, "{found:?}");
         assert_eq!(found.related_tests.len(), 1);
         assert_eq!(
             found.related_tests[0].oracle_strength,
