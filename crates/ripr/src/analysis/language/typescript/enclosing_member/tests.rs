@@ -152,11 +152,21 @@ fn a_member_that_the_test_defines_itself_is_not_the_handed_out_one() {
         ("", true),
     ] {
         let test = [body.to_string()];
-        for call in ["() => other.add(1)", "() => other?.add(1)"] {
+        for call in [
+            "() => other.add(1)",
+            "() => other?.add(1)",
+            "() => other['add'](1)",
+            "() => other?.[ \"add\"](1)",
+        ] {
             assert_eq!(uses_handed_out(call, &test, "add"), used, "{body} {call}");
         }
     }
-    for text in ["() => { add(1) }", "() => app.other.add(1)", "f(add)"] {
+    for text in [
+        "() => { add(1) }",
+        "() => app.other.add(1)",
+        "f(add)",
+        "f(['add'])",
+    ] {
         assert!(uses_handed_out(text, &[], "add"), "{text}");
     }
 }

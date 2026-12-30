@@ -133,10 +133,15 @@ fn uses_handed_out(text: &str, test: &[String], name: &str) -> bool {
         {
             return false;
         }
-        let Some(receiver) = before.trim_end().strip_suffix('.') else {
+        let dotted = before.trim_end().strip_suffix('.');
+        let quoted = || {
+            let key = before.strip_suffix(['\'', '"', '`'])?;
+            key.trim_end().strip_suffix('[')
+        };
+        let Some(receiver) = dotted.or_else(quoted) else {
             return true;
         };
-        let (ahead, receiver) = split_word(receiver.trim_end().trim_end_matches('?'));
+        let (ahead, receiver) = split_word(receiver.trim_end().trim_end_matches(['?', '.']));
         if receiver.is_empty() || ahead.ends_with('.') {
             return true;
         }
