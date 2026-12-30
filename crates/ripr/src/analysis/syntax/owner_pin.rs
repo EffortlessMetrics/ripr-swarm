@@ -11208,9 +11208,14 @@ fn names_candidate_assertion(path: &str) -> bool {
 fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
     // The parser keeps the spacing of `std :: assert_eq`.
     let path: String = path.split_whitespace().collect();
-    path.rsplit("::")
-        .next()
-        .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
+    let Some(leaf) = path.rsplit("::").next() else {
+        return false;
+    };
+    if !(STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf)) {
+        return false;
+    }
+    let unrooted = path.strip_prefix("::").unwrap_or(path.as_str());
+    matches!(unrooted.split_once("::"), Some(("std" | "core", inner)) if !inner.contains("::"))
         && std_macro_explicit_root_unrebound(&path, call.syntax())
 }
 

@@ -3531,16 +3531,26 @@ impl OwnerPinSyntax {
         // treatment; `targeted_macro_binding_is_unambiguous` checks that the
         // crate name resolves to the registry package (`drop_in_manifests`).
         if let Some(path) = qualified.into_iter().find(|path| {
-            std_rooted_path_may_preempt_assertion(test, assertion, path, &facts.source)
-                && !((rooted.is_unrebound(path, &facts.source)
-                    || rooted.drop_in_unrebound.contains(path))
-                    && self.targeted_macro_binding_is_unambiguous_skipping(
-                        test,
-                        assertion.line,
-                        path,
-                        index,
-                        skip_module_child,
-                    ))
+            let proved = (rooted.is_unrebound(path, &facts.source)
+                || rooted.drop_in_unrebound.contains(path))
+                && self.targeted_macro_binding_is_unambiguous_skipping(
+                    test,
+                    assertion.line,
+                    path,
+                    index,
+                    skip_module_child,
+                );
+            if proved {
+                return false;
+            }
+            // #21935: a later `std::assert_eq!` must not refuse an earlier
+            // assertion. Dependency-rooted paths (`pretty_assertions::`) keep
+            // the main-branch refusal whenever manifest proof is missing.
+            if std_core_rooted_assertion_path(path) {
+                std_rooted_path_may_preempt_assertion(test, assertion, path, &facts.source)
+            } else {
+                true
+            }
         }) {
             return Some(AssertionRefusal::Syntax(
                 AssertionContextRefusal::OpaqueMacro(path),
@@ -18074,6 +18084,11 @@ fn qualified_drop_in_assertion_calls(root: &ra_ap_syntax::SyntaxNode) -> BTreeSe
                 && crate::analysis::syntax::ra::drop_in_assertion_leaf(path).is_some()
         })
         .collect()
+}
+
+fn std_core_rooted_assertion_path(path: &str) -> bool {
+    let unrooted = path.strip_prefix("::").unwrap_or(path);
+    matches!(unrooted.split_once("::"), Some(("std" | "core", leaf)) if !leaf.contains("::"))
 }
 
 /// Whether a `std`/`core`-rooted assertion macro path must be proved for this
