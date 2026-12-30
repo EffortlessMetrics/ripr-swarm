@@ -7208,6 +7208,36 @@ fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
 }
 
 #[test]
+fn inline_guarded_throw_classifies_as_predicate_not_error_path() {
+    use super::probe_shape::classify_probe_shape_detail;
+    use crate::domain::ProbeFamily;
+    for line in [
+        "if (w < 0) throw new RangeError(\"bad\");",
+        "if (w <= 0) throw new RangeError(\"bad\");",
+    ] {
+        assert_eq!(
+            classify_probe_shape_detail(line).family,
+            ProbeFamily::Predicate,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn throw_in_the_guard_condition_is_not_the_guarded_throw_operand() {
+    use super::probe_shape::typescript_missing_discriminator_value;
+    use crate::domain::ProbeFamily;
+    assert_eq!(
+        typescript_missing_discriminator_value(
+            &ProbeFamily::ErrorPath,
+            "if (throwCount < 0) throw new RangeError(\"bad\");",
+        )
+        .as_deref(),
+        Some("throws RangeError matching \"bad\"")
+    );
+}
+
+#[test]
 fn a_one_line_method_is_read_by_its_statement() {
     use super::probe_shape::{one_line_function_body, one_line_function_first_statement as first};
     // #21726: a method head must not hide the returned comparison.
@@ -17074,6 +17104,8 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
         "  return;",
         "  foo();",
         "  x = 1;",
+        "  * height;",
+        "  *items() {",
     ] {
         assert!(
             !should_ignore_typescript_changed_line(kept),
@@ -22933,6 +22965,7 @@ mod collection_member_hint_tests;
 mod committed_snapshot_tests;
 mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
+mod commonjs_const_whole_export_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
 mod commonjs_entry_alias_tests;
@@ -22999,6 +23032,7 @@ mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
+mod loop_exit_tests;
 mod loop_scale_tests;
 mod match_object_tests;
 mod method_result_side_channel_tests;
@@ -23038,6 +23072,7 @@ mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;
 mod registration_table_tests;
+mod rejected_then_handler_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;

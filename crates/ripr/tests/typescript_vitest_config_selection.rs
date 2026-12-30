@@ -696,6 +696,10 @@ fn a_file_jest_may_run_keeps_the_reading() -> Result<(), String> {
         "\"test\":\"jest\"",
         "\"test\":\"jest\",\"e2e\":\"jest --config e2e.json\"",
     );
+    let other_ignored = plain.replace(
+        "\"test\":\"jest\"",
+        "\"test\":\"jest\",\"e2e\":\"jest --testPathIgnorePatterns /unit/\"",
+    );
     for (label, files) in [
         (
             "the defaults run it",
@@ -743,6 +747,13 @@ fn a_file_jest_may_run_keeps_the_reading() -> Result<(), String> {
             "another script picks a config",
             vec![
                 ("package.json", other_config.as_str()),
+                ("jest.config.js", ignoring),
+            ],
+        ),
+        (
+            "another script replaces the ignored paths",
+            vec![
+                ("package.json", other_ignored.as_str()),
                 ("jest.config.js", ignoring),
             ],
         ),

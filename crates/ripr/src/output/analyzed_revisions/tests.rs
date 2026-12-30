@@ -13,6 +13,7 @@ fn head_is_contained_only_when_the_merge_base_is_head_and_the_base_is_ahead() {
         loaded_diff_origin: None,
         head_commit: Some("a".repeat(40)),
         working_tree: false,
+        ..Default::default()
     };
     assert!(head_is_contained_in_base(&contained));
 
@@ -63,6 +64,7 @@ fn revisions(working_tree: bool) -> AnalyzedRevisions {
         loaded_diff_origin: None,
         head_commit: Some("5d6e7f8a9b0c".to_string()),
         working_tree,
+        ..Default::default()
     }
 }
 

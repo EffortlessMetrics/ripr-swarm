@@ -33,7 +33,8 @@
 //! - a config without `testMatch` uses Jest's defaults, which match
 //!   `test.js`, so it excludes nothing;
 //! - a `package.json` script that runs `jest` with `--config` / `-c`,
-//!   `--testMatch`, `--testRegex`, `--projects`, `--rootDir` or `--roots`,
+//!   `--testMatch`, `--testRegex`, `--projects`, `--rootDir`, `--roots`,
+//!   `--testPathIgnorePatterns`, `--modulePathIgnorePatterns` or `--preset`,
 //!   two configs in one directory, a `package.json` that runs `jest` in a
 //!   directory without a config (Jest's defaults), or another `jest*config*`
 //!   file in the workspace refuses;
@@ -68,7 +69,7 @@ pub(super) const JEST_CONFIG_EXTENSIONS: [&str; 7] =
 /// Config keys whose presence means this reader cannot bound the run.
 const REFUSED_KEYS: [&str; 4] = ["testRegex", "projects", "preset", "rootDir"];
 /// Jest CLI flags that change which files are tests.
-const REFUSED_FLAGS: [&str; 9] = [
+const REFUSED_FLAGS: [&str; 14] = [
     "--config",
     "--testMatch",
     "--test-match",
@@ -78,6 +79,11 @@ const REFUSED_FLAGS: [&str; 9] = [
     "--rootDir",
     "--root-dir",
     "--roots",
+    "--testPathIgnorePatterns",
+    "--test-path-ignore-patterns",
+    "--modulePathIgnorePatterns",
+    "--module-path-ignore-patterns",
+    "--preset",
 ];
 /// Jest's default `testMatch`.
 const JEST_DEFAULT_TEST_MATCH: [&str; 2] = [

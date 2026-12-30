@@ -23,7 +23,7 @@
 //!   `testRegex`, `projects`, `rootDir` and any `preset` other than
 //!   `ts-jest`'s refuse it. `testMatch` and `roots` are literal strings;
 //! - no path segment of the file starts with `.`;
-//! - no other workspace file names the file in a relative module specifier.
+//! - no other workspace file loads the file (`WorkspaceTestLoads`).
 //!
 //! `testMatch` is read by `runner_test_exclude::pattern_may_match`, which
 //! only ever widens a pattern. An ignore pattern is a regular expression;
@@ -100,6 +100,7 @@ impl JestConfigSelection {
         relative: &Path,
         sources: &HashMap<PathBuf, String>,
         imports_jest: bool,
+        loads: &super::workspace_test_loads::WorkspaceTestLoads,
     ) -> Option<&'static str> {
         let file = normalized_path(relative);
         if file.split('/').any(|segment| segment.starts_with('.'))
@@ -145,8 +146,7 @@ impl JestConfigSelection {
         if may_run(&selection, &config_dir, &file, absolute_roots) {
             return None;
         }
-        (!super::node_test_selection::loaded_by_another_file(&file, sources))
-            .then_some(NOT_SELECTED)
+        (!loads.loads(&file)).then_some(NOT_SELECTED)
     }
 }
 
