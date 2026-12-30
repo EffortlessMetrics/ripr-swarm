@@ -3,7 +3,7 @@
 //! method (#17644: `FakeClient().get("/")` is not `StatusView.get`).
 //!
 //! Only a plain class qualifies: defined once at module level, with no
-//! decorators, no base other than `object`, no class keywords, and a module
+//! decorators but `@dataclass` (whose class records no method), no base other than `object`, no class keywords, and a module
 //! that does not also import or assign its name. An instance dispatches to
 //! a directly defined method only if a decorator, a class binding or an
 //! instance attribute cannot replace that method. A dispatch hook the class
@@ -81,7 +81,10 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
                 return None;
             }
             bindings.remove(name);
-            (class.decorator_list.is_empty()
+            (class
+                .decorator_list
+                .iter()
+                .all(|decorator| is_standard_dataclass(statements, decorator))
                 && class.keywords.is_empty()
                 && class
                     .bases
@@ -90,7 +93,14 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
             .then_some(class)
         })
         .collect();
-    let inert = inert_module_classes(&plain);
+    // `@dataclass` writes its own `__init__`, which this reading does not
+    // see, so calling such a class may run anything a field default names.
+    let undecorated: Vec<_> = plain
+        .iter()
+        .copied()
+        .filter(|class| class.decorator_list.is_empty())
+        .collect();
+    let inert = inert_module_classes(&undecorated);
     let writes: Vec<_> = if plain.is_empty() {
         Vec::new()
     } else {
@@ -146,7 +156,8 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
                 || may_delegate(body, args, &bindings, &inert, &methods)
         });
         // A star import can bind the owner's class under any name.
-        if last_star.is_some() || hooked || delegating {
+        let dataclass = !class.decorator_list.is_empty();
+        if last_star.is_some() || hooked || delegating || dataclass {
             methods.clear();
         }
         // The class's own methods are read above, where a write on another
@@ -161,6 +172,105 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         });
     }
     classes
+}
+
+/// Whether `decorator` is the standard library's `dataclass`, bare or called
+/// with options, under its own name, which the module binds only once.
+fn is_standard_dataclass(statements: &[Stmt], decorator: &Expr) -> bool {
+    let decorator = match decorator {
+        Expr::Call(call) => call.func.as_ref(),
+        other => other,
+    };
+    let imports = |name: &str, from: bool| {
+        let import = statements.iter().find(|statement| match statement {
+            Stmt::ImportFrom(import) if from => {
+                import.module.as_deref() == Some("dataclasses")
+                    && import.level.is_none_or(|level| level.to_u32() == 0)
+                    && import
+                        .names
+                        .iter()
+                        .any(|alias| alias.name.as_str() == name && alias.asname.is_none())
+            }
+            Stmt::Import(import) if !from => import
+                .names
+                .iter()
+                .any(|alias| alias.name.as_str() == name && alias.asname.is_none()),
+            _ => false,
+        });
+        import.is_some_and(|import| {
+            !binds_elsewhere(statements, name, import) && !statements.iter().any(has_star_import)
+        })
+    };
+    match decorator {
+        Expr::Name(name) => name.id.as_str() == "dataclass" && imports("dataclass", true),
+        Expr::Attribute(attribute) => {
+            attribute.attr.as_str() == "dataclass"
+                && matches!(attribute.value.as_ref(), Expr::Name(module)
+                    if module.id.as_str() == "dataclasses")
+                && imports("dataclasses", false)
+                && !stores_attribute(statements, "dataclass")
+        }
+        _ => false,
+    }
+}
+
+/// Whether any statement but `import`, at any depth, binds `name`.
+fn binds_elsewhere(statements: &[Stmt], name: &str, import: &Stmt) -> bool {
+    let mut found = false;
+    super::module_constants::visit_statements(statements, &mut |statement| {
+        found |= module_binds_name_elsewhere(std::slice::from_ref(statement), name, import)
+            || matches!(statement, Stmt::Global(global)
+                if global.names.iter().any(|other| other.as_str() == name));
+    });
+    found
+}
+
+/// Whether a module-level statement other than `class_def` binds `name`: a
+/// second class or function definition, an import or an assignment.
+fn module_binds_name_elsewhere(statements: &[Stmt], name: &str, class_def: &Stmt) -> bool {
+    let target_is =
+        |target: &Expr| matches!(target, Expr::Name(target) if target.id.as_str() == name);
+    statements
+        .iter()
+        .filter(|statement| !std::ptr::eq(*statement, class_def))
+        .any(|statement| match statement {
+            Stmt::ClassDef(other) => other.name.as_str() == name,
+            Stmt::FunctionDef(other) => other.name.as_str() == name,
+            Stmt::AsyncFunctionDef(other) => other.name.as_str() == name,
+            Stmt::Import(import) => import.names.iter().any(|alias| {
+                alias.asname.as_ref().map_or_else(
+                    || alias.name.split('.').next() == Some(name),
+                    |asname| asname.as_str() == name,
+                )
+            }),
+            Stmt::ImportFrom(import) => import.names.iter().any(|alias| {
+                alias.name.as_str() == "*"
+                    || alias
+                        .asname
+                        .as_ref()
+                        .map_or(alias.name.as_str() == name, |asname| {
+                            asname.as_str() == name
+                        })
+            }),
+            Stmt::Assign(assign) => assign.targets.iter().any(target_is),
+            Stmt::AnnAssign(assign) => target_is(&assign.target),
+            Stmt::AugAssign(assign) => target_is(&assign.target),
+            _ => false,
+        })
+}
+
+/// Whether a statement assigns an attribute called `name`.
+fn stores_attribute(statements: &[Stmt], name: &str) -> bool {
+    let is_it = |target: &Expr| matches!(target, Expr::Attribute(attribute) if attribute.attr.as_str() == name);
+    let mut found = false;
+    super::module_constants::visit_statements(statements, &mut |statement| {
+        found |= match statement {
+            Stmt::Assign(assign) => assign.targets.iter().any(is_it),
+            Stmt::AnnAssign(assign) => is_it(&assign.target),
+            _ => false,
+        };
+    });
+    found
 }
 
 /// Whether `statement` is or holds `from x import *`.

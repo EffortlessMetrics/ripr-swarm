@@ -82,6 +82,8 @@ mod test_file_type_call_identity;
 mod tested_private_helper_reach_21668;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
+#[path = "tokio_select_versions_20595.rs"]
+mod tokio_select_versions_20595;
 #[path = "trait_owner_rival_receiver.rs"]
 mod trait_owner_rival_receiver;
 #[path = "trait_value_held_by_tests.rs"]

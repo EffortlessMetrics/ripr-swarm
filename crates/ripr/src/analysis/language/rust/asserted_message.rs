@@ -22,14 +22,23 @@ use std::path::PathBuf;
 
 /// Advice that asks for a check of the error, which the test may already make.
 /// Any other step says something more exact and stays.
-const ASKS_FOR_THE_CHECK: [&str; 6] = [
+const ASKS_FOR_THE_CHECK: [&str; 7] = [
     "Trace the changed value to its output",
     "Assert the exact error variant",
+    "Assert the exact error the change returns",
     "Add a test input that reaches the changed error path",
     "Establish that the test is collected",
     "Replace broad assertions with exact equality",
     "The indexed related tests do not establish a call",
 ];
+
+/// Advice that names an exact assertion and asks for an input that runs the
+/// changed error, which the message in that assertion may already show.
+const ASKS_FOR_THE_INPUT: &str = "Add a test input that executes the changed error arm";
+
+fn asks_for_what_the_test_may_do(step: &str) -> bool {
+    step.contains(ASKS_FOR_THE_INPUT) || ASKS_FOR_THE_CHECK.iter().any(|ask| step.starts_with(ask))
+}
 
 /// Fewer letters and digits than this say too little to tell errors apart.
 const SHORTEST_MESSAGE: usize = 8;
@@ -147,7 +156,7 @@ pub(super) fn point_at_the_test(finding: &mut Finding, probe: &Probe, index: &Ru
         || !finding
             .recommended_next_step
             .as_deref()
-            .is_some_and(|step| ASKS_FOR_THE_CHECK.iter().any(|ask| step.starts_with(ask)))
+            .is_some_and(asks_for_what_the_test_may_do)
     {
         return false;
     }

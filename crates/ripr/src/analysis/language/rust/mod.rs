@@ -42,7 +42,7 @@ use super::super::{
 };
 use super::{LanguageAdapter, LanguageDiffResult, LanguageId, LanguageRepoResult, route};
 use crate::analysis::cancellation;
-use crate::analysis::committed_source::{self, CommittedSourceRead};
+use crate::analysis::committed_source::{self, CommittedSourceRead, is_file_at};
 use crate::analysis::diagnostic_origin::{
     OriginBuildContext, origin_sources, origins_for_rust_findings,
 };
@@ -504,10 +504,8 @@ fn drop_unreached_test_files(
 /// false` when no registration names the file as a custom harness, so
 /// nothing but libtest could have run its `#[test]` functions. Only packages
 /// whose manifest spells `[[test]]` are asked, because only a declaration can
-/// switch these keys. Unavailable metadata is not a skip, and the pass stands
-/// down entirely while a `Cargo.toml` is dirty in a committed-history check:
-/// the metadata probe reads the working tree, not the `HEAD` bytes the files
-/// were loaded from. A crate root or a file another file declares as a module
+/// switch these keys. Unavailable metadata is not a skip. In a
+/// committed-history check the metadata answers for `HEAD` (#21936). A crate root or a file another file declares as a module
 /// is shared with a live target, so it keeps its tests.
 fn cargo_skipped_test_files(
     root: &Path,
@@ -516,13 +514,6 @@ fn cargo_skipped_test_files(
     holds_tests: &dyn Fn(&[u8]) -> bool,
 ) -> BTreeSet<String> {
     let mut skipped = BTreeSet::new();
-    if committed_source::current_overlay().is_some_and(|overlay| {
-        overlay
-            .dirty_paths()
-            .any(|path| path.rsplit('/').next() == Some("Cargo.toml"))
-    }) {
-        return skipped;
-    }
     let mut manifests = BTreeMap::new();
     let mut declares_tests: BTreeMap<PathBuf, bool> = BTreeMap::new();
     let mut inventory = workspace::ManifestInventory::default();
@@ -721,7 +712,7 @@ fn non_root_module_name(
     if matches!(parent_name, Some("tests" | "benches" | "examples"))
         && *manifests
             .entry(grandparent.to_path_buf())
-            .or_insert_with(|| root.join(grandparent).join("Cargo.toml").is_file())
+            .or_insert_with(|| is_file_at(&root.join(grandparent).join("Cargo.toml")))
     {
         return None;
     }
@@ -741,7 +732,7 @@ fn owning_manifest_dir(
     path.ancestors().skip(1).find_map(|dir| {
         let has_manifest = *manifests
             .entry(dir.to_path_buf())
-            .or_insert_with(|| root.join(dir).join("Cargo.toml").is_file());
+            .or_insert_with(|| is_file_at(&root.join(dir).join("Cargo.toml")));
         has_manifest.then(|| dir.to_path_buf())
     })
 }
@@ -4328,6 +4319,9 @@ impl RustAdapter {
                             && !rust_index::mentions_rust_test_marker(&file.source)
                     })
             });
+        // #20826: a test in a package this run did not read may reach the
+        // change, so neither an absence of tests nor a new one comes first.
+        let packages_unread = workspace::enclosing_workspace(&options.root).is_some();
         let index_file_set: std::collections::BTreeSet<&PathBuf> = index_files.iter().collect();
         // #5316: instant (and any run with unchanged tests excluded) must not
         // emit definite `no_static_path` without searching omitted test files.
@@ -4793,6 +4787,9 @@ impl RustAdapter {
                                 // it skips the scan.
                                 if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
                                     classify::prime_call_identity_shapes(&index);
+                                    // #21592: so do the assertion-macro
+                                    // rebound scans every probe asks first.
+                                    classify::prime_rebound_scans(&index);
                                     related_test_candidate_index
                                         .changed_consts()
                                         .prime_old_build(&index);
@@ -5206,10 +5203,16 @@ impl RustAdapter {
                 ) {
                     asserted_message::point_at_the_test(&mut finding, &probe, &index);
                 }
+                classify::name_test_calling_removed_function(
+                    &mut finding,
+                    &index,
+                    changed,
+                    workspace_index_complete,
+                );
                 if let Some(edges) = &dependency_edges {
                     edges.disclose_dependent_test_host(&mut finding, &changed.path);
                 }
-                if first_rust_test
+                if (first_rust_test || packages_unread)
                     && finding.class == crate::domain::ExposureClass::NoStaticPath
                     && finding.static_limit_kind.is_none()
                     && finding.is_candidate_actionable()
@@ -5217,8 +5220,12 @@ impl RustAdapter {
                     && finding.recommended_next_step.as_deref()
                         == Some(crate::domain::NO_STATIC_PATH_NEXT_STEP)
                 {
-                    finding.recommended_next_step =
-                        Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
+                    let next_step = if packages_unread {
+                        crate::domain::UNREAD_WORKSPACE_PACKAGES_NEXT_STEP
+                    } else {
+                        crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP
+                    };
+                    finding.recommended_next_step = Some(next_step.to_string());
                 }
                 findings.push(finding);
             }

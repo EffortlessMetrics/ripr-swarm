@@ -146,3 +146,62 @@ fn a_part_only_one_version_returns_keeps_the_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+const ARRAY: (&str, &str, &str) = ("[i32; 2]", "[4, 1]", "[4, 2]");
+const SIGN: (&str, &str, &str) = ("i32", "-3", "3");
+/// `n` is 5 at the boundary, so each pair holds one value there.
+const SAME_OPTION: (&str, &str, &str) = ("Option<i32>", "Some(5)", "Some(n)");
+const SAME_TEXT: (&str, &str, &str) = ("String", "n.to_string()", "5.to_string()");
+const SAME_LIST: (&str, &str, &str) = ("Vec<i32>", "vec![n, 1]", "vec![5, 1]");
+const NEXT_OPTION: (&str, &str, &str) = ("Option<i32>", "Some(6)", "Some(n)");
+
+/// #22524: `cargo test` passes every one of these on both versions. The
+/// changed condition picks the other branch, which returns the same value, or
+/// one whose length or square is the same.
+#[test]
+fn a_value_both_branches_give_does_not_credit_the_change() -> Result<(), String> {
+    for (owner, body) in [
+        (ARRAY, "assert_eq!(F.len(), 2);"),
+        (ARRAY, "assert!(!F.is_empty());"),
+        (ARRAY, "assert_eq!(F.first(), Some(&4));"),
+        (ARRAY, "assert_eq!(F.iter().count(), 2);"),
+        (SIGN, "let r = F;\n    assert_eq!(r * r, 9);"),
+        (SIGN, "let r = F;\n    assert_eq!((r * r) + 1, 10);"),
+        (SAME_OPTION, "assert_eq!(F, Some(5));"),
+        (SAME_OPTION, "assert_eq!(F.unwrap_or(7), 5);"),
+        (SAME_OPTION, "let r = F;\n    assert_eq!(r, Some(5));"),
+        (SAME_TEXT, "assert_eq!(F, \"5\");"),
+        (SAME_TEXT, "assert_eq!(F.len(), 1);"),
+        (SAME_LIST, "assert_eq!(F, vec![5, 1]);"),
+    ] {
+        assert_eq!(
+            class_of(owner, body)?,
+            ExposureClass::WeaklyExposed,
+            "{owner:?}: {body}"
+        );
+    }
+    Ok(())
+}
+
+/// `cargo test` fails every one of these when the change is put back.
+#[test]
+fn a_value_only_one_branch_gives_keeps_the_credit() -> Result<(), String> {
+    for (owner, body) in [
+        (ARRAY, "assert_eq!(F, [4, 2]);"),
+        (ARRAY, "assert_eq!(F.last(), Some(&2));"),
+        (ARRAY, "assert_eq!(F.len(), 2);\n    assert_eq!(F[1], 2);"),
+        (SIGN, "let r = F;\n    assert_eq!(r + r, 6);"),
+        // One read of `r` hides the change and the other shows it.
+        (SIGN, "let r = F;\n    assert_eq!(r.abs() + r, 6);"),
+        (SIGN, "let r = F;\n    assert_eq!(r + r.abs(), 6);"),
+        (NEXT_OPTION, "assert_eq!(F, Some(5));"),
+        (NEXT_OPTION, "assert_eq!(F.unwrap_or(7), 5);"),
+    ] {
+        assert_eq!(
+            class_of(owner, body)?,
+            ExposureClass::Exposed,
+            "{owner:?}: {body}"
+        );
+    }
+    Ok(())
+}

@@ -30,7 +30,6 @@ test = [
   { name = "agreeing_pushed_payload", path = "tests/agreeing_pushed_payload.rs", test = false },
   { name = "array_row_argument_step", path = "tests/array_row_argument_step.rs", test = false },
   { name = "artifact_reuse_properties", path = "tests/artifact_reuse_properties.rs", test = false },
-  { name = "asserted_error_message", path = "tests/asserted_error_message.rs", test = false },
   { name = "assertion_helper_credit", path = "tests/assertion_helper_credit.rs", test = false },
   { name = "assertion_refusal_miss_split", path = "tests/assertion_refusal_miss_split.rs", test = false },
   { name = "assoc_fn_entry_chain_reach", path = "tests/assoc_fn_entry_chain_reach.rs", test = false },
@@ -106,6 +105,7 @@ test = [
   { name = "collapsed_owner_operand", path = "tests/collapsed_owner_operand.rs", test = false },
   { name = "collection_out_parameter_repair", path = "tests/collection_out_parameter_repair.rs", test = false },
   { name = "collection_read_non_discriminating", path = "tests/collection_read_non_discriminating.rs", test = false },
+  { name = "committed_config_reads", path = "tests/committed_config_reads.rs", test = false },
   { name = "committed_name_only_test_target", path = "tests/committed_name_only_test_target.rs", test = false },
   { name = "compile_error_probe_family", path = "tests/compile_error_probe_family.rs", test = false },
   { name = "completions_command", path = "tests/completions_command.rs", test = false },
@@ -413,6 +413,7 @@ test = [
   { name = "predicate_owner_value_masked", path = "tests/predicate_owner_value_masked.rs", test = false },
   { name = "predicate_record_field_masked", path = "tests/predicate_record_field_masked.rs", test = false },
   { name = "preview_language_diff_reads_no_rust", path = "tests/preview_language_diff_reads_no_rust.rs", test = false },
+  { name = "printed_error_message", path = "tests/printed_error_message.rs", test = false },
   { name = "private_inherent_receiver", path = "tests/private_inherent_receiver.rs", test = false },
   { name = "probe_read_trace", path = "tests/probe_read_trace.rs", test = false },
   { name = "proc_macro_no_static_path", path = "tests/proc_macro_no_static_path.rs", test = false },
@@ -574,6 +575,7 @@ test = [
   { name = "test_file_type_call_identity", path = "tests/test_file_type_call_identity.rs", test = false },
   { name = "tested_private_helper_reach_21668", path = "tests/tested_private_helper_reach_21668.rs", test = false },
   { name = "tier_value_flow_13037", path = "tests/tier_value_flow_13037.rs", test = false },
+  { name = "tokio_select_versions_20595", path = "tests/tokio_select_versions_20595.rs", test = false },
   { name = "trait_owner_rival_receiver", path = "tests/trait_owner_rival_receiver.rs", test = false },
   { name = "trait_value_held_by_tests", path = "tests/trait_value_held_by_tests.rs", test = false },
   { name = "troubleshooting_guide", path = "tests/troubleshooting_guide.rs", test = false },
@@ -663,6 +665,7 @@ test = [
   { name = "typescript_spy_other_method", path = "tests/typescript_spy_other_method.rs", test = false },
   { name = "typescript_structural_sibling_oracle", path = "tests/typescript_structural_sibling_oracle.rs", test = false },
   { name = "typescript_subpath_imports", path = "tests/typescript_subpath_imports.rs", test = false },
+  { name = "typescript_testing_modules", path = "tests/typescript_testing_modules.rs", test = false },
   { name = "typescript_throw_snapshot_boundary", path = "tests/typescript_throw_snapshot_boundary.rs", test = false },
   { name = "typescript_truncated_discovery", path = "tests/typescript_truncated_discovery.rs", test = false },
   { name = "typescript_tsc_outdir_ignored_emit", path = "tests/typescript_tsc_outdir_ignored_emit.rs", test = false },
@@ -673,6 +676,7 @@ test = [
   { name = "typescript_vitest_match_object", path = "tests/typescript_vitest_match_object.rs", test = false },
   { name = "typescript_wrapped_callee", path = "tests/typescript_wrapped_callee.rs", test = false },
   { name = "typescript_wrapped_constructor_receiver", path = "tests/typescript_wrapped_constructor_receiver.rs", test = false },
+  { name = "typescript_zone_callbacks", path = "tests/typescript_zone_callbacks.rs", test = false },
   { name = "unary_tail_return_pin", path = "tests/unary_tail_return_pin.rs", test = false },
   { name = "uncertain_delivery_helper", path = "tests/uncertain_delivery_helper.rs", test = false },
   { name = "unchanged_closure_tail", path = "tests/unchanged_closure_tail.rs", test = false },
@@ -747,6 +751,7 @@ include = [
   "!src/**/kani_proofs.rs",
   "!src/**/*_kani.rs",
   "!src/kani_smoke.rs",
+  "!src/proof_domains.rs",
   "!src/app/kani_import/fixtures/**",
   "!src/analysis/classification_properties.rs",
   "!src/analysis/classify/activation/method_hop_rows.rs",
@@ -939,6 +944,7 @@ lang-rust = ["dep:ra_ap_syntax", "dep:unicode-properties", "ripr-contract/lang-r
 lang-typescript = ["dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_ast_visit", "dep:oxc_parser", "dep:oxc_span", "dep:oxc_syntax", "ripr-contract/lang-typescript"]
 lang-python = ["dep:rustpython-parser", "ripr-contract/lang-python"]
 lang-perl = ["ripr-contract/lang-perl"]
+go-identity-preview = ["ripr-contract/go-identity-preview"]
 
 [dev-dependencies]
 # ADR 0027: facade tests import shared fixtures from the contract crate.

@@ -56,7 +56,7 @@ Evidence
   - local flow reaches error variant: throw "TOKEN_REQUIRED"; (line 3)
   shared evidence: E3
 Weakness
-  - Related test reaches `load` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference)
+  - Related test reaches `load` without a tied error assertion on the changed throw or rejection; add a runner-appropriate throw/reject check rather than an exact-value equality assertion
   - missing discriminator throws error matching "TOKEN_REQUIRED": changed TypeScript thrown or rejected error at line 3 lacks a concrete preview discriminator
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -152,4 +152,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_rejects_reexport_shadow/input --diff <cwd>/fixtures/typescript_rejects_reexport_shadow/diff.patch --mode fast probe:src_load.ts:typescript_preview:2209cfc8
   ripr context --root <cwd>/fixtures/typescript_rejects_reexport_shadow/input --diff <cwd>/fixtures/typescript_rejects_reexport_shadow/diff.patch --mode fast --at probe:src_load.ts:typescript_preview:2209cfc8
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
