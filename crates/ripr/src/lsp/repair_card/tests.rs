@@ -124,6 +124,19 @@ fn hover_lines_project_identity_state_next_action_and_detail_counts() -> Result<
 }
 
 #[test]
+fn next_action_with_a_backtick_stays_inside_its_code_span() -> Result<(), String> {
+    let mut card = digest_fixture_card();
+    let action = card.next_action.as_mut().ok_or("fixture has no action")?;
+    action.display = "ripr agent verify --root 'a`[x](https://example.invalid)'".to_string();
+    let text = repair_card_hover_lines(&card).join("\n");
+    assert!(
+        text.contains("Next action: ``ripr agent verify --root 'a`[x](https://example.invalid)'``"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
 fn unavailable_instruction_projects_no_route_and_no_next_action() -> Result<(), String> {
     let mut card = digest_fixture_card();
     card.instruction.state = crate::domain::FixInstructionState::Unavailable;

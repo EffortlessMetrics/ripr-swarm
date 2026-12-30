@@ -64,6 +64,8 @@ pub(in crate::analysis) use value_contradiction::{
     tuple_branch_reached, versions_agree_at_arguments, versions_differ_somewhere,
 };
 
+pub(in crate::analysis) use value_contradiction::compared_owner_call_arguments;
+
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
 pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
 use whole_value_field_pin::WholeValueFieldPin;
@@ -3061,79 +3063,6 @@ fn is_simple_call_argument(argument: &str) -> bool {
             && token
                 .chars()
                 .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == ':'))
-}
-
-/// The scrutinee and top-level arms (pattern text, 1-based file line) of an
-/// owner whose body is exactly one `match <identifier> { .. }`. Comments,
-/// strings and chars are masked while scanning; any shape it cannot read is
-/// `None`.
-fn whole_body_match_arms(owner: &FunctionSummary) -> Option<(String, Vec<(String, usize)>)> {
-    // The structure is read on masked text, so a quote or bracket inside a
-    // comment or string cannot hide an arm; pattern text is read from the
-    // original at the same offsets (masking keeps the byte layout).
-    let original = owner.body.as_str();
-    let masked = crate::analysis::extract::mask_comments_and_strings(original);
-    let body = masked.as_str();
-    let params_open = body.find('(')?;
-    let body_open = params_open + body[params_open..].find('{')?;
-    let body_close = body.rfind('}')?;
-    if body_close <= body_open {
-        return None;
-    }
-    let inner = &body[body_open + 1..body_close];
-    let lead = inner.len() - inner.trim_start().len();
-    let rest = inner.trim_start().strip_prefix("match ")?;
-    let arms_open_rel = rest.find('{')?;
-    let scrutinee = rest[..arms_open_rel].trim();
-    if scrutinee.is_empty()
-        || !scrutinee
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || ch == '_')
-    {
-        return None;
-    }
-    // Absolute offset of the arms block's `{` in `body`.
-    let arms_open = body_open + 1 + lead + "match ".len() + arms_open_rel;
-    let arms_close = matching_close(body, arms_open)?;
-    if !body[arms_close + 1..body_close].trim().is_empty() {
-        return None;
-    }
-    // Arm offsets only grow, so the line is counted from the previous arm
-    // instead of from the start of the body: recounting made a long match
-    // cost its length squared.
-    let mut line = owner.start_line;
-    let mut counted_to = 0usize;
-    let mut line_of = |offset: usize| {
-        line += body[counted_to..offset].matches('\n').count();
-        counted_to = offset;
-        line
-    };
-    let mut arms = Vec::new();
-    let mut at = arms_open + 1;
-    loop {
-        // Skip separators only where the original has them too: a masked
-        // string pattern is blank in `body` but is the arm's pattern.
-        let separator = |text: &str| text.starts_with(char::is_whitespace) || text.starts_with(',');
-        while at < arms_close && separator(&body[at..]) && separator(original.get(at..)?) {
-            at += body[at..].chars().next()?.len_utf8();
-        }
-        if at >= arms_close {
-            break;
-        }
-        let arrow = find_top_level(body, at, arms_close, "=>")?;
-        arms.push((original.get(at..arrow)?.to_string(), line_of(at)));
-        let mut end = arrow + 2;
-        while let Some(ch) = body[end..].chars().next().filter(|ch| ch.is_whitespace()) {
-            end += ch.len_utf8();
-        }
-        end = if body[end..].starts_with('{') {
-            matching_close(body, end)? + 1
-        } else {
-            find_top_level(body, end, arms_close, ",").unwrap_or(arms_close)
-        };
-        at = end;
-    }
-    Some((scrutinee.to_string(), arms))
 }
 
 /// The offset of the bracket closing the one at `open`, skipping string and

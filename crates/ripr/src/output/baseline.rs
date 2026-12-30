@@ -2,7 +2,8 @@ use crate::output::gate::GATE_STATUS_CONFIG_ERROR;
 use serde_json::{Value, json};
 
 pub(super) const SCHEMA_VERSION: &str = "0.1";
-const BASELINE_KIND: &str = "gate_baseline";
+pub(crate) const BASELINE_LEDGER_KIND: &str = "gate_baseline";
+const BASELINE_KIND: &str = BASELINE_LEDGER_KIND;
 const DEFAULT_REVIEW_REASON: &str = "initial adoption baseline";
 const LIMITS_NOTE: &str = "Reviewed baseline debt ledger over static RIPR gate evidence; baselines are not suppressions and do not change gate policy by themselves.";
 pub(crate) const DEFAULT_BASELINE_OUT: &str = ".ripr/gate-baseline.json";
@@ -342,6 +343,7 @@ fn baseline_create_report_from_gate_decision_value(
     let mut entries = Vec::new();
     let mut skipped = BaselineCreateSkipped::default();
     let mut warnings = Vec::new();
+    let mut fallback_refusals = Vec::new();
     // #20346: a decision whose guidance left preview-language files out yields
     // a baseline that does not cover them either; say so at creation time, or
     // `Entries: 0` reads as nothing to record.
@@ -393,9 +395,7 @@ fn baseline_create_report_from_gate_decision_value(
                     // is counted and loud, never silent.
                     BaselineEntryOutcome::FallbackOnly(fallback) => {
                         skipped.fallback_only += 1;
-                        warnings.push(format!(
-                            "refused baseline entry from fallback path/line/static_class identity `{fallback}` alone; supply a canonical or governed identity"
-                        ));
+                        fallback_refusals.push(fallback);
                     }
                     BaselineEntryOutcome::Malformed => {
                         skipped.malformed += 1;
@@ -418,6 +418,9 @@ fn baseline_create_report_from_gate_decision_value(
             .then_with(|| left.path.cmp(&right.path))
             .then_with(|| left.line.cmp(&right.line))
     });
+    if !fallback_refusals.is_empty() {
+        warnings.push(summarize_fallback_refusals(&fallback_refusals));
+    }
 
     Ok(BaselineCreateReport {
         created_at: created_at.to_string(),
@@ -639,6 +642,30 @@ fn skipped_json(skipped: &BaselineCreateSkipped) -> Value {
         "fallback_only": skipped.fallback_only,
         "other": skipped.other,
     })
+}
+
+fn summarize_fallback_refusals(fallbacks: &[String]) -> String {
+    let action = "supply a canonical_gap_id, seam_id, source_id, id, or dedupe_key instead of \
+                  path:line:static_class alone";
+    if fallbacks.len() == 1 {
+        return format!(
+            "refused 1 baseline entry from fallback path/line/static_class identity `{}` alone; \
+             {action}",
+            fallbacks[0]
+        );
+    }
+    let examples = fallbacks
+        .iter()
+        .take(3)
+        .map(|fallback| format!("`{fallback}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "refused {} baseline entries from fallback path/line/static_class identity alone ({}); \
+         {action}",
+        fallbacks.len(),
+        examples
+    )
 }
 
 fn string_field(value: Option<&Value>) -> Option<String> {
