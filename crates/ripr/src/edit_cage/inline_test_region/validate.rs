@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use super::{
     InlineTestRegionAuthority, InlineTestRegionRejectReason, InlineTestRegionVerdict, digest_bytes,
-    observe,
+    observe, split_byte_order_mark,
 };
 
 /// Validate that `after` is a pure insertion of test-role items into the
@@ -18,6 +18,12 @@ pub(crate) fn validate_external_test_file_edit(
     before: &str,
     after: &str,
 ) -> InlineTestRegionVerdict {
+    if split_byte_order_mark(before).0 != split_byte_order_mark(after).0 {
+        return InlineTestRegionVerdict::rejected(
+            InlineTestRegionRejectReason::NotPureInsertion,
+            first_changed_range(before, after),
+        );
+    }
     let before_body = match observe::source_file_body(before) {
         Ok(body) => body,
         Err(error) => {

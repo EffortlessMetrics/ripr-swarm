@@ -18,11 +18,14 @@ use super::local_constant::{
 use super::version_run::{PrimitiveMatch, ReturnsExpected};
 use super::whole_owner_value::{CallResult, observed_without_comments, whole_owner_call};
 use super::*;
+pub(super) use changed_constant::is_strictness_pair;
 use changed_constant::{
-    TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
+    TsChangedConstant, array_argument_pins_length, changed_strictness, typescript_changed_constant,
     typescript_changed_operator,
 };
 pub(super) use owner_mentions::CallerText;
+
+mod mocked_call_argument;
 
 mod class_field;
 mod never_reached;
@@ -6185,6 +6188,17 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         // outer-call selections below read that call, so a parenthesized
         // `(owner(90, owner(100)))` keeps only the outer arguments.
         let whole_call = whole_owner_call(observed, &call_spellings, &identity_helpers);
+        // #22229: `owner(undefined).kind` observes a value changed in `kind` as
+        // the whole call does. A sibling property is no such read.
+        let read_through = strictness
+            .filter(|_| whole_call.is_none())
+            .and_then(|edit| edit.read_through(observed));
+        let whole_call = whole_call
+            .or_else(|| whole_owner_call(read_through?, &call_spellings, &identity_helpers));
+        let read_local = read_through.map(|object| TypeScriptAssertion {
+            observed_expression: Some(object.to_string()),
+            ..assertion.clone()
+        });
         let mut result = whole_call.map_or(CallResult::Direct, |call| call.result);
         let observed = whole_call.map_or(observed, |call| call.text);
         let mut argument_lists = owner_call_arguments(observed, &owner.name, &owner_receivers);
@@ -6244,7 +6258,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 call_spellings.iter().find_map(|(name, receivers)| {
                     ts_observed_local_owner_call_arguments(
                         candidate.test,
-                        assertion,
+                        read_local.as_ref().unwrap_or(assertion),
                         name,
                         receivers,
                     )
@@ -13835,8 +13849,33 @@ fn classify_resolved_owner_once(
     // the same value later feeds the boundary-input evidence line.
     // #10399: the boundary is the comparison the edit changed, never a
     // neighbouring one on the same line.
-    let (selected, column) =
-        boundary_selection::changed_boundary(file, &probe_shape.family, old_line_text, line_text);
+    // #22229: an edit between `==` and `===` in an assigned or returned value
+    // moves the same boundary as one in a condition.
+    let value_strictness = matches!(
+        probe_shape.family,
+        ProbeFamily::FieldConstruction | ProbeFamily::ReturnValue
+    )
+    .then_some(old_line_text)
+    .flatten()
+    .and_then(|old| super::strictness_edit::ValueEdit::read(owner, line, old, line_text))
+    // A returned `a == b` has its own reader: both versions are evaluated at
+    // the tested inputs.
+    .filter(|edit| probe_shape.family != ProbeFamily::ReturnValue || !edit.has_no_constant())
+    .filter(|edit| !edit.is_kind_check());
+    let boundary_shape = if value_strictness.is_some() {
+        TypeScriptProbeShape::new(ProbeFamily::Predicate, probe_shape.delta.clone())
+    } else {
+        probe_shape.clone()
+    };
+    let (selected, column) = match &value_strictness {
+        Some(edit) => (std::borrow::Cow::Borrowed(edit.equality()), None),
+        None => boundary_selection::changed_boundary(
+            file,
+            &probe_shape.family,
+            old_line_text,
+            line_text,
+        ),
+    };
     let operand_on_line = column.is_none_or(|column| {
         boundary_selection::comparison_starts_at_column(owner, line, line_text, column)
     });
@@ -13846,7 +13885,7 @@ fn classify_resolved_owner_once(
         ""
     };
     // #20482: a comparison of a local no call argument can equal.
-    let boundary_on_local = probe_shape
+    let boundary_on_local = boundary_shape
         .specific
         .then(|| {
             super::local_boundary_operand::LocalComparison::read(
@@ -13863,13 +13902,16 @@ fn classify_resolved_owner_once(
     // comes from both constants, or the boundary is withheld.
     // Another edit in the file (a changed branch result) can make the input
     // between the constants answer alike: name it only for a lone edit.
-    let changed_constant = typescript_changed_constant(
-        file,
-        &probe_shape.family,
-        old_line_text,
-        line_text,
-        boundary_text,
-    )
+    let changed_constant = match &value_strictness {
+        Some(edit) => Some(changed_strictness(edit.old_equality(), edit.equality())),
+        None => typescript_changed_constant(
+            file,
+            &probe_shape.family,
+            old_line_text,
+            line_text,
+            boundary_text,
+        ),
+    }
     .map(|change| {
         if context.single_line_replacement {
             change
@@ -13888,6 +13930,7 @@ fn classify_resolved_owner_once(
                 line,
                 line_text,
                 boundary_text,
+                value_strictness.as_ref(),
                 inputs,
             )
         });
@@ -13960,7 +14003,7 @@ fn classify_resolved_owner_once(
         Some(TsChangedConstant::Underived) if operator_differs.is_none() => {
             TsPredicateBoundary::Unparsed
         }
-        _ => ts_predicate_boundary(&probe_shape, boundary_text),
+        _ => ts_predicate_boundary(&boundary_shape, boundary_text),
     };
     // The generic boundary may skip a new guard or leave its result unchanged.
     let predicate_boundary =
@@ -14035,7 +14078,7 @@ fn classify_resolved_owner_once(
         // so narrowed label text here would make every boundary-input and
         // parameters fact inert on compound lines (#10399 sweep review).
         let fact = adjust_fact(ts_boundary_fact_for_change(
-            &probe_shape,
+            &boundary_shape,
             line,
             line_text,
             owner,
@@ -14064,7 +14107,7 @@ fn classify_resolved_owner_once(
     // argument stands next to.
     let exact_return_observer = if strong_oracle_present
         && probe_shape.specific
-        && probe_shape.family == ProbeFamily::Predicate
+        && boundary_shape.family == ProbeFamily::Predicate
         && !predicate_guard.is_some_and(|guard| guard.reflowed)
         && !ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
         && lookup_change.is_none()
@@ -14305,6 +14348,20 @@ fn classify_resolved_owner_once(
             })
         })
     });
+    // #22525: a changed argument of a mocked call ends at the mock when the
+    // mock gives the same value for any argument.
+    let mocked_member = (strong_oracle_present && !call_argument_field_unobserved)
+        .then(|| {
+            mocked_call_argument::ts_mocked_call_hides_argument(
+                file,
+                line,
+                old_line_text,
+                owner,
+                related_candidates,
+                sources,
+            )
+        })
+        .flatten();
     let unmatched_offset = if strong_oracle_present
         && context.single_line_replacement
         && matches!(probe_shape.family, ProbeFamily::ReturnValue)
@@ -14367,6 +14424,7 @@ fn classify_resolved_owner_once(
         && !projected_read_hides_change
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
+        && mocked_member.is_none()
         && (field_update_witnessed
             || message_witnessed
             || separating_observer.is_some()
@@ -14743,6 +14801,11 @@ fn classify_resolved_owner_once(
                 ts_literal_arm_unpinned_line(&owner.name, change, expected),
                 change.old_text
             )
+        } else if let Some(member) = &mocked_member {
+            format!(
+                "The change to `{}` is part of an argument of `{member}(..)`, and the related tests give `{member}` a value that does not depend on its arguments, so an exact assertion on the result passes on both versions. Assert the argument the mock receives, for example with `toHaveBeenCalledWith`.",
+                owner.name
+            )
         } else if let Some((parameter, field)) = &assigned_field_unreturned {
             format!(
                 "The change writes `{parameter}.{field}`, which `{}` does not return; every related assertion checks only the returned value, so it passes on both versions. Assert `{parameter}.{field}` on the object the test passes in.",
@@ -14831,7 +14894,9 @@ fn classify_resolved_owner_once(
         } else {
             let limitation = match &boundary_on_local {
                 Some(comparison) => comparison.limitation(&owner.name),
-                None => ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name),
+                None => {
+                    ts_predicate_boundary_limitation(&boundary_shape, boundary_text, &owner.name)
+                }
             };
             // Only the two readings that name no comparable boundary; one
             // that names the boundary input a test lacks is a concrete gap.
@@ -15723,7 +15788,7 @@ fn classify_resolved_owner_once(
         && !literal_already_expected
     {
         let mut facts = typescript_missing_discriminators(
-            &probe_shape,
+            &boundary_shape,
             line,
             boundary_text,
             flow_sink.as_ref(),
@@ -15756,7 +15821,7 @@ fn classify_resolved_owner_once(
         // first field (`tag == 'div'`); when the old and new lines tell which
         // single field changed, name that field instead.
         if let (ProbeFamily::FieldConstruction, Some(field), false) = (
-            &probe_shape.family,
+            &boundary_shape.family,
             changed_field.as_ref(),
             facts.is_empty(),
         ) {
@@ -16184,6 +16249,8 @@ fn classify_resolved_owner_once(
     } else if strongest_strength >= OracleStrength::Strong.rank() && literal_arm_unpinned.is_some()
     {
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
+    } else if mocked_member.is_some() {
+        "TypeScript preview adapter: strong oracle found but the change is part of an argument of a mocked call whose value does not depend on it; no assertion observes that argument.".to_string()
     } else if assigned_field_unreturned.is_some() {
         "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
     } else if returned_literal_expected.is_some() {
@@ -16399,6 +16466,10 @@ fn classify_resolved_owner_once(
         // independent of relation credit, so the next step names the proof
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
+        ExposureClass::WeaklyExposed if let Some(member) = &mocked_member => format!(
+            "Check what the mocked `{member}` is called with, for example with `toHaveBeenCalledWith`: an exact check of the argument that `{}` passes fails on the old version.",
+            owner.name
+        ),
         ExposureClass::WeaklyExposed if let Some(gap) = field_gap => gap.step.clone(),
         ExposureClass::WeaklyExposed if assertion_gap.is_some() => format!(
             "Compare what `{}` returns on both versions. Check the result directly at an input where the returns differ.",
@@ -16978,6 +17049,7 @@ fn classify_resolved_owner_once(
         // Resolved above, before the probe moved into the finding (#3281).
         source_currentness,
         base_line: None,
+        base_file: None,
     })
 }
 

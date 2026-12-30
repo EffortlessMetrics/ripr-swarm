@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a changed argument of a mocked call (`this.repo.put(n * 3)` with `vi.spyOn(repo, "put").mockReturnValue(9)`) no longer earns `exposed` from a test that only checks what the mock returns, because the mock returns it for any argument. A check of the call (`toHaveBeenCalledWith`) and a stand-in that uses its argument keep their credit. Module mocks (`vi.mock`) are read as before (#22525).

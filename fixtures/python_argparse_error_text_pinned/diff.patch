@@ -1,0 +1,10 @@
+diff --git a/tool.py b/tool.py
+--- a/tool.py
++++ b/tool.py
+@@ -7,5 +7,5 @@
+     parser.add_argument("filenames", nargs="*")
+     args = parser.parse_args(argv)
+     if "" in args.ext:
+-        parser.error("--ext requires a non-empty argument")
++        parser.error("--ext needs a non-empty argument")
+     return int(any(f.endswith(tuple(args.ext)) for f in args.filenames if args.ext))
