@@ -112,6 +112,54 @@ pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) ->
     }
 }
 
+/// The built-in cleanup function a changed line calls as a statement:
+/// `clearInterval(id)`, `window.removeEventListener("x", f)`.
+fn cleanup_call(line: &str) -> Option<&'static str> {
+    const CLEANUPS: [&str; 5] = [
+        "cancelAnimationFrame",
+        "clearInterval",
+        "clearTimeout",
+        "clearImmediate",
+        "removeEventListener",
+    ];
+    let callee = line.trim().split('(').next()?;
+    let is_path = callee
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.' | '?'));
+    let called = callee.rsplit('.').next()?;
+    CLEANUPS
+        .into_iter()
+        .find(|name| is_path && line.contains('(') && *name == called)
+}
+
+/// The missing-evidence line for a changed cleanup call whose strongest
+/// related check is a spy on something else (#20706). `None` for any other
+/// change or check, and when a test names the call, since it may spy on it.
+pub(crate) fn cleanup_missing_summary(
+    owner_name: &str,
+    oracle_kind: &OracleKind,
+    probe_family: &ProbeFamily,
+    mock_payload_oracle: Option<&str>,
+    changed_lines: [Option<&str>; 2],
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+) -> Option<String> {
+    if !matches!(oracle_kind, OracleKind::MockExpectation)
+        || !matches!(probe_family, ProbeFamily::SideEffect)
+    {
+        return None;
+    }
+    let oracle = mock_payload_oracle?;
+    let call = changed_lines.into_iter().flatten().find_map(cleanup_call)?;
+    let named = candidates
+        .iter()
+        .any(|candidate| candidate.test.body_text.contains(call));
+    (!named).then(|| {
+        format!(
+            "Related test reaches `{owner_name}`, but `{oracle}` does not name the changed `{call}(...)` call. Check that a test fails when `{call}` is not called, for example by running the cleanup and asserting that nothing fires afterwards."
+        )
+    })
+}
+
 pub(crate) fn weak_oracle_missing_summary(
     owner_name: &str,
     oracle_kind: &OracleKind,
