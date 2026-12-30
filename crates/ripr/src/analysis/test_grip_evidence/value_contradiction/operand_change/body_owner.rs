@@ -24,7 +24,12 @@ use std::collections::BTreeSet;
 /// The owner on each version.
 pub(super) enum BodyOwner {
     /// Its body, which is run.
-    Run { current: Body, baseline: Body },
+    Run {
+        current: Body,
+        baseline: Body,
+        /// The changed expression on each version, when both parse alone.
+        edit: Option<(ast::Expr, ast::Expr)>,
+    },
     /// What it returns, which the caller worked out.
     Known { current: Operand, baseline: Operand },
 }
@@ -56,10 +61,13 @@ enum Exit {
 }
 
 impl BodyOwner {
-    pub(super) fn read(current: &str, baseline: &str) -> Option<Self> {
+    /// `edit` is the baseline and the current text of the changed expression,
+    /// which only [`Self::condition_differs`] reads.
+    pub(super) fn read(current: &str, baseline: &str, edit: Option<(&str, &str)>) -> Option<Self> {
         Some(Self::Run {
             current: Body::read(current)?,
             baseline: Body::read(baseline)?,
+            edit: edit.and_then(|(before, after)| parse_operand(before).zip(parse_operand(after))),
         })
     }
 
@@ -76,6 +84,29 @@ impl BodyOwner {
         }
     }
 
+    /// Whether the changed expression is a condition over the parameters that
+    /// answers differently on the two versions for `arguments`.
+    pub(super) fn condition_differs(&self, reading: &Reading<'_>, arguments: Vec<Operand>) -> bool {
+        let Self::Run { current, edit, .. } = self else {
+            return false;
+        };
+        let Some((names, (before, after))) = current.bind(arguments).zip(edit.as_ref()) else {
+            return false;
+        };
+        let answer = |condition: &ast::Expr| match reading.eval(
+            condition,
+            Version::Current,
+            Scope::Owner(&names),
+            0,
+        ) {
+            Some(Operand::Bool(answer)) => Some(answer),
+            _ => None,
+        };
+        answer(before)
+            .zip(answer(after))
+            .is_some_and(|(before, after)| before != after)
+    }
+
     /// The value `version` returns for `arguments`.
     pub(super) fn at(
         &self,
@@ -88,18 +119,7 @@ impl BodyOwner {
             (Self::Run { baseline, .. }, Version::Baseline) => baseline,
             (Self::Known { .. }, _) => return self.known_at(version),
         };
-        if arguments.len() != body.parameters.len() {
-            return None;
-        }
-        let mut names = BTreeMap::new();
-        for ((name, declared), argument) in body.parameters.iter().zip(arguments) {
-            // Only a scalar or a text parameter is certain to hold the
-            // argument's value as the call spells it.
-            if !matches!(declared, Declared::Scalar(_) | Declared::Text) {
-                return None;
-            }
-            names.insert(name.clone(), declared.hold(argument)?);
-        }
+        let mut names = body.bind(arguments)?;
         match run(reading, version, &body.block, &mut names)? {
             Exit::Returned(value) | Exit::Tail(value) => body.returned.hold(value),
             Exit::Through => None,
@@ -108,6 +128,23 @@ impl BodyOwner {
 }
 
 impl Body {
+    /// Each parameter with the argument it holds.
+    fn bind(&self, arguments: Vec<Operand>) -> Option<BTreeMap<String, Operand>> {
+        if arguments.len() != self.parameters.len() {
+            return None;
+        }
+        let mut names = BTreeMap::new();
+        for ((name, declared), argument) in self.parameters.iter().zip(arguments) {
+            // Only a scalar or a text parameter is certain to hold the
+            // argument's value as the call spells it.
+            if !matches!(declared, Declared::Scalar(_) | Declared::Text) {
+                return None;
+            }
+            names.insert(name.clone(), declared.hold(argument)?);
+        }
+        Some(names)
+    }
+
     fn read(function_text: &str) -> Option<Self> {
         // An attribute in the body can remove a statement or a branch.
         if function_text.contains("#[") || function_text.contains("#![") {
@@ -507,13 +544,20 @@ pub(super) fn container_method(
         ("ends_with", Operand::Text(text), [Operand::Text(part)]) => {
             Some(Operand::Bool(text.ends_with(part.as_str())))
         }
-        ("len" | "count", Operand::Vector(values), []) => count(values.len()),
-        ("is_empty", Operand::Vector(values), []) => Some(Operand::Bool(values.is_empty())),
-        ("iter" | "into_iter" | "to_vec" | "as_slice", Operand::Vector(_), []) => {
-            Some(receiver.clone())
+        ("len", Operand::Vector(values) | Operand::List(values), [])
+        | ("count", Operand::Vector(values), []) => count(values.len()),
+        ("is_empty", Operand::Vector(values) | Operand::List(values), []) => {
+            Some(Operand::Bool(values.is_empty()))
         }
-        ("first", Operand::Vector(values), []) => Some(maybe(values.first())),
-        ("last", Operand::Vector(values), []) => Some(maybe(values.last())),
+        (
+            "iter" | "into_iter" | "to_vec" | "as_slice",
+            Operand::Vector(values) | Operand::List(values),
+            [],
+        ) => Some(Operand::Vector(values.clone())),
+        ("first", Operand::Vector(values) | Operand::List(values), []) => {
+            Some(maybe(values.first()))
+        }
+        ("last", Operand::Vector(values) | Operand::List(values), []) => Some(maybe(values.last())),
         ("is_some", Operand::Empty(_), []) => Some(Operand::Bool(false)),
         ("is_none", Operand::Empty(_), []) => Some(Operand::Bool(true)),
         ("unwrap_or_default", Operand::Empty(default), []) => Some(default.as_ref().clone()),

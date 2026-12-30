@@ -99,6 +99,7 @@ mod owner_prelude;
 mod owner_shape;
 mod owner_value;
 mod owner_value_sink;
+mod panic_text_change;
 mod pinned_shape;
 mod poll_helper;
 mod propagation_witness;
@@ -159,8 +160,6 @@ pub(in crate::analysis) use activation::{
     UnreadItems, missing_guard_entry_discriminator, mounts_path_module,
     owner_named_outside_related_tests, tests_may_reach_owner_unread, unread_expansion_looked_past,
 };
-pub(in crate::analysis) use activation::{are_one_literal, are_two_literals};
-pub(in crate::analysis) use argument_fold::constant_of_owner;
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
@@ -171,6 +170,10 @@ pub(in crate::analysis) use binding_return_flow::{
     BindingReturnFlow, TupleFlowContext, binding_return_assertion_runs,
     evaluate_binding_return_flow, same_file_binding_helpers, same_file_functions_named,
 };
+
+pub(in crate::analysis) use activation::{are_one_literal, are_two_literals};
+pub(in crate::analysis) use argument_fold::constant_of_owner;
+
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, adaptor_tail_return_pairing_probe, assertion_is_discriminating,
     every_owner_call_casts_an_argument, has_same_test_boundary_oracle_pairing,
@@ -311,6 +314,9 @@ pub(in crate::analysis) use owner_value_sink::{
     owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
     owner_value_masked_by_wrapping_helper, same_file_super_glob, use_may_rebind_owner,
 };
+pub(in crate::analysis) use panic_text_change::{
+    PANIC_TEXT_NEXT_STEP, PanicTextChange, panic_text_change,
+};
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
@@ -370,6 +376,8 @@ pub(in crate::analysis) use related_tests::{
 pub(in crate::analysis) use removed_owner_lines::{
     one_line_tail_change, whole_body_tail_lost_its_old_return,
 };
+pub(crate) use reveal::HELPER_VALUE_REACH_ONLY;
+pub(in crate::analysis) use reveal::HELPER_VALUE_REACH_ONLY_NEXT_STEP;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
