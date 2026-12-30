@@ -26,21 +26,27 @@
 //! a glob or a macro supplies are not followed.
 //!
 //! Anything else refuses: a module declared twice or behind a `cfg` the
-//! function does not share, and, for a glob, whatever may take the name first
+//! function does not share (one that holds in the test's own build, such as
+//! `#[cfg(test)]`, is shared by the function a test calls), and, for a glob, whatever may take the name first
 //! (an item of the module, an `include!`, a macro whose text spells the name).
 //! A type or import that an attribute or a dependency's macro emits stays
 //! unseen, except on a path `krate::Type`, where either one refuses.
 
-use super::factory_receiver::{derives_are_std, known_crate_aliases, known_crate_path};
+use super::factory_receiver::{
+    derives_are_std, known_crate_aliases, known_crate_path, known_test_build_file,
+};
+use super::unseen_rebinding::first_line_hides_attribute;
 use super::{
-    FreeOwnerBinding, OwnerPinSyntax, ScopeContext, composed_root, contains_as_whole_word,
-    has_cfg_that_may_drop, partition_name_uses, pop_super_across_files, recognized_target_root,
-    split_binding_use, split_glob_prefix, strip_raw, workspace_type_name_count,
+    FreeOwnerBinding, OwnerPinSyntax, ScopeContext, attribute_may_drop, composed_root,
+    contains_as_whole_word, has_cfg_that_may_drop, module_declaration_is, partition_name_uses,
+    pop_super_across_files, recognized_target_root, split_binding_use, split_glob_prefix,
+    strip_raw, workspace_type_name_count,
 };
 use crate::analysis::classify::reveal::{UsePath, flattened_use_paths};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::cfg_predicates::{
-    attribute_is_plain_test_gate, attribute_preserves_entry_items, attribute_preserves_source_items,
+    attribute_preserves_entry_items, attribute_preserves_source_items,
+    attribute_test_build_availability,
 };
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
@@ -180,6 +186,7 @@ pub(super) fn declaration_bound_in_scope(
         index,
         syntax,
         strict: false,
+        careful: false,
     };
     walk.visibility_in(walk.from, HOPS).is_some()
 }
@@ -264,6 +271,7 @@ pub(super) fn crate_path_names_type(
             index,
             syntax,
             strict: true,
+            careful: false,
         };
         let key = (
             test.file.clone(),
@@ -280,13 +288,16 @@ pub(super) fn crate_path_names_type(
 
 /// Whether a bare call `name(..)` in `test` means `function`, by the names in
 /// scope alone; the test's own bindings are the caller's to rule out.
+/// `careful` also refuses where a macro that ripr cannot read may write another
+/// item of the name ([`NameWalk::may_write_the_name`]).
 pub(super) fn call_names_function(
     test: &TestSummary,
     function: &FunctionSummary,
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
+    careful: bool,
 ) -> bool {
-    call_target_visibility(test, function, index, syntax).is_some()
+    call_target_visibility(test, function, index, syntax, careful).is_some()
 }
 
 fn call_target_visibility(
@@ -294,6 +305,7 @@ fn call_target_visibility(
     function: &FunctionSummary,
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
+    careful: bool,
 ) -> Option<Visible> {
     // A documentation test's imports are not the file's.
     if index.doctest_source(test).is_some() {
@@ -320,6 +332,7 @@ fn call_target_visibility(
         index,
         syntax,
         strict: false,
+        careful,
     }
     .module_items(declaration.place())?;
     let mut named = items.iter().filter_map(|item| match item {
@@ -340,6 +353,7 @@ fn call_target_visibility(
         index,
         syntax,
         strict: false,
+        careful,
     };
     match walk.body_import(test)? {
         Some(import) => {
@@ -372,6 +386,9 @@ struct NameWalk<'a> {
     /// Whether a glob gives way to any macro, attribute or derive beside it
     /// that may write an item, seen to spell the name or not.
     strict: bool,
+    /// Whether a glob of the called name gives way to a macro ripr did not
+    /// index, or a derive, beside it, and the test's body to any of the kind.
+    careful: bool,
 }
 
 impl Declaration {
@@ -402,6 +419,14 @@ impl NameWalk<'_> {
             return (!contains_as_whole_word(&masked, "use")).then_some(None);
         };
         let body = item.body()?;
+        if self.careful
+            && body
+                .syntax()
+                .descendants()
+                .any(|node| self.attribute_may_emit(&node, self.from.file))
+        {
+            return None;
+        }
         let mut found = Vec::new();
         for node in body.syntax().descendants() {
             let Some(item) = ast::Use::cast(node.clone()) else {
@@ -549,6 +574,28 @@ impl NameWalk<'_> {
         matches!(item, ast::Item::MacroCall(_)) || self.attribute_may_emit(item.syntax(), file)
     }
 
+    /// Whether a macro call that no indexed `macro_rules!` defines, or an
+    /// attribute or derive, may write another item of the name beside `item`.
+    /// An attribute of a function is taken for one that makes a test of it.
+    fn may_write_the_name(self, item: &ast::Item, file: &Path) -> bool {
+        match item {
+            ast::Item::Fn(_) => false,
+            ast::Item::MacroCall(call) => {
+                let callee = call
+                    .path()
+                    .and_then(|path| path.segment()?.name_ref())
+                    .map(|name| format!("macro_rules! {}", strip_raw(name.text().trim())));
+                callee.is_none_or(|definition| {
+                    !self.index.files().values().any(|facts| {
+                        let source = facts.data().source.as_ref();
+                        contains_as_whole_word(source, &definition)
+                    })
+                })
+            }
+            item => self.attribute_may_emit(item.syntax(), file),
+        }
+    }
+
     /// Whether the file that roots the crate of the spelling module is one that
     /// Cargo builds. A file whose parent ripr did not index, or did not see
     /// mount it, roots itself.
@@ -658,14 +705,15 @@ impl NameWalk<'_> {
     }
 
     /// Whether nothing drops an import of the called name that a module of
-    /// `file` holds, but `#[cfg(test)]` in the test's own crate.
+    /// `file` holds, but a `cfg` that holds in the test's own build.
     fn imports_hold_for_the_test(self, items: &[ast::Item], file: &Path) -> bool {
         self.declaration.kind == Kind::Function
             && items.iter().all(|item| match item {
                 ast::Item::Use(item) if has_cfg_that_may_drop(item) => {
                     let paths = flattened_use_paths(&item.syntax().text().to_string());
                     let (bindings, _) = partition_name_uses(&paths, &self.declaration.name);
-                    bindings.is_empty() || (self.shares_the_test_build(file) && is_test_only(item))
+                    bindings.is_empty()
+                        || (self.shares_the_test_build(file) && is_kept_in_tests(item))
                 }
                 _ => true,
             })
@@ -724,6 +772,7 @@ impl NameWalk<'_> {
                 let hidden = |item: &ast::Item| {
                     self.item_may_take_name(item)
                         || (self.strict && self.item_may_write(item, place.file))
+                        || (self.careful && self.may_write_the_name(item, place.file))
                 };
                 if items.iter().any(hidden) {
                     return None;
@@ -923,7 +972,11 @@ impl NameWalk<'_> {
             if may_be_rewritten(module) || self.mounted_elsewhere(parent.file, segment, &file) {
                 return None;
             }
-            if has_cfg_that_may_drop(module) && !self.is_above(&file) && file != self.from.file {
+            if has_cfg_that_may_drop(module)
+                && !self.is_above(&file)
+                && file != self.from.file
+                && !(self.shares_the_test_build(&file) && is_kept_in_tests(module))
+            {
                 return None;
             }
             return Some(Some((file, Vec::new())));
@@ -1014,6 +1067,8 @@ impl NameWalk<'_> {
         if !same_file
             && !self.is_above(place.file)
             && self.syntax.file_cfg_gated(self.index, place.file)
+            && !(self.shares_the_test_build(place.file)
+                && known_test_build_file(self.index, self.syntax, place.file))
         {
             return None;
         }
@@ -1042,7 +1097,7 @@ impl NameWalk<'_> {
             if !shared
                 && (has_cfg_that_may_drop(&module) || has_cfg_that_may_drop(&list))
                 && !(self.shares_the_test_build(place.file)
-                    && is_test_only(&module)
+                    && is_kept_in_tests(&module)
                     && !has_cfg_that_may_drop(&list))
             {
                 return None;
@@ -1105,12 +1160,69 @@ impl NameWalk<'_> {
     }
 }
 
-/// Whether every attribute of an item that may drop it is `#[cfg(test)]`,
-/// which holds wherever a test is compiled.
-fn is_test_only(item: &impl HasAttrs) -> bool {
+/// Whether every attribute of an item that may drop it holds wherever the
+/// item's own crate compiles its tests: `#[cfg(test)]`, or
+/// `#[cfg(any(test, feature = "x"))]`.
+fn is_kept_in_tests(item: &impl HasAttrs) -> bool {
     item.attrs().all(|attr| {
         let text = attr.syntax().text().to_string();
-        attribute_is_plain_test_gate(&text) || attribute_preserves_source_items(&text)
+        gate_holds_in_tests(&text) || attribute_preserves_source_items(&text)
+    })
+}
+
+/// Whether the attribute is a `cfg` that a test build satisfies whatever its
+/// features and target are.
+pub(super) fn gate_holds_in_tests(attribute: &str) -> bool {
+    let spelled = attribute.trim_start_matches(['#', '!', '[', ' ']);
+    spelled
+        .strip_prefix("cfg")
+        .is_some_and(|rest| rest.trim_start().starts_with('('))
+        && attribute_test_build_availability(attribute) == Some(true)
+}
+
+/// Whether the tests of its crate compile `file` whatever else is set: each
+/// `cfg` on it, on a file above it or on the `mod` that mounts either holds in
+/// a test build. An include, a file no chain of modules mounts, and a file that
+/// does not parse refuse.
+pub(super) fn test_build_holds_file(
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+    file: &Path,
+) -> bool {
+    let file_is_kept = |path: &Path| {
+        index.files().get(path).is_some_and(|facts| {
+            !first_line_hides_attribute(&facts.data().source)
+                && index
+                    .source_syntax
+                    .get(index, path)
+                    .and_then(|syntax| syntax.tree())
+                    .is_some_and(|tree| drops_only_outside_tests(&tree))
+        })
+    };
+    let Some(context) = index.execution_context(file) else {
+        return false;
+    };
+    let mounted = !context.edges.is_empty() || {
+        let roots = syntax.target_roots(index);
+        recognized_target_root(file, &roots.src_dirs)
+    };
+    mounted
+        && file_is_kept(file)
+        && context.edges.iter().all(|edge| {
+            file_is_kept(&edge.parent)
+                && !module_declaration_is(
+                    index,
+                    &edge.parent,
+                    &edge.declaration,
+                    edge.line,
+                    |module| !drops_only_outside_tests(module),
+                )
+        })
+}
+
+fn drops_only_outside_tests(item: &impl HasAttrs) -> bool {
+    item.attrs().all(|attr| {
+        !attribute_may_drop(&attr) || gate_holds_in_tests(&attr.syntax().text().to_string())
     })
 }
 
