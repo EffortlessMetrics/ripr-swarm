@@ -47,6 +47,7 @@ use super::paths::{is_relative_specifier, normalized_path};
 use super::source_type_for;
 use super::tests_extract::{UNRESOLVED_MOCK_SPECIFIER, extract_mocks_from_statements};
 use super::types::{Shared, TypeScriptMockRegistration, TypeScriptTest};
+use crate::analysis::committed_source::is_file_at;
 use oxc_ast::ast::{Expression, ObjectProperty, Statement, StringLiteral, TemplateLiteral};
 use oxc_parser::Parser;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -613,7 +614,7 @@ pub(super) fn resolve_module_file(
 ) -> Option<String> {
     module_file_candidates(path)
         .into_iter()
-        .find(|candidate| sources.contains_key(candidate) || root.join(candidate).is_file())
+        .find(|candidate| sources.contains_key(candidate) || is_file_at(&root.join(candidate)))
 }
 
 /// The workspace paths a module path can name, in resolution order: itself,
