@@ -1,6 +1,9 @@
 //! #16969: a change that only drops (or adds) one operand of a `&&` / `||`
 //! chain needs a tested input on which that operand decides the result.
 //!
+//! #20455: the same shape on an early-return `if` must not be read as an
+//! added value fallback (`|| !deep` is not `|| ''`).
+//!
 //! `ArrayBuffer.isView(p) && !(p instanceof DataView)` becoming
 //! `ArrayBuffer.isView(p)` changes the result only for an input where the
 //! kept operands leave the outcome open and the dropped one closes it: a
@@ -827,3 +830,7 @@ fn type_end(masked: &[char], from: usize) -> Option<usize> {
         };
     }
 }
+
+#[cfg(test)]
+#[path = "dropped_operand_guard/tests.rs"]
+mod tests;
