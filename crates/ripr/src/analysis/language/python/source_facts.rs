@@ -448,7 +448,7 @@ fn find_triple_open(code: &str) -> Option<(char, usize)> {
 }
 
 fn read_framework_evidence_prefix(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
+    let file = crate::bounded_input::open_repository_file(path).ok()?;
     let mut buf = Vec::new();
     file.take(PYTHON_FRAMEWORK_EVIDENCE_PREFIX_BYTES + 1)
         .read_to_end(&mut buf)
