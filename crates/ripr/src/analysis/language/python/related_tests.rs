@@ -41,6 +41,7 @@ mod rival_definition_modules_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
+mod built_objects;
 mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
@@ -915,6 +916,60 @@ fn receiver_attribute_caller_chain<'o>(
 }
 
 fn class_or_module_helper_candidates<'a>(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+    by_class: Option<&DunderOwnerIndex>,
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    let found = own_class_or_module_helper_candidates(owner, owners, all_tests, by_class);
+    if !found.is_empty() {
+        return found;
+    }
+    let found = subclass_candidates(owner, owners, all_tests);
+    if !found.is_empty() {
+        return found;
+    }
+    built_objects::built_object_candidates(owner, owners, all_tests)
+}
+
+/// The tests that reach the method `owner` on an instance of a subclass that
+/// inherits it (`String(...)` runs `Field.__init__`, which calls the owner).
+/// Reach only, by the rules of the same-class relation, asked for the subclass.
+fn subclass_candidates<'a>(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    let mut found: Vec<HelperOwnerCallCandidate<'a>> = Vec::new();
+    for (inherited, callers) in same_class_callers::inherited_by_descendants(owner, owners) {
+        let entries = callers
+            .iter()
+            .map(|caller| (caller, false, Vec::new()))
+            .collect();
+        for candidate in
+            helper_candidates_from_callers(&inherited, entries, all_tests, false, owners)
+        {
+            let test = candidate.candidate.test;
+            if !found
+                .iter()
+                .any(|seen| std::ptr::eq(seen.candidate.test, test))
+                && same_class_callers::test_keeps_same_class_reach(
+                    test,
+                    &candidate.caller,
+                    &inherited,
+                    owners,
+                    &callers,
+                )
+            {
+                found.push(candidate);
+            }
+        }
+    }
+    sort_candidates(&mut found);
+    found
+}
+
+fn own_class_or_module_helper_candidates<'a>(
     owner: &PythonOwner,
     owners: &[PythonOwner],
     all_tests: &'a [PythonTest],

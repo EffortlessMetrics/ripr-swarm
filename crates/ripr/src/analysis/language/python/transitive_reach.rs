@@ -535,10 +535,20 @@ fn same_class_methods<'a>(
         .collect()
 }
 
-fn method_graph<'a>(methods: &'a [&'a PythonOwner]) -> HashMap<&'a str, &'a [String]> {
+/// The methods each method calls on its receiver, and those it hands on as a
+/// value (`loads(text, hook=self._revive)`, `super().__init__(self._check)`),
+/// which something else may call (#21718). Read only to name a limitation.
+fn method_graph<'a>(methods: &[&'a PythonOwner]) -> HashMap<&'a str, Vec<&'a str>> {
     methods
         .iter()
-        .map(|method| (method.name.as_str(), method.same_class_callees.as_slice()))
+        .map(|method| {
+            let called = method.same_class_callees.iter().map(String::as_str);
+            let handed_on = method
+                .value_refs
+                .iter()
+                .filter_map(|name| name.strip_prefix(super::module_callees::RECEIVER_VALUE_PREFIX));
+            (method.name.as_str(), called.chain(handed_on).collect())
+        })
         .collect()
 }
 
@@ -550,7 +560,7 @@ fn method_reaches_owner_from_another_method(owner: &PythonOwner, owners: &[Pytho
         .any(|method| method.name != owner.name && reaches_owner(&method.name, &owner.name, &graph))
 }
 
-fn reaches_owner(start: &str, owner: &str, graph: &HashMap<&str, &[String]>) -> bool {
+fn reaches_owner(start: &str, owner: &str, graph: &HashMap<&str, Vec<&str>>) -> bool {
     if start == owner || start.is_empty() || owner.is_empty() {
         return false;
     }
@@ -565,15 +575,15 @@ fn reaches_owner(start: &str, owner: &str, graph: &HashMap<&str, &[String]>) -> 
         let Some(callees) = graph.get(current) else {
             continue;
         };
-        for callee in *callees {
+        for &callee in callees {
             if callee == owner {
                 return true;
             }
-            if !seen.insert(callee.as_str()) {
+            if !seen.insert(callee) {
                 continue;
             }
-            if graph.contains_key(callee.as_str()) {
-                queue.push_back((callee.as_str(), depth + 1));
+            if graph.contains_key(callee) {
+                queue.push_back((callee, depth + 1));
             }
         }
     }
