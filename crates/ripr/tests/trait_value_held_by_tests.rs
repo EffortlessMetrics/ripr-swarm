@@ -264,8 +264,10 @@ impl Policy for Fixed {
 }
 
 pub fn serve(policy: Box<dyn Policy>) -> String {
-    render(&*policy)
+    RENDER(&*policy)
 }
+
+const RENDER: fn(&dyn Policy) -> String = render;
 
 fn render(policy: &dyn Policy) -> String {
     format!(\"v{}\", policy.version())
@@ -300,12 +302,23 @@ fn a_call_of_the_name_on_an_unread_value_is_named() -> Result<(), String> {
 
 #[test]
 fn a_value_handed_to_code_that_takes_any_value_of_the_trait_is_named() -> Result<(), String> {
-    // Beside the code: from `tests/`, the facade limit answers first.
+    // `serve` runs `render` through a function value, so no call chain leads
+    // from the test to `version`; a chain would name its own limit first.
     let test = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn serves_it() {\n        let policy = Box::new(Fixed(9));\n        assert_eq!(serve(policy), \"v3\");\n    }\n}\n";
-    let generic = POLICY.replace(
-        "serve(policy: Box<dyn Policy>) -> String {\n    render(&*policy)\n}\n\nfn render(policy: &dyn Policy)",
-        "serve<P: Policy>(policy: Box<P>) -> String {\n    render(&*policy)\n}\n\nfn render<P>(policy: &P)",
-    );
+    let generic = POLICY
+        .replace(
+            "serve(policy: Box<dyn Policy>)",
+            "serve<P: Policy>(policy: Box<P>)",
+        )
+        .replace(
+            "RENDER(&*policy)",
+            "(render::<P> as fn(&P) -> String)(&*policy)",
+        )
+        .replace("const RENDER: fn(&dyn Policy) -> String = render;\n\n", "")
+        .replace(
+            "render(policy: &dyn Policy)",
+            "render<P: Policy>(policy: &P)",
+        );
     for (name, library) in [("policy_dyn", POLICY), ("policy_bound", generic.as_str())] {
         let findings = check(name, &format!("{library}{test}"), "")?;
         let step = step_of(&findings);
@@ -328,6 +341,7 @@ fn a_test_that_shows_no_use_of_the_trait_keeps_the_gap() -> Result<(), String> {
     let other = format!(
         "{SERVICE}\npub struct Other;\n\nimpl Other {{\n    pub fn call(&mut self, task: u32) -> u32 {{\n        task\n    }}\n}}\n"
     );
+    let getter = SERVICE.replace("fn call(", "fn get(");
     // Nothing takes any value of the trait.
     let unused = POLICY
         .split("\npub fn serve")
@@ -340,6 +354,18 @@ fn a_test_that_shows_no_use_of_the_trait_keeps_the_gap() -> Result<(), String> {
             "calls_another_type",
             other.as_str(),
             "#[test]\nfn runs_other() {\n    let mut other = subject::Other;\n    assert_eq!(other.call(4), 4);\n}\n",
+        ),
+        // No trait of the name is in scope, so this `call` is another one.
+        (
+            "calls_without_the_trait",
+            SERVICE,
+            "#[test]\nfn calls_a_phone() {\n    let mut phone = phones::any();\n    assert_eq!(phone.call(4), 4);\n}\n",
+        ),
+        // A map has a `get` of its own.
+        (
+            "calls_a_common_name",
+            getter.as_str(),
+            "use tower::Service;\n#[test]\nfn reads_a_map() {\n    let map = maps::any();\n    assert_eq!(map.get(4), 4);\n}\n",
         ),
         (
             "calls_nothing",

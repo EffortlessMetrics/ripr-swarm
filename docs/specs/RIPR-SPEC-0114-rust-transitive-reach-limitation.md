@@ -285,7 +285,9 @@ applies to these traits:
   selects it.
 - `Trait` is any trait outside the standard library, the owner takes `self`,
   and a test calls `.method(` with the owner's name on a value whose type is
-  not read. A test that names another type with a method of that name, or calls
+  not read. The test's file names the trait, which Rust needs in scope for the
+  call, and the method is not one that standard types have too (`get`, `len`,
+  `insert`). A test that names another type with a method of that name, or calls
   a function that returns one, is about that type and does not count. The next
   step says that the type is not read.
 

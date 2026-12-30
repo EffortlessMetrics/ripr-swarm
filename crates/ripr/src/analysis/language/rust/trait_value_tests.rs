@@ -185,8 +185,9 @@ pub(super) fn test_holding_the_value(
 /// value whose type is not read here (`service.call(task)` on an
 /// `impl Service`), so the call may run the owner (#21495).
 ///
-/// Not for a trait of the standard library: a `.clone()` or `.next()` is on
-/// some other value nearly always. A test that names another type with a method
+/// Not for a trait of the standard library, nor for a method name its own types
+/// have: a `.clone()` or `.get(..)` is on some other value nearly always. Rust
+/// needs the trait in scope for the call, so the test's file must name it. A test that names another type with a method
 /// of that name, or calls a function that returns one, is about that type.
 fn test_calling_the_name(
     index: &RustIndex,
@@ -195,7 +196,10 @@ fn test_calling_the_name(
     packages: &PropertyMacroMentionIndex<'_>,
     (trait_name, self_type): (&str, &str),
 ) -> Option<HeldValue> {
-    if trait_name_is_std(trait_name) || !owner.item.has_self_param {
+    if trait_name_is_std(trait_name)
+        || method_name_is_common(&owner.name)
+        || !owner.item.has_self_param
+    {
         return None;
     }
     let method_call = format!(".{}(", owner.name);
@@ -209,6 +213,12 @@ fn test_calling_the_name(
                 .split_whitespace()
                 .collect();
             code.contains(&method_call)
+        })
+        .filter(|test| {
+            index.files().get(&test.file).is_some_and(|facts| {
+                facts.source.contains(trait_name)
+                    && contains_as_whole_word(&mask_comments_and_strings(&facts.source), trait_name)
+            })
         })
         .collect();
     if callers.is_empty() {
@@ -376,6 +386,18 @@ fn trait_name_is_std(name: &str) -> bool {
     NAMES.contains(&name)
 }
 
+/// Methods that `Vec`, `str`, maps, `Option`, `Result`, iterators or locks
+/// have under the same name.
+fn method_name_is_common(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "append", "as_ref", "as_str", "clear", "contains", "extend", "filter", "find", "first",
+        "flush", "get", "get_mut", "insert", "is_empty", "iter", "join", "keys", "last", "len",
+        "load", "lock", "map", "parse", "pop", "push", "read", "recv", "remove", "replace", "send",
+        "split", "store", "take", "update", "values", "write",
+    ];
+    NAMES.contains(&name)
+}
+
 /// Names the limit and replaces the next step, which was written for a gap.
 pub(super) fn apply_limit(finding: &mut Finding, method: &str, held: &HeldValue) {
     let HeldValue {
@@ -447,6 +469,7 @@ fn value_source(
     let hands_on = test.calls.iter().any(|call| {
         Some(&call.name) != maker.as_ref()
             && call.name != self_type
+            && call.name != test.name
             && !code.contains(&format!("{}!", call.name))
     });
     if !dispatch.possible_in(&code, hands_on) {
