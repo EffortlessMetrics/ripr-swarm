@@ -30,9 +30,9 @@ mod smoke_owner_result;
 mod snapshot_owner_binding;
 pub(crate) mod summary;
 mod whole_value_field_pin;
+pub(in crate::analysis) use run_elsewhere::runs_from_another_file;
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
-pub(in crate::analysis) use run_elsewhere::runs_from_another_file;
 pub(in crate::analysis) use value_contradiction::{
     literal_range_call_may_pin, literal_range_operands_vary,
 };
@@ -84,6 +84,10 @@ use related_tests::{
 };
 
 pub(in crate::analysis) use value_contradiction::same_wrapped_literal_count;
+
+pub(in crate::analysis) use value_contradiction::{
+    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
+};
 
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
