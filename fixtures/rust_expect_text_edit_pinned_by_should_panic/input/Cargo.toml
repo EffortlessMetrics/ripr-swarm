@@ -1,0 +1,4 @@
+[package]
+name = "rust_expect_text_edit_pinned_by_should_panic"
+version = "0.1.0"
+edition = "2024"

@@ -411,9 +411,7 @@ source extension (`.js` â†’ `.ts`/`.tsx`, `.jsx` â†’ `.tsx`, `.mjs` â
 exactly one such source file exists. The config is read once per run as
 JSONC; `extends` is not followed, but the root file's own `outDir`/`rootDir`
 override any extended value, so they are read even when `extends` is
-present. Both must be the root file's own: without an own `rootDir`, `tsc`
-infers the common directory of its inputs or inherits one, which this reader
-does not model, so no mapping is made. A built tree (a real emitted file at
+present. Without an own `rootDir` the next amendment applies. A built tree (a real emitted file at
 the import) also disables the mapping for that import, unless every entry at
 the join is a regular file the repository both ignores and does not track
 (#17559): that is build output nobody committed, so it reads as absent. The
@@ -428,6 +426,66 @@ absolute, root-escaping or root-identical `outDir`, an absolute or
 root-escaping `rootDir`, a real emitted file, or a missing or ambiguous
 source keeps the lexical module. This is independent of
 `resolve_tsconfig_paths`, which governs non-relative aliases only.
+
+Build-output layouts amendment (#21707): the mapping also covers these
+layouts, under the same rule that nothing the repository keeps exists at the
+join. An ignored `dist/x/index.js` reads as absent too. An extensionless import
+names a file or a directory's `index`, and is not tied when both have a source.
+
+- `outDir` with no `rootDir`. The directory `tsc` then uses depends on its
+  version and on every input, imported files included, so it is not guessed.
+  It always contains every input, so it is the common directory of the files
+  that `include` and `files` surely select, or an ancestor of it. The import
+  is tied to a source only when exactly one of those directories holds a file
+  that could emit it (JavaScript files count when `allowJs` is on or could be
+  inherited). A file that `exclude` may name is not a sure input; leaving one
+  out only adds candidates. An input can import a file above the package, so
+  the ancestors go up to the workspace root; `composite` leaves only the
+  package directory. No mapping is made when an `include` or `exclude` could
+  come from a base config, when a local base sets `rootDir` or another option
+  that decides where output goes, or when no input is certain.
+- tshy (`package.json` has a `tshy` object). `dist/esm/<p>` and
+  `dist/commonjs/<p>`, each optionally below a configured dialect directory,
+  come from `src/<p>`. An import whose source has an override for that build
+  (`<p>-cjs.cts`, `<p>-<dialect>.ts`) is not tied.
+- With `rootDir` set as before, except that no mapping is made when the build
+  runs a known bundler and never `tsc` on this config.
+- No `tsc` layout is used under `noEmit`, `emitDeclarationOnly` or `outFile`,
+  also from a local base, unless a script passes `--noEmit false`.
+- Who wrote the file. The config says where `tsc` writes, not what else does,
+  so the first two layouts, and a `rootDir` below the workspace root, also need
+  the package's own scripts to agree: a build or test script runs `tsc` on this
+  config (or the package has a `tshy` object), and no other command can write
+  the imported file. Build scripts are `build*`, `compile`, `prepare`,
+  `prepack`, `pretest` and the like, with their `pre`/`post` scripts and every
+  script they run by name, read with the arguments passed on to it. In them a
+  command ripr does not know, a script file included, can write anywhere, and
+  so can a `tsc` given `--rootDir` or `--allowJs`. A bundler, a copy, a redirect
+  or a `tsc` on another config counts where its options say it writes, or
+  anywhere when they do not. A script nothing runs counts only when its text
+  names the place, or it runs a library bundler or a file that calls a bundler
+  with an output path. A development server (`vite`) writes nothing.
+- A package below the workspace root is read through its own `tsconfig.json`
+  and `package.json`, also below a directory only named like build output.
+
+A build a module re-exports is tied anew in every run, never kept with the
+module's cached facts.
+
+A source that shares its path without the extension with another file is not
+tied without `rootDir` or under tshy, because a module is identified that way.
+
+When a test file, or a module it imports directly, loads build output that is
+not tied to a source file, a `no_static_path` finding of the same package names
+the test, the import, the cause and the fix. The class does not change. The
+cause replaces the ordinary next step when the test imports the changed name
+from that output or at least half of the package's test files load such output;
+otherwise it is added to the missing summary. A path put together from string
+literals (`require("" + "..")`) is reported this way and is never followed.
+Type-only imports, comments and strings are not loads.
+
+No verify command is offered for a test that loads build output, tied or not:
+run alone it checks the last build, not the source as edited. The finding says
+to rebuild first.
 
 ### Disclosure limitation scope
 

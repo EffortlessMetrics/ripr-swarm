@@ -546,6 +546,16 @@ fn plain_brief_joins_sentence_limits_and_names_the_check_result() -> Result<(), 
     if !lines.contains(&capped) {
         return Err(format!("capped limits line wrong:\n{}", lines.join("\n")));
     }
+    // #20589: the witness's own sentences read in plain words; JSON keeps them.
+    card.limitations = vec![
+        crate::domain::WITNESS_LIMIT_NO_ORACLE_LINE.to_string(),
+        crate::domain::WITNESS_LIMIT_NO_ASSERTION.to_string(),
+    ];
+    let lines = brief(&card);
+    let plain = "  Limits: ripr does not know which line the related test's assertion is on; ripr has no finished assertion for you to paste";
+    if !lines.iter().any(|line| line == plain) || lines.join("\n").contains("producer") {
+        return Err(format!("plain limits line wrong:\n{}", lines.join("\n")));
+    }
     let done = "  Done when: the new test passes and `ripr check` reports no test gap for it.";
     if !lines.iter().any(|line| line == done) {
         return Err(format!("done-when line wrong:\n{}", lines.join("\n")));

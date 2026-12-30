@@ -1,0 +1,10 @@
+# Registers the #22123 reversed comparison as a whole header under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_withheld_repair_quotes_the_assertion_on_the_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/after_guards.rs",
+]

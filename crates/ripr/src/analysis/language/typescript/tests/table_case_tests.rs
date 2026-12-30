@@ -36,7 +36,7 @@ fn tier_finding(label: &str, source: &str) -> Result<Finding, String> {
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/tier.ts", &[TIER_LINE])],
+        &[replaced_line("src/tier.ts", OLD_TIER_LINE, TIER_LINE)],
     );
     let _ = std::fs::remove_dir_all(&root);
     result?
@@ -299,7 +299,7 @@ describe.each([])(class EvaluatedTitle {
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/tier.ts", &[TIER_LINE])],
+        &[replaced_line("src/tier.ts", OLD_TIER_LINE, TIER_LINE)],
     );
     let _ = std::fs::remove_dir_all(&root);
     let result = result?;
@@ -346,7 +346,7 @@ describe.each([])((test("evaluated live test", () => { expect(loyaltyTier(1000))
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/tier.ts", &[TIER_LINE])],
+        &[replaced_line("src/tier.ts", OLD_TIER_LINE, TIER_LINE)],
     );
     let _ = std::fs::remove_dir_all(&root);
     let result = result?;
@@ -387,7 +387,7 @@ describe.each([])((() => { test("dead title callback", () => { expect(loyaltyTie
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/tier.ts", &[TIER_LINE])],
+        &[replaced_line("src/tier.ts", OLD_TIER_LINE, TIER_LINE)],
     );
     let _ = std::fs::remove_dir_all(&root);
     let result = result?;
@@ -463,7 +463,7 @@ fn empty_tables_disclose_only_executed_inline_title_functions() -> Result<(), St
         let result = TypeScriptAdapter.analyze_diff(
             &ts_analysis_options(root.clone()),
             &OraclePolicy::default(),
-            &[changed_with_lines("src/tier.ts", &[TIER_LINE])],
+            &[replaced_line("src/tier.ts", OLD_TIER_LINE, TIER_LINE)],
         );
         let _ = std::fs::remove_dir_all(&root);
         let result = result?;
@@ -582,4 +582,71 @@ fn object_each_row_writes_keep_dynamic_expected_values() {
             "{statement}"
         );
     }
+}
+
+/// Types are erased before a test runs, so a table with a cast holds the same
+/// rows as the table without one (#21475).
+#[test]
+fn a_type_on_the_table_leaves_its_rows_readable() {
+    let test = |table: &str| {
+        format!(
+            "import {{ loyaltyTier }} from \"../src/tier\";\ntest.each({table})(\"%i\", (points, tier) => {{\n  expect(loyaltyTier(points)).toBe(tier);\n}});\n"
+        )
+    };
+    let plain = observed_and_expected(&test("[[999, \"silver\"]]"));
+    assert_eq!(
+        plain,
+        [(
+            Some("loyaltyTier(999)".to_string()),
+            Some("\"silver\"".to_string()),
+            false,
+            3
+        )]
+    );
+    for table in [
+        "[[999, \"silver\"]] as const",
+        "[[999, \"silver\"]] as any[]",
+        "([[999, \"silver\"]])",
+        "[[999, \"silver\"]] satisfies Row[]",
+        "<Row[]>[[999, \"silver\"]]",
+        "[[999, \"silver\"] as const]",
+        "[[999, \"silver\" as Tier]]",
+    ] {
+        assert_eq!(observed_and_expected(&test(table)), plain, "{table}");
+    }
+    // A cast over something that is not a literal table reads as before.
+    for table in ["rows as any[]", "[[limit, \"silver\"]] as const"] {
+        let read = observed_and_expected(&test(table));
+        assert!(read.iter().all(|row| row.2), "{table}: {read:?}");
+    }
+}
+
+/// Each element of a table of plain values is the callback's one argument.
+#[test]
+fn a_table_of_plain_values_reads_one_case_per_value() {
+    let test = |table: &str, params: &str| {
+        format!(
+            "import {{ loyaltyTier }} from \"../src/tier\";\ntest.each({table})(\"%i\", ({params}) => {{\n  expect(loyaltyTier(points)).toBe(\"silver\");\n}});\n"
+        )
+    };
+    for table in ["[1, 999]", "[1, 999] as const"] {
+        let read: Vec<_> = observed_and_expected(&test(table, "points"))
+            .into_iter()
+            .map(|row| row.0)
+            .collect();
+        assert_eq!(
+            read,
+            [
+                Some("loyaltyTier(1)".to_string()),
+                Some("loyaltyTier(999)".to_string())
+            ],
+            "{table}"
+        );
+    }
+    // A second parameter gets no value from such a table.
+    let read = observed_and_expected(&test("[1, 999]", "points, tier"));
+    assert_eq!(
+        read.into_iter().map(|row| row.0).collect::<Vec<_>>(),
+        [Some("loyaltyTier(points)".to_string())]
+    );
 }
