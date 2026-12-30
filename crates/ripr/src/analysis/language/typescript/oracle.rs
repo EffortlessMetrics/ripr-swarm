@@ -329,6 +329,8 @@ pub(crate) fn collect_callback_assertions(
 /// withholds it, fail closed like a constant-falsy branch (#8714). Conditional
 /// exits (`if (x) return;`) are not decidable and keep the later credit.
 pub(crate) fn statement_completes_abruptly(stmt: &Statement<'_>) -> bool {
+    #[cfg(test)]
+    COMPLETION_READS.with(|reads| reads.set(reads.get() + 1));
     match stmt {
         Statement::ReturnStatement(_)
         | Statement::ThrowStatement(_)
@@ -343,13 +345,12 @@ pub(crate) fn statement_completes_abruptly(stmt: &Statement<'_>) -> bool {
                 .alternate
                 .as_ref()
                 .is_some_and(statement_completes_abruptly),
-            None => {
-                statement_completes_abruptly(&if_stmt.consequent)
-                    && if_stmt
-                        .alternate
-                        .as_ref()
-                        .is_some_and(statement_completes_abruptly)
-            }
+            // Read the `else` first: without one the answer is no, and callers
+            // ask again at every nesting level.
+            None => if_stmt.alternate.as_ref().is_some_and(|alternate| {
+                statement_completes_abruptly(alternate)
+                    && statement_completes_abruptly(&if_stmt.consequent)
+            }),
         },
         // A finalizer that exits replaces the try completion. Otherwise the
         // block must exit and so must any catch (the catch is the only other
@@ -369,6 +370,14 @@ pub(crate) fn statement_completes_abruptly(stmt: &Statement<'_>) -> bool {
         }
         _ => false,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test witness: statements [`statement_completes_abruptly`] has read on
+    /// this thread.
+    pub(super) static COMPLETION_READS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// `true` when the handler is `catch (e) { throw e; }`: its one statement
