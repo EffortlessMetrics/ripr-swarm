@@ -8,7 +8,7 @@
 //! still renders the same fallback rather than a new error shape. Only the
 //! jq behaviours those queries depend on are modelled here.
 
-use crate::output::markdown::code_span;
+use crate::output::markdown::{code_span, inline_prose_literal};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::fmt;
@@ -143,10 +143,10 @@ pub(super) fn captured(text: &str) -> String {
 pub(super) struct Inline(String);
 
 impl Inline {
-    /// The value for prose outside a code span: backticks backslash-escaped,
-    /// which is a real escape there.
+    /// The value for prose outside a code span. It comes from a report file, so
+    /// it renders as text: no link, emphasis or tag.
     pub(super) fn bare(&self) -> String {
-        self.0.replace('`', "\\`")
+        inline_prose_literal(&self.0)
     }
 }
 
