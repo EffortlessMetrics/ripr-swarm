@@ -15777,7 +15777,6 @@ fn classify_resolved_owner_once(
         && !ladder_entry_unknown
         && !hook_owner_unknown
         && !loop_count_unknown
-        && !tested_caller_unknown
         && unread_check.is_none();
     // #10440: a `#private` owner's unknown is unmodeled reach through a public
     // caller, not an assertion in an unresolved callback.
@@ -17119,7 +17118,7 @@ fn classify_resolved_owner_once(
             vec![StopReason::InfectionEvidenceUnknown]
         } else if static_unknown_by_mock {
             vec![StopReason::StaticProbeUnknown]
-        } else if private_reach_unknown || tested_caller_unknown || unresolved_default_object {
+        } else if private_reach_unknown || unresolved_default_object {
             vec![StopReason::TransitiveReachUnresolved]
         } else if unresolved_callback_unknown || loop_count_unknown || unread_check.is_some() {
             vec![StopReason::GapEvidenceUnresolved]

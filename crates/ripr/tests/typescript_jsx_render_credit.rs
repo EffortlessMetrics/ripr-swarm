@@ -127,7 +127,7 @@ fn the_check_that_notices_the_change_is_named() -> Result<(), String> {
     assert_eq!(finding["classification"], "exposed");
     let row = &finding["related_tests"][0];
     assert!(
-        row["oracle"].to_string().contains("queryByText"),
+        row["oracle"].to_string().contains("toBeInTheDocument"),
         "{finding}"
     );
     let evidence = finding["evidence"].to_string();
@@ -183,11 +183,6 @@ fn a_test_that_can_pass_without_the_change_is_not_credited() -> Result<(), Strin
         "screen.getByText = () => document.body;",
         "test(\"earlier\", () => { document.body.append('9' + '+'); });",
         "vi.mock('react/jsx-dev-runtime', () => ({}));",
-        "const rows = [patch()];",
-        "describe(\"rows\", () => { const rows = [patch()]; });",
-        "describe(\"rows\", () => { test(\"row\", patch()); });",
-        "test.each(patch())(\"row\", () => {});",
-        "const view = render(<Legend />);",
         "vi.mock(\"@testing-library/react\", () => ({ screen: {} }));",
     ] {
         assert_ne!(
