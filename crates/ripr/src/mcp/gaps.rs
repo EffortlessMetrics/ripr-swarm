@@ -542,6 +542,9 @@ pub(crate) struct GapItem {
     /// ambiguous; the refusal's stub command then names `--seam-id` instead.
     /// An ambiguous line with no single validated seam has no `stub_route`.
     pub(crate) stub_seam_id: Option<String>,
+    /// The old condition `ripr check` would name with `--was` on the same stub
+    /// route (#22115).
+    pub(crate) stub_route_was: Option<String>,
     /// Complete bounded evidence document (without the per-request snapshot
     /// binding and links, which are injected at serve time). The repair
     /// projection reads `changed_behavior` and the discriminator from it.
@@ -620,7 +623,7 @@ impl GapItem {
     /// (#5254 item 6), which also tolerates verbatim/UNC/case spelling drift.
     #[cfg(test)]
     pub(crate) fn from_finding(finding: &Finding, root: &Path) -> Result<Self, String> {
-        Self::from_finding_admitted(finding, root, &SeamAdmission::unevaluated())
+        Self::from_finding_admitted(finding, root, &SeamAdmission::unevaluated(), None)
     }
 
     /// [`Self::from_finding`] with the shared seam-level repair validator's
@@ -631,6 +634,7 @@ impl GapItem {
         finding: &Finding,
         root: &Path,
         admission: &SeamAdmission,
+        changed: Option<&crate::analysis_outcome::ChangedLineIndex>,
     ) -> Result<Self, String> {
         let canonical_id = canonical_id_of(finding);
         let file = crate::analysis::finding_location_text_bare(root, &finding.probe.location.file);
@@ -674,18 +678,22 @@ impl GapItem {
         // for the ambiguity probe. An ambiguous `--at` line names the
         // validated seam id, or drops the route when no single seam stubs.
         let stub_route = crate::app::test_stub::stub_route_location(finding, root);
-        let (stub_route, stub_seam_id) = if stub_route.is_some()
+        let (stub_route, stub_seam_id, stub_route_was) = if stub_route.is_some()
             && matches!(
                 repair_readiness.ineligibility,
-                Some("seam_not_found" | "seam_ambiguous")
+                Some("seam_not_found" | "seam_ambiguous" | "seam_gate_refused")
             ) {
-            match crate::app::test_stub::stub_route_seam_choice(root, finding) {
-                crate::app::test_stub::StubRouteSeamChoice::Location => (stub_route, None),
-                crate::app::test_stub::StubRouteSeamChoice::SeamId(id) => (stub_route, Some(id)),
-                crate::app::test_stub::StubRouteSeamChoice::Unrunnable => (None, None),
+            let (choice, was) =
+                crate::app::test_stub::stub_route_mcp_projection(root, finding, changed);
+            match choice {
+                crate::app::test_stub::StubRouteSeamChoice::Location => (stub_route, None, was),
+                crate::app::test_stub::StubRouteSeamChoice::SeamId(id) => {
+                    (stub_route, Some(id), was)
+                }
+                crate::app::test_stub::StubRouteSeamChoice::Unrunnable => (None, None, None),
             }
         } else {
-            (stub_route, None)
+            (stub_route, None, None)
         };
         let evidence_core = gap_evidence_core(finding, &canonical_id, root, &repair_readiness)?;
         let (evidence_bytes, evidence_sha256) = serialized_evidence_identity(&evidence_core)?;
@@ -700,6 +708,7 @@ impl GapItem {
             list_summary_bytes,
             stub_route,
             stub_seam_id,
+            stub_route_was,
             evidence_core,
             evidence_bytes,
             candidate_actionable: finding.is_candidate_actionable(),
@@ -1192,6 +1201,13 @@ fn gap_evidence_core(
     // producer named exactly one removed line, as in check JSON.
     if let (Some(base_line), Some(object)) = (finding.base_line, core.as_object_mut()) {
         object.insert("base_line".to_string(), Value::from(base_line));
+        // #18014: the old path, when the diff renamed the file.
+        if let Some(base_file) = &finding.base_file {
+            object.insert(
+                "base_file".to_string(),
+                Value::from(crate::analysis::stable_source_path_text(base_file)),
+            );
+        }
     }
     // #20438: a preview-language finding carries the grade `ripr check --format
     // json` reports for it, under the same names, so an agent never reads
@@ -1575,8 +1591,12 @@ pub(crate) fn test_finding() -> Result<Finding, String> {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     })
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stub_was_parity_tests;

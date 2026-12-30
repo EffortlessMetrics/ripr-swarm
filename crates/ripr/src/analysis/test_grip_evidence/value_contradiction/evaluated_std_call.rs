@@ -479,10 +479,16 @@ fn owner_calls(
     }
     mentions
         .into_iter()
+        // #20336: `Version::read` refuses an owner with a `self` parameter, so
+        // a method or field spelled like the owner (`.max()` in the expected
+        // value of a test of `fn max`) belongs to another item and is no call
+        // of it.
+        .filter(|&at| {
+            masked
+                .get(..at)
+                .is_none_or(|before| !before.trim_end().ends_with('.'))
+        })
         .map(|at| {
-            if masked.get(..at)?.trim_end().ends_with('.') {
-                return None;
-            }
             let from = at + owner.len();
             let call = parse_expression(body.get(at..from + parenthesized(masked.get(from..)?)?)?)?;
             let ast::Expr::CallExpr(call) = call else {
