@@ -2265,6 +2265,7 @@ pub(super) fn recorded_commands(
         gate_blocked: false,
         quiet: false,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     run.all_stages();
     let commands = run
@@ -2291,6 +2292,7 @@ pub(super) fn stage_table() -> Vec<(String, When, Role)> {
         gate_blocked: false,
         quiet: false,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     run.all_stages();
     run.seen
