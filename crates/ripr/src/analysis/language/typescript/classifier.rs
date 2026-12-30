@@ -4037,7 +4037,10 @@ pub(crate) fn ts_returned_expression_unexercised(
                 if !nullish_param_guard::arguments_skip_guards(&arguments, &guarded_params) {
                     return false;
                 }
-                if arm.as_ref().is_some_and(|arm| arm.skipped_by(&arguments)) {
+                if arm
+                    .as_ref()
+                    .is_some_and(|arm| arm.skipped_by(&arguments, &candidate.test.file))
+                {
                     continue;
                 }
                 let agree = if numeric_identity {
