@@ -242,75 +242,105 @@ fn a_tuple_of_two_types_calls_reads_each_receiver() -> Result<(), String> {
         LIBRARY.to_string(),
         LIBRARY.replace("x > Self::LIMIT", "x > 10"),
     ] {
-        assert_rows(
-            &lib,
-            &[
-                (
-                    "let other = Other { m: 1 };\n    assert_eq!((other.over(10), limits.over(50)), (false, true));",
-                    false,
-                ),
-                (
-                    "let other = Other { m: 1 };\n    assert_eq!([other.over(10), limits.over(50)], [false, true]);",
-                    false,
-                ),
-                (
-                    "assert_eq!((Other { m: 1 }.over(10), limits.over(50)), (false, true));",
-                    false,
-                ),
-                (
-                    "let other = Other { m: 1 };\n    let pair = (other.over(10), limits.over(50));\n    assert_eq!(pair, (false, true));",
-                    false,
-                ),
-                (
-                    "let other = Other { m: 1 };\n    let first = other.over(10);\n    assert_eq!((first, limits.over(50)), (false, true));",
-                    false,
-                ),
-                (
-                    "let other = Other { m: 1 };\n    assert_eq!(other.over(10) as u32 + limits.over(50) as u32, 1);",
-                    false,
-                ),
-                (
-                    "assert_eq!((Free.over(10), limits.over(50)), (false, true));",
-                    false,
-                ),
-                (
-                    "let free = Free;\n    assert_eq!([free.over(10), limits.over(50)], [false, true]);",
-                    false,
-                ),
-                (
-                    "let free = Free;\n    let first = free.over(10);\n    assert_eq!((first, limits.over(50)), (false, true));",
-                    false,
-                ),
-                (
-                    "let other = &Other { m: 1 };\n    assert_eq!((other.over(10), limits.over(50)), (false, true));",
-                    false,
-                ),
-                (
-                    "let other = Box::new(k::Other { m: 1 });\n    assert_eq!((other.over(10), limits.over(50)), (false, true));",
-                    false,
-                ),
-                (
-                    "let free = &k::Free;\n    assert_eq!(limits.over(50), true);\n    assert_eq!(free.over(10), false);",
-                    false,
-                ),
-                (
-                    "let free = Free;\n    assert_eq!((free.over(10), limits.over(10)), (false, false));",
-                    true,
-                ),
-                (
-                    "assert_eq!((limits.over(10), limits.over(50)), (false, true));",
-                    true,
-                ),
-                (
-                    "let other = Other { m: 1 };\n    assert_eq!((other.over(10), limits.over(10)), (false, false));",
-                    true,
-                ),
-                (
-                    "let other = Other { m: 1 };\n    let pair = (limits.over(10), other.over(50));\n    assert_eq!(pair, (false, false));",
-                    true,
-                ),
-            ],
-        )?;
+        // The comparison is the first finding. The second, the returned
+        // value, is left out: it stays weak beside another type's call.
+        for (body, caught) in [
+            (
+                "let other = Other { m: 1 };\n    assert_eq!((other.over(10), limits.over(50)), (false, true));",
+                false,
+            ),
+            (
+                "let other = Other { m: 1 };\n    assert_eq!([other.over(10), limits.over(50)], [false, true]);",
+                false,
+            ),
+            (
+                "assert_eq!((Other { m: 1 }.over(10), limits.over(50)), (false, true));",
+                false,
+            ),
+            (
+                "let other = Other { m: 1 };\n    let pair = (other.over(10), limits.over(50));\n    assert_eq!(pair, (false, true));",
+                false,
+            ),
+            (
+                "let other = Other { m: 1 };\n    let first = other.over(10);\n    assert_eq!((first, limits.over(50)), (false, true));",
+                false,
+            ),
+            (
+                "let other = Other { m: 1 };\n    assert_eq!(other.over(10) as u32 + limits.over(50) as u32, 1);",
+                false,
+            ),
+            (
+                "assert_eq!((Free.over(10), limits.over(50)), (false, true));",
+                false,
+            ),
+            (
+                "let free = Free;\n    assert_eq!([free.over(10), limits.over(50)], [false, true]);",
+                false,
+            ),
+            (
+                "let free = Free;\n    let first = free.over(10);\n    assert_eq!((first, limits.over(50)), (false, true));",
+                false,
+            ),
+            (
+                "let other = &Other { m: 1 };\n    assert_eq!((other.over(10), limits.over(50)), (false, true));",
+                false,
+            ),
+            (
+                "let other = Box::new(k::Other { m: 1 });\n    assert_eq!((other.over(10), limits.over(50)), (false, true));",
+                false,
+            ),
+            (
+                "let free = &k::Free;\n    assert_eq!(limits.over(50), true);\n    assert_eq!(free.over(10), false);",
+                false,
+            ),
+            (
+                "let free = Free;\n    assert_eq!((free.over(10), limits.over(10)), (false, false));",
+                true,
+            ),
+            (
+                "assert_eq!((limits.over(10), limits.over(50)), (false, true));",
+                true,
+            ),
+            (
+                "let other = Other { m: 1 };\n    assert_eq!((other.over(10), limits.over(10)), (false, false));",
+                true,
+            ),
+            (
+                "let other = Other { m: 1 };\n    let pair = (limits.over(10), other.over(50));\n    assert_eq!(pair, (false, false));",
+                true,
+            ),
+            (
+                "let other = Other { m: 1 };\n    assert_eq!(limits.over(50), true);\n    let run = |x| limits.over(x);\n    assert_eq!((run(10), other.over(10)), (false, false));",
+                true,
+            ),
+            (
+                "let other = Other { m: 1 };\n    assert_eq!(limits.over(50), true);\n    let run = |x| limits.over(x);\n    assert_eq!((run(50), other.over(10)), (true, false));",
+                false,
+            ),
+            (
+                "let other = Other { m: 1 };\n    assert_eq!(limits.over(50), true);\n    let run = |x| other.over(x);\n    assert_eq!((run(10), limits.over(50)), (false, true));",
+                false,
+            ),
+            (
+                "let got;\n    got = limits.over(10);\n    assert_eq!(got, false);",
+                true,
+            ),
+            (
+                "let other = Other { m: 1 };\n    let got;\n    got = other.over(10);\n    assert_eq!((got, limits.over(50)), (false, true));",
+                false,
+            ),
+            (
+                "let got;\n    if limits.n == 1 {\n        got = limits.over(50);\n    } else {\n        got = limits.over(10);\n    }\n    assert_eq!(got, true);",
+                false,
+            ),
+        ] {
+            let found = classes(&lib, body)?;
+            if caught {
+                assert_eq!(found[0], "exposed", "{body}");
+            } else {
+                assert!(!found.contains(&"exposed".to_string()), "{body}: {found:?}");
+            }
+        }
     }
     Ok(())
 }

@@ -12,3 +12,5 @@
   share a name, only the changed method's calls count.
   `assert_eq!((other.over(10), limits.over(50)), (false, true))` no longer
   credits a change at 10 in `Limits::over` (#22672).
+- Rust: a boundary call assigned after its declaration (`let got;`, then
+  `got = limits.over(10);`) pairs with the assertion on `got` (#22672).

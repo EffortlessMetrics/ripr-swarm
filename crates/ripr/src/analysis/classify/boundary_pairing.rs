@@ -523,13 +523,23 @@ fn test_pairs_boundary_input_with_oracle(
                 });
         // #22672: in `(v.over(10), l.over(50))` a call that runs another
         // type's method lends no input to the owner's call beside it.
-        (activation_pairs_boundary && without_other_calls(&operands).is_none())
-            || (calls_resolve(&operands, assertion.line)
-                && pairs_without_other_calls(&operands, &without_other_calls, &|operands| {
+        let direct_call_pairs = |operands: &str| {
+            calls_resolve(operands, assertion.line)
+                && pairs_without_other_calls(operands, &without_other_calls, &|operands| {
                     assertion_observes_boundary_owner_call(
                         probe, owner, test, assertion, operands, activation, index,
                     )
-                }))
+                })
+        };
+        let reads_another_type = || without_other_calls(&operands).is_some();
+        (activation_pairs_boundary && !reads_another_type())
+            || direct_call_pairs(&operands)
+            // Beside it, `run(10)` for `let run = |x| l.over(x);` is the
+            // owner's call.
+            || (test.body.contains("= |")
+                && reads_another_type()
+                && super::other_receiver_method::with_closure_calls_written(&operands, &test.body)
+                    .is_some_and(|written| direct_call_pairs(&written)))
             || assertion_observes_boundary_local(
                 &operands,
                 test,
@@ -1859,7 +1869,11 @@ struct BindingScan<'a> {
 impl MaskedBody {
     fn of(test: &TestSummary) -> Self {
         let text = crate::analysis::extract::mask_comments_and_strings(&test.body);
-        let bound = test.body.lines().filter_map(let_binding_name).collect();
+        let bound = test
+            .body
+            .lines()
+            .filter_map(|line| let_binding_name(line).or_else(|| deferred_let_name(line)))
+            .collect();
         let mutable = mutable_let_names(&text);
         Self {
             text,
@@ -1913,6 +1927,9 @@ fn boundary_bound_locals(
     // at the observation pairs with no boundary binding, and nothing else
     // in the scan reads this table.
     let mut hidden = binder_scope::Hidden::default();
+    // The names of `let got;`, with their depth. Such a local is written once
+    // on each path, so `got = gate(10);` in the same block binds it.
+    let mut deferred: Vec<(String, u32)> = Vec::new();
     // Parentheses the observation's own text has open at the end of a line:
     // its later lines are read up to the one that closes it.
     let mut tail_open = 0i32;
@@ -1961,6 +1978,24 @@ fn boundary_bound_locals(
             tail_pending.push('\n');
             continue;
         }
+        deferred.extend(deferred_let_name(masked_line).map(|name| (name, depth)));
+        let binds_deferred = line_number != before.line
+            && deferred.iter().any(|(name, at)| {
+                *at == depth
+                    && masked_line
+                        .trim_start()
+                        .strip_prefix(name.as_str())
+                        .is_some_and(|rest| {
+                            let rest = rest.trim_start();
+                            rest.starts_with('=') && !rest.starts_with("==")
+                        })
+            });
+        let as_let = binds_deferred
+            .then(|| [original_line, masked_line].map(|line| format!("let {}", line.trim_start())));
+        let (original_line, masked_line) = match &as_let {
+            Some([original, masked]) => (original.as_str(), masked.as_str()),
+            None => (original_line, masked_line),
+        };
         // A helper may share its line with an earlier reassignment or a
         // later shadow. Stop at the actual call, keeping only its prefix.
         let (original_line, masked_line, rest) = match before.column {
@@ -2030,6 +2065,7 @@ fn boundary_bound_locals(
                     pending.clear();
                     depth = depth.saturating_sub(1);
                     last.retain(|(_, bind_depth, _)| *bind_depth <= depth);
+                    deferred.retain(|(_, declared)| *declared <= depth);
                     hidden.leave(depth);
                 }
                 ';' => {
@@ -2301,6 +2337,21 @@ fn let_binding_name(line: &str) -> Option<String> {
     let (before_eq, _) = after.split_once('=')?;
     let before_eq = before_eq.trim();
     (before_eq.is_empty() || before_eq.starts_with(':')).then_some(name)
+}
+
+/// The name of a line that only declares a local that is bound later
+/// (`let got;`, `let got: u32;`). A `mut` one can be written again.
+fn deferred_let_name(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix("let ")?.strip_suffix(';')?;
+    let (name, ascribed) = match rest.split_once(':') {
+        Some((name, ascribed)) => (name.trim(), ascribed),
+        None => (rest.trim(), ""),
+    };
+    let plain = name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    (plain && name != "_" && !ascribed.contains([';', '='])).then(|| name.to_string())
 }
 
 /// True when the masked `;` segment reassigns or mutably borrows `name`

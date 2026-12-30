@@ -191,6 +191,10 @@ Calls in one assertion or one binding are read the same way, each for its own
 receiver: `assert_eq!((other.over(10), limits.over(50)), (false, true))` feeds
 `Limits::over` only 50 and pairs with nothing, while
 `(other.over(10), limits.over(10))` pairs (#22672).
+Beside such a call, the owner's own input is also read through a one-parameter
+closure (`let run = |x| limits.over(x);`, then `run(10)`). A local declared
+without a value (`let got;`) is bound by the `got = limits.over(10);` that
+follows in the same block.
 
 A comparison operand that names a constant of the owner's own module or `impl`
 is read as that constant's number, with a bounded offset: `x > Self::LIMIT` and

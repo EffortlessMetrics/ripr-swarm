@@ -209,6 +209,63 @@ pub(in crate::analysis::classify) fn without_other_receiver_calls(
     (blanked != text).then_some(blanked)
 }
 
+/// `text` with each call of a one-line closure of the test written as what it
+/// runs: `run(10)` reads `(l.over(10))` for `let run = |x| l.over(x);`. Only an
+/// immutable, once-bound closure of one plain parameter, called with one name
+/// or literal, is read. `None` when there is no such call.
+pub(in crate::analysis::classify) fn with_closure_calls_written(
+    text: &str,
+    body: &str,
+) -> Option<String> {
+    let plain = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    };
+    let mut written = text.to_string();
+    for line in mask_comments_and_strings(body).lines() {
+        let Some((name, rest)) = line
+            .trim()
+            .strip_prefix("let ")
+            .and_then(|rest| rest.split_once(" = |"))
+        else {
+            continue;
+        };
+        let Some((parameter, value)) = rest.strip_suffix(';').and_then(|rest| rest.split_once('|'))
+        else {
+            continue;
+        };
+        let parameter = parameter
+            .split_once(':')
+            .map_or(parameter, |(name, _)| name)
+            .trim();
+        if !plain(name)
+            || !plain(parameter)
+            || value.contains(['{', ';', '|', '"', '\''])
+            || body.matches(&format!("let {name} ")).count() != 1
+        {
+            continue;
+        }
+        let call = format!("{name}(");
+        let Some((before, after)) = written.split_once(&call) else {
+            continue;
+        };
+        let Some((argument, after)) = after.split_once(')') else {
+            continue;
+        };
+        if !plain(argument)
+            || before.ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '.' | ':'))
+            || after.contains(&call)
+        {
+            continue;
+        }
+        let runs = super::owner_value::replace_word(value.trim(), parameter, "", argument);
+        written = format!("{before}({runs}){after}");
+    }
+    (written != text).then_some(written)
+}
+
 /// Whether a workspace function named `called` may run one named `owner_name`:
 /// a body that calls it, directly or through other workspace functions, or
 /// holds a macro. A name the workspace does not define runs nothing of it.
