@@ -8,6 +8,7 @@
 
 use super::super::const_argument::names_the_file_constant;
 use super::body_owner::Declared;
+use super::types::Types;
 use super::{
     BTreeMap, Operand, OperandFiles, Rc, Reading, RefCell, Scope, Version, count_name_tokens,
     parse_clean_source_file_memoized,
@@ -53,7 +54,7 @@ impl Constants {
         }
         if let Some(parse) = parse_clean_source_file_memoized(&test.body) {
             let body = parse.tree();
-            for (name, declared, value, item) in declared_once(body.syntax()) {
+            for (name, declared, value, item) in declared_once(body.syntax(), &Types::default()) {
                 // The owner does not see the test's constant, so a name both
                 // use has two meanings. So has one read outside the block that
                 // declares it.
@@ -109,7 +110,8 @@ impl FileConstants {
         if let Some(parse) = parse_clean_source_file_memoized(source) {
             let file = parse.tree();
             let file = file.syntax();
-            for (name, declared, value, item) in declared_once(file) {
+            let types = Types::of(source, Some(changed));
+            for (name, declared, value, item) in declared_once(file, &types) {
                 if let Some(path) = path_of(&item, &name, file)
                     && !touches(source, &item, changed)
                 {
@@ -150,15 +152,16 @@ fn every_use_sees(item: &SyntaxNode, name: &str, root: &SyntaxNode) -> bool {
 }
 
 /// Each constant of `root` whose name nothing else in it declares or imports.
-fn declared_once(
-    root: &SyntaxNode,
-) -> impl Iterator<Item = (String, Declared, ast::Expr, SyntaxNode)> {
+fn declared_once<'a>(
+    root: &'a SyntaxNode,
+    types: &'a Types,
+) -> impl Iterator<Item = (String, Declared, ast::Expr, SyntaxNode)> + 'a {
     root.descendants()
         .filter_map(ast::Const::cast)
         .filter(|item| item.attrs().next().is_none())
-        .filter_map(|item| {
+        .filter_map(move |item| {
             let name = item.name()?.text().to_string();
-            let declared = Declared::read(&item.ty()?);
+            let declared = Declared::read(&item.ty()?, &|name| types.named(name));
             let value = item.body()?;
             (declared.is_typed() && has_one_meaning(root, &name))
                 .then(|| (name, declared, value, item.syntax().clone()))

@@ -109,7 +109,7 @@ impl Reading<'_> {
             None => self.built(version, &initializer, names)?,
         };
         let value = match binding.ty() {
-            Some(ty) => Declared::read(&ty).hold(value)?,
+            Some(ty) => Declared::read(&ty, &|name| self.types().named(name)).hold(value)?,
             None => value,
         };
         names.insert(pattern.name()?.text().to_string(), value);
@@ -157,7 +157,7 @@ impl Reading<'_> {
         };
         let declared = self.receiver.as_ref();
         let given = match &held {
-            Some(held) => Some(declared?.shape().hold(held.clone())?),
+            Some(held) => Some(declared?.shape().hold(held.clone(), false)?),
             None => None,
         };
         let mut places = Vec::new();

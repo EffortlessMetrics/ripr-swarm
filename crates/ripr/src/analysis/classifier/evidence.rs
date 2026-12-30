@@ -17,7 +17,7 @@ use crate::analysis::classify::{
     expected_operand_value, fallible_check_receipt, fallible_literal_witness,
     function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
     has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
-    holds_other_names, infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
+    holds_unread_items, infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
@@ -113,11 +113,11 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
     {
         return false;
     }
-    // A name the owner's body declares may hide a parameter or a constant.
+    // A type the owner's body declares may hide one of the file.
     if [Some(owner.body.as_str()), old_owner.as_deref()]
         .into_iter()
         .flatten()
-        .any(holds_other_names)
+        .any(holds_unread_items)
     {
         return false;
     }

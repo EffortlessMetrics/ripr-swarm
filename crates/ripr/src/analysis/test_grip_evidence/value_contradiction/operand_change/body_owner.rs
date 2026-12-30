@@ -6,23 +6,28 @@
 //! vec!["bulk", "free-ship"] } else { vec!["std", "paid-ship"] }`: the changed
 //! comparison picks another branch, and both branches have two elements. To
 //! see that, both returned values have to be read, so the body is run on the
-//! call's arguments: `let NAME = EXPR;` statements, `if` statements that
-//! return, a `match` on literals, writes to a local, a field or a `&mut`
-//! parameter, and a tail whose taken branch is a value the evaluation reads.
+//! call's arguments: `let` statements, `if`, `match`, `for` and `while`, writes
+//! to a local, a field or a `&mut` parameter, an `assert!` that holds, and a
+//! tail whose taken branch is a value the evaluation reads. The constants and
+//! functions it declares itself are read too (#21671).
 //! Any other statement, and any name the body does not bind, leaves the
 //! owner's value unread.
 
 use super::agreement::{Seeds, combinations};
-use super::float::Width;
+use super::float::{Float, Width};
 use super::formatting::formatted;
-use super::receiver::Shape;
+use super::patterns::{Bound, with};
+use super::types::{Named, Shape, Types, bare_name, bounded};
 use super::{
     BTreeMap, Operand, Reading, Scalar, Scope, Version, binary_value, integer, is_attributed,
     literal_value, parse_clean_source_file_memoized, parse_operand, runs_in_place, shared_type,
 };
 use ra_ap_syntax::{
     AstNode, ast,
-    ast::{BinaryOp, HasArgList, HasGenericArgs, HasName},
+    ast::{
+        BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasGenericParams, HasLoopBody, HasName,
+        HasTypeBounds, RangeItem,
+    },
 };
 use std::rc::Rc;
 
@@ -38,6 +43,10 @@ pub(super) struct Body {
     parameters: Vec<(String, Lent, Declared)>,
     returned: Declared,
     block: ast::BlockExpr,
+    /// `N` of `[u32; N]`, with the position of the parameter that has it.
+    lengths: Vec<(String, usize)>,
+    /// The functions the body declares, by name.
+    inner: BTreeMap<String, Rc<Body>>,
 }
 
 /// Whether a function may write the value it is given.
@@ -64,10 +73,18 @@ pub(super) enum Declared {
     Maybe(Box<Declared>),
     Outcome(Box<Declared>),
     List(Box<Declared>),
-    /// A struct whose fields are read.
+    /// `[u32; 3]`, whose length may be a parameter.
+    Array(Box<Declared>, Option<usize>),
+    Tuple(Vec<Declared>),
+    /// A struct whose fields are read, or an enum.
     Record(Rc<Shape>),
+    /// A type parameter that keeps the value the call spells.
+    Any,
     Other,
 }
+
+/// How many turns of a loop are run.
+const MAX_TURNS: usize = 256;
 
 /// How a block ends for the arguments it is run on.
 enum Exit {
@@ -75,13 +92,17 @@ enum Exit {
     Tail(Operand),
     /// It ends without a value.
     Through,
+    /// `break;`
+    Broken,
+    /// `continue;`
+    Continued,
 }
 
 impl BodyOwner {
-    pub(super) fn read(current: &str, baseline: &str, shape: Option<&Rc<Shape>>) -> Option<Self> {
+    pub(super) fn read(current: &str, baseline: &str, types: &Types) -> Option<Self> {
         Some(Self {
-            current: Body::read(current, shape)?,
-            baseline: Body::read(baseline, shape)?,
+            current: Body::read(current, types)?,
+            baseline: Body::read(baseline, types)?,
         })
     }
 
@@ -178,10 +199,23 @@ impl Body {
             return None;
         }
         let mut names = self.bound(receiver, arguments)?;
-        match run(reading, version, &self.block, &mut names)? {
-            Exit::Returned(value) | Exit::Tail(value) => self.returned.hold(value),
-            Exit::Through => None,
+        match self.run(reading, version, &mut names)? {
+            Exit::Returned(value) | Exit::Tail(value) => self.returned.hold_whole(value),
+            Exit::Through | Exit::Broken | Exit::Continued => None,
         }
+    }
+
+    /// Run the block with the functions it declares at hand.
+    fn run(
+        &self,
+        reading: &Reading<'_>,
+        version: Version,
+        names: &mut BTreeMap<String, Operand>,
+    ) -> Option<Exit> {
+        let outer = reading.calls.enter(&self.inner);
+        let exit = run(reading, version, &self.block, names);
+        reading.calls.leave(outer);
+        exit
     }
 
     /// #20986: what a call on `receiver` and `arguments` leaves in them. `None`
@@ -194,7 +228,7 @@ impl Body {
         arguments: Vec<Operand>,
     ) -> Option<Written> {
         let mut names = self.bound(receiver, arguments)?;
-        run(reading, version, &self.block, &mut names)?;
+        self.run(reading, version, &mut names)?;
         Some(Written {
             receiver: names.remove("self"),
             arguments: self
@@ -250,11 +284,19 @@ impl Body {
             }
             names.insert(name.clone(), declared.hold(argument)?);
         }
+        for (name, position) in &self.lengths {
+            let (parameter, ..) = self.parameters.get(*position)?;
+            let Some(Operand::Vector(held)) = names.get(parameter) else {
+                return None;
+            };
+            let length = integer(i128::try_from(held.len()).ok()?, Some("usize"))?;
+            names.insert(name.clone(), length);
+        }
         Some(names)
     }
 
-    /// `shape` is the struct whose fields are read, if any.
-    pub(super) fn read(function_text: &str, shape: Option<&Rc<Shape>>) -> Option<Self> {
+    /// `types` are the structs and enums of the function's file.
+    pub(super) fn read(function_text: &str, types: &Types) -> Option<Self> {
         let parse = parse_clean_source_file_memoized(function_text)?;
         let function = parse
             .tree()
@@ -270,6 +312,13 @@ impl Body {
         {
             return None;
         }
+        let parameters_of_type = type_parameters(&function);
+        let named = |name: &str| {
+            parameters_of_type
+                .get(name)
+                .cloned()
+                .or_else(|| types.named(name))
+        };
         let list = function.param_list()?;
         let receiver = list.self_param();
         if receiver
@@ -287,14 +336,12 @@ impl Body {
                 };
                 let name = plain_binding(&pattern)?;
                 let ty = param.ty()?;
-                let shape = shape.filter(|shape| shape.is_of(&ty));
                 let (lent, declared) = match ty {
                     ast::Type::RefType(reference) if reference.mut_token().is_some() => {
-                        (Lent::Written, Declared::read(&reference.ty()?))
+                        (Lent::Written, Declared::read(&reference.ty()?, &named))
                     }
-                    ty => (Lent::Read, Declared::read(&ty)),
+                    ty => (Lent::Read, Declared::read(&ty, &named)),
                 };
-                let declared = shape.map_or(declared, |shape| Declared::Record(Rc::clone(shape)));
                 Some((name, lent, declared))
             })
             .collect::<Option<Vec<_>>>()?;
@@ -317,9 +364,11 @@ impl Body {
             }),
             parameters,
             returned: match function.ret_type() {
-                Some(returned) => Declared::read(&returned.ty()?),
+                Some(returned) => Declared::read(&returned.ty()?, &named),
                 None => Declared::Other,
             },
+            lengths: lengths(&function, &list),
+            inner: inner_functions(&block, types)?,
             block,
         })
     }
@@ -346,7 +395,7 @@ fn keeps_a_reference(block: &ast::BlockExpr, lent: &[&str]) -> bool {
 }
 
 /// The name a plain pattern binds.
-fn plain_binding(pattern: &ast::IdentPat) -> Option<String> {
+pub(super) fn plain_binding(pattern: &ast::IdentPat) -> Option<String> {
     if pattern.ref_token().is_some() || pattern.pat().is_some() {
         return None;
     }
@@ -358,15 +407,32 @@ impl Declared {
     /// spells: a number or a text, or a list or an `Option` of them.
     pub(super) fn is_typed(&self) -> bool {
         match self {
-            Self::Scalar(_) | Self::Float(_) | Self::Text | Self::Record(_) => true,
-            Self::List(element) | Self::Maybe(element) => {
-                matches!(**element, Self::Scalar(_) | Self::Float(_) | Self::Text)
+            Self::Scalar(_) | Self::Float(_) | Self::Text | Self::Record(_) | Self::Any => true,
+            Self::List(element) | Self::Array(element, _) | Self::Maybe(element) => {
+                !matches!(**element, Self::Outcome(_)) && element.is_typed()
             }
+            Self::Tuple(parts) => parts.iter().all(Self::is_typed),
             Self::Outcome(_) | Self::Other => false,
         }
     }
 
-    pub(super) fn read(ty: &ast::Type) -> Self {
+    /// Whether `==` of two such values is that of their parts.
+    pub(super) fn is_plain(&self) -> bool {
+        match self {
+            Self::Scalar(_) | Self::Text => true,
+            Self::List(element) | Self::Array(element, _) | Self::Maybe(element) => {
+                element.is_plain()
+            }
+            Self::Tuple(parts) => parts.iter().all(Self::is_plain),
+            _ => false,
+        }
+    }
+
+    /// `named` gives the type a bare name stands for.
+    pub(super) fn read(ty: &ast::Type, named: &Named<'_>) -> Self {
+        if let Some(declared) = bare_name(ty).and_then(|name| named(&name)) {
+            return declared;
+        }
         let text = ty.syntax().text().to_string();
         if let Some(scalar) = Scalar::named(&text) {
             return Self::Scalar(scalar);
@@ -379,12 +445,33 @@ impl Declared {
                 match reference.ty() {
                     Some(inner) if inner.syntax().text() == "str" => Self::Text,
                     Some(ast::Type::SliceType(slice)) => match slice.ty() {
-                        Some(element) => Self::List(Box::new(Self::read(&element))),
+                        Some(element) => Self::List(Box::new(Self::read(&element, named))),
                         None => Self::Other,
                     },
-                    _ => Self::Other,
+                    // A reference is held as the value behind it.
+                    Some(inner) => Self::read(&inner, named),
+                    None => Self::Other,
                 }
             }
+            ast::Type::ArrayType(array) => {
+                let length = array
+                    .const_arg()
+                    .and_then(|length| length.syntax().text().to_string().parse().ok());
+                match array.ty() {
+                    Some(element) => Self::Array(Box::new(Self::read(&element, named)), length),
+                    None => Self::Other,
+                }
+            }
+            ast::Type::TupleType(parts) => Self::Tuple(
+                parts
+                    .fields()
+                    .map(|part| Self::read(&part, named))
+                    .collect(),
+            ),
+            ast::Type::ParenType(inner) => inner
+                .ty()
+                .map_or(Self::Other, |inner| Self::read(&inner, named)),
+            ast::Type::ImplTraitType(bounds) => bounded(bounds.type_bound_list().into_iter()),
             ast::Type::PathType(path) => {
                 let Some(segment) = path.path().and_then(|path| path.segment()) else {
                     return Self::Other;
@@ -395,13 +482,14 @@ impl Declared {
                     let ast::GenericArg::TypeArg(argument) = argument else {
                         return None;
                     };
-                    Some(Box::new(Self::read(&argument.ty()?)))
+                    Some(Box::new(Self::read(&argument.ty()?, named)))
                 };
                 match (name.as_deref(), payload()) {
                     (Some("String"), None) => Self::Text,
                     (Some("Option"), Some(payload)) => Self::Maybe(payload),
                     (Some("Result"), Some(payload)) => Self::Outcome(payload),
                     (Some("Vec"), Some(payload)) => Self::List(payload),
+                    (Some("Box" | "Rc" | "Arc"), Some(payload)) => *payload,
                     _ => Self::Other,
                 }
             }
@@ -411,6 +499,16 @@ impl Declared {
 
     /// `value` as this type holds it. `None` when a number does not fit.
     pub(super) fn hold(&self, value: Operand) -> Option<Operand> {
+        self.held(value, false)
+    }
+
+    /// `value` as a function returns it: with the fields whose type is not
+    /// read, since the caller sees them too.
+    pub(super) fn hold_whole(&self, value: Operand) -> Option<Operand> {
+        self.held(value, true)
+    }
+
+    fn held(&self, value: Operand, whole: bool) -> Option<Operand> {
         Some(match (self, value) {
             (Self::Scalar(Scalar::Int(ty)), Operand::Int { value, ty: given }) => {
                 integer(value, shared_type(given, Some(ty))?)?
@@ -418,23 +516,40 @@ impl Declared {
             (Self::Scalar(Scalar::Bool), value @ Operand::Bool(_))
             | (Self::Text, value @ Operand::Text(_)) => value,
             (Self::Float(width), Operand::Float(value)) => Operand::Float(value.held(*width)?),
-            (Self::Record(shape), value) => shape.hold(value)?,
+            (Self::Record(shape), value) => shape.hold(value, whole)?,
+            (Self::Any, value) => return value.is_read().then_some(value),
             (Self::Scalar(_) | Self::Float(_) | Self::Text, _) => return None,
             (Self::Maybe(payload), Operand::Maybe(None)) => match payload.default_value() {
                 Some(default) => Operand::Empty(Box::new(default)),
                 None => Operand::Maybe(None),
             },
             (Self::Maybe(payload), Operand::Maybe(Some(value))) => {
-                Operand::Maybe(Some(Box::new(payload.hold(*value)?)))
+                Operand::Maybe(Some(Box::new(payload.held(*value, whole)?)))
             }
             (Self::Outcome(payload), Operand::Outcome(Ok(value))) => {
-                Operand::Outcome(Ok(Box::new(payload.hold(*value)?)))
+                Operand::Outcome(Ok(Box::new(payload.held(*value, whole)?)))
             }
-            (Self::List(element), Operand::Vector(values) | Operand::List(values)) => {
-                Operand::Vector(
-                    values
-                        .into_iter()
-                        .map(|value| element.hold(value))
+            (Self::Array(_, Some(length)), Operand::Vector(values) | Operand::List(values))
+                if values.len() != *length =>
+            {
+                return None;
+            }
+            (
+                Self::List(element) | Self::Array(element, _),
+                Operand::Vector(values) | Operand::List(values),
+            ) => Operand::Vector(
+                values
+                    .into_iter()
+                    .map(|value| element.held(value, whole))
+                    .collect::<Option<_>>()?,
+            ),
+            (Self::Tuple(parts), Operand::List(values)) => {
+                if parts.len() != values.len() {
+                    return None;
+                }
+                let held = parts.iter().zip(values);
+                Operand::List(
+                    held.map(|(part, value)| part.held(value, whole))
                         .collect::<Option<_>>()?,
                 )
             }
@@ -469,7 +584,28 @@ impl Declared {
                     .map(Operand::Vector)
                     .collect()
             }
+            Self::Array(element, length) => {
+                let elements = element.samples(seeds);
+                let lengths = length.map_or(1..=3, |length| length..=length);
+                lengths
+                    .flat_map(|length| {
+                        let turns = elements.iter().cycle().take(elements.len() + length);
+                        let turns: Vec<Operand> = turns.cloned().collect();
+                        turns
+                            .windows(length.max(1))
+                            .map(|window| window.iter().take(length).cloned().collect())
+                            .map(Operand::Vector)
+                            .collect::<Vec<_>>()
+                    })
+                    .take(64)
+                    .collect()
+            }
+            Self::Tuple(parts) => {
+                let choices: Vec<_> = parts.iter().map(|part| part.samples(seeds)).collect();
+                combinations(&choices).map(Operand::List).collect()
+            }
             Self::Record(shape) => shape.samples(seeds),
+            Self::Any => Self::Scalar(Scalar::Int("i32")).samples(seeds),
             Self::Maybe(payload) => {
                 let held = payload.samples(seeds).into_iter();
                 std::iter::once(Operand::Maybe(None))
@@ -489,15 +625,21 @@ impl Declared {
         }
     }
 
-    fn default_value(&self) -> Option<Operand> {
+    pub(super) fn default_value(&self) -> Option<Operand> {
         match self {
             Self::Scalar(Scalar::Int(ty)) => integer(0, Some(ty)),
             Self::Scalar(Scalar::Bool) => Some(Operand::Bool(false)),
             Self::Text => Some(Operand::Text(String::new())),
             Self::List(_) => Some(Operand::Vector(Vec::new())),
-            Self::Float(_) | Self::Maybe(_) | Self::Outcome(_) | Self::Record(_) | Self::Other => {
-                None
-            }
+            Self::Maybe(_) => Some(Operand::Maybe(None)),
+            Self::Record(shape) => shape.default_value(),
+            Self::Float(width) => Float::literal(0.0, None)?.held(*width).map(Operand::Float),
+            Self::Tuple(parts) => parts
+                .iter()
+                .map(Self::default_value)
+                .collect::<Option<_>>()
+                .map(Operand::List),
+            Self::Array(..) | Self::Outcome(_) | Self::Any | Self::Other => None,
         }
     }
 }
@@ -533,33 +675,62 @@ fn run_statements(
     }
     let statements = block.stmt_list()?;
     for statement in statements.statements() {
+        // An item is there before the first statement.
+        let ast::Stmt::Item(item) = statement else {
+            continue;
+        };
+        match item {
+            ast::Item::Const(item) => {
+                let declared = Declared::read(&item.ty()?, &|name| reading.types().named(name));
+                let value = reading.eval(&item.body()?, version, Scope::Owner(names), 0)?;
+                let name = item.name()?.text().to_string();
+                hidden.push((name.clone(), names.insert(name, declared.hold(value)?)));
+            }
+            ast::Item::Use(import) if imports_std(&import) => {}
+            // Read with the body, so long as nothing is written through it.
+            ast::Item::Fn(_) => {}
+            _ => return None,
+        }
+    }
+    for statement in statements.statements() {
         if is_attributed(statement.syntax()) {
             return None;
         }
         match statement {
             ast::Stmt::LetStmt(binding) => {
-                let ast::Pat::IdentPat(pattern) = binding.pat()? else {
+                let Some(given) = binding.initializer() else {
+                    // `let paid;` is filled later, which is a write to no name.
                     return None;
                 };
-                if binding.let_else().is_some() {
-                    return None;
-                }
-                let value =
-                    reading.eval(&binding.initializer()?, version, Scope::Owner(names), 0)?;
+                let value = reading.eval(&given, version, Scope::Owner(names), 0)?;
                 let value = match binding.ty() {
-                    Some(ty) => Declared::read(&ty).hold(value)?,
+                    Some(ty) => {
+                        Declared::read(&ty, &|name| reading.types().named(name)).hold(value)?
+                    }
                     None => value,
                 };
-                let name = plain_binding(&pattern)?;
-                hidden.push((name.clone(), names.insert(name, value)));
+                let mut bound = Bound::new();
+                if !reading.takes(&binding.pat()?, &value, &mut bound)? {
+                    // `let Some(n) = .. else { return 0 };`
+                    let other = binding.let_else()?.block_expr()?;
+                    return match run(reading, version, &other, names)? {
+                        exit @ (Exit::Returned(_) | Exit::Broken | Exit::Continued) => Some(exit),
+                        Exit::Tail(_) | Exit::Through => None,
+                    };
+                }
+                for (name, value) in bound {
+                    hidden.push((name.clone(), names.insert(name, value)));
+                }
             }
             ast::Stmt::ExprStmt(statement) => {
                 match end(reading, version, &statement.expr()?, names)? {
-                    exit @ Exit::Returned(_) => return Some(exit),
+                    exit @ (Exit::Returned(_) | Exit::Broken | Exit::Continued) => {
+                        return Some(exit);
+                    }
                     Exit::Tail(_) | Exit::Through => {}
                 }
             }
-            ast::Stmt::Item(_) => return None,
+            ast::Stmt::Item(_) => {}
         }
     }
     match statements.tail_expr() {
@@ -585,11 +756,11 @@ fn end(
         ast::Expr::ReturnExpr(returned) => Some(Exit::Returned(eval(&returned.expr()?, names)?)),
         ast::Expr::BlockExpr(block) => run(reading, version, block, names),
         ast::Expr::IfExpr(branch) => {
-            let Operand::Bool(taken) = eval(&branch.condition()?, names)? else {
-                return None;
-            };
-            if taken {
-                return run(reading, version, &branch.then_branch()?, names);
+            let mut bound = Bound::new();
+            let scope = Scope::Owner(names);
+            if reading.holds(&branch.condition()?, version, scope, 0, &mut bound)? {
+                let block = ast::Expr::BlockExpr(branch.then_branch()?);
+                return end_with(reading, version, &block, names, bound);
             }
             match branch.else_branch() {
                 None => Some(Exit::Through),
@@ -601,44 +772,242 @@ fn end(
         }
         ast::Expr::MatchExpr(choice) => {
             let value = eval(&choice.expr()?, names)?;
-            for arm in choice.match_arm_list()?.arms() {
-                let pattern = arm.pat()?;
-                // #21014: `x if x > 5` binds the whole value.
-                let bound = match &pattern {
-                    ast::Pat::IdentPat(pattern) => Some(bound_whole(pattern)?),
-                    _ => None,
-                };
-                if bound.is_none() && !pattern_takes(&pattern, &value)? {
-                    continue;
+            let (chosen, bound) =
+                reading.arm_for(choice, &value, version, Scope::Owner(names), 0)?;
+            end_with(reading, version, &chosen, names, bound)
+        }
+        ast::Expr::ForExpr(turns) if turns.label().is_none() => {
+            let values = match turns.iterable()? {
+                ast::Expr::RangeExpr(range) => numbers_of(
+                    &eval(&range.start()?, names)?,
+                    &eval(&range.end()?, names)?,
+                    &range,
+                )?,
+                values => match eval(&values, names)? {
+                    Operand::Vector(values) => values,
+                    _ => return None,
+                },
+            };
+            let block = ast::Expr::BlockExpr(turns.loop_body()?);
+            for value in values {
+                let mut bound = Bound::new();
+                if !reading.takes(&turns.pat()?, &value, &mut bound)? {
+                    return None;
                 }
-                let mut inner = names.clone();
-                if let Some(name) = &bound {
-                    inner.insert(name.clone(), value.clone());
+                match end_with(reading, version, &block, names, bound)? {
+                    exit @ Exit::Returned(_) => return Some(exit),
+                    Exit::Broken => break,
+                    Exit::Tail(_) | Exit::Through | Exit::Continued => {}
                 }
-                if let Some(guard) = arm.guard() {
-                    match eval(&guard.condition()?, &inner)? {
-                        Operand::Bool(true) => {}
-                        Operand::Bool(false) => continue,
-                        _ => return None,
-                    }
+            }
+            Some(Exit::Through)
+        }
+        ast::Expr::WhileExpr(turns) if turns.label().is_none() => {
+            for _ in 0..MAX_TURNS {
+                let mut bound = Bound::new();
+                let scope = Scope::Owner(names);
+                if !reading.holds(&turns.condition()?, version, scope, 0, &mut bound)? {
+                    return Some(Exit::Through);
                 }
-                let Some(name) = bound else {
-                    return end(reading, version, &arm.expr()?, names);
-                };
-                let exit = end(reading, version, &arm.expr()?, &mut inner)?;
-                // What the arm writes stays, the name it binds does not.
-                let outer = names.get(&name).cloned();
-                *names = inner;
-                match outer {
-                    Some(outer) => names.insert(name, outer),
-                    None => names.remove(&name),
-                };
-                return Some(exit);
+                let block = ast::Expr::BlockExpr(turns.loop_body()?);
+                match end_with(reading, version, &block, names, bound)? {
+                    exit @ Exit::Returned(_) => return Some(exit),
+                    Exit::Broken => return Some(Exit::Through),
+                    Exit::Tail(_) | Exit::Through | Exit::Continued => {}
+                }
             }
             None
         }
+        ast::Expr::BreakExpr(stop) => {
+            (stop.lifetime().is_none() && stop.expr().is_none()).then_some(Exit::Broken)
+        }
+        ast::Expr::ContinueExpr(next) => next.lifetime().is_none().then_some(Exit::Continued),
+        ast::Expr::MacroExpr(invocation) if passes(reading, version, invocation, names) => {
+            Some(Exit::Through)
+        }
         other => eval(other, names).map(Exit::Tail),
     }
+}
+
+/// The numbers of `0..n` or `1..=n`, up to [`MAX_TURNS`] of them.
+fn numbers_of(start: &Operand, end: &Operand, range: &ast::RangeExpr) -> Option<Vec<Operand>> {
+    let (Operand::Int { value: start, ty }, Operand::Int { value: end, ty: of }) = (start, end)
+    else {
+        return None;
+    };
+    let ty = shared_type(*ty, *of)?;
+    let end = match range.op_kind()? {
+        ast::RangeOp::Exclusive => *end,
+        ast::RangeOp::Inclusive => end.checked_add(1)?,
+    };
+    if end.checked_sub(*start)? > i128::try_from(MAX_TURNS).ok()? {
+        return None;
+    }
+    (*start..end).map(|value| integer(value, ty)).collect()
+}
+
+/// How `expr` ends with the names of a pattern in scope. What it writes to
+/// another name stays; a write to one of these may reach what the pattern
+/// took apart, so it is not read.
+fn end_with(
+    reading: &Reading<'_>,
+    version: Version,
+    expr: &ast::Expr,
+    names: &mut BTreeMap<String, Operand>,
+    bound: Bound,
+) -> Option<Exit> {
+    if bound.is_empty() {
+        return end(reading, version, expr, names);
+    }
+    let mut inner = with(Scope::Owner(names), &bound);
+    let given: Vec<Operand> = bound
+        .iter()
+        .filter_map(|(name, _)| inner.get(name).cloned())
+        .collect();
+    let exit = end(reading, version, expr, &mut inner)?;
+    for ((name, _), given) in bound.into_iter().zip(given) {
+        if inner.get(&name) != Some(&given) {
+            return None;
+        }
+        match names.get(&name).cloned() {
+            Some(outer) => inner.insert(name, outer),
+            None => inner.remove(&name),
+        };
+    }
+    *names = inner;
+    Some(exit)
+}
+
+/// The value of a block with statements where an expression stands. `None` when
+/// it writes to a name around it, or leaves the function.
+pub(super) fn block_value(
+    reading: &Reading<'_>,
+    version: Version,
+    block: &ast::BlockExpr,
+    names: &BTreeMap<String, Operand>,
+) -> Option<Operand> {
+    let mut inner = names.clone();
+    match run(reading, version, block, &mut inner)? {
+        Exit::Tail(value) if inner == *names => Some(value),
+        _ => None,
+    }
+}
+
+/// Whether a macro statement leaves the function running and its names as they
+/// were: an `assert!` that holds, or a print of plain names.
+fn passes(
+    reading: &Reading<'_>,
+    version: Version,
+    invocation: &ast::MacroExpr,
+    names: &BTreeMap<String, Operand>,
+) -> bool {
+    let holds = || {
+        let call = invocation.macro_call()?;
+        let path = call.path()?.syntax().text().to_string();
+        let tokens = call.token_tree()?.syntax().text().to_string();
+        let ast::Expr::ArrayExpr(list) = parse_operand(&bracketed(&tokens)?)? else {
+            return None;
+        };
+        let ast::ArrayExprKind::ElementList(mut arguments) = list.kind() else {
+            return None;
+        };
+        let mut value = || reading.eval(&arguments.next()?, version, Scope::Owner(names), 0);
+        match path.as_str() {
+            "assert" | "debug_assert" => Some(value()? == Operand::Bool(true)),
+            "assert_eq" | "debug_assert_eq" | "assert_ne" | "debug_assert_ne" => {
+                let negated = path.ends_with("ne");
+                let both = binary_value(BinaryOp::CmpOp(CmpOp::Eq { negated }), value()?, value()?);
+                Some(both? == Operand::Bool(true))
+            }
+            "println" | "eprintln" | "print" | "eprint" => Some(arguments.all(|argument| {
+                matches!(argument, ast::Expr::Literal(_) | ast::Expr::PathExpr(_))
+            })),
+            _ => None,
+        }
+    };
+    holds() == Some(true)
+}
+
+/// Whether `import` brings in names of the standard library as they are.
+fn imports_std(import: &ast::Use) -> bool {
+    let text = import.syntax().text().to_string();
+    ["use std::", "use core::"]
+        .iter()
+        .any(|root| text.starts_with(root))
+        && !text.contains('*')
+        && !text.split_whitespace().any(|word| word == "as")
+}
+
+/// What each type parameter of `function` holds.
+fn type_parameters(function: &ast::Fn) -> BTreeMap<String, Declared> {
+    let Some(list) = function.generic_param_list() else {
+        return BTreeMap::new();
+    };
+    let wheres: Vec<ast::WherePred> = function
+        .where_clause()
+        .into_iter()
+        .flat_map(|clause| clause.predicates())
+        .collect();
+    list.generic_params()
+        .filter_map(|param| {
+            let ast::GenericParam::TypeParam(param) = param else {
+                return None;
+            };
+            let name = param.name()?.text().to_string();
+            let wheres = wheres
+                .iter()
+                .filter(|pred| {
+                    pred.ty()
+                        .is_some_and(|ty| ty.syntax().text() == name.as_str())
+                })
+                .filter_map(HasTypeBounds::type_bound_list);
+            let declared = bounded(param.type_bound_list().into_iter().chain(wheres));
+            Some((name, declared))
+        })
+        .collect()
+}
+
+/// The length parameters of `function`, each with the first parameter that is
+/// an array of that length.
+fn lengths(function: &ast::Fn, list: &ast::ParamList) -> Vec<(String, usize)> {
+    let Some(generic) = function.generic_param_list() else {
+        return Vec::new();
+    };
+    generic
+        .generic_params()
+        .filter_map(|param| match param {
+            ast::GenericParam::ConstParam(param) => Some(param.name()?.text().to_string()),
+            _ => None,
+        })
+        .filter_map(|name| {
+            let position = list.params().position(|param| {
+                let mut ty = param.ty();
+                if let Some(ast::Type::RefType(reference)) = &ty {
+                    ty = reference.ty();
+                }
+                matches!(ty, Some(ast::Type::ArrayType(array))
+                    if array.const_arg().is_some_and(|of| of.syntax().text() == name.as_str()))
+            })?;
+            Some((name, position))
+        })
+        .collect()
+}
+
+/// The functions `block` declares among its statements. `None` when one of them
+/// is not read, since a call may mean it.
+fn inner_functions(block: &ast::BlockExpr, types: &Types) -> Option<BTreeMap<String, Rc<Body>>> {
+    block
+        .stmt_list()?
+        .statements()
+        .filter_map(|statement| match statement {
+            ast::Stmt::Item(ast::Item::Fn(function)) => Some(function),
+            _ => None,
+        })
+        .map(|function| {
+            let body = Body::read(&function.syntax().text().to_string(), types)?;
+            Some((function.name()?.text().to_string(), Rc::new(body)))
+        })
+        .collect()
 }
 
 /// #20986: run `expr` when it writes: `x = ..`, `self.k += ..`, `*count -= ..`,
@@ -772,75 +1141,6 @@ fn place_in<'a>(
         held = inner.get_mut(field)?;
     }
     Some(held)
-}
-
-/// The name of an arm's pattern that takes every value. A name that may be a
-/// constant or a variant (`LIMIT`, `None`) takes one.
-fn bound_whole(pattern: &ast::IdentPat) -> Option<String> {
-    plain_binding(pattern).filter(|name| name.starts_with(|first: char| first.is_ascii_lowercase()))
-}
-
-/// Whether a pattern of literals, `|`, `_`, `None`, `Some(..)`, `Ok(..)` and
-/// `Err(..)` takes `value`. `None` for any other pattern: a name binds, or is a
-/// constant.
-pub(super) fn pattern_takes(pattern: &ast::Pat, value: &Operand) -> Option<bool> {
-    match pattern {
-        ast::Pat::WildcardPat(_) => Some(true),
-        ast::Pat::LiteralPat(pattern) => {
-            let literal = literal_value(&pattern.literal()?)?;
-            pattern.minus_token().is_none().then(|| literal.same(value))
-        }
-        ast::Pat::OrPat(choices) => {
-            for choice in choices.pats() {
-                if pattern_takes(&choice, value)? {
-                    return Some(true);
-                }
-            }
-            Some(false)
-        }
-        ast::Pat::IdentPat(pattern) if pattern.syntax().text() == "None" => match value {
-            Operand::Maybe(held) => Some(held.is_none()),
-            Operand::Empty(_) => Some(true),
-            _ => None,
-        },
-        ast::Pat::TupleStructPat(pattern) => {
-            let (field, held) = payload(pattern, value)?;
-            held.map_or(Some(false), |held| pattern_takes(&field, held))
-        }
-        _ => None,
-    }
-}
-
-/// The name `n` that `Some(n)`, `Ok(n)` or `Err(n)` binds, with the value it
-/// takes from `value`. `None` when the pattern binds no name or takes no value.
-pub(super) fn bound_payload(pattern: &ast::Pat, value: &Operand) -> Option<(String, Operand)> {
-    let ast::Pat::TupleStructPat(pattern) = pattern else {
-        return None;
-    };
-    let (ast::Pat::IdentPat(name), Some(held)) = payload(pattern, value)? else {
-        return None;
-    };
-    Some((bound_whole(&name)?, held.clone()))
-}
-
-/// The one field of `Some(..)`, `Ok(..)` or `Err(..)`, with what `value` holds
-/// there. The outer `None` for any other pattern or value.
-fn payload<'a>(
-    pattern: &ast::TupleStructPat,
-    value: &'a Operand,
-) -> Option<(ast::Pat, Option<&'a Operand>)> {
-    let mut fields = pattern.fields();
-    let (Some(field), None) = (fields.next(), fields.next()) else {
-        return None;
-    };
-    let held = match (pattern.path()?.syntax().text().to_string().as_str(), value) {
-        ("Some", Operand::Maybe(held)) => held.as_deref(),
-        ("Some", Operand::Empty(_)) => None,
-        ("Ok", Operand::Outcome(held)) => held.as_deref().ok(),
-        ("Err", Operand::Outcome(held)) => held.as_ref().err().map(AsRef::as_ref),
-        _ => return None,
-    };
-    Some((field, held))
 }
 
 /// The value of an expression only a returned value, or a test of one, spells:
@@ -1094,6 +1394,8 @@ pub(super) fn standard_constructor(path: &str, arguments: &[Operand]) -> Option<
         ("String::new", []) => Some(Operand::Text(String::new())),
         ("String::from", [text @ Operand::Text(_)]) => Some(text.clone()),
         ("Vec::new", []) => Some(Operand::Vector(Vec::new())),
+        // A box or a counted pointer is held as the value in it.
+        ("Box::new" | "Rc::new" | "Arc::new", [held]) => Some(held.clone()),
         _ => None,
     }
 }
@@ -1171,7 +1473,9 @@ pub(super) fn container_method(
     let count = |of: usize| integer(i128::try_from(of).ok()?, Some("usize"));
     let maybe = |value: Option<&Operand>| Operand::Maybe(value.cloned().map(Box::new));
     match (name, receiver, arguments) {
-        ("to_string" | "to_owned" | "as_str", Operand::Text(_), []) => Some(receiver.clone()),
+        ("to_string" | "to_owned" | "as_str" | "as_ref" | "into", Operand::Text(_), []) => {
+            Some(receiver.clone())
+        }
         // Case mapping of other text follows the Unicode tables of the
         // toolchain that runs the test.
         ("to_lowercase" | "to_ascii_lowercase", Operand::Text(text), []) if text.is_ascii() => {

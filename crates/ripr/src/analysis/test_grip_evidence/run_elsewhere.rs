@@ -261,7 +261,7 @@ fn beside(
 
 /// Whether `token` reads a parameter or an earlier `let` of the functions
 /// around it. A pattern that is not one plain name is not looked at.
-fn is_local(token: &SyntaxToken) -> bool {
+pub(super) fn is_local(token: &SyntaxToken) -> bool {
     let binds = |pattern: Option<ast::Pat>| {
         matches!(pattern, Some(ast::Pat::IdentPat(pattern))
             if pattern.name().is_some_and(|name| name.text() == token.text()))

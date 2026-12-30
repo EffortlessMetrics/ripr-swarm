@@ -534,6 +534,20 @@ pub(in crate::analysis) fn holds_other_names(function: &str) -> bool {
         })
 }
 
+/// Whether a function's body holds what the run of both versions does not read:
+/// an item other than a constant, a function or an import, or code outside
+/// ASCII ([`holds_other_names`]).
+pub(in crate::analysis) fn holds_unread_items(function: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(function);
+    let Some((_signature, body)) = masked.split_once('{') else {
+        return true;
+    };
+    !body.is_ascii()
+        || body
+            .split(|ch: char| !is_word(ch))
+            .any(|word| matches!(word, "mod" | "impl" | "trait" | "static"))
+}
+
 /// One whole `use` statement on its line (`use app::{cut, other};`), with
 /// no rename and nothing after it.
 fn is_plain_import(line: &str) -> bool {

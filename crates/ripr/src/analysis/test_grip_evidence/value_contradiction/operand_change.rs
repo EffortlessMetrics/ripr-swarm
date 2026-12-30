@@ -46,19 +46,23 @@ mod float;
 mod formatting;
 mod linked_items;
 mod part_read;
+mod patterns;
 mod receiver;
+mod types;
 mod written;
 
 pub(in crate::analysis) use agreement::{
     RelatedTests, a_test_may_tell_apart, tests_agree_on_the_change,
 };
-use body_owner::BodyOwner;
+use body_owner::{BodyOwner, Declared};
 pub(in crate::analysis) use cases::TestCases;
 use constants::Constants;
 use file_functions::{Calls, FileFunctions};
 use float::Float;
 pub(in crate::analysis) use linked_items::CrateFiles;
+use patterns::{Bound, with};
 use receiver::Receiver;
+use types::Types;
 
 /// Local bindings and wrapper calls nested deeper than this are not read.
 const MAX_DEPTH: usize = 8;
@@ -88,6 +92,15 @@ pub(in crate::analysis) struct OperandFiles<'a> {
     /// The lines the diff adds or removes in the owner's file. `None` when the
     /// diff is not at hand, and no constant of the file is read then (#21014).
     pub(in crate::analysis) owner_file_changed_lines: Option<&'a [usize]>,
+}
+
+impl OperandFiles<'_> {
+    /// The structs and enums of the owner's file.
+    fn types(&self) -> Rc<Types> {
+        self.owner_source.map_or_else(Rc::default, |source| {
+            Types::of(source, self.owner_file_changed_lines)
+        })
+    }
 }
 
 /// Whether the one compared operand of `oracle_text` that calls `owner` or one
@@ -130,10 +143,8 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         && let Some(baseline) = &baseline
     {
         reading.constants = Rc::new(Constants::read(owner, baseline, test, files));
-        reading.receiver = files
-            .owner_source
-            .and_then(|source| Receiver::of(owner, source));
-        reading.body_owner = versions(reading.receiver.as_deref(), current, baseline);
+        reading.receiver = Receiver::of(owner, files);
+        reading.body_owner = versions(files, reading.receiver.as_deref(), current, baseline);
         if reading.leaves_one_value(&operands) == Some(true) {
             return !(files.rebind_a_read_name)(true);
         }
@@ -149,11 +160,9 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     };
     if let Some(baseline) = &baseline {
         reading.owner = OwnerVersions::read(current, baseline);
-        reading.receiver = files
-            .owner_source
-            .and_then(|source| Receiver::of(owner, source));
+        reading.receiver = Receiver::of(owner, files);
         if reading.owner.is_none() {
-            reading.body_owner = versions(reading.receiver.as_deref(), current, baseline);
+            reading.body_owner = versions(files, reading.receiver.as_deref(), current, baseline);
         }
     }
     let collapses =
@@ -166,8 +175,8 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         // exit. #20956: the integer fold reads no `match` and no float, so an
         // owner it holds is run as a body too.
         reading.owner = None;
-        reading.body_owner =
-            baseline.and_then(|baseline| versions(reading.receiver.as_deref(), current, &baseline));
+        reading.body_owner = baseline
+            .and_then(|baseline| versions(files, reading.receiver.as_deref(), current, &baseline));
         hides = reading.body_owner.is_some() && reading.agree(&operands) == Some(true);
     }
     hides && !(files.rebind_a_read_name)(reading.body_owner.is_some())
@@ -175,14 +184,16 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
 
 /// The owner's two texts as bodies to run, with the type's name in place of
 /// `Self` in a method or an associated function.
-fn versions(receiver: Option<&Receiver>, current: &str, baseline: &str) -> Option<Rc<BodyOwner>> {
+fn versions(
+    files: OperandFiles<'_>,
+    receiver: Option<&Receiver>,
+    current: &str,
+    baseline: &str,
+) -> Option<Rc<BodyOwner>> {
+    let types = files.types();
     match receiver {
-        Some(of) => BodyOwner::read(
-            &of.spell_out(current),
-            &of.spell_out(baseline),
-            Some(of.shape()),
-        ),
-        None => BodyOwner::read(current, baseline, None),
+        Some(of) => BodyOwner::read(&of.spell_out(current), &of.spell_out(baseline), &types),
+        None => BodyOwner::read(current, baseline, &types),
     }
     .map(Rc::new)
 }
@@ -218,7 +229,22 @@ pub(in crate::analysis) fn rebinds_a_read_name(source: &str, returned_values: bo
         returned_values
             && matches!(
                 name,
-                "None" | "Ok" | "Err" | "String" | "Vec" | "vec" | "format" | "f32" | "f64"
+                "None"
+                    | "Ok"
+                    | "Err"
+                    | "String"
+                    | "Vec"
+                    | "vec"
+                    | "format"
+                    | "f32"
+                    | "f64"
+                    | "Box"
+                    | "Rc"
+                    | "Arc"
+                    | "matches"
+                    | "assert"
+                    | "assert_eq"
+                    | "assert_ne"
             )
     };
     parse.tree().syntax().descendants().any(|node| {
@@ -241,7 +267,15 @@ pub(in crate::analysis) fn rebinds_a_read_name(source: &str, returned_values: bo
         };
         let name = name.text();
         // A field, or a local such as `let std = deviation(..)`, is not what
-        // a type, a path or a call names.
+        // a type, a path or a call names. `type Err = String;` in an `impl` is
+        // named `Self::Err` only (#21900).
+        if ast::TypeAlias::can_cast(declared.kind())
+            && declared
+                .parent()
+                .is_some_and(|around| ast::AssocItemList::can_cast(around.kind()))
+        {
+            return false;
+        }
         if ast::IdentPat::can_cast(declared.kind()) || ast::RecordField::can_cast(declared.kind()) {
             return false;
         }
@@ -309,14 +343,14 @@ impl OwnerVersions {
     }
 }
 
-/// A function whose whole body is one expression over plain parameters.
+/// A function whose whole body is one expression over its parameters.
 struct Wrapper {
-    parameters: Vec<(String, Scalar)>,
+    parameters: Vec<(String, Declared)>,
     tail: ast::Expr,
 }
 
 impl Wrapper {
-    fn read(function: &FunctionSummary) -> Option<Self> {
+    fn read(function: &FunctionSummary, types: &Types) -> Option<Self> {
         let parse = parse_clean_source_file_memoized(function.body.as_str())?;
         let item = parse
             .tree()
@@ -336,10 +370,10 @@ impl Wrapper {
                 if pattern.ref_token().is_some() || pattern.pat().is_some() {
                     return None;
                 }
-                Some((
-                    pattern.name()?.text().to_string(),
-                    Scalar::named(&param.ty()?.syntax().text().to_string())?,
-                ))
+                let declared = Declared::read(&param.ty()?, &|name| types.named(name));
+                declared
+                    .is_typed()
+                    .then_some((pattern.name()?.text().to_string(), declared))
             })
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
@@ -520,6 +554,8 @@ struct Reading<'a> {
     initializers: RefCell<BTreeMap<String, Option<String>>>,
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
     constants: Rc<Constants>,
+    /// The structs and enums of the owner's file.
+    types: Rc<Types>,
     calls: Calls,
 }
 
@@ -553,7 +589,7 @@ impl<'a> Reading<'a> {
             names,
             wrappers: forwarders
                 .iter()
-                .map(|wrapper| Wrapper::read(wrapper))
+                .map(|wrapper| Wrapper::read(wrapper, &files.types()))
                 .collect(),
             owner: None,
             body_owner: None,
@@ -563,6 +599,7 @@ impl<'a> Reading<'a> {
             initializers: RefCell::default(),
             helper_ignores_argument: files.helper_ignores_argument,
             constants: Rc::default(),
+            types: files.types(),
             calls: Calls::of(
                 files
                     .owner_source
@@ -575,6 +612,10 @@ impl<'a> Reading<'a> {
 }
 
 impl Reading<'_> {
+    fn types(&self) -> &Types {
+        &self.types
+    }
+
     /// Whether each of `operands` has one value on both versions. `None` when
     /// one of them is not read.
     fn agree(&self, operands: &[super::ResolvedOperand]) -> Option<bool> {
@@ -747,6 +788,11 @@ impl Reading<'_> {
             return Some(value);
         }
         if self.body_owner.is_some()
+            && let Some(value) = self.of_a_type(expr, version, scope, depth)
+        {
+            return value;
+        }
+        if self.body_owner.is_some()
             && let Some(value) = body_owner::standard_value(expr, &eval)
         {
             return value;
@@ -772,6 +818,11 @@ impl Reading<'_> {
             ast::Expr::CastExpr(cast) => {
                 let to = cast.ty()?.syntax().text().to_string();
                 let value = eval(cast.expr())?;
+                let value = match &value {
+                    // `Kind::High as i32`.
+                    Operand::Path(path) => integer(self.types.number(path)?, None)?,
+                    _ => value,
+                };
                 Float::cast(&value, &to).or_else(|| cast_value(value, Scalar::named(&to)?))
             }
             ast::Expr::BinExpr(binary) => {
@@ -782,7 +833,20 @@ impl Reading<'_> {
                 {
                     return Some(Operand::Bool(*left));
                 }
-                let value = binary_value(op, left, eval(binary.rhs())?)?;
+                let right = eval(binary.rhs())?;
+                if let BinaryOp::CmpOp(CmpOp::Eq { negated }) = op
+                    && let Operand::Path(of) | Operand::Record(of, _) = &left
+                {
+                    // Another path may name a constant of the type.
+                    let (Operand::Path(other) | Operand::Record(other, _)) = &right else {
+                        return None;
+                    };
+                    return (self.types.is_same_variant(of, other).is_some()
+                        && self.types.is_compared_by_value(of)
+                        && self.types.is_compared_by_value(other))
+                    .then(|| Operand::Bool(left.same(&right) != negated));
+                }
+                let value = binary_value(op, left, right)?;
                 // `(255 + 1) * 0` stops in a field of type `u8`, which the
                 // literals do not say, so the result has to fit every type.
                 let fits = match (scope, op, &value) {
@@ -794,17 +858,23 @@ impl Reading<'_> {
                 fits.then_some(value)
             }
             ast::Expr::IfExpr(branch) => {
-                let Operand::Bool(taken) = eval(branch.condition())? else {
-                    return None;
-                };
-                if taken {
-                    eval(Some(ast::Expr::BlockExpr(branch.then_branch()?)))
+                let mut bound = Bound::new();
+                if self.holds(&branch.condition()?, version, scope, depth, &mut bound)? {
+                    let block = ast::Expr::BlockExpr(branch.then_branch()?);
+                    self.eval_with(&block, version, scope, depth, &bound)
                 } else {
                     match branch.else_branch()? {
                         ast::ElseBranch::Block(block) => eval(Some(ast::Expr::BlockExpr(block))),
                         ast::ElseBranch::IfExpr(nested) => eval(Some(ast::Expr::IfExpr(nested))),
                     }
                 }
+            }
+            ast::Expr::BlockExpr(block)
+                if let Scope::Owner(names) = scope
+                    && self.body_owner.is_some()
+                    && block_tail(block).is_none() =>
+            {
+                body_owner::block_value(self, version, block, names)
             }
             ast::Expr::BlockExpr(block) => eval(match scope {
                 // A literal does not depend on the statements before it.
@@ -827,24 +897,8 @@ impl Reading<'_> {
                 }
                 self.body_owner.as_ref()?;
                 let value = eval(matched.expr())?;
-                for arm in arms {
-                    if arm.guard().is_some() {
-                        return None;
-                    }
-                    let pattern = arm.pat()?;
-                    if let Some((name, held)) = body_owner::bound_payload(&pattern, &value) {
-                        let mut names = match scope {
-                            Scope::Owner(names) => names.clone(),
-                            Scope::Test | Scope::Wrapper(..) => BTreeMap::new(),
-                        };
-                        names.insert(name, held);
-                        return self.eval(&arm.expr()?, version, Scope::Owner(&names), depth + 1);
-                    }
-                    if body_owner::pattern_takes(&pattern, &value)? {
-                        return eval(arm.expr());
-                    }
-                }
-                None
+                let (chosen, bound) = self.arm_for(matched, &value, version, scope, depth)?;
+                self.eval_with(&chosen, version, scope, depth, &bound)
             }
             ast::Expr::TupleExpr(tuple) => tuple
                 .fields()
@@ -947,7 +1001,7 @@ impl Reading<'_> {
                     return body.at(
                         self,
                         version,
-                        Some(declared.shape().hold(receiver)?),
+                        Some(declared.shape().hold(receiver, false)?),
                         arguments,
                     );
                 }
@@ -1020,6 +1074,80 @@ impl Reading<'_> {
         }
     }
 
+    /// `expr` with the names a pattern binds in scope.
+    fn eval_with(
+        &self,
+        expr: &ast::Expr,
+        version: Version,
+        scope: Scope<'_>,
+        depth: usize,
+        bound: &Bound,
+    ) -> Option<Operand> {
+        if bound.is_empty() {
+            return self.eval(expr, version, scope, depth + 1);
+        }
+        self.eval(expr, version, Scope::Owner(&with(scope, bound)), depth + 1)
+    }
+
+    /// The value of `matches!(shape, Shape::Dot)` and of `Size { w, ..base }`.
+    /// The outer `None` when `expr` is neither.
+    fn of_a_type(
+        &self,
+        expr: &ast::Expr,
+        version: Version,
+        scope: Scope<'_>,
+        depth: usize,
+    ) -> Option<Option<Operand>> {
+        match expr {
+            ast::Expr::MacroExpr(invocation) => {
+                let call = invocation.macro_call()?;
+                (call.path()?.syntax().text() == "matches").then(|| {
+                    let choice = as_a_match(&call.token_tree()?)?;
+                    self.eval(&choice, version, scope, depth + 1)
+                })
+            }
+            ast::Expr::RecordExpr(record) => {
+                let list = record.record_expr_field_list()?;
+                list.dotdot_token()?;
+                Some(self.over_a_base(record, &list, version, scope, depth))
+            }
+            _ => None,
+        }
+    }
+
+    fn over_a_base(
+        &self,
+        record: &ast::RecordExpr,
+        list: &ast::RecordExprFieldList,
+        version: Version,
+        scope: Scope<'_>,
+        depth: usize,
+    ) -> Option<Operand> {
+        let path = record.path()?.syntax().text().to_string();
+        let base = list.spread()?;
+        let is_default = matches!(&base, ast::Expr::CallExpr(call)
+            if call.expr()?.syntax().text() == "Default::default");
+        let shape = self.types.shape(&path)?;
+        let base = if is_default {
+            shape.default_value()?
+        } else {
+            self.eval(&base, version, scope, depth + 1)?
+        };
+        let Operand::Record(of, mut fields) = base else {
+            return None;
+        };
+        if !self.types.is_same_struct(&path, &of) {
+            return None;
+        }
+        for field in list.fields() {
+            let name = field.field_name()?.text().to_string();
+            // A field the base does not hold was left out as unread.
+            let held = fields.get_mut(&name)?;
+            *held = self.eval(&field.expr()?, version, scope, depth + 1)?;
+        }
+        Some(Operand::Record(path, fields))
+    }
+
     /// Whether the owner and every wrapper up to `position` are evaluated.
     fn is_read(&self, position: usize) -> bool {
         self.owner.is_some()
@@ -1059,16 +1187,7 @@ impl Reading<'_> {
             .parameters
             .iter()
             .zip(arguments)
-            .map(|((name, ty), argument)| {
-                let argument = match (argument, ty) {
-                    (Operand::Int { value, ty: given }, Scalar::Int(ty)) => {
-                        integer(value, shared_type(given, Some(ty))?)?
-                    }
-                    (Operand::Bool(value), Scalar::Bool) => Operand::Bool(value),
-                    _ => return None,
-                };
-                Some((name.clone(), argument))
-            })
+            .map(|((name, declared), argument)| Some((name.clone(), declared.hold(argument)?)))
             .collect::<Option<BTreeMap<_, _>>>()?;
         self.eval(
             &wrapper.tail,
@@ -1089,6 +1208,23 @@ fn compared_operands(oracle_text: &str, test_body: &str) -> Vec<super::ResolvedO
     crate::analysis::extract::outer_assertion_condition(oracle_text)
         .map(|condition| super::resolve_operands(vec![condition], oracle_text, test_body))
         .unwrap_or_default()
+}
+
+/// `matches!(value, pattern if guard)` as the `match` it stands for.
+fn as_a_match(tokens: &ast::TokenTree) -> Option<ast::Expr> {
+    let comma = tokens
+        .syntax()
+        .children_with_tokens()
+        .find(|element| element.kind() == ra_ap_syntax::SyntaxKind::COMMA)?;
+    let from = tokens.syntax().text_range().start();
+    let at = usize::from(comma.text_range().start() - from);
+    let text = tokens.syntax().text().to_string();
+    let value = text.get(1..at)?;
+    let pattern = text.get(at + 1..text.len().checked_sub(1)?)?;
+    let pattern = pattern.trim().trim_end_matches(',');
+    parse_operand(&format!(
+        "match {value} {{ {pattern} => true, _ => false }}"
+    ))
 }
 
 /// `text` as one whole expression. Text left after the first expression is no

@@ -30,9 +30,9 @@ mod smoke_owner_result;
 mod snapshot_owner_binding;
 pub(crate) mod summary;
 mod whole_value_field_pin;
+pub(in crate::analysis) use run_elsewhere::runs_from_another_file;
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
-pub(in crate::analysis) use run_elsewhere::runs_from_another_file;
 pub(in crate::analysis) use value_contradiction::{
     literal_range_call_may_pin, literal_range_operands_vary,
 };

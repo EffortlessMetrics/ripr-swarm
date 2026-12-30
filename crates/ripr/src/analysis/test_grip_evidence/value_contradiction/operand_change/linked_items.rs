@@ -222,6 +222,7 @@ impl<'a, 'b> SourceRoot<'a, 'b> {
                             ast::Item::Const(item) => (item.name(), item.visibility()),
                             ast::Item::Fn(item) => (item.name(), item.visibility()),
                             ast::Item::Struct(item) => (item.name(), item.visibility()),
+                            ast::Item::Enum(item) => (item.name(), item.visibility()),
                             _ => return false,
                         };
                         visible.is_some() && of.is_some_and(|of| of.text() == name)
@@ -468,6 +469,7 @@ fn item_named(file: &ast::SourceFile, name: &str) -> Option<(String, Vec<String>
             ast::Item::Const(item) => (item.name(), item.syntax().clone()),
             ast::Item::Fn(item) => (item.name(), item.syntax().clone()),
             ast::Item::Struct(item) => (item.name(), item.syntax().clone()),
+            ast::Item::Enum(item) => (item.name(), item.syntax().clone()),
             _ => return None,
         };
         of.is_some_and(|of| of.text() == name).then_some(item)

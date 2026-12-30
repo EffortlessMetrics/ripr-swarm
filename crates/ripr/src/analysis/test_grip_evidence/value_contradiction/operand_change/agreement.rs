@@ -19,6 +19,7 @@ use super::{
     count_name_tokens, mask_comments_and_strings, parse_clean_source_file_memoized, versions,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
+use crate::analysis::test_grip_evidence::run_elsewhere::is_local;
 use crate::domain::OracleStrength;
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, ast,
@@ -74,11 +75,13 @@ impl Seen {
 impl<'a> RelatedTests<'a> {
     /// The owner's body on both versions, when it is read.
     fn versions(&self, baseline: &str) -> Option<(Option<Rc<Receiver>>, Rc<BodyOwner>)> {
-        let receiver = self
-            .files
-            .owner_source
-            .and_then(|source| Receiver::of(self.owner, source));
-        let body = versions(receiver.as_deref(), self.owner.body.as_str(), baseline)?;
+        let receiver = Receiver::of(self.owner, self.files);
+        let body = versions(
+            self.files,
+            receiver.as_deref(),
+            self.owner.body.as_str(),
+            baseline,
+        )?;
         Some((receiver, body))
     }
 
@@ -555,6 +558,10 @@ fn run_by_another_name(related: &RelatedTests<'_>) -> bool {
             .filter(|token| token.kind() == SyntaxKind::IDENT)
         {
             let named = token.text() == owner.name;
+            // #21819: `f` in `fn fmt(&self, f: &mut Formatter)` is no function.
+            if named && is_local(&token) {
+                continue;
+            }
             let around = token
                 .parent_ancestors()
                 .skip_while(|node| {
@@ -761,12 +768,12 @@ pub(super) fn combinations(choices: &[Vec<Operand>]) -> impl Iterator<Item = Vec
                     rest /= of.len();
                     at
                 } else {
-                    // A different stride for each position, so that the
-                    // positions do not move together.
-                    let mixed = (round * 2 + 1)
-                        .wrapping_mul(0x9E37_79B1)
-                        .rotate_left(u32::try_from(position * 11 % 32).ok()?);
-                    (mixed >> 7) % of.len()
+                    // The high bits of a product depend on every bit of the
+                    // round, so the positions do not move together.
+                    let turn = u64::try_from(round + position * MAX_INPUTS + 1).ok()?;
+                    let mixed = turn.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                    let mixed = (mixed ^ (mixed >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    usize::try_from(mixed >> 40).ok()? % of.len()
                 };
                 of.get(at).cloned()
             })

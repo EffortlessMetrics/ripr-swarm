@@ -8,6 +8,7 @@
 
 use super::body_owner::Body;
 use super::constants::{has_one_meaning, path_of, touches};
+use super::types::Types;
 use super::{
     BTreeMap, Operand, Reading, Version, count_name_tokens, parse_clean_source_file_memoized,
 };
@@ -89,7 +90,12 @@ impl FileFunctions {
             && path_of(function.syntax(), name, file).as_deref() == Some(path)
             && has_one_meaning(file, name)
             && !touches(&self.source, function.syntax(), &self.changed))
-        .then(|| Body::read(&function.syntax().text().to_string(), None))?
+        .then(|| {
+            Body::read(
+                &function.syntax().text().to_string(),
+                &Types::of(&self.source, Some(&self.changed)),
+            )
+        })?
     }
 }
 
@@ -100,6 +106,8 @@ pub(super) struct Calls {
     /// The test's body when it is in another file, where a name in one of its
     /// closures may be another function's.
     other_test: Option<String>,
+    /// The functions declared in the body that is running.
+    inner: RefCell<BTreeMap<String, Rc<Body>>>,
     nested: Cell<usize>,
     made: Cell<usize>,
 }
@@ -109,9 +117,20 @@ impl Calls {
         Self {
             file,
             other_test,
+            inner: RefCell::default(),
             nested: Cell::new(0),
             made: Cell::new(0),
         }
+    }
+
+    /// Have the functions a body declares at hand, and give back those of the
+    /// body that called it.
+    pub(super) fn enter(&self, inner: &BTreeMap<String, Rc<Body>>) -> BTreeMap<String, Rc<Body>> {
+        self.inner.replace(inner.clone())
+    }
+
+    pub(super) fn leave(&self, outer: BTreeMap<String, Rc<Body>>) {
+        self.inner.replace(outer);
     }
 }
 
@@ -130,17 +149,21 @@ impl Reading<'_> {
             return None;
         };
         let path = callee.syntax().text().to_string();
-        let functions = self.calls.file.as_ref()?;
+        let inner = self.calls.inner.borrow().get(&path).cloned();
         if names.contains_key(&path)
-            || self.calls.other_test.as_ref().is_some_and(|test| {
-                path.rsplit("::")
-                    .next()
-                    .is_none_or(|of| count_name_tokens(test, of) > 0)
-            })
+            || inner.is_none()
+                && self.calls.other_test.as_ref().is_some_and(|test| {
+                    path.rsplit("::")
+                        .next()
+                        .is_none_or(|of| count_name_tokens(test, of) > 0)
+                })
         {
             return None;
         }
-        let body = functions.named(&path)?;
+        let body = match inner {
+            Some(inner) => inner,
+            None => self.calls.file.as_ref()?.named(&path)?,
+        };
         let (nested, made) = (self.calls.nested.get(), self.calls.made.get());
         if nested >= MAX_NESTED || made >= MAX_CALLS {
             return Some(None);

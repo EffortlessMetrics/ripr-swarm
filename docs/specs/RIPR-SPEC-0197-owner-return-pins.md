@@ -7605,6 +7605,39 @@ A renamed import, a re-export and an associated constant are not followed.
 
 The tests are `crates/ripr/tests/items_of_another_file_21792.rs`.
 
+### More forms of the changed function (#21660)
+
+The run on both versions reads these forms of the changed function too. An
+assertion keeps no credit when it has one value on both versions while another
+input tells them apart, and keeps it when it separates them.
+
+- **Parameters and results.** An enum of the file, with the fields its variants
+  carry; an array, also of a length that is a `const` parameter; a tuple; a
+  reference; the value in a `Box`, `Rc` or `Arc`; a struct with a lifetime; and a
+  type parameter whose bounds only let the function clone, compare or print the
+  value, or read it as a text (`AsRef<str>`, `Into<String>`).
+- **Patterns.** Variants, structs, tuples, slices with one `..`, ranges,
+  alternatives, guards and bound names, in `match`, `if let`, `let .. else`,
+  `matches!` and `for`. A name in capitals without a path may be a constant, so
+  its pattern is not read.
+- **Statements.** `for` over a list or a range and `while`, up to 256 turns, with
+  `break` and `continue`; `assert!`, `assert_eq!` and `assert_ne!` that hold; a
+  print of plain names; a constant, a function or an import from `std` declared
+  in the body.
+- **Values.** `Size { w, ..base }`, with a base that is a value or a derived
+  `Default`; `==` on an enum that derives `PartialEq`; and `Kind::High as i32`.
+
+A version is not read, and the finding keeps its reading, when an enum's lines are
+in the diff, when a type has a type parameter or a `cfg` on a variant, when a name
+that a pattern binds is written, or when a `break` leaves a label or carries a
+value.
+
+A parameter or a local that has the changed function's name is not a use of that
+function (#21819), and `type Err = ..;` in an `impl` gives `Err` no other meaning
+(#21900).
+
+The tests are `crates/ripr/tests/changed_function_forms_21660.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call
