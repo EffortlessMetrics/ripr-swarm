@@ -12,6 +12,11 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
+
 const FIXTURE: &str = r#"pub const LIMIT: u32 = 10;
 
 pub fn price(amount: u32, threshold: u32) -> u32 {
@@ -1477,6 +1482,93 @@ fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it(
     scratch.cleanup()
 }
 
+/// #20912: a repair starts from the committed test file, so once the stub is
+/// in that file its start command is refused, and `agent stub` names none.
+#[test]
+fn a_stub_in_its_file_names_no_repair_start() -> Result<(), String> {
+    const OWNER: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
+    const INLINE: &str = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn small() {\n        assert_eq!(clamp_to(5), 5);\n    }\n}\n";
+    const INTEGRATION: &str = "use stub_in_file::clamp_to;\n\n#[test]\nfn small() {\n    assert_eq!(clamp_to(5), 5);\n}\n";
+    for (lib, integration, target) in [
+        (format!("{OWNER}{INLINE}"), None, "src/lib.rs"),
+        (OWNER.to_string(), Some(INTEGRATION), "tests/lib.rs"),
+    ] {
+        let scratch = Scratch::new()?;
+        let root = scratch.directory.clone();
+        let streams = scratch.directory.clone();
+        let write = |file: &str, text: &str| {
+            let path = root.join(file);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(path, text).map_err(|error| error.to_string())
+        };
+        write(
+            "Cargo.toml",
+            "[package]\nname = \"stub_in_file\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        write("src/lib.rs", &lib)?;
+        if let Some(text) = integration {
+            write("tests/lib.rs", text)?;
+        }
+        git(&streams, &root, &["init", "-q"])?;
+        git(&streams, &root, &["add", "Cargo.toml", "src/lib.rs"])?;
+        if integration.is_some() {
+            git(&streams, &root, &["add", "tests/lib.rs"])?;
+        }
+        git(&streams, &root, &["commit", "-qm", "base"])?;
+        let run = |args: &[&str]| -> Result<Output, String> {
+            let mut command = ripr_command();
+            isolate_from_outer_repo(&mut command)
+                .args(["agent", args[0], "--root"])
+                .arg(&root)
+                .args(&args[1..]);
+            run_bounded(command, &streams, args[0], Duration::from_mins(2))
+        };
+        let stub = |extra: &[&str]| -> Result<String, String> {
+            let args = [&["stub", "--at", "src/lib.rs:2"], extra].concat();
+            let output = run(&args)?;
+            assert!(output.status.success(), "{output:?}");
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+
+        // Control: before the write the start is named.
+        let before = stub(&[])?;
+        assert!(before.contains("Next repair: "), "{before}");
+
+        for (pass, extra) in [("written", &["--write"][..]), ("already present", &[][..])] {
+            let human = stub(extra)?;
+            assert!(!human.contains("Next repair"), "{pass}: {human}");
+            // The command names the project, so it works from any directory.
+            let check = human
+                .lines()
+                .find_map(|line| line.strip_prefix("Then: fill it in, run it, and rerun `"))
+                .and_then(|rest| rest.strip_suffix("`."))
+                .ok_or_else(|| format!("{pass}: {human}"))?;
+            let named = check
+                .strip_prefix("ripr check --root ")
+                .ok_or_else(|| format!("{pass}: {check}"))?;
+            let named = std::fs::canonicalize(named.trim_matches('\''))
+                .map_err(|error| format!("{pass}: {named}: {error}"))?;
+            assert_eq!(
+                named,
+                std::fs::canonicalize(&root).map_err(|error| error.to_string())?,
+                "{pass}"
+            );
+        }
+        let present = stub(&["--json"])?;
+        git(&streams, &root, &["checkout", "-q", "--", target])?;
+        for json in [present, stub(&["--write", "--json"])?] {
+            let json: serde_json::Value =
+                serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            assert_eq!(json["state"], "ready", "{json}");
+            assert!(json.get("next_repair").is_none(), "{json}");
+        }
+        scratch.cleanup()?;
+    }
+    Ok(())
+}
+
 /// #10683: a weak-oracle boundary finding must not advertise a stub command
 /// that `agent stub` now refuses. `check` prints the refusal reason instead,
 /// and running the stub at the finding's own location agrees with it.
@@ -2221,6 +2313,99 @@ fn ambiguous_at_files_refuse_with_disambiguation_and_no_write() -> Result<(), St
             assert_eq!(ready["written"], false);
         }
     }
+    scratch.cleanup()
+}
+
+/// RIPR-SPEC-0122 (#22054): the new line is identical for both edits. The old line alone
+/// determines which seam to suggest, including when it is the second one.
+#[test]
+fn check_offers_only_the_comparison_with_an_old_condition() -> Result<(), String> {
+    let line = "    if age >= 21 && total > 50 { 1 } else { 0 }";
+    let scratch = kind_refusal_crate(&format!(
+        "pub fn eligible(age: u32, total: u32) -> u32 {{\n{line}\n}}\n"
+    ))?;
+    let root = &scratch.directory;
+    let mut ids = Vec::new();
+    for (old, was, input) in [
+        (line.replace("21", "18"), "age >= 18", "age = 18"),
+        (line.replace("50", "55"), "total > 55", "total = 55"),
+    ] {
+        let diff = one_line_diff(&scratch, "src/lib.rs", &old, line)?;
+        let check = check_human(root, &diff)?;
+        let block = check
+            .split_once("Write a test for it:\n")
+            .ok_or_else(|| format!("no unique advice: {check}"))?
+            .1;
+        assert!(!check.contains("Choose a test-stub spot"), "{check}");
+        assert!(
+            check.contains("no repair start offered") && !check.contains("will not pick one"),
+            "{check}"
+        );
+        assert_eq!(
+            check
+                .lines()
+                .filter(|line| line.trim_start().starts_with("ripr agent stub "))
+                .count(),
+            1,
+            "{check}"
+        );
+        let mut lines = block.lines();
+        let preview = format!("Inputs from the changed code: {input}");
+        assert_eq!(
+            lines.next().map(str::trim),
+            Some(preview.as_str()),
+            "{check}"
+        );
+        let command = lines.next().ok_or("missing stub command")?;
+        assert!(!command.contains("--at "), "{command}");
+        let (id, quoted) = command
+            .split_once("--seam-id ")
+            .and_then(|(_, arg)| arg.split_once(" --was "))
+            .ok_or_else(|| format!("missing explicit selector: {command}"))?;
+        assert_eq!(
+            quoted,
+            if cfg!(windows) {
+                format!("\"{was}\"")
+            } else {
+                format!("'{was}'")
+            }
+        );
+        let mut stub = ripr_command();
+        stub.args(["agent", "stub", "--root"])
+            .arg(root)
+            .args(["--seam-id", id, "--was", was]);
+        let actual = run_bounded(stub, root, "changed-stub", Duration::from_mins(2))?;
+        assert!(
+            actual.status.success(),
+            "{}",
+            String::from_utf8_lossy(&actual.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&actual.stdout)
+                .lines()
+                .any(|l| l == preview)
+        );
+        ids.push(id.to_string());
+    }
+    assert_ne!(ids[0], ids[1]);
+    // Adding the whole guard gives both comparisons an old side. Only
+    // the second needs --was because the first's own limit already works.
+    let guard = "    if age >= 21 && total > 50 { return 1; } 0";
+    std::fs::write(
+        root.join("src/lib.rs"),
+        format!("pub fn eligible(age: u32, total: u32) -> u32 {{\n{guard}\n}}\n"),
+    )
+    .map_err(|error| error.to_string())?;
+    let diff = one_line_diff(&scratch, "src/lib.rs", "    0", guard)?;
+    let check = check_human(root, &diff)?;
+    assert!(
+        check.contains("Choose a test-stub spot") && !offers_stub(&check),
+        "{check}"
+    );
+    for id in ids {
+        assert!(check.contains(&format!("--seam-id {id}")), "{check}");
+    }
+    assert_eq!(check.matches("--was false").count(), 1, "{check}");
     scratch.cleanup()
 }
 
@@ -4364,7 +4549,7 @@ impl Scratch {
     fn new() -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self::create(
-            std::env::temp_dir(),
+            fixture_temp_dir(),
             &format!(
                 "ripr-agent-stub-compiles-{}-{}",
                 std::process::id(),
@@ -4412,7 +4597,7 @@ impl Drop for Scratch {
 
 fn unused_scratch_probe(label: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    std::env::temp_dir().join(format!(
+    fixture_temp_dir().join(format!(
         "ripr-agent-stub-temp-root-{label}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)

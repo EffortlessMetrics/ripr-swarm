@@ -134,6 +134,19 @@ type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 pub(super) type ReboundIntegerUseByOwner =
     BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
 
+/// #21901: the macro names the workspace defines, read once per
+/// index. See `owner_pin::single_exit_unwrap::macro_made_name`.
+#[derive(Debug, Default)]
+pub(super) struct MacroDefinitions {
+    /// Every name a `macro_rules!` defines.
+    pub(super) defined: BTreeSet<String>,
+    /// Some macro may define macros `defined` does not list.
+    pub(super) defines_macros: bool,
+    /// Some file holds `#[macro_use] extern crate`, other than of the
+    /// standard crates.
+    pub(super) macro_use_crate: bool,
+}
+
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
 /// analysis run (the CLI diff pass, an MCP refresh, an LSP analysis), so a
 /// memo held here lives exactly one run and can never outlive the sources it
@@ -279,6 +292,8 @@ pub(crate) struct CallIdentityMemos {
     /// #5334: every name some `type NAME` item (alias or associated type)
     /// declares, read once per index for the sole-std-`FromStr` reading.
     type_alias_names: std::sync::OnceLock<std::collections::BTreeSet<String>>,
+    /// #21901: see [`MacroDefinitions`].
+    macro_definitions: std::sync::OnceLock<MacroDefinitions>,
     /// #11613: see [`super::owner_pin::names_after_type_or_as`].
     pub(super) names_after_type_or_as: std::sync::OnceLock<std::collections::BTreeSet<String>>,
     /// Per-key boolean answers that are pure functions of the index sources
@@ -691,6 +706,14 @@ impl CallIdentityMemos {
         compute: impl FnOnce() -> bool,
     ) -> bool {
         *self.memo_flags.get_or_build(&key, compute)
+    }
+
+    /// The memoized macro definitions of #21901, built by `build` on first use.
+    pub(super) fn macro_definitions(
+        &self,
+        build: impl FnOnce() -> MacroDefinitions,
+    ) -> &MacroDefinitions {
+        self.macro_definitions.get_or_init(build)
     }
 
     /// The memoized type-name declaration counts, built by `build` on first use.
@@ -7425,11 +7448,9 @@ pub(in crate::analysis) fn test_calls_only_a_local_binding(
         return false;
     }
     // A generated test is read from its expanded body, so it reads as its
-    // hand-written twin does; an expansion that declares its own items may
-    // import the name and keeps the earlier reading.
+    // hand-written twin does, `for gate in ..` included (#21380).
     let generated_body = match test.generated.as_ref() {
         None => None,
-        Some(origin) if origin.body_declares_items => return false,
         Some(_) => match index.source_syntax.parse_fragment(&test.body) {
             Some(parse) => Some(parse.tree()),
             None => return false,
