@@ -18461,6 +18461,7 @@ fn ts_exact_assertions_miss_arm(context: &TsPostLadderContext<'_>) -> Option<TsU
                 defaults: &defaults,
                 options: &options,
                 arguments: &arguments,
+                test_file: &test.file,
             };
             if !call_excludes_arm(&inputs, &conditions) {
                 return None;
