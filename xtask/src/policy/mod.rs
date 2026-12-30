@@ -58,7 +58,8 @@ pub(crate) use ci_lane_whitelist::check_ci_lane_whitelist;
 pub(crate) use cli_exit_contract::check_cli_exit_contract;
 pub(crate) use covered_by::check_covered_by;
 pub(crate) use dependency_expiry::{
-    check_dependency_suppression_expiry, check_post_0_11_dependency_defer_tracking,
+    check_dependency_receipt_bound_files, check_dependency_suppression_expiry,
+    check_post_0_11_dependency_defer_tracking,
 };
 pub(crate) use doc_roles::check_doc_roles;
 pub(crate) use droid_review::check_droid_review_config;

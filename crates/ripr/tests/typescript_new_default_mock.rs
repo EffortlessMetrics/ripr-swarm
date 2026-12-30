@@ -48,6 +48,11 @@ const CHECK: &str = "expect(setPositionMock).toHaveBeenCalledWith('bottom');";
 /// The test file replaces the class; its method is the mock.
 const REPLACED: &str = "const setPositionMock = vi.fn();\n\
 vi.mock('../src/devtools', () => ({ Devtools: vi.fn(function (this: any) { this.setPosition = setPositionMock; }) }));";
+/// Same as [`REPLACED`], but the mock is created in `vi.hoisted` (#22225).
+const HOISTED_REPLACED: &str = "const { setPositionMock } = vi.hoisted(() => ({ setPositionMock: vi.fn() }));\n\
+vi.mock('../src/devtools', () => ({ Devtools: vi.fn(function (this: any) { this.setPosition = setPositionMock; }) }));";
+const HOISTED_DIRECT: &str = "const setPositionMock = vi.hoisted(() => vi.fn());\n\
+vi.mock('../src/devtools', () => ({ Devtools: vi.fn(function (this: any) { this.setPosition = setPositionMock; }) }));";
 
 /// The diff of `file` from `old` to `new`, as one hunk.
 fn diff(file: &str, old: &str, new: &str) -> String {
@@ -79,6 +84,8 @@ fn is_credited(row: &Value) -> Result<bool, String> {
         row[key]
             .as_str()
             .unwrap_or(default)
+            .replace("$HOISTED_DIRECT", HOISTED_DIRECT)
+            .replace("$HOISTED_REPLACED", HOISTED_REPLACED)
             .replace("$REPLACED", REPLACED)
             .replace("$CHECK", CHECK)
     };
