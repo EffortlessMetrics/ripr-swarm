@@ -155,7 +155,8 @@ pub(in crate::analysis) use activation::{
     pushed_collection_compared_whole, pushed_literal_path, reached_test_views, reached_view_of,
     repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
     repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
-    returned_comparison_view, signature_parameters, test_binds_owner_type,
+    returned_comparison_view, returns_ordering_comparison, signature_parameters,
+    test_binds_owner_type,
 };
 pub(in crate::analysis) use activation::{
     UnreadItems, missing_guard_entry_discriminator, mounts_path_module,
