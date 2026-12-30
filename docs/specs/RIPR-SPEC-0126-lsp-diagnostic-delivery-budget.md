@@ -121,8 +121,18 @@ present a fabricated zero as measured detail evidence.
 The delivery bridge populates the causal rank from producer-stamped identity:
 a diff finding (a `finding_id`, no `seam_id`, not a gap-ledger row) is
 change-caused and ranks ahead of repository seam inventory rows and ledger
-rows. The repair-route and evidence ranks remain unset; that is an explicit
-limitation until real diagnostic producers populate them.
+rows. The evidence rank of a finding is its position in the order `ripr check`
+renders (`output/json/findings_priority.rs`); a row that groups several findings
+takes the best position among them. So a list cut by a limit keeps the findings
+`ripr check` puts first. The repair-route rank remains unset; that is an explicit
+limitation until real diagnostic producers populate it.
+
+The byte limit of a snapshot is 64 KiB plus the size of its change-caused
+findings, at most 448 KiB more. Repository inventory rows therefore never get
+more than the 64 KiB, and a change across several packages is not cut to its
+first 25 findings. The budget identity names the highest possible
+limit (512 KiB), not the bytes of the snapshot: a changed message must not give
+every other document a new result id.
 
 ## Required invariants
 
@@ -228,6 +238,10 @@ Session-independent byte measurement is covered by
 `crates/ripr/src/lsp/diagnostic_budget/tests.rs::byte_budget_measures_a_seam_diagnostic_without_its_session_identity`
 and
 `crates/ripr/src/lsp/diagnostic_budget/tests.rs::byte_budget_selection_does_not_depend_on_session_age`,
+the evidence rank and the byte limit by
+`crates/ripr/src/lsp/diagnostic_budget/tests.rs::a_cut_list_keeps_the_findings_check_puts_first`
+and
+`crates/ripr/src/lsp/diagnostic_budget/tests.rs::findings_of_the_change_enlarge_the_byte_limit`,
 and the causal rank by
 `crates/ripr/src/lsp/diagnostic_budget/tests.rs::change_caused_finding_is_selected_before_seam_inventory_rows`
 and

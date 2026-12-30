@@ -252,6 +252,41 @@ fn unreached_assertion_lines(
         .collect()
 }
 
+/// #20277: whether the one owner call `assertion_text` compares is shown,
+/// by its literal arguments, to leave `owner` through an earlier return or
+/// an untaken branch before any code on `line` runs. Such a call returns a
+/// value the changed line never produced, so the assertion's pin cannot
+/// observe that line. `false` whenever the call, its arguments or the
+/// owner's control flow is not read.
+pub(in crate::analysis) fn assertion_call_leaves_before_line(
+    owner: &FunctionSummary,
+    line: usize,
+    test: &TestSummary,
+    assertion_text: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let qualified = super::own_crate_qualified_owner_path(index, test, owner);
+    let Some(arguments) = crate::analysis::test_grip_evidence::compared_owner_call_arguments(
+        owner,
+        assertion_text,
+        qualified.as_deref(),
+        test,
+    ) else {
+        return false;
+    };
+    let owner_source = index
+        .files()
+        .get(&owner.file)
+        .map(|facts| &*facts.data().source);
+    earlier_exit::call_leaves_before_line(
+        owner,
+        owner_source,
+        line,
+        (&arguments, &test.file),
+        &index.member_crates,
+    )
+}
+
 /// `test` as [`reached_test_views`] read it: its view when it has one.
 pub(in crate::analysis) fn reached_view_of<'a>(
     tests: &[&'a TestSummary],
@@ -7430,7 +7465,10 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
             {
                 continue;
             }
-            inputs.extend(guard.unentered_inputs(test)?);
+            // #22622: a call spelled through the package's own library path
+            // is read as the bare call.
+            let spelled = package_path_call::spelled_bare(index, owner, test);
+            inputs.extend(guard.unentered_inputs(spelled.as_ref().unwrap_or(test))?);
             read_any = true;
         }
         (read_any && !inputs.is_empty()).then_some(inputs)
@@ -15804,6 +15842,7 @@ fn looks_like_builder_method(line: &str) -> bool {
 
 mod earlier_exit;
 pub(in crate::analysis::classify) mod loop_operand;
+mod package_path_call;
 mod unread_argument;
 pub(in crate::analysis) use unread_argument::definite_unread_argument_reason;
 

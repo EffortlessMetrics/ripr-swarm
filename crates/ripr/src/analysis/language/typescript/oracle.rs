@@ -103,7 +103,11 @@ pub(crate) fn rendered_call_is_jest_rejection(rendered: &str) -> bool {
 /// chai and AVA assertions render their own call and are not (#17786).
 pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) -> bool {
     match &assertion.rendered_call {
-        Some(rendered) => rendered_call_is_jest_rejection(rendered),
+        Some(rendered) => {
+            rendered_call_is_jest_rejection(rendered)
+                // `expect(x).not.toBeTruthy()`, or a truthiness check read as `toBe`.
+                || assertion.matcher.starts_with("toBe") && rendered.starts_with("expect(...).")
+        }
         None => !is_execution_context_assertion_matcher(&assertion.matcher),
     }
 }
@@ -1843,6 +1847,10 @@ pub(crate) fn expect_assertion_from_expression(
         // synchronous throw form, and the packet projection cannot tell that
         // the test waits for a promise (#20219).
         Some(format!("await expect(...).rejects.{matcher}()"))
+    } else if negated && async_modifier.is_none() && matches!(matcher, "toBeTruthy" | "toBeFalsy") {
+        // `not` turns the answer around, and on a `boolean` function the
+        // answer is the whole value (`asked_answer`, #21991).
+        Some(format!("expect(...).not.{matcher}()"))
     } else {
         None
     };
@@ -4793,7 +4801,7 @@ pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Pa
     // Keep ordinary calls and local or member reads off the parser path.
     let actual = actual.trim();
     if !matches!(actual, "true" | "false" | "null")
-        && !actual.starts_with(['{', '[', '\'', '"', '+', '-', '.'])
+        && !actual.starts_with(['{', '[', '(', '\'', '"', '+', '-', '.'])
         && !actual.starts_with(|c: char| c.is_ascii_digit())
     {
         return false;
@@ -4808,9 +4816,31 @@ pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Pa
         };
         array.span.end as usize == text.len()
             && array.elements.len() == 2
-            && literal_container_array(&array)
+            && array.elements.iter().all(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|value| literal_container_value(value) || literal_sum(value, 0))
+            })
     })
     .unwrap_or(false)
+}
+
+/// `1 + 1` or `'a' + 'b'`: arithmetic over primitive literals only, so the value
+/// is fixed too (#20694). The depth limit keeps a very long chain off the stack.
+fn literal_sum(value: &Expression<'_>, depth: usize) -> bool {
+    match value.without_parentheses() {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::BinaryExpression(binary) => {
+            depth < 16
+                && binary.operator.is_arithmetic()
+                && literal_sum(&binary.left, depth + 1)
+                && literal_sum(&binary.right, depth + 1)
+        }
+        _ => false,
+    }
 }
 
 fn literal_container_array(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {
