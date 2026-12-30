@@ -189,7 +189,9 @@ fn a_test_that_reads_the_capacity_keeps_its_credit() -> Result<(), String> {
 
 #[test]
 fn a_vec_of_another_module_keeps_its_credit() -> Result<(), String> {
-    check("own-vec", "mod ring;\nuse ring::Vec;\n\n", OWN_VEC)
+    check("own-vec", "mod ring;\nuse ring::Vec;\n\n", OWN_VEC)?;
+    // The import names no `Vec`, so the workspace's files say what it takes.
+    check("glob-vec", "mod ring;\nuse ring::*;\n\n", OWN_VEC)
 }
 
 fn check(name: &str, types: &str, rows: &[Row]) -> Result<(), String> {

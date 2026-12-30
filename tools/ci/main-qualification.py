@@ -3,7 +3,7 @@
 This advisory reader accepts only G=M, the installed Actions producer, and its
 current complete attempt. The existing required Result owns applicability and
 proof aggregation. These checks bind that result to native facts and recognize
-the current hosted two-shard/docs layouts; they are not another proof planner.
+the current hosted parallel/packed two-partition and docs layouts; they are not another proof planner.
 """
 
 import argparse
@@ -24,9 +24,27 @@ WORKFLOW_PATH = ".github/workflows/routed-rust.yml"
 APP_ID = 15368
 RESULT = "Ripr Rust Small Result"
 GATES = "Ripr Rust Small on GitHub Hosted / Rust gates"
+# #20606: PR evidence left the gates job for its own job in the same workflow.
+EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
+EVIDENCE_STEP = "PR evidence"
 TESTS = "Ripr Rust Small tests on GitHub Hosted"
 SHARDS = {f"{TESTS} / Rust tests shard {i} of 2" for i in (1, 2)}
+PACKED = f"{TESTS} / Rust tests packed workspace"
+PACKED_STEPS = (
+    "Build the test binaries one memory-heavy crate at a time",
+    "Check covered-by with the prepared workspace binary",
+    "Upload the xtask binary",
+    "Check native queue group before required tests",
+    "Prepare packed partition receipts",
+    "Required Rust tests (concurrent native partitions)",
+    "Upload partition 1 results",
+    "Upload partition 2 results",
+    "Perl adapter library tests (lang-perl)",
+    "Strict Rust-only ripr library Clippy",
+)
 VERIFY = f"{TESTS} / Rust test shards verify"
+VERIFY_STEPS = ("Validate partition upload IDs", "Check the shards are a complete, disjoint, green cover",
+                "Upload combined test results", "Publish verified test receipt")
 DOCS = "Ripr Docs Gate"
 CORE = {"Detect Docs-Only Surface", "Admit PR Candidate", "vscode surface"}
 FAILURE_STOPS = {"Stop the merge group after a hosted gate failure", "Stop the merge group after a hosted test failure"}
@@ -224,6 +242,20 @@ def verify_check(check, job, run, sha):
             and check.get("conclusion") == job.get("conclusion"), "wrong_check_provenance")
 
 
+def require_ordered_steps(job, names):
+    steps = job.get("steps")
+    require(type(steps) is list and all(type(step) is dict for step in steps),
+            "missing_packed_producer_steps")
+    positions = []
+    for name in names:
+        matches = [(index, step) for index, step in enumerate(steps) if step.get("name") == name]
+        require(len(matches) == 1 and matches[0][1].get("status") == "completed"
+                and matches[0][1].get("conclusion") == "success",
+                "missing_or_failed_packed_producer_control")
+        positions.append(matches[0][0])
+    require(positions == sorted(positions), "misordered_packed_producer_controls")
+
+
 def judge(run, jobs, result):
     require(run.get("status") == "completed" and result.get("status") == "completed", "qualification_incomplete")
     if result.get("conclusion") in {"failure", "timed_out", "action_required", "startup_failure"}:
@@ -258,9 +290,23 @@ def judge(run, jobs, result):
     if jobs.get(DOCS, {}).get("conclusion") == "success":
         required = {DOCS}
         skipped = {"Ripr Rust Small on GitHub Hosted", TESTS}
+    elif PACKED in jobs:
+        require(not (SHARDS & jobs.keys()), "mixed_packed_and_parallel_layout")
+        require_ordered_steps(jobs[PACKED], PACKED_STEPS)
+        require_ordered_steps(jobs.get(VERIFY, {}), VERIFY_STEPS)
+        required = {GATES, VERIFY, PACKED}
+        skipped = {DOCS}
     else:
         required = {GATES, VERIFY, *SHARDS}
         skipped = {DOCS}
+    if GATES in required:
+        # Both test layouts share the gates lane (#19021 packed, two shards).
+        # A run without the evidence job is the earlier generation only when its
+        # gates job carries the green evidence step; otherwise the job is due.
+        inline = [step for step in jobs.get(GATES, {}).get("steps") or [] if step.get("name") == EVIDENCE_STEP]
+        if EVIDENCE in jobs or not legacy and [step.get("conclusion") for step in inline] != ["success"]:
+            require(not legacy and not inline, "mixed_evidence_generation")
+            required.add(EVIDENCE)
     # The routed workflow added both failure stops together. Green runs from
     # that generation include both skipped rows; earlier runs have neither.
     if not FAILURE_STOPS.isdisjoint(jobs):

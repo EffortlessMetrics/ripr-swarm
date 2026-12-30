@@ -239,15 +239,26 @@ fn imports_a_collection(source: &str) -> bool {
                 .and_then(|path| path.segment()?.name_ref())
                 .is_some_and(|name| COLLECTIONS.contains(&name.text()))
         })
-        .any(|leaf| {
-            let root = leaf
-                .syntax()
-                .ancestors()
-                .filter_map(ast::UseTree::cast)
-                .last()
-                .and_then(|root| root.path()?.first_segment()?.name_ref());
-            !root.is_some_and(|root| is_a_collection_crate(root.text()))
-        })
+        .any(|leaf| !comes_from_a_collection_crate(&leaf))
+}
+
+/// `use super::*;` in an inline module takes the names of the same file.
+fn names_its_own_file(leaf: &ast::UseTree) -> bool {
+    leaf.path()
+        .is_some_and(|path| path.syntax().text() == "super")
+        && leaf
+            .syntax()
+            .ancestors()
+            .any(|around| ast::Module::can_cast(around.kind()))
+}
+
+fn comes_from_a_collection_crate(leaf: &ast::UseTree) -> bool {
+    leaf.syntax()
+        .ancestors()
+        .filter_map(ast::UseTree::cast)
+        .last()
+        .and_then(|root| root.path()?.first_segment()?.name_ref())
+        .is_some_and(|root| is_a_collection_crate(root.text()))
 }
 
 /// Whether `source` declares a type of its own under one of these names, or
@@ -256,6 +267,26 @@ pub(in crate::analysis) fn declares_a_collection(source: &str) -> bool {
     if COLLECTIONS.iter().any(|name| source.contains(name)) && imports_a_collection(source) {
         return true;
     }
+    spells_a_collection_type(source)
+}
+
+/// Whether `source` takes every public name of some module but the standard
+/// ones (`use ring::*;`), and so may take a collection's name from it.
+pub(in crate::analysis) fn imports_every_name(source: &str) -> bool {
+    source.contains("::*")
+        && parse_clean_source_file_memoized(source).is_none_or(|parse| {
+            parse
+                .tree()
+                .syntax()
+                .descendants()
+                .filter_map(ast::UseTree::cast)
+                .filter(|leaf| leaf.star_token().is_some() && !names_its_own_file(leaf))
+                .any(|leaf| !comes_from_a_collection_crate(&leaf))
+        })
+}
+
+/// Whether `source` declares a type or an alias under one of these names.
+pub(in crate::analysis) fn spells_a_collection_type(source: &str) -> bool {
     let mut words = source
         .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
         .filter(|word| !word.is_empty());

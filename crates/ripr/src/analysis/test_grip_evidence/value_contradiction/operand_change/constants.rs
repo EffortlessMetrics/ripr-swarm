@@ -54,10 +54,12 @@ impl Constants {
             }
         }
         if let Some(parse) = parse_clean_source_file_memoized(&test.body) {
-            for (name, declared, value, _) in declared_once(parse.tree().syntax()) {
+            let body = parse.tree();
+            for (name, declared, value, item) in declared_once(body.syntax()) {
                 // The owner does not see the test's constant, so a name both
-                // use has two meanings.
-                if in_owner(&name) {
+                // use has two meanings. So has one read outside the block that
+                // declares it.
+                if in_owner(&name) || !every_use_sees(&item, &name, body.syntax()) {
                     read.0.remove(&name);
                 } else {
                     read.0.insert(name, (declared, value));
@@ -74,6 +76,17 @@ impl Reading<'_> {
         let (declared, value) = self.constants.0.get(name)?;
         declared.hold(self.eval(value, version, Scope::Owner(&BTreeMap::new()), depth + 1)?)
     }
+}
+
+/// Whether every mention of `name` in `root` is in the block that declares
+/// `item`.
+fn every_use_sees(item: &SyntaxNode, name: &str, root: &SyntaxNode) -> bool {
+    item.parent().is_some_and(|block| {
+        root.descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.text() == name)
+            .all(|token| block.text_range().contains_range(token.text_range()))
+    })
 }
 
 /// Each constant of `root` whose name nothing else in it declares or imports.

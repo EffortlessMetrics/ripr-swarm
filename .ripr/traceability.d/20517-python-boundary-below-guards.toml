@@ -1,0 +1,19 @@
+# Registers the #20517 boundary below earlier guards under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_boundary_input_that_passes_the_guards_above_is_credited",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_input_off_the_boundary_or_kept_from_it_is_a_named_gap",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_guard_the_reader_cannot_follow_keeps_the_rebound_answer",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::another_operand_or_an_equal_result_is_no_witness",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_operator_call_keeps_its_verdict_below_a_guard",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_edit_seen_away_from_the_boundary_counts_for_its_own_assertion",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_gap_message_is_true_of_the_calls_kept_from_the_comparison",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_guard_that_fills_in_the_value_keeps_the_verdict",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_call_no_exact_check_reads_is_no_witness_beside_an_unread_call",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_equal_call_that_both_comparisons_accept_is_no_witness",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_dotted_import_that_rebinds_a_parameter_places_no_call",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/after_guards.rs",
+]
