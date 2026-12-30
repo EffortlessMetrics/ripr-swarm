@@ -135,6 +135,26 @@ it("a", () => {
 "##,
         ),
         (
+            "object calls a helper same",
+            r##"const cap = (n: number, most: number) => {
+  return n < most ? n : most;
+};
+export const o = {
+  f(x: number) {
+    return @@;
+  },
+};
+"##,
+            "cap(x, 3)",
+            "cap(x, 4)",
+            r##"import { expect, it } from "vitest";
+import { o } from "./m";
+it("a", () => {
+  expect(o.f(1)).toBe(1);
+});
+"##,
+        ),
+        (
             "object arrow same",
             r##"export const o = {
   f: (x: number) => @@,
