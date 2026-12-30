@@ -342,6 +342,29 @@ const CALLERS: &[Caller] = &[
         "pub mod table;\n",
         "//- src/table.rs\npub const PAD: fn(u32) -> u32 = crate::owner_0;\n//- tests/u.rs\nuse app::table::PAD;\n#[test]\nfn u() { assert_eq!(PAD(3), 5); }\n",
     ),
+    // A format text captures the local that holds the result.
+    (
+        Apart,
+        "",
+        "//- tests/u.rs\nuse app::owner_0;\n#[test]\nfn u() {\n    let end = owner_0(3);\n    assert_eq!(format!(\"{end}\"), \"5\");\n}\n",
+    ),
+    // `cargo test` runs the example of a type.
+    (
+        Apart,
+        "pub mod guide;\n",
+        "//- src/guide.rs\n/// ```\n/// assert_eq!(app::owner_0(3), 5);\n/// ```\npub struct Guide;\n",
+    ),
+    (
+        Apart,
+        "pub mod guide;\n",
+        "//- src/guide.rs\n#[doc = \"```\\nassert_eq!(app::owner_0(3), 5);\\n```\"]\npub struct Guide;\n",
+    ),
+    // Nothing runs this one, and prose is no example.
+    (
+        Alike,
+        "pub mod guide;\n",
+        "//- src/guide.rs\n/// See `owner_0(3)`.\n/// ```text\n/// owner_0(3) is 5\n/// ```\npub struct Guide;\n",
+    ),
     // Nothing else runs the owner.
     (Alike, "", ""),
     // Another function has a test of its own.
