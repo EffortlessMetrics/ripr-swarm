@@ -485,8 +485,12 @@ pub(crate) fn probes_for_file_with_relations(
         .unwrap_or_default();
     let removed_use_lines = old_source.map(use_continuation_lines).unwrap_or_default();
     let removed_bounds = removed_type_bounds(reconstructed_old_index.as_ref(), old_source, changed);
-    let old_test_module_ranges = removed_bounds
-        .old_index
+    // Whether a removed line was test code is a question about the old file
+    // (#22044). A file only the lexical fallback could read answers nothing.
+    let old_roles = reconstructed_old_index.as_ref().filter(|old| {
+        find_file_facts(old, &changed.path).is_some_and(|facts| !facts.used_lexical_fallback)
+    });
+    let old_test_module_ranges = old_roles
         .map(|old| test_module_ranges_for(old, &changed.path))
         .unwrap_or_default();
     let added_bounds = if changed.removed_lines.is_empty() {
@@ -1306,6 +1310,19 @@ pub(crate) fn probes_for_file_with_relations(
 
     let represented_short_lines = represented_short_replacements(changed, &probes);
     let represented_value_lines = represented_value_replacements(changed, &probes);
+    // A line added in a test replaces no production line (#22044).
+    let added_test_lines = if changed.removed_lines.is_empty() {
+        BTreeSet::new()
+    } else {
+        changed
+            .added_lines
+            .iter()
+            .map(|added| added.new_side_line)
+            .filter(|line| {
+                changed_line_is_test_evidence(index, &changed.path, *line, &test_module_ranges)
+            })
+            .collect::<BTreeSet<_>>()
+    };
     for (removed_index, removed) in changed.removed_lines.iter().enumerate() {
         if crate::analysis::cancellation::checkpoint().is_err() {
             break;
@@ -1318,29 +1335,34 @@ pub(crate) fn probes_for_file_with_relations(
         {
             continue;
         }
-        // Local bound roles use reconstructed old syntax rather than candidate
-        // line coincidences. External file context retains the index composer
-        // authority used by the existing test-evidence exclusion.
-        // Other families keep their existing candidate-coordinate handling.
-        let is_test_evidence = if removed_bounds.lines[removed_index]
-            || removed_bounds.field_declarations[removed_index]
-        {
-            file_is_composed_test_evidence(index, &changed.path)
-                || removed_bounds.old_index.is_some_and(|old| {
-                    changed_line_is_test_evidence(
+        // Git places a deletion at a line of the new file, which can lie in a
+        // test added below it (#22044). External file context retains the
+        // index composer authority used by the test-evidence exclusion.
+        let is_test_evidence = match old_roles {
+            Some(old) => {
+                file_is_composed_test_evidence(index, &changed.path)
+                    || changed_line_is_test_evidence(
                         old,
                         &changed.path,
                         removed.line,
                         &old_test_module_ranges,
                     )
-                })
-        } else {
-            changed_line_is_test_evidence(
-                index,
-                &changed.path,
-                removed.new_side_line,
-                &test_module_ranges,
-            )
+            }
+            // Without the old file, a bound or a field stays production code.
+            None => {
+                let declaration = removed_bounds.lines[removed_index]
+                    || removed_bounds.field_declarations[removed_index];
+                if declaration {
+                    file_is_composed_test_evidence(index, &changed.path)
+                } else {
+                    changed_line_is_test_evidence(
+                        index,
+                        &changed.path,
+                        removed.new_side_line,
+                        &test_module_ranges,
+                    )
+                }
+            }
         };
         if is_test_evidence {
             continue;
@@ -1428,6 +1450,7 @@ pub(crate) fn probes_for_file_with_relations(
                 &family,
                 changed,
                 &added_static_only,
+                &added_test_lines,
                 &added_run_starts,
                 kept_end,
             ) || represented_short_lines.contains(&(removed.line, family.as_str())))
@@ -1452,7 +1475,13 @@ pub(crate) fn probes_for_file_with_relations(
                 continue;
             }
             if family == ProbeFamily::StaticUnknown
-                && has_adjacent_reordered_added_line(removed, changed, &added_run_starts, kept_end)
+                && has_adjacent_reordered_added_line(
+                    removed,
+                    changed,
+                    &added_test_lines,
+                    &added_run_starts,
+                    kept_end,
+                )
                 && probes
                     .iter()
                     .any(|seeded| seeded.probe.before.as_deref() == Some(text))
@@ -4002,13 +4031,16 @@ fn has_matching_added_line(
     removed_family: &ProbeFamily,
     changed: &ChangedFile,
     added_static_only: &[bool],
+    added_test_lines: &BTreeSet<usize>,
     added_run_starts: &std::collections::BTreeMap<usize, usize>,
     kept_end: Option<usize>,
 ) -> bool {
     let removed_tokens = extract_identifier_tokens(&removed_line.text);
     !removed_tokens.is_empty()
         && changed.added_lines.iter().enumerate().any(|(index, line)| {
-            if kept_end.is_some_and(|end| line.new_side_line > end) {
+            if kept_end.is_some_and(|end| line.new_side_line > end)
+                || added_test_lines.contains(&line.new_side_line)
+            {
                 return false;
             }
             let run_start = added_run_start(line.new_side_line, added_run_starts);
@@ -4106,6 +4138,7 @@ fn represented_short_replacements(
 fn has_adjacent_reordered_added_line(
     removed_line: &ChangedLine,
     changed: &ChangedFile,
+    added_test_lines: &BTreeSet<usize>,
     added_run_starts: &std::collections::BTreeMap<usize, usize>,
     kept_end: Option<usize>,
 ) -> bool {
@@ -4117,6 +4150,7 @@ fn has_adjacent_reordered_added_line(
         && changed.added_lines.iter().any(|line| {
             let run_start = added_run_start(line.new_side_line, added_run_starts);
             kept_end.is_none_or(|end| line.new_side_line <= end)
+                && !added_test_lines.contains(&line.new_side_line)
                 && (lines_are_adjacent(removed_line.new_side_line, line.new_side_line)
                     || lines_are_adjacent(removed_line.new_side_line, run_start))
                 && !has_unpaired_quote_literal(&line.text)
@@ -4610,6 +4644,9 @@ fn nearby_removed_line(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod removed_beside_test_tests;
 
 #[cfg(test)]
 mod source_currentness_tests;
