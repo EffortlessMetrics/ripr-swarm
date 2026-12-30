@@ -65,7 +65,7 @@ impl Carriers {
         if path_names(root, file, keyword) || package_marks(root, file) {
             return Self::all();
         }
-        let Ok(source) = std::fs::read_to_string(root.join(file)) else {
+        let Ok(source) = crate::analysis::committed_source::read_text_at(&root.join(file)) else {
             return Self::all();
         };
         let Ok(ast::Mod::Module(module)) = super::source_facts::parse_module_result(file, &source)
@@ -107,7 +107,7 @@ fn path_names(root: &Path, file: &Path, keyword: &str) -> bool {
 /// `pytestmark` reaches its tests.
 fn package_marks(root: &Path, file: &Path) -> bool {
     file.ancestors().skip(1).any(|dir| {
-        std::fs::read_to_string(root.join(dir).join("__init__.py"))
+        crate::analysis::committed_source::read_text_at(&root.join(dir).join("__init__.py"))
             .is_ok_and(|text| text.contains("pytestmark"))
     })
 }
@@ -675,7 +675,8 @@ impl<'a> Reader<'a> {
         depth: usize,
     ) -> Option<bool> {
         let (path, name) = (project_module(self.root, self.file, module)?, name?);
-        let Ok(source) = std::fs::read_to_string(self.root.join(&path)) else {
+        let Ok(source) = crate::analysis::committed_source::read_text_at(&self.root.join(&path))
+        else {
             return Some(true);
         };
         if !source.contains(name) && !source.contains("import *") {
@@ -726,7 +727,7 @@ pub(super) fn project_module(root: &Path, file: &Path, module: &str) -> Option<P
         candidates
             .into_iter()
             .skip(usize::from(name.is_empty()))
-            .find(|candidate| root.join(candidate).is_file())
+            .find(|candidate| crate::analysis::committed_source::is_file_at(&root.join(candidate)))
     };
     if dots > 0 {
         return file.ancestors().nth(dots).and_then(above);
