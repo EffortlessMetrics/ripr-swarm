@@ -202,14 +202,19 @@ impl SinkAlignment {
         let Some(oracle) = row.oracle.as_deref() else {
             return alignment;
         };
-        let Some(test) = prep.lookup.matching(row).find(|test| {
-            test.line == row.line
-                && super::test_activation::activation_control(test).is_none()
-                && (strong_test_imports_owner_from_module(&[row], &prep.lookup, owner)
-                    || strong_test_calls_free_function_owner(test, owner, oracle))
-        }) else {
+        if prep
+            .lookup
+            .matching(row)
+            .find(|test| {
+                test.line == row.line
+                    && super::test_activation::activation_control(test).is_none()
+                    && (strong_test_imports_owner_from_module(&[row], &prep.lookup, owner)
+                        || strong_test_calls_free_function_owner(test, owner, oracle))
+            })
+            .is_none()
+        {
             return alignment;
-        };
+        }
         Self {
             changed_sink: alignment.changed_sink,
             observed_sink: Some(oracle.to_string()),
