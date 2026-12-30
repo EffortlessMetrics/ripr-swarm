@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1878,9 +1879,15 @@ fn probe_git(
     }
 }
 
-/// The one branch search behind both the check-time refusal and doctor's
-/// recommended first command.
-fn base_branches(root: &Path, git_timeout: Option<Duration>, related_cap: usize) -> BaseBranches {
+/// Local and remote-tracking branch names offered for a base, excluding the
+/// checkout branch and sorted likeliest-first.
+struct BranchNameListing {
+    current: Vec<String>,
+    others: Vec<String>,
+    answered: bool,
+}
+
+fn list_branch_names(root: &Path, git_timeout: Option<Duration>) -> BranchNameListing {
     let answered = std::cell::Cell::new(true);
     let probe = |args: &[&str]| {
         let output = probe_git(root, args, git_timeout);
@@ -1957,6 +1964,49 @@ fn base_branches(root: &Path, git_timeout: Option<Duration>, related_cap: usize)
         }
     });
     let others = others.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    BranchNameListing {
+        current,
+        others,
+        answered: answered.get(),
+    }
+}
+
+/// Short branch names that collide with a local tag ref. Git reads a tag
+/// before a branch of the same spelling.
+fn tag_short_names(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Result<HashSet<String>, Unanswered> {
+    let output = probe_git(
+        root,
+        &["for-each-ref", "--format=%(refname)", "refs/tags"],
+        git_timeout,
+    )?;
+    if !output.status.success() {
+        return Ok(HashSet::new());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("refs/tags/").map(str::to_string))
+        .collect())
+}
+
+/// The one branch search behind both the check-time refusal and doctor's
+/// recommended first command.
+fn base_branches(root: &Path, git_timeout: Option<Duration>, related_cap: usize) -> BaseBranches {
+    let BranchNameListing {
+        current,
+        others,
+        answered,
+    } = list_branch_names(root, git_timeout);
+    let answered = std::cell::Cell::new(answered);
+    let probe = |args: &[&str]| {
+        let output = probe_git(root, args, git_timeout);
+        if output.is_err() {
+            answered.set(false);
+        }
+        output.ok()
+    };
     // `base...HEAD` needs a merge base, so only a branch that shares history
     // with HEAD is offered as a working `--base`. The probe is bounded; past
     // the cap, "no branch shares history" would be unproven, so it stays
@@ -2042,25 +2092,34 @@ fn base_branch_for_head(
     }
     // Every probed branch is a candidate: the refusal's short list is in ref
     // order, which would hide a closer branch behind older ones.
-    let branches = base_branches(root, git_timeout, MERGE_BASE_PROBE_CAP);
+    let tag_names = tag_short_names(root, git_timeout)?;
+    let branches = list_branch_names(root, git_timeout);
     if !branches.answered {
         return Err(Unanswered);
     }
     let mut closest: Option<(String, u64)> = None;
-    for name in branches.related {
+    for name in branches.others.into_iter().take(MERGE_BASE_PROBE_CAP) {
         // Git reads a short name as the tag before the branch, so a branch
         // that shares its name with a tag would be counted, and recommended,
         // as the tag's commit. Such a name is never offered.
         // Only tags are covered: a name shadowed by another `refs/` namespace
         // (`refs/notes/..`) is still read by its short spelling.
-        let tag = format!("refs/tags/{name}");
-        if git_line(&["show-ref", "--verify", "--quiet", &tag])?.is_some() {
+        if tag_names.contains(&name) {
             continue;
         }
-        if let Some(commits) = commits_lacking(&name)?
-            && closest.as_ref().is_none_or(|(_, best)| commits < *best)
-        {
+        if git_line(&["merge-base", &name, "HEAD"])?.is_none() {
+            continue;
+        }
+        let Some(commits) = commits_lacking(&name)? else {
+            continue;
+        };
+        if closest.as_ref().is_none_or(|(_, best)| commits < *best) {
             closest = Some((name, commits));
+            // One commit is the minimum positive distance; no later branch can
+            // improve it, and an equal distance keeps the earlier candidate.
+            if commits == 1 {
+                break;
+            }
         }
     }
     Ok(closest)
@@ -2151,7 +2210,7 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
         related,
         unrelated,
         all_checked,
-        answered: _,
+        answered,
     } = base_branches(root, git_timeout, REFUSAL_BRANCH_CAP);
     let listed = |names: &[String]| {
         names
@@ -2161,38 +2220,42 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let branch_context = match (related.first(), unrelated.is_empty(), current.first()) {
-        (Some(first), _, _) => format!(
-            " Other branches here: {}; for example `--base {first}`.",
-            listed(&related)
-        ),
-        (None, false, _) if all_checked => {
-            let parent_recovery = if head_parent_commit_resolves(root, git_timeout) {
-                ", or use `--base HEAD~1` for the last commit"
-            } else {
-                ""
-            };
-            format!(
-                " No other branch here shares history with HEAD ({}), so none can be a base; \
+    let branch_context = if !answered {
+        String::new()
+    } else {
+        match (related.first(), unrelated.is_empty(), current.first()) {
+            (Some(first), _, _) => format!(
+                " Other branches here: {}; for example `--base {first}`.",
+                listed(&related)
+            ),
+            (None, false, _) if all_checked => {
+                let parent_recovery = if head_parent_commit_resolves(root, git_timeout) {
+                    ", or use `--base HEAD~1` for the last commit"
+                } else {
+                    ""
+                };
+                format!(
+                    " No other branch here shares history with HEAD ({}), so none can be a base; \
                  fetch the branch this work started from{parent_recovery}.",
-                listed(&unrelated)
-            )
-        }
-        (None, true, Some(only)) => {
-            if head_parent_commit_resolves(root, git_timeout) {
-                format!(
-                    " `{only}` is the only branch, so there is no separate base to compare; use \
-                     `--base HEAD~1` for the last commit or `--base HEAD --worktree` for \
-                     uncommitted edits."
-                )
-            } else {
-                format!(
-                    " `{only}` is the only branch, so there is no separate base to compare; use \
-                     `--base HEAD --worktree` for uncommitted edits."
+                    listed(&unrelated)
                 )
             }
+            (None, true, Some(only)) => {
+                if head_parent_commit_resolves(root, git_timeout) {
+                    format!(
+                        " `{only}` is the only branch, so there is no separate base to compare; use \
+                     `--base HEAD~1` for the last commit or `--base HEAD --worktree` for \
+                     uncommitted edits."
+                    )
+                } else {
+                    format!(
+                        " `{only}` is the only branch, so there is no separate base to compare; use \
+                     `--base HEAD --worktree` for uncommitted edits."
+                    )
+                }
+            }
+            (None, false, _) | (None, true, None) => String::new(),
         }
-        (None, false, _) | (None, true, None) => String::new(),
     };
     let set_head_note = if origin_lacks_head_pointer(root, git_timeout) {
         " `git fetch origin` followed by `git remote set-head origin --auto` records the \
