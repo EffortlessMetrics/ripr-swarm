@@ -1185,6 +1185,15 @@ reason = "#1604 in-progress review-comments receipt checkpoint (open phase and m
 covered_by = ["cargo test -p ripr --lib app::review_comments_receipt::tests", "cargo test -p xtask --bin xtask reports::review_comments", "cargo xtask check-file-policy"]
 
 [[allow]]
+glob = "crates/ripr/tests/data/typescript_new_default_mock.json"
+kind = "typescript_new_default_mock_rows"
+owner = "analysis/typescript"
+surface = "fixtures"
+classification = "fixture"
+reason = "RIPR-SPEC-0247 rule 7 source, test and expected-credit rows read by the integration test."
+covered_by = ["cargo test -p ripr --test typescript_new_default_mock", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "crates/ripr/tests/data/uncertain-delivery/receipt.json"
 kind = "assertion_helper_fixture"
 owner = "analysis/test-helpers"
@@ -1608,6 +1617,24 @@ surface = "repo"
 classification = "tooling"
 reason = "Unit tests for the bounded TypeScript calibration runner helpers (#12901): timeout and UTF-8 handling, verdict parsing, executable and scratch path resolution, and subject copying; stdlib only."
 covered_by = ["python benchmarks/mutation_spot_check/test_run_typescript_calibration.py", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "tools/ci/packed-nextest.py"
+kind = "packed_test_runner"
+owner = "ci/rust-test-shards"
+surface = "ci"
+classification = "tooling"
+reason = "#8194: capture the exact Nextest producer graph and executable inputs, verify them before each same-run partition reader, and emit its actual command for the Rust aggregate verifier."
+covered_by = ["python3 tools/ci/test_shard_verifier_artifact.py", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "tools/ci/run-packed-partitions.sh"
+kind = "packed_test_runner"
+owner = "ci/rust-test-shards"
+surface = "ci"
+classification = "tooling"
+reason = "#8194: run both native Nextest partitions in the prepared hosted Bash environment and retain per-partition receipts and exit statuses."
+covered_by = ["python3 tools/ci/test_shard_verifier_artifact.py", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "tools/ci/shard-verifier-artifact.py"

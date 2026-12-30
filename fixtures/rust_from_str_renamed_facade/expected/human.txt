@@ -1,0 +1,58 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_from_str_renamed_facade/input
+
+Summary: 2 changed behaviors checked on 1 candidate line: 2 unclear
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 3 changed files, 1 changed line
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: ripr cannot tell from reading the code whether tests would notice this
+  Next step: Open the related test, check whether it reaches the changed code, and inspect other
+    existing tests. Trace their inputs through the local or computed operand (including default and
+    empty cases) to see which match arm each input selects, then name an input that would select the
+    changed arm. ripr.toml does not support fixture/builder value mappings. Add or tighten a test
+    only if this finds a gap; compare old and new code with the project's configured test runner
+    (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+  File: ./src/unit.rs:9
+  Static exposure: unknown (severity: note, confidence 0.43)
+  Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
+  Gap ID (for scripts): gap:rust:src/unit.rs:impl FromStr for Unit::from_str:match_arm:match_arm:lit6d
+  Changed behavior: "m" => Ok(Self::Mega)
+  Missing check (1 of 3): No reachable tests were found, so infection cannot be established
+  Evidence: reach weak · infection unknown · propagation yes · observation no · assertion no
+    - reach weak: No test is seen calling from_str; a trait method can run through formatting, operators or generic code
+    - propagation yes: Changed behavior appears to influence match arm result: Ok(Self::Mega)
+    - 3 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_from_str_renamed_facade/input --diff <cwd>/fixtures/rust_from_str_renamed_facade/diff.patch --mode fast probe:src_unit.rs:match_arm:cf3fc11a
+  ripr context --root <cwd>/fixtures/rust_from_str_renamed_facade/input --diff <cwd>/fixtures/rust_from_str_renamed_facade/diff.patch --mode fast --at probe:src_unit.rs:match_arm:cf3fc11a
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins which match arm runs; safe test target; new test proposal blocked: no governed inline cfg-test module exists in the owner file; follow the Next step above, then rerun `ripr check`
+If no existing test covers it, start one:
+  ripr agent stub --root <cwd>/fixtures/rust_from_str_renamed_facade/input --at src/unit.rs:9 --kind match_arm
+
+Hidden:
+  1 lower-priority finding(s) omitted from default human output.
+  Not listed: 1 ripr could not judge
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
+
+Note: ripr could not classify any of the 2 changed expression(s) in this diff well enough to
+  establish a static test path. Scope analyzed: 1 changed Rust file(s), 2 changed expression(s), and
+  0 statically linked related test(s). This is not a coverage assessment. A test may already
+  exercise these changes through macros, helper-call chains, or integration tests that ripr's static
+  model does not yet trace; if none does, add co-located tests that observe the changed behavior.
