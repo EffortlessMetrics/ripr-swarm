@@ -6,7 +6,7 @@ use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence};
 use crate::analysis::{ClassifiedSeam, RepoSeam};
 use crate::config::{ConfigSeverity, RiprConfig};
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -309,6 +309,15 @@ pub(crate) struct AgentBriefSelection<'a> {
     /// these seams and found a discriminating test, so a baseline gap whose
     /// seam is now among them was resolved, not dropped unread (#18050).
     pub(crate) omitted_strongly_gripped: usize,
+    /// How many of the other policy omissions each owner function holds:
+    /// everything in `omitted_by_policy` except the strongly gripped part.
+    /// ripr did not judge these seams a tested or listed gap, so a baseline
+    /// entry in one of these functions may be among them, and an entry in any
+    /// other function is not (#21190).
+    pub(crate) omitted_unresolved_owners: BTreeMap<String, usize>,
+    /// The functions among `omitted_unresolved_owners` the base may not have.
+    /// The code of a gap elsewhere may have moved there (#21190).
+    pub(crate) omitted_unresolved_new_owners: BTreeSet<String>,
     /// The gap-class seams among `omitted_by_policy` that sit on a changed
     /// line or in a changed owner and were withheld as static limitations,
     /// itemized so PR guidance discloses each one by name (#13892).
@@ -383,11 +392,15 @@ impl AgentBriefSelection<'_> {
     }
 }
 
-/// Reason PR guidance names for an [`AgentBriefWithheldChangedGap`].
+/// Reason PR guidance names for an [`AgentBriefWithheldChangedGap`] ripr could
+/// not judge.
 pub(crate) const WITHHELD_CHANGED_GAP_REASON: &str = "static_limitation";
+/// Reason for one that severity settings switched off (#21216).
+pub(crate) const SEVERITY_OFF_CHANGED_GAP_REASON: &str = "severity_off";
 
 /// A gap-class seam on a changed line or in a changed owner that selection
-/// withheld as a static limitation (#13892).
+/// withheld as a static limitation (#13892) or because severity settings
+/// switched its class off (#21216).
 ///
 /// `ripr check` can still list the changed behavior (for example an owner no
 /// test calls whose boundary operand is computed), so PR guidance must not
@@ -405,6 +418,7 @@ pub(crate) struct AgentBriefWithheldChangedGap {
     /// vocabulary the gate's policy eligibility reads. User-facing text maps
     /// it to exposure words through `gap_vocabulary::present_exposure_class`.
     pub(crate) class: String,
+    pub(crate) reason: &'static str,
     pub(crate) message: String,
 }
 
@@ -421,7 +435,35 @@ impl AgentBriefWithheldChangedGap {
         if !on_changed_line && matching_changed_owner(&entry.seam, working_set).is_none() {
             return None;
         }
+        let gap = |class: SeamGripClass, reason, message| Self {
+            on_changed_line,
+            owner: entry.seam.owner().to_string(),
+            seam_id: entry.seam.id().as_str().to_string(),
+            file: entry.seam.file().to_path_buf(),
+            line: entry.seam.display_line(),
+            class: class.as_str().to_string(),
+            reason,
+            message,
+        };
         let class = match omission {
+            // Only a class that names a gap. `strongly_gripped` is off by
+            // default, and a class ripr could not judge names no gap.
+            AgentBriefOmission::ConfiguredOff(class)
+                if class.is_headline_eligible() && !class.is_static_limitation() =>
+            {
+                return Some(gap(
+                    class,
+                    SEVERITY_OFF_CHANGED_GAP_REASON,
+                    format!(
+                        "Changed {} seam in {} is not reported because severity settings in \
+                         ripr.toml switch {} seams off here. The gap is still there; a review \
+                         can show it again once the setting is removed.",
+                        crate::output::gap_vocabulary::present_exposure_class(class.as_str()),
+                        entry.seam.owner(),
+                        class.as_str()
+                    ),
+                ));
+            }
             AgentBriefOmission::EvidenceLimited(class)
             | AgentBriefOmission::PanicOutcomeUnresolved(class)
             | AgentBriefOmission::FrameworkOracleUnresolved(class) => class,
@@ -439,21 +481,17 @@ impl AgentBriefWithheldChangedGap {
         } else {
             categories.join(", ")
         };
-        Some(Self {
-            on_changed_line,
-            owner: entry.seam.owner().to_string(),
-            seam_id: entry.seam.id().as_str().to_string(),
-            file: entry.seam.file().to_path_buf(),
-            line: entry.seam.display_line(),
-            class: class.as_str().to_string(),
-            message: format!(
+        Some(gap(
+            class,
+            WITHHELD_CHANGED_GAP_REASON,
+            format!(
                 "Changed {} seam in {} is withheld from repair guidance as a static \
                  limitation ({categories}). Its absence from comments is not evidence the gap \
                  is resolved; `ripr check` can still list this changed behavior.",
                 crate::output::gap_vocabulary::present_exposure_class(class.as_str()),
                 entry.seam.owner()
             ),
-        })
+        ))
     }
 }
 
@@ -575,6 +613,8 @@ pub(crate) fn select_agent_brief_seams<'a>(
         ),
         omitted_static_limited: direct.omitted_static_limited,
         omitted_strongly_gripped: direct.omitted_strongly_gripped,
+        omitted_unresolved_new_owners: new_owners(working_set, &direct.omitted_unresolved_owners),
+        omitted_unresolved_owners: direct.omitted_unresolved_owners,
     }
 }
 
@@ -702,6 +742,7 @@ struct AgentBriefCandidateSelection<'a> {
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
     omitted_static_limited: usize,
     omitted_strongly_gripped: usize,
+    omitted_unresolved_owners: BTreeMap<String, usize>,
     /// Normalized file and line of each static-limited omission.
     unjudged_lines: BTreeSet<(String, usize)>,
 }
@@ -720,6 +761,7 @@ fn direct_candidates<'a>(
             withheld_changed_gaps: Vec::new(),
             omitted_static_limited: 0,
             omitted_strongly_gripped: 0,
+            omitted_unresolved_owners: BTreeMap::new(),
             unjudged_lines: BTreeSet::new(),
         };
     }
@@ -731,6 +773,7 @@ fn direct_candidates<'a>(
     let mut withheld_changed_gaps = Vec::new();
     let mut omitted_static_limited = 0usize;
     let mut omitted_strongly_gripped = 0usize;
+    let mut omitted_unresolved_owners = BTreeMap::new();
     let mut unjudged_lines = BTreeSet::new();
     let mut more_omissions: Vec<(AgentBriefOmission, usize)> = Vec::new();
     let mut named_groups: Vec<(AgentBriefOmission, String)> = Vec::new();
@@ -752,6 +795,7 @@ fn direct_candidates<'a>(
                 unjudged_lines.insert(seam_line_key(&entry.seam));
             }
             omitted_strongly_gripped += usize::from(omission.is_strongly_gripped());
+            count_unresolved_owner(&mut omitted_unresolved_owners, entry, omission);
             // A large diff can match thousands of hidden seams; name
             // the first few and count the rest per reason.
             if named_omissions < AGENT_BRIEF_MAX_NAMED_OMISSIONS {
@@ -793,6 +837,43 @@ fn direct_candidates<'a>(
         omitted_static_limited,
         omitted_strongly_gripped,
         unjudged_lines,
+        omitted_unresolved_owners,
+    }
+}
+
+/// The `owners` whose `fn` line the diff added: a new, renamed or moved
+/// function. All of them when owner spans were not resolved.
+fn new_owners(
+    working_set: &AgentBriefResolvedWorkingSet,
+    owners: &BTreeMap<String, usize>,
+) -> BTreeSet<String> {
+    let attributed = working_set.edited_function_headers.is_some();
+    let added = working_set
+        .enclosing_owners
+        .iter()
+        .filter(|owner| {
+            owner
+                .owner_lines
+                .is_none_or(|(start, _)| start == owner.line)
+        })
+        .map(|owner| owner.owner.as_str())
+        .collect::<BTreeSet<_>>();
+    owners
+        .keys()
+        .filter(|owner| !attributed || added.contains(owner.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Counts a policy omission under its owner function, unless the seam was
+/// evaluated and found strongly gripped.
+fn count_unresolved_owner(
+    owners: &mut BTreeMap<String, usize>,
+    entry: &ClassifiedSeam,
+    omission: AgentBriefOmission,
+) {
+    if !omission.is_strongly_gripped() {
+        *owners.entry(entry.seam.owner().to_string()).or_default() += 1;
     }
 }
 

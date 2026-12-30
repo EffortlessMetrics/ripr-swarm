@@ -260,6 +260,7 @@ pub(super) fn reviewer_may_believe(report: &TargetedTestOutcomeReport) -> Vec<St
     // #6031: the snapshot pair's head provenance belongs in the receipt, not
     // only on stderr. State exactly what the heads can and cannot confirm.
     items.push(report.heads.disclosure());
+    items.extend(report.release_change.clone());
     let has_focused_proof_signal = report
         .moved
         .iter()

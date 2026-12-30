@@ -1,0 +1,20 @@
+# The first run on a large repository repeats fewer readings (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/syntax/owner_pin/scan_per_name_work_tests.rs::a_file_is_scanned_once_for_all_names",
+  "crates/ripr/src/analysis/syntax/owner_pin/scan_per_name_work_tests.rs::a_per_name_scan_repeats_the_sites_of_the_scan_for_all_names",
+  "crates/ripr/src/analysis/classify/owner_pin/tests.rs::an_unaliased_type_name_is_settled_without_reading_every_file_for_it",
+  "crates/ripr/src/analysis/classify/owner_pin/tests.rs::names_after_type_or_as_are_scanned_in_line_on_a_classify_worker",
+  "crates/ripr/src/analysis/classify/implicit_call/tests.rs::only_files_that_spell_the_trait_are_read_for_its_declarations",
+  "crates/ripr/src/analysis/language/rust/tests.rs::changed_files_are_read_ahead_only_when_there_are_several",
+  "crates/ripr/src/analysis/language/typescript/identifier_write_scale_tests.rs::a_file_is_scanned_for_writes_as_often_with_many_methods_as_with_few",
+  "crates/ripr/src/analysis/language/typescript/identifier_write_scale_tests.rs::kept_written_names_answer_for_their_own_text",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/implicit_call.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
+]

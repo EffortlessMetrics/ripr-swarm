@@ -1,0 +1,18 @@
+{
+  "kind": "python_changed_length_input_expected_test_projection",
+  "summary": { "findings": 2 },
+  "findings": [
+    {
+      "id": "slice_to_list",
+      "classification": "weakly_exposed",
+      "probe": { "family": "predicate", "line": 3 },
+      "missing_discriminators": []
+    },
+    {
+      "id": "changed_none_fill",
+      "classification": "weakly_exposed",
+      "probe": { "family": "predicate", "line": 4 },
+      "missing_discriminators": []
+    }
+  ]
+}
