@@ -1,0 +1,20 @@
+diff --git a/src/options.ts b/src/options.ts
+index 6a0044c2a4..4404af97b3 100644
+--- a/src/options.ts
++++ b/src/options.ts
+@@ -6,12 +6,11 @@ export interface Options {
+ 
+ export const defaults: Omit<
+     Required<Options>,
+-    'key'
++    'key' | 'maxWait'
+ > = {
+-    wait: 1,
+-    maxWait: 0,
++    wait: 2,
+ };
+ 
+ export function remaining(options: Options, now: number): number {
+-    return Math.max(options.wait - now, 0);
++    return Math.max(options.wait - now, 1);
+ }

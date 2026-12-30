@@ -70,7 +70,8 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// `commonjs_whole_function` (#19408). `25`: module entries carry
 /// `object_property` (#18333). `26` is reserved by #18729.
 /// `27`: closure entries identify a factory that receives the
-/// changed owner as a bare argument (#18334). `28` is reserved by #18441.
+/// changed owner as a bare argument (#18334). `28`: that entry also names
+/// the decorating wrapper and the source of a decorated matcher's symbol key.
 /// `29`: test facts record Effect harness execution provenance, active
 /// unmodeled Effect registrations retain unresolved execution, and Layer
 /// suites grant execution only through a trusted empty provider.
@@ -508,7 +509,7 @@ impl TypeScriptFileFactStore {
                 Err(current) => remaining = current,
             }
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create typescript file fact cache dir failed: {err}"))?;
         crate::atomic_file::write_cache(
             &self.dir.join(key.filename()),

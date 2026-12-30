@@ -24,6 +24,7 @@ use crate::output::json::escape as json_escape;
 use crate::output::json::escape_into as json_escape_into;
 use crate::output::markdown::{code_span, inline_prose_literal, table_cell_text};
 use crate::output::path::{display_path, prose_path_text};
+use crate::output::suppressions::RepoSuppressedSeams;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -560,19 +561,20 @@ const SEAM_SEPARATOR_BYTES: usize = 2;
 /// a higher-priority one could not use. The kept seams are still written in
 /// inventory order. `None` when there is no budget or every entry fits: the
 /// document is then unchanged.
-pub(crate) fn bound_repo_exposure_seams(
+pub(crate) fn bound_repo_exposure_seams<'g>(
     classified: &[ClassifiedSeam],
     budget: Option<(usize, SeamLimitSource)>,
     keep: impl Fn(&ClassifiedSeam) -> bool,
     ranked: &[&ClassifiedSeam],
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: impl Into<crate::output::evidence_record::RepairStartVeto<'g>>,
 ) -> Option<RepoExposureByteBound> {
+    let repair_start_gate = repair_start_gate.into();
     let (budget, source) = budget?;
     let canonical_gaps = canonical_gap_identities(classified);
     let sizes: Vec<usize> = classified
         .iter()
         .map(|entry| {
-            render_seam_json(entry, &canonical_gaps, repair_start_config)
+            render_seam_json(entry, &canonical_gaps, repair_start_gate)
                 .0
                 .len()
         })
@@ -715,7 +717,7 @@ pub(crate) fn render_repo_exposure_json_with_limit(
     clippy::too_many_arguments,
     reason = "mirrors the streaming writer's disclosures one for one; bundling them would hide which authority supplies each"
 )]
-pub(crate) fn render_repo_exposure_json_bounded(
+pub(crate) fn render_repo_exposure_json_bounded<'g>(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,
     ts_guidance: Option<&TsFullRepoGuidance>,
@@ -723,8 +725,9 @@ pub(crate) fn render_repo_exposure_json_bounded(
     generated_skip: Option<&GeneratedRustSkip>,
     byte_bound: Option<&RepoExposureByteBound>,
     evidence_limitations: &[AnalysisLimitation],
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: impl Into<crate::output::evidence_record::RepairStartVeto<'g>>,
 ) -> String {
+    let repair_start_gate = repair_start_gate.into();
     let mut bytes = Vec::new();
     if write_repo_exposure_json(
         classified,
@@ -734,7 +737,7 @@ pub(crate) fn render_repo_exposure_json_bounded(
         generated_skip,
         byte_bound,
         evidence_limitations,
-        repair_start_config,
+        repair_start_gate,
         &mut bytes,
     )
     .is_err()
@@ -765,10 +768,10 @@ fn write_repo_exposure_json<W: io::Write>(
     generated_skip: Option<&GeneratedRustSkip>,
     byte_bound: Option<&RepoExposureByteBound>,
     evidence_limitations: &[AnalysisLimitation],
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
     out: &mut W,
 ) -> io::Result<()> {
-    let mut seams = SeamJsons::new(classified, 0, repair_start_config);
+    let mut seams = SeamJsons::new(classified, 0, repair_start_gate);
     if let Some(bound) = byte_bound {
         seams.restrict_to(&bound.kept);
     }
@@ -814,7 +817,7 @@ pub(crate) fn write_repo_exposure_json_with_context<W: io::Write>(
     let seams = SeamJsons::new(
         classified,
         PRERENDERED_SEAM_JSON_BUDGET_BYTES,
-        context.repair_start_config.as_ref(),
+        context.repair_start_gate(),
     );
     let source_subject_started = Instant::now();
     let mut source_subject = repo_exposure_source_subject(&seams, &context.root);
@@ -937,7 +940,7 @@ struct SeamJsons<'a> {
     classified: &'a [ClassifiedSeam],
     /// The run's configuration for the records' repair-start policy
     /// (#19062); `None` withholds nothing.
-    repair_start_config: Option<&'a crate::config::RiprConfig>,
+    repair_start_gate: crate::output::evidence_record::RepairStartVeto<'a>,
     canonical_gaps: BTreeMap<crate::analysis::seams::SeamId, CanonicalGapIdentity>,
     /// Indices into `classified` of the entries this document carries: all of
     /// them, or the subset a byte bound kept (#12108). Prerendering runs only
@@ -954,7 +957,7 @@ impl<'a> SeamJsons<'a> {
     fn new(
         classified: &'a [ClassifiedSeam],
         budget_bytes: usize,
-        repair_start_config: Option<&'a crate::config::RiprConfig>,
+        repair_start_gate: crate::output::evidence_record::RepairStartVeto<'a>,
     ) -> Self {
         let gaps_started = Instant::now();
         let canonical_gaps = canonical_gap_identities(classified);
@@ -967,7 +970,7 @@ impl<'a> SeamJsons<'a> {
         let prerender_started = Instant::now();
         for entry in classified.iter().take_while(|_| budget_bytes > 0) {
             let (seam_json, named_files) =
-                render_seam_json(entry, &canonical_gaps, repair_start_config);
+                render_seam_json(entry, &canonical_gaps, repair_start_gate);
             total = total.saturating_add(seam_json.len());
             if total > budget_bytes {
                 break;
@@ -982,7 +985,7 @@ impl<'a> SeamJsons<'a> {
         );
         Self {
             classified,
-            repair_start_config,
+            repair_start_gate,
             canonical_gaps,
             order: (0..classified.len()).collect(),
             prefix,
@@ -1007,7 +1010,7 @@ impl<'a> SeamJsons<'a> {
                 &render_seam_json(
                     &self.classified[self.order[pos]],
                     &self.canonical_gaps,
-                    self.repair_start_config,
+                    self.repair_start_gate,
                 )
                 .0,
             ),
@@ -1076,7 +1079,7 @@ fn collect_classified_named_files(
 fn render_seam_json(
     entry: &ClassifiedSeam,
     canonical_gaps: &BTreeMap<crate::analysis::seams::SeamId, CanonicalGapIdentity>,
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
 ) -> (String, BTreeSet<String>) {
     // A rendered seam averages ~12KB on the reference workload; 8KB costs
     // at most one regrowth while never over-reserving into the kept prefix
@@ -1087,7 +1090,7 @@ fn render_seam_json(
         &mut seam_json,
         entry,
         canonical_gaps.get(entry.seam.id()),
-        repair_start_config,
+        repair_start_gate,
         &mut named_files,
     );
     (seam_json, named_files)
@@ -1582,7 +1585,7 @@ pub(crate) fn render_summary_refusal_json(
 ) -> String {
     // The empty-inventory summary supplies every aggregate, breakdown and
     // limit field at zero, so the refused document keeps the normal shape.
-    let mut value = repo_exposure_summary_json_value(&[], None, root, base, mode);
+    let mut value = repo_exposure_summary_json_value(&[], None, root, base, mode, &BTreeSet::new());
     if let Some(object) = value.as_object_mut() {
         object.insert("run_status".to_string(), json!("refused"));
         object.insert(
@@ -1623,13 +1626,16 @@ pub(crate) fn render_repo_exposure_summary_json(
         base,
         mode,
         RepoOwnerOptOuts::default(),
+        &RepoSuppressedSeams::default(),
     )
 }
 
 /// [`render_repo_exposure_summary_json`] for an inventory that already
 /// withheld the seams of opted-out owners (#14139): the counts exclude them
 /// and a top-level `owner_opt_outs` member discloses how many, only when any
-/// were withheld.
+/// were withheld. A gap whose every actionable seam is in `suppressed` counts
+/// as suppressed, as in the repo badge (#20382), and a top-level `warnings`
+/// member names the entries that could not be applied.
 pub(crate) fn render_repo_exposure_summary_json_with_owner_opt_outs(
     classified: &[ClassifiedSeam],
     limit_info: Option<&SeamLimitInfo>,
@@ -1637,8 +1643,19 @@ pub(crate) fn render_repo_exposure_summary_json_with_owner_opt_outs(
     base: Option<&str>,
     mode: &str,
     owner_opt_outs: RepoOwnerOptOuts,
+    suppressed: &RepoSuppressedSeams,
 ) -> String {
-    let mut value = repo_exposure_summary_json_value(classified, limit_info, root, base, mode);
+    let mut value = repo_exposure_summary_json_value(
+        classified,
+        limit_info,
+        root,
+        base,
+        mode,
+        &suppressed.seams,
+    );
+    if let (false, Some(object)) = (suppressed.warnings.is_empty(), value.as_object_mut()) {
+        object.insert("warnings".to_string(), json!(suppressed.warnings));
+    }
     if let (Some(disclosure), Some(object)) = (
         repo_owner_opt_outs_json(&owner_opt_outs),
         value.as_object_mut(),
@@ -1660,11 +1677,13 @@ fn repo_exposure_summary_json_value(
     root: &Path,
     base: Option<&str>,
     mode: &str,
+    suppressed_seams: &BTreeSet<String>,
 ) -> Value {
     let metrics = ExposureMetrics::from(classified.iter());
     let canonical_gaps = canonical_gap_identities(classified);
     let mut canonical_gap_ids = BTreeSet::<String>::new();
     let mut actionable_gap_ids = BTreeSet::<String>::new();
+    let mut suppressed_gap_ids = BTreeSet::<String>::new();
     let mut raw_actionable_seam_records = 0usize;
 
     let mut actionability_counts = BTreeMap::<String, usize>::new();
@@ -1679,9 +1698,6 @@ fn repo_exposure_summary_json_value(
         increment(&mut file_summary.grip_class_counts, entry.class.as_str());
         if entry.class.is_headline_eligible() {
             file_summary.headline_eligible_seams += 1;
-        }
-        if entry.class == SeamGripClass::Suppressed {
-            file_summary.suppressed_exposure_gaps += 1;
         }
 
         let canonical_gap = canonical_gaps.get(entry.seam.id());
@@ -1700,6 +1716,11 @@ fn repo_exposure_summary_json_value(
             && is_summary_actionable_canonical_item(&record.canonical_item)
         {
             raw_actionable_seam_records += 1;
+            if suppressed_seams.contains(entry.seam.id().as_str()) {
+                suppressed_gap_ids.insert(gap_id.clone());
+                file_summary.suppressed_gap_ids.insert(gap_id.clone());
+                continue;
+            }
             if actionable_gap_ids.insert(gap_id.clone()) {
                 increment(
                     &mut actionability_counts,
@@ -1737,7 +1758,7 @@ fn repo_exposure_summary_json_value(
                 "headline_eligible_seams": summary.headline_eligible_seams,
                 "canonical_gap_records": summary.canonical_gap_ids.len(),
                 "unsuppressed_exposure_gaps": summary.actionable_gap_ids.len(),
-                "suppressed_exposure_gaps": summary.suppressed_exposure_gaps,
+                "suppressed_exposure_gaps": summary.suppressed_gap_ids.difference(&summary.actionable_gap_ids).count(),
                 "reason_breakdown": {
                     "actionability": summary.actionability_counts,
                     "grip_class": summary.grip_class_counts,
@@ -1786,7 +1807,7 @@ fn repo_exposure_summary_json_value(
             "canonical_gap_records": canonical_gap_ids.len(),
             "raw_actionable_seam_records": raw_actionable_seam_records,
             "unsuppressed_exposure_gaps": actionable_gap_ids.len(),
-            "suppressed_exposure_gaps": metrics.count_for(SeamGripClass::Suppressed),
+            "suppressed_exposure_gaps": suppressed_gap_ids.difference(&actionable_gap_ids).count(),
             "grip_class": grip_class_counts.clone(),
         },
         "reason_breakdown": {
@@ -1838,7 +1859,7 @@ fn is_summary_actionable_canonical_item(
 struct FileExposureSummary {
     raw_seams: usize,
     headline_eligible_seams: usize,
-    suppressed_exposure_gaps: usize,
+    suppressed_gap_ids: BTreeSet<String>,
     canonical_gap_ids: BTreeSet<String>,
     actionable_gap_ids: BTreeSet<String>,
     actionability_counts: BTreeMap<String, usize>,
@@ -1860,7 +1881,7 @@ fn push_classified_json(
     out: &mut String,
     entry: &ClassifiedSeam,
     canonical_gap: Option<&CanonicalGapIdentity>,
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
     named_files: &mut BTreeSet<String>,
 ) {
     let seam = &entry.seam;
@@ -2014,8 +2035,8 @@ fn push_classified_json(
         out.push_str("      ");
     }
     out.push_str("],\n");
-    let record = evidence_record_for(entry, canonical_gap)
-        .with_repair_start_config(entry, repair_start_config);
+    let record =
+        evidence_record_for(entry, canonical_gap).with_repair_start_gate(entry, repair_start_gate);
     out.push_str("      \"evidence_record\": ");
     let evidence_value = evidence_record_json_value(&record);
     crate::output::gap_source_subject::named_file_candidates_in_value(&evidence_value, named_files);

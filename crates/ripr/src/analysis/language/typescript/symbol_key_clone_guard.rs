@@ -84,7 +84,7 @@ fn value_is_plain(value: &str) -> bool {
             return false;
         }
     }
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let runs_code = value.split(|c: char| !is_word(c)).any(|word| {
         matches!(
             word,
@@ -107,7 +107,7 @@ pub(crate) fn ts_file_may_rebind_structured_clone(test_file_source: &str) -> boo
     if calls.len() != test_file_source.matches(NAME).count() {
         return true;
     }
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     calls.iter().any(|at| {
         let before = masked[..*at].trim_end();
         let previous_word = before.rsplit(|c: char| !is_word(c)).next().unwrap_or("");
@@ -167,7 +167,7 @@ fn is_inert_declaration(line: &str) -> bool {
     if line.contains([';', '`']) {
         return false;
     }
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let mut tokens = line.split_whitespace().peekable();
     let exported = tokens.next_if_eq(&"export").is_some();
     let is_async = tokens.next_if_eq(&"async").is_some();
@@ -271,7 +271,7 @@ pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
     {
         return false;
     }
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let binds_name = |name: &str| {
         let mut declarations = 0usize;
         for (at, _) in masked.match_indices(name) {
@@ -405,7 +405,7 @@ pub(crate) fn ts_owner_returns_symbol_key(lines: &[String], changed: usize, iden
         !rest
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
     });
     // Every mention of the key sits inside the returned literal: a mention
     // before its opener (`, [tag]: string[]` in the parameter list is an
@@ -457,7 +457,7 @@ pub(crate) fn ts_owner_returns_symbol_key(lines: &[String], changed: usize, iden
 /// can replace the export through the module's export object.
 pub(crate) fn ts_module_may_rebind_owner(module_source: &str, owner: &str) -> bool {
     let masked = ts_mask_literals_and_comments(module_source);
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let mentions = word_positions(&masked, owner);
     // The module's export object reached by name (`exports["parse"] = ...`
     // under a CommonJS transform, `Reflect.get(me, "parse")`,
@@ -505,7 +505,7 @@ pub(crate) fn ts_value_names_are_owner_bindings(
     if masked_lines.len() != lines.len() || changed >= lines.len() {
         return false;
     }
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     value
         .split(|c: char| !is_word(c))
         .filter(|word| !word.is_empty())
@@ -538,7 +538,7 @@ fn declares_at_body_top(masked_lines: &[&str], at: usize, name: &str) -> bool {
     let Some((head, _)) = line.split_once('=') else {
         return false;
     };
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let declarators = head
         .split_once(char::is_whitespace)
         .map_or("", |(_, rest)| rest.trim());
@@ -600,7 +600,7 @@ pub(crate) fn ts_file_may_assert_outside_tests(test_file_source: &str) -> bool {
 /// still counted.
 pub(crate) fn ts_assertion_entry_words(test_body: &str) -> usize {
     let masked = ts_mask_literals_and_comments(test_body);
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     masked
         .split(|c: char| !is_word(c))
         .filter(|word| *word == "expect" || word.starts_with("assert"))
@@ -700,7 +700,7 @@ fn paren_balanced(text: &str) -> bool {
 
 /// Byte offsets of word-bounded occurrences of `name` in `text`.
 fn word_positions(text: &str, name: &str) -> Vec<usize> {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     text.match_indices(name)
         .filter(|(at, _)| {
             !text[..*at].chars().next_back().is_some_and(is_word)

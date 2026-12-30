@@ -1,0 +1,8 @@
+# A preceding guard can keep a call from evaluating the chain (#22311).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_operand_activation.rs::a_call_leaving_before_the_chain_names_the_earlier_exit",
+  "crates/ripr/tests/python_operand_activation.rs::the_operand_reason_depends_on_which_calls_reach_the_chain",
+  "crates/ripr/tests/python_operand_activation.rs::an_operand_after_an_unconditional_exit_has_no_test_input",
+]
