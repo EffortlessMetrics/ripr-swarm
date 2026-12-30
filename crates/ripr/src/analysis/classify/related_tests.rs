@@ -2357,7 +2357,28 @@ fn find_related_tests_with_candidates<'a>(
             && path_arg_owner
                 .as_ref()
                 .is_some_and(|owner| owner.test_hands_path_to_invoking_helper(test, index));
-        let helper_chain_reaches = !calls_owner
+        let test_source_for_relation = index
+            .files()
+            .get(&test.file)
+            .map(|facts| facts.data().source.as_ref());
+        // #21526: a test may spell `Other.record()` on a rival type and still
+        // reach the owner through a helper or a field receiver in the same body.
+        let suppress_inherent_name_only_rival = calls_owner
+            && owner_fn.is_some_and(|owner| {
+                requires_inherent_receiver_identity(owner)
+                    && owner_call_relation_reason(
+                        test,
+                        Some(owner),
+                        owner_name,
+                        &indexed_same_name_ids,
+                        test_source_for_relation,
+                        index,
+                        dispatches_to_fmt,
+                        workspace_complete,
+                    ) == RelationReason::WeakTokenSubstring
+                    && inherent_bare_calls_established_on_rival_type(index, owner, test)
+            });
+        let helper_chain_reaches = (!calls_owner || suppress_inherent_name_only_rival)
             && !assertions_reference_owner
             && (calls_helper_entry
                 || calls_method_entry
@@ -2401,7 +2422,7 @@ fn find_related_tests_with_candidates<'a>(
         // emitted `RelatedTest` can carry `relation_reason` /
         // `relation_confidence` tags for consumer filtering.
         let reason = if equality_asserts_owner || (calls_owner && doctest_calls_inherent_owner) {
-            RelationReason::DirectOwnerCall
+            Some(RelationReason::DirectOwnerCall)
         } else if calls_owner {
             // A unique owner name, or a receiver resolved to this impl, is a
             // direct call. An impl method whose name has other workspace
@@ -2411,67 +2432,83 @@ fn find_related_tests_with_candidates<'a>(
             // whether the shadow is inline (#6951) or in an out-of-line
             // parent module (#6950). A single-file rename of the type
             // refuses the same way (#7067).
-            let test_source = index
-                .files()
-                .get(&test.file)
-                .map(|facts| facts.data().source.as_ref());
             let by_name = owner_call_relation_reason(
                 test,
                 owner_fn,
                 owner_name,
                 &indexed_same_name_ids,
-                test_source,
+                test_source_for_relation,
                 index,
                 dispatches_to_fmt,
                 workspace_complete,
             );
-            // #21526: drop a name-only inherent relation only when every call
-            // site is established as another indexed type with the same method
-            // (`Other::record` beside `M::record`). An unresolved receiver
-            // (`v[0].record`, a `Mutex` lock, a cross-crate field path) is not
-            // refused here; #8116 may still promote a SCIP-admitted call site.
-            if by_name == RelationReason::WeakTokenSubstring
-                && owner_fn.is_some_and(requires_inherent_receiver_identity)
-                && !(dispatches_to_helper_fmt_entry
-                    || calls_helper_method_entry
-                    || reaches_owner_through_blanket_impl)
-            {
-                if owner_fn.is_some_and(|owner| {
-                    scip_reference_admits_owner_call(dependency_edges, owner, test, owner_name)
-                }) {
-                    RelationReason::DirectOwnerCall
+            if suppress_inherent_name_only_rival && by_name == RelationReason::WeakTokenSubstring {
+                if helper_chain_reaches {
+                    Some(RelationReason::HelperOwnerCall)
                 } else if owner_fn.is_some_and(|owner| {
-                    inherent_calls_established_on_rival_type(index, owner, test)
+                    let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
+                        return false;
+                    };
+                    requires_inherent_receiver_identity(owner)
+                        && (inherent_non_bare_call_establishes_owner(
+                            test, owner, owner_name, index,
+                        ) || inherent_receiver_call_resolves(
+                            test,
+                            owner_name,
+                            self_ty.as_str(),
+                            Some(index),
+                            Some(owner),
+                        ) && method_call_sites(&test.body, owner_name)
+                            .any(|at| !method_call_uses_bare_name_receiver(&test.body, at)))
                 }) {
-                    continue;
+                    Some(RelationReason::DirectOwnerCall)
                 } else {
-                    by_name
+                    None
                 }
-            } else if by_name == RelationReason::WeakTokenSubstring
-                && (dispatches_to_helper_fmt_entry
-                    || calls_helper_method_entry
-                    || reaches_owner_through_blanket_impl)
-            {
-                // A name-only call (an unrelated same-named method) never hides
-                // the formatting reach of a helper-entry `fmt` (#8999).
-                RelationReason::HelperOwnerCall
             } else {
-                by_name
+                Some(
+                    if by_name == RelationReason::WeakTokenSubstring
+                        && owner_fn.is_some_and(requires_inherent_receiver_identity)
+                        && owner_fn.is_some_and(|owner| {
+                            scip_reference_admits_owner_call(
+                                dependency_edges,
+                                owner,
+                                test,
+                                owner_name,
+                            )
+                        })
+                        && !(dispatches_to_helper_fmt_entry
+                            || calls_helper_method_entry
+                            || reaches_owner_through_blanket_impl)
+                    {
+                        RelationReason::DirectOwnerCall
+                    } else if by_name == RelationReason::WeakTokenSubstring
+                        && (dispatches_to_helper_fmt_entry
+                            || calls_helper_method_entry
+                            || reaches_owner_through_blanket_impl)
+                    {
+                        // A name-only call (an unrelated same-named method) never hides
+                        // the formatting reach of a helper-entry `fmt` (#8999).
+                        RelationReason::HelperOwnerCall
+                    } else {
+                        by_name
+                    },
+                )
             }
         } else if helper_chain_reaches {
             // The test calls a function that reaches the owner through
             // the bounded helper-transfer chain (#3296).
-            RelationReason::HelperOwnerCall
+            Some(RelationReason::HelperOwnerCall)
         } else if assertions_reference_owner {
             // Struct/field probe whose tokens appear in assertion observed_tokens.
-            RelationReason::AssertionTargetAffinity
+            Some(RelationReason::AssertionTargetAffinity)
         } else if owner_name_in_test {
             // Test name contains the owner function name.
-            RelationReason::OwnerNamedTest
+            Some(RelationReason::OwnerNamedTest)
         } else if same_test_file {
             // Test file uses the probe's source stem or one of the canonical
             // `_test`/`_tests` companion conventions.
-            RelationReason::SameTestFile
+            Some(RelationReason::SameTestFile)
         } else if calls_seam_callee {
             // #3714: the test calls the wrapper seam's converted callee and
             // no name or file signal fired. Name and file proximity keep the
@@ -2481,15 +2518,17 @@ fn find_related_tests_with_candidates<'a>(
             // `no_static_path` (#5335; RIPR-SPEC-0108 honesty cases
             // `rust_wrapper_callee_only_pin_non_promotion` and
             // `rust_wrapper_foreign_pin_non_promotion`).
-            RelationReason::SeamCalleeCall
+            Some(RelationReason::SeamCalleeCall)
         } else {
             // A path or test-name token substring is the broadest, least
             // precise match branch. `same_file_or_named` guarantees that one
             // of those weak signals is present here.
-            RelationReason::WeakTokenSubstring
+            Some(RelationReason::WeakTokenSubstring)
         };
 
-        related.push((test, reason));
+        if let Some(reason) = reason {
+            related.push((test, reason));
+        }
     }
     if related.is_empty() {
         related = substring_only_fallback;
@@ -8418,10 +8457,52 @@ pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
         })
 }
 
-/// Whether every inherent call of `owner`'s method in `test` is established on
-/// another indexed type with the same method name, not on the owner (#21526).
-/// Unresolved receivers (`v[0].record`, a `Mutex` guard) return false.
-pub(in crate::analysis) fn inherent_calls_established_on_rival_type(
+/// Whether the method call at `method_at` uses a bare local name as its
+/// receiver (`o.record()`), not a field path (`w.m.record()`).
+/// At least one non-bare receiver call of `owner_name` in `test` resolves to
+/// the owner's inherent `impl` type (#21526).
+fn inherent_non_bare_call_establishes_owner(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    owner_name: &str,
+    _index: &RustIndex,
+) -> bool {
+    let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
+        return false;
+    };
+    let body = &test.body;
+    method_call_sites(body, owner_name).any(|at| {
+        !method_call_uses_bare_name_receiver(body, at)
+            && call_site_resolves_to_type(
+                body,
+                at,
+                owner_name,
+                self_ty.as_str(),
+                None,
+                body,
+                body,
+                true,
+            )
+    })
+}
+
+fn method_call_uses_bare_name_receiver(body: &str, method_at: usize) -> bool {
+    if method_at == 0 || body.as_bytes().get(method_at - 1) != Some(&b'.') {
+        return false;
+    }
+    let dot = method_at - 1;
+    let Some(recv_ident) = ident_ending_at(body, dot) else {
+        return false;
+    };
+    let ident_start = dot.saturating_sub(recv_ident.len());
+    let prefix = body.get(..ident_start).map(|s| s.trim_end()).unwrap_or("");
+    !prefix.ends_with('.')
+}
+
+/// Every bare-named inherent call of `owner`'s method in `test` is established
+/// on another indexed type with the same method name (#21526). Field, index and
+/// other non-bare receivers are ignored; unresolved bare receivers return false.
+pub(in crate::analysis) fn inherent_bare_calls_established_on_rival_type(
     index: &RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
@@ -8445,14 +8526,16 @@ pub(in crate::analysis) fn inherent_calls_established_on_rival_type(
         .filter(|self_type| !self_type.is_empty())
         .collect::<BTreeSet<_>>();
     let body = &test.body;
-    let mut sites = method_call_sites(body, &owner.name).peekable();
-    if sites.peek().is_none() || rivals.is_empty() {
+    let bare_sites: Vec<_> = method_call_sites(body, &owner.name)
+        .filter(|at| method_call_uses_bare_name_receiver(body, *at))
+        .collect();
+    if bare_sites.is_empty() || rivals.is_empty() {
         return false;
     }
-    sites.all(|at| {
-        !call_site_resolves_to_type(body, at, &owner.name, self_ty, None, body, body, true)
+    bare_sites.iter().all(|at| {
+        !call_site_resolves_to_type(body, *at, &owner.name, self_ty, None, body, body, true)
             && rivals.iter().any(|rival| {
-                call_site_resolves_to_type(body, at, &owner.name, rival, None, body, body, true)
+                call_site_resolves_to_type(body, *at, &owner.name, rival, None, body, body, true)
             })
     })
 }

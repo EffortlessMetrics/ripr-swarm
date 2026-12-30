@@ -709,3 +709,161 @@ fn cli_smoke() {
     let _ = std::fs::remove_dir_all(root);
     Ok(())
 }
+
+#[test]
+fn rival_bare_call_plus_test_helper_still_relates_owner() -> Result<(), String> {
+    let root = temp_root("rival-plus-helper")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        r#"pub struct Other;
+impl Other {
+    pub fn record(&self) {}
+}
+pub struct M {
+    n: i32,
+}
+impl M {
+    pub fn new() -> Self {
+        M { n: 0 }
+    }
+    pub fn record(&mut self, k: i32) -> i32 {
+        self.n += k * 2;
+        self.n
+    }
+}
+#[cfg(test)]
+mod rival_helper_tests {
+    use super::{M, Other};
+
+    fn h() {
+        let mut m = M::new();
+        m.record(2);
+    }
+
+    #[test]
+    fn other_plus_helper() {
+        let o = Other;
+        o.record();
+        h();
+    }
+}
+"#,
+    )?;
+    let index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    wire_workspace(&mut index, &root);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "record" && function.id.0.contains("M"))
+        .ok_or("missing M::record")?;
+    let helper = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "h")
+        .ok_or("missing helper h")?;
+    let chain = classify::helper_transfer::HelperChain {
+        hops: vec![classify::helper_transfer::HelperHop {
+            caller: helper.clone(),
+            call_text: "m.record(2)".to_string(),
+            arguments: vec!["2".to_string()],
+            receiver: None,
+            through_macro: false,
+            multi_site: false,
+            module_qualified: false,
+            crate_qualifier: None,
+            transparent_macros_rebound: false,
+            verified_macro_roots: Vec::new(),
+            diverging_handlers: Vec::new(),
+        }],
+        stop_above: None,
+    };
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let related = find_related_tests(&probe, Some(owner), &index, true, Some(&chain), None);
+    assert!(
+        related
+            .iter()
+            .any(|(test, reason)| test.name == "other_plus_helper"
+                && *reason == RelationReason::HelperOwnerCall),
+        "helper reach must survive a rival bare record call: {related:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn rival_bare_call_plus_field_receiver_still_relates_owner() -> Result<(), String> {
+    let root = temp_root("rival-plus-field")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        r#"pub struct Other;
+impl Other {
+    pub fn record(&self) {}
+}
+pub struct M {
+    n: i32,
+}
+impl M {
+    pub fn new() -> Self {
+        M { n: 0 }
+    }
+    pub fn record(&mut self, k: i32) -> i32 {
+        self.n += k * 2;
+        self.n
+    }
+}
+pub struct W {
+    pub m: M,
+}
+#[cfg(test)]
+mod rival_field_tests {
+    use super::{M, Other, W};
+
+    fn h() -> W {
+        W { m: M::new() }
+    }
+
+    #[test]
+    fn rival_bare_plus_field_receiver() {
+        let m = Other;
+        m.record();
+        let mut w = h();
+        w.m.record(2);
+    }
+}
+"#,
+    )?;
+    let index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    wire_workspace(&mut index, &root);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "record" && function.id.0.contains("M"))
+        .ok_or("missing M::record")?;
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
+    assert!(
+        related.iter().any(|(test, reason)| {
+            test.name == "rival_bare_plus_field_receiver"
+                && *reason == RelationReason::DirectOwnerCall
+        }),
+        "field receiver on M must relate despite rival bare binding: {related:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
