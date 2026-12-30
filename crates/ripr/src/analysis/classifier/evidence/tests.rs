@@ -1895,7 +1895,8 @@ fn gather_retains_selected_call_identity_without_completing_ledger_path() -> Res
             .iter()
             .any(|edge| edge["status"] == "candidate")
     );
-    assert_eq!(evidence.propagate.state, StageState::Unknown);
+    // The one related test asserts nothing, so the chain keeps the gap (#21212).
+    assert_eq!(evidence.propagate.state, StageState::Weak);
     assert!(witness.digest_matches());
     let serialized = serde_json::to_string(witness).map_err(|error| error.to_string())?;
     let round_trip: crate::analysis::classify::PropagationWitnessV1 =

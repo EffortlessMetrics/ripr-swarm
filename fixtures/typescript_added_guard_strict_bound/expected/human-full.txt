@@ -1,0 +1,104 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_added_guard_strict_bound/input
+config: <cwd>/fixtures/typescript_added_guard_strict_bound/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 1 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING src/f.ts:2
+  id: probe:src_f.ts:typescript_preview:360b98a6
+
+Changed
+  after:    if (v > 100) return 0;
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  typescript:src/f.ts::f
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: actionable
+  category: complete_repair_packet
+  repair packet ready: true
+  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
+  repair action: add a focused assertion for the missing check `v == 101` in the related test, shaped like `expect(f(101)).toBe(expected)`
+  raw evidence: src/f.ts:2 (typescript_preview_probe) source=probe:src_f.ts:typescript_preview:360b98a6 owner=f
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `f`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator weak: An exact assertion separating the guarded and previous results is unconfirmed. An example input is `v == 101`
+  - related test test/f.test.ts:3 checks the result uses strong exact value oracle: expect(...).toBe(...); unconfirmed: the preview adapter could not confirm that this assertion observes the changed behavior
+
+Weakness
+  - No exact assertion on `f` is shown to separate the added guard from the previous return. For example, `v == 101` enters the guard and gives different results
+  - missing discriminator v == 101: This input enters the guard at line 2 and separates the guarded and previous returns
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: f
+  owner kind: function
+  changed behavior: predicate changed at src/f.ts:2: `if (v > 100) return 0;`
+  related test: test/f.test.ts:3 checks the result
+  oracle: exact_value (strong)
+  missing discriminator: v == 101
+  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  verify: npx --no-install vitest run test/f.test.ts
+  repair packet ready: true
+  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
+  repair action: add a focused assertion for the missing check `v == 101` in the related test, shaped like `expect(f(101)).toBe(expected)`
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
+
+TypeScript repair packet (advisory)
+  canonical gap: gap:typescript:typescript_preview:360b98a6
+  source: f at src/f.ts:2
+  related test: test/f.test.ts::checks the result
+  oracle: expect(f(101)).toBe(expected)
+  edit surface: test/f.test.ts
+  verify: npx --no-install vitest run test/f.test.ts
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:360b98a6 --verify-command 'npx --no-install vitest run test/f.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A360b98a6.json'
+  must not change:
+    - Do not edit production code unless the focused proof exposes a real product defect.
+    - Do not broaden the change beyond this GapRecord and its repair route.
+    - Do not treat static evidence as runtime mutation, coverage, or correctness proof.
+    - Do not generate tests or call external providers from this packet.
+    - Do not treat preview-language evidence as gate authority.
+  why actionable: complete-contract TypeScript finding — package root, runner, owner, oracle all resolved; no blocking limitation
+  authority: preview_advisory_only
+
+Next step
+  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `v == 101`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_added_guard_strict_bound/input --diff <cwd>/fixtures/typescript_added_guard_strict_bound/diff.patch --mode fast probe:src_f.ts:typescript_preview:360b98a6
+  ripr context --root <cwd>/fixtures/typescript_added_guard_strict_bound/input --diff <cwd>/fixtures/typescript_added_guard_strict_bound/diff.patch --mode fast --at probe:src_f.ts:typescript_preview:360b98a6
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -20,6 +20,9 @@
 
 use super::*;
 
+mod workspace_vitest;
+pub(crate) use workspace_vitest::{WorkspaceVitest, direct_vitest_lines, file_has_direct_vitest};
+
 // ─── Public types ─────────────────────────────────────────────────────────────
 
 /// Manifest-backed discovery facts for one TypeScript test file.
@@ -81,6 +84,18 @@ impl PackageDiscovery {
         self.node_test_from_typings_only = false;
         self.limitations = resolution_limitations(0, self.runner_hint.is_some());
         self.confidence = resolution_confidence(0, self.runner_hint.is_some());
+        self
+    }
+
+    /// The discovery for a test file of a runner that has no command here (ubq,
+    /// #21703). The manifest's framework and package manager may belong to the
+    /// package's other tests, and neither names this file's assertions.
+    pub(crate) fn without_runner(mut self) -> Self {
+        self.framework_hint = None;
+        self.runner_hint = None;
+        self.node_test_from_typings_only = false;
+        self.limitations = resolution_limitations(0, false);
+        self.confidence = resolution_confidence(0, false);
         self
     }
 
@@ -1068,10 +1083,15 @@ fn detect_config_file_framework(root: &Path) -> Option<TsFramework> {
 /// is flagged only when `admission::models_runner_source` also says ripr does
 /// not model it, so the recognised set stays owned by admission rather than
 /// by a second hand-maintained list here. Not candidates, because ripr
-/// already reads them: `uvu`, `tape`, `tap`, `@tapjs/*` and `@playwright/test`
+/// already reads them: `uvu`, `ubqtest`, `tape`, `tap`, `@tapjs/*` and `@playwright/test`
 /// (admission's runner modules), and `cypress` and `jasmine` (global
 /// `describe`/`it` registrations).
-const UNMODELLED_RUNNER_CANDIDATES: &[&str] = &["qunit", "zora", "@playwright/experimental-ct-*"];
+const UNMODELLED_RUNNER_CANDIDATES: &[&str] = &[
+    "qunit",
+    "zora",
+    "@playwright/experimental-ct-*",
+    "@japa/runner",
+];
 
 /// Executables of those candidates as a `scripts.test` command word.
 const UNMODELLED_RUNNER_COMMANDS: &[&str] = &["qunit", "zora"];
@@ -1109,6 +1129,7 @@ const RECOGNIZED_RUNNER_COMMANDS: &[&str] = &[
     "bun",
     "tape",
     "uvu",
+    "ubq",
     "tap",
     "playwright",
     "cypress",
@@ -1642,9 +1663,9 @@ pub(crate) fn verify_route_with_terms(
     if test_package.package_root == changed.package_root {
         return VerifyRoute::ChangedPackage;
     }
-    // No manifest above the related test: the changed file's package keeps the
-    // route, as before. The related test's path then stays relative to the
-    // workspace root (#17529 residual).
+    // Without a manifest above the related test, retain the changed
+    // package's facts (#17529). The file argument check below still
+    // withholds a command from a package that does not contain the test.
     if test_package.package_root.is_none() {
         return VerifyRoute::ChangedPackage;
     }
@@ -1747,7 +1768,8 @@ fn verify_command_for_discovery_on(
     test_file: &Path,
     windows: bool,
 ) -> Option<String> {
-    let file_str = package_relative_file_arg(discovery, test_file, windows)?;
+    let node_test = discovery.framework_hint == Some(TsFramework::NodeTest);
+    let file_str = package_relative_file_arg(discovery, test_file, windows, node_test)?;
 
     // Framework takes priority over runner.
     let cmd = match discovery.framework_hint {
@@ -1833,7 +1855,7 @@ pub(crate) fn verify_command_for_test_file(
         if node_test_cannot_load(test_file) {
             return None;
         }
-        let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows))?;
+        let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows), true)?;
         return Some(format!("node --test {file_str}"));
     }
     verify_command_for_discovery(discovery, test_file)
@@ -1896,18 +1918,24 @@ fn package_relative_file_arg(
     discovery: &PackageDiscovery,
     test_file: &Path,
     windows: bool,
+    node_test: bool,
 ) -> Option<String> {
     let pkg_root = discovery.package_root.as_deref()?;
-    // `test_file` may already be relative to the workspace root (which is
-    // what the diff-mode pipeline uses), and `pkg_root` is also relative to
-    // the workspace root.
-    let rel_file = test_file
-        .strip_prefix(pkg_root)
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|_| test_file.to_path_buf());
+    // A test with no manifest can inherit a sibling source package's
+    // runner. Only the workspace root can use the workspace-relative
+    // path unchanged. Check the path independently of runner detection.
+    let rel_file = match test_file.strip_prefix(pkg_root) {
+        Ok(relative) => relative,
+        Err(_) if pkg_root == Path::new(".") => test_file,
+        Err(_) => return None,
+    };
     // Normalize separators: CRITICAL for Windows-blessed goldens to pass
     // Linux CI.
-    crate::domain::shell_quote_file_arg_for_host(&normalized_path(&rel_file), windows)
+    let relative = normalized_path(rel_file);
+    if node_test && !super::node_test_selection::runnable_path(&relative) {
+        return None;
+    }
+    crate::domain::shell_quote_file_arg_for_host(&relative, windows)
 }
 
 /// The package runner's launcher for a binary installed in the package's

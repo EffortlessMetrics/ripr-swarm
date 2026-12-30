@@ -9,8 +9,9 @@
 //! when every import is of a library module known not to use the stored ones.
 
 use super::super::PythonImport;
-use super::super::module_constants::{visit_exprs_in_statements, visit_statements};
+use super::super::module_constants::visit_statements;
 use super::super::owners_tests::{collect_imports_from_statements, decorator_names};
+use super::super::unrelated_patch::{every_expr, every_expr_but_types};
 use rustpython_parser::ast::{Expr, ExprContext, Ranged, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -219,7 +220,7 @@ fn names_only_for_stores(
     let mut saved: Vec<((String, String), Place)> = Vec::new();
     for (index, item) in statements.iter().enumerate() {
         let item = std::slice::from_ref(item);
-        visit_exprs_in_statements(item, &mut |expr| match expr {
+        every_expr_but_types(item, &mut |expr| match expr {
             Expr::Name(name) => names += usize::from(stored.contains_key(name.id.as_str())),
             Expr::Attribute(attribute) if attribute.ctx != ExprContext::Load => {
                 let place = (index, usize::from(attribute.range().start()));
@@ -305,7 +306,7 @@ fn runs_other_code(statements: &[Stmt], is_conftest: bool) -> bool {
         | Stmt::TryStar(_) => other = true,
         _ => {}
     });
-    visit_exprs_in_statements(statements, &mut |expr| match expr {
+    every_expr(statements, &mut |expr| match expr {
         Expr::Name(name) => other |= refused(name.id.as_str()),
         Expr::Attribute(attribute) => other |= refused(attribute.attr.as_str()),
         _ => {}
