@@ -966,6 +966,7 @@ fn parent_snapshot_pathspecs(prefix: &str, include_current: bool) -> Vec<String>
 }
 
 /// Runner-config names anywhere under the analysis root's repository prefix.
+#[cfg(any(test, feature = "lang-typescript"))]
 fn descendant_snapshot_pathspecs(prefix: &str) -> Vec<String> {
     let rooted = if prefix.is_empty() {
         String::new()
