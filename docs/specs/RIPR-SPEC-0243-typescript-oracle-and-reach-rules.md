@@ -4446,7 +4446,10 @@ The same gate makes one top-level `const` the module's whole export
 (#22713): `module.exports = codes;` with `const errors = require(...)`, and
 `export default codes;` with `import errors from ...`. The test then reads the
 constant under its own name for it, as with a named export. A destructured
-`require` (`const { A } = require(...)`) is not followed.
+`require` (`const { A } = require(...)`) is not followed. A constant that may
+be a function is left out: another binding, a function chosen by an operator, or
+the result of a call that takes one, since `wrap((x) => x * 3)` may drop its
+argument.
 A quoted string of two words or more that holds only letters, digits, spaces
 and sentence marks (`'too many arguments.'`) is no use of the module object,
 so it does not refuse the file.
