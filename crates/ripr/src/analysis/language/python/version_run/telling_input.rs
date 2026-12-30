@@ -10,7 +10,7 @@
 
 use super::super::PythonOwner;
 use super::methods::{Arguments, Given};
-use super::{Answer, Module, Names, Run, Value, ast};
+use super::{Answer, Module, Names, Run, Value, ast, gathered};
 use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// Tested calls the search starts from, and calls it runs in all.
@@ -99,6 +99,9 @@ impl Search<'_, '_> {
             let mut values = nearby(&varied.tested, &self.literals, MAX_DEPTH);
             if let Value::Int(tested) = varied.tested {
                 values.extend(beside(tested, &self.literals, others(start, &varied)));
+            }
+            if let Value::Dict(entries) = &varied.tested {
+                values.extend(with_keys_of_others(entries, start, &varied));
             }
             for value in values {
                 match self.told(start, &varied, &value, also)? {
@@ -350,6 +353,40 @@ fn others(start: &Given, varied: &Varied) -> Vec<i128> {
     found
 }
 
+/// The dict with a key that only another dict of the call has: `{**a, **b}`
+/// made `{**b, **a}` shows where both have one.
+fn with_keys_of_others(entries: &[(Value, Value)], start: &Given, varied: &Varied) -> Vec<Value> {
+    let (positional, keywords) = &start.call;
+    let mut found = Vec::new();
+    for (at, other) in positional
+        .iter()
+        .chain(keywords.iter().map(|(_, value)| value))
+        .enumerate()
+    {
+        let Value::Dict(others) = other else {
+            continue;
+        };
+        if at == varied.at && !varied.of_object {
+            continue;
+        }
+        for (key, value) in others.iter().take(MAX_ITEMS) {
+            if entries
+                .iter()
+                .any(|(known, _)| known.equals(key) != Some(false))
+            {
+                continue;
+            }
+            let another = unseen(&[])
+                .into_iter()
+                .find(|another| another.equals(value) == Some(false));
+            found.extend(
+                another.map(|another| Value::Dict([entries, &[(key.clone(), another)]].concat())),
+            );
+        }
+    }
+    found
+}
+
 /// Integers that stand another argument away from a literal.
 fn beside(tested: i128, literals: &[Value], others: Vec<i128>) -> Vec<Value> {
     let mut found = Vec::new();
@@ -374,7 +411,7 @@ fn beside(tested: i128, literals: &[Value], others: Vec<i128>) -> Vec<Value> {
         .collect()
 }
 
-/// The number and text literals of the lines.
+/// The number and text literals of the lines, and `None`.
 fn literals(lines: &[&str]) -> Vec<Value> {
     let mut found: Vec<Value> = Vec::new();
     for (token, _) in lines
@@ -388,6 +425,7 @@ fn literals(lines: &[&str]) -> Vec<Value> {
             Tok::String { value, kind, .. } if !kind.is_any_fstring() && value.is_ascii() => {
                 Some(Value::Str(value))
             }
+            Tok::None => Some(Value::None),
             _ => None,
         };
         if let Some(value) = value
@@ -438,11 +476,22 @@ fn nearby(tested: &Value, literals: &[Value], depth: usize) -> Vec<Value> {
             .into_iter()
             .map(Value::Tuple)
             .collect(),
+        Value::Set(items) => lists(items, literals, inside)
+            .into_iter()
+            .filter_map(gathered::set)
+            .collect(),
         Value::Dict(entries) => dicts(entries, literals, inside)
             .into_iter()
             .map(Value::Dict)
             .collect(),
     };
+    // `x if x is not None else 1`
+    values.extend(
+        literals
+            .iter()
+            .find(|literal| matches!(literal, Value::None))
+            .cloned(),
+    );
     values.retain(|value| value.equals(tested) != Some(true));
     values
 }

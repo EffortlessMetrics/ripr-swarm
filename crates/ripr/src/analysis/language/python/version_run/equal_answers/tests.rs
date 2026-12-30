@@ -39,7 +39,7 @@ fn finding_beside(
     let mut owners = extract_owners(file, &source);
     let writes = ForeignWrites::scan(
         file,
-        [(Path::new("src/other.py"), other)].into_iter(),
+        [(Path::new("src/other.py"), other), (file, source.as_str())].into_iter(),
         false,
     );
     for module in owners.iter_mut().filter(|owner| owner.is_module_owner()) {
@@ -87,6 +87,9 @@ const LOCAL: &str = "def f(n):\n    text = EDIT\n    return text + \"!\"\n";
 
 const TWO: &str = "def f(n, flag=True):\n    return EDIT\n";
 const DEFAULT: &str = "def f(n, limit=EDIT):\n    return n > limit\n";
+const FALLBACK: &str =
+    "def f(n):\n    try:\n        return int(n)\n    except ValueError:\n        return EDIT\n";
+const SEEN: &str = "def f(n):\n    seen = set()\n    out = []\n    for x in n:\n        if x in seen:\n            EDIT\n        seen.add(x)\n        out.append(x)\n    return out\n";
 
 /// Each edit with a call that gets one value from both lines, and a call that
 /// gets two.
@@ -201,6 +204,52 @@ const PAIRS: &[(&str, &str, &str, &str, &str)] = &[
         "n.lstrip()",
         "f(\" a\") == \"a!\"",
         "f(\"a \") == \"a!\"",
+    ),
+    // Bits, sets, merged dicts, padded text and caught errors.
+    (RETURN, "n & 15", "n & 255", "f(3) == 3", "f(18) == 2"),
+    (
+        RETURN,
+        "len(set(n))",
+        "len(list(n))",
+        "f([1, 2]) == 2",
+        "f([1, 1]) == 1",
+    ),
+    (
+        RETURN,
+        "{**{\"a\": 1}, **n}",
+        "{**n, **{\"a\": 1}}",
+        "f({\"b\": 2}) == {\"a\": 1, \"b\": 2}",
+        "f({\"a\": 2}) == {\"a\": 2}",
+    ),
+    (
+        RETURN,
+        "n.ljust(3)",
+        "n.rjust(3)",
+        "f(\"abc\") == \"abc\"",
+        "f(\"a\") == \"a  \"",
+    ),
+    (FALLBACK, "0", "1", "f(\"3\") == 3", "f(\"x\") == 0"),
+    // The input that tells them apart needs `None`, or a key both dicts have.
+    (
+        RETURN,
+        "n if n is not None else 1",
+        "n if n is not None else 2",
+        "f(5) == 5",
+        "f(None) == 1",
+    ),
+    (
+        TWO,
+        "{**n, **flag}",
+        "{**flag, **n}",
+        "f({\"a\": 1}, {\"b\": 2}) == {\"a\": 1, \"b\": 2}",
+        "f({\"a\": 1}, {\"a\": 2}) == {\"a\": 2}",
+    ),
+    (
+        SEEN,
+        "continue",
+        "break",
+        "f([1, 2, 1]) == [1, 2]",
+        "f([1, 1, 2]) == [1, 2]",
     ),
 ];
 
@@ -450,17 +499,40 @@ fn an_edit_that_changes_no_result_keeps_the_credit() -> Result<(), String> {
     Ok(())
 }
 
-/// Any code may change a module's list after its definition.
+/// Any code may change a module's dict after its definition, so it is read
+/// only where the module does nothing but look into it.
 #[test]
-fn a_table_of_the_module_is_not_read() -> Result<(), String> {
-    let table = "D = {\"a\": 1, \"b\": 1}\nD[\"a\"] = 2\n\n\ndef f(n):\n    return D[EDIT]\n";
-    assert_eq!(
-        other_than(
+fn a_table_of_the_module_is_read_while_nothing_changes_it() -> Result<(), String> {
+    let f = "\n\ndef f(n):\n    return D.get(EDIT)\n";
+    let source = |more: &str| format!("D = {{\"a\": 1, \"b\": 2}}\n{more}{f}");
+    let (old, new) = ("n", "n.lower()");
+    for (more, other, wanted) in [
+        ("", "", ExposureClass::WeaklyExposed),
+        (
+            "SIZE = len(D)\nhas = \"a\" in D\n",
+            "from src.m import D\n\nTOP = D.get(\"a\")\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("D[\"a\"] = 2\n", "", ExposureClass::Exposed),
+        ("D[\"a\"] += 2\n", "", ExposureClass::Exposed),
+        ("D.update(a=2)\n", "", ExposureClass::Exposed),
+        ("E = D\nE[\"a\"] = 2\n", "", ExposureClass::Exposed),
+        ("fill(D)\n", "", ExposureClass::Exposed),
+        (
+            "",
+            "from src.m import D\n\nD[\"a\"] = 2\n",
             ExposureClass::Exposed,
-            &[(table, "\"a\"", "\"b\"", "assert f(5) == 1")]
-        )?,
-        Vec::<String>::new()
-    );
+        ),
+        (
+            "",
+            "import src.m\n\nsrc.m.D.update(a=2)\n",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let tests = test_of("assert f(\"a\") == 1");
+        let class = finding_beside(other, &source(more), old, new, &tests)?.class;
+        assert_eq!(class, wanted, "{more:?} {other:?}");
+    }
     Ok(())
 }
 

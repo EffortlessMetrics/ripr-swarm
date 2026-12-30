@@ -177,7 +177,11 @@ fn answers_alike<'t>(
         .iter()
         .find(|module| module.is_module_owner() && module.file == owner.file)?;
     let replaced = |name: &String| {
+        let table = [old, new]
+            .iter()
+            .any(|read| read.tables.contains(name.as_str()));
         module.foreign_writes.may_rebind(name, &owner.file)
+            || table && module.foreign_writes.may_mutate_table(name, &owner.file)
             || calls.clone().any(|(test, _)| may_replace(test, name))
     };
     if reader.seen.is_empty() || reader.read.iter().any(replaced) {

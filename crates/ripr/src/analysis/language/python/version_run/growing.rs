@@ -6,11 +6,12 @@
 //! and is never stored, passed on or given a second name before the function
 //! returns it.
 
+use super::super::module_constants::visit_statements;
 use super::{
     BTreeSet, Expr, Locals, MAX_SIZE, ModuleBindingFacts, Names, Run, Stmt, Value, ast, builtins,
     entry,
 };
-use super::{letters, walk_expr};
+use super::{gathered, letters, walk_expr};
 
 /// Built-ins whose result holds nothing of a list or dict passed to them.
 const PLAIN_RESULT: &[&str] = &[
@@ -27,7 +28,15 @@ const PLAIN_RESULT: &[&str] = &[
     "range",
 ];
 /// Built-ins that give a new list or tuple of their argument's items.
-const NEW_RESULT: &[&str] = &["list", "tuple", "sorted", "reversed", "enumerate", "zip"];
+const NEW_RESULT: &[&str] = &[
+    "list",
+    "tuple",
+    "set",
+    "sorted",
+    "reversed",
+    "enumerate",
+    "zip",
+];
 
 /// The locals of `body` that a statement may change in place.
 pub(super) fn grown_names(
@@ -66,6 +75,20 @@ impl Found {
             match statement {
                 // Nothing runs after these.
                 Stmt::Return(_) | Stmt::Raise(_) => {}
+                Stmt::Assert(assert) => self.passing(&assert.test),
+                Stmt::Try(tried) => {
+                    for body in [&tried.body, &tried.orelse, &tried.finalbody] {
+                        self.block(body)?;
+                    }
+                    for handler in &tried.handlers {
+                        let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                        self.block(&handler.body)?;
+                    }
+                    // `finally` runs after a `return` has its value.
+                    if !tried.finalbody.is_empty() {
+                        self.returned(tried);
+                    }
+                }
                 Stmt::Assign(assign) => match assign.targets.as_slice() {
                     [target] => self.bound(target, &assign.value),
                     // `a = b = []` is one list.
@@ -116,6 +139,20 @@ impl Found {
             }
         }
         Some(())
+    }
+
+    /// Shares what the `return` statements in `tried` give out.
+    fn returned(&mut self, tried: &ast::StmtTry) {
+        let mut returned = Vec::new();
+        visit_statements(&[Stmt::Try(tried.clone())], &mut |statement| {
+            if let Stmt::Return(ast::StmtReturn {
+                value: Some(value), ..
+            }) = statement
+            {
+                returned.push(value.as_ref().clone());
+            }
+        });
+        returned.iter().for_each(|value| self.share(value));
     }
 
     fn bound(&mut self, target: &Expr, value: &Expr) {
@@ -209,6 +246,12 @@ impl Found {
             Expr::FormattedValue(each) => self.passing(&each.value),
             Expr::ListComp(each) => self.comprehension(&each.elt, &each.generators),
             Expr::GeneratorExp(each) => self.comprehension(&each.elt, &each.generators),
+            Expr::SetComp(each) => self.comprehension(&each.elt, &each.generators),
+            Expr::DictComp(each) => {
+                self.kept(&each.key);
+                self.comprehension(&each.value, &each.generators);
+            }
+            Expr::Set(each) => each.elts.iter().for_each(|item| self.kept(item)),
             Expr::Call(call) if call.keywords.is_empty() => match call.func.as_ref() {
                 Expr::Name(name) if PLAIN_RESULT.contains(&name.id.as_str()) => {
                     call.args.iter().for_each(|argument| self.passing(argument));
@@ -245,14 +288,25 @@ impl Found {
 /// Whether `value` is a list or dict nothing else holds, if it is one at all.
 fn is_new(value: &Expr) -> bool {
     match value {
-        Expr::List(_) | Expr::Dict(_) | Expr::ListComp(_) | Expr::BinOp(_) => true,
+        Expr::List(_)
+        | Expr::Dict(_)
+        | Expr::Set(_)
+        | Expr::ListComp(_)
+        | Expr::SetComp(_)
+        | Expr::DictComp(_)
+        | Expr::BinOp(_) => true,
         Expr::Call(call) => match call.func.as_ref() {
-            Expr::Name(name) => matches!(name.id.as_str(), "list" | "sorted" | "dict"),
+            Expr::Name(name) => matches!(name.id.as_str(), "list" | "sorted" | "dict" | "set"),
             Expr::Attribute(method) => method.attr.as_str() == "split",
             _ => false,
         },
         _ => false,
     }
+}
+
+/// Whether the statement may change a local in place, as `found.append(x)` does.
+pub(super) fn is_method_call(expression: &Expr) -> bool {
+    matches!(expression, Expr::Call(call) if matches!(call.func.as_ref(), Expr::Attribute(_)))
 }
 
 /// The local, the method and the arguments of `found.append(x)`.
@@ -280,6 +334,12 @@ impl Run<'_, '_> {
         locals: &Locals,
     ) -> Option<()> {
         let (name, method, arguments) = grown_by(expression)?;
+        if matches!(
+            method,
+            "add" | "discard" | "update" | "clear" | "setdefault"
+        ) {
+            return self.gather(name, method, arguments, names, locals);
+        }
         let given = match (method, arguments) {
             ("append", [item]) => vec![self.local_value(item, names, locals)?],
             ("extend", [items]) => match self.walked_value(items, names, locals)? {
@@ -307,6 +367,72 @@ impl Run<'_, '_> {
         };
         items.extend(given);
         (items.len() <= MAX_SIZE).then_some(())
+    }
+
+    /// `seen.add(x)`, `held.update(more)` and the like for a set or a dict.
+    fn gather(
+        &mut self,
+        name: &str,
+        method: &str,
+        arguments: &[Expr],
+        names: &mut Names,
+        locals: &Locals,
+    ) -> Option<()> {
+        let mut given = Vec::new();
+        for argument in arguments {
+            given.push(self.local_value(argument, names, locals)?);
+        }
+        let mut given = given.into_iter();
+        let given = (given.next(), given.next(), given.next());
+        let size = match (self.own(name, names, locals)?, method, given) {
+            (Value::Set(items), "add", (Some(item), None, None)) => {
+                gathered::add(items, item)?;
+                items.len()
+            }
+            (Value::Set(items), "discard", (Some(item), None, None)) => {
+                if item.holds_container() {
+                    return None;
+                }
+                let mut left = Vec::new();
+                for held in items.iter() {
+                    if !held.equals(&item)? {
+                        left.push(held.clone());
+                    }
+                }
+                *items = left;
+                0
+            }
+            (Value::Set(items), "clear", (None, ..)) => {
+                items.clear();
+                0
+            }
+            (Value::Dict(entries), "clear", (None, ..)) => {
+                entries.clear();
+                0
+            }
+            (
+                Value::Set(items),
+                "update",
+                (Some(Value::Set(more) | Value::List(more) | Value::Tuple(more)), None, None),
+            ) => {
+                for item in more {
+                    gathered::add(items, item)?;
+                }
+                items.len()
+            }
+            (Value::Dict(entries), "update", (Some(Value::Dict(more)), None, None)) => {
+                gathered::merge(entries, more)?;
+                entries.len()
+            }
+            (Value::Dict(entries), "setdefault", (Some(key), Some(value), None)) => {
+                if entry(entries, &key)?.is_none() {
+                    gathered::put(entries, key, value)?;
+                }
+                entries.len()
+            }
+            _ => return None,
+        };
+        (size <= MAX_SIZE).then_some(())
     }
 
     /// `found += items` for a list `found`.
@@ -347,7 +473,7 @@ impl Run<'_, '_> {
         let key = self.local_value(&place.slice, names, locals)?;
         if let Some(op) = op {
             let held = self.local_value(&Expr::Subscript(place.clone()), names, locals)?;
-            if matches!(held, Value::List(_) | Value::Dict(_)) {
+            if held.holds_container() {
                 return None;
             }
             value = builtins::arithmetic(op, held, value)?;
@@ -360,7 +486,7 @@ impl Run<'_, '_> {
                 *items.get_mut(usize::try_from(at).ok()?)? = value;
             }
             Value::Dict(entries) => {
-                if matches!(key, Value::List(_) | Value::Dict(_) | Value::Tuple(_)) {
+                if matches!(key, Value::Tuple(_)) {
                     return None;
                 }
                 if entry(entries, &key)?.is_some() {

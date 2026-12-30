@@ -8,7 +8,8 @@
 //! runs a plain method on the object a test builds for it.
 //!
 //! A `raise` that names its exception ends a run with an [`Answer`] of its own,
-//! as a return does. Everything outside the model is `None`: `try`, `with`,
+//! as a return does, and [`caught`] reads the `except` that takes one.
+//! Everything outside the model is `None`: `with`,
 //! another attribute, an import other than of `math`, a write to anything but a local, and any operation
 //! whose result here could differ from Python's. A list or dict changes in
 //! place only under a name that owns it (`growing.rs`), so two names for one
@@ -20,12 +21,16 @@ use rustpython_parser::ast::{self, Constant, Expr, Ranged, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod builtins;
+mod caught;
 mod equal_answers;
 mod formats;
+mod gathered;
 mod growing;
 mod methods;
 mod raised;
+mod tables;
 mod telling_input;
+mod texts;
 mod witness;
 
 pub(super) use equal_answers::{equal_answers, forwarded_answers_alike};
@@ -53,6 +58,8 @@ enum Value {
     List(Vec<Value>),
     Tuple(Vec<Value>),
     Dict(Vec<(Value, Value)>),
+    /// No two items are equal. Nothing here reads their order.
+    Set(Vec<Value>),
 }
 
 impl Value {
@@ -61,7 +68,9 @@ impl Value {
     fn weight(&self) -> usize {
         1 + match self {
             Self::Str(text) => text.len() / 16,
-            Self::List(items) | Self::Tuple(items) => items.iter().map(Self::weight).sum(),
+            Self::List(items) | Self::Tuple(items) | Self::Set(items) => {
+                items.iter().map(Self::weight).sum()
+            }
             Self::Dict(entries) => entries
                 .iter()
                 .map(|(key, value)| key.weight() + value.weight())
@@ -77,7 +86,7 @@ impl Value {
             Self::Int(value) => *value != 0,
             Self::Float(value) => *value != 0.0,
             Self::Str(text) => !text.is_empty(),
-            Self::List(items) | Self::Tuple(items) => !items.is_empty(),
+            Self::List(items) | Self::Tuple(items) | Self::Set(items) => !items.is_empty(),
             Self::Dict(entries) => !entries.is_empty(),
         }
     }
@@ -85,7 +94,7 @@ impl Value {
     /// Whether the value is or holds something that can be changed in place.
     fn holds_container(&self) -> bool {
         match self {
-            Self::List(_) | Self::Dict(_) => true,
+            Self::List(_) | Self::Dict(_) | Self::Set(_) => true,
             Self::Tuple(items) => items.iter().any(Self::holds_container),
             _ => false,
         }
@@ -135,6 +144,9 @@ impl Value {
                 }
                 Some(same)
             }
+            (Self::Set(left), Self::Set(right)) => {
+                Some(left.len() == right.len() && gathered::within(left, right)?)
+            }
             _ => Some(false),
         }
     }
@@ -176,6 +188,7 @@ impl Value {
                     .collect::<Option<Vec<_>>>()?;
                 format!("{{{}}}", entries.join(", "))
             }
+            Self::Set(_) => return None,
         })
     }
 
@@ -255,6 +268,8 @@ struct Module<'a> {
     classes: BTreeMap<&'a str, methods::Class<'a>>,
     /// Names the module binds once, to an expression.
     constants: BTreeMap<&'a str, &'a Expr>,
+    /// Those of them that hold a dict the module only reads.
+    tables: BTreeSet<&'a str>,
     /// Names the module binds once, to `math` or to a function of it.
     math: BTreeMap<&'a str, Math<'a>>,
     names: ModuleBindingFacts,
@@ -345,6 +360,7 @@ impl<'a> Module<'a> {
             functions,
             coroutines,
             classes,
+            tables: tables::only_read(body, &constants),
             constants,
             math,
             names,
@@ -356,16 +372,21 @@ impl<'a> Module<'a> {
     /// Notes that a run comes to `statement`. A block counts by its head: the
     /// statements inside it are run one by one.
     fn comes_to(&self, statement: &Stmt) {
-        let range = statement.range();
+        let start = statement.range().start();
         let end = match statement {
             Stmt::If(branch) => branch.test.range().end(),
             Stmt::While(looped) => looped.test.range().end(),
             Stmt::For(each) => each.iter.range().end(),
-            _ => range.end(),
+            // Its handlers count where one is asked.
+            Stmt::Try(_) => return,
+            _ => statement.range().end(),
         };
-        if usize::from(range.start()) < self.changed_line.end
-            && usize::from(end) > self.changed_line.start
-        {
+        self.runs(usize::from(start)..usize::from(end));
+    }
+
+    /// Notes that a run comes to the code in `range`.
+    fn runs(&self, range: std::ops::Range<usize>) {
+        if range.start < self.changed_line.end && range.end > self.changed_line.start {
             self.ran_change.set(true);
         }
     }
@@ -390,9 +411,10 @@ struct Run<'m, 'a> {
     copied: usize,
     /// The locals that running loops walk over.
     walked: Vec<String>,
-    /// What the run raised. Set where the run ends: nothing in the model
-    /// catches an exception.
+    /// What the run raised, until an `except` takes it.
     raised: Option<Raised>,
+    /// What the handlers that run now took, and the names they gave it.
+    caught: Vec<(Option<String>, Raised)>,
     /// The constants, functions and built-ins read so far; the caller asks
     /// whether a test changes one.
     read: BTreeSet<String>,
@@ -408,6 +430,7 @@ impl<'m, 'a> Run<'m, 'a> {
             copied: 0,
             walked: Vec::new(),
             raised: None,
+            caught: Vec::new(),
             read: BTreeSet::new(),
         }
     }
@@ -546,7 +569,10 @@ impl<'m, 'a> Run<'m, 'a> {
                     };
                     let name = target.id.as_str();
                     // `+=` changes a list in place, under its other names too.
-                    if matches!(names.get(name)?, Value::List(_) | Value::Dict(_)) {
+                    if matches!(
+                        names.get(name)?,
+                        Value::List(_) | Value::Dict(_) | Value::Set(_)
+                    ) {
                         if !matches!(assign.op, ast::Operator::Add) {
                             return None;
                         }
@@ -556,7 +582,7 @@ impl<'m, 'a> Run<'m, 'a> {
                     }
                     let held = self.copy(names.get(name)?)?;
                     let more = self.local_value(&assign.value, names, locals)?;
-                    let value = builtins::arithmetic(&assign.op, held, more)?;
+                    let value = self.arithmetic(&assign.op, held, more)?;
                     if matches!(&value, Value::Str(text) if text.len() > MAX_SIZE) {
                         return None;
                     }
@@ -628,10 +654,28 @@ impl<'m, 'a> Run<'m, 'a> {
                 Stmt::Continue(_) => return Some(Exit::Continued),
                 Stmt::Expr(expression) => {
                     if !matches!(expression.value.as_ref(), Expr::Constant(_)) {
-                        self.grow(&expression.value, names, locals)?;
+                        if growing::is_method_call(&expression.value) {
+                            self.grow(&expression.value, names, locals)?;
+                        } else {
+                            self.local_value(&expression.value, names, locals)?;
+                        }
                     }
                 }
                 Stmt::Pass(_) => {}
+                Stmt::Try(tried) => match self.tried(tried, names, locals)? {
+                    Exit::Through => {}
+                    left => return Some(left),
+                },
+                Stmt::Assert(assert) => {
+                    if !self.local_value(&assert.test, names, locals)?.truth() {
+                        let message = match &assert.msg {
+                            Some(message) => Some(self.local_value(message, names, locals)?),
+                            None => None,
+                        };
+                        self.raised = Some(Raised::by_assert(message));
+                        return None;
+                    }
+                }
                 Stmt::Raise(raise) => {
                     self.raised = Some(self.exception(raise, names, locals)?);
                     return None;
@@ -675,7 +719,8 @@ impl<'m, 'a> Run<'m, 'a> {
         self.nesting -= 1;
         value.filter(|value| match value {
             Value::Str(text) => text.len() <= MAX_SIZE,
-            Value::List(items) | Value::Tuple(items) => items.len() <= MAX_SIZE,
+            Value::List(items) | Value::Tuple(items) | Value::Set(items) => items.len() <= MAX_SIZE,
+            Value::Dict(entries) => entries.len() <= MAX_SIZE,
             _ => true,
         })
     }
@@ -698,8 +743,16 @@ impl<'m, 'a> Run<'m, 'a> {
                 let constant = *self.module.constants.get(name)?;
                 self.read.insert(name.to_string());
                 let value = self.value(constant, &Names::new())?;
-                // Any code may change a module's list or dict after its definition.
-                (!value.holds_container()).then_some(value)
+                // Any code may change a module's list or dict after its
+                // definition, except a dict that is only read.
+                let still = match &value {
+                    Value::Dict(entries) => {
+                        self.module.tables.contains(name)
+                            && !entries.iter().any(|(_, value)| value.holds_container())
+                    }
+                    value => !value.holds_container(),
+                };
+                still.then_some(value)
             }
             Expr::Attribute(attribute) => self.attribute(attribute, names),
             Expr::List(list) => self.values(&list.elts, names).map(Value::List),
@@ -707,14 +760,20 @@ impl<'m, 'a> Run<'m, 'a> {
             Expr::Dict(dict) => {
                 let mut entries: Vec<(Value, Value)> = Vec::new();
                 for (key, value) in dict.keys.iter().zip(&dict.values) {
-                    let key = self.value(key.as_ref()?, names)?;
-                    if matches!(key, Value::List(_) | Value::Dict(_) | Value::Tuple(_))
-                        || entry(&entries, &key)?.is_some()
-                    {
+                    let Some(key) = key else {
+                        // `**other`
+                        let Value::Dict(more) = self.value(value, names)? else {
+                            return None;
+                        };
+                        gathered::merge(&mut entries, more)?;
+                        continue;
+                    };
+                    let key = self.value(key, names)?;
+                    if key.holds_container() || matches!(key, Value::Tuple(_)) {
                         return None;
                     }
                     let value = self.value(value, names)?;
-                    entries.push((key, value));
+                    gathered::put(&mut entries, key, value)?;
                 }
                 Some(Value::Dict(entries))
             }
@@ -730,7 +789,10 @@ impl<'m, 'a> Run<'m, 'a> {
                         Number::Int(value) => Some(Value::Int(value)),
                         Number::Float(value) => Some(Value::Float(value)),
                     },
-                    ast::UnaryOp::Invert => None,
+                    ast::UnaryOp::Invert => match value {
+                        Value::Int(value) => Some(Value::Int(!value)),
+                        _ => None,
+                    },
                 }
             }
             Expr::BoolOp(operation) => {
@@ -749,21 +811,12 @@ impl<'m, 'a> Run<'m, 'a> {
             Expr::BinOp(binary) => {
                 let left = self.value(&binary.left, names)?;
                 let right = self.value(&binary.right, names)?;
-                builtins::arithmetic(&binary.op, left, right)
+                self.arithmetic(&binary.op, left, right)
             }
             Expr::Compare(compare) => {
                 let mut left = self.value(&compare.left, names)?;
                 for (op, right) in compare.ops.iter().zip(&compare.comparators) {
-                    // `in {1, 2}`: a set is read only where it is searched.
-                    let right = match right {
-                        Expr::Set(set) if matches!(op, ast::CmpOp::In | ast::CmpOp::NotIn) => {
-                            let items = Value::Tuple(self.values(&set.elts, names)?);
-                            // Python hashes both, and raises for a list.
-                            (!left.holds_container() && !items.holds_container())
-                                .then_some(items)?
-                        }
-                        right => self.value(right, names)?,
-                    };
+                    let right = self.value(right, names)?;
                     if !builtins::compare(op, &left, &right)? {
                         return Some(Value::Bool(false));
                     }
@@ -828,7 +881,11 @@ impl<'m, 'a> Run<'m, 'a> {
                     }
                     index => {
                         let index = self.value(index, names)?;
-                        builtins::item(&of, &index)
+                        let item = builtins::item(&of, &index);
+                        if item.is_none() {
+                            self.raised = raised::by_lookup(&of, &index);
+                        }
+                        item
                     }
                 }
             }
@@ -836,8 +893,28 @@ impl<'m, 'a> Run<'m, 'a> {
             Expr::ListComp(list) => self
                 .comprehension(&list.elt, &list.generators, names)
                 .map(Value::List),
+            Expr::Set(set) => gathered::set(self.values(&set.elts, names)?),
+            Expr::SetComp(set) => {
+                gathered::set(self.comprehension(&set.elt, &set.generators, names)?)
+            }
+            Expr::DictComp(dict) => {
+                let pair = Expr::Tuple(ast::ExprTuple {
+                    range: dict.range,
+                    elts: vec![dict.key.as_ref().clone(), dict.value.as_ref().clone()],
+                    ctx: ast::ExprContext::Load,
+                });
+                gathered::dict(self.comprehension(&pair, &dict.generators, names)?)
+            }
             _ => None,
         }
+    }
+
+    fn arithmetic(&mut self, op: &ast::Operator, left: Value, right: Value) -> Option<Value> {
+        if let Some(raised) = raised::by_division(op, &left, &right) {
+            self.raised = Some(raised);
+            return None;
+        }
+        builtins::arithmetic(op, left, right)
     }
 
     /// The items `[of for ...]` holds.
@@ -1063,6 +1140,16 @@ impl<'m, 'a> Run<'m, 'a> {
                 items.clone()
             }
             [_, _, ..] if picks => arguments,
+            // Which of two items with one key comes first depends on the order
+            // of the set.
+            [Value::Set(items)]
+                if keywords.iter().all(|keyword| {
+                    let name = keyword.arg.as_ref();
+                    name.is_some_and(|name| name.as_str() != "key")
+                }) =>
+            {
+                items.clone()
+            }
             _ => return None,
         };
         let mut keys = None;
@@ -1160,7 +1247,8 @@ impl<'m, 'a> Run<'m, 'a> {
                     "list" => matches!(value, Value::List(_)),
                     "tuple" => matches!(value, Value::Tuple(_)),
                     "dict" => matches!(value, Value::Dict(_)),
-                    "bytes" | "set" | "complex" => false,
+                    "set" => matches!(value, Value::Set(_)),
+                    "bytes" | "complex" => false,
                     _ => return None,
                 })
             }

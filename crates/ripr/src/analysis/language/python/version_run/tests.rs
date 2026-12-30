@@ -6,7 +6,7 @@ use rustpython_parser::ast::Mod;
 use std::path::Path;
 
 /// The module every row's function `f` stands in.
-const MODULE: &str = "import math\n\nLIMIT = 5\nSHARED = [1]\n\n\ndef helper(value, by=10):\n    return value * by\n\n\ndef same(value):\n    return value\n\n\ndef f():\n";
+const MODULE: &str = "import math\n\nLIMIT = 5\nSHARED = [1]\nRATES = {'a': 1, 'b': 2}\nROWS = {'a': [1]}\n\n\ndef helper(value, by=10):\n    return value * by\n\n\ndef same(value):\n    return value\n\n\ndef f():\n";
 
 /// Expressions and their `repr`, printed by Python 3.13.
 const EXPRESSIONS: &[(&str, &str)] = &[
@@ -169,6 +169,57 @@ const EXPRESSIONS: &[(&str, &str)] = &[
     (r#"f"{0.1:f}""#, "'0.100000'"),
     (r#"f"{9.999:.2f}""#, "'10.00'"),
     (r#"f"{0.9999:.2g}""#, "'1'"),
+    ("6 & 3", "2"),
+    ("6 | 3", "7"),
+    ("6 ^ 3", "5"),
+    ("-6 >> 1", "-3"),
+    ("3 << 4", "48"),
+    ("~5", "-6"),
+    ("True & False", "False"),
+    ("True | 1", "1"),
+    ("-1 & 0xff", "255"),
+    ("{'a': 1, **{'b': 2, 'a': 3}}", "{'a': 3, 'b': 2}"),
+    ("{**{}}", "{}"),
+    ("{'a': 1} | {'a': 2, 'c': 3}", "{'a': 2, 'c': 3}"),
+    ("dict([('a', 1), ('a', 2)])", "{'a': 2}"),
+    ("dict(zip('ab', [1, 2]))", "{'a': 1, 'b': 2}"),
+    ("dict({'a': 1})", "{'a': 1}"),
+    ("dict()", "{}"),
+    ("{k: v * 2 for k, v in {'a': 1}.items()}", "{'a': 2}"),
+    ("{len(w): w for w in ['a', 'b', 'cc']}", "{1: 'b', 2: 'cc'}"),
+    ("{'a': 1}.copy()", "{'a': 1}"),
+    ("len(set([1, 1, 2]))", "2"),
+    ("len({1, True, 1.0})", "1"),
+    ("sorted(set('baab'))", "['a', 'b']"),
+    ("sorted({3, 1} | {2})", "[1, 2, 3]"),
+    ("sorted({3, 1} - {1})", "[3]"),
+    ("sorted({3, 1} & {1, 4})", "[1]"),
+    ("sorted({3, 1} ^ {1, 4})", "[3, 4]"),
+    ("{1, 2} == {2, 1}", "True"),
+    ("{1} == [1]", "False"),
+    ("{1} < {1, 2}", "True"),
+    ("{1, 2} <= {1, 2}", "True"),
+    ("{1, 2} > {1, 2}", "False"),
+    ("{1, 2} >= {2}", "True"),
+    ("{1, 2}.isdisjoint([3])", "True"),
+    ("{1}.issubset({1, 2})", "True"),
+    ("{1}.issuperset({1, 2})", "False"),
+    ("sorted({1}.union([2, 1]))", "[1, 2]"),
+    ("sorted({1, 2}.difference((1,)))", "[2]"),
+    ("sum({1, 2, 2})", "3"),
+    ("max({1, 5})", "5"),
+    ("any({0})", "False"),
+    ("sorted({1, 2}, reverse=True)", "[2, 1]"),
+    ("'a' in set('abc')", "True"),
+    ("isinstance({1}, set)", "True"),
+    ("len({n % 2 for n in range(5)})", "2"),
+    ("bool(set())", "False"),
+    ("sorted(set({'a': 1}))", "['a']"),
+    ("'ab cd'.title()", "'Ab Cd'"),
+    ("'aB'.swapcase()", "'Ab'"),
+    ("'a'.ljust(3) + '|'", "'a  |'"),
+    ("'a\\nb'.splitlines()", "['a', 'b']"),
+    ("'a.b.c'.rsplit('.', 1)", "['a.b', 'c']"),
 ];
 
 /// Expressions that raise, or that Python decides by more than the model has.
@@ -184,7 +235,7 @@ const UNREAD_EXPRESSIONS: &[&str] = &[
     r#"1 < "a""#,
     r#""a" + 1"#,
     r#"int("x")"#,
-    r#"int("1_0")"#,
+    r#"int("1__0")"#,
     "round(2.5)",
     "round(2.5, 0)",
     "round(0.125, 2)",
@@ -215,10 +266,28 @@ const UNREAD_EXPRESSIONS: &[&str] = &[
     r#""a" is "a""#,
     r#"float("inf")"#,
     "[1, 2, 3][::2]",
-    "{**{}}",
     "math.sqrt(-1)",
     "math.floor(1e300)",
     "math.pi",
+    "list({1, 2})",
+    "[n for n in {1, 2}]",
+    "{1, 2}",
+    "str({1})",
+    "tuple(set('ab'))",
+    "sorted({(1, 2), (1, 1)}, key=len)",
+    "{[1]: 2}",
+    "{[1]}",
+    "set([[1]])",
+    "[1] in {1}",
+    "dict(['ab'])",
+    "dict(a=1)",
+    "1 << 200",
+    "1 << -1",
+    "~True",
+    "1.5 & 1",
+    "{1} + {2}",
+    "'ab'.index('c')",
+    "'é'.title()",
 ];
 
 /// Function bodies and the `repr` of what they return, printed by Python 3.13.
@@ -231,6 +300,20 @@ const BODIES: &[(&str, &str)] = &[
     ("total: int = 3\npass\nreturn helper(total, by=2)", "6"),
     ("return helper(4)", "40"),
     ("return LIMIT + 1", "6"),
+    ("return RATES['b'] + RATES.get('c', 5)", "7"),
+    ("return int('1_000'), int('-1_0')", "(1000, -10)"),
+    ("return {**RATES, 'a': 5}", "{'a': 5, 'b': 2}"),
+    ("return {'a': 5, **RATES}", "{'a': 1, 'b': 2}"),
+    ("return {'a': 5, 'a': 6}", "{'a': 6}"),
+    (
+        "return sorted(RATES), 'a' in RATES, len(RATES)",
+        "(['a', 'b'], True, 2)",
+    ),
+    (
+        "out = 0\nfor name in RATES:\n    out += RATES[name]\nreturn out",
+        "3",
+    ),
+    ("return [k * v for k, v in RATES.items()]", "['a', 'bb']"),
     (r#""""Say.""""#, "None"),
     ("a = b = 2\nreturn a * b", "4"),
     // Loops.
@@ -282,6 +365,7 @@ const BODIES: &[(&str, &str)] = &[
         "while True:\n    if LIMIT == 5:\n        break\nelse:\n    return 1\nreturn 2",
         "2",
     ),
+    ("helper(1)\nreturn 1", "1"),
     // Lists and dicts the function owns.
     ("items = [1]\nitems += [2]\nreturn items", "[1, 2]"),
     ("items = [1]\nitems.append(2)\nreturn items", "[1, 2]"),
@@ -317,6 +401,86 @@ const BODIES: &[(&str, &str)] = &[
         "parts = \"a b\".split()\nparts.append(\"c\")\nreturn \"-\".join(parts)",
         "'a-b-c'",
     ),
+    ("try:\n    return 1\nexcept ValueError:\n    return 2", "1"),
+    (
+        "try:\n    return int('x')\nexcept ValueError:\n    return 2",
+        "2",
+    ),
+    (
+        "try:\n    return int('1.5')\nexcept (TypeError, ValueError):\n    return 2",
+        "2",
+    ),
+    (
+        "try:\n    return int(None)\nexcept TypeError:\n    return 2",
+        "2",
+    ),
+    (
+        "try:\n    return float('abc')\nexcept Exception:\n    return 2",
+        "2",
+    ),
+    (
+        "try:\n    return {'a': 1}['b']\nexcept LookupError:\n    return 2",
+        "2",
+    ),
+    (
+        "try:\n    return [1][1]\nexcept KeyError:\n    return 2\nexcept IndexError:\n    return 3",
+        "3",
+    ),
+    ("try:\n    return 'ab'[-3]\nexcept:\n    return 2", "2"),
+    (
+        "try:\n    n = 1 / 0\nexcept ZeroDivisionError as error:\n    n = 9\nelse:\n    n += 1\nreturn n",
+        "9",
+    ),
+    (
+        "try:\n    n = 1\nexcept ZeroDivisionError:\n    n = 9\nelse:\n    n += 1\nfinally:\n    n *= 5\nreturn n",
+        "10",
+    ),
+    ("try:\n    return 1\nfinally:\n    return 2", "2"),
+    (
+        "try:\n    try:\n        return 5 % 0\n    except KeyError:\n        return 1\nexcept ArithmeticError:\n    return 2",
+        "2",
+    ),
+    (
+        "try:\n    try:\n        raise KeyError('a')\n    except KeyError:\n        raise\nexcept KeyError:\n    return 2",
+        "2",
+    ),
+    (
+        "try:\n    try:\n        raise KeyError('a')\n    except KeyError as error:\n        raise ValueError('b') from error\nexcept ValueError:\n    return 2",
+        "2",
+    ),
+    (
+        "out = []\nfor text in ['1', 'x', '3']:\n    try:\n        out.append(int(text))\n    except ValueError:\n        continue\nreturn out",
+        "[1, 3]",
+    ),
+    (
+        "try:\n    assert LIMIT == 6, 'no'\nexcept AssertionError:\n    return 2",
+        "2",
+    ),
+    ("assert LIMIT == 5\nreturn 1", "1"),
+    (
+        "items = [1, 2]\ntry:\n    for item in items:\n        item / 0\nexcept ZeroDivisionError:\n    items.append(3)\nreturn items",
+        "[1, 2, 3]",
+    ),
+    (
+        "try:\n    return helper(1 // 0)\nexcept ZeroDivisionError:\n    return 2",
+        "2",
+    ),
+    (
+        "seen = set()\nout = []\nfor letter in 'abca':\n    if letter in seen:\n        continue\n    seen.add(letter)\n    out.append(letter)\nreturn (out, len(seen))",
+        "(['a', 'b', 'c'], 3)",
+    ),
+    (
+        "seen = {1, 2}\nseen.discard(1)\nseen.discard(7)\nseen.update([4, 2])\nreturn sorted(seen)",
+        "[2, 4]",
+    ),
+    (
+        "held = {'a': 1}\nheld.update({'b': 2})\nheld.setdefault('a', 9)\nheld.setdefault('c', 3)\nreturn held",
+        "{'a': 1, 'b': 2, 'c': 3}",
+    ),
+    (
+        "held = {}\nfor word in ['a', 'bb', 'c']:\n    held[len(word)] = held.get(len(word), '') + word\nreturn held",
+        "{1: 'ac', 2: 'bb'}",
+    ),
 ];
 
 const UNREAD_BODIES: &[&str] = &[
@@ -346,17 +510,31 @@ const UNREAD_BODIES: &[&str] = &[
     "SHARED.append(2)\nreturn SHARED",
     "items = SHARED\nitems += [2]\nreturn items",
     "items = [1]\nitems.pop()\nreturn items",
-    "try:\n    return 1\nexcept ValueError:\n    return 2",
     "if LIMIT > 9:\n    late = 1\nreturn late",
     "LIMIT = LIMIT + 1\nreturn LIMIT",
     "global LIMIT\nreturn LIMIT",
     "raise ValueError()",
-    "helper(1)\nreturn 1",
     "a, b = (1, 2, 3)\nreturn a",
     "return helper(1, 2, 3)",
     "return helper(1, value=1)",
     "return helper(1, other=1)",
     "return f()",
+    "seen = {1}\nother = seen\nseen.add(2)\nreturn len(other)",
+    "def g():\n    pass\nreturn 1",
+    "items = [1]\ntry:\n    return items\nfinally:\n    items.append(2)",
+    "try:\n    int('x')\nexcept ValueError as error:\n    return str(error)",
+    "error = 1\ntry:\n    int('x')\nexcept ValueError as error:\n    pass\nreturn error",
+    "try:\n    raise OSError(2, 'x')\nexcept ValueError:\n    return 1",
+    "try:\n    unknown()\nexcept Exception:\n    return 1",
+    "ValueError = KeyError\ntry:\n    int('x')\nexcept ValueError:\n    return 1",
+    "seen = {1}\nseen.remove(1)\nreturn len(seen)",
+    "return SHARED[4]",
+    "return ROWS['a']",
+    "RATES['a'] = 3\nreturn RATES['a']",
+    "RATES.pop('a')\nreturn RATES['a']",
+    "rates = RATES\nreturn rates['a']",
+    "assert LIMIT == 6\nreturn 1",
+    "seen = {1}\nseen |= {2}\nreturn len(seen)",
 ];
 
 /// The `repr` of what `f` returns, when the interpreter runs `body`.

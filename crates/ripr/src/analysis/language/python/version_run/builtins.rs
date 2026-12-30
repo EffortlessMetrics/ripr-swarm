@@ -1,6 +1,6 @@
 //! The operators, functions and methods [`super`] reads.
 
-use super::{MAX_SIZE, Number, Value, entry, formats, letters};
+use super::{MAX_SIZE, Number, Value, entry, formats, gathered, letters, texts};
 use rustpython_parser::ast;
 use std::cmp::Ordering;
 
@@ -21,6 +21,18 @@ pub(super) fn arithmetic(op: &ast::Operator, left: Value, right: Value) -> Optio
             return (text.len().checked_mul(count)? <= MAX_SIZE)
                 .then(|| Value::Str(text.repeat(count)));
         }
+        (ast::Operator::BitOr, Value::Dict(left), Value::Dict(right)) => {
+            let mut merged = left.clone();
+            gathered::merge(&mut merged, right.clone())?;
+            return Some(Value::Dict(merged));
+        }
+        (_, Value::Set(left), Value::Set(right)) => return gathered::combined(op, left, right),
+        (_, Value::Bool(left), Value::Bool(right)) => match op {
+            ast::Operator::BitAnd => return Some(Value::Bool(left & right)),
+            ast::Operator::BitOr => return Some(Value::Bool(left | right)),
+            ast::Operator::BitXor => return Some(Value::Bool(left ^ right)),
+            _ => {}
+        },
         _ => {}
     }
     match (left.number()?, right.number()?) {
@@ -36,7 +48,15 @@ pub(super) fn arithmetic(op: &ast::Operator, left: Value, right: Value) -> Optio
                     let (left, right) = (Number::Int(left).float()?, Number::Int(right).float()?);
                     return float(left / right);
                 }
-                _ => return None,
+                ast::Operator::BitAnd => left & right,
+                ast::Operator::BitOr => left | right,
+                ast::Operator::BitXor => left ^ right,
+                ast::Operator::LShift => {
+                    let by = u32::try_from(right).ok().filter(|by| *by < 100)?;
+                    left.checked_mul(1 << by)?
+                }
+                ast::Operator::RShift => left >> u32::try_from(right).ok()?.min(127),
+                ast::Operator::MatMult => return None,
             };
             Some(Value::Int(value))
         }
@@ -71,6 +91,16 @@ fn floor(left: i128, right: i128) -> Option<(i128, i128)> {
 
 pub(super) fn compare(op: &ast::CmpOp, left: &Value, right: &Value) -> Option<bool> {
     let ordered = |by: fn(Ordering) -> bool| order(left, right).map(by);
+    if let (Value::Set(left), Value::Set(right)) = (left, right) {
+        let same_size = left.len() == right.len();
+        match op {
+            ast::CmpOp::LtE => return gathered::within(left, right),
+            ast::CmpOp::GtE => return gathered::within(right, left),
+            ast::CmpOp::Lt => return Some(!same_size && gathered::within(left, right)?),
+            ast::CmpOp::Gt => return Some(!same_size && gathered::within(right, left)?),
+            _ => {}
+        }
+    }
     match op {
         ast::CmpOp::Eq => left.equals(right),
         ast::CmpOp::NotEq => left.equals(right).map(|same| !same),
@@ -113,6 +143,8 @@ fn holds(of: &Value, value: &Value) -> Option<bool> {
             Some(held)
         }
         (Value::Dict(entries), value) => entry(entries, value).map(|found| found.is_some()),
+        // Python hashes the value, and raises for a list.
+        (Value::Set(items), value) if !value.holds_container() => gathered::has(items, value),
         _ => None,
     }
 }
@@ -198,7 +230,7 @@ fn length(of: usize) -> Option<Value> {
 /// item of its first one and nothing else about it.
 pub(super) fn walks(name: &str, more: usize) -> bool {
     match name {
-        "list" | "tuple" | "sorted" | "any" | "all" | "min" | "max" => more == 0,
+        "list" | "tuple" | "sorted" | "any" | "all" | "min" | "max" | "set" | "dict" => more == 0,
         "sum" => more <= 1,
         _ => false,
     }
@@ -276,7 +308,32 @@ pub(super) fn paired(name: &str, walked: Vec<Value>) -> Option<Vec<Value>> {
 
 /// A call of a built-in function.
 pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
+    // Their answers are the same for each order of the items.
+    if let [Value::Set(items)] = arguments
+        && matches!(name, "sorted" | "any" | "all" | "min" | "max" | "sum")
+    {
+        return function(name, &[Value::Tuple(items.clone())]);
+    }
+    // A dict hands out its keys.
+    if let [Value::Dict(entries)] = arguments
+        && matches!(name, "sorted" | "list" | "tuple" | "min" | "max")
+    {
+        let keys = entries.iter().map(|(key, _)| key.clone()).collect();
+        return function(name, &[Value::Tuple(keys)]);
+    }
     match (name, arguments) {
+        ("len", [Value::Set(items)]) => length(items.len()),
+        ("set", []) => Some(Value::Set(Vec::new())),
+        ("set", [Value::List(items) | Value::Tuple(items) | Value::Set(items)]) => {
+            gathered::set(items.clone())
+        }
+        ("set", [Value::Str(text)]) => gathered::set(letters(text)),
+        ("set", [Value::Dict(entries)]) => {
+            gathered::set(entries.iter().map(|(key, _)| key.clone()).collect())
+        }
+        ("dict", []) => Some(Value::Dict(Vec::new())),
+        ("dict", [Value::Dict(entries)]) => Some(Value::Dict(entries.clone())),
+        ("dict", [Value::List(items) | Value::Tuple(items)]) => gathered::dict(items.clone()),
         ("len", [Value::Str(text)]) => length(text.len()),
         ("len", [Value::List(items) | Value::Tuple(items)]) => length(items.len()),
         ("len", [Value::Dict(entries)]) => length(entries.len()),
@@ -289,8 +346,10 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
         ("int", [Value::Str(text)]) => {
             let digits = text.trim_matches(SPACE);
             let bare = digits.strip_prefix(['-', '+']).unwrap_or(digits);
-            (!bare.is_empty() && bare.bytes().all(|digit| digit.is_ascii_digit()))
-                .then(|| digits.parse().ok().map(Value::Int))?
+            // `1_000` is a number, `1__0` and `_1` are not.
+            bare.split('_')
+                .all(|part| !part.is_empty() && part.bytes().all(|digit| digit.is_ascii_digit()))
+                .then(|| digits.replace('_', "").parse().ok().map(Value::Int))?
         }
         ("int", [value]) => match value.number()? {
             Number::Int(value) => Some(Value::Int(value)),
@@ -411,7 +470,7 @@ pub(super) fn best(name: &str, items: &[Value], keys: &[Value]) -> Option<Value>
 }
 
 /// The ASCII characters `str.strip()` removes.
-const SPACE: [char; 10] = [
+pub(super) const SPACE: [char; 10] = [
     ' ', '\t', '\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{1f}',
 ];
 
@@ -421,8 +480,12 @@ pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Optio
         return match (name, arguments) {
             ("get", [key]) => Some(entry(entries, key)?.cloned().unwrap_or(Value::None)),
             ("get", [key, default]) => Some(entry(entries, key)?.unwrap_or(default).clone()),
+            ("copy", []) => Some(receiver.clone()),
             _ => None,
         };
+    }
+    if let Value::Set(items) = receiver {
+        return gathered::method(items, name, arguments);
     }
     let Value::Str(text) = receiver else {
         return None;
@@ -550,6 +613,6 @@ pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Optio
             let width = usize::try_from(*width).ok()?;
             (width <= MAX_SIZE).then(|| Value::Str(format!("{text:0>width$}")))
         }
-        _ => None,
+        _ => texts::method(text, name, arguments),
     }
 }

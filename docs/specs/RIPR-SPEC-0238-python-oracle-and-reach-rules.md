@@ -3789,7 +3789,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
     changed default. The message names one call with its value, and asks for a
     nearby input that returned two different values. The search varies one
-    argument, by the literals of the line and the other arguments, and once more
+    argument, by the literals of the line (`None` too), the other arguments and
+    the keys of another dict of the call, and once more
     with a `bool` argument turned over. When ripr finds no such
     input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
     stays: the edit may change no result, and then no test could notice it.
@@ -3802,8 +3803,16 @@ mutant calibrates the rule; ripr reports only the static shape.
     `raise` that names its class ends a run as a return does (#20310): two runs
     end alike when they raise one class with equal arguments, so
     `if value < 0: raise ValueError("negative")` made `value <= 0` is not credited
-    by `pytest.raises(ValueError, match="negative")` around `f(-10)`. The credit
-    stays when any call, argument or statement is not read (a list or dict of the
+    by `pytest.raises(ValueError, match="negative")` around `f(-10)`. Sets
+    count too, except where their order shows (a loop over one, `list(set(n))`),
+    and so do merged dicts, bit operators and `assert`. A `try` statement runs
+    when ripr knows the exception: one the function raises by name, a missing key
+    or index, a whole-number division by zero, or text that `int` or `float` does
+    not read. So `except ValueError: return 0` made `return 1` is not credited by
+    a test that only passes `"3"` to `int(n)`. A dict of the module
+    (`RATES = {"gold": 3}`) is read while every mention of it in the module only
+    looks into it and no other file may change it. The credit
+    stays when any call, argument or statement is not read (a list of the
     module, a second name for a list that changes, a parameter changed in place,
     an imported call), when the function may be reached another way (a
     helper, a fixture, a module-level call, another function of its module), when
