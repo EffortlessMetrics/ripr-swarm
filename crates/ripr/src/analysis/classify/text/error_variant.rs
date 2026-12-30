@@ -73,10 +73,16 @@ pub(in crate::analysis) fn changed_error_variant(text: &str) -> Option<String> {
             .iter()
             .all(|value| *value == constructed)
             .then_some(constructed),
-        (constructed, returned) => constructed
-            .or(returned)
-            .or_else(|| standalone_error_variant_construction(text)),
+        (constructed, returned) => constructed.or(returned),
     }
+}
+
+/// #21893: [`standalone_error_variant_construction`] identity for callers that
+/// already know the text is not a multi-line `Err(..)` payload line (#18602,
+/// #18664). [`changed_error_variant`] omits it so payload-only diff probes
+/// keep the enclosing `Err` construction reader.
+pub(in crate::analysis) fn changed_error_variant_ok_or_fragment(text: &str) -> Option<String> {
+    changed_error_variant(text).or_else(|| standalone_error_variant_construction(text))
 }
 
 /// A changed fragment that is only a qualified enum variant with a tuple or

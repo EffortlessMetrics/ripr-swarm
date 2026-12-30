@@ -275,9 +275,10 @@ fn standalone_error_variant_construction_reads_ok_or_arguments() {
         Some("ParseError::Syntax")
     );
     assert_eq!(
-        changed_error_variant("ParseError::Syntax(i + 1)").as_deref(),
+        changed_error_variant_ok_or_fragment("ParseError::Syntax(i + 1)").as_deref(),
         Some("ParseError::Syntax")
     );
+    assert_eq!(changed_error_variant("PayError::Code(8),"), None);
     assert_eq!(standalone_error_variant_construction("make_error()"), None);
     assert_eq!(standalone_error_variant_construction("digit(10)"), None);
     assert_eq!(

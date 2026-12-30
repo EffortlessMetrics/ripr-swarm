@@ -4805,7 +4805,7 @@ fn analyze_related_assertions(
         ProbeFamily::ErrorPath | ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
     ) {
         error_path_variant_path(&probe.expression)
-            .or_else(|| error_path_variant_path(analysis_expression))
+            .or_else(|| error_path_variant_path_allowing_ok_or_fragment(analysis_expression))
     } else {
         None
     };
@@ -6507,7 +6507,22 @@ fn variant_key(path: &str) -> (&str, &str) {
 /// sibling-variant over-credit. The identity comes from the shared
 /// `changed_error_variant` owner that repo mode reads too.
 fn error_path_variant_path(expression: &str) -> Option<String> {
-    let variant_path = super::text::changed_error_variant(expression)?;
+    error_path_variant_path_with_options(expression, false)
+}
+
+fn error_path_variant_path_allowing_ok_or_fragment(expression: &str) -> Option<String> {
+    error_path_variant_path_with_options(expression, true)
+}
+
+fn error_path_variant_path_with_options(
+    expression: &str,
+    allow_ok_or_fragment: bool,
+) -> Option<String> {
+    let variant_path = if allow_ok_or_fragment {
+        super::text::changed_error_variant_ok_or_fragment(expression)
+    } else {
+        super::text::changed_error_variant(expression)
+    }?;
     // The final component after the last `::` must read as a variant.
     let last = variant_path.rsplit("::").next()?;
     last.chars()
