@@ -2109,6 +2109,22 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            // #20251: an unexported name renamed throughout this file.
+            let renamed_lines = private_rename::private_rename_lines(
+                changed,
+                &counterparts,
+                source_by_normalized
+                    .get(&changed_norm)
+                    .map(|source| source.as_str()),
+            );
+            // #18988 evaluates one owner before and after its guard changes.
+            // Other owners may change independently, but no insertion,
+            // deletion or ambiguous pairing may move the owner's lines.
+            let replacements_only = counterparts.len() == changed.added_lines.len()
+                && counterparts.len() == changed.removed_lines.len()
+                && counterparts
+                    .iter()
+                    .all(|(&line, removed)| line == removed.line);
             // #21212: added lines that replaced nothing and do nothing by
             // themselves would repeat the finding of the line they belong to.
             let inert_lines = source_by_normalized
@@ -2137,22 +2153,6 @@ impl TypeScriptAdapter {
                     )
                 })
                 .unwrap_or_default();
-            // #20251: an unexported name renamed throughout this file.
-            let renamed_lines = private_rename::private_rename_lines(
-                changed,
-                &counterparts,
-                source_by_normalized
-                    .get(&changed_norm)
-                    .map(|source| source.as_str()),
-            );
-            // #18988 evaluates one owner before and after its guard changes.
-            // Other owners may change independently, but no insertion,
-            // deletion or ambiguous pairing may move the owner's lines.
-            let replacements_only = counterparts.len() == changed.added_lines.len()
-                && counterparts.len() == changed.removed_lines.len()
-                && counterparts
-                    .iter()
-                    .all(|(&line, removed)| line == removed.line);
             let mut old_file: Option<Option<old_owner::OldFile>> = None;
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             // #11250: one facts lookup and one line-table build per
