@@ -1682,7 +1682,34 @@ place and reads no more than other keys of it, or nothing after the call runs
 code or names it. A test naming a same-module caller of the owner, a same-file
 test helper that calls the owner, an object whose class intercepts the store or
 is not read, or any other reader of the module object keeps the credit. Its missing-check text names the slot to read after the
-call. A free-function owner's identity, delta-token and
+call. A parameter the owner first gives an empty default (`d = d or {}`,
+`if d is None: d = {}`) still counts as the parameter, and a local that only
+`print(...)` statements read reaches no result, provided each name in two
+different values holds a number, because printing any other object runs its
+`__str__`. A changed `print(...)` under a
+loop, a branch or a `with open(...)` block reaches none either when both
+versions evaluate the same values and differ only in literal text, the owner's
+module replaces no stream, and every call the owner makes, through the module's
+own functions too, is a builtin, a listed standard module or a listed method of
+strings, containers and files. For these two forms, every test that may run the
+owner, directly or through a same-module caller, must use only names that
+capture nothing: its own locals, builtins, `pytest`, `unittest`, those standard
+modules, quiet definitions of the owner's module and same-file helpers read the
+same way. A test file keeps the credit when it, or a test helper it imports,
+reads any output (`capsys`, `stdout`, `subprocess`, a doctest) and it, or a
+workspace file it imports, names the owner's module; imports are followed one
+step. A file that starts a program (`subprocess`, `runpy`) names the module by
+any package around it (`-m pkg`), or by a workspace script it spells. So does
+an imported helper, a class of the test file, or setup
+code around the test. A `print(...)` that runs on every call of an owner that
+makes no other call keeps no credit through such an unknown name alone:
+something has to show a capture. That is a capture spelled in the test or a
+same-file helper, an unknown name from a test helper, `conftest.py` or test
+file that spells one, or a `with` object the test checks whose maker ripr
+cannot find in the workspace; a maker it can find is judged by the output words
+of its file and of the test helpers that file imports. A `capsys` or `capfd` the
+test never reads (`capsys.readouterr()` as a statement of its own) shows none.
+A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
