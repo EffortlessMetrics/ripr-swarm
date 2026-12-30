@@ -3976,6 +3976,10 @@ unless the test wraps the value again.
 A one-line function that cannot be run (an `async` or generator function,
 destructured parameters, a library call) reads `weakly_exposed`, as the same
 function over several lines does.
+A call counts as a call of the function under every name the test file gives
+it: an import, a renamed or default import, `const up = require("./up")`, a
+renamed pick from a `require`, a member of an imported or required module, a
+function in a TypeScript namespace (#22743).
 A negated, loose (`equal`), relational, partial or asymmetric matcher, a
 non-literal expected value or argument, a wrapped or partial read of the
 result, a promise modifier anywhere in the test (whitespace after the dot

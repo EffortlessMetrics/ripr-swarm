@@ -26,6 +26,18 @@ impl<'a> TestFile<'a> {
         let mut sources = Vec::new();
         for statement in &program.body {
             let Statement::ImportDeclaration(import) = statement else {
+                for (source, key, local) in required_names(statement) {
+                    let whole = file.defaults.iter().any(|name| name == local);
+                    match key {
+                        None if whole => owners.push(local),
+                        None if file.receivers.iter().any(|name| name == local) => {
+                            modules.push(local);
+                        }
+                        Some(key) if key == owner && file.defaults.is_empty() => owners.push(local),
+                        _ => continue,
+                    }
+                    sources.push(source);
+                }
                 continue;
             };
             for specifier in import.specifiers.iter().flatten() {
@@ -36,7 +48,9 @@ impl<'a> TestFile<'a> {
                     {
                         owners.push(local);
                     }
-                    ImportDeclarationSpecifier::ImportDefaultSpecifier(_) if local == owner => {
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(_)
+                        if local == owner || file.defaults.iter().any(|name| name == local) =>
+                    {
                         owners.push(local);
                     }
                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)
@@ -61,6 +75,8 @@ impl<'a> TestFile<'a> {
         let facts = facts::FileFacts::read(program, &readers);
         let replaced = sources.iter().any(|module| facts.mocked.contains(*module))
             || modules.iter().any(|module| !facts.only_reads(module))
+            // `let f = require("./m")` can hold another function later.
+            || owners.iter().any(|name| facts.written.contains(*name))
             || file.source.contains(".prototype");
         (!replaced).then(|| Self {
             program,
@@ -242,6 +258,45 @@ impl<'a> TestFile<'a> {
             }
         }
     }
+}
+
+/// What a `const` or `let` takes from `require("./m")`: the path, the export
+/// (`None` for the whole module) and the local name.
+fn required_names<'a>(statement: &'a Statement<'a>) -> Vec<(&'a str, Option<&'a str>, &'a str)> {
+    let Statement::VariableDeclaration(declaration) = statement else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for declarator in &declaration.declarations {
+        let Some(Expression::CallExpression(call)) = &declarator.init else {
+            continue;
+        };
+        let [Argument::StringLiteral(source)] = call.arguments.as_slice() else {
+            continue;
+        };
+        if !call.callee.is_specific_id("require") {
+            continue;
+        }
+        let source = source.value.as_str();
+        match &declarator.id {
+            BindingPattern::BindingIdentifier(local) => {
+                names.push((source, None, local.name.as_str()));
+            }
+            BindingPattern::ObjectPattern(pattern) => {
+                for property in &pattern.properties {
+                    if let (
+                        PropertyKey::StaticIdentifier(key),
+                        BindingPattern::BindingIdentifier(local),
+                    ) = (&property.key, &property.value)
+                    {
+                        names.push((source, Some(key.name.as_str()), local.name.as_str()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 fn holds(span: oxc_span::Span, at: u32) -> bool {

@@ -3918,6 +3918,15 @@ pub(crate) fn ts_returned_expression_unexercised(
         }
         let mut receivers =
             unshadowed_owner_namespace_receivers(candidate.test, owner, alias_map, workspace_root);
+        // An imported owner is called by its local name (`import { f as g }`,
+        // `const g = require("./f")`), never through a receiver.
+        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        let is_one_owner_call = |observed: &str, receivers: &[String]| {
+            names.iter().any(|name| {
+                let receivers = if *name == owner.name { receivers } else { &[] };
+                observed_is_one_owner_call_spelling(observed, name, receivers)
+            })
+        };
         for assertion in &candidate.test.assertions {
             if assertion.oracle_strength.rank() < OracleStrength::Strong.rank() {
                 continue;
@@ -3933,9 +3942,7 @@ pub(crate) fn ts_returned_expression_unexercised(
                 continue;
             }
             // A partial read may hide another call that returns -0.
-            if numeric_identity
-                && !observed_is_one_owner_call_spelling(observed, &owner.name, &receivers)
-            {
+            if numeric_identity && !is_one_owner_call(observed, &receivers) {
                 return false;
             }
             if state_operands.is_some() {
@@ -3944,14 +3951,26 @@ pub(crate) fn ts_returned_expression_unexercised(
                 // rejects a call on a receiver this reading cannot name.
                 receivers.extend(instance_call_receivers(observed, &owner.name));
             }
-            let mut argument_lists = owner_call_arguments(observed, &owner.name, &receivers);
+            let named: Vec<(&str, &[String])> = names
+                .iter()
+                .map(|name| {
+                    let bare = *name != owner.name;
+                    (*name, if bare { &[][..] } else { receivers.as_slice() })
+                })
+                .collect();
+            let mut argument_lists: Vec<_> = named
+                .iter()
+                .flat_map(|(name, receivers)| owner_call_arguments(observed, name, receivers))
+                .collect();
             if argument_lists.is_empty()
-                && let Some((arguments, _)) = ts_observed_local_owner_call_arguments(
-                    candidate.test,
-                    assertion,
-                    &owner.name,
-                    &receivers,
-                )
+                && let Some((arguments, _)) = named.iter().find_map(|(name, receivers)| {
+                    ts_observed_local_owner_call_arguments(
+                        candidate.test,
+                        assertion,
+                        name,
+                        receivers,
+                    )
+                })
             {
                 argument_lists.push(arguments);
             }
@@ -3961,7 +3980,9 @@ pub(crate) fn ts_returned_expression_unexercised(
             // Only direct owner calls may make up the observed value: any
             // other call (`g(2)` that itself calls the owner) is opaque.
             let builtin_boolean = observed.contains("Boolean")
-                && names_only_owner_calls(observed, &owner.name, &receivers)
+                && named
+                    .iter()
+                    .any(|(name, receivers)| names_only_owner_calls(observed, name, receivers))
                 && workspace_root
                     .and_then(|root| super::read_source_text(&root.join(&candidate.test.file)))
                     .is_some_and(|source| {
@@ -3969,12 +3990,12 @@ pub(crate) fn ts_returned_expression_unexercised(
                     });
             // A comment (`// max(n, 0)`) calls nothing.
             let code = ts_mask_literals_and_comments(observed);
-            if observed_has_other_call(&code, &owner.name, builtin_boolean) {
+            if observed_has_other_call(&code, &names, builtin_boolean) {
                 return false;
             }
             if floor_separates
                 && let [arguments] = argument_lists.as_slice()
-                && observed_is_one_owner_call_spelling(observed, &owner.name, &receivers)
+                && is_one_owner_call(observed, &receivers)
             {
                 if !literal_eval::return_expression_numbers(
                     &owner.file,
@@ -5579,7 +5600,7 @@ fn names_only_owner_calls(observed: &str, owner_name: &str, receivers: &[String]
 /// Whether `observed` calls anything other than `owner_name` (an identifier
 /// directly followed by `(`). The built-in `Boolean(..)` only converts a value
 /// (#21991).
-fn observed_has_other_call(observed: &str, owner_name: &str, builtin_boolean: bool) -> bool {
+fn observed_has_other_call(observed: &str, owner_names: &[&str], builtin_boolean: bool) -> bool {
     let bytes = observed.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -5598,7 +5619,20 @@ fn observed_has_other_call(observed: &str, owner_name: &str, builtin_boolean: bo
             let converts = builtin_boolean
                 && name == "Boolean"
                 && !observed[..start].trim_end().ends_with('.');
-            if rest.starts_with('(') && name != owner_name && !converts {
+            // An owner with a dotted name is called as `Namespace.member(`.
+            let is_owner = owner_names.iter().any(|owner_name| {
+                name == *owner_name
+                    || owner_name.contains('.')
+                        && observed[..i]
+                            .strip_suffix(owner_name)
+                            .is_some_and(|before| {
+                                !before.ends_with(|c: char| {
+                                    crate::analysis::is_name_letter(c)
+                                        || matches!(c, '_' | '$' | '.')
+                                })
+                            })
+            });
+            if rest.starts_with('(') && !is_owner && !converts {
                 return true;
             }
         } else if b == b'"' || b == b'\'' || b == b'`' {
@@ -6076,6 +6110,15 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             reexport_owner_call_locals(candidate.test, owner, index, alias_map, workspace_root)
         {
             if local != owner.name && !alias_locals.contains(&local) {
+                alias_locals.push(local);
+            }
+        }
+    }
+    // #22743: `import g from "./f"` and `const g = require("./f")` name the
+    // owner like a renamed import does.
+    if candidate.relation == TypeScriptRelationKind::ImportedOwnerCall {
+        for local in default_import_owner_locals(candidate.test, owner, alias_map, workspace_root) {
+            if !alias_locals.contains(&local) {
                 alias_locals.push(local);
             }
         }

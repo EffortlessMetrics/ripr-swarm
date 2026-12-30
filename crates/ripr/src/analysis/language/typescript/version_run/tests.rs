@@ -138,6 +138,7 @@ fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> 
             path: PathBuf::from("m.test.ts"),
             source: test.to_string(),
             receivers: Vec::new(),
+            defaults: Vec::new(),
             observed: observations,
         }],
     )
