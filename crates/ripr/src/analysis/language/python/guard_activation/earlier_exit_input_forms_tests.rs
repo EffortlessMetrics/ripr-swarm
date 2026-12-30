@@ -415,7 +415,8 @@ fn match_guard_true_parametrize_row_credits_case_body_change() -> Result<(), Str
 
 #[test]
 fn unguarded_match_case_body_change_stays_exposed() -> Result<(), String> {
-    let owner = "def pick(value):\n    match value:\n        case 1:\n            return 1\n    return 0\n";
+    let owner =
+        "def pick(value):\n    match value:\n        case 1:\n            return 1\n    return 0\n";
     let tests = "from src.subject import pick\n\ndef test_pick():\n    assert pick(1) == 7\n";
     let file = Path::new("src/subject.py");
     let changed_line = owner
