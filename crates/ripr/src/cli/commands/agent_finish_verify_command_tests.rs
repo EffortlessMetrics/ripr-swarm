@@ -157,6 +157,22 @@ fn a_command_cannot_forge_another_line_and_a_reported_run_prints_none() -> Resul
     Ok(())
 }
 
+/// The Cargo project whose test target `wrap` a Rust packet names.
+fn write_shop(root: &Path) -> Result<(), String> {
+    for (path, text) in [
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/shop\"]\n"),
+        ("crates/shop/Cargo.toml", "[package]\nname = \"shop\"\n"),
+        ("crates/shop/src/lib.rs", ""),
+        ("crates/shop/tests/wrap.rs", ""),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().ok_or("no parent")?)
+            .map_err(|error| error.to_string())?;
+        std::fs::write(&path, text).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 /// #21103, #21836: a Rust finish prints the command the start step printed,
 /// never the packet's bare name filter.
 #[test]
@@ -169,17 +185,7 @@ fn a_rust_finish_repeats_the_start_steps_command() -> Result<(), String> {
         }]))
     };
     let (root, digest) = root_with_packet_at(artifact, &rust("crates/shop/tests/wrap.rs"))?;
-    for (path, text) in [
-        ("Cargo.toml", "[workspace]\nmembers = [\"crates/shop\"]\n"),
-        ("crates/shop/Cargo.toml", "[package]\nname = \"shop\"\n"),
-        ("crates/shop/src/lib.rs", ""),
-        ("crates/shop/tests/wrap.rs", ""),
-    ] {
-        let path = root.0.join(path);
-        std::fs::create_dir_all(path.parent().ok_or("no parent")?)
-            .map_err(|error| error.to_string())?;
-        std::fs::write(&path, text).map_err(|error| error.to_string())?;
-    }
+    write_shop(&root.0)?;
     let bound = receipt("advisory", "improved", &digest);
     let command = crate::app::test_stub::focused_test_run_command(
         &root.0,
@@ -224,7 +230,7 @@ fn a_rust_finish_repeats_the_start_steps_command() -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn a_fifo_packet_is_refused_without_blocking_on_either_route() -> Result<(), String> {
-    for (index, (artifact, field)) in super::BOUND_PACKETS.iter().enumerate() {
+    for (index, (artifact, _)) in super::BOUND_PACKETS.iter().enumerate() {
         let root = Root(std::env::temp_dir().join(format!(
             "ripr-finish-fifo-{}-{}-{index}",
             std::process::id(),
@@ -238,11 +244,18 @@ fn a_fifo_packet_is_refused_without_blocking_on_either_route() -> Result<(), Str
             .to_path_buf();
         std::fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
 
-        let mut with_command = item();
-        with_command[*field] = serde_json::json!(COMMAND);
-        let body = packet(&serde_json::json!([with_command]));
+        // An item either route has a command for: read from a regular file,
+        // it gives a line, so only the pipe can be what refuses it.
+        write_shop(&root.0)?;
+        let body = packet(&serde_json::json!([{
+            "verify_command": COMMAND,
+            "recommended_test": { "name": "wrap_test", "file": "crates/shop/tests/wrap.rs" },
+        }]));
         let digest = sha256(body.as_bytes());
         let bound = receipt("advisory", "improved", &digest);
+        std::fs::write(&packet_path, &body).map_err(|error| error.to_string())?;
+        assert!(line(&root.0, &bound).is_some(), "control: {artifact}");
+        std::fs::remove_file(&packet_path).map_err(|error| error.to_string())?;
         nix::unistd::mkfifo(&packet_path, nix::sys::stat::Mode::S_IRWXU)
             .map_err(|err| format!("mkfifo {}: {err}", packet_path.display()))?;
 
