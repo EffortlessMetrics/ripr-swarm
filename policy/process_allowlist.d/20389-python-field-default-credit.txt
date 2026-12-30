@@ -1,0 +1,2 @@
+crates/ripr/tests/python_20389_python_field_default_credit.rs|Command::new|1|cli-tests|#20389: runs the built ripr binary (`check --base HEAD~1 --format json`) against an isolated temp fixture repo to prove a changed Python class field default is not credited through another field or a keyword the test passed; git runs through the shared fixture_git helper. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_20389_python_field_default_credit.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
