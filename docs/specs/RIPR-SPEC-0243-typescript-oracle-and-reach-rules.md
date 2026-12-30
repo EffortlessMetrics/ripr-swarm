@@ -6087,7 +6087,8 @@ keys); do not take the next number.
   `s === "a"` to `s === "a" || s === "c"` is so witnessed by
   `expect(f("c")).toBe(true)`, and not by `f("a")` or `f("abc")`. A call that
   the version reader does not run to its end, or that returns a promise, is no
-  such witness. `crates/ripr/tests/typescript_added_operand.rs` holds the rows,
+  such witness. This reading counts `undefined`, `NaN` and an omitted argument
+  for what the call receives, unless the test file binds such a global name. `crates/ripr/tests/typescript_added_operand.rs` holds the rows,
   each run with Vitest on both versions.
   `crates/ripr/tests/typescript_added_fallback.rs` runs the binary over the
   issue shape, each credited input class and its withheld twin, the operator

@@ -13,9 +13,56 @@ use super::{
     ts_observed_owner_call_arguments, ts_owner_call_names, ts_whole_owner_call_arguments,
     unshadowed_owner_namespace_receivers,
 };
+use crate::analysis::committed_source::read_source_bytes;
 use crate::analysis::language::typescript::returned_value_witness::{
     runs_straight_through, strict_primitive_equality,
 };
+use crate::analysis::language::typescript::{
+    decode_source_bytes, parse_on_worker, source_type_for,
+};
+
+use oxc_ast::ast::BindingIdentifier;
+use oxc_ast_visit::Visit;
+use oxc_parser::Parser;
+
+/// The globals an argument is read with.
+const GLOBALS: [&str; 4] = ["undefined", "NaN", "Infinity", "Boolean"];
+
+/// Whether an argument or the expected value names a global that the test file
+/// gives a meaning of its own (`import { none as undefined } from "./none"`).
+/// A file that is not read counts as one that does.
+fn names_a_replaced_global<'t>(
+    file: &Path,
+    mut texts: impl Iterator<Item = &'t str>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    #[derive(Default)]
+    struct Replaced(bool);
+    impl<'a> Visit<'a> for Replaced {
+        fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
+            self.0 |= GLOBALS.contains(&name.name.as_str());
+        }
+    }
+    let names_one = texts.any(|text| {
+        ts_mask_literals_and_comments(text)
+            .split(|letter: char| !(letter.is_alphanumeric() || matches!(letter, '_' | '$')))
+            .any(|word| GLOBALS.contains(&word))
+    });
+    names_one
+        && workspace_root
+            .and_then(|root| read_source_bytes(root, file).ok().flatten())
+            .and_then(decode_source_bytes)
+            .and_then(|source| {
+                parse_on_worker(file, &source, |file, source, allocator| {
+                    let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+                    let mut replaced = Replaced::default();
+                    replaced.visit_program(&parsed.program);
+                    parsed.panicked || replaced.0
+                })
+                .ok()
+            })
+            .unwrap_or(true)
+}
 
 /// Whether a related test compares the result of a call with a value that only
 /// the new version returns. `old` and `new` are the one replaced line.
@@ -65,8 +112,12 @@ pub(super) fn ts_added_operand_is_seen(
                     alias_map,
                     workspace_root,
                 );
-                let answer =
-                    returns_expected(&arguments, assertion.expected_value_or_variant.as_deref()?)?;
+                let expected = assertion.expected_value_or_variant.as_deref()?;
+                let texts = arguments.iter().map(String::as_str).chain([expected]);
+                if names_a_replaced_global(&test.file, texts, workspace_root) {
+                    return None;
+                }
+                let answer = returns_expected(&arguments, expected)?;
                 Some(answer.resolved.is_none() && answer.raw == PrimitiveMatch::OnlyNew)
             };
             test.assertions
