@@ -224,6 +224,8 @@ struct Machine<'a> {
     calls_cleared: bool,
     /// Some test of the file gives a mock a result.
     changes_mock_results: bool,
+    /// The run called a mock that is made once for the whole test file.
+    asked_file_mock: bool,
     tree: Tree<'a>,
     /// The module and suite objects the run used: the file and the name.
     shared: Vec<(usize, String)>,
@@ -278,9 +280,8 @@ fn run_test(
             mocks: Vec::new(),
             made_mocks: Vec::new(),
             calls_cleared: false,
-            changes_mock_results: ["mockReturn", "mockImpl", "mockRes", "mockRej"]
-                .iter()
-                .any(|setter| test.source.contains(setter)),
+            changes_mock_results: sets_mock_results(&test.source),
+            asked_file_mock: false,
             shared: Vec::new(),
             tree: Tree::default(),
             steps: 0,
@@ -366,6 +367,13 @@ fn load<'a>(given: &RunSource, index: usize, allocator: &'a Allocator) -> Run<Mo
         sharing: shared::Sharing::read(program, index == 0),
         pending: Vec::new(),
     })
+}
+
+/// Whether the text of a file names a method that gives a mock a result.
+fn sets_mock_results(source: &str) -> bool {
+    ["mockReturn", "mockImpl", "mockRes", "mockRej"]
+        .iter()
+        .any(|setter| source.contains(setter))
 }
 
 fn call_name<'b>(call: &'b CallExpression<'_>) -> Option<&'b str> {
@@ -780,7 +788,7 @@ impl<'a> Machine<'a> {
     /// Stops when an object the run used may not be what its file says. Every
     /// file of the run is read by now.
     fn shared_objects_hold(&mut self) -> Run<()> {
-        if self.shared.is_empty() {
+        if self.shared.is_empty() && !self.asked_file_mock {
             return Ok(());
         }
         let changed = unknown("object that other code may change");
@@ -791,10 +799,14 @@ impl<'a> Machine<'a> {
                 .get(*index)
                 .is_some_and(|module| shared::exports(module.program, name))
         });
+        let exported = exported || self.asked_file_mock;
         let mut reader = 0;
         while let Some(module) = self.modules.get(reader) {
+            if self.asked_file_mock && reader > 0 && sets_mock_results(module.source) {
+                return unknown("mock result set by another file");
+            }
             let sharing = module.sharing.clone();
-            if sharing.writes
+            if !shared.is_empty() && sharing.writes
                 || shared.iter().any(|(index, name)| {
                     *index == reader && sharing.given_away.iter().any(|given| given == name)
                 })
@@ -804,7 +816,11 @@ impl<'a> Machine<'a> {
             // Each file that may be handed or import the object is read in turn.
             for one in &sharing.uses {
                 let is_file = !one.given_nothing || exported;
-                if is_file && !self.is_seen(reader, &one.from)? && !one.given_nothing {
+                if is_file
+                    && !self.is_seen(reader, &one.from)?
+                    && !one.given_nothing
+                    && !shared.is_empty()
+                {
                     return changed;
                 }
             }

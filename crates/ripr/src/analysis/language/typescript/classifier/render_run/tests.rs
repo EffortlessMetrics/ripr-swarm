@@ -775,6 +775,10 @@ fn orders(component: &str, setup: &str, head: &str, body: &str) -> Result<bool, 
             ("src/Row.tsx", ROW),
             ("setup.ts", setup),
             (
+                "src/prime.ts",
+                "import useOrders from '../api/orders';\nexport const prime = () => useOrders.mockReturnValue({ data: [] });",
+            ),
+            (
                 "api/orders.ts",
                 "export default function useOrders() { return { data: [] }; }",
             ),
@@ -784,6 +788,8 @@ fn orders(component: &str, setup: &str, head: &str, body: &str) -> Result<bool, 
             ("src/C.tsx", "./Row", "src/Row.tsx"),
             ("src/C.tsx", "../api/orders", "api/orders.ts"),
             ("src/C.test.tsx", "../api/orders", "api/orders.ts"),
+            ("src/C.test.tsx", "./prime", "src/prime.ts"),
+            ("src/prime.ts", "../api/orders", "api/orders.ts"),
             ("src/C.tsx", "i18n", ""),
             ("setup.ts", "i18n", ""),
         ],
@@ -825,6 +831,20 @@ fn a_mock_that_cannot_be_worked_out_stops_the_run() {
     assert_eq!(
         orders(ORDERS, SETUP, &earlier, left),
         Err("mock result set by another test")
+    );
+    // `clearAllMocks` keeps a queued result, and a helper may set one.
+    let queued = format!(
+        "{MOCKED}\ntest('earlier', () => {{ useOrders.mockReturnValueOnce({{ data: [] }}); }});"
+    );
+    assert_eq!(
+        orders(ORDERS, SETUP, &queued, &shown),
+        Err("mock result used once")
+    );
+    let helped =
+        format!("import {{ prime }} from './prime';\n{MOCKED}\ntest('earlier', () => prime());");
+    assert_eq!(
+        orders(ORDERS, SETUP, &helped, &shown),
+        Err("mock result set by another file")
     );
     // React may render more often than the run does.
     let counted = format!("{TWO}expect(useOrders).toHaveBeenCalledTimes(1);");

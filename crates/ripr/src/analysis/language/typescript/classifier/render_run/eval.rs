@@ -399,6 +399,18 @@ impl<'a> Machine<'a> {
                 if mock.outside && mock.result.borrow().is_none() && self.changes_mock_results {
                     return unknown("mock result set by another test");
                 }
+                if mock.outside {
+                    self.asked_file_mock = true;
+                    // Another test may have left a queued result behind, which
+                    // `clearAllMocks` keeps.
+                    let test = self.modules.first().map_or("", |module| module.source);
+                    if ["ValueOnce", "ImplementationOnce"]
+                        .iter()
+                        .any(|queued| test.contains(queued))
+                    {
+                        return unknown("mock result used once");
+                    }
+                }
                 mock.calls.borrow_mut().push(arguments.clone());
                 let answer = mock.result.borrow().clone();
                 match (answer, &mock.body) {

@@ -102,7 +102,9 @@ stops the run.
 A mock answers with what this test, or a hook around it, told it to return. When
 only another test of the file gives it a result, or a component calls it and the
 test counts the calls, the run stops: the order of tests and the number of renders
-are not known.
+are not known. A result queued with `mockReturnValueOnce` anywhere in the test
+file, or set by another file the run can reach, stops the run too, since a mock
+of the whole file may still hold it.
 
 Anything else stops the run without an answer: another hook, an import of
 a package outside the lists above, a module with top-level effects, an
