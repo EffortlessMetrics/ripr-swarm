@@ -14975,6 +14975,7 @@ fn classify_resolved_owner_once(
             // check, which is the better advice.
             if matches!(verdict.class, ExposureClass::Exposed)
                 || (matches!(verdict.class, ExposureClass::WeaklyExposed)
+                    && has_oracle_eligible_relation
                     && owner.owner_kind == OwnerKind::Component) =>
         {
             if callers_are_tested {
