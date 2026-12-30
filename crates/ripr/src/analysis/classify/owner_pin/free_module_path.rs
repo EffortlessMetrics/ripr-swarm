@@ -602,17 +602,19 @@ impl FreeOwnerBinding<'_> {
         true
     }
 
-    /// The child module `first` of a crate root file. A path that starts
-    /// with a child module's name means that module in the root in every
-    /// edition; below the root the 2015 edition reads the same spelling from
-    /// the crate root, so only the root is read here.
-    pub(super) fn root_child_module(
+    /// The child module `first` of `scope`. A path that starts with a child
+    /// module's name means that module in a crate root in every edition.
+    /// Below the root the 2015 edition reads the same spelling from the crate
+    /// root, so there the package must be of a later one (#22700).
+    pub(super) fn written_child_module(
         first: &str,
         scope: ScopeContext<'_>,
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> Option<(PathBuf, Vec<String>)> {
-        if !scope.stack.is_empty() || composed_root(scope.file, index) != scope.file {
+        if (!scope.stack.is_empty() || composed_root(scope.file, index) != scope.file)
+            && index.member_crates.use_paths_start_at_the_root(scope.file)
+        {
             return None;
         }
         let (file, stack) =
@@ -704,7 +706,7 @@ impl FreeOwnerBinding<'_> {
     }
 
     /// [`Self::resolve_use_prefix`] for a path as written. A path that does
-    /// not start with `::` may start at a child module of the crate root.
+    /// not start with `::` may start at a child module of the scope.
     #[allow(
         clippy::too_many_arguments,
         reason = "policy:21350: the written path beside the use-prefix walk's own arguments"
@@ -721,7 +723,7 @@ impl FreeOwnerBinding<'_> {
     ) -> Option<(PathBuf, Vec<String>)> {
         if self.follow
             && !written.trim_start().starts_with("::")
-            && let Some((file, stack)) = Self::root_child_module(first, scope, index, syntax)
+            && let Some((file, stack)) = Self::written_child_module(first, scope, index, syntax)
         {
             return self.resolve_module_path(
                 index,

@@ -1056,7 +1056,7 @@ wrong credits.
      including one that re-exports the owner, does not pin under this rule.
    - Followed names (#21350). When the rules above give no answer, a second
      reading follows what the files write:
-     - a re-export in a crate root that starts at a child module without
+     - a re-export that starts at a child module of its own module without
        `self::` (`mod rates; pub use rates::scale;`). A path that starts
        with `::` is not read this way, since from the 2018 edition on it
        names a dependency;

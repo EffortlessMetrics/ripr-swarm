@@ -73,6 +73,8 @@ fn a_test_through_two_reexports_is_credited() -> Result<(), String> {
         for outer in [
             "pub use self::inner::free;",
             "pub use crate::outer::inner::*;",
+            "pub use inner::free;",
+            "pub use inner::*;",
         ] {
             let root = format!("mod outer;\n{root}\n");
             let outer = format!("mod inner;\n{outer}\n");
