@@ -86,6 +86,19 @@ fn assert_no_static_path(label: &str, owner_source: &str, test_source: &str) -> 
     Ok(())
 }
 
+/// No entry relates the test, but code the test uses names the helper, so
+/// ripr says it cannot tell (#21371).
+fn assert_undecided(label: &str, owner_source: &str, test_source: &str) -> Result<(), String> {
+    let finding = collect_finding(label, owner_source, test_source)?;
+    assert!(
+        finding.related_tests.is_empty(),
+        "{label}: no method the test calls is known to reach `_collect`, related: {:?}",
+        finding.related_tests
+    );
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
+    Ok(())
+}
+
 fn entry_names(owner_source: &str, owner: &str) -> Vec<String> {
     extract_owners(Path::new("src/cmd.ts"), owner_source)
         .into_iter()
@@ -146,7 +159,7 @@ fn the_chain_stops_after_three_hops() -> Result<(), String> {
     let chain = "export class Command {\n  items: string[] = [];\n\n  _collect(value: string, previous: string[]): string[] {\n    previous.push(value);\n    return previous;\n  }\n\n  _a(value: string): string[] {\n    return this._collect(value, this.items);\n  }\n\n  _b(value: string): string[] {\n    return this._a(value);\n  }\n\n  _c(value: string): string[] {\n    return this._b(value);\n  }\n\n  add(value: string): string[] {\n    return this._c(value);\n  }\n}\n";
     // `add` is four calls away from `_collect`.
     assert_eq!(entry_names(chain, "_collect"), ["_a", "_b", "_c"]);
-    assert_no_static_path("four-hops", chain, ADD_TEST)
+    assert_undecided("four-hops", chain, ADD_TEST)
 }
 
 #[test]
@@ -172,7 +185,7 @@ fn a_nested_function_may_rebind_this_and_records_no_edge() -> Result<(), String>
         "    [value].forEach(function (item) {\n      this.items = this._collect(item, this.items);\n    });",
     );
     assert!(entry_names(&source, "_collect").is_empty());
-    assert_no_static_path("nested-function", &source, ADD_TEST)
+    assert_undecided("nested-function", &source, ADD_TEST)
 }
 
 #[test]
@@ -296,7 +309,7 @@ fn deferred_bound_method_reference_does_not_relate() -> Result<(), String> {
         "    this.items = this._collect(value, this.items);",
         "    setTimeout(this._collect.bind(this));",
     );
-    assert_no_static_path("deferred-bind", &source, ADD_TEST)
+    assert_undecided("deferred-bind", &source, ADD_TEST)
 }
 
 #[test]
@@ -411,7 +424,7 @@ fn an_arrow_that_is_created_but_not_passed_to_a_call_records_no_edge() -> Result
         "    const later = () => this._collect(value, this.items);",
     );
     assert!(entry_names(&unused, "_collect").is_empty());
-    assert_no_static_path("unused-arrow", &unused, ADD_TEST)?;
+    assert_undecided("unused-arrow", &unused, ADD_TEST)?;
     // The same arrow handed to a call is read as invoked.
     let passed = COMMAND.replace(
         CALL_LINE,

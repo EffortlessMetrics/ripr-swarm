@@ -26,7 +26,7 @@ use super::repair_route::{
 use super::seams::{RepoSeam, RequiredDiscriminator, SeamKind};
 use super::syntax::fn_signature::{
     OwnerContainer, OwnerParam, OwnerReceiver, OwnerSignature, field_init_is_returned,
-    identifier_offsets, owner_signature_at, single_comparison, single_logical,
+    identifier_offsets, logical_chain_op, owner_signature_at, single_comparison, single_logical,
 };
 use super::syntax::{
     GovernedCfgTestModule, governed_cfg_test_modules, has_test_attribute,
@@ -160,6 +160,8 @@ pub(crate) enum TestStubRefusal {
     OwnerGenericImpl,
     ParameterUnsupported,
     FormatterParameter,
+    /// #22540: the changed line is only text of the command-line help.
+    HelpText,
     NoReturnValue,
     OpaqueReturn,
     OutOfLineTestModule,
@@ -196,6 +198,7 @@ impl TestStubRefusal {
             Self::OwnerGenericImpl => "owner_generic_impl",
             Self::ParameterUnsupported => "parameter_unsupported",
             Self::FormatterParameter => "formatter_parameter",
+            Self::HelpText => "help_text",
             Self::NoReturnValue => "no_return_value",
             Self::OpaqueReturn => "opaque_return",
             Self::OutOfLineTestModule => "out_of_line_test_module",
@@ -246,6 +249,9 @@ impl TestStubRefusal {
             }
             Self::FormatterParameter => {
                 "a parameter is a `&mut fmt::Formatter`, which a test cannot build, and the text the owner writes leaves only through it; call the owner from a small type's `Display::fmt` in the test and assert on the formatted string"
+            }
+            Self::HelpText => {
+                "the changed line holds only help text for a command-line argument, which shows up in the printed help and not in a value a test of this function would compare"
             }
             Self::NoReturnValue => "the owner returns no value to assert on",
             Self::OpaqueReturn => "the owner returns `impl Trait`, which cannot be compared",
@@ -607,7 +613,7 @@ fn rust_test_stub_for_target(
             break;
         }
         let rendered = render_test_fn(seam, &signature, &candidate, &body, &indent);
-        if scope_contains_test_fn(&scope, &rendered, &candidate) {
+        if scope_contains_test_fn(&scope, seam, &rendered, &candidate) {
             matched = Some((candidate, rendered));
             break;
         }
@@ -635,7 +641,7 @@ fn rust_test_stub_for_target(
                 break;
             }
             let rendered = render_test_fn(seam, &signature, &earlier, &body, &indent);
-            if scope_contains_test_fn(&scope, &rendered, &earlier) {
+            if scope_contains_test_fn(&scope, seam, &rendered, &earlier) {
                 matched = Some((earlier, rendered));
                 break;
             }
@@ -724,22 +730,31 @@ fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
 /// comment and string text never counts; only parsed `#[test]` fn items in
 /// the scope compare. `false` when the parse unit does not parse cleanly, so
 /// an unparseable scope never claims a write it cannot verify.
-fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> bool {
+fn scope_contains_test_fn(
+    scope: &StubScope<'_>,
+    seam: &RepoSeam,
+    rendered: &str,
+    name: &str,
+) -> bool {
     let Some(parse) = parse_clean_source_file(scope.parse_unit) else {
         return false;
     };
     let expected = normalize_test_fn_text(rendered);
     // A previous ripr wrote an earlier prompt for this same test. Match
     // those complete renderings too so --write preserves an existing stub.
-    let previous: Vec<String> = if expected.contains(PREDICATE_CHANGE_HINT) {
-        PREVIOUS_PREDICATE_CHANGE_HINTS
-            .iter()
-            // Every prompt in the stub: one per mutable output.
-            .map(|hint| expected.replace(PREDICATE_CHANGE_HINT, hint))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let mut previous: Vec<String> = whole_chain_prompt(seam, &expected).into_iter().collect();
+    if expected.contains(PREDICATE_CHANGE_HINT) {
+        // Every prompt in the stub: one per mutable output.
+        let endings: Vec<String> = std::iter::once(&expected)
+            .chain(&previous)
+            .flat_map(|text| {
+                PREVIOUS_PREDICATE_CHANGE_HINTS
+                    .iter()
+                    .map(|hint| text.replace(PREDICATE_CHANGE_HINT, hint))
+            })
+            .collect();
+        previous.extend(endings);
+    }
     parse
         .tree()
         .syntax()
@@ -1806,7 +1821,7 @@ fn value_name(value: &str) -> &str {
 /// Whether `binding` is still the owner's parameter where the comparison at
 /// `offset` reads it (no `mut`, rebinding, assignment or local item of the
 /// name before it), and `value`, when it names something rather than being
-/// a literal, is not an item or binding of the owner's own body. Fails
+/// a literal, is not an item, import or binding of the owner's own body. Fails
 /// closed when the source does not parse or no `fn` holds the offset.
 fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) -> bool {
     let Some(parse) = parse_clean_source_file(source) else {
@@ -1914,7 +1929,8 @@ fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) 
                     })
             })
     };
-    stable(binding) && (literal || stable(value))
+    stable(binding)
+        && (literal || (stable(value) && !match_inputs::only_a_body_glob_names(&owner, value)))
 }
 
 /// True when `name` is a crate-root `pub const` in `source`. Nested-module,
@@ -2503,6 +2519,7 @@ fn boundary_condition(seam: &RepoSeam, condition: Option<&Condition>) -> Option<
         .map(Condition::text)
         .or_else(|| relational_boundary(seam))
         .or_else(|| logical_split(seam))
+        .or_else(|| logical_chain(seam))
 }
 
 /// The input condition that tells a relational boundary from its neighbor.
@@ -2621,6 +2638,38 @@ fn logical_split(seam: &RepoSeam) -> Option<String> {
         one_line(logical.rhs.trim()),
         logical.op
     ))
+}
+
+/// #22540: the inputs a longer chain (`a || b || c`, `a || b && c`) needs.
+/// Which part changed is not in the seam, but inputs that merely satisfy the
+/// whole chain can do so through another part, and then the test does not
+/// notice the change. The parts are those of the outermost connective.
+fn logical_chain(seam: &RepoSeam) -> Option<String> {
+    if seam.kind() != SeamKind::PredicateBoundary {
+        return None;
+    }
+    let op = logical_chain_op(seam.expression())?;
+    let (others, hiding) = if op == "||" {
+        ("false", "true")
+    } else {
+        ("true", "false")
+    };
+    Some(format!(
+        "only the changed part of the `{op}` condition decides: every other part is {others} (a {hiding} one hides the change)"
+    ))
+}
+
+/// `rendered` as an earlier ripr wrote it, when its prompts named the whole
+/// chain instead of the part that decides.
+fn whole_chain_prompt(seam: &RepoSeam, rendered: &str) -> Option<String> {
+    let RequiredDiscriminator::BoundaryValue { description } = seam.required_discriminator() else {
+        return None;
+    };
+    let now = escape(&logical_chain(seam)?);
+    let whole = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    rendered
+        .contains(&now)
+        .then(|| rendered.replace(&now, &escape(&whole)))
 }
 
 /// " for `a`, `b` and `c`": the inputs a return-value test chooses, or
@@ -3118,8 +3167,38 @@ fn line_indent(source: &str, offset: usize) -> String {
         .collect()
 }
 
+/// `text` on one line, without its comments: joined into a line, a `//`
+/// comment reads as code and hides what follows it (#22540).
 fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let code = without_comments(text);
+    code.as_deref()
+        .unwrap_or(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `text` without its comments, or `None` when it has none or is no
+/// expression. The parser decides: `"https://x"` holds no comment.
+fn without_comments(text: &str) -> Option<String> {
+    if !text.contains("//") && !text.contains("/*") {
+        return None;
+    }
+    if let Some(condition) = text.trim_start().strip_prefix("if ") {
+        return without_comments(condition).map(|code| format!("if {code}"));
+    }
+    let expression = parse_clean_expression(text.trim())?;
+    Some(
+        expression
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .map(|token| match token.kind() {
+                SyntaxKind::COMMENT => " ".to_string(),
+                _ => token.text().to_string(),
+            })
+            .collect(),
+    )
 }
 
 fn escape(text: &str) -> String {
@@ -3131,8 +3210,8 @@ fn escape(text: &str) -> String {
 
 mod boundary_reads;
 mod expected_value;
-pub(in crate::analysis) use expected_value::condition_value;
 use expected_value::{Replaced, Siblings, expected_value, logical_extent, siblings};
+pub(in crate::analysis) use expected_value::{TEXT_METHODS, condition_value_with_text_methods};
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;

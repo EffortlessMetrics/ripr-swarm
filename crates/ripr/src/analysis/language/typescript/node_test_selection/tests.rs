@@ -131,7 +131,8 @@ fn a_file_another_file_loads_keeps_its_reading() {
         "require('./../lib/./calc.spec.js');",
     ] {
         assert!(
-            loaded_by_another_file("lib/calc.spec.js", &sources(entry)),
+            super::super::workspace_test_loads::WorkspaceTestLoads::build(&sources(entry))
+                .loads("lib/calc.spec.js"),
             "{entry}"
         );
     }
@@ -142,7 +143,8 @@ fn a_file_another_file_loads_keeps_its_reading() {
         "const name = 'calc.spec.js';",
     ] {
         assert!(
-            !loaded_by_another_file("lib/calc.spec.js", &sources(entry)),
+            !super::super::workspace_test_loads::WorkspaceTestLoads::build(&sources(entry))
+                .loads("lib/calc.spec.js"),
             "{entry}"
         );
     }

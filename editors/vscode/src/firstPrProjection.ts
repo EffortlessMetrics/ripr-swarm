@@ -33,6 +33,7 @@ export type RiprFirstPrPacketState =
   | 'found'
   | 'topRepairableGap'
   | 'noAction'
+  | 'manualReview'
   | 'blocked'
   | 'missing'
   | 'malformed'
@@ -63,6 +64,7 @@ export interface RiprFirstPrPacketStatus {
   canonicalGapId?: string;
   repairRoute?: string;
   suggestedAssertion?: string;
+  nextCommand?: string;
   verifyCommand?: string;
   verifyCommandClipboard?: string;
   receiptCommand?: string;
@@ -83,19 +85,22 @@ export function firstPrPacketCanBecomeStale(state: RiprFirstPrPacketState): bool
   return state === 'found'
     || state === 'topRepairableGap'
     || state === 'noAction'
+    || state === 'manualReview'
     || state === 'blocked';
 }
 
 export function firstPrPacketAllowsSummary(state: RiprFirstPrPacketState): boolean {
   return state === 'found'
     || state === 'topRepairableGap'
-    || state === 'noAction';
+    || state === 'noAction'
+    || state === 'manualReview';
 }
 
 export function firstPrPacketAllowsOpen(state: RiprFirstPrPacketState): boolean {
   return state === 'found'
     || state === 'topRepairableGap'
-    || state === 'noAction';
+    || state === 'noAction'
+    || state === 'manualReview';
 }
 
 export function firstPrHasRepairPacket(packet: RiprFirstPrPacketStatus): boolean {
@@ -125,6 +130,8 @@ export function firstPrSuppressedMessage(packet: RiprFirstPrPacketStatus): strin
       return 'ripr first-pr packet contains an unsafe command; copy-command actions are suppressed.';
     case 'noAction':
       return 'ripr first-pr packet has no actionable gap; no repair packet is projected.';
+    case 'manualReview':
+      return 'ripr first-pr packet needs a person to read the named finding; no repair packet is projected.';
     case 'blocked':
       return 'ripr first-pr packet is blocked; copy regeneration guidance before acting.';
     case 'noWorkspace':
@@ -144,6 +151,14 @@ export function firstPrSummaryPacket(packet: RiprFirstPrPacketStatus): string {
   ];
   if (packet.selectedState) {
     lines.push(`Selected state: ${packet.selectedState}`);
+  }
+  if (packet.state === 'manualReview') {
+    if (packet.detail) {
+      lines.push(`Reason: ${packet.detail}`);
+    }
+    if (packet.nextCommand) {
+      lines.push(`Next command: ${packet.nextCommand}`);
+    }
   }
   if (packet.canonicalGapId ?? packet.gapId) {
     lines.push(`Gap identity: ${packet.canonicalGapId ?? packet.gapId}`);
@@ -387,9 +402,24 @@ export function firstPrBlockedPacketLines(packet: RiprFirstPrPacketStatus): stri
   }
 }
 
+// The analysis finished and names a finding that only a person can take on;
+// nothing is missing, so these lines never ask for regenerated inputs.
+export function firstPrManualReviewLines(packet: RiprFirstPrPacketStatus): string[] {
+  const lines = [
+    `First PR packet: manual review needed; the analysis in ${packet.relativePath} finished.`,
+    `Reason: ${packet.detail ?? 'A person must read the named finding before repair work.'}`
+  ];
+  if (packet.nextCommand) {
+    lines.push(`Next: ${packet.nextCommand}`);
+  }
+  lines.push('First PR packet does not prove runtime adequacy, mutation coverage, policy eligibility, or gate status.');
+  return lines;
+}
+
 const FIRST_PR_PACKET_STATUSES = new Set([
   'actionable',
   'no_action',
+  'manual_review',
   'blocked'
 ]);
 const FIRST_PR_PACKET_BLOCKED_STATES = new Set([
@@ -404,13 +434,24 @@ const FIRST_PR_PACKET_NO_ACTION_STATES = new Set([
   'empty_diff',
   'no_action'
 ]);
+const FIRST_PR_PACKET_MANUAL_REVIEW_STATE = 'manual_review';
 const FIRST_PR_PACKET_SELECTED_STATES = new Set([
   'top_gap',
+  FIRST_PR_PACKET_MANUAL_REVIEW_STATE,
   ...FIRST_PR_PACKET_BLOCKED_STATES,
   ...FIRST_PR_PACKET_NO_ACTION_STATES
 ]);
 
-export function firstPrCommandIsSafe(command: string, redirectRoots: readonly string[]): boolean {
+// A finding that needs a person is read with `ripr check`. The editor shows
+// that command only as the next step of a manual-review packet, so no other
+// packet field admits it.
+const FIRST_PR_MANUAL_REVIEW_COMMAND_PREFIXES: readonly string[] = ['ripr check'];
+
+export function firstPrCommandIsSafe(
+  command: string,
+  redirectRoots: readonly string[],
+  extraPrefixes: readonly string[] = []
+): boolean {
   const windowsQuoting = isWindowsHost();
   if (hasUnsafeShellMetacharacter(command, windowsQuoting)) {
     return false;
@@ -425,7 +466,7 @@ export function firstPrCommandIsSafe(command: string, redirectRoots: readonly st
   return normalized !== ''
     && !testRunnerCommandLeavesScope(normalized)
     && redirectStaysInWorkspace(normalized, redirectRoots, windowsQuoting)
-    && FIRST_PR_SAFE_COMMAND_PREFIXES.some((prefix) =>
+    && [...FIRST_PR_SAFE_COMMAND_PREFIXES, ...extraPrefixes].some((prefix) =>
       normalized === prefix || normalized.startsWith(`${prefix} `)
     );
 }
@@ -559,9 +600,15 @@ export function validateFirstPrPacket(
       detail: 'first-pr packet selected state is not supported by this editor'
     };
   }
+  const nextCommand = stringField(selected, 'next_command');
+  const nextCommandPrefixes = selectedState === FIRST_PR_PACKET_MANUAL_REVIEW_STATE
+    ? FIRST_PR_MANUAL_REVIEW_COMMAND_PREFIXES
+    : [];
   const commands = objectField(packet, 'commands');
   for (const command of stringValues(commands)) {
-    if (!firstPrCommandIsSafe(command, redirectRoots)) {
+    // `commands.next` repeats the selected next command.
+    const prefixes = command === nextCommand ? nextCommandPrefixes : [];
+    if (!firstPrCommandIsSafe(command, redirectRoots, prefixes)) {
       return {
         ...base,
         state: 'unsafeCommand',
@@ -573,10 +620,13 @@ export function validateFirstPrPacket(
     stringField(selected, 'agent_packet_command'),
     stringField(selected, 'verify_command'),
     stringField(selected, 'receipt_command'),
-    stringField(selected, 'next_command'),
     stringField(selected, 'regeneration_command')
   ].filter((value): value is string => value !== undefined);
-  if (selectedCommands.some((command) => !firstPrCommandIsSafe(command, redirectRoots))) {
+  if (
+    selectedCommands.some((command) => !firstPrCommandIsSafe(command, redirectRoots)) ||
+    (nextCommand !== undefined
+      && !firstPrCommandIsSafe(nextCommand, redirectRoots, nextCommandPrefixes))
+  ) {
     return {
       ...base,
       state: 'unsafeCommand',
@@ -669,6 +719,21 @@ export function validateFirstPrPacket(
       };
     }
     return { ...common, state: 'noAction' };
+  }
+  if (status === FIRST_PR_PACKET_MANUAL_REVIEW_STATE) {
+    if (selectedState !== FIRST_PR_PACKET_MANUAL_REVIEW_STATE) {
+      return {
+        ...base,
+        state: 'malformed',
+        detail: 'first-pr manual-review packet has a different selected state'
+      };
+    }
+    return {
+      ...common,
+      state: 'manualReview',
+      detail: stringField(selected, 'message'),
+      nextCommand
+    };
   }
   if (status === 'blocked') {
     if (!FIRST_PR_PACKET_BLOCKED_STATES.has(selectedState)) {

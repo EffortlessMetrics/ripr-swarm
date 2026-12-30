@@ -153,9 +153,12 @@ pub(crate) fn try_extract_tests_with_expansion(
     // the tests that read it, on the line that opens each test.
     // #21890: a tagged-template table and a `describe.each` table become the
     // array table of the tests they run.
+    // #22426: a callback inside Angular's `fakeAsync(..)` or `waitForAsync(..)`
+    // becomes the test's own.
     let table_forms = super::table_forms::may_hold_table_form(source);
     let suite_values = super::suite_value::may_bind_suite_value(source);
-    let hoisted = if table_forms || suite_values || source.contains("require(") {
+    let wrapped = super::zone_callbacks::may_wrap_callbacks(source);
+    let hoisted = if table_forms || wrapped || suite_values || source.contains("require(") {
         match parse_on_worker(file, source, move |file, source, allocator| {
             // A rewrite that fails to parse degrades to the source before it.
             let parses = |text: &String| {
@@ -165,24 +168,24 @@ pub(crate) fn try_extract_tests_with_expansion(
                     .is_empty()
             };
             let mut tabled: Option<super::table_forms::Rewritten> = None;
-            if table_forms {
-                for step in [
-                    super::table_forms::tagged_tables_as_arrays,
-                    super::table_forms::suite_tables_as_test_tables,
-                ] {
-                    let text = tabled
-                        .as_ref()
-                        .map_or(source, |tabled| tabled.text.as_str());
-                    let ret = Parser::new(allocator, text, source_type_for(file)).parse();
-                    if !ret.errors.is_empty() {
-                        return None;
-                    }
-                    let next = step(&ret.program, text).filter(|next| parses(&next.text));
-                    tabled = match (tabled, next) {
-                        (Some(tabled), Some(next)) => Some(tabled.then(next)),
-                        (tabled, next) => next.or(tabled),
-                    };
+            let steps: [(bool, RewriteStep); 3] = [
+                (wrapped, super::zone_callbacks::unwrapped_callbacks),
+                (table_forms, super::table_forms::tagged_tables_as_arrays),
+                (table_forms, super::table_forms::suite_tables_as_test_tables),
+            ];
+            for (_, step) in steps.into_iter().filter(|(applies, _)| *applies) {
+                let text = tabled
+                    .as_ref()
+                    .map_or(source, |tabled| tabled.text.as_str());
+                let ret = Parser::new(allocator, text, source_type_for(file)).parse();
+                if !ret.errors.is_empty() {
+                    return None;
                 }
+                let next = step(&ret.program, text).filter(|next| parses(&next.text));
+                tabled = match (tabled, next) {
+                    (Some(tabled), Some(next)) => Some(tabled.then(next)),
+                    (tabled, next) => next.or(tabled),
+                };
             }
             let source = tabled
                 .as_ref()
@@ -231,6 +234,9 @@ pub(crate) fn try_extract_tests_with_expansion(
     }
     Ok(extraction)
 }
+
+/// One rewrite of a parsed file, or `None` when nothing in it applies.
+type RewriteStep = fn(&oxc_ast::ast::Program<'_>, &str) -> Option<super::table_forms::Rewritten>;
 
 /// `source` with suite values copied into their tests and in-body `require`
 /// calls hoisted, when either applies.
@@ -1487,7 +1493,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
     let mut registration_scope: Option<RegistrationScope> = None;
     for stmt in statements {
         if !returned {
-            collect_const_iterables(stmt, &mut iterables);
+            collect_literal_iterables(stmt, declares_block_name, &mut iterables);
         }
         let start = level.len();
         collect_scope_bindings(
@@ -1643,7 +1649,17 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         if let Some(declared) = index.checked_sub(1).and_then(|at| statements.get(at))
             && let Some(tables) = scope.tables.last_mut()
         {
-            collect_const_tables(declared, tables);
+            collect_literal_tables(declared, tables);
+            // Before its initializer runs a `var` reads as `undefined`, and
+            // `for (const key in undefined)` runs no pass, so a `var` counts
+            // only for the statements after it.
+            if let Some(iterables) = scope.iterables.last_mut() {
+                collect_literal_iterables(
+                    declared,
+                    |kind| kind == oxc_ast::ast::VariableDeclarationKind::Var,
+                    iterables,
+                );
+            }
         }
         if !exit_guarded
             && let Some(exit) = first_exit.filter(|exit| index > *exit)
@@ -6548,7 +6564,7 @@ fn declaration_binding_names(declaration: &oxc_ast::ast::VariableDeclaration<'_>
         .collect()
 }
 
-/// A literal a `const` is bound to, when it has at least one element or
+/// A literal a declared name is bound to, when it has at least one element or
 /// property that is not a spread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IterableLiteral {
@@ -6556,12 +6572,28 @@ pub(crate) enum IterableLiteral {
     Object,
 }
 
-/// Record `const name = <non-empty array or object literal>` declarations.
-fn collect_const_iterables(stmt: &Statement<'_>, out: &mut Vec<(String, IterableLiteral)>) {
+/// `const` or `let`: one binding per block, which throws when it is read
+/// before its declaration has run. Whether a `let` is ever assigned again is
+/// [`TableUses::container_is_stable`]'s to say: it counts every write.
+fn declares_block_name(kind: oxc_ast::ast::VariableDeclarationKind) -> bool {
+    use oxc_ast::ast::VariableDeclarationKind;
+    matches!(
+        kind,
+        VariableDeclarationKind::Const | VariableDeclarationKind::Let
+    )
+}
+
+/// Record `name = <non-empty array or object literal>` declarations whose
+/// keyword `accepts` takes.
+fn collect_literal_iterables(
+    stmt: &Statement<'_>,
+    accepts: impl Fn(oxc_ast::ast::VariableDeclarationKind) -> bool,
+    out: &mut Vec<(String, IterableLiteral)>,
+) {
     let Statement::VariableDeclaration(declaration) = stmt else {
         return;
     };
-    if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+    if !accepts(declaration.kind) {
         return;
     }
     for declarator in &declaration.declarations {
@@ -6577,13 +6609,15 @@ fn collect_const_iterables(stmt: &Statement<'_>, out: &mut Vec<(String, Iterable
 /// The literal tables one scope binds, by name.
 type TableScope = Vec<(String, Vec<TableValue>)>;
 
-/// Record `const name = <array or object literal>` declarations with the
-/// literal's shape (#18939).
-fn collect_const_tables(stmt: &Statement<'_>, out: &mut Vec<(String, Vec<TableValue>)>) {
+/// Record `name = <array or object literal>` declarations with the literal's
+/// shape (#18939).
+fn collect_literal_tables(stmt: &Statement<'_>, out: &mut Vec<(String, Vec<TableValue>)>) {
     let Statement::VariableDeclaration(declaration) = stmt else {
         return;
     };
-    if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+    if !declares_block_name(declaration.kind)
+        && declaration.kind != oxc_ast::ast::VariableDeclarationKind::Var
+    {
         return;
     }
     for declarator in &declaration.declarations {
@@ -6600,7 +6634,7 @@ fn collect_const_tables(stmt: &Statement<'_>, out: &mut Vec<(String, Vec<TableVa
 
 impl TestScope {
     /// The values `name` takes, when its innermost binding is literal table
-    /// data the file leaves as written: one value for a `const` literal, one
+    /// data the file leaves as written: one value for a declared literal, one
     /// per iteration for a loop binding. Every value listed does occur: a
     /// loop whose body can end it early binds nothing here
     /// ([`may_leave_loop`]), and a statement after a possible `continue` is
@@ -6879,8 +6913,8 @@ fn nonempty_literal(expression: &Expression<'_>) -> Option<IterableLiteral> {
 }
 
 /// The literal `expression` is known to evaluate to: a literal itself, or an
-/// identifier whose innermost binding in scope is a single `const`
-/// declaration of one (a hook write, a parameter, a loop variable or any
+/// identifier whose innermost binding in scope is a single declaration
+/// of one (a hook write, a parameter, a loop variable or any
 /// second binding of the name at that level makes it unknown).
 fn known_literal(expression: &Expression<'_>, scope: &TestScope) -> Option<IterableLiteral> {
     let expression = runtime_expression(expression);
