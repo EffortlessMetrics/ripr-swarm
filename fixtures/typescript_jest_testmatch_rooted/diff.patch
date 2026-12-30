@@ -1,0 +1,11 @@
+diff --git a/src/tzOffset/index.ts b/src/tzOffset/index.ts
+--- a/src/tzOffset/index.ts
++++ b/src/tzOffset/index.ts
+@@ -1,6 +1,6 @@
+ export function tzOffset(minutes: number | undefined): number {
+   if (minutes === undefined) {
+-    return NaN;
++    return 0;
+   }
+   return -minutes;
+ }

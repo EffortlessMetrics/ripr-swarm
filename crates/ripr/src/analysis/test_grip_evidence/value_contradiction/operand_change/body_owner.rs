@@ -1223,7 +1223,7 @@ pub(super) fn container_method(
             Some(receiver.clone())
         }
         // A negative index does not compile, so it is not read.
-        ("get", Operand::Vector(values) | Operand::List(values), [Operand::Int { value, .. }]) => {
+        ("get", Operand::List(values), [Operand::Int { value, .. }]) => {
             Some(maybe(values.get(usize::try_from(*value).ok()?)))
         }
         ("first", Operand::Vector(values), []) => Some(maybe(values.first())),
