@@ -484,6 +484,7 @@ test = [
   { name = "refused_assertion_beside_weak_oracle", path = "tests/refused_assertion_beside_weak_oracle.rs", test = false },
   { name = "related_test_miss_conformance", path = "tests/related_test_miss_conformance.rs", test = false },
   { name = "related_window_near_owner", path = "tests/related_window_near_owner.rs", test = false },
+  { name = "reads_owner_result_reveal_withhold_22216", path = "tests/reads_owner_result_reveal_withhold_22216.rs", test = false },
   { name = "relative_root_custom_lib_path", path = "tests/relative_root_custom_lib_path.rs", test = false },
   { name = "removed_field_declaration", path = "tests/removed_field_declaration.rs", test = false },
   { name = "removed_function_line_affinity", path = "tests/removed_function_line_affinity.rs", test = false },

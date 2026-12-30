@@ -5815,20 +5815,23 @@ fn analyze_related_assertions(
             // #22068: `Angle::new(5, 2).twice().label` names the changed
             // `Angle::new(self.turns * 2, self.label)` in the test's own input
             // and reads a part the change does not reach.
-            has_token_match &=
-                matched && !(return_admission.only_untouched_parts_read)(test, assertion);
-            let free_owner_probe = probe
-                .owner
-                .as_ref()
-                .is_some_and(|symbol| !symbol.0.contains("::impl "));
+            let only_untouched_parts_read =
+                (return_admission.only_untouched_parts_read)(test, assertion);
+            has_token_match &= matched && !only_untouched_parts_read;
             if !has_token_match
                 && matched
+                && !only_untouched_parts_read
+                && matches!(probe.family, ProbeFamily::CallDeletion)
+                && probe
+                    .owner
+                    .as_ref()
+                    .is_some_and(|symbol| symbol.0.contains("::impl "))
                 && *reason == RelationReason::DirectOwnerCall
                 && super::literal_assertion::reads_owner_result(
                     &test.body,
                     assertion,
                     match_context.owner_callee,
-                    free_owner_probe,
+                    false,
                 )
             {
                 has_token_match = true;

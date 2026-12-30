@@ -6110,11 +6110,11 @@ pub(in crate::analysis) fn assertions_settle_only_on_rival_impl(
     let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
         return false;
     };
-    let Some(rival_paths) = rival_impl_module_paths(index, owner, self_type) else {
+    if rival_impl_module_paths(index, owner, self_type).is_none() {
         return test.assertions.iter().any(|assertion| {
             assertion_exercises_rival_function_item_binding(index, owner, test, assertion)
         });
-    };
+    }
     test.assertions
         .iter()
         .any(|assertion| assertion_settles_on_rival_inherent_method(index, owner, test, assertion))
@@ -6125,7 +6125,6 @@ pub(in crate::analysis) fn simple_let_initializer_binding(line: &str) -> Option<
     let rest = rest.strip_prefix("mut ").unwrap_or(rest);
     let (name_part, init) = rest.split_once('=')?;
     let name = name_part
-        .trim()
         .split_whitespace()
         .next()
         .filter(|part| !part.is_empty())?
@@ -6139,9 +6138,7 @@ fn rival_impl_module_paths(
     owner: &FunctionSummary,
     self_type: &str,
 ) -> Option<Vec<Vec<String>>> {
-    let Some(owner_path) = module_path_of(owner, true) else {
-        return None;
-    };
+    let owner_path = module_path_of(owner, true)?;
     if package_remaps_owner_module_paths(index, owner) {
         return None;
     }
@@ -6210,63 +6207,6 @@ fn function_item_init_names_non_owner_method(
         return false;
     }
     !type_path_qualifier_names_owner(index, owner, test, &qualifier)
-}
-
-fn init_spells_rival_inherent_function_item(
-    index: &RustIndex,
-    owner: &FunctionSummary,
-    test: &TestSummary,
-    rival_paths: &[Vec<String>],
-    self_type: &str,
-    init_as_call: &str,
-    name: &str,
-) -> bool {
-    let sites = call_sites(init_as_call, name, true);
-    if sites.is_empty() {
-        return false;
-    }
-    if let Some(identity) = owner_or_solo_call_identity(index, owner) {
-        return sites.into_iter().all(|(qualifier, is_method)| {
-            !is_method
-                && qualifier.as_ref().is_some_and(|segments| {
-                    identity.resolve_call(test, index, segments) == CallTarget::Other
-                })
-        });
-    }
-    sites.into_iter().all(|(qualifier, is_method)| {
-        if is_method {
-            return false;
-        }
-        let Some(segments) = qualifier else {
-            return false;
-        };
-        let Some((ty, prefix)) = segments.split_last() else {
-            return false;
-        };
-        if *ty != self_type {
-            return false;
-        }
-        let module: Vec<String> = prefix
-            .iter()
-            .map(|segment| (*segment).to_string())
-            .collect();
-        if module.is_empty() {
-            return false;
-        }
-        rival_paths
-            .iter()
-            .any(|path| path.as_slice() == module.as_slice())
-            && !type_path_qualifier_names_owner(
-                index,
-                owner,
-                test,
-                &module
-                    .iter()
-                    .cloned()
-                    .chain(std::iter::once(self_type.to_string()))
-                    .collect::<Vec<_>>(),
-            )
-    })
 }
 
 fn assertion_text_invokes_binding(
