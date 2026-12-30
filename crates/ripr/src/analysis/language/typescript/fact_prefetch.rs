@@ -31,6 +31,7 @@
 use super::extraction_cache::{self, FileFacts, TestExtraction};
 use super::fact_store::{PersistedFileFacts, TypeScriptFileFactKey, TypeScriptFileFactStore};
 use super::tsconfig::TsAliasMap;
+use crate::analysis::committed_source::with_overlay;
 use crate::analysis::seam_cache::CacheLoad;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -229,6 +230,8 @@ fn run_claimed(count: usize, workers: usize, work: impl Fn(usize) + Sync) {
     if workers < 2 {
         return;
     }
+    // The workers read the same committed text as the calling thread.
+    let overlay = crate::analysis::committed_source::current_overlay();
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let mut spawned = Vec::with_capacity(workers);
@@ -246,7 +249,7 @@ fn run_claimed(count: usize, workers: usize, work: impl Fn(usize) + Sync) {
                         // A panic drops only this item's result; the caller
                         // then computes it serially, exactly as before.
                         let _done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            work(index);
+                            with_overlay(overlay.clone(), || work(index));
                         }));
                     }
                 });

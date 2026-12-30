@@ -1296,9 +1296,10 @@ impl MemberCrates {
             if manifest.get("lib").is_some_and(|lib| {
                 lib.get("proc-macro").is_some() || lib.get("proc_macro").is_some()
             }) || chain.iter().any(|directory| {
+                use crate::analysis::committed_source::exists_at;
                 ["config.toml", "config"]
                     .iter()
-                    .any(|name| directory.join(".cargo").join(name).exists())
+                    .any(|name| exists_at(&directory.join(".cargo").join(name)))
             }) {
                 return false;
             }
@@ -1431,7 +1432,7 @@ fn rust_files_indexed(directory: &Path, indexed: &std::collections::BTreeSet<Pat
         } else {
             current.as_path()
         };
-        let Ok(entries) = std::fs::read_dir(readable) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(readable) else {
             return false;
         };
         for entry in entries {
@@ -1734,18 +1735,12 @@ impl MemberCrates {
         let package_index = chain.iter().position(|dir| *dir == package.directory)?;
         for directory in chain.iter().skip(package_index) {
             for name in ["config", "config.toml"] {
-                match std::fs::symlink_metadata(directory.join(".cargo").join(name)) {
+                let config = directory.join(".cargo").join(name);
+                match crate::analysis::committed_source::entry_kind_at(&config) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     _ => return None,
                 }
             }
-        }
-        if [root.as_path(), read_root.as_path()].iter().any(|root| {
-            crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(root)
-                .iter()
-                .any(|path| path.ends_with("Cargo.toml"))
-        }) {
-            return None;
         }
         let manifests = self
             .tree_manifests
@@ -2349,7 +2344,7 @@ fn resolve(
         && owner_chain
             .iter()
             .chain(&test_chain)
-            .any(|directory| cargo_config_differs(root, directory))
+            .any(|directory| cargo_config_is_irregular(root, directory))
     {
         return None;
     }
@@ -2811,7 +2806,9 @@ fn read_manifest(root: &Path, directory: &Path, snapshot: bool) -> std::io::Resu
         .transpose()
 }
 
-fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
+/// Whether the Cargo configuration in `directory` is anything but a regular
+/// file or absent, in the analysed snapshot.
+fn cargo_config_is_irregular(root: &Path, directory: &Path) -> bool {
     let Some(read_root) = snapshot_root(root) else {
         return true;
     };
@@ -2836,12 +2833,10 @@ fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
                     Err(error) => error.kind() != std::io::ErrorKind::NotFound,
                 }
             }
-            crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => {
-                !crate::analysis::committed_source::ignored_authority_file_is_absent(
-                    &read_root, &path,
-                )
-            }
-            crate::analysis::committed_source::CommittedSourceRead::Committed(_) => true,
+            // `config_mentions` reads the committed text of an edited file, and
+            // HEAD has no configuration where the tree has an uncommitted one.
+            crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead
+            | crate::analysis::committed_source::CommittedSourceRead::Committed(_) => false,
         }
     })
 }
