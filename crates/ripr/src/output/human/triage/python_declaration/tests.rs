@@ -65,6 +65,11 @@ fn a_parameter_line_comes_after_the_code_that_uses_it() {
         "    *names: str,",
         "    sep: str = \", (\",  # note",
         "    options: dict[str, int],",
+        // The first and the last line of an annotation that spans lines.
+        "        pre_load: (",
+        "        names: dict[  # note",
+        "        ) = None,",
+        "        ] = {},  # note",
     ] {
         let parameter = python(2, "function", expression);
         assert!(is_python_declaration(&parameter), "{expression}");
@@ -85,6 +90,9 @@ fn code_inside_a_function_keeps_line_order() {
         // of a block and an entry of a dictionary.
         "        cert=cert,",
         "    total: int = add(1, 2)",
+        "    total: int = add(",
+        "    ) = pair",
+        "    ) = first, second",
         "    pair: list[int] = [1, 2]",
         "    else: return a, b",
         "        lambda: self.value,",

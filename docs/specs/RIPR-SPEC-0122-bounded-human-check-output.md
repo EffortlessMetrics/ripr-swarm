@@ -549,6 +549,8 @@ A parameter on a line of its own (#22653, `cert: CertTypes | None = None,`) come
 the body too: a call argument below it is where the value is used. It is known
 by its annotation and a comma outside brackets and strings; a parameter
 without an annotation keeps its place.
+The first and the last line of an annotation that spans lines (`pre_load: (` and
+`) = None,`) come after the body in the same way.
 A line that also holds code keeps its place (#21952): a header with
 its body on the same line (`def add(x): return x + 1`), a closing line that goes
 on with the value (`) + 2`, `][:11]`), and a line that starts with `from ` and
