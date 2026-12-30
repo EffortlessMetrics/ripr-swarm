@@ -1561,6 +1561,21 @@ impl MemberCrates {
 }
 
 impl MemberCrates {
+    /// Whether the manifest builds the library at `crate_root` only as a
+    /// `cdylib` or `staticlib`. Cargo then passes it to no other target, so a
+    /// path in a test that starts with its name leads elsewhere.
+    pub(crate) fn library_links_to_no_target(&self, crate_root: &Path) -> bool {
+        self.default_library_package(crate_root)
+            .and_then(|package| {
+                let kinds = package.manifest.get("lib")?.get("crate-type")?.as_array()?;
+                Some(kinds.iter().all(|kind| {
+                    kind.as_str()
+                        .is_some_and(|kind| matches!(kind, "cdylib" | "staticlib"))
+                }))
+            })
+            .unwrap_or(false)
+    }
+
     /// The package whose library root is `crate_root`, a root-relative
     /// `src/lib.rs`, or `None` without manifest authority, for a moved root,
     /// or for any manifest value it cannot read. A `path` on a `[[test]]`,

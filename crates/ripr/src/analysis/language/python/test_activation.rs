@@ -102,10 +102,7 @@ pub(super) fn never_runs(test: &PythonTest) -> Option<&str> {
     {
         return None;
     }
-    let wrapped = test
-        .activation_controls
-        .iter()
-        .any(|control| control.name == WRAPPING_DECORATOR);
+    let wrapped = has_wrapping_decorator(test);
     effective_controls(test)
         .find(|control| match (control.name.as_str(), control.site) {
             ("pytest.skip", _) => true,
@@ -537,6 +534,34 @@ const REPLACED_CHECK: &str = "test class that replaces the check or run method";
 /// mark nor a unittest decorator; see [`with_wrapping_decorator_marker`].
 const WRAPPING_DECORATOR: &str = "test decorator that may replace the marked function";
 
+/// A wrapper may run a different body even when the runner collects the test.
+pub(super) fn has_wrapping_decorator(test: &PythonTest) -> bool {
+    test.activation_controls
+        .iter()
+        .any(|control| control.name == WRAPPING_DECORATOR)
+}
+
+/// An unknown decorator may return a different function or class.
+/// Resolve aliases at the declaration, before test-body imports.
+pub(super) fn decorators_may_wrap(decorators: &[Expr], imports: &[PythonImport]) -> bool {
+    decorators.iter().any(|decorator| {
+        !expr_full_name(decorator).is_some_and(|name| {
+            let (root, tail) = name.split_once('.').unwrap_or((name.as_str(), ""));
+            let resolved = match imports.iter().rev().find(|import| import.alias == root) {
+                Some(import) if import.source_module.is_empty() => {
+                    join_tail(&import.imported, tail)
+                }
+                Some(import) => join_tail(
+                    &format!("{}.{}", import.source_module, import.imported),
+                    tail,
+                ),
+                None => name.clone(),
+            };
+            resolved.starts_with("pytest.mark.") || resolved.starts_with("unittest.")
+        })
+    })
+}
+
 /// Add [`WRAPPING_DECORATOR`] beside a test's own controls when one of its
 /// decorators is not a pytest mark or unittest decorator (or cannot be read).
 /// Pytest keeps a mark on the decorated function object, so such a decorator
@@ -552,23 +577,7 @@ pub(super) fn with_wrapping_decorator_marker(
     imports: &[PythonImport],
     mut controls: Vec<PythonActivationControl>,
 ) -> Vec<PythonActivationControl> {
-    let custom = decorators.iter().any(|decorator| {
-        !expr_full_name(decorator).is_some_and(|name| {
-            let (root, tail) = name.split_once('.').unwrap_or((name.as_str(), ""));
-            let resolved = match imports.iter().rev().find(|import| import.alias == root) {
-                Some(import) if import.source_module.is_empty() => {
-                    join_tail(&import.imported, tail)
-                }
-                Some(import) => join_tail(
-                    &format!("{}.{}", import.source_module, import.imported),
-                    tail,
-                ),
-                None => name.clone(),
-            };
-            resolved.starts_with("pytest.mark.") || resolved.starts_with("unittest.")
-        })
-    });
-    if custom {
+    if decorators_may_wrap(decorators, imports) {
         controls.push(PythonActivationControl {
             name: WRAPPING_DECORATOR.to_string(),
             site: DeclarationSite::Function,

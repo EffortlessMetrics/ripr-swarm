@@ -14,7 +14,7 @@
 //! - No parallel TypeScript-specific completeness validator is introduced.
 //!   The only flip gate is `validate_agent_gap_record_packet(..) == Ok(())`.
 
-use crate::domain::{Finding, OracleKind, OracleStrength, ProbeFamily, StageState};
+use crate::domain::{Finding, OracleKind, OracleStrength, ProbeFamily, RelatedTest, StageState};
 use crate::output::gap_decision_ledger::{
     GapAnchor, GapRecord, GapRepairRoute, ProjectionEligibility, preview_receipt_write_command,
 };
@@ -280,7 +280,8 @@ fn refuse_repeat_for_strictness_edit(
 }
 
 /// #20482: the owner computes the compared value itself, so a call argument
-/// that equals the boundary literal is not shown to hit it. A shape that would
+/// that equals the boundary literal is not shown to hit it. #22276: nor is one
+/// that no reading of both versions confirmed. A shape that would
 /// be ready becomes an unbound operand; a shape already refused keeps its own
 /// reason.
 fn refuse_boundary_on_local(
@@ -290,7 +291,9 @@ fn refuse_boundary_on_local(
     missing_discriminator: Option<&str>,
     callable: Option<&str>,
 ) -> TargetAssertionShape {
-    let Some(local) = evidence_value(finding, "typescript_boundary_local: ") else {
+    let Some(local) = evidence_value(finding, "typescript_boundary_local: ")
+        .or_else(|| evidence_value(finding, "typescript_boundary_unconfirmed: "))
+    else {
         return shape;
     };
     let (Some(discriminator), Some(callable)) = (missing_discriminator, callable) else {
@@ -1278,6 +1281,55 @@ fn is_plain_identifier(value: &str) -> bool {
     first_ok && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 
+fn related_test_row_same_target(row: &RelatedTest, target: &RelatedTest) -> bool {
+    row.file == target.file && row.line == target.line && row.name == target.name
+}
+
+/// The changed line builds an array or object, or another related test of the
+/// same owner reads the call result as a structure (#20864, #22328).
+fn typescript_related_check_reads_structure(
+    finding: &Finding,
+    target: &RelatedTest,
+    callable: Option<&str>,
+    observed: &str,
+) -> bool {
+    let changed_return = ["return [", "return {"]
+        .iter()
+        .any(|built| finding.probe.expression.trim_start().starts_with(built))
+        && (is_plain_identifier(observed)
+            || parse_static_call_expression(observed.trim_start_matches("await "))
+                .is_some_and(|call| call_callee_is_owner(&call.callee, callable)));
+    if changed_return {
+        return true;
+    }
+    finding.related_tests.iter().any(|row| {
+        !related_test_row_same_target(row, target)
+            && row
+                .oracle
+                .as_deref()
+                .is_some_and(assertion_style::oracle_text_reads_structure)
+    })
+}
+
+fn typescript_related_check<'a>(
+    finding: &'a Finding,
+    related_test: &'a RelatedTest,
+    callable: Option<&str>,
+    observed: &str,
+) -> Option<assertion_style::RelatedCheck<'a>> {
+    let text = related_test.oracle.as_deref()?;
+    Some(assertion_style::RelatedCheck {
+        text,
+        expected: evidence_value(finding, "typescript_oracle_expected: "),
+        reads_a_structure: typescript_related_check_reads_structure(
+            finding,
+            related_test,
+            callable,
+            observed,
+        ),
+    })
+}
+
 /// A quoted string literal without escape sequences. Escapes make the static
 /// length and byte-for-byte equality unreliable, so they fail open instead.
 fn parse_plain_string_literal(raw: &str) -> Option<String> {
@@ -1762,6 +1814,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         return None;
     }
 
+    // #20478: a `throw` on the line of its guard earns credit by stricter
+    // rules than the braced form these targets are made for, so a repaired
+    // check could fail or never close.
+    if evidence_value(finding, "typescript_one_line_guard: ").is_some() {
+        return None;
+    }
+
     // An unresolved repair owner withholds the packet. When the analysis
     // also confirmed a nested owner call, continue only so that refusal can
     // name the reason; its shape is never eligible. A nested call found by
@@ -2028,21 +2087,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     // RIPR-SPEC-0243 rule 9c (#21887): the shape awaits an `async` owner.
     let call_result = single_evidence_value(finding, "typescript_repair_call_result: ");
     let observed_result = single_evidence_value(finding, "typescript_repair_observed_result: ");
-    let related_check = related_test
-        .oracle
-        .as_deref()
-        .map(|text| assertion_style::RelatedCheck {
-            text,
-            expected: evidence_value(finding, "typescript_oracle_expected: "),
-            reads_a_structure: ["return [", "return {"]
-                .iter()
-                .any(|built| finding.probe.expression.trim_start().starts_with(built))
-                // A local usually holds that whole result. One that holds a
-                // primitive part compares the same either way.
-                && (is_plain_identifier(observed)
-                    || parse_static_call_expression(observed.trim_start_matches("await "))
-                        .is_some_and(|call| call_callee_is_owner(&call.callee, callable))),
-        });
+    let related_check = typescript_related_check(finding, related_test, callable, observed);
     let has_shape = assertion_shape.is_some();
     let assertion_shape = assertion_shape.and_then(|shape| match call_result {
         None if rejection => Some(assertion_style::respell_rejection(&shape, style)),
@@ -2325,6 +2370,52 @@ fn has_moved_assertion_selection(finding: &Finding) -> bool {
         .any(|line| line.starts_with("typescript_assertion_selection: "))
 }
 
+/// Plain-words account of a boundary on a local the owner computes when an
+/// exact check with a written-out input exists (#22023). Any related test may
+/// cover the change, so the text speaks of all of them and lists the readable
+/// ones instead of singling out one that ripr could not read.
+pub(crate) fn typescript_local_boundary_blocker(finding: &Finding) -> Option<String> {
+    let local = evidence_value(finding, "typescript_boundary_local: ")?;
+    let owner = evidence_value(finding, "owner: ")?;
+    let (count, sites) =
+        evidence_value(finding, "typescript_boundary_local_checks: ")?.split_once(" at ")?;
+    let count = count.parse::<usize>().ok()?;
+    // A path may itself hold `, `, so only a piece that ends in a line number
+    // ends a site.
+    let mut named: Vec<String> = Vec::new();
+    let mut site = String::new();
+    for piece in sites.split(", ") {
+        site.push_str(piece);
+        let ends = piece.rsplit_once(':').is_some_and(|(_, line)| {
+            !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        if ends {
+            named.push(format!("`{site}`"));
+            site.clear();
+        } else {
+            site.push_str(", ");
+        }
+    }
+    if !site.is_empty() {
+        return None;
+    }
+    let more = count.checked_sub(named.len())?;
+    if more > 0 {
+        named.push(format!("{more} more"));
+    }
+    let checks = match named.as_slice() {
+        [only] => format!("the exact check it can read is at {only}"),
+        [first @ .., last] => format!(
+            "the exact checks it can read are at {} and {last}",
+            first.join(", ")
+        ),
+        [] => return None,
+    };
+    Some(format!(
+        "ripr cannot tell whether an existing test covers this change: `{owner}` sets `{local}` itself, and ripr does not follow a test's input to that value; {checks}"
+    ))
+}
+
 /// Plain-words account of a dynamic-assertion block (limit from RIPR-SPEC-0085
 /// §PR5; wording under RIPR-SPEC-0122) for the human surfaces: which test line holds the unresolved expected value and
 /// which matcher receives it. The raw limitation id stays in evidence only.
@@ -2423,7 +2514,8 @@ pub(crate) fn typescript_advisory_blocker(finding: &Finding) -> Option<String> {
     if !is_incomplete_repair_packet(finding) {
         return None;
     }
-    typescript_dynamic_assertion_blocker(finding)
+    typescript_local_boundary_blocker(finding)
+        .or_else(|| typescript_dynamic_assertion_blocker(finding))
         .or_else(|| typescript_match_object_scalar_blocker(finding))
         .or_else(|| typescript_moved_selection_blocker(finding))
 }

@@ -1,4 +1,4 @@
-use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::extract::{mask_comments_and_strings, rust_identity_spans};
 
 pub(crate) fn equality_assertion_arguments(line: &str) -> Option<Vec<String>> {
     [
@@ -466,8 +466,19 @@ fn macro_invocation_arguments_at(
     })
 }
 
-pub(super) fn delimited_contents_at(text: &str, open_index: usize) -> Option<String> {
+pub(in crate::analysis) fn delimited_contents_at(text: &str, open_index: usize) -> Option<String> {
     let masked = mask_comments_and_strings(text);
+    let range = delimited_range(&masked, open_index)?;
+    Some(text[range].to_string())
+}
+
+/// Interior byte range of a balanced group in length-preserving masked
+/// code. Find the opening delimiter on that same mask and slice the source
+/// with the result, so punctuation in a literal or comment stays data.
+pub(in crate::analysis) fn delimited_range(
+    masked: &str,
+    open_index: usize,
+) -> Option<std::ops::Range<usize>> {
     let open = masked.as_bytes().get(open_index).copied()?;
     if !matches!(open, b'(' | b'[' | b'{') {
         return None;
@@ -482,13 +493,13 @@ pub(super) fn delimited_contents_at(text: &str, open_index: usize) -> Option<Str
             _ => {}
         }
         if stack.is_empty() {
-            return Some(text[open_index + 1..open_index + offset].to_string());
+            return Some(open_index + 1..open_index + offset);
         }
     }
     None
 }
 
-pub(super) fn split_top_level_commas(text: &str) -> Vec<String> {
+pub(in crate::analysis) fn split_top_level_commas(text: &str) -> Vec<String> {
     let masked = mask_comments_and_strings(text);
     let mut args = Vec::new();
     let mut start = 0usize;
@@ -498,12 +509,14 @@ pub(super) fn split_top_level_commas(text: &str) -> Vec<String> {
         match ch {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            // A string or char literal masks to spaces, so the text decides
-            // whether one is the operand before a `<` (`"x+" < s`).
+            // A literal and a comment both mask to spaces. Only the literal
+            // supplies a left operand, even with a comment before the '<'.
             '<' if depth == 0
                 && (generic_depth > 0
                     || (masked[start..index].trim().is_empty()
-                        && !text[start..index].trim_end().ends_with(['"', '\'', '#']))
+                        && rust_identity_spans(&text[start..index])
+                            .literal_ranges
+                            .is_empty())
                     || masked[..index].trim_end().ends_with("::")) =>
             {
                 generic_depth += 1;

@@ -81,7 +81,7 @@ fn assert_unreached(label: &str, ext: &str, owner: &str, test_source: &str) -> R
         "{label}: related: {:?}",
         finding.related_tests
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    assert!(finds_no_call(&finding), "{label}: {:?}", finding.class);
     Ok(())
 }
 
