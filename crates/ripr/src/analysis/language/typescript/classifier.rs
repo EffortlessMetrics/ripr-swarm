@@ -12651,6 +12651,18 @@ pub(crate) fn classify_resolved_owner(
         &view.owner,
         None,
     );
+    let unproven_credit = |finding: Option<&Finding>| {
+        finding.is_some_and(|finding| finding.class == ExposureClass::Exposed)
+            && !super::one_line_guard_throw::entry_is_witnessed(
+                &view,
+                owner,
+                line,
+                line_text,
+                &context.related_candidates,
+                alias_map,
+                workspace_root,
+            )
+    };
     // Only the braced reading knows that no test enters the guard. There the
     // class cannot be checked yet, so its answer stands.
     let entered = finding
@@ -12662,20 +12674,23 @@ pub(crate) fn classify_resolved_owner(
             .swapped_builtin_class()
             .is_some()
     {
-        return classify(line_text, old_line_text, owner, ast_shape);
-    }
-    let unproven_credit = finding
-        .as_ref()
-        .is_some_and(|finding| finding.class == ExposureClass::Exposed)
-        && !super::one_line_guard_throw::entry_is_witnessed(
-            &view,
-            owner,
-            line,
+        let swapped = classify(
             line_text,
-            &context.related_candidates,
-            alias_map,
-            workspace_root,
+            old_line_text,
+            owner,
+            Some(TypeScriptProbeShape::new(
+                ProbeFamily::ErrorPath,
+                DeltaKind::Control,
+            )),
         );
+        // An earlier `throw` or an unread receiver can satisfy the check, so
+        // credit needs the same witness as the braced reading (#20478).
+        if unproven_credit(swapped.as_ref()) {
+            return classify(line_text, old_line_text, owner, ast_shape);
+        }
+        return swapped;
+    }
+    let unproven_credit = unproven_credit(finding.as_ref());
     if unproven_credit
         && !finding.as_ref().is_some_and(|finding| {
             finding
@@ -12844,18 +12859,11 @@ fn classify_resolved_owner_once(
                     .as_ref()
                     .is_none_or(|parsed| parsed.family != ProbeFamily::Predicate)
         });
-    let mut probe_shape = if let Some(shape) = one_line_shape {
+    let probe_shape = if let Some(shape) = one_line_shape {
         shape
     } else {
         ast_shape.unwrap_or_else(|| classify_probe_shape_detail(line_text))
     };
-    if super::throw_boundary_guard::line_is_guarded_throw(line_text)
-        && inline_guard_condition(line_text).is_some_and(|condition| {
-            old_line_text.and_then(inline_guard_condition) == Some(condition)
-        })
-    {
-        probe_shape = TypeScriptProbeShape::new(ProbeFamily::ErrorPath, DeltaKind::Control);
-    }
     // A standalone default such as `ch = ' '` can look exactly like a
     // field write. Verify the changed initializer against both versions of
     // this owner's signature, so a same-spelled assignment in its body keeps
@@ -12880,7 +12888,9 @@ fn classify_resolved_owner_once(
         && inline_guard_condition(line_text).is_some_and(|condition| {
             old_line_text.and_then(inline_guard_condition) == Some(condition)
         })
-        && !super::throw_boundary_guard::line_is_guarded_throw(line_text)
+        // Only `classify_resolved_owner` reads such a line as its `throw`, for
+        // a swapped built-in class (#22153).
+        && probe_shape.family != ProbeFamily::ErrorPath
     {
         if context.single_line_replacement
             && old_line_text.is_some_and(|old| {
