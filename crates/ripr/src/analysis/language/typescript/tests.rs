@@ -17062,7 +17062,18 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
         "a recognised shape without a boundary keeps the predicate wording: {specific_limitation}"
     );
 
-    for ignored in ["  }", "  });", ")", "  ],", "", "  // note", "  /* note */"] {
+    for ignored in [
+        "  }",
+        "  });",
+        ")",
+        "  ],",
+        "",
+        "  // note",
+        "  /* note */",
+        "  /* a */ /* b */ }",
+        "  /* a */ // b",
+        "  /* foo();",
+    ] {
         assert!(
             should_ignore_typescript_changed_line(ignored),
             "`{ignored}` carries no behavior"
@@ -17074,6 +17085,8 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
         "  return;",
         "  foo();",
         "  x = 1;",
+        // Code behind a note (#22886).
+        "  /* a */ /* b */ foo();",
     ] {
         assert!(
             !should_ignore_typescript_changed_line(kept),

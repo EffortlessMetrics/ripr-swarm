@@ -653,10 +653,16 @@ fn without_quoted_text(text: &str) -> String {
 /// `)`, `],`). Mirrors the Rust `should_ignore_changed_line` filter; such a
 /// line would otherwise become an ambiguous-fallback probe.
 pub(crate) fn should_ignore_typescript_changed_line(line_text: &str) -> bool {
-    let text = line_text.trim();
+    let mut text = line_text.trim();
+    // `/* limit */ if (v > 11) return 1;` is code behind a note (#22886).
+    while let Some(note) = text.strip_prefix("/*") {
+        let Some((_, code)) = note.split_once("*/") else {
+            return true;
+        };
+        text = code.trim_start();
+    }
     text.is_empty()
         || text.starts_with("//")
-        || text.starts_with("/*")
         || text.starts_with("*/")
         || text.chars().all(|ch| {
             matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',') || ch.is_whitespace()

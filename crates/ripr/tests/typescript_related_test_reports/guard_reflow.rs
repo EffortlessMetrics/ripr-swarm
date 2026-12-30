@@ -128,19 +128,25 @@ fn a_changed_arm_keeps_its_own_observation() -> Result<(), String> {
 
 #[test]
 fn an_edited_arm_keeps_an_already_visible_predicate() -> Result<(), String> {
-    let prefix = "  \u{feff}/* a */ /* b */ ";
-    let inline = |n, arm| format!("{prefix}if (v > {n}) return {arm};");
-    let block = |n, arm| format!("{prefix}if (v > {n}) {{\n    return {arm};\n  }}");
-    for (old, new) in [(inline(10, 1), block(11, 2)), (block(10, 1), inline(11, 2))] {
-        let rows = inspect(&old, &new, "0", "expect(f(12)).toBe(2);")?;
-        assert!(rows.iter().any(|f| {
-            f["source_currentness"] == "candidate_current"
-                && f["probe"]["family"] == "predicate"
-                && f["probe"]["line"] == 2
-        }));
-        assert!(rows.iter().any(|f| {
-            f["probe"]["family"] == "return_value" && f["classification"] == "exposed"
-        }));
+    // Also behind a plain comment (#22886).
+    for prefix in [
+        "  \u{feff}/* a */ /* b */ ",
+        "  /* a */ /* b */ ",
+        "  /* a */ ",
+    ] {
+        let inline = |n, arm| format!("{prefix}if (v > {n}) return {arm};");
+        let block = |n, arm| format!("{prefix}if (v > {n}) {{\n    return {arm};\n  }}");
+        for (old, new) in [(inline(10, 1), block(11, 2)), (block(10, 1), inline(11, 2))] {
+            let rows = inspect(&old, &new, "0", "expect(f(12)).toBe(2);")?;
+            assert!(rows.iter().any(|f| {
+                f["source_currentness"] == "candidate_current"
+                    && f["probe"]["family"] == "predicate"
+                    && f["probe"]["line"] == 2
+            }));
+            assert!(rows.iter().any(|f| {
+                f["probe"]["family"] == "return_value" && f["classification"] == "exposed"
+            }));
+        }
     }
     Ok(())
 }

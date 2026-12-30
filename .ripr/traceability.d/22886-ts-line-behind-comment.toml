@@ -1,0 +1,9 @@
+# Registers a changed line behind a block comment (#22886) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_related_test_reports/guard_reflow.rs::an_edited_arm_keeps_an_already_visible_predicate",
+]
+fixtures = [
+  "fixtures/typescript_change_behind_block_comment",
+]
