@@ -135,14 +135,6 @@ fn an_added_or_moved_loop_leaves_oracle_credit_on_its_siblings() -> Result<(), S
             vec![(3, Exposed), (4, Exposed), (5, Exposed)],
         ),
         (
-            // Lines that only moved out have no finding of their own (#21333).
-            "moved and edited loop with an exact test",
-            "def total(items, extra):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc + extra\n",
-            "from src.subject import total\n\ndef test_total():\n    assert total([1, 2], 4) == 7\n",
-            "@@ -1,6 +1,5 @@\n def total(items, extra):\n     acc = 0\n-    if extra:\n-        for item in list(items):\n-            acc += int(item)\n-    return acc\n+    for item in items:\n+        acc += item\n+    return acc + extra\n",
-            vec![(4, Exposed), (5, Exposed)],
-        ),
-        (
             "added counted loop with an exact test",
             "def total(n):\n    acc = 0\n    for item in range(n):\n        acc += item\n    return acc\n",
             "from src.subject import total\n\ndef test_total():\n    assert total(4) == 6\n",
@@ -202,6 +194,23 @@ fn an_added_or_moved_loop_leaves_oracle_credit_on_its_siblings() -> Result<(), S
         wanted.sort_by_key(|(line, _)| *line);
         assert_eq!(read, wanted, "{name}");
     }
+    Ok(())
+}
+
+/// A loop that only moved out of a removed `if` has no finding of its own
+/// (#21333), and it does not take the credit of the line edited behind it.
+#[test]
+fn a_loop_that_only_moved_out_leaves_the_edited_line_its_credit() -> Result<(), String> {
+    let source = "def total(items, extra):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc + extra\n";
+    let test =
+        "from src.subject import total\n\ndef test_total():\n    assert total([1, 2], 4) == 7\n";
+    let patch = "@@ -1,6 +1,5 @@\n def total(items, extra):\n     acc = 0\n-    if extra:\n-        for item in items:\n-            acc += item\n-    return acc\n+    for item in items:\n+        acc += item\n+    return acc + extra\n";
+    let read: Vec<_> = analyze(source, test, patch)?
+        .into_iter()
+        .filter(|finding| finding.source_currentness.permits_candidate_action())
+        .map(|finding| (finding.probe.location.line, finding.class))
+        .collect();
+    assert_eq!(read, [(5, ExposureClass::Exposed)]);
     Ok(())
 }
 
