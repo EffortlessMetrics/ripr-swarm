@@ -162,6 +162,8 @@ mod typescript_related_test_discovery;
 mod typescript_related_test_one_selection;
 #[path = "typescript_related_test_reports.rs"]
 mod typescript_related_test_reports;
+#[path = "typescript_render_credit.rs"]
+mod typescript_render_credit;
 #[path = "typescript_replaced_methods.rs"]
 mod typescript_replaced_methods;
 #[path = "typescript_replaced_owner_function.rs"]
@@ -174,8 +176,12 @@ mod typescript_setup_file_mocks;
 mod typescript_spy_count_forms;
 #[path = "typescript_spy_other_method.rs"]
 mod typescript_spy_other_method;
+#[path = "typescript_structural_sibling_oracle.rs"]
+mod typescript_structural_sibling_oracle;
 #[path = "typescript_subpath_imports.rs"]
 mod typescript_subpath_imports;
+#[path = "typescript_testing_modules.rs"]
+mod typescript_testing_modules;
 #[path = "typescript_throw_snapshot_boundary.rs"]
 mod typescript_throw_snapshot_boundary;
 #[path = "typescript_truncated_discovery.rs"]
@@ -188,6 +194,8 @@ mod typescript_tsconfig_alias_default;
 mod typescript_type_test_stems;
 #[path = "typescript_uninvoked_expect.rs"]
 mod typescript_uninvoked_expect;
+#[path = "typescript_unread_check.rs"]
+mod typescript_unread_check;
 #[path = "typescript_unrecognized_runner.rs"]
 mod typescript_unrecognized_runner;
 #[path = "typescript_vitest_match_object.rs"]
@@ -196,3 +204,5 @@ mod typescript_vitest_match_object;
 mod typescript_wrapped_callee;
 #[path = "typescript_wrapped_constructor_receiver.rs"]
 mod typescript_wrapped_constructor_receiver;
+#[path = "typescript_zone_callbacks.rs"]
+mod typescript_zone_callbacks;

@@ -1006,7 +1006,7 @@ and single-platform CI was the root cause enabling both.
   lines, so the difference is what the lint passes cost on a run that
   finished. A lost runner reaches neither report. The scratch route is
   unchanged.
-- **`Focused Tests`** (`focused-tests.yml`, manual `workflow_dispatch` only) builds the workspace packages named in its `packages` input and runs `cargo nextest run --profile ci -E <filter>` on hosted runners, on Linux with the shards' swap headroom and a read-only shard cache. Its `runner` input (default `ubuntu-latest`) also accepts `windows-latest` and `macos-latest`, which run the same selection natively with a cold build and without the Linux-only disk and swap steps, so a platform-sensitive change can be compiled and tested on that host before the nightly advisory lanes see it (#5427); on Windows the selection leaves out the real-ACL tests, which fail closed under Git for Windows bash (#10621). It runs as two jobs, `lib` (library unit tests, built with `--lib`) and `other` (binary and integration tests), selectable with the `legs` input, and a `Focused tests result` job that fails when a leg failed or the filter selected no test (#19693). It is the pre-enqueue way to run `ripr` lib and integration tests that do not build in a 15 GB session container ([Focused tests before enqueue](MERGE_FLOW.md#focused-tests-before-enqueue), #17438). It is advisory development evidence, not wired to pull requests, never saves a cache, and does not replace `Ripr Rust Small Result`.
+- **`Focused Tests`** (`focused-tests.yml`, manual `workflow_dispatch` only) is the voluntary pre-queue check. With its default filter `touched` it selects tests from the paths the branch changed (`cargo policy focused-selection`: every `ripr` library unit test for a library change, the edited integration test binaries, and the `xtask` and `repo-policy` suites for automation, workflow and policy changes) and its `Focused checks` job runs `cargo fmt --check`, the three Clippy commands of `rust-gates.yml` (kept equal by the `focused_checks_parity` test in `repo-policy`) and, when the change can move them, `cargo xtask goldens check-with-fixtures` (#19956). With an explicit filterset it builds the workspace packages named in its `packages` input and runs `cargo nextest run --profile ci -E <filter>` on hosted runners with the shards' swap headroom and a read-only shard cache. Its `runner` input (default `ubuntu-latest`) also accepts `windows-latest` and `macos-latest`, which run the same test selection natively with a cold build and without the Linux-only disk and swap steps, so a platform-sensitive change can be compiled and tested on that host before the nightly advisory lanes see it (#5427); on Windows the selection leaves out the real-ACL tests, which fail closed under Git for Windows bash (#10621); the `Focused checks` job always runs on Linux. The tests run as two jobs, `lib` (library unit tests, built with `--lib`) and `other` (binary and integration tests), selectable with the `legs` input, and a `Focused tests result` job that fails when a leg or the checks job failed or a filterset selected no test (#19693). It is the pre-enqueue way to run `ripr` lib and integration tests that do not build in a 15 GB session container ([Focused tests before enqueue](MERGE_FLOW.md#focused-tests-before-enqueue), #17438). It is advisory development evidence, not wired to pull requests, never saves a cache, and does not replace `Ripr Rust Small Result`.
 - **`Linux Nextest Shards`** (`linux-nextest-shards.yml`, manual `workflow_dispatch` only) runs the required Rust test step as four `cargo nextest --partition count:N/4` jobs on hosted 4-core runners and reports each shard's build and run seconds and JUnit test count and checks the four partitions are a disjoint cover of the workspace test list, so the wall-clock of a sharded step can be measured (#10341; the hosted required route now shards, see `Rust Test Shards`). When a shard uploaded no test list, because it was cancelled by a newer dispatch or lost its runner, `partition-check` names the shards it did not receive and fails with "the partition was not measured" instead of comparing (#17206). It is advisory, not wired to pull requests, and does not replace `Ripr Rust Small Result`.
 - **`Windows Advisory Shards`** (`windows-advisory-shards.yml`, manual `workflow_dispatch` only) runs the same workspace tests as four `cargo nextest --partition count:N/4` jobs plus a doctest job, each with its own log artifact and failure summary, so a Windows test failure is attributable to a shard without a 75-minute single step (#9272). The four tests that need a real directory deny ACL are excluded from those bash partitions and run in a `shell: pwsh` step of shard 1 (20-minute step timeout, own `acl.log` and `acl.status`), because Git for Windows bash enables backup and restore privileges that bypass the deny. Each shard records `JOB_START` at the first step and the nextest watchdog fires at `min(44 min, time left before the 80-minute job cap minus an 8-minute summarize/upload reserve)`, writing a SLOW/TIMEOUT/FAIL heartbeat so a hang that would otherwise be cancelled at the job cap still leaves a named in-flight test, a status, and an `always()` artifact; the shard-1 real-ACL step is skipped once the watchdog fired so it cannot spend that reserve (#12338). It is advisory and does not replace the nightly lane.
 - **`Windows Watchdog Qualification`** (`windows-watchdog-qualification.yml`, manual `workflow_dispatch` only) extracts the shard workflow's shipped test step, shortens only its timer to 12 seconds and runs it against a native fixture process tree in three cells: mapped, a primary-only-kill mutation that must fail the descendant check, and forced-missing mapping. It checks root identity, primary reaping, descendant termination, an unowned sentinel and uploaded receipts. It qualifies only the shortened bound (#9272).
@@ -2202,6 +2202,52 @@ census cannot produce a complete report. The operator can inspect the evidence
 and coordinate with the PR owner. The command has no GitHub write operation
 and the scheduled watchdog does not invoke it (#14705).
 
+#### Read the queue health report
+
+Run `cargo xtask merge-queue health` to see how the queue behaved over the last
+24 hours. `--hours <n>` accepts 1 to 168. It sends only GraphQL queries and REST
+`GET` requests through an authenticated `gh`, changes nothing on GitHub, and no
+workflow runs it. It writes three files under `--out` (default
+`target/ripr/reports/merge-queue`):
+
+- `queue-health.md` and `queue-health.json`: the report.
+- `queue-health-pages.json`: the answers it was built from. Pass this file to
+  `--input` to rebuild the report without GitHub. A replay keeps the saved
+  clock and can narrow the window but not widen it.
+
+How to read the numbers:
+
+- **Not established (`null`)** means the section is incomplete, and
+  `completeness.reasons` says why. It never means zero. A refused or malformed
+  read also makes the command exit nonzero after it writes the report. Reaching
+  a page or inspection limit does not. An unhealthy queue does not either.
+- **Merges** come from each pull request's merge time. A successful merge also
+  produces a removal event, so **removals without a merge** (`ejections`)
+  exclude those. The JSON lists pull requests where the two sources disagree.
+- **Manual removals** are split into the queue bot, other bots and people. The
+  event does not say why the bot removed an entry, so the report does not call
+  it a failure.
+- **Failed, then cancelled** is a group whose own checks failed before the
+  workflow cancelled the rest of it. **Superseded** is a group stopped by the
+  native queue guard, or one with no failed job that was followed by a group on
+  another base during the same stay in the queue. The guard also stops a group
+  when one ahead of it has already failed. Any other cancelled group is
+  **cause unknown**. At most 100 failed or cancelled runs are inspected, the
+  cancelled ones first; if some are left, these counts and **Failed** are null.
+  When the queue events are missing and a cancelled group needs them to be
+  sorted, only **superseded** and **cause unknown** are null.
+- **Rebuilt groups** counts the extra bases each pull request was tested on
+  during one stay, starting from the first group in the window. Leaving and
+  re-entering the queue starts a new stay. Repeated attempts of one run are
+  counted separately in the JSON.
+- **Run seconds** go from the run's start to its last update. Cancelled groups
+  never count as passing runs.
+- **Queue length** is the length when the command ran, not a history.
+
+The [health tests](../xtask/src/reports/merge_queue/health/tests.rs) cover the
+counting and refusal rules with inline answers. They do not check GitHub's live
+schema.
+
 ### Preview or post one queued conflict notice
 
 From a conflict row in `queue-conflicts.json`, copy the PR number, the observed
@@ -2707,7 +2753,10 @@ manual `workflow_dispatch` or scheduled run there)
 compares with the default branch, which the Action fetches and deepens the
 same way (#17884). A manual, scheduled or first-push run on the default branch
 itself compares with `origin/<default branch>`, whatever that branch is called,
-so it has nothing to compare and reports an empty diff (#20395). If `ripr.toml`
+so it has nothing to compare and reports an empty diff (#20395). A push to
+the default branch whose `before` commit the remote no longer has (a force
+push removes it) gets a warning and the same comparison, instead of a failed
+step; a fetch that fails for any other reason still fails the check (#20404). If `ripr.toml`
 sets `analysis.base_ref`, those runs use it instead (with `fetch-base`, the
 default branch is still the one fetched and named). With a base such as a tag or
 `origin/main~1`, use `fetch-depth: 0`. If history is still missing,
@@ -2745,7 +2794,17 @@ check waits one second before running ripr so coarse file times still order
 its writes.
 
 Output: the report goes to the job log and to a file. A text report also goes
-to the job summary (cut at 60 KB). Step outputs are `exit-code` and `report`
+to the job summary (cut at 60 KB). For a `json` or `sarif` report (and their
+`-compact` forms) a following step adds one line read from the report:
+`Analysis complete` with the outcome kind and the number of findings the
+analysis recorded (a bounded report, `"document_complete": false`, is said to
+hold only part of them, and SARIF `results` can list fewer); a bold `No
+changed behavior was checked ... not a clean result` line when the outcome is `no_scope`,
+`no_changed_lines` or `no_behavioral_candidates`; or a bold `Analysis
+incomplete ... this is not a clean result` line when the report says
+`"analysis_complete": false`. An incomplete analysis and `no_scope` also get
+one warning annotation, so neither reads as a clean run (#20396). A report
+without those fields (ripr 0.10.0 and earlier) adds no line. Step outputs are `exit-code` and `report`
 (the file's path, for example to pass a SARIF file to an upload step). Findings
 are advisory: a completed check exits 0 whatever it found. A check that could
 not complete (exit 2, or 3 when ripr declines) fails the step. It also emits one
@@ -4130,9 +4189,12 @@ test binaries that pin agent/public-guide markdown. When its frozen inventory co
 `ripr` binaries `cli_reference_doc`, `troubleshooting_guide`, `user_journeys`,
 `documented_commands` and `generated_review_workflow` (which pins this file's
 `Run RIPR` step) and the `repo-policy` binary `future_clippy`. A `docs/CI.md` change also
-requires the exact passing
-`generated_workflow_env_comments_match_the_gate_contract` libtest result for the
-settings embedded at compile time. Inventories without those paths skip those
+requires the exact passing libtest results of
+`generated_workflow_env_comments_match_the_gate_contract` and
+`ci_doc_describes_only_what_the_generated_workflow_has`, which read the settings
+embedded at compile time. That one command runs last and sets
+`RIPR_LIB_TEST_AREAS=cli`, because the whole `ripr` lib test target can need more
+memory than the 16 GB runner has (#20606). Inventories without those paths skip those
 test builds.
 
 ## Changelog Fold

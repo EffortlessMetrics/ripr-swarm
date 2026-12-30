@@ -52,7 +52,7 @@ Evidence
   - infection unknown: TypeScript preview adapter does not yet model infection
   - propagation unknown: TypeScript preview adapter does not yet model propagation
   - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
-  - discriminator yes: Related test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
+  - discriminator yes: Worked out from source, the assertion of `caps at 9+` (src/Badge.test.tsx:7) holds for only one of the pages that `Badge` renders before and after the change
   - local flow reaches returned value: return <span>{n > 9 ? "10+" : String(n)}</span>; (line 2)
   - related test src/Badge.test.tsx:5 caps at 9+ uses strong exact value oracle: expect(...).toBeInTheDocument(...)
 
@@ -89,4 +89,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_rtl_screen_query_changed_text/input --diff <cwd>/fixtures/typescript_rtl_screen_query_changed_text/diff.patch --mode fast probe:src_Badge.tsx:typescript_preview:67a539da
   ripr context --root <cwd>/fixtures/typescript_rtl_screen_query_changed_text/input --diff <cwd>/fixtures/typescript_rtl_screen_query_changed_text/diff.patch --mode fast --at probe:src_Badge.tsx:typescript_preview:67a539da
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
