@@ -1238,8 +1238,10 @@ arithmetic on written parameters and literals (#17454): `+`, `-`, `*`, `/`,
 the same evaluator that compares two results below. The label then names
 the computed value (`n * 2` for `n = 10` reads `20`). No value is named
 when a step leaves the range of the type an operand shows, since the code
-panics or wraps there, when a division has a zero divisor, or when no
-operand shows a type (two literals alone). A file
+panics or wraps there (`MIN % -1` included), when a division has a zero
+divisor, when no operand shows a type (two literals alone), or when a
+parameter in the expression is written with a type that is not an integer
+primitive (an alias hides its range). A file
 that redeclares, imports or renames `Some`, `Ok`, `Err` or `None` by name
 refuses.
 

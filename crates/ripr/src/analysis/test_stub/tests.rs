@@ -4217,6 +4217,10 @@ fn boundary_stub_compares_wrapped_and_tuple_returns_by_value() -> Result<(), Str
             "if x > 120 { (0x78_u32, '1') } else { (x, '2') }",
             false,
         ),
+        // #17454: two paths that compute the same number from the written
+        // input are the same output; a different number still discriminates.
+        ("u32", "if x > 120 { x - 120 } else { 0 }", true),
+        ("u32", "if x > 120 { x - 119 } else { 0 }", false),
     ] {
         let source = format!("pub fn cap(x: u32) -> {ret} {{ {body} }}");
         let seam = seam_at(
@@ -4477,6 +4481,66 @@ fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> 
             SeamKind::PredicateBoundary,
             boundary("qty == 10"),
             None,
+        ),
+        // #17454 review: a zero divisor, `MIN % -1` (the quotient leaves the
+        // type) and a parameter of an aliased type before a cast name no
+        // value; signed division and remainder truncate toward zero; a
+        // wrapper of arithmetic names its value.
+        (
+            format!(
+                "pub fn tax(n: u32) -> u32 {{\n    if n >= 10 {{ 100 / (n - 10) }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            None,
+        ),
+        (
+            format!(
+                "pub fn tax(n: i8) -> i8 {{\n    if n <= -128 {{ n % -1 }} else {{ 1 }}\n}}\n{module}"
+            ),
+            "n <= -128",
+            SeamKind::PredicateBoundary,
+            boundary("n == -128"),
+            None,
+        ),
+        (
+            format!(
+                "type Id = u8;\npub fn tax(n: Id) -> u32 {{\n    if n >= 10 {{ (n + 250) as u32 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            None,
+        ),
+        (
+            format!(
+                "pub fn tax(n: i32) -> i32 {{\n    if n >= 10 {{ (n - 17) / 2 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns -3; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: i32) -> i32 {{\n    if n >= 10 {{ (n - 17) % 2 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some("(the changed code returns -1; with `>` it returns 0; keep the intended one)"),
+        ),
+        (
+            format!(
+                "pub fn tax(n: u32) -> Option<u32> {{\n    if n >= 10 {{ Some(n * 2) }} else {{ None }}\n}}\n{module}"
+            ),
+            "n >= 10",
+            SeamKind::PredicateBoundary,
+            boundary("n == 10"),
+            Some(
+                "(the changed code returns Some(20); with `>` it returns None; keep the intended one)",
+            ),
         ),
         // An attribute may remove a statement from the test build.
         (

@@ -1012,15 +1012,21 @@ impl Context<'_> {
                 };
                 let (lhs, left) = self.arithmetic(&bin.lhs()?)?;
                 let (rhs, right) = self.arithmetic(&bin.rhs()?)?;
+                let range = left.or(right);
                 let value = match op {
                     ast::ArithOp::Add => lhs.checked_add(rhs),
                     ast::ArithOp::Sub => lhs.checked_sub(rhs),
                     ast::ArithOp::Mul => lhs.checked_mul(rhs),
                     ast::ArithOp::Div => lhs.checked_div(rhs),
-                    ast::ArithOp::Rem => lhs.checked_rem(rhs),
+                    ast::ArithOp::Rem => {
+                        // `MIN % -1` panics like `MIN / -1`: the quotient
+                        // leaves the type although the remainder is 0.
+                        within(lhs.checked_div(rhs)?, range)?;
+                        lhs.checked_rem(rhs)
+                    }
                     _ => None,
                 };
-                within(value?, left.or(right))
+                within(value?, range)
             }
             _ => {
                 let Val::Int(value) = self.operand(expr)? else {
@@ -1076,7 +1082,26 @@ impl Context<'_> {
             // (`n * 2` for `n = 10` reads `20`). Only when an operand shows
             // the type the result is computed in: two literals alone take
             // their type from context this evaluator does not read.
+            // A parameter whose written type is not an integer primitive
+            // (`type Id = u8`) hides its range, and a later cast would
+            // stand in for it: no value is named.
             ast::Expr::BinExpr(_) | ast::Expr::CastExpr(_) => {
+                let (_, signature) = self.owner?;
+                let hidden = expr
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::Expr::cast)
+                    .filter_map(|leaf| self.param_name(&leaf))
+                    .any(|name| {
+                        signature
+                            .params
+                            .iter()
+                            .find(|param| param.name.as_deref().map(unraw) == Some(unraw(&name)))
+                            .is_none_or(|param| !is_integer_type(param.ty.trim()))
+                    });
+                if hidden {
+                    return None;
+                }
                 let (value, range) = self.arithmetic(expr)?;
                 range.map(|_| value.to_string())
             }
