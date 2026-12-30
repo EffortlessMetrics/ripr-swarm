@@ -38,11 +38,13 @@ mod example_files;
 mod except_clause;
 mod fact_serde;
 mod fact_store;
+mod shared_list;
 pub(crate) use fact_store::PythonFileFactStore;
 mod multiline_separator;
 mod teardown;
 mod workspace_reach;
 mod wrapped_statement;
+use crate::analysis::committed_source::exists_at;
 use crate::analysis::workspace::{
     changed_source_files_absent_from_worktree, limitations_for_absent_changed_files,
 };
@@ -64,8 +66,9 @@ use crate::domain::{
 };
 use bounded_read::{
     PYTHON_MAX_WORKSPACE_FILES_ENV, PythonDiffWalkLimits, WorkspaceFileSelection,
-    read_workspace_sources_capped,
+    read_diff_sources_capped,
 };
+use multiline_separator::LiteralEdit;
 use rayon::prelude::*;
 use rustpython_parser::ast::Expr;
 use std::{
@@ -80,12 +83,21 @@ fn normalize_python_expression(expression: &str) -> String {
     format!("\0python-uncertain-v1\0{expression}")
 }
 
+#[derive(Clone, Copy)]
+struct LiteralFlags {
+    has_whitespace: bool,
+    triple_quoted: bool,
+    /// First possible brace, or the token end for an f-string without braces.
+    /// Cache it once, even for many changed rows in one token.
+    formatted_prefix_end: Option<usize>,
+}
+
 /// Lex a whole file once so fragment boundaries are not mistaken for string
 /// boundaries. None means the caller lacks trustworthy source context.
 struct PythonIdentityContext<'a> {
     source: &'a str,
     lines: Vec<(usize, usize)>,
-    literals: Vec<(usize, usize, bool)>,
+    literals: Vec<(usize, usize, LiteralFlags)>,
     comment_ends: Vec<usize>,
 }
 
@@ -94,12 +106,27 @@ impl<'a> PythonIdentityContext<'a> {
         use rustpython_parser::{Mode, Tok, lexer::lex};
         let mut literals = Vec::new();
         for token in lex(source, Mode::Module) {
-            if let (Tok::String { .. }, range) = token.ok()? {
+            if let (
+                Tok::String {
+                    kind,
+                    triple_quoted,
+                    ..
+                },
+                range,
+            ) = token.ok()?
+            {
                 let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+                let text = source.get(start..end)?;
                 literals.push((
                     start,
                     end,
-                    source.get(start..end)?.chars().any(char::is_whitespace),
+                    LiteralFlags {
+                        has_whitespace: text.chars().any(char::is_whitespace),
+                        triple_quoted,
+                        formatted_prefix_end: kind
+                            .is_any_fstring()
+                            .then(|| text.find(['{', '}']).map_or(end, |at| start + at)),
+                    },
                 ));
             }
         }
@@ -148,6 +175,15 @@ impl<'a> PythonIdentityContext<'a> {
             literals,
             comment_ends,
         })
+    }
+
+    fn literal_at(&self, offset: usize) -> Option<&(usize, usize, LiteralFlags)> {
+        let index = self
+            .literals
+            .partition_point(|&(_, stop, _)| stop <= offset);
+        self.literals
+            .get(index)
+            .filter(|&&(open, _, _)| open <= offset)
     }
 
     fn normalize_line(&self, line: usize, expected: &str) -> Option<String> {
@@ -231,7 +267,7 @@ impl<'a> PythonIdentityContext<'a> {
                 .get(index)
                 .is_some_and(|(open, close, _)| *open <= offset && offset < *close);
             if inside {
-                versioned |= self.literals[index].2;
+                versioned |= self.literals[index].2.has_whitespace;
             }
             if ch.is_whitespace() && !inside {
                 if !after_comment {
@@ -426,6 +462,8 @@ mod owner_method_result;
 mod owner_reentry;
 mod owner_result_field;
 mod owner_substitution;
+#[cfg(test)]
+mod owners_import_sharing_tests;
 mod owners_tests;
 mod package_aliases;
 mod param_fixtures;
@@ -704,7 +742,7 @@ struct PythonOwner {
     end_line: usize,
     owner_kind: Option<OwnerKind>,
     decorators: Vec<String>,
-    imports: Vec<PythonImport>,
+    imports: shared_list::SharedList<PythonImport>,
     cli_receiver_names: Vec<String>,
     route_paths: Vec<String>,
     /// Lowercase HTTP verbs each `route_paths` entry accepts, index-aligned;
@@ -763,7 +801,8 @@ struct PythonOwner {
     /// test that imports the name from one of them (and from no module that
     /// may be this owner's) exercises that definition instead. Empty until
     /// the workspace pass fills it.
-    rival_definition_modules: Vec<String>,
+    #[serde(with = "related_tests::rival_definition_modules::serde_impl")]
+    rival_definition_modules: related_tests::RivalDefinitionModules,
     /// Whether some file uses this top-level function in a way the caller walk
     /// does not follow, such as `REG = {"f": f}` (`other_uses.rs`, #20411).
     /// Only filled for the functions of a changed file.
@@ -1963,9 +2002,14 @@ impl PythonAdapter {
                 refused_files = admission.discovered.len() - admission.kept.len();
             }
         }
-        let workspace_read = read_workspace_sources_capped(
+        let changed_sources: Vec<&Path> = changed_files
+            .iter()
+            .map(|changed| changed.path.as_path())
+            .collect();
+        let workspace_read = read_diff_sources_capped(
             &options.root,
             &workspace_files,
+            &changed_sources,
             walk_limits.max_file_read_bytes,
             walk_limits.max_workspace_read_bytes,
         );
@@ -2167,7 +2211,7 @@ impl PythonAdapter {
             &exported_mixin_tests,
             // A module that exists but was not read still makes the name
             // ambiguous.
-            |path| workspace_read.sources.contains_key(path) || options.root.join(path).exists(),
+            |path| workspace_read.sources.contains_key(path) || exists_at(&options.root.join(path)),
         );
         // Before every reader of the test list: a class that no runner
         // collects contributes no test (#17880).
@@ -2187,12 +2231,13 @@ impl PythonAdapter {
         package_aliases::apply_package_import_aliases(
             &mut all_tests,
             &workspace_read.sources,
-            |path| options.root.join(path).exists(),
+            |path| exists_at(&options.root.join(path)),
         );
         // A chain conftest that exists but was never read (capped, excluded or
         // unreadable) cannot be ruled out.
         let unreadable_conftest = |conftest: &Path| {
-            !workspace_read.sources.contains_key(conftest) && options.root.join(conftest).is_file()
+            !workspace_read.sources.contains_key(conftest)
+                && crate::analysis::committed_source::is_file_at(&options.root.join(conftest))
         };
         fixture_substitution::apply_fixture_substitution(
             &mut all_tests,
@@ -2243,7 +2288,7 @@ impl PythonAdapter {
                 .map_or(&workspace_files, |admission| &admission.discovered)
                 .iter()
                 .filter(|file| !is_test_file(file)),
-            |path| options.root.join(path).exists(),
+            |path| exists_at(&options.root.join(path)),
         );
         // An absolute project-relative name is followed only when no other
         // file yields it, which a capped inventory cannot show: without the
@@ -2282,7 +2327,7 @@ impl PythonAdapter {
         related_tests::apply_project_module_names_with(
             &mut all_owners,
             &mut project_names,
-            |path| options.root.join(path).exists(),
+            |path| exists_at(&options.root.join(path)),
         );
         // Test-local helper modules are found by path as well (#13706); every
         // discovered file counts, test files included.
@@ -2388,6 +2433,7 @@ impl PythonAdapter {
                 .iter()
                 .map(|(file, err)| (normalized_path(file), err.reason()))
                 .collect(),
+            &changed_paths,
             "Raise RIPR_PYTHON_MAX_FILE_READ_BYTES and/or RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES, then re-run the analysis.",
         )?);
 
@@ -2732,6 +2778,10 @@ impl PythonAdapter {
                 .iter()
                 .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
                 .count();
+        let prior_length_writes = boundary::PreviousLength::earlier_writes(
+            &python_changed_files,
+            &workspace_read.sources,
+        );
         let unnamed_uses = new_error_test::UnnamedUses::default();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
@@ -2839,8 +2889,8 @@ impl PythonAdapter {
                     )
                 })
                 .unwrap_or_default();
-            let mut data_commas = multiline_separator::refine(
-                &changed.added_lines,
+            let mut literal_edits = multiline_separator::refine(
+                changed,
                 &mut counterparts,
                 identity_context.as_ref(),
                 old_identity.as_ref(),
@@ -2992,12 +3042,12 @@ impl PythonAdapter {
                 })
                 .unwrap_or_default();
             // Type-only literals never override the run's normal coverage.
-            data_commas
+            literal_edits
                 .added
-                .retain(|line| !line_is_in_ranges(*line, &type_checking_ranges));
-            data_commas
+                .retain(|line, _| !line_is_in_ranges(*line, &type_checking_ranges));
+            literal_edits
                 .removed
-                .retain(|line| !line_is_in_ranges(*line, &old_type_checking_ranges));
+                .retain(|line, _| !line_is_in_ranges(*line, &old_type_checking_ranges));
             let entry = entry_tests.get(&changed.path).and_then(|tests| {
                 let source = workspace_read.sources.get(&changed.path)?;
                 Some((module_entry::entry_lines(&changed.path, source)?, tests))
@@ -3024,15 +3074,16 @@ impl PythonAdapter {
             };
             // Pairing may have changed since the token lookup. A real
             // comment cannot inherit the data marker of a deleted string.
-            let was_data_comma = |line| {
+            let old_literal_edit = |line| {
                 counterparts
                     .get(&line)
-                    .is_some_and(|old| data_commas.removed.contains(&old.line))
+                    .and_then(|old| literal_edits.removed.get(&old.line))
+                    .copied()
             };
             let covered = python_quiet_lines_covered_by_run(&changed.added_lines, |added| {
-                // A restored data comma must not subsume an adjacent bracket.
-                data_commas.added.contains(&added.line)
-                    || was_data_comma(added.line)
+                // A restored literal edit must not subsume an adjacent bracket.
+                literal_edits.added.contains_key(&added.line)
+                    || old_literal_edit(added.line).is_some()
                     || line_is_in_ranges(added.line, new_docstring_ranges)
                     // A block line counts as quiet only when the line it
                     // replaced did not run either; runtime code moved into a
@@ -3069,11 +3120,11 @@ impl PythonAdapter {
                 // the same added run are (#4216 for Rust). An added import is
                 // not a behavior probe of its own either (the Rust adapter
                 // ignores `use` lines).
-                // A bracket in literal data carries its own edit even when
+                // A literal row carries its own edit even when
                 // another row in the same run changes (#21928).
-                let new_data_comma = data_commas.added.contains(&added.line);
-                let old_data_comma = was_data_comma(added.line);
-                if (covered[added_index] && !new_data_comma && !old_data_comma)
+                let new_edit = literal_edits.added.get(&added.line).copied();
+                let old_edit = old_literal_edit(added.line);
+                if (covered[added_index] && new_edit.is_none() && old_edit.is_none())
                     || is_added_import(added)
                     || renamed_lines.contains(&added.line)
                 {
@@ -3118,8 +3169,18 @@ impl PythonAdapter {
                     });
                 let no_behavior = PythonNoBehaviorContext {
                     old_source: old_source.as_deref(),
-                    new_data_comma,
-                    old_data_comma,
+                    previous_length: boundary::PreviousLength::may_pair(changed, &added.text)
+                        .then_some(boundary::PreviousLength {
+                            owners: &all_owners,
+                            prior: &old_owners,
+                            earlier_writes: prior_length_writes.get(&changed.path),
+                            line: old_line.map(|old| old.line),
+                            source: old_source.as_deref(),
+                        }),
+                    new_hash_data: new_edit == Some(LiteralEdit::HashText),
+                    old_hash_data: old_edit == Some(LiteralEdit::HashText),
+                    new_data_comma: new_edit == Some(LiteralEdit::Comma),
+                    old_data_comma: old_edit == Some(LiteralEdit::Comma),
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
                     new_line_in_multiline_string: string_line_ranges
                         .as_deref()
@@ -3128,6 +3189,29 @@ impl PythonAdapter {
                             old_string_line_ranges
                                 .as_deref()
                                 .is_none_or(|ranges| line_is_in_ranges(removed.line, ranges))
+                        }),
+                    multiline_string_boundary_abstain: workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .is_some_and(|source| {
+                            no_behavior::boundary_readers_abstain_multiline_string(
+                                source,
+                                added.line,
+                                old_source.as_deref(),
+                                old_line.map(|removed| removed.line),
+                            )
+                        }),
+                    multiline_string_return_literal_interior: workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .is_some_and(|source| {
+                            no_behavior::multiline_string_return_literal_interior(
+                                source,
+                                added.line,
+                                old_source.as_deref(),
+                                old_line.map(|removed| removed.line),
+                            )
+                            .unwrap_or(false)
                         }),
                     old_line_in_docstring: old_line.is_some_and(|removed| {
                         line_is_in_ranges(removed.line, &old_docstring_ranges)
@@ -3366,7 +3450,7 @@ impl PythonAdapter {
                     docstrings: &old_docstring_ranges,
                     imports: &old_import_ranges,
                     type_checking_only: &old_type_checking_ranges,
-                    data_commas: &data_commas.removed,
+                    literal_edits: &literal_edits.removed,
                     brackets: brackets.old_ranges_for_deleted(),
                     source: old_source.as_deref(),
                 },
@@ -3742,6 +3826,8 @@ mod trailing_comment_tests;
 mod value_helper_tests;
 
 #[cfg(test)]
+mod boundary_multiline_string_tests;
+#[cfg(test)]
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
@@ -3769,6 +3855,9 @@ mod new_declaration_tests;
 
 #[cfg(test)]
 mod python_tests;
+
+#[cfg(test)]
+mod long_line_cost_tests;
 
 #[cfg(test)]
 mod class_identity_tests;

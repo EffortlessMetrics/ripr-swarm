@@ -44,7 +44,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    added: super::boundary::AddedCode,
+    added: super::boundary::AddedCode<'_>,
 ) -> Option<(String, String)> {
     if owner.owner_kind != Some(OwnerKind::Function) {
         return None;
