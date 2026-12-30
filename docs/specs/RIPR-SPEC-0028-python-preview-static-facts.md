@@ -305,6 +305,35 @@ Test discovery:
   and run through another, and a placement names one file for both. When it
   is the first runnable related test, the placement is withheld rather than
   passed to a later relation
+- the `test`-prefixed methods of a top-level class whose unittest case base
+  another module defines (#21496): `class StatsTest(WgerTestCase)` with
+  `from tests.base import WgerTestCase`. The base is followed through project
+  classes, re-exports, star imports and classes nested in a class
+  (`ViewTestCases.ListViewTestCase`) until it reaches a unittest case class.
+  A base outside the project counts when it has one of the unittest case names
+  above, or when its full path is on a short list of library cases, such as
+  `rest_framework.test.APITestCase`. The module path is read from the test's
+  own directory and each directory above it, and must name exactly one file
+  that ripr read. A class must be its module's only binding of the name.
+  When any of this fails, the class is not collected, as before. The tests
+  take the `test_activation_unresolved` limit and earn no credit when a
+  project class on the way replaces a `TestCase` member such as `assertEqual`
+  or `run`, has a class keyword, or has a setup hook that mentions a skip, a
+  patch, `setattr`, `__dict__` or `addTypeEqualityFunc`. The same holds
+  (amended 2026-12-30) for a class decorator other than Django's `override_settings`, `modify_settings` and
+  `tag`, a decorated setup hook, `__unittest_skip__`, a lookup hook such as
+  `__init_subclass__`, a method that stores over a `TestCase` member, a class
+  body statement other than a definition or an assignment, a later statement
+  of the module that names the class or a unittest case class
+  (`unittest.TestCase.assertEqual = check`), and a base that ripr did not
+  read and that stands before the case class. It also holds for `__test__`,
+  for a `pytestmark` other than plain `pytest.mark` marks (`skip`, `skipif`,
+  `xfail`, `usefixtures` and marks bound to other names refuse the credit),
+  and for a pytest fixture on the class that mentions a skip, a patch or
+  `setattr` or takes a fixture other than `request`, `db`, `tmp_path`,
+  `capsys` or `caplog`. A setup hook that calls a helper which skips or
+  patches is not seen (#22845). The `test*` methods that the imported base itself
+  defines are not added to the class
 - parametrized tests via `@pytest.mark.parametrize` (recognised
   syntactically)
 - pytest fixture and parameter names captured from test function signatures
