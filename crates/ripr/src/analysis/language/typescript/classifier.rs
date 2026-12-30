@@ -13644,6 +13644,20 @@ fn classify_resolved_owner_once(
     } else {
         error_facts
     };
+    // #23134: the message of the project's own error class, asked only when a
+    // related test checks an error.
+    let error_facts = if context.single_line_replacement
+        && related_candidates.iter().any(|candidate| {
+            candidate
+                .test
+                .assertions
+                .iter()
+                .any(|assertion| assertion.error_payload.is_some())
+        }) {
+        error_facts.with_own_error_class(&owner.file, old_line_text, line_text, workspace_root)
+    } else {
+        error_facts
+    };
     // RIPR-SPEC-0247 rule 1 reads the owner body only when an effect seam
     // has a related mock payload to credit.
     let reads_mock_payload = matches!(

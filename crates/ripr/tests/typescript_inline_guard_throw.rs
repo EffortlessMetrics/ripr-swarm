@@ -782,3 +782,69 @@ fn inline_guarded_throw_credits_total_conditions() -> Result<(), Box<dyn Error>>
     );
     Ok(())
 }
+
+/// #23134: the project's own error class is read for the message it gives.
+/// `(class, throw, assertion, credited)`; both spellings answer alike.
+#[test]
+fn an_own_error_class_is_read_for_its_message() -> Result<(), Box<dyn Error>> {
+    const LOW: &str = r#"expect(() => guard("constructor")).toThrow("low");"#;
+    let plain = "class Gone extends Error {}";
+    let stores = "class Gone extends Error { constructor(message: string) { super(message); this.name = \"Gone\"; } }";
+    let fixed = "class Gone extends Error { constructor(id: string) { super(\"too low\"); } }";
+    let field = "class Gone extends Error { message = \"low\" }";
+    let base = "class Base extends Error { constructor(id: string) { super(\"low\"); } } class Gone extends Base {}";
+    let second = "class Gone extends Error { constructor(status: number, message: string) { super(message); } }";
+    let one = (r#"throw new Gone("LOW");"#, r#"throw new Gone("low");"#);
+    let two = (
+        r#"throw new Gone(404, "LOW");"#,
+        r#"throw new Gone(404, "low");"#,
+    );
+    let status = (
+        r#"throw new Gone(404, "low");"#,
+        r#"throw new Gone(410, "low");"#,
+    );
+    let object = r#"expect(() => guard("constructor")).toThrow({ message: "low" });"#;
+    for (class, statements, assertion, credited) in [
+        (plain, one, LOW, true),
+        (stores, one, LOW, true),
+        (second, two, LOW, true),
+        (plain, one, object, true),
+        (fixed, one, LOW, false),
+        (field, one, LOW, false),
+        (base, one, LOW, false),
+        (second, status, LOW, false),
+        (field, one, object, false),
+    ] {
+        let template = format!("{class}\n{FUNCTION}");
+        let read = both(&template, CONDITION, statements, assertion)?;
+        for (spelling, (reading, _)) in ["one line", "block"].iter().zip(&read) {
+            assert_eq!(
+                reading == "exposed",
+                credited,
+                "{spelling}: {class} {} {assertion}: {reading}",
+                statements.1
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A test that replaces modules may replace the class, and a test that never
+/// meets the guard sees neither message.
+#[test]
+fn an_own_error_class_needs_the_guard_and_the_real_module() -> Result<(), Box<dyn Error>> {
+    let template = format!("class Gone extends Error {{}}\n{FUNCTION}");
+    for assertion in [
+        r#"expect(() => guard("b")).not.toThrow("low");"#,
+        r#"vi.mock("./deny"); expect(() => guard("constructor")).toThrow("low");"#,
+    ] {
+        let row = single(
+            &template,
+            &inline(CONDITION, r#"throw new Gone("LOW");"#),
+            &inline(CONDITION, r#"throw new Gone("low");"#),
+            assertion,
+        )?;
+        assert_ne!(row["classification"], "exposed", "{assertion}");
+    }
+    Ok(())
+}

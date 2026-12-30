@@ -1273,7 +1273,8 @@ boundary without changing the guards (#4104 E):
   when all of these hold, and otherwise the line keeps its previous reading.
   - Both throws are `throw new X("...")` or `throw X("...")` with exactly one
     string literal and no other argument.
-  - `X` on both sides is one of `Error`, `TypeError`, `RangeError`,
+  - `X` on both sides is the project's own class whose message ripr can work
+    out (RIPR-SPEC-0243, #23134), or one of `Error`, `TypeError`, `RangeError`,
     `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`, the built-ins
     whose first argument is the message. Neither the owner's module nor the
     test file declares, imports or assigns that name anywhere, and the owner's

@@ -138,24 +138,25 @@ pub(crate) fn entry_is_witnessed(
         CallInputs, call_enters_arm, call_excludes_arm, early_exits_before, enclosing_conditions,
         parameter_defaults, parameter_shapes,
     };
-    let (Some(old), Some(new)) = (
-        literal_throw(&original.file, &view.old_statement),
-        literal_throw(&original.file, &view.statement),
-    ) else {
+    let Some(root) = workspace_root else {
+        return false;
+    };
+    let Some((old, new)) = witnessed_throws(root, &original.file, view) else {
         return false;
     };
     // One observable change, between classes whose first argument is the
     // message and whose `name` is the class name.
     let builtin = |class: &str| BUILTIN_ERROR_CLASSES.contains(&class);
-    if !builtin(&old.class)
-        || !builtin(&new.class)
+    if !(old.own && new.own || builtin(&old.class) && builtin(&new.class))
         || (old.class == new.class) == (old.message_value == new.message_value)
     {
         return false;
     }
-    let classes = [old.class.clone(), new.class.clone()];
-    let Some(root) = workspace_root else {
-        return false;
+    // An own class is bound where it is declared; its reader checked that.
+    let classes = if new.own {
+        Vec::new()
+    } else {
+        vec![old.class.clone(), new.class.clone()]
     };
     // A CommonJS export in the owner's module can replace the owner itself.
     if rebinds_any(root, &original.file, &classes, &["module", "exports"]) {
@@ -265,6 +266,8 @@ pub(crate) fn entry_is_witnessed(
             })
             // Last, because it parses the whole test file.
             && !rebinds_any(root, &test.file, &classes, &[])
+            // A module mock can replace an own class.
+            && !(new.own && !test.mocks_in_file.is_empty())
     })
 }
 
@@ -296,8 +299,7 @@ fn assertion_passes(
     let message = thrown.message_value.as_str();
     // `instanceof`: every built-in error is also an `Error`.
     let instance_of = |class: &str| {
-        BUILTIN_ERROR_CLASSES
-            .contains(&class)
+        (class == "Error" || !thrown.own && BUILTIN_ERROR_CLASSES.contains(&class))
             .then(|| class == "Error" || class == thrown.class)
     };
     // `String(err)`, what `node:assert` tests a regex against.
@@ -308,6 +310,18 @@ fn assertion_passes(
             format!("{}: {message}", thrown.class)
         }
     };
+    // `String(err)` starts with a name that an own class may set.
+    if thrown.own
+        && matches!(
+            payload.kind,
+            Kind::AssertThrowsRegex
+                | Kind::AssertRejectsRegex
+                | Kind::AssertThrowsContainsRegex
+                | Kind::AssertRejectsContainsRegex
+        )
+    {
+        return None;
+    }
     match payload.kind {
         Kind::ThrowsLiteral | Kind::RejectsThrowLiteral | Kind::ChaiThrowLiteral => {
             Some(message.contains(&literal_string(file, expected)?))
@@ -342,6 +356,9 @@ fn assertion_passes(
         | Kind::AvaThrowsObject
         | Kind::AvaThrowsAsyncObject => {
             let pinned = PinnedObject::read(file, expected)?;
+            if thrown.own && pinned.name.is_some() {
+                return None;
+            }
             let class = match &pinned.instance_of {
                 Some(class) => instance_of(class)?,
                 None => true,
@@ -502,6 +519,35 @@ fn rebinds_any(
 struct LiteralThrow {
     class: String,
     message_value: String,
+    /// The class is the project's own, and its reader gave the message.
+    own: bool,
+}
+
+/// The errors both versions of the changed `throw` construct: a built-in
+/// class with one string literal, or the project's own class when it can be
+/// followed to its message (#23134).
+fn witnessed_throws(
+    root: &Path,
+    file: &Path,
+    view: &BracedGuardThrow,
+) -> Option<(LiteralThrow, LiteralThrow)> {
+    if let Some((old, new)) = super::error_payload_guard::own_error_messages(
+        root,
+        file,
+        &view.old_statement,
+        &view.statement,
+    ) {
+        let own = |message_value| LiteralThrow {
+            class: String::new(),
+            message_value,
+            own: true,
+        };
+        return Some((own(old), own(new)));
+    }
+    Some((
+        literal_throw(file, &view.old_statement)?,
+        literal_throw(file, &view.statement)?,
+    ))
 }
 
 fn literal_throw(file: &Path, statement: &str) -> Option<LiteralThrow> {
@@ -534,6 +580,7 @@ fn literal_throw(file: &Path, statement: &str) -> Option<LiteralThrow> {
     Some(LiteralThrow {
         class: class.name.to_string(),
         message_value: message.value.to_string(),
+        own: false,
     })
 }
 
