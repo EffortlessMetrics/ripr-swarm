@@ -338,7 +338,7 @@ fn a_call_that_passes_the_argument_is_not_credited_for_the_default() -> Result<(
 #[test]
 fn an_ambiguous_argument_keeps_infection_unknown() -> Result<(), String> {
     for (label, body) in [
-        ("undefined", "  expect(f(2, undefined)).toBe(8);"),
+        ("undefined-unread", "  f(2, undefined);"),
         ("identifier", "  const k = 3;\n  expect(f(2, k)).toBe(6);"),
         ("spread", "  const a = [2];\n  expect(f(...a)).toBe(8);"),
         (
@@ -1049,6 +1049,85 @@ fn an_arrow_default_reads_the_same_in_every_layout() -> Result<(), String> {
             )?;
             assert_eq!(found.class, class, "{label}: {}", found.text);
         }
+    }
+    Ok(())
+}
+
+/// #20797: a method that adds the parameter to a member the evaluator cannot
+/// read still gives another result for each default, and an explicit
+/// `undefined` takes the default.
+#[test]
+fn an_omitting_call_is_credited_through_a_member_and_an_explicit_undefined() -> Result<(), String> {
+    let class = |body: &str| {
+        format!("export class K {{\n  n = 1;\n  inc(by = 2) {{ return {body}; }}\n}}\n")
+    };
+    let sum = class("this.n + by");
+    let arrow = "export const f = (n = 4) => n * 2\n".to_string();
+    for (label, owner, (line, name), body, credited) in [
+        (
+            "inline",
+            &sum,
+            (3, "inc"),
+            "expect(new K().inc()).toBe(3)",
+            true,
+        ),
+        (
+            "local",
+            &sum,
+            (3, "inc"),
+            "const k = new K()\n  expect(k.inc()).toBe(3)",
+            true,
+        ),
+        (
+            "given",
+            &sum,
+            (3, "inc"),
+            "expect(new K().inc(1)).toBe(2)",
+            false,
+        ),
+        (
+            "member of a member",
+            &class("this.n.at(by)"),
+            (3, "inc"),
+            "expect(new K().inc()).toBe(3)",
+            false,
+        ),
+        (
+            "product of zero",
+            &class("this.n * by"),
+            (3, "inc"),
+            "expect(new K().inc()).toBe(0)",
+            false,
+        ),
+        (
+            "undefined",
+            &arrow,
+            (1, "f"),
+            "expect(f(undefined)).toBe(8)",
+            true,
+        ),
+        ("null", &arrow, (1, "f"), "expect(f(null)).toBe(0)", false),
+    ] {
+        let test = format!(
+            "import {{ expect, test }} from 'vitest'\nimport {{ f, K }} from '../src/lib'\ntest('t', () => {{\n  {body}\n}})\n"
+        );
+        let changed = owner.lines().nth(line - 1).unwrap_or_default();
+        let old = changed
+            .replacen("by = 2", "by = 1", 1)
+            .replacen("n = 4", "n = 3", 1);
+        let found = owner_finding(
+            &format!("omitted-{}", label.replace(' ', "-")),
+            &[("src/lib.ts", owner), ("tests/lib.test.ts", &test)],
+            "src/lib.ts",
+            (line, &old),
+            name,
+        )?;
+        assert_eq!(
+            found.class == "exposed",
+            credited,
+            "{label}: {}",
+            found.text
+        );
     }
     Ok(())
 }

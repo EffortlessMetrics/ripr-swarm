@@ -17,6 +17,76 @@ pub(super) fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool
     ) || assertion.compares_reference_identity
 }
 
+/// Whether `this.count + by` gives another result for each of the two defaults
+/// of `by`, whatever the member holds. The member's value is not read, so only
+/// one operator between one member of `this` and the changed parameter counts:
+/// adding, taking away, or multiplying to a result that is not zero.
+fn member_and_default_split(
+    expression: &str,
+    binding: &super::unused_default_guard::ChangedDefaultBinding,
+    expected: &str,
+) -> bool {
+    let default_of = |defaults: &[Option<String>]| {
+        defaults
+            .get(binding.change.index)
+            .cloned()
+            .flatten()
+            .map(|value| value.trim().to_string())
+    };
+    let (Some(old), Some(new)) = (
+        default_of(&binding.old_defaults),
+        default_of(&binding.new_defaults),
+    ) else {
+        return false;
+    };
+    let expression = expression.trim().trim_end_matches(';').trim_end();
+    let name = binding.change.name.as_str();
+    let is_member = |text: &str| {
+        text.strip_prefix("this.").is_some_and(|member| {
+            member
+                .strip_prefix('#')
+                .unwrap_or(member)
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+                && !member.is_empty()
+        })
+    };
+    let Some(operator) = ['+', '-', '*'].into_iter().find(|operator| {
+        expression
+            .split_once(*operator)
+            .is_some_and(|(left, right)| {
+                let (left, right) = (left.trim(), right.trim());
+                (is_member(left) && right == name) || (left == name && is_member(right))
+            })
+    }) else {
+        return false;
+    };
+    // Whole numbers of an everyday size: no rounding can hide the change.
+    let whole = |text: &str| {
+        text.parse::<i64>()
+            .ok()
+            .filter(|value| value.unsigned_abs() < 1_000_000_000)
+    };
+    let quoted = |text: &str| text.starts_with(['\'', '"']) && !text.contains('\\');
+    let expected = expected.trim();
+    match (whole(&old), whole(&new)) {
+        (Some(old), Some(new)) => {
+            old != new
+                && whole(expected).map_or(operator == '+' && quoted(expected), |value| {
+                    operator != '*' || value != 0
+                })
+        }
+        (None, None) => {
+            operator == '+'
+                && quoted(&old)
+                && quoted(&new)
+                && quoted(expected)
+                && old.trim_matches(['\'', '"']) != new.trim_matches(['\'', '"'])
+        }
+        _ => false,
+    }
+}
+
 /// The receivers a test may call the changed method on: the class itself for a
 /// static method, otherwise `new Class(...)` written inline and each local
 /// declared as one. The caller has already established that every call of the
@@ -28,10 +98,21 @@ fn method_receivers(owner: &TypeScriptOwner, body: &str) -> Option<Vec<String>> 
     if head.split_whitespace().any(|modifier| modifier == "static") {
         return Some(vec![class_name.to_string()]);
     }
-    let constructed = format!("new {class_name}");
     let mut receivers = Vec::new();
-    for (at, _) in body.match_indices(&constructed) {
-        let rest = &body[at + constructed.len()..];
+    for (class_at, _) in body.match_indices(class_name) {
+        // `new K(` or, through a namespace import, `new m.K(`.
+        let path = body[..class_at]
+            .trim_end_matches(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.'));
+        let Some(at) = path.strip_suffix("new ").map(str::len) else {
+            continue;
+        };
+        let after = class_at + class_name.len();
+        let prefix = &body[path.len()..class_at];
+        if !(prefix.is_empty() || prefix.ends_with('.')) {
+            continue;
+        }
+        let constructed = &body[at..after];
+        let rest = &body[after..];
         let Some(arguments) = rest.strip_prefix('(') else {
             continue;
         };
@@ -128,11 +209,20 @@ pub(crate) fn ts_changed_default_value_witness(
             let Some(expected) = assertion.expected_value_or_variant.as_deref() else {
                 continue;
             };
-            let Some(arguments) =
+            let Some(mut arguments) =
                 ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
             else {
                 continue;
             };
+            // An explicit `undefined` takes the default as a missing argument
+            // does; `null` does not.
+            if arguments.len() == binding.change.index + 1
+                && arguments
+                    .last()
+                    .is_some_and(|last| last.trim() == "undefined")
+            {
+                arguments.pop();
+            }
             if arguments.len() > binding.change.index
                 || !arguments.iter().all(|argument| {
                     !argument.contains("...")
@@ -153,7 +243,7 @@ pub(crate) fn ts_changed_default_value_witness(
             {
                 continue;
             }
-            if literal_eval::expected_literal_splits_default_versions(
+            let splits = literal_eval::expected_literal_splits_default_versions(
                 &owner.file,
                 return_expression,
                 params,
@@ -161,8 +251,11 @@ pub(crate) fn ts_changed_default_value_witness(
                 &binding.old_defaults,
                 &binding.new_defaults,
                 expected.trim(),
-            ) != Some(true)
-            {
+            )
+            .unwrap_or_else(|| {
+                method_owner && member_and_default_split(return_expression, binding, expected)
+            });
+            if !splits {
                 continue;
             }
             return Some(format!(
