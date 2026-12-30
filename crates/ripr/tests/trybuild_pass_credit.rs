@@ -85,6 +85,15 @@ fn materialize_trybuild_subject(root: &Path) -> Result<(), String> {
 }
 
 fn owner_finding(root: &Path, diff_text: &str, owner: &str) -> Result<Value, String> {
+    findings(root, diff_text)?
+        .into_iter()
+        .find(|finding| {
+            finding["canonical_gap"]["owner"] == owner && finding["probe"]["expression"].is_string()
+        })
+        .ok_or_else(|| format!("missing {owner} finding"))
+}
+
+fn findings(root: &Path, diff_text: &str) -> Result<Vec<Value>, String> {
     let diff = root.join("change.diff");
     std::fs::write(&diff, diff_text).map_err(|error| error.to_string())?;
     let report = check_workspace(CheckInput {
@@ -99,13 +108,8 @@ fn owner_finding(root: &Path, diff_text: &str, owner: &str) -> Result<Value, Str
         .map_err(|error| error.to_string())?;
     json["findings"]
         .as_array()
-        .ok_or_else(|| "missing findings".to_string())?
-        .iter()
-        .find(|finding| {
-            finding["canonical_gap"]["owner"] == owner && finding["probe"]["expression"].is_string()
-        })
         .cloned()
-        .ok_or_else(|| format!("missing {owner} finding"))
+        .ok_or_else(|| "missing findings".to_string())
 }
 
 #[test]
@@ -191,7 +195,10 @@ fn files_related_to_discount(
         std::fs::write(root.join(path), text).map_err(|error| error.to_string())?;
     }
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn discount(x: i64) -> i64 {\n-    if x >= 100 {\n+    if x > 100 {\n         x - 10\n";
-    let finding = owner_finding(root, diff, "discount")?;
+    let findings = findings(root, diff)?;
+    let [finding] = findings.as_slice() else {
+        return Err(format!("{label}: expected one finding, got {findings:?}"));
+    };
     let related = finding["related_tests"].as_array().into_iter().flatten();
     Ok(related
         .filter_map(|test| test["file"].as_str().map(str::to_string))
