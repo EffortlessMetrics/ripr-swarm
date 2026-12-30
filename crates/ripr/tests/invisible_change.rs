@@ -453,11 +453,15 @@ fn a_call_that_the_edit_does_not_change_is_not_credited() -> Result<(), String> 
 #[test]
 fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), String> {
     const TWINS: &str = "struct X;\nimpl X {\n    fn f(a: i32, n: i32) -> i32 { if a > 0 && n * 2 >= 10 { 1 } else { 2 } }\n    fn g(&self) -> i32 { X::f(1, 5) }\n}\nmod other {\n    pub fn f(a: i32, n: i32) -> i32 { if a > 0 && n * 2 >= 10 { 1 } else { 2 } }\n}\n";
-    // The call runs, but an assertion in a nested closure is not credited.
+    // The call runs, but an assertion in a nested closure is not credited,
+    // and neither is a value that two closures hand on.
     let nested_assertion =
         "let g = || assert_eq!(f(1, 5), 2);\n    std::iter::once(()).for_each(|()| g());";
+    let through_two =
+        "let first = || f(1, 5);\n    let second = || first();\n    assert_eq!(second(), 2);";
     for (body, separates) in [
         (nested_assertion, true),
+        (through_two, true),
         ("assert_eq!(f(1, 5), 2);", true),
         ("assert_eq!(invisible::f(1, 5), 2);", true),
         ("let g = || f(1, 5);\n    assert_eq!(g(), 2);", true),
@@ -488,6 +492,19 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
             "assert_eq!(f(1, 4), 2);\n    let _later = async { f(1, 5) };",
             false,
         ),
+        // #22671: the only call stands in code that nothing calls either.
+        (
+            "assert_eq!(f(1, 4), 2);\n    let first = || f(1, 5);\n    let second = || first();\n    let _ = &second;",
+            false,
+        ),
+        (
+            "assert_eq!(f(1, 4), 2);\n    let first = || f(1, 5);\n    let _later = async { first() };",
+            false,
+        ),
+        (
+            "assert_eq!(f(1, 4), 2);\n    fn ping(on: bool) -> i32 { if on { pong() } else { f(1, 5) } }\n    fn pong() -> i32 { ping(false) }",
+            false,
+        ),
         // Another function of the same name.
         (
             "assert_eq!(f(1, 4), 2);\n    assert_eq!(other::f(1, 5), 1);",
@@ -507,7 +524,7 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
             format!("use invisible::f;\n\n{TWINS}\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
         let findings = findings(lib, "    if a > 0 && n * 2 >= 10 {", &test)?;
         assert!(!findings.is_empty(), "premise: {body}");
-        let nested = body == nested_assertion;
+        let uncredited = body == nested_assertion || body == through_two;
         let named = findings.iter().any(|finding| {
             finding
                 .ripr
@@ -520,7 +537,7 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
             .any(|finding| finding.class == ExposureClass::Exposed);
         assert_eq!(
             (named, exposed),
-            (separates, separates && !nested),
+            (separates, separates && !uncredited),
             "{body}: {findings:?}"
         );
     }

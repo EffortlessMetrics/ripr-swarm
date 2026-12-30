@@ -29,7 +29,7 @@ use crate::analysis::facts::{FunctionContainer, FunctionSummary, TestFact as Tes
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
-    AstNode, SyntaxKind, SyntaxNode, TextRange, TextSize, ast,
+    AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast,
     ast::{HasGenericParams, HasName},
 };
 use std::ops::Range;
@@ -421,35 +421,44 @@ fn takes_self(function: &str) -> bool {
 }
 
 /// Whether `test` calls `name` or hands it to a call: `name()`, `retry(name)`
-/// and `assert!(name())` do, `let _ = &name;` and `drop(name)` do not.
-fn is_called_or_passed(test: &ast::Fn, name: &str) -> bool {
+/// and `assert!(name())` do, `let _ = &name;` and `drop(name)` do not. A call
+/// counts only where it runs itself: `let second = || first();` does not call
+/// `first` as long as nothing calls `second` (#22671). `asked` holds the names
+/// already looked up on the way here, so names that only call each other end.
+fn is_called_or_passed(test: &ast::Fn, name: &str, asked: &mut Vec<String>) -> bool {
+    if asked.iter().any(|before| before == name) {
+        return false;
+    }
+    asked.push(name.to_string());
     test.syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| token.text() == name)
-        .any(|token| {
-            token
-                .parent_ancestors()
-                .take_while(|node| {
-                    node != test.syntax()
-                        && !ast::LetStmt::can_cast(node.kind())
-                        && !ast::ExprStmt::can_cast(node.kind())
-                })
-                .any(|node| match ast::CallExpr::cast(node.clone()) {
-                    Some(call) => call.expr().is_none_or(
-                        |callee| !matches!(callee.syntax().text(), text if text == "drop"),
-                    ),
-                    None => {
-                        ast::MethodCallExpr::can_cast(node.kind())
-                            || ast::MacroCall::can_cast(node.kind())
-                    }
-                })
+        .filter(|token| token.text() == name && hands_on(test, token))
+        .any(|token| code_runs(test, &token, asked) != Some(false))
+}
+
+/// Whether the name at `token` is called or is an argument of a call other
+/// than `drop`.
+fn hands_on(test: &ast::Fn, token: &SyntaxToken) -> bool {
+    token
+        .parent_ancestors()
+        .take_while(|node| {
+            node != test.syntax()
+                && !ast::LetStmt::can_cast(node.kind())
+                && !ast::ExprStmt::can_cast(node.kind())
+        })
+        .any(|node| match ast::CallExpr::cast(node.clone()) {
+            Some(call) => call
+                .expr()
+                .is_none_or(|callee| !matches!(callee.syntax().text(), text if text == "drop")),
+            None => {
+                ast::MethodCallExpr::can_cast(node.kind()) || ast::MacroCall::can_cast(node.kind())
+            }
         })
 }
 
-/// Whether the code at `at` in a test's `body` runs with the test. A closure,
-/// an `async` block or a function in the body runs only when something calls it
-/// or passes it on: `let unused = || f(5);` calls nothing. `None` when the body is not read.
+/// Whether the code at `at` in a test's `body` runs with the test. `None` when
+/// the body is not read.
 fn runs_in_the_test(body: &str, at: usize) -> Option<bool> {
     let parse = parse_clean_source_file_memoized(body)?;
     let tree = parse.tree();
@@ -458,7 +467,14 @@ fn runs_in_the_test(body: &str, at: usize) -> Option<bool> {
         .syntax()
         .token_at_offset(TextSize::try_from(at).ok()?)
         .right_biased()?;
-    let used = |name: ast::Name| is_called_or_passed(&test, name.text());
+    code_runs(&test, &token, &mut Vec::new())
+}
+
+/// Whether the code at `token` runs with `test`. A closure, an `async` block or
+/// a function in the body runs only when something calls it or passes it on:
+/// `let unused = || f(5);` calls nothing.
+fn code_runs(test: &ast::Fn, token: &SyntaxToken, asked: &mut Vec<String>) -> Option<bool> {
+    let mut used = |name: ast::Name| is_called_or_passed(test, name.text(), asked);
     let held = token
         .parent_ancestors()
         .take_while(|node| node != test.syntax());
