@@ -34,7 +34,10 @@ pub(super) enum Read<'a> {
 /// Reads what follows the name or the `require(..)` of a module.
 pub(super) fn read_after(tail: &str) -> Read<'_> {
     let Some((name, rest)) = member(tail) else {
-        return if past_wrappers(tail).starts_with(['(', '[']) {
+        return if past_wrappers(tail)
+            .trim_start_matches("?.")
+            .starts_with(['(', '['])
+        {
             Read::Beyond
         } else {
             Read::Whole
