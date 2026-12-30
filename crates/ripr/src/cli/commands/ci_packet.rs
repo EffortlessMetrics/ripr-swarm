@@ -36,7 +36,7 @@ use crate::agent::loop_commands::{
     WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT, shell_arg,
 };
 use crate::cli::CommandError;
-use crate::cli::parse::reconcile_root;
+use crate::cli::parse::{reconcile_root, reconcile_value};
 use crate::cli::suggest::unknown_argument;
 use crate::output::ci_summary::annotations::render_workflow_annotations;
 use crate::output::ci_summary::effective_comment_mode;
@@ -58,6 +58,8 @@ use crate::output::sarif::{SARIF_RESULTS_BYTES_ENV, sarif_results_cut};
 
 #[path = "ci_packet/sarif_upload.rs"]
 mod sarif_upload;
+#[path = "ci_packet/suppression_policy.rs"]
+mod suppression_policy;
 
 /// The diff SARIF the workflow uploads to code scanning on a pull request.
 const DIFF_SARIF: &str = "target/ripr/reports/ripr-findings.sarif";
@@ -90,6 +92,9 @@ pub(super) struct CiPacketOptions {
     /// `RIPR_QUIET=1`, so their `ripr progress:` and `wrote <path>` lines
     /// drop; step log groups, failures and the exit code are unchanged.
     pub(super) quiet: bool,
+    /// `--suppression-policy PATH`: explicit suppression policy for check and
+    /// review-comments producers (#21851).
+    pub(super) suppression_policy: Option<String>,
 }
 
 /// String-error form for the family parsers and tests; the binary dispatches
@@ -112,6 +117,12 @@ pub(super) fn ci_packet_command(args: &[String]) -> Result<(), CommandError> {
     let exe = std::env::current_exe()
         .map_err(|err| format!("{COMMAND} cannot locate the running ripr binary: {err}; install ripr again, or run it by its full path"))?;
     let settings = CiSettings::from_env()?;
+    let suppression = suppression_policy::resolve_suppression_policy(
+        &options.root,
+        options.suppression_policy.as_deref(),
+        &std::env::var(suppression_policy::SUPPRESSION_POLICY_ENV).unwrap_or_default(),
+    )
+    .map_err(CommandError::Failure)?;
     let mut run = PacketRun {
         root: options.root,
         exe,
@@ -122,7 +133,9 @@ pub(super) fn ci_packet_command(args: &[String]) -> Result<(), CommandError> {
         failed: Vec::new(),
         gate_blocked: false,
         quiet: options.quiet,
+        suppression_policy: suppression,
         recorded: None,
+        suppression_settings_written: false,
     };
     run.all_stages();
     let unknown = run
@@ -150,6 +163,7 @@ pub(super) fn parse_ci_packet_options(args: &[String]) -> Result<CiPacketOptions
         root: PathBuf::from("."),
         steps: Vec::new(),
         quiet: false,
+        suppression_policy: None,
     };
     let mut root_explicit = false;
     let mut i = 0usize;
@@ -169,6 +183,11 @@ pub(super) fn parse_ci_packet_options(args: &[String]) -> Result<CiPacketOptions
             "--quiet" => {
                 options.quiet = true;
                 continue;
+            }
+            "--suppression-policy" => {
+                let value = non_empty_string_arg(args, i, flag, COMMAND)?;
+                reconcile_value(options.suppression_policy.as_deref(), flag, &value, COMMAND)?;
+                options.suppression_policy = Some(value);
             }
             other => return Err(unknown_argument(COMMAND, other)),
         }
@@ -394,6 +413,7 @@ struct PacketRun {
     root: PathBuf,
     exe: PathBuf,
     settings: CiSettings,
+    suppression_policy: Option<suppression_policy::AppliedSuppressionPolicy>,
     /// `--step` names; empty runs every step.
     only: Vec<String>,
     /// Every step, in order, whether or not it ran.
@@ -409,6 +429,25 @@ struct PacketRun {
     /// Test seam: when set, child commands and the diff capture are recorded
     /// as command lines instead of run, so tests can hold each step's argv.
     recorded: Option<std::cell::RefCell<Vec<String>>>,
+    /// Whether `target/ripr/reports/ci-packet-settings.json` was written.
+    suppression_settings_written: bool,
+}
+
+impl PacketRun {
+    fn write_suppression_settings_once(&mut self) -> StageResult {
+        if self.suppression_settings_written {
+            return Ok(());
+        }
+        suppression_policy::write_settings(&self.root, self.suppression_policy.as_ref())?;
+        self.suppression_settings_written = true;
+        Ok(())
+    }
+
+    fn push_suppression_policy(&self, argv: &mut Vec<String>) {
+        if let Some(policy) = &self.suppression_policy {
+            suppression_policy::append_suppression_policy(argv, policy);
+        }
+    }
 }
 
 type StageResult = Result<(), String>;
@@ -486,6 +525,11 @@ impl PacketRun {
                 };
                 println!("RIPR step \"{name}\" skipped: {reason}.");
             }
+            return;
+        }
+        if let Err(err) = self.write_suppression_settings_once() {
+            self.failed.push(name.to_string());
+            println!("RIPR step \"{name}\" failed: {}", workflow_data(&err));
             return;
         }
         println!("::group::{name}");
@@ -783,18 +827,17 @@ impl PacketRun {
             Role::GateCritical,
             sarif && pr,
             |run| {
-                run.ripr_to(
-                    &args(&[
-                        "check",
-                        "--root",
-                        ".",
-                        "--diff",
-                        "target/ripr/reports/pr.diff",
-                        "--format",
-                        "sarif",
-                    ]),
-                    DIFF_SARIF,
-                )?;
+                let mut argv = args(&[
+                    "check",
+                    "--root",
+                    ".",
+                    "--diff",
+                    "target/ripr/reports/pr.diff",
+                    "--format",
+                    "sarif",
+                ]);
+                run.push_suppression_policy(&mut argv);
+                run.ripr_to(&argv, DIFF_SARIF)?;
                 run.keep_judged_findings_for_upload()
             },
         );
@@ -810,18 +853,18 @@ impl PacketRun {
             sarif && !pr,
             |run| {
                 run.mkdir(REPORTS)?;
-                run.ripr_to(
-                    &args(&[
-                        "check",
-                        "--root",
-                        ".",
-                        "--mode",
-                        "ready",
-                        "--format",
-                        "repo-sarif",
-                    ]),
-                    "target/ripr/reports/ripr-seams.sarif",
-                )
+                let argv = args(&[
+                    "check",
+                    "--root",
+                    ".",
+                    "--mode",
+                    "ready",
+                    "--format",
+                    "repo-sarif",
+                ]);
+                // Repo SARIF uses the repository inventory projection; `check`
+                // refuses `--suppression-policy` for this format (#15377).
+                run.ripr_to(&argv, "target/ripr/reports/ripr-seams.sarif")
             },
         );
 
@@ -1524,17 +1567,17 @@ impl PacketRun {
         self.mkdir("target/ripr/pr")?;
         self.mkdir("target/ripr/review")?;
         let base = format!("origin/{}", self.settings.base_ref);
-        if let Err(err) = self.ripr_to_env(
-            &args(&["check", "--root", ".", "--base", &base, "--format", "json"]),
-            PR_CHECK,
-            &[(CHECK_FINDINGS_BYTES_ENV, "0")],
-        ) {
+        let mut check_argv = args(&["check", "--root", ".", "--base", &base, "--format", "json"]);
+        self.push_suppression_policy(&mut check_argv);
+        if let Err(err) =
+            self.ripr_to_env(&check_argv, PR_CHECK, &[(CHECK_FINDINGS_BYTES_ENV, "0")])
+        {
             println!(
                 "RIPR check did not produce a complete result ({}); review-comments will fail closed on the named artifact.",
                 workflow_data(&err)
             );
         }
-        let seam_route = args(&[
+        let mut seam_route = args(&[
             "review-comments",
             "--root",
             ".",
@@ -1547,6 +1590,8 @@ impl PacketRun {
             "--out",
             COMMENTS_JSON,
         ]);
+        self.push_suppression_policy(&mut seam_route);
+        let seam_route = seam_route;
         self.ripr(&seam_route)?;
         self.preview_gap_ledger_route(&base, &seam_route)
     }
@@ -1575,6 +1620,21 @@ impl PacketRun {
         println!(
             "RIPR changed preview-language files only: rendering the review comments from the pull request's gap ledger."
         );
+        let gap_route = args(&[
+            "review-comments",
+            "--root",
+            ".",
+            "--base",
+            base,
+            "--head",
+            "HEAD",
+            "--gap-ledger",
+            PR_GAP_LEDGER,
+            "--out",
+            COMMENTS_JSON,
+        ]);
+        // #21851: ledger records carry suppression state from the policy-aware
+        // `check` above; `--suppression-policy` is refused with `--gap-ledger`.
         let routed = self
             .ripr(&args(&[
                 "reports",
@@ -1588,21 +1648,7 @@ impl PacketRun {
                 "--out-md",
                 "target/ripr/pr/gap-decision-ledger.md",
             ]))
-            .and_then(|()| {
-                self.ripr(&args(&[
-                    "review-comments",
-                    "--root",
-                    ".",
-                    "--base",
-                    base,
-                    "--head",
-                    "HEAD",
-                    "--gap-ledger",
-                    PR_GAP_LEDGER,
-                    "--out",
-                    COMMENTS_JSON,
-                ]))
-            });
+            .and_then(|()| self.ripr(&gap_route));
         if let Err(err) = routed {
             println!(
                 "RIPR kept the base/head review comments: the gap-ledger route failed ({}).",
@@ -2202,11 +2248,16 @@ fn workflow_data(text: &str) -> String {
 /// child `ripr` commands and the diff capture are recorded; file copies and
 /// reads run for real.
 #[cfg(test)]
-pub(super) fn recorded_commands(root: &Path, settings: CiSettings) -> (Vec<String>, Vec<String>) {
+pub(super) fn recorded_commands(
+    root: &Path,
+    settings: CiSettings,
+    suppression_policy: Option<suppression_policy::AppliedSuppressionPolicy>,
+) -> (Vec<String>, Vec<String>) {
     let mut run = PacketRun {
         root: root.to_path_buf(),
         exe: PathBuf::from("ripr"),
         settings,
+        suppression_policy,
         only: Vec::new(),
         seen: Vec::new(),
         top_seam: None,
@@ -2214,6 +2265,7 @@ pub(super) fn recorded_commands(root: &Path, settings: CiSettings) -> (Vec<Strin
         gate_blocked: false,
         quiet: false,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     run.all_stages();
     let commands = run
@@ -2232,6 +2284,7 @@ pub(super) fn stage_table() -> Vec<(String, When, Role)> {
         root: std::env::temp_dir().join("ripr-ci-packet-stage-table-absent"),
         exe: PathBuf::from("ripr"),
         settings: CiSettings::default(),
+        suppression_policy: None,
         only: vec![String::new()],
         seen: Vec::new(),
         top_seam: None,
@@ -2239,6 +2292,7 @@ pub(super) fn stage_table() -> Vec<(String, When, Role)> {
         gate_blocked: false,
         quiet: false,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     run.all_stages();
     run.seen
@@ -2286,7 +2340,7 @@ pub(super) const EVERY_OPTIONAL_INPUT: &[&str] = &[
 /// pilot summary naming `seam-1`.
 #[cfg(test)]
 pub(super) fn recorded_full_packet() -> Result<(String, Vec<String>), String> {
-    recorded_packet_with(full_packet_settings())
+    recorded_packet_with(full_packet_settings(), None)
 }
 
 /// The settings [`recorded_full_packet`] records under.
@@ -2313,7 +2367,10 @@ fn full_packet_settings() -> CiSettings {
 
 /// [`recorded_full_packet`]'s inputs, recorded under `settings`.
 #[cfg(test)]
-fn recorded_packet_with(settings: CiSettings) -> Result<(String, Vec<String>), String> {
+fn recorded_packet_with(
+    settings: CiSettings,
+    suppression_policy: Option<suppression_policy::AppliedSuppressionPolicy>,
+) -> Result<(String, Vec<String>), String> {
     let root = std::env::temp_dir().join(format!(
         "ripr-ci-packet-recorded-{}-{}",
         std::process::id(),
@@ -2334,9 +2391,17 @@ fn recorded_packet_with(settings: CiSettings) -> Result<(String, Vec<String>), S
         r#"{"top_actionable_seams":[{"seam_id":"seam-1"}]}"#,
     )
     .map_err(|err| err.to_string())?;
-    let (commands, failed) = recorded_commands(&root, settings);
+    let (commands, failed) = recorded_commands(&root, settings, suppression_policy);
     let _ = fs::remove_dir_all(&root);
     Ok((commands.join("\n"), failed))
+}
+
+#[cfg(test)]
+pub(super) fn recorded_packet_with_policy(
+    settings: CiSettings,
+    suppression_policy: Option<suppression_policy::AppliedSuppressionPolicy>,
+) -> Result<(String, Vec<String>), String> {
+    recorded_packet_with(settings, suppression_policy)
 }
 
 #[cfg(test)]

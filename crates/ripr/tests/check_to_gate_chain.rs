@@ -2391,3 +2391,142 @@ fn gate_refuses_the_empty_ledger_of_a_change_gate_check_blocks() -> Result<(), S
     assert!(stderr.contains("ripr gate check --base"), "{stderr}");
     Ok(())
 }
+
+/// #21851: the same producer chain `reports ci-packet` runs passes
+/// `acknowledgeable` when check and review-comments apply the policy.
+#[test]
+fn ci_packet_style_producers_with_suppression_policy_clear_the_gate() -> Result<(), String> {
+    let fixture = build_retry_repo("ci-packet-suppress")?;
+    let root = &fixture.0;
+    edit_retry_expressions(root)?;
+    write_policy(
+        root,
+        ".ripr/suppressions.toml",
+        &format!(
+            "{}{}",
+            function_entry("retry_allowed"),
+            function_entry("backoff_ms")
+        ),
+    )?;
+    mkdir_chain_dirs(root)?;
+    let check_path = root.join(CHECK_JSON);
+
+    let check_output = run_ripr_to(
+        root,
+        &[
+            "check",
+            "--root",
+            ".",
+            "--base",
+            "HEAD~1",
+            "--format",
+            "json",
+            "--suppression-policy",
+            ".ripr/suppressions.toml",
+        ],
+        &check_path,
+    )?;
+    if !check_output.status.success() {
+        return Err(diagnose("check with suppression policy", &check_output));
+    }
+
+    let comments_output = run_ok(
+        root,
+        "review-comments with suppression policy",
+        &review_comments_args(
+            COMMENTS_JSON,
+            &[
+                "--check-output",
+                CHECK_JSON,
+                "--suppression-policy",
+                ".ripr/suppressions.toml",
+            ],
+        ),
+    )?;
+    let stderr = String::from_utf8_lossy(&comments_output.stderr);
+    assert!(
+        !stderr.contains("it was not applied"),
+        "applied policy must not print the unused-default warning: {stderr}"
+    );
+    let comments = read_json(&root.join(COMMENTS_JSON))?;
+    assert!(
+        comments
+            .get("suppressed")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty()),
+        "{comments}"
+    );
+
+    let gate_output = run_ripr(
+        root,
+        &[
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            COMMENTS_JSON,
+            "--mode",
+            "acknowledgeable",
+            "--out",
+            GATE_JSON,
+        ],
+    )?;
+    let gate = read_json(&root.join(GATE_JSON)).map_err(|error| {
+        format!(
+            "{error}\n{}",
+            diagnose("gate evaluate after suppression", &gate_output)
+        )
+    })?;
+    assert_ne!(gate["status"], "blocked", "{gate}");
+    assert_eq!(gate["summary"]["blocking"], 0, "{gate}");
+    assert_eq!(gate_output.status.code(), Some(0));
+    Ok(())
+}
+
+/// #21851: without the policy the same chain blocks under `acknowledgeable`.
+#[test]
+fn ci_packet_style_producers_without_suppression_policy_block_the_gate() -> Result<(), String> {
+    let fixture = build_retry_repo("ci-packet-no-suppress")?;
+    let root = &fixture.0;
+    edit_retry_expressions(root)?;
+    write_policy(
+        root,
+        ".ripr/suppressions.toml",
+        &function_entry("retry_allowed"),
+    )?;
+    mkdir_chain_dirs(root)?;
+    let check_path = root.join(CHECK_JSON);
+
+    run_check_json(root, &check_path)?;
+    run_ok(
+        root,
+        "review-comments without suppression policy",
+        &review_comments_args(COMMENTS_JSON, &["--check-output", CHECK_JSON]),
+    )?;
+
+    let gate_output = run_ripr(
+        root,
+        &[
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            COMMENTS_JSON,
+            "--mode",
+            "acknowledgeable",
+            "--out",
+            GATE_JSON,
+        ],
+    )?;
+    let gate = read_json(&root.join(GATE_JSON)).map_err(|error| {
+        format!(
+            "{error}\n{}",
+            diagnose("gate evaluate without suppression", &gate_output)
+        )
+    })?;
+    assert_eq!(gate["status"], "blocked", "{gate}");
+    assert_eq!(gate_output.status.code(), Some(3));
+    Ok(())
+}

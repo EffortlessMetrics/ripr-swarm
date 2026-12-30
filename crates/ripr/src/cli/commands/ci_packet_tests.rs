@@ -1,4 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "cli"))]
+use super::suppression_policy::{AppliedSuppressionPolicy, SuppressionPolicySource};
 use super::*;
 
 #[test]
@@ -9,6 +10,7 @@ fn options_default_to_the_current_directory() {
             root: PathBuf::from("."),
             steps: Vec::new(),
             quiet: false,
+            suppression_policy: None,
         })
     );
     assert_eq!(
@@ -219,10 +221,13 @@ fn a_failing_gate_step_states_the_decision_it_wrote() {
 /// still runs.
 #[test]
 fn an_unknown_gate_mode_fails_the_gate_step_without_running_it() -> Result<(), String> {
-    let (packet, failed) = recorded_packet_with(CiSettings {
-        gate_mode: "visible_only".to_string(),
-        ..full_packet_settings()
-    })?;
+    let (packet, failed) = recorded_packet_with(
+        CiSettings {
+            gate_mode: "visible_only".to_string(),
+            ..full_packet_settings()
+        },
+        None,
+    )?;
     assert_eq!(failed, ["Evaluate RIPR gate decision"]);
     assert!(!packet.contains("ripr gate evaluate"), "{packet}");
     assert!(packet.contains("ripr pr-ledger record "), "{packet}");
@@ -267,13 +272,16 @@ fn each_step_reads_its_own_event_field() -> Result<(), String> {
             .unwrap_or_default()
             .to_string()
     };
-    let (pr, failed) = recorded_packet_with(CiSettings {
-        base_ref: "release".to_string(),
-        default_branch: "trunk".to_string(),
-        pr_number: "7".to_string(),
-        event_number: "8".to_string(),
-        ..full_packet_settings()
-    })?;
+    let (pr, failed) = recorded_packet_with(
+        CiSettings {
+            base_ref: "release".to_string(),
+            default_branch: "trunk".to_string(),
+            pr_number: "7".to_string(),
+            event_number: "8".to_string(),
+            ..full_packet_settings()
+        },
+        None,
+    )?;
     assert!(failed.is_empty(), "{failed:?}");
     assert!(line(&pr, "ripr review-comments ").contains(" --base origin/release "));
     assert!(line(&pr, "ripr first-pr ").contains(" --base origin/release "));
@@ -281,14 +289,17 @@ fn each_step_reads_its_own_event_field() -> Result<(), String> {
     assert!(line(&pr, "ripr pr-comments plan ").contains(" --pull-request 7 "));
     assert!(line(&pr, "ripr policy history ").ends_with(" --pr-number 8"));
 
-    let (manual, failed) = recorded_packet_with(CiSettings {
-        event_name: "workflow_dispatch".to_string(),
-        base_ref: String::new(),
-        default_branch: "trunk".to_string(),
-        pr_number: String::new(),
-        event_number: String::new(),
-        ..full_packet_settings()
-    })?;
+    let (manual, failed) = recorded_packet_with(
+        CiSettings {
+            event_name: "workflow_dispatch".to_string(),
+            base_ref: String::new(),
+            default_branch: "trunk".to_string(),
+            pr_number: String::new(),
+            event_number: String::new(),
+            ..full_packet_settings()
+        },
+        None,
+    )?;
     assert!(failed.is_empty(), "{failed:?}");
     assert!(line(&manual, "ripr first-pr ").contains(" --base origin/trunk "));
     assert!(!manual.contains("ripr review-comments "), "{manual}");
@@ -316,15 +327,18 @@ fn repo_seam_sarif_renders_on_manual_runs_only() -> Result<(), String> {
         event_number: String::new(),
         ..full_packet_settings()
     };
-    let (manual, failed) = recorded_packet_with(manual_settings())?;
+    let (manual, failed) = recorded_packet_with(manual_settings(), None)?;
     assert!(failed.is_empty(), "{failed:?}");
     assert!(manual.contains(SEAMS), "{manual}");
     assert!(!manual.contains(FINDINGS), "{manual}");
 
-    let (off, failed) = recorded_packet_with(CiSettings {
-        upload_sarif: "false".to_string(),
-        ..manual_settings()
-    })?;
+    let (off, failed) = recorded_packet_with(
+        CiSettings {
+            upload_sarif: "false".to_string(),
+            ..manual_settings()
+        },
+        None,
+    )?;
     assert!(failed.is_empty(), "{failed:?}");
     assert!(!off.contains(SEAMS), "{off}");
     Ok(())
@@ -336,10 +350,13 @@ fn repo_seam_sarif_renders_on_manual_runs_only() -> Result<(), String> {
 #[test]
 fn empty_comment_mode_skips_the_inline_plan_like_off() -> Result<(), String> {
     let planned = |mode: &str| -> Result<bool, String> {
-        let (packet, _failed) = recorded_packet_with(CiSettings {
-            comment_mode: mode.to_string(),
-            ..full_packet_settings()
-        })?;
+        let (packet, _failed) = recorded_packet_with(
+            CiSettings {
+                comment_mode: mode.to_string(),
+                ..full_packet_settings()
+            },
+            None,
+        )?;
         Ok(packet.contains("ripr pr-comments plan "))
     };
     assert!(planned("inline")?, "inline must plan");
@@ -353,10 +370,13 @@ fn empty_comment_mode_skips_the_inline_plan_like_off() -> Result<(), String> {
     assert!(!planned("  ")?, "blank must not plan");
     // A padded value plans, and plans the trimmed mode (the summary reads
     // it the same way), never `--mode " inline"`.
-    let (padded, _) = recorded_packet_with(CiSettings {
-        comment_mode: " inline ".to_string(),
-        ..full_packet_settings()
-    })?;
+    let (padded, _) = recorded_packet_with(
+        CiSettings {
+            comment_mode: " inline ".to_string(),
+            ..full_packet_settings()
+        },
+        None,
+    )?;
     let plan_line = padded
         .lines()
         .find(|line| line.starts_with("ripr pr-comments plan "))
@@ -373,7 +393,7 @@ fn pilot_deadline_variable_reaches_the_pilot_step_only_when_set() -> Result<(), 
     // #11205: unset keeps pilot's default deadline and its automatic
     // cold-run extension; a set value is passed as an explicit hard limit.
     let pilot_line = |settings: CiSettings| -> Result<String, String> {
-        let (packet, failed) = recorded_packet_with(settings)?;
+        let (packet, failed) = recorded_packet_with(settings, None)?;
         assert!(failed.is_empty(), "{failed:?}");
         packet
             .lines()
@@ -512,7 +532,9 @@ fn the_agent_loop_runs_alone_with_step() -> Result<(), String> {
         failed: Vec::new(),
         gate_blocked: false,
         quiet: false,
+        suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     run.all_stages();
     let packet_copied = root.join(EDITOR_AGENT_PACKET_ARTIFACT).is_file();
@@ -572,7 +594,9 @@ fn pilot_summary_fifo_does_not_block_ci_packet_agent_loop_step() -> Result<(), S
             failed: Vec::new(),
             gate_blocked: false,
             quiet: false,
+            suppression_policy: None,
             recorded: Some(std::cell::RefCell::new(Vec::new())),
+            suppression_settings_written: false,
         };
         run.all_stages();
         let _ = tx.send(run.recorded.take().map(std::cell::RefCell::into_inner));
@@ -614,7 +638,9 @@ fn agent_loop_after_start_exit(code: i32, tag: &str) -> Result<(bool, Result<(),
         failed: Vec::new(),
         gate_blocked: false,
         quiet: false,
+        suppression_policy: None,
         recorded: None,
+        suppression_settings_written: false,
     };
     let result = run.agent_loop("seam-1");
     let wrote_brief = root.join(EDITOR_AGENT_BRIEF_ARTIFACT).exists();
@@ -671,7 +697,9 @@ fn first_pr_stage_fails_closed_when_no_base_is_derivable() -> Result<(), String>
         failed: Vec::new(),
         gate_blocked: false,
         quiet: false,
+        suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     empty_run.all_stages();
     for stale in ["start-here.json", "start-here.md"] {
@@ -707,7 +735,9 @@ fn first_pr_stage_fails_closed_when_no_base_is_derivable() -> Result<(), String>
         failed: Vec::new(),
         gate_blocked: false,
         quiet: false,
+        suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     based_run.all_stages();
     let _ = fs::remove_dir_all(&root);
@@ -761,7 +791,9 @@ fn gate_stage_outcome(
             failed: Vec::new(),
             gate_blocked: false,
             quiet: false,
+            suppression_policy: None,
             recorded: None,
+            suppression_settings_written: false,
         };
         if earlier_required_failure {
             run.stage(
@@ -859,7 +891,9 @@ fn a_required_failure_skips_only_the_success_steps() -> Result<(), String> {
         failed: Vec::new(),
         gate_blocked: false,
         quiet: false,
+        suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     };
     run.stage("Required", When::Always, Role::Required, true, |_| {
         Err("boom".to_string())
@@ -915,7 +949,9 @@ fn recording_run(root: &Path) -> PacketRun {
         failed: Vec::new(),
         gate_blocked: false,
         quiet: false,
+        suppression_policy: None,
         recorded: Some(std::cell::RefCell::new(Vec::new())),
+        suppression_settings_written: false,
     }
 }
 
@@ -1141,7 +1177,9 @@ fn captured_pr_diff_keeps_a_gitlink_bump_under_ignore_submodules_all() -> Result
         failed: Vec::new(),
         gate_blocked: false,
         quiet: false,
+        suppression_policy: None,
         recorded: None,
+        suppression_settings_written: false,
     };
     let result = run.capture_pull_request_diff();
     let diff = fs::read(root.join("target/ripr/reports/pr.diff")).map_err(|e| e.to_string());
@@ -1317,7 +1355,7 @@ fn recorded_pr_guidance_with_report(report: &Value) -> Result<Vec<String>, Strin
         fs::write(&path, "{\"comments\":[]}").map_err(|err| err.to_string())?;
     }
     fs::write(root.join(COMMENTS_JSON), report.to_string()).map_err(|err| err.to_string())?;
-    let (commands, failed) = recorded_commands(&root, full_packet_settings());
+    let (commands, failed) = recorded_commands(&root, full_packet_settings(), None);
     let _ = fs::remove_dir_all(&root);
     assert!(failed.is_empty(), "{failed:?}");
     let start = commands
@@ -1381,5 +1419,90 @@ fn rust_or_unwarned_pull_requests_keep_the_base_head_route() -> Result<(), Strin
     let mut unscoped = base_head_report(&[], &warning);
     unscoped["analysis_scope"] = Value::Null;
     assert!(!preview_only_seam_report(&unscoped));
+    Ok(())
+}
+
+/// #21851: the packet forwards one resolved policy to every producer that
+/// accepts `--suppression-policy`.
+#[test]
+fn suppression_policy_forwards_to_check_review_comments_and_sarif() -> Result<(), String> {
+    let policy = AppliedSuppressionPolicy {
+        argv_path: ".ripr/suppressions.toml".to_string(),
+        source: SuppressionPolicySource::Config,
+    };
+    let (packet, failed) = recorded_packet_with_policy(full_packet_settings(), Some(policy))?;
+    assert!(failed.is_empty(), "{failed:?}");
+    let check = format!(
+        "{CHECK_FINDINGS_BYTES_ENV}=0 ripr check --root . --base origin/main --format json --suppression-policy .ripr/suppressions.toml > target/ripr/pr/check.json"
+    );
+    assert_eq!(
+        packet
+            .lines()
+            .find(|line| line.contains("check --root"))
+            .map(str::to_string),
+        Some(check.clone())
+    );
+    for line in packet.lines() {
+        if line.contains("review-comments ") {
+            if line.contains("--gap-ledger") {
+                assert!(
+                    !line.contains("--suppression-policy"),
+                    "gap-ledger route rejects the flag: {line}"
+                );
+            } else {
+                assert!(
+                    line.contains("--suppression-policy .ripr/suppressions.toml"),
+                    "{line}"
+                );
+            }
+        }
+        if line.contains("--diff") && line.contains("--format sarif") {
+            assert!(
+                line.contains("--suppression-policy .ripr/suppressions.toml"),
+                "{line}"
+            );
+        }
+        if line.contains("--format repo-sarif") {
+            assert!(
+                !line.contains("--suppression-policy"),
+                "repo SARIF refuses the flag: {line}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_explicit_suppression_policy_refuses_before_steps() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ci-packet-bad-policy-{}-{}",
+        std::process::id(),
+        line!()
+    ));
+    std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+    let err = ci_packet(&[
+        "--root".to_string(),
+        root.display().to_string(),
+        "--suppression-policy".to_string(),
+        "missing.toml".to_string(),
+    ])
+    .err()
+    .ok_or("invalid explicit policy must fail closed")?;
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        err.contains("missing or invalid") || err.contains("not a regular file"),
+        "{err}"
+    );
+    Ok(())
+}
+
+#[test]
+fn no_suppression_policy_keeps_recorded_producers_unchanged() -> Result<(), String> {
+    let (packet, failed) = recorded_full_packet()?;
+    assert!(failed.is_empty(), "{failed:?}");
+    assert!(
+        !packet.contains("--suppression-policy"),
+        "without a resolved policy the argv stays unchanged: {packet}"
+    );
     Ok(())
 }
