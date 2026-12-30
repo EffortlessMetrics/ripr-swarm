@@ -793,13 +793,11 @@ fn committed_refresh_over_untracked_rust_file_withholds_with_a_commit_remedy() -
     Ok(())
 }
 
-/// Workspace discovery does not apply `.gitignore`, so the seam inventory reads
-/// a gitignored Rust file the committed findings carrier records as an
-/// uncaptured observation: the owner refuses with that path named and the card
-/// is withheld (this over-withholds a clean checkout with an ignored vendored
-/// Rust tree). Negative control: a gitignored non-Rust file keeps the card.
+/// #20757: workspace discovery skips gitignored unreferenced Rust trees, so a
+/// gitignored scratch or vendor `.rs` file is not inventoried and custody
+/// stays available like a gitignored non-Rust file.
 #[test]
-fn committed_refresh_over_gitignored_rust_file_withholds_naming_the_path() -> Result<(), String> {
+fn committed_refresh_over_gitignored_rust_file_does_not_withhold_the_card() -> Result<(), String> {
     for (tag, relative) in [
         ("ignored-scratch", "src/scratch/local_mod.rs"),
         ("ignored-vendor", "vendor/dep/lib.rs"),
@@ -819,32 +817,9 @@ fn committed_refresh_over_gitignored_rust_file_withholds_naming_the_path() -> Re
             relative,
             "pub fn ignored_value() -> i32 {\n    1\n}\n",
         )?;
-        let snapshot = committed_refresh(&fixture.root)?;
-        let SourceCustody::CommittedOverUncommitted { reason } = &snapshot.custody else {
-            return Err(format!(
-                "{relative}: a gitignored Rust file must withhold: {:?}",
-                snapshot.custody
-            ));
-        };
-        let expected = format!("the findings producer has no captured observation of `{relative}`");
-        if !reason.contains(&expected) {
-            return Err(format!(
-                "{relative}: the cause must name the path: {reason}"
-            ));
-        }
-        if snapshot.card_producers.is_some() {
-            return Err(format!("{relative}: no card producers may bind"));
-        }
-        let detail = snapshot
-            .items
-            .iter()
-            .find_map(|item| item.repair_readiness.seam_detail.clone())
-            .ok_or("a withheld item must explain itself")?;
-        if !detail.contains("git add -f") {
-            return Err(format!(
-                "{relative}: the remedy must mention git add -f: {detail}"
-            ));
-        }
+        assert_serves_card(committed_refresh(&fixture.root)?, &fixture.root).map_err(|error| {
+            format!("{relative}: gitignored Rust must not withhold the card: {error}")
+        })?;
     }
     Ok(())
 }

@@ -455,6 +455,9 @@ pub(crate) fn git_ignored_directory_prefixes(root: &Path) -> Option<Vec<String>>
     if crate::git::inherited_repository_selector().is_some() {
         return None;
     }
+    let deadline = crate::app::env_or_default_git_timeout(std::env::var("RIPR_GIT_TIMEOUT"))
+        .ok()
+        .flatten();
     let status = git_bytes(
         root,
         &[
@@ -466,12 +469,15 @@ pub(crate) fn git_ignored_directory_prefixes(root: &Path) -> Option<Vec<String>>
             "--",
             ".",
         ],
-        None,
+        deadline,
     )
     .ok()?;
     let records = parse_porcelain_z(&status).ok()?;
-    let prefix =
-        String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], None).ok()?).ok()?;
+    let prefix = String::from_utf8(
+        git_bytes(root, &["rev-parse", "--show-prefix"], deadline)
+            .ok()?,
+    )
+    .ok()?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
     let directories: Vec<String> = records
         .ignored_directories
