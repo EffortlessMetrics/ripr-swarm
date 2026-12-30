@@ -59,6 +59,8 @@ Linked issues:
 - #20960 (a function attached to a top-level function is a node of the entry graph; rule 2)
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
 - #17992 (an export name bound to another value is no relation to the same-named declaration; rule 19)
+- #20649 (a `const`-bound function as the CommonJS whole export; rule 19)
+- #20609 (a CommonJS `require` binding carries the cross-module caller chain; rule 2)
 - #16370 (runner loaded with TypeScript `import x = require()`)
 - #16431 (a `tape`, `ava` or `node:test` default bound under another name)
 - #16436 (the same default bound under a suite spelling)
@@ -563,7 +565,8 @@ loop variable or callback parameter named `test`, `it` or `describe` is not
 descended. The dropped-registration disclosure no longer fires for these shapes.
 
 **Rule 21b. A registration loop reads a literal table through its rows (#18939).**
-A `const` bound to an array or object literal carries the literal's shape:
+A `const`, `let` or `var` bound to an array or object literal carries the
+literal's shape:
 arrays element by element, objects property by property, constants as truthy or
 falsy, and everything else (a call, a name, a spread, a hole, a computed,
 repeated or `__proto__` key, an accessor, an object with an own `length`,
@@ -607,6 +610,13 @@ values: a `var` is one variable for every pass, and a deferred `describe`
 callback reads it after the last pass. A `.forEach` whose callback is a
 generator is not walked, since `forEach` discards the generator without running
 its body.
+
+A `let` or `var` counts like a `const` while the file never writes the name
+again. A `var` also needs to be the only `var` or `function` of that name in
+its function, since those share one variable whatever block they are in, and it
+counts only for the statements after it: before its initializer runs it reads as
+`undefined`, and `for (const key in undefined)` runs no pass. The same three
+conditions decide which name is a known non-empty literal under Rule 21.
 
 The literal says what runs only while the file leaves it as written. One pass
 over the file records how each name is used, and every use is unsafe unless
@@ -2225,6 +2235,25 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **CommonJS bindings on the chain (#20609).** A `require()` binding carries
+   the chain like an import: `const parse = require('./parse')`, `const {
+   parse } = require('./parse')` (also renamed) and `const parse =
+   require('./parse').parse`, called bare from a CommonJS or ES export of the
+   importing module. A whole `require()` value, or a default import of a
+   CommonJS module, reaches the owner only when rule 19 proved the function is
+   that module's whole export; a named binding reaches it only when the module
+   writes that export name exactly once and binds it to the same-named
+   function. A CommonJS barrel (`module.exports = require('./parse')`,
+   `module.exports = { parse: require('./parse') }`) is followed through the
+   same bounded re-export edges. The importing module's own whole export is an
+   entry only when rule 19 proved it. No edge comes from a binding the file
+   writes again, a parameter or local of the same name, the binding passed as
+   a value, a file that binds its own `require`, a whole `require()` of an ES
+   module or of a module that writes `exports.default`, a module whose
+   whole-export gate refuses, or a module path two files share. An export
+   under another name than the function's (`module.exports = { run: parse }`)
+   is not followed. The three-edge bound, the fan-in cap, the mock and spy
+   refusals and the `static_unknown` ceiling are unchanged.
    **Functions attached to a function (#20960).** `fn.member = (...) => ...`
    (or a function expression) at the top level, on a function this module
    declares, is a node of the same graph, and `fn.member(...)` is an edge to
@@ -3203,7 +3232,8 @@ StaticUnknown families always pass it.
 
   An exact `toBe`, `toEqual` or `toStrictEqual` comparison of two fixed
   literals cannot observe a changed effect (#11244). This applies to
-  scalars and the all-literal containers above (#11255), even when a key
+  scalars, to arithmetic over scalars such as `1 + 1` (#20694),
+  and to the all-literal containers above (#11255), even when a key
   or string names the changed call. Either operand can read a side channel,
   so `expect(1).toBe(log.length)` keeps its existing reading. A separate
   assertion in the same test can still establish observation.
@@ -3621,7 +3651,17 @@ plain form in seven places:
    old and new threshold put on opposite sides of the comparison (`20`), and
    the expected value is one of the two arms. An argument outside that
    interval, an expected value equal to neither arm, a wrapped call and
-   equal arms keep the old reading.
+   equal arms keep the old reading. A `return` or `throw` inside a loop above
+   the conditional, or between that loop and the conditional
+   (`hit = true; break;` and then `if (hit) return 400;`), may end the call
+   first (#21365), so neither this rule nor the changed arm above credits the
+   call then, unless the expected value is a constant that exit cannot give
+   (`return 400` above, `900` expected). An exit whose value the text does
+   not show, a `throw` in an owner with a `catch`, and a `break` or
+   `continue` to a label whose statement holds the changed line may give any
+   value. The same holds for a string
+   argument whose length equals the number a changed `.length` comparison
+   names.
 5. A message that is one template literal with interpolations (`not a
    count: ${text}` becoming `not a number: ${text}`, the same expressions
    in both) is read as fixed text around holes. An anchored `toThrow`
@@ -4397,7 +4437,19 @@ exactly once and use the identifier `module` in no other way (no alias,
 line-broken `module . exports =`, `Object.assign(module, ...)`), and must not
 be an `eval`/`with` file; a second, conditional or non-function assignment
 therefore marks nothing. The `name` form also needs exactly one top-level
-function declaration of the name that the file never writes. A test binding
+function declaration of the name that the file never writes, or (#20649) one
+top-level `const name = (...) => ...` / `const name = function ...` and no
+other top-level declaration, import or binding pattern that spells the name:
+a `const` cannot be assigned again, so the binding is that function wherever
+it is read. The file must spell that name only as the declaration, the
+exported value, a callee or the object of a member access; a file that
+hands the function on as a value (`module.exports.name = name`, `name.name =
+name`, an argument, an alias), or gives the exported function a property of
+its own name (`name.name = name.bind(null)`, `name['name'] = ...`,
+`Object.defineProperty(module.exports, 'name', ...)`), keeps the
+reading it had before, where its named bindings relate and the whole-module one does not. A `let` or `var`,
+and a `const` whose initializer is a call, a conditional, a parenthesized or
+cast expression or another name, keep the refusal. A test binding
 declared with `let`/`var` that the test file writes again is not a
 `require()` of the owner. `require()` of an ES module's `export default` stays
 a namespace object, not a call. Files that read the module object
@@ -4539,9 +4591,9 @@ the top-level statements do not account for, a computed `exports[key]` write,
 a spread or computed key in the object export, or the export object passed to
 a call (`Object.assign(exports, ...)`) has no CommonJS entries; a property
 written more than once (`exports.run = a; exports.run = b;`) and a local the
-file rebinds are no entry. A CommonJS export's own calls of imported bindings
-are never outbound edges of the cross-module graph, while a barrel that
-re-exports the module continues its entries as it does an ES module's. A
+file rebinds are no entry. A barrel that re-exports the module continues
+its entries as it does an ES module's; since #20609 the export's own calls of
+imported bindings are cross-module edges too (rule 2). A
 method of a whole-export class is not an entry, as for an exported ES class.
 Amended 2026-12-09 (#17783): an inline `exports.NAME = function () {}` or
 arrow (also `module.exports.NAME =`) is a named entry under `NAME` too,
@@ -4876,13 +4928,19 @@ that function on the inputs that the related assertions write. The finding reads
   const h = f`, `export { f as h }`), or a module-level declaration that calls
   it (`function g(n) { return f(n) + 1; }`). Callers of callers are followed
   through named, default and whole-module imports, and through packages and
-  path aliases of the workspace. A module that uses the owner in a statement
+  path aliases of the workspace. A module object that a file copies onto an
+  object it exports (`Object.assign(toolkit, compat)`) gives a test only the
+  names the test writes, or all of them where it lists the members
+  (`Object.values(toolkit)`) (#21242). A module that uses the owner in a statement
   without a name (`app.get("/", () => f(1))`) counts for every test that loads
   it. Those test files do not use such a name outside a judged expression
   either. No test file loads a file that discovery leaves out, such as a
-  build, or a relative path that it completes as it runs
-  (`` import(`./${name}`) ``), or a `.vue`, `.svelte` or `.astro` component,
-  itself or through another module. Not followed is a path with no quoted start
+  build, and there names the owner, a caller or a name no file that was read
+  has, or lists the members. None does that with a relative path that it completes as it runs
+  (`` import(`./${name}`) ``), and none loads a `.vue`, `.svelte` or `.astro` component,
+  itself or through another module. A quoted `"."`, `".."` or `"..."` that
+  nothing loads is text, `"dist/index.js"` stands for an index file of `dist`
+  alone, and a `*.test-d.ts` or `*.spec-d.ts` file runs nothing. Not followed is a path with no quoted start
   (`require(file)`, `path.join(..)`). Not followed are an alias that only a
   Vite or Vitest configuration gives, a directory whose `package.json` names an
   entry other than its index file, a global set by a file no test loads by
@@ -7524,6 +7582,12 @@ keys); do not take the next number.
   `javascript_chain_identity_shared_boolean` pins the production `check`
   output and is a RIPR-SPEC-0108 honesty-corpus case.
 
+- #20609 (rule 2, CommonJS bindings on the chain):
+  `crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests/commonjs.rs`
+  runs `analyze_diff` on the micromatch/picomatch package shape: every export
+  form of the owner and both barrel forms read `static_unknown`, a direct
+  `require` of the owner keeps its own verdict, and each binding that may not
+  hold the owner, or a fourth edge, reads `no_static_path`.
 - #13592 (rule 2, cross-module continuation): `crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs`
   pins the credited chains (a direct, barrel-imported, renamed, default and
   private-helper-via-export import; a three-module chain; the exact three-edge

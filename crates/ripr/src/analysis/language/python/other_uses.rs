@@ -17,9 +17,11 @@ use super::source_utils::is_test_file;
 use super::{PythonOwner, PythonTest};
 use crate::analysis::diff::ChangedFile;
 use crate::domain::OwnerKind;
+use rayon::prelude::*;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Sets `used_otherwise` and `used_beyond_raises` on each top-level function
 /// whose lines changed.
@@ -32,12 +34,15 @@ pub(super) fn mark_other_uses<'c>(
     sources: &HashMap<PathBuf, String>,
     tests: &[PythonTest],
 ) {
-    let mut open: Vec<usize> = changed
+    let asked: BTreeSet<usize> = changed
         .flat_map(|changed| changed_functions(owners, changed))
         .collect();
-    if open.is_empty() {
+    if asked.is_empty() {
         return;
     }
+    let functions: Vec<&PythonOwner> = asked.iter().map(|&at| &owners[at]).collect();
+    let names: HashSet<&str> = functions.iter().map(|owner| owner.name.as_str()).collect();
+    let mentions = Mentions::of(&names, sources);
     let modules = Modules::of(sources);
     let mut collected: HashMap<&Path, HashSet<&str>> = HashMap::new();
     for test in tests {
@@ -46,46 +51,109 @@ pub(super) fn mark_other_uses<'c>(
             .or_default()
             .insert(test.name.as_str());
     }
-    for (file, source) in sources {
-        let words = Words::of(source, open.iter().map(|&at| owners[at].name.as_str()));
-        // A use beyond `raises` is also a use, so a function that has one is
-        // settled, and any other stays open for the files that follow.
-        let mut otherwise: Vec<usize> = Vec::new();
-        let mut settled: Vec<usize> = Vec::new();
-        for &at in &open {
-            let owner = &owners[at];
-            if !words.mention(&owner.name) {
-                continue;
-            }
-            let used = |raises_are_read: bool| {
-                let collected = collected.get(file.as_path());
-                used_otherwise(
-                    file,
-                    source,
-                    owner,
-                    tests,
-                    collected,
-                    &modules,
-                    raises_are_read,
-                )
-            };
-            if used(false) {
-                otherwise.push(at);
-                if used(true) {
-                    settled.push(at);
+    // One worker reads a file for every function it names, so a file is parsed
+    // once. Each answer is "some file does", whatever order they are read in.
+    let answers: Vec<Uses> = functions.iter().map(|_| Uses::default()).collect();
+    let token = crate::analysis::cancellation::current_token();
+    mentions
+        .files
+        .par_iter()
+        .for_each(|((file, source), names)| {
+            crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+                for (owner, answer) in functions.iter().zip(&answers) {
+                    // A use beyond `raises` is also a use, so a function that has
+                    // one is settled and needs no further file.
+                    if !names.contains(owner.name.as_str())
+                        || answer.beyond_raises.load(Ordering::Relaxed)
+                    {
+                        continue;
+                    }
+                    let used = |raises_are_read: bool| {
+                        let collected = collected.get(file);
+                        used_otherwise(
+                            file,
+                            source,
+                            owner,
+                            tests,
+                            collected,
+                            &modules,
+                            raises_are_read,
+                        )
+                    };
+                    if used(false) {
+                        answer.otherwise.store(true, Ordering::Relaxed);
+                        if used(true) {
+                            answer.beyond_raises.store(true, Ordering::Relaxed);
+                        }
+                    }
                 }
-            }
-        }
-        for at in otherwise {
-            owners[at].used_otherwise = true;
-        }
-        for &at in &settled {
-            owners[at].used_beyond_raises = true;
-        }
-        open.retain(|at| !settled.contains(at));
-        if open.is_empty() {
-            return;
-        }
+            });
+        });
+    for (at, answer) in asked.into_iter().zip(answers) {
+        owners[at].used_otherwise = answer.otherwise.into_inner();
+        owners[at].used_beyond_raises = answer.beyond_raises.into_inner();
+    }
+}
+
+/// What the files read so far say about one function.
+#[derive(Default)]
+struct Uses {
+    otherwise: AtomicBool,
+    beyond_raises: AtomicBool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Files read for the asked names, for runs started on this thread.
+    static MENTION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The asked names each file mentions as whole words, from one read of the
+/// file. A changed file with many functions asked every workspace file once
+/// per function. Files that mention none are left out.
+struct Mentions<'s> {
+    files: Vec<((&'s Path, &'s str), HashSet<&'s str>)>,
+}
+
+impl<'s> Mentions<'s> {
+    fn of(names: &HashSet<&'s str>, sources: &'s HashMap<PathBuf, String>) -> Self {
+        let is_word = |c: char| c == '_' || c.is_alphanumeric();
+        // A name with a combining mark is no run of word characters.
+        let (runs, others): (HashSet<&str>, HashSet<&str>) = names
+            .iter()
+            .copied()
+            .partition(|name| name.chars().all(is_word));
+        let sources: Vec<(&Path, &str)> = sources
+            .iter()
+            .map(|(file, source)| (file.as_path(), source.as_str()))
+            .collect();
+        #[cfg(test)]
+        MENTION_READS.with(|count| count.set(count.get() + sources.len()));
+        let files = sources
+            .into_par_iter()
+            .filter_map(|(file, source)| {
+                let found: HashSet<&str> = source
+                    .split(|c: char| !is_word(c))
+                    .filter_map(|word| runs.get(word).copied())
+                    .chain(
+                        others
+                            .iter()
+                            .copied()
+                            .filter(|name| mentions_word(source, name)),
+                    )
+                    .collect();
+                (!found.is_empty()).then_some(((file, source), found))
+            })
+            .collect();
+        Self { files }
+    }
+
+    #[cfg(test)]
+    fn naming(&self, name: &str) -> impl Iterator<Item = &'s Path> {
+        self.files
+            .iter()
+            .filter(move |(_, names)| names.contains(name))
+            .map(|((file, _), _)| *file)
     }
 }
 
@@ -133,36 +201,6 @@ fn changed_functions(owners: &[PythonOwner], changed: &ChangedFile) -> Vec<usize
         );
     }
     held.into_iter().collect()
-}
-
-/// Which of some names a text mentions, as [`mentions_word`] tells it, from
-/// one pass over the text.
-struct Words<'n> {
-    mentioned: HashSet<&'n str>,
-}
-
-impl<'n> Words<'n> {
-    fn of(source: &str, names: impl Iterator<Item = &'n str>) -> Self {
-        let is_word = |c: char| c == '_' || c.is_alphanumeric();
-        // A name of word characters is mentioned where it is a whole run of
-        // them. Any other name is searched for by itself.
-        let (plain, other): (HashSet<&str>, HashSet<&str>) =
-            names.partition(|name| !name.is_empty() && name.chars().all(is_word));
-        let mut mentioned: HashSet<&str> = other
-            .into_iter()
-            .filter(|name| mentions_word(source, name))
-            .collect();
-        for run in source.split(|c| !is_word(c)) {
-            if let Some(name) = plain.get(run) {
-                mentioned.insert(name);
-            }
-        }
-        Self { mentioned }
-    }
-
-    fn mention(&self, name: &str) -> bool {
-        self.mentioned.contains(name)
-    }
 }
 
 /// Whether the file uses the owner in a way no walk follows. A file that does
