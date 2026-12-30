@@ -100,6 +100,8 @@ mod closed_reader_mixed_versions;
 mod closure_literal_row_tables;
 #[path = "collapsed_owner_operand.rs"]
 mod collapsed_owner_operand;
+#[path = "collected_results_21131.rs"]
+mod collected_results_21131;
 #[path = "collection_out_parameter_repair.rs"]
 mod collection_out_parameter_repair;
 #[path = "collection_read_non_discriminating.rs"]
@@ -126,6 +128,8 @@ mod computed_return_tail_crate_qualified;
 mod concat_literal_return;
 #[path = "condition_granularity.rs"]
 mod condition_granularity;
+#[path = "condition_same_result_21006.rs"]
+mod condition_same_result_21006;
 #[path = "config_inert_language_sections.rs"]
 mod config_inert_language_sections;
 #[path = "config_link_escape_refusal.rs"]
@@ -140,6 +144,8 @@ mod configured_base_ref;
 mod const_expectation_self_credit;
 #[path = "const_reader_repair_start.rs"]
 mod const_reader_repair_start;
+#[path = "constant_inputs_21014.rs"]
+mod constant_inputs_21014;
 #[path = "constant_tail_cfg_twin.rs"]
 mod constant_tail_cfg_twin;
 #[path = "constant_tail_propagation.rs"]
