@@ -128,12 +128,12 @@ Evidence
   - infection unknown: TypeScript preview adapter does not yet model infection
   - propagation unknown: TypeScript preview adapter does not yet model propagation
   - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
-  - discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The tests run `add`, but every value their assertions read is the same before and after the change, so they pass on both versions. Add calls on which the change leaves another result or another object
+  - discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The tests run `add`, but every value their assertions read is the same with and without the added line, so they pass either way. Add calls on which it leaves another result or another object
   - local flow reaches call effect: this.flush(); (line 8)
   - related test src/m.test.ts:4 keeps an item uses strong exact value oracle: expect(...).toEqual(...)
 
 Weakness
-  - The tests run `add`, but every value their assertions read is the same before and after the change, so they pass on both versions. Add calls on which the change leaves another result or another object
+  - The tests run `add`, but every value their assertions read is the same with and without the added line, so they pass either way. Add calls on which it leaves another result or another object
   - missing discriminator call this.flush occurs: changed TypeScript call side effect at line 8 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
