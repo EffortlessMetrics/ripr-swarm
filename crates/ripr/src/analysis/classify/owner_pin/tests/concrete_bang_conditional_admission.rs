@@ -4,7 +4,7 @@
 use super::*;
 use crate::analysis::syntax::parser_oracles_for_function;
 
-const SCORE_LIB: &str = "pub fn score(n: u32) -> u32 {\n    if n > 0 { n - 10 } else { 0 }\n}\n";
+const SCORE_LIB: &str = "pub fn score(n: u32) -> u32 {\n    n - 10\n}\n";
 
 fn module(test_body: &str) -> String {
     format!(
