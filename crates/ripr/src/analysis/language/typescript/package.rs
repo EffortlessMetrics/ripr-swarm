@@ -982,7 +982,7 @@ fn node_test_registration_bindings(text: &str) -> Vec<String> {
 fn find_nearest_package_json(start: &Path, stop_at: &Path) -> Option<PathBuf> {
     let mut current = start.to_path_buf();
     loop {
-        if current.join("package.json").is_file() {
+        if crate::analysis::committed_source::is_file_at(&current.join("package.json")) {
             return Some(current);
         }
         // Stop when we have reached the workspace boundary or the filesystem root.
@@ -997,7 +997,7 @@ fn find_nearest_package_json(start: &Path, stop_at: &Path) -> Option<PathBuf> {
         }
     }
     // One final check at stop_at.
-    if current.join("package.json").is_file() {
+    if crate::analysis::committed_source::is_file_at(&current.join("package.json")) {
         return Some(current);
     }
     None

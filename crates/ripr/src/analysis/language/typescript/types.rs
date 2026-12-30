@@ -313,6 +313,10 @@ pub(crate) struct TypeScriptTest {
     /// file. Used only to map relative named or namespace imports back to a
     /// source owner before considering alias calls related.
     pub(crate) imports_in_file: Shared<TypeScriptImport>,
+    /// Comment- and string-masked whole test file text for file-level reach
+    /// (#20491: default-export plugins passed to `extend(plugin, Cls)`).
+    #[serde(default)]
+    pub(crate) masked_file_text: Shared<String>,
     /// Explicitly erased import locals cannot supply a callable for repair.
     #[serde(default)]
     pub(crate) type_only_import_locals: Shared<String>,
