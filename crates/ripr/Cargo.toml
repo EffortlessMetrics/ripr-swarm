@@ -618,6 +618,7 @@ test = [
   { name = "typescript_expected_value_shape_wording", path = "tests/typescript_expected_value_shape_wording.rs", test = false },
   { name = "typescript_fact_cache_root_spelling", path = "tests/typescript_fact_cache_root_spelling.rs", test = false },
   { name = "typescript_focused_registration", path = "tests/typescript_focused_registration.rs", test = false },
+  { name = "typescript_focused_sibling", path = "tests/typescript_focused_sibling.rs", test = false },
   { name = "typescript_implicit_promise_return", path = "tests/typescript_implicit_promise_return.rs", test = false },
   { name = "typescript_inline_array_return", path = "tests/typescript_inline_array_return.rs", test = false },
   { name = "typescript_jsx_owner_render", path = "tests/typescript_jsx_owner_render.rs", test = false },

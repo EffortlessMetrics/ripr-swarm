@@ -72,7 +72,7 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// `27`: closure entries identify a factory that receives the
 /// changed owner as a bare argument (#18334). `28`: that entry also names
 /// the decorating wrapper and the source of a decorated matcher's symbol key.
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "28";
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "29";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips

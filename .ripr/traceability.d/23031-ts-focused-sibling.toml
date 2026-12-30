@@ -1,0 +1,9 @@
+# Registers the focused-spelling, vitest-mock and callback controls (#23031).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_focused_sibling.rs::a_focused_sibling_in_any_spelling_skips_the_asserting_test",
+  "crates/ripr/tests/typescript_focused_sibling.rs::a_focused_asserting_test_and_unrelated_names_keep_credit",
+  "crates/ripr/tests/typescript_focused_sibling.rs::vitest_mock_replaces_the_owner_like_vi_mock",
+  "crates/ripr/tests/typescript_focused_sibling.rs::a_generator_callback_or_a_rebound_owner_name_observes_no_push",
+]

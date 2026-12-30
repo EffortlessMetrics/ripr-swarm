@@ -505,7 +505,22 @@ limitation says the runner skips the file's other tests. A test inside a
 focused suite keeps its reading, also beside a focused sibling, where the
 runners disagree. A file that imports `node:test` keeps its reading: that
 runner honours `only` just under `--test-only`. A member named `only` on
-any other object is not a focus.
+any other object is not a focus, except as in the next paragraph.
+
+Amended 2026-12-30 (#23031, other spellings of a focus): a file also holds a
+focused registration when it (a) reads `.only`, `["only"]` or a literal
+template key off a test or suite root, a runner-module import or a local
+bound from one (`const o = test.only`, `test["only"](..)`,
+`(test.only)(..)`, `const t = test.extend({}); t.only(..)`), or destructures
+`only` from one; (b) calls `<name>.only("title", fn)` on any name; (c) gives
+a registration an options object with an `only` key whose value is not
+written `false`, inline, spread or held in a local; or (d) refers to Jest's
+`fit` / `fdescribe` without declaring or importing that name itself
+(`@jest/globals` excepted). A registration is itself focused by an `only`
+member, `fit` / `fdescribe` or a literal `{ only: true }`; one focused only
+through a local or a computed value is read as unfocused. Not read: options
+imported from another module, a key built at run time, and `.only` read off
+an imported test under another name without a call.
 
 Amended 2026-12-24 (#17986, files a Vitest config leaves out): Vitest runs
 the files its `test.include` patterns match (by default
@@ -4321,6 +4336,7 @@ file-local mocks of every related test the mock collector selects
 is appended to `missing` after the class is chosen.
 
 A module mock is file-scoped (#17532): `vi.mock(...)` / `jest.mock(...)`
+(Vitest also exports the object as `vitest`, read the same, #23031)
 replaces a module only for the tests of the file that declares it, and a
 runner setup file's mock reaches every test the config governs (it is
 copied into each governed test's `mocks_in_file`). An inherited mock
@@ -5662,7 +5678,11 @@ Required, all together:
   that assertion;
 - the assertion is a direct statement of its `test` / `it` callback body, with
   no earlier statement there that can `return` or `throw`, and that callback
-  takes no parameter (a test context can skip the test);
+  takes no parameter (a test context can skip the test) and is not a generator
+  (its body never runs);
+- the test file binds the owner's local name from one module only, by `import`,
+  `require` or `await import`: no other declaration, parameter, destructuring
+  or assignment of that name anywhere in the file (#23031);
 - every argument and the expected value are literals (ASCII strings, numbers,
   booleans, `null`, arrays of these);
 - both bodies evaluate completely in the bounded evaluator, which reads
@@ -5678,6 +5698,11 @@ its code:
 
 - names `skip`, `extend` or `arguments` as an identifier, property or literal
   computed key, or indexes `this`;
+- names `only`, `fit` or `fdescribe` as an identifier, property, object key or
+  literal computed key, other than as a direct `test.only(..)` /
+  `describe.only(..)` chain, an `only` key written in a registration's own
+  options or a direct `fit(..)` / `fdescribe(..)` call, which the focused
+  registration rule reads (#23031);
 - uses `expect` other than as a call or `expect.<helper>` (`any`, `anything`,
   `arrayContaining`, `objectContaining`, `stringContaining`, `stringMatching`,
   `closeTo`, `assertions`, `hasAssertions`, `soft`, `not`), or imports it under

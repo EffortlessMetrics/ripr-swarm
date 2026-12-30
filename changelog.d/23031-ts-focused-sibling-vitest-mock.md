@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a test no longer reads `exposed` when the runner cannot run it or replaces the code under it. A focus written as `{ only: true }`, an aliased, destructured, `["only"]` or parenthesized `only`, or Jest's `fit` / `fdescribe` now counts like `.only`, and `vitest.mock` / `vitest.doMock` are read like `vi.mock`. The returned-array push witness also refuses a generator test callback and a test file that rebinds the function's name, and no longer takes quadratic time on a long function body (#23031).

@@ -238,7 +238,12 @@ fn assertion_cases<'a>(
         if bare_is_owner {
             names.push(owner.name.as_str());
         }
-        if names.is_empty() {
+        // #23031: a local of the same name may stand in for the import.
+        if names.is_empty()
+            || names
+                .iter()
+                .any(|name| file.rebinds(name.split('.').next().unwrap_or(name)))
+        {
             continue;
         }
         for assertion in &test.assertions {
@@ -387,18 +392,21 @@ fn statements_off_line(
     source: &str,
     changed: usize,
 ) -> Vec<(usize, usize, u8)> {
-    struct Shape<'s> {
-        source: &'s str,
+    struct Shape {
+        line_starts: Vec<usize>,
         changed: usize,
         kept: Vec<(usize, usize, u8)>,
     }
-    impl Shape<'_> {
+    impl Shape {
+        /// The zero-based line of `offset`.
         fn line(&self, offset: u32) -> usize {
-            let before = self.source.as_bytes().iter().take(offset as usize);
-            before.filter(|byte| **byte == b'\n').count()
+            let after = self
+                .line_starts
+                .partition_point(|start| *start <= offset as usize);
+            after.saturating_sub(1)
         }
     }
-    impl<'a> Visit<'a> for Shape<'_> {
+    impl<'a> Visit<'a> for Shape {
         fn visit_statement(&mut self, statement: &Statement<'a>) {
             let span = oxc_span::GetSpan::span(statement);
             let first = self.line(span.start);
@@ -410,7 +418,9 @@ fn statements_off_line(
         }
     }
     let mut shape = Shape {
-        source,
+        line_starts: std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+            .collect(),
         changed,
         kept: Vec::new(),
     };

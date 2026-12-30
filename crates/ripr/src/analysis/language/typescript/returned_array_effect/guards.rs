@@ -11,7 +11,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Whether every declaration in the owner is one the evaluator scopes exactly
 /// as JavaScript does, in code it runs and in code it does not. Only `const`,
@@ -349,7 +349,14 @@ struct Reached {
 
 /// The assertion statements of a test file that run whenever their test does,
 /// keyed by the line the `test(..)` / `it(..)` call starts on.
-pub(super) struct TestFile(HashMap<usize, Vec<Reached>>);
+pub(super) struct TestFile {
+    reached: HashMap<usize, Vec<Reached>>,
+    bindings: Bindings,
+}
+
+/// Where each name of a test file is bound from: the specifier of an import or
+/// `require`, or `None` for any other binding or write.
+type Bindings = HashMap<String, BTreeSet<Option<String>>>;
 
 fn squeeze(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
@@ -387,10 +394,20 @@ impl TestFile {
                 reached: HashMap::new(),
             };
             tests.visit_program(&parsed.program);
-            Some(TestFile(tests.reached))
+            Some(TestFile {
+                reached: tests.reached,
+                bindings: runner.bindings,
+            })
         })
         .ok()
         .flatten()
+    }
+
+    /// Whether the file binds or writes `name` as anything but its one import.
+    pub(super) fn rebinds(&self, name: &str) -> bool {
+        self.bindings
+            .get(name)
+            .is_some_and(|from| from.len() > 1 || from.contains(&None))
     }
 
     /// Whether the assertion is a direct statement of its test callback with
@@ -408,7 +425,7 @@ impl TestFile {
                 .as_deref()
                 .unwrap_or_default(),
         );
-        self.0.get(&test.line).is_some_and(|statements| {
+        self.reached.get(&test.line).is_some_and(|statements| {
             statements.iter().any(|statement| {
                 statement.first <= assertion.line
                     && assertion.line <= statement.last
@@ -459,6 +476,9 @@ const EXPECT_HELPERS: [&str; 11] = [
     "not",
 ];
 
+/// Names that focus a test, which skips the file's other tests.
+const FOCUS_NAMES: [&str; 3] = ["only", "fit", "fdescribe"];
+
 /// Whether anything in a test file may change what its assertions do or
 /// whether its tests run. Comments and string contents are not read, except as
 /// a computed key.
@@ -467,6 +487,9 @@ struct Runner {
     /// Offsets of the `expect`, `process` and hook references seen in a
     /// position that is allowed.
     allowed: Vec<u32>,
+    /// Offsets of the bindings an import or `require` makes.
+    loaded: Vec<u32>,
+    bindings: Bindings,
     refused: bool,
 }
 
@@ -474,18 +497,100 @@ impl Runner {
     fn name(&mut self, name: &str) {
         self.refused |= matches!(name, "skip" | "extend" | "arguments");
     }
+
+    /// A focus name anywhere but a plain registration, whose focus the test
+    /// index reads.
+    fn focus(&mut self, name: &str, at: u32) {
+        self.refused |= FOCUS_NAMES.contains(&name) && !self.allowed.contains(&at);
+    }
+
+    fn bind(&mut self, name: &str, from: Option<&str>) {
+        self.bindings
+            .entry(name.to_string())
+            .or_default()
+            .insert(from.map(str::to_string));
+    }
+
+    /// Allow the focus names `call` spells as a plain registration:
+    /// `test.only(..)`, `it("..", { only: true }, fn)`, `fit(..)`.
+    fn allow_focus(&mut self, call: &CallExpression<'_>) {
+        let mut callee = &call.callee;
+        let root = loop {
+            match callee {
+                Expression::CallExpression(inner) => callee = &inner.callee,
+                Expression::StaticMemberExpression(member) => {
+                    callee = &member.object;
+                }
+                Expression::Identifier(id) => break id,
+                _ => return,
+            }
+        };
+        if matches!(root.name.as_str(), "fit" | "fdescribe") {
+            self.allowed.push(root.span.start);
+        }
+        if !matches!(
+            root.name.as_str(),
+            "test" | "it" | "specify" | "describe" | "context" | "suite"
+        ) {
+            return;
+        }
+        let mut callee = &call.callee;
+        loop {
+            match callee {
+                Expression::CallExpression(inner) => callee = &inner.callee,
+                Expression::StaticMemberExpression(member) => {
+                    if member.property.name == "only" {
+                        self.allowed.push(member.property.span.start);
+                    }
+                    callee = &member.object;
+                }
+                _ => break,
+            }
+        }
+        for argument in &call.arguments {
+            if let Some(Expression::ObjectExpression(options)) = argument.as_expression() {
+                for property in &options.properties {
+                    if let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) = property
+                        && !property.shorthand
+                    {
+                        self.allowed.push(property.key.span().start);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The specifier of `require("..")` or `await import("..")`.
+fn loaded_specifier<'e>(init: &'e Expression<'_>) -> Option<&'e str> {
+    let source = match init {
+        Expression::CallExpression(call) if matches!(&call.callee, Expression::Identifier(id) if id.name == "require") => {
+            call.arguments.first()?.as_expression()?
+        }
+        Expression::AwaitExpression(awaited) => match &awaited.argument {
+            Expression::ImportExpression(import) => &import.source,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match source {
+        Expression::StringLiteral(source) => Some(source.value.as_str()),
+        _ => None,
+    }
 }
 
 impl<'a> Visit<'a> for Runner {
     fn visit_identifier_name(&mut self, identifier: &oxc_ast::ast::IdentifierName<'a>) {
         let name = identifier.name.as_str();
         self.name(name);
+        self.focus(name, identifier.span.start);
         self.refused |= matches!(name, "expect" | "process");
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         let name = identifier.name.as_str();
         self.name(name);
+        self.focus(name, identifier.span.start);
         if (matches!(name, "expect" | "process") || HOOKS.contains(&name))
             && !self.allowed.contains(&identifier.span.start)
         {
@@ -496,6 +601,10 @@ impl<'a> Visit<'a> for Runner {
     fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
         let name = identifier.name.as_str();
         self.name(name);
+        self.focus(name, identifier.span.start);
+        if !self.loaded.contains(&identifier.span.start) {
+            self.bind(name, None);
+        }
         self.refused |=
             RUNNER_NAMES.contains(&name) && !self.allowed.contains(&identifier.span.start);
     }
@@ -512,6 +621,8 @@ impl<'a> Visit<'a> for Runner {
             .is_none_or(|list| list.is_empty())
             && import.source.value.starts_with('.');
         for specifier in import.specifiers.iter().flatten() {
+            let local = specifier.local().name.as_str();
+            self.bind(local, Some(import.source.value.as_str()));
             if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named) = specifier {
                 let imported = named.imported.name();
                 self.name(imported.as_str());
@@ -529,7 +640,56 @@ impl<'a> Visit<'a> for Runner {
                 self.allowed.push(identifier.span.start);
             }
         }
+        // `const x = require("..")` or `const { x } = require("..")` binds
+        // what an import of the same name would.
+        if let Some(specifier) = declarator.init.as_ref().and_then(loaded_specifier) {
+            let specifier = specifier.to_string();
+            let bound = match &declarator.id {
+                BindingPattern::BindingIdentifier(id) => vec![&**id],
+                BindingPattern::ObjectPattern(pattern) => pattern
+                    .properties
+                    .iter()
+                    .filter_map(|property| match &property.value {
+                        BindingPattern::BindingIdentifier(id)
+                            if property.key.static_name().as_deref() == Some(id.name.as_str()) =>
+                        {
+                            Some(&**id)
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for id in bound {
+                self.loaded.push(id.span.start);
+                self.bind(id.name.as_str(), Some(&specifier));
+            }
+        }
         walk::walk_variable_declarator(self, declarator);
+    }
+
+    // `[build] = ..` and `build = ..` replace what an earlier binding held.
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) = target {
+            self.bind(identifier.name.as_str(), None);
+        }
+        walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.bind(property.binding.name.as_str(), None);
+        walk::walk_assignment_target_property_identifier(self, property);
+    }
+
+    // A quoted `"only"` key.
+    fn visit_property_key(&mut self, key: &oxc_ast::ast::PropertyKey<'a>) {
+        if let oxc_ast::ast::PropertyKey::StringLiteral(literal) = key {
+            self.focus(literal.value.as_str(), literal.span.start);
+        }
+        walk::walk_property_key(self, key);
     }
 
     fn visit_static_member_expression(
@@ -555,14 +715,25 @@ impl<'a> Visit<'a> for Runner {
         &mut self,
         member: &oxc_ast::ast::ComputedMemberExpression<'a>,
     ) {
-        if let Expression::StringLiteral(key) = &member.expression {
-            self.name(key.value.as_str());
+        let key = match &member.expression {
+            Expression::StringLiteral(key) => Some(key.value.as_str()),
+            Expression::TemplateLiteral(key) if key.expressions.is_empty() => key
+                .quasis
+                .first()
+                .and_then(|quasi| quasi.value.cooked.as_ref())
+                .map(|cooked| cooked.as_str()),
+            _ => None,
+        };
+        if let Some(key) = key {
+            self.name(key);
+            self.refused |= FOCUS_NAMES.contains(&key);
         }
         self.refused |= matches!(member.object, Expression::ThisExpression(_));
         walk::walk_computed_member_expression(self, member);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.allow_focus(call);
         let callee = match &call.callee {
             Expression::Identifier(id) => {
                 if id.name == "expect" || HOOKS.contains(&id.name.as_str()) {
@@ -679,8 +850,9 @@ impl<'a> Visit<'a> for Tests<'_> {
                     {
                         self.body(line, &arrow.body);
                     }
+                    // A generator's body never runs.
                     Some(Expression::FunctionExpression(function))
-                        if takes_nothing(&function.params) =>
+                        if takes_nothing(&function.params) && !function.generator =>
                     {
                         if let Some(body) = function.body.as_ref() {
                             self.body(line, body);

@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_focused_sibling.rs|Command::new|1|typescript-preview|#23031: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove a skipped, never-run or mocked test earns no exposed credit; no shell, network, or user-repository mutation.
