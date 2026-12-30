@@ -47,7 +47,11 @@ fn classes(body: &str) -> Result<Vec<String>, String> {
     let root = &workspace.0;
     assert_ne!(OLD, NEW, "premise: the key changes");
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
-    write_file(root, "package.json", r#"{"name":"probe","type":"commonjs"}"#)?;
+    write_file(
+        root,
+        "package.json",
+        r#"{"name":"probe","type":"commonjs"}"#,
+    )?;
     write_file(root, "src/k.js", NEW)?;
     write_file(
         root,
