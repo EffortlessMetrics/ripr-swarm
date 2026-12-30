@@ -664,6 +664,7 @@ test = [
   { name = "typescript_collapsed_observation", path = "tests/typescript_collapsed_observation.rs", test = false },
   { name = "typescript_collapsed_ternary", path = "tests/typescript_collapsed_ternary.rs", test = false },
   { name = "typescript_default_applied", path = "tests/typescript_default_applied.rs", test = false },
+  { name = "typescript_default_export_factory", path = "tests/typescript_default_export_factory.rs", test = false },
   { name = "typescript_default_export_spy", path = "tests/typescript_default_export_spy.rs", test = false },
   { name = "typescript_default_spy_note", path = "tests/typescript_default_spy_note.rs", test = false },
   { name = "typescript_default_static_method", path = "tests/typescript_default_static_method.rs", test = false },
