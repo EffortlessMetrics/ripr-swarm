@@ -154,13 +154,15 @@ use gap_repair::{
 use gap_repair::{focused_proof_intent, is_first_run_repairable_gap};
 pub(crate) use git_support::base_fetch_refspec;
 use git_support::{CommandOutput, git_args, git_worktree_available_with_ceiling, run_git};
+#[cfg(all(test, unix))]
+use ledger_commands::check_output_gap_ledger_command;
+#[cfg(test)]
+use ledger_commands::rerun_check_output_gap_ledger_command;
 use ledger_commands::{
     available_repo_exposure, regenerate_check_output_gap_ledger_command,
     regenerate_gap_ledger_command, regenerate_repo_exposure_command,
     regenerate_repo_exposure_gap_ledger_command, uses_check_output_gap_ledger,
 };
-#[cfg(test)]
-use ledger_commands::{check_output_gap_ledger_command, rerun_check_output_gap_ledger_command};
 use ledger_selection::{
     direct_check_output_bound_to_root, is_check_output_derived, missing_gap_ledger_selection,
     repo_exposure_latency_report_available, requires_no_action_source_limit, root_mismatch,
@@ -615,7 +617,8 @@ fn check_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
     // A valid packet can still record a fail-closed state (wrong root, missing,
     // stale or malformed artifacts). `--check` is the gate, so it must not
     // pass such a packet (#7373); write mode still exits 0 because it wrote
-    // the packet it was asked to compose.
+    // the packet it was asked to compose. A finished manual-review packet is
+    // not missing evidence (#21854).
     if packet.get("status").and_then(Value::as_str) == Some("blocked") {
         let state = packet["selected"]["output_state"]
             .as_str()

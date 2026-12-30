@@ -67,6 +67,133 @@ fn typescript_preview_card_projects_advisory_fields() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn typescript_preview_card_smoke_error_path_avoids_value_equality_shape() -> Result<(), String> {
+    let mut finding = sample_finding(OracleKind::SmokeOnly, OracleStrength::Smoke);
+    finding.probe.family = ProbeFamily::ErrorPath;
+    finding.probe.expression = "return Promise.reject(error)".to_string();
+    finding.recommended_next_step = Some(
+        "TypeScript preview advisory: exercise the changed line with a test that asserts the exact error the caller receives.".to_string(),
+    );
+    for test in &mut finding.related_tests {
+        test.oracle = Some("expect(await load(() => 'ok')).toBeTruthy()".to_string());
+    }
+    let card = typescript_preview_card(&finding)
+        .ok_or_else(|| "expected TypeScript preview card".to_string())?;
+    let shape = &card.suggested_assertion_shape;
+    assert!(
+        shape.contains("rejects") || shape.contains("toThrow"),
+        "{shape}"
+    );
+    assert!(
+        !shape.contains("Replace or augment the truthiness check with an exact-value toBe"),
+        "{shape}"
+    );
+    Ok(())
+}
+
+#[test]
+fn typescript_preview_card_handled_error_path_encourages_return_value_equality()
+-> Result<(), String> {
+    let mut finding = sample_finding(OracleKind::SmokeOnly, OracleStrength::Smoke);
+    finding.probe.family = ProbeFamily::ErrorPath;
+    finding.recommended_next_step = Some(
+        "TypeScript preview advisory: trace what reaches the caller when the changed line runs. If the error is handled internally, check the exact return value.".to_string(),
+    );
+    for test in &mut finding.related_tests {
+        test.oracle = Some("expect(await load(-1)).toBeTruthy()".to_string());
+    }
+    let card = typescript_preview_card(&finding)
+        .ok_or_else(|| "expected TypeScript preview card".to_string())?;
+    assert!(
+        card.suggested_assertion_shape.contains("return value"),
+        "{}",
+        card.suggested_assertion_shape
+    );
+    assert!(
+        card.suggested_assertion_shape
+            .contains("toBe/toEqual/toStrictEqual"),
+        "{}",
+        card.suggested_assertion_shape
+    );
+    Ok(())
+}
+
+#[test]
+fn typescript_preview_card_exposed_error_path_suggests_no_extra_assertion() -> Result<(), String> {
+    let mut finding = sample_finding(OracleKind::BroadError, OracleStrength::Strong);
+    finding.probe.family = ProbeFamily::ErrorPath;
+    finding.class = ExposureClass::Exposed;
+    let card = typescript_preview_card(&finding)
+        .ok_or_else(|| "expected TypeScript preview card".to_string())?;
+    assert!(
+        card.suggested_assertion_shape
+            .contains("no additional assertion"),
+        "{}",
+        card.suggested_assertion_shape
+    );
+    Ok(())
+}
+
+/// A test that already checks for an error keeps the advice for its own check
+/// (#17576), and a caught error is not asked for as an error payload.
+#[test]
+fn typescript_preview_card_error_path_keeps_the_advice_of_an_error_check() -> Result<(), String> {
+    let handled = "TypeScript preview advisory: trace what reaches the caller when the changed line runs. If the error is handled internally, check the exact return value.";
+    for (kind, strength, oracle, step, expected) in [
+        (
+            OracleKind::BroadError,
+            OracleStrength::Weak,
+            "expect(() => load('')).toThrow()",
+            None,
+            "Use literal toThrow/rejects.toThrow",
+        ),
+        (
+            OracleKind::BroadError,
+            OracleStrength::Weak,
+            "assert.throws(() => load(''))",
+            None,
+            "Pass the exact expected error (its literal message, or its class and message)",
+        ),
+        (
+            OracleKind::MockExpectation,
+            OracleStrength::Medium,
+            "expect(spy).toHaveBeenCalled()",
+            None,
+            "Name the mock callee and payload",
+        ),
+        (
+            OracleKind::Unknown,
+            OracleStrength::Unknown,
+            "",
+            Some(handled),
+            "Add an exact-value assertion on the return value",
+        ),
+        (
+            OracleKind::Unknown,
+            OracleStrength::Unknown,
+            "",
+            None,
+            "Add an exact error payload or variant assertion",
+        ),
+    ] {
+        let mut finding = sample_finding(kind, strength);
+        finding.probe.family = ProbeFamily::ErrorPath;
+        finding.recommended_next_step = step.map(str::to_string);
+        for test in &mut finding.related_tests {
+            test.oracle = Some(oracle.to_string());
+        }
+        let card = typescript_preview_card(&finding)
+            .ok_or_else(|| "expected TypeScript preview card".to_string())?;
+        assert!(
+            card.suggested_assertion_shape.starts_with(expected),
+            "{oracle}: {}",
+            card.suggested_assertion_shape
+        );
+    }
+    Ok(())
+}
+
 /// #17786: `toBe` is named only when the related test is written with
 /// Jest-style matchers. A `node:assert`, chai or AVA test has no such call.
 #[test]
@@ -1047,6 +1174,49 @@ test("blob copies shared and resizable buffers through copy path", async () => {
             None,
         )?);
     Ok(finding)
+}
+
+/// #18019: the verify command is rooted only at a plain relative package
+/// directory. A root that climbs out of, or is not relative to, the selected
+/// root never becomes a `cd` target, on the card or in its JSON.
+#[test]
+fn nested_verify_cwd_roots_only_at_a_plain_relative_package_directory() -> Result<(), String> {
+    for (package_root, expected) in [
+        ("packages/app", Some("packages/app")),
+        (".", None),
+        ("../outside", None),
+        ("packages/../../outside", None),
+        ("/srv/outside", None),
+    ] {
+        let mut finding = sample_finding(OracleKind::SmokeOnly, OracleStrength::Smoke);
+        finding
+            .evidence
+            .push(format!("typescript_package_root: {package_root}"));
+        finding
+            .evidence
+            .push("typescript_verify_command: npx vitest run".to_string());
+        assert_eq!(
+            super::typescript_nested_verify_cwd(&finding).as_deref(),
+            expected,
+            "{package_root}"
+        );
+        let card = typescript_preview_card(&finding)
+            .ok_or_else(|| format!("expected a preview card for {package_root}"))?;
+        assert_eq!(card.verify_cwd.as_deref(), expected, "{package_root}");
+        let json = typescript_preview_card_json_value(&card);
+        assert_eq!(
+            json["verify"]["command"], "npx vitest run",
+            "{package_root}"
+        );
+        assert_eq!(
+            json["verify"]
+                .get("cwd")
+                .and_then(serde_json::Value::as_str),
+            expected,
+            "{package_root}"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(feature = "lang-typescript")]

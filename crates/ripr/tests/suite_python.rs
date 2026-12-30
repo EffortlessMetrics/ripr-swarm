@@ -50,6 +50,8 @@ mod python_imported_raise_class_sole_site;
 mod python_installed_package_cross_project;
 #[path = "python_installed_package_path_rival.rs"]
 mod python_installed_package_path_rival;
+#[path = "python_length_repair_loop.rs"]
+mod python_length_repair_loop;
 #[path = "python_missing_branch_input.rs"]
 mod python_missing_branch_input;
 #[path = "python_moved_bound.rs"]
@@ -60,16 +62,22 @@ mod python_multiline_def_boundary;
 mod python_nested_packages_root_hint;
 #[path = "python_nested_project_verify_cwd.rs"]
 mod python_nested_project_verify_cwd;
+#[path = "python_new_function_test_repair.rs"]
+mod python_new_function_test_repair;
 #[path = "python_owner_substituted.rs"]
 mod python_owner_substituted;
 #[path = "python_parse_nesting.rs"]
 mod python_parse_nesting;
+#[path = "python_patch_of_another_function.rs"]
+mod python_patch_of_another_function;
 #[path = "python_patched_class_receivers.rs"]
 mod python_patched_class_receivers;
 #[path = "python_plain_case_base.rs"]
 mod python_plain_case_base;
 #[path = "python_preview_refusal_circle.rs"]
 mod python_preview_refusal_circle;
+#[path = "python_raising_call_api.rs"]
+mod python_raising_call_api;
 #[path = "python_receiver_rebound_targets.rs"]
 mod python_receiver_rebound_targets;
 #[path = "python_repair_attempt.rs"]
@@ -86,3 +94,5 @@ mod python_stale_raised_type_closure;
 mod python_unread_boundary_input;
 #[path = "python_unread_owner_result_field_repair_start.rs"]
 mod python_unread_owner_result_field_repair_start;
+#[path = "python_wrapped_guard.rs"]
+mod python_wrapped_guard;

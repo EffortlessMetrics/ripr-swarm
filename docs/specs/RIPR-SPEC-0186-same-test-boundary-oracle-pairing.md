@@ -23,6 +23,8 @@ Linked issues:
 - #20121 (a destructuring assignment, or `clone_from` on a `let mut` local,
   voids it too)
 - #20144 (a written binding stays in scope; a block ends at its brace)
+- #20227 (a pattern `let`, a `for` or `if let` pattern and a closure
+  parameter hide the boundary binding of the same name)
 - #7042 item 4 (newline-split reassignment still voids)
 - #7042 items 1–3 (assertion-position liveness, whole-body comment mask,
   nested-block scope for voiding)
@@ -256,6 +258,40 @@ assertion does not void it.
 Fixtures: `fixtures/rust_predicate_owner_value_masked_clone_from` and
 `fixtures/rust_predicate_owner_value_masked_tuple_assign`.
 
+Bindings the `let name = ..` reader does not see (#20227). A `let` with a
+pattern (`let (got, _n) = ..`), a `for` pattern, an `if let` or `while let`
+pattern and a closure parameter bind a name again without a plain `let`.
+While such a binding is in scope the boundary binding of the same name is
+hidden: an assertion there pairs with no boundary call through that name.
+
+The binding hides only when what it is given is literal data on the same
+line: numbers, `true`/`false`, `Some`/`None`/`Ok`/`Err`, a struct literal
+with its field labels and path, and nothing else (no call, method, macro,
+range or other name). `let (got, _n) = (true, 1);`, `for got in [true] {` and
+`let P { got } = P { got: true };` hide; `let (got, _n) = (over(10), 1);`,
+`for got in [got] {` and `let (got, _n) = (LIMIT, 1);` may carry the boundary
+result into the new binding and read as before. A closure parameter hides in
+two forms: the closure is bound by a plain `let` and every other mention of
+its name in the test is a call with literal-data arguments
+(`let f = |got: bool| ..; f(true);`), or it is passed to a method of literal
+data, whose method names are then allowed, with the statement on one line
+(`[true].iter().for_each(|got| ..)`).
+
+Scopes: a pattern `let` hides for the rest of its block; a `for`, `if let` or
+`while let` inside its body, which is the first `{` outside the brackets
+opened after the pattern; a closure parameter until the closure's body ends
+(the first `,` or `;` outside its brackets, the `<` of a turbofish or of the
+return type counted as one, or the bracket closing around it). A later plain
+`let` of the name is the binding in force again for as long as its own block
+lasts, and one that does not start its line returns the name to the earlier
+reading. The names are the binding identifiers of the parsed pattern: a
+field name (`P { got: y, .. }`), a path segment or a type is not one, and a
+pattern that does not parse hides nothing. The reading only hides: nothing
+it reads can pair an assertion that did not pair before. Known limits, read
+as before: a pattern, parameter list or value that spans lines, a `match`
+arm pattern, a nested function's parameters, a closure called in place or
+passed to a function, and a binding made inside the assertion's own text.
+
 Scope of a written binding (#20144). A write of any of these forms takes the
 boundary mark off the binding it lands on, the deepest same-named one in
 scope, and leaves that binding in scope: it keeps hiding an outer binding of
@@ -268,8 +304,10 @@ last expression without a `;` is read inside it (`if c { got = 0 }`). The
 assertion's own line is read up to the assertion: blocks closed before it are
 closed, blocks closed after it are not (`assert_eq!(got, true); }` observes
 inside the block), writes in the assertion's own operands on that line are
-still read at the assertion's depth (one on a later line of a wrapped
-assertion is not, a known limit), and code after the assertion on its line is
+still read at the assertion's depth, as are those inside a block on the later
+lines of a wrapped assertion up to its closing bracket (#20227; not when one
+of those lines spells a `let`, `for`, `fn`, `match`, a closure, a macro call
+or a field write, since the write may land on a binding made there), and code after the assertion on its line is
 not read,
 whatever the assertion's form (#17059 read past it for a direct boolean read
 only). The assertion's place is settled when the first line of its text stands
@@ -344,6 +382,27 @@ so a separating input written that way leaves the reading `infection_unknown`
 rather than credited. Rows come only from direct calls of the owner, so a
 separating input that reaches it through a wrapper function is not counted
 either.
+
+One diff can move the constant a comparison names and change the comparison
+with it (`CAP` from 10 to 20 beside `n > CAP` to `n >= CAP`, #20541). The
+source on hand holds only the new value, so reading both versions with it
+misreads the old side. When the owner's file declares the constant on one line
+that the diff changes to another integer, the old comparison is evaluated with
+the old value and the new one with the new value, at every owner call of the
+related tests. If every call is read as integers and none separates the two,
+infection is unknown. When the two comparisons agree for every integer (`CAP`
+from 10 to 11), the edit is an equivalent rewrite and keeps its reading
+(#17309), as `n > 10` to `n >= 11` does. A call that separates them, a call that is not read
+(also when one `#[case(..)]` row of its test is not), a
+test that names the constant (it may feed the moved value to the owner), a test
+that names the owner without calling it (`any(over)`, `let f = over;`), an owner
+that uses the constant a second time (`n - CAP` in the branch), a
+constant in another file, a second declaration of the name in the owner's file,
+a constant declared in another module of the file or on another type than the
+owner's `Self`, a `use` in the owner's body and a receiver field keep the reading they had. The
+rule only withholds credit; the same edit written with number literals is a
+separate reading and does not change. Proof:
+`crates/ripr/tests/moved_constant_boundary_20541.rs`.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`

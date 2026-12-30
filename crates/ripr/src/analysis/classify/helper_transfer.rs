@@ -41,12 +41,15 @@ pub(in crate::analysis) use helper_borne::{
     helper_typed_parameters, hosting_helper_for_call, receivers_are_entry_type_for_call,
 };
 mod assoc_hop;
+mod dispatch_caller;
 pub(in crate::analysis::classify) use assoc_hop::call_spells_type_path;
+pub(in crate::analysis::classify) use dispatch_caller::established_callers;
 mod audited_macro_roots;
 mod macro_argument;
 mod own_crate_test_hop;
 mod qualified_hop;
 mod returned_ledger;
+mod typed_call_hop;
 pub(crate) use returned_ledger::{ReturnedLedger, returned_ledger};
 #[cfg(test)]
 mod asserting_entry_tests;
@@ -62,20 +65,24 @@ mod multi_site_tests;
 #[cfg(test)]
 mod receiver_shape_tests;
 mod receiver_value;
-pub(in crate::analysis) use receiver_value::single_tuple_field_type;
+pub(in crate::analysis) use receiver_value::{ChangedRustFiles, single_tuple_field_type};
 pub(in crate::analysis::classify) use receiver_value::{
-    integer_max, is_receiver_cell, project_receiver_field, receiver_cell_value,
+    ReceiverSides, RecordType, integer_literal, integer_max, is_integer_type, is_receiver_cell,
+    project_receiver_field, receiver_cell_value,
 };
 mod selected_inherent_call;
 pub(in crate::analysis) use field_projection::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use selected_inherent_call::{
     SelectedInherentCall, selected_inherent_calls,
 };
+#[cfg(test)]
+mod rival_method_tests;
+mod type_name;
 
 use super::value_transfer::ExactInputs;
 use crate::analysis::facts::{CallFact, FunctionImplContext, FunctionSummary, RustIndex};
 use crate::analysis::syntax::unraw_identifier;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The configured hop bound for helper transfer. Exceeding it yields a
 /// typed limitation naming the chain's stop, never a silent drop.
@@ -347,11 +354,19 @@ pub(crate) fn ambiguous_helper_entry_called_by_tests_of<'a>(
     if tests_enter_uniqueness_stop(chain, index, stop_name, owner) {
         return Some(stop_name);
     }
+    // [`callee_is_unique`] for every caller at once: a shared method name can
+    // have thousands of callers, and each caller is itself one definition.
+    let mut definitions: BTreeMap<&str, usize> = BTreeMap::new();
+    for function in index.functions().iter() {
+        *definitions
+            .entry(unraw_identifier(&function.name))
+            .or_default() += 1;
+    }
     let callee_id = owner.map(|function| &function.id);
     let mut extras: Vec<&str> = direct_callers(stop_name, callee_id, index)
         .into_iter()
         .filter(|caller| {
-            !callee_is_unique(&caller.name, index)
+            definitions.get(unraw_identifier(&caller.name)) != Some(&1)
                 && tests_call_function(index, caller)
                 && caller_invokes_named_entry(caller, stop_name, index)
         })
@@ -379,7 +394,12 @@ fn tests_enter_uniqueness_stop(
 ) -> bool {
     match uniqueness_stop_hop(chain, stop_name) {
         Some(function) => {
-            tests_call_function(index, function) || tests_call_unresolved_name(index, stop_name)
+            // A bare call never runs an associated function (#21301).
+            tests_call_function(index, function)
+                || !matches!(
+                    function.item.container,
+                    crate::analysis::facts::FunctionContainer::Inherent { .. }
+                ) && tests_call_unresolved_name(index, stop_name)
         }
         // With no hop resolved, the stop is the chain's own root. When that
         // root is the changed owner, a call spelled through a sibling's own
@@ -751,6 +771,27 @@ fn prefix_introduces_fn_item(prefix: &str) -> bool {
     prefix.split_whitespace().next_back() == Some("fn")
 }
 
+/// Whether a recorded call text names `plain_name` only as the item it
+/// declares (`fn unit(&self) -> u64 {`): the index records a function's own
+/// header line with its calls. A one-line body that also calls the name
+/// (`fn unit(&self) -> u64 { self.0.unit() }`) is a call.
+fn is_only_the_item_header(text: &str, plain_name: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut header = false;
+    for (start, _) in masked.match_indices(plain_name) {
+        let before = &masked[..start];
+        if before.ends_with(is_word) || masked[start + plain_name.len()..].starts_with(is_word) {
+            continue;
+        }
+        if !prefix_introduces_fn_item(before.strip_suffix("r#").unwrap_or(before)) {
+            return false;
+        }
+        header = true;
+    }
+    header
+}
+
 fn named_entry_kind_from_prefix(prefix: &str) -> NamedEntryKind {
     let trimmed = prefix.trim_end();
     let Some(before_colon) = trimmed.strip_suffix("::") else {
@@ -1083,6 +1124,26 @@ fn receiver_ends_with_self(receiver: &str) -> bool {
 /// (`check(Parser::new(1), p.parse())`, where `p` is the actual
 /// receiver) never binds to an earlier constructed argument.
 fn constructed_receiver(receiver: &str) -> Option<MethodReceiver> {
+    let (head, _) = constructed_head(receiver)?;
+    let ty = head
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+        .next()
+        .unwrap_or("")
+        .split("::")
+        .next()
+        .unwrap_or("");
+    (!ty.is_empty()
+        && ty
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
+    .then(|| MethodReceiver::Constructed(ty.to_string()))
+}
+
+/// The text before the outermost trailing bracket group of `receiver`, and
+/// that group's closing bracket (`}` or `)`). `None` when the receiver does
+/// not end in a balanced group.
+fn constructed_head(receiver: &str) -> Option<(&str, char)> {
     let (open_char, close_char) = match receiver.as_bytes().last() {
         Some(b'}') => ('{', '}'),
         Some(b')') => ('(', ')'),
@@ -1105,20 +1166,107 @@ fn constructed_receiver(receiver: &str) -> Option<MethodReceiver> {
             }
         }
     }
-    let head = receiver[..start?].trim_end();
-    let ty = head
-        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
-        .next()
-        .unwrap_or("")
-        .split("::")
+    Some((receiver[..start?].trim_end(), close_char))
+}
+
+/// The impl type a receiver expression is literally a value of (#18010),
+/// for the same-name rival path where a wrong bind credits another type's
+/// method: a struct literal `P { .. }`, a tuple constructor `P(..)`, `Self`
+/// forms inside `impl P`, or `P::f(..)` only when `f` is the one inherent
+/// associated function of `P` declared to return `Self` or `P`. A path call
+/// whose return type is anything else (`P::into_q(..)` returns `Q`), a
+/// generic or turbofish head, a deeper path or a method-call head is not
+/// typed.
+fn literal_receiver_type(
+    receiver: &str,
+    caller: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<MethodReceiver> {
+    let (head, close) = constructed_head(receiver)?;
+    let token = head
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
         .next()
         .unwrap_or("");
-    (!ty.is_empty()
-        && ty
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
-    .then(|| MethodReceiver::Constructed(ty.to_string()))
+    if token.is_empty() || !head.ends_with(token) {
+        return None;
+    }
+    // `x.Name(..)`, `a::<T>(..)`, `&P { .. }`-like prefixes that are not the
+    // token itself are not a bare constructor path.
+    if head[..head.len() - token.len()].ends_with('.') {
+        return None;
+    }
+    // A generic parameter named like a workspace type (`fn top<P: Maker>`)
+    // is not that type: `P { .. }` or `P::make(..)` there is unknown. Nor is a
+    // name an alias, import or binding may give another meaning.
+    let resolve = |name: &str| -> Option<String> {
+        if name == "Self" {
+            impl_self_type(caller)
+        } else if crate::analysis::test_grip_evidence::generic_parameter_may_shadow(
+            caller, name, index,
+        ) || type_name::type_name_may_be_ambiguous(name, index)
+            || type_name::caller_may_rebind_type_name(
+                caller,
+                name,
+                close == ')' && !token.contains("::"),
+                index,
+            )
+        {
+            None
+        } else {
+            Some(name.to_string())
+        }
+    };
+    let upper = |name: &str| name.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+    let segments: Vec<&str> = token.split("::").collect();
+    match segments.as_slice() {
+        [name] if upper(name) && is_identifier(name) => {
+            // `P(..)` is a tuple constructor only when no workspace function
+            // shares the name: a `non_snake_case` `fn P(..) -> Q` returns
+            // another type, so the call does not type the receiver.
+            if close == ')'
+                && index
+                    .functions()
+                    .iter()
+                    .any(|candidate| candidate.name == *name)
+            {
+                return None;
+            }
+            resolve(name).map(MethodReceiver::Constructed)
+        }
+        [name, function] if close == ')' && upper(name) && is_identifier(function) => {
+            let ty = resolve(name)?;
+            // Read once per constructor: a workspace may call it thousands of
+            // times.
+            index
+                .call_identity_memos
+                .memo_flag(format!("constructs_own_type:{ty}::{function}"), || {
+                    constructs_own_type(&ty, function, index)
+                })
+                .then_some(MethodReceiver::Constructed(ty))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `ty::function` is the one inherent, plain associated function of
+/// that name on `ty` and is declared to return `Self` or `ty`.
+fn constructs_own_type(ty: &str, function: &str, index: &RustIndex) -> bool {
+    let mut defined = index.functions().iter().filter(|candidate| {
+        candidate.name == function && impl_self_type(candidate).as_deref() == Some(ty)
+    });
+    let (Some(definition), None) = (defined.next(), defined.next()) else {
+        return false;
+    };
+    let inherent = matches!(
+        &definition.item.container,
+        crate::analysis::facts::FunctionContainer::Inherent { .. }
+    );
+    let Some(returned) = super::owner_pin::declared_return_type(&definition.body) else {
+        return false;
+    };
+    let before_fn = definition.body.split("fn ").next().unwrap_or("");
+    let plain = !before_fn.split_whitespace().any(|word| word == "async");
+    inherent && !definition.item.has_self_param && plain && (returned == "Self" || returned == ty)
 }
 
 /// The receiver of a rustfmt-chained method call whose line starts with
@@ -1131,6 +1279,15 @@ fn own_line_method_site(
     caller: &FunctionSummary,
     call: &crate::analysis::facts::CallFact,
     callee_name: &str,
+) -> Option<(usize, MethodReceiver)> {
+    own_line_method_site_with(caller, call, callee_name, &constructed_receiver)
+}
+
+fn own_line_method_site_with(
+    caller: &FunctionSummary,
+    call: &crate::analysis::facts::CallFact,
+    callee_name: &str,
+    typer: &dyn Fn(&str) -> Option<MethodReceiver>,
 ) -> Option<(usize, MethodReceiver)> {
     let masked = crate::analysis::extract::mask_comments_and_strings(&call.text);
     let dot = masked.find(&format!(".{callee_name}("))?;
@@ -1145,13 +1302,21 @@ fn own_line_method_site(
     }
     let before = lines[..index].join("\n");
     let receiver = crate::analysis::extract::mask_comments_and_strings(&before);
-    let constructed = constructed_receiver(receiver.trim_end())?;
+    let constructed = typer(receiver.trim_end())?;
     Some((paren, constructed))
 }
 
 /// The receiver of the first `.<callee>(` occurrence in `text`, with the
 /// byte index of its argument-list paren.
 fn method_call_site(text: &str, callee_name: &str) -> Option<(usize, MethodReceiver)> {
+    method_call_site_with(text, callee_name, &constructed_receiver)
+}
+
+fn method_call_site_with(
+    text: &str,
+    callee_name: &str,
+    typer: &dyn Fn(&str) -> Option<MethodReceiver>,
+) -> Option<(usize, MethodReceiver)> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let needle = format!(".{callee_name}(");
     let mut search = 0usize;
@@ -1162,7 +1327,7 @@ fn method_call_site(text: &str, callee_name: &str) -> Option<(usize, MethodRecei
         if receiver_ends_with_self(receiver) {
             return Some((paren, MethodReceiver::SelfReceiver));
         }
-        if let Some(constructed) = constructed_receiver(receiver) {
+        if let Some(constructed) = typer(receiver) {
             return Some((paren, constructed));
         }
         search = dot + 1;
@@ -1203,10 +1368,24 @@ pub(crate) fn call_sites(
     callee_name: &str,
     index: &RustIndex,
 ) -> Option<Vec<(String, Vec<String>)>> {
+    call_sites_for(caller, callee_name, None, index)
+}
+
+/// [`call_sites`] for a callee the resolver already identified (#18010):
+/// `exact` is the one function among same-named rivals the chain climbs
+/// from, and only a method call whose receiver binds to its impl type is a
+/// site. Without `exact`, the unique callee is the first function of the
+/// name and a direct free-call site binds too.
+fn call_sites_for(
+    caller: &FunctionSummary,
+    callee_name: &str,
+    exact: Option<&FunctionSummary>,
+    index: &RustIndex,
+) -> Option<Vec<(String, Vec<String>)>> {
     let mut sites = Vec::new();
     // The unique callee the chain resolver already admitted by name;
     // a method callee additionally needs impl identity at the site.
-    let callee = chain_lookup_callee(callee_name, index);
+    let callee = exact.or_else(|| chain_lookup_callee(callee_name, index));
     for call in &caller.calls {
         if call.name != callee_name {
             continue;
@@ -1215,7 +1394,7 @@ pub(crate) fn call_sites(
         // path-qualified invocation (`internal::inner(..)`) is recorded
         // under the bare callee name, and name identity is not callee
         // identity. Only a direct free-function call site may bind.
-        if is_direct_call_site(&call.text, callee_name) {
+        if exact.is_none() && is_direct_call_site(&call.text, callee_name) {
             // #19913: a bare call may name a local closure or binding, not the
             // workspace function the chain resolves by name alone.
             if local_binding_shadows(
@@ -1243,8 +1422,7 @@ pub(crate) fn call_sites(
         // on a value constructed from the callee's type, binds by impl
         // identity. Any other receiver stays unbound (fail closed).
         let Some(callee) = callee else { continue };
-        let Some((paren, receiver)) = method_call_site(&call.text, callee_name)
-            .or_else(|| own_line_method_site(caller, call, callee_name))
+        let Some((paren, receiver)) = rival_aware_site(caller, call, callee_name, exact, index)
         else {
             continue;
         };
@@ -1265,6 +1443,25 @@ pub(crate) fn call_sites(
         sites.push((call.text.to_string(), arguments));
     }
     (!sites.is_empty()).then_some(sites)
+}
+
+/// The method-call site of `call`: for a resolved same-name rival callee
+/// (`exact`), only a receiver literally of its type counts
+/// ([`literal_receiver_type`]); otherwise the established loose reading.
+fn rival_aware_site(
+    caller: &FunctionSummary,
+    call: &crate::analysis::facts::CallFact,
+    callee_name: &str,
+    exact: Option<&FunctionSummary>,
+    index: &RustIndex,
+) -> Option<(usize, MethodReceiver)> {
+    if exact.is_none() {
+        return method_call_site(&call.text, callee_name)
+            .or_else(|| own_line_method_site(caller, call, callee_name));
+    }
+    let typer = |receiver: &str| literal_receiver_type(receiver, caller, index);
+    method_call_site_with(&call.text, callee_name, &typer)
+        .or_else(|| own_line_method_site_with(caller, call, callee_name, &typer))
 }
 
 /// Byte index of the `(` that opens a direct free-function call of
@@ -1460,6 +1657,32 @@ pub(crate) fn resolve_chain(
     resolve_chain_typed(callee_name, None, index, workspace_complete, visited)
 }
 
+/// #21287: whether an index narrowed to packages answers for a callee the way
+/// a whole one does: it holds the package of every function of the name, and
+/// no file it left out declares the name or the type.
+fn package_scope_settles(callee_name: &str, callee_type: Option<&str>, index: &RustIndex) -> bool {
+    let Some(scope) = index
+        .package_scope
+        .as_deref()
+        .filter(|_| LinkReading::follows_added_links())
+    else {
+        return false;
+    };
+    let mut named = index
+        .functions()
+        .iter()
+        .filter(|function| unraw_identifier(&function.name) == unraw_identifier(callee_name))
+        .peekable();
+    let settles = named.peek().is_some()
+        && named.all(|function| scope.holds_package_of(&function.file))
+        && !scope.may_declare(callee_name)
+        && !callee_type.is_some_and(|ty| scope.may_declare(ty));
+    if settles {
+        LinkReading::note_added_link();
+    }
+    settles
+}
+
 /// [`resolve_chain`] for a callee that may be one of several same-named
 /// functions (#19010). `callee_type` is the impl type of the inherent method
 /// the chain resolved to; with it, a name shared by other types' methods is
@@ -1476,7 +1699,7 @@ fn resolve_chain_typed(
         hops: Vec::new(),
         stop_above: Some(edge),
     };
-    if !workspace_complete {
+    if !workspace_complete && !package_scope_settles(callee_name, callee_type, index) {
         return stopped(
             "helper chain requires a workspace-complete index (the analysis mode indexed a subset)"
                 .to_string(),
@@ -1576,6 +1799,178 @@ fn resolve_chain_typed(
     )
 }
 
+/// [`resolve_chain`] for a callee known as one function, not only a name
+/// (#18010). A name the resolver admits resolves exactly as
+/// [`resolve_chain`]; see [`or_rival_method_chain`] for one it does not.
+pub(crate) fn resolve_chain_for(
+    callee: &FunctionSummary,
+    index: &RustIndex,
+    workspace_complete: bool,
+    visited: &[String],
+) -> HelperChain {
+    or_rival_method_chain(
+        resolve_chain(&callee.name, index, workspace_complete, visited),
+        callee,
+        index,
+        workspace_complete,
+        visited,
+    )
+}
+
+/// `chain` as resolved, unless it stopped at `callee` itself because other
+/// functions share its name (#18010). An inherent method that shares its name
+/// with another type's method then climbs through the callers whose receiver
+/// is that type (`self.unit()` inside `impl P`, a constructed
+/// `P { .. }.go()`), see [`resolve_rival_method_chain`]; anything else, or
+/// any caller it cannot type, keeps the recorded stop. A chain the by-type
+/// climb of [`resolve_chain_typed`] did resolve is never replaced.
+fn or_rival_method_chain(
+    chain: HelperChain,
+    callee: &FunctionSummary,
+    index: &RustIndex,
+    workspace_complete: bool,
+    visited: &[String],
+) -> HelperChain {
+    if !workspace_complete || !chain.hops.is_empty() || callee_is_unique(&callee.name, index) {
+        return chain;
+    }
+    resolve_rival_method_chain(callee, index, workspace_complete, visited).unwrap_or(chain)
+}
+
+/// The bare impl type of `callee` when it is a plain-`self` inherent method
+/// whose `(name, impl type)` pair names exactly one indexed function, so a
+/// receiver of that type cannot mean another definition.
+fn rival_method_type(callee: &FunctionSummary, index: &RustIndex) -> Option<String> {
+    use crate::analysis::facts::FunctionContainer;
+    let FunctionContainer::Inherent { self_ty } = &callee.item.container else {
+        return None;
+    };
+    if !callee.item.has_self_param || !is_identifier(self_ty) {
+        return None;
+    }
+    let first = super::activation::signature_parameter_texts(callee)
+        .into_iter()
+        .next()?;
+    if !is_plain_self_receiver(&first) {
+        return None;
+    }
+    let callee_type = impl_self_type(callee)?;
+    let same_pair = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.name == callee.name
+                && impl_self_type(function).as_deref() == Some(callee_type.as_str())
+        })
+        .count();
+    // `impl P` below a `type P = Q;` is an impl of `Q`.
+    (same_pair == 1
+        && !type_name::type_name_may_be_ambiguous(&callee_type, index)
+        && !type_name::trait_method_may_take_the_call(&callee_type, &callee.name, index))
+    .then_some(callee_type)
+}
+
+/// The chain above an inherent method that other types' methods share a
+/// name with (#18010), or `None` when that is not established and the
+/// uniqueness stop must stand.
+///
+/// Identity is the impl type, never the bare name (#5352): a caller binds
+/// only through a `self` receiver inside `impl T` or a value constructed
+/// from `T`. A call that binds to another same-named type's method belongs
+/// to that rival and is not a caller. A production function whose call of
+/// the name has a receiver ripr cannot type is another possible caller, so
+/// the chain declines. Exactly one binding caller is followed, and its own
+/// edge is resolved the same way, so each hop is one function.
+fn resolve_rival_method_chain(
+    callee: &FunctionSummary,
+    index: &RustIndex,
+    workspace_complete: bool,
+    visited: &[String],
+) -> Option<HelperChain> {
+    let callee_type = rival_method_type(callee, index)?;
+    let callee_name = callee.name.as_str();
+    if visited.len() >= MAX_HELPER_HOPS || visited.iter().any(|name| name == callee_name) {
+        return None;
+    }
+    let rival_types: BTreeSet<String> = index
+        .functions()
+        .iter()
+        .filter(|rival| rival.name == callee_name && rival.id != callee.id)
+        .filter_map(impl_self_type)
+        .collect();
+    let mut bound: Option<&FunctionSummary> = None;
+    // A same-named method that forwards here is a caller too (#19605); only
+    // the callee's own recursion is left out.
+    let plain_name = unraw_identifier(callee_name);
+    for caller in direct_callers(callee_name, Some(&callee.id), index) {
+        // A test is never a hop of the chain, whatever its receiver is.
+        if caller.source_role.is_evidence_role() {
+            continue;
+        }
+        let mut binds = false;
+        for call in caller
+            .calls
+            .iter()
+            .filter(|call| unraw_identifier(&call.name) == plain_name)
+            .filter(|call| !is_only_the_item_header(&call.text, plain_name))
+        {
+            let receiver = rival_aware_site(caller, call, callee_name, Some(callee), index)
+                .map(|(_, receiver)| receiver);
+            let receiver = receiver?;
+            if receiver_binds_to_type(caller, &receiver, &callee_type) {
+                binds = true;
+                continue;
+            }
+            if !rival_types
+                .iter()
+                .any(|rival_type| receiver_binds_to_type(caller, &receiver, rival_type))
+            {
+                return None;
+            }
+        }
+        // A second binding caller declines, whatever the callers after it do.
+        if binds && bound.replace(caller).is_some() {
+            return None;
+        }
+    }
+    let caller = bound?;
+    let sites = call_sites_for(caller, callee_name, Some(callee), index)?;
+    let multi_site = sites.len() > 1
+        || sites
+            .first()
+            .is_some_and(|(text, _)| direct_call_count(text, callee_name) > 1);
+    let crosses_package = super::related_tests::package_prefix(&caller.file)
+        .zip(super::related_tests::package_prefix(&callee.file))
+        .is_some_and(|(caller_package, callee_package)| caller_package != callee_package);
+    if multi_site || crosses_package {
+        return None;
+    }
+    let (call_text, arguments) = sites[0].clone();
+    let hop = HelperHop {
+        caller: caller.clone(),
+        call_text,
+        arguments,
+        receiver: None,
+        through_macro: false,
+        multi_site: false,
+        module_qualified: false,
+        crate_qualifier: None,
+        transparent_macros_rebound: transparent_macro_name_rebound(&caller.body, index),
+        verified_macro_roots: audited_macro_roots::verified_macro_roots(caller, index),
+        diverging_handlers: diverging_handlers(caller, callee_name, index),
+    };
+    let mut chain = extend_chain(hop, callee_name, index, workspace_complete, visited);
+    // Nothing above `caller` resolved and its name is shared too: the stop is
+    // the uniqueness refusal it would be without the typed readings, so the
+    // abstention that asks which shared name a test enters (#7080) still
+    // sees it.
+    if chain.hops.len() == 1 && chain.stop_above.is_some() && !callee_is_unique(&caller.name, index)
+    {
+        chain.stop_above = Some(uniqueness_stop_edge(&caller.name));
+    }
+    Some(chain)
+}
+
 /// How many direct calls of `callee_name` one recorded call text holds: a
 /// whole-word name followed by `(` or a turbofish `::<` (#14918). Over-counting (a nested
 /// `f(f(x))`) only makes the hop reach-only, which binds less.
@@ -1603,6 +1998,26 @@ fn direct_call_count(text: &str, callee_name: &str) -> usize {
 /// callee with more direct callers declines as before.
 const MAX_MULTI_CALLER_BINDINGS: usize = 8;
 
+/// The chain with hops whose lowest caller comes first in the source, made
+/// reach-only at that caller.
+fn first_bound_chain(chains: &[&HelperChain]) -> Option<HelperChain> {
+    let mut chain = chains
+        .iter()
+        .filter(|chain| !chain.hops.is_empty())
+        .min_by_key(|chain| {
+            chain
+                .hops
+                .first()
+                .map(|hop| (hop.caller.file.clone(), hop.caller.start_line))
+        })
+        .map(|chain| (*chain).clone())?;
+    let lowest = chain.hops.first_mut()?;
+    lowest.multi_site = true;
+    lowest.arguments = Vec::new();
+    lowest.receiver = None;
+    Some(chain)
+}
+
 /// A callee with more than one direct caller (#9329). The chain binds per
 /// resolvable caller: each caller is resolved on its own, and the chain is
 /// the one caller a test actually reaches. A caller no test reaches
@@ -1610,10 +2025,11 @@ const MAX_MULTI_CALLER_BINDINGS: usize = 8;
 /// `to_string_as` neither binds nor blocks.
 ///
 /// Fail closed: the chain declines, with the multi-caller edge named, when
-/// no caller is reached, when two callers are both reached (the tests'
-/// call path to the callee is ambiguous), or when the callee has more than
-/// [`MAX_MULTI_CALLER_BINDINGS`] callers. A reached caller whose hop does
-/// not bind carries its own stop edge instead of a chain.
+/// no caller is reached, or when the callee has more than
+/// [`MAX_MULTI_CALLER_BINDINGS`] callers. Two callers that are both reached
+/// carry reach only (#21668): which one a test enters through decides a value.
+/// One reached caller whose hop does not bind carries its own stop edge instead
+/// of a chain.
 fn resolve_multi_caller(
     callee_name: &str,
     callee_type: Option<&str>,
@@ -1633,6 +2049,7 @@ fn resolve_multi_caller(
         return declined("");
     }
     let mut reached: Vec<(HelperChain, bool)> = Vec::new();
+    let mut production_only = true;
     for caller in callers {
         let chain = chain_through_caller(
             caller,
@@ -1664,6 +2081,8 @@ fn resolve_multi_caller(
         // own, so it counts as reached (a test is never a hop).
         let is_test = caller.source_role.registers_executable_test();
         if is_test || tests_call_any(index, &entries) {
+            production_only &=
+                caller.source_role == crate::analysis::facts::FunctionSourceRole::Production;
             reached.push((chain, is_test));
         }
     }
@@ -1710,11 +2129,95 @@ fn resolve_multi_caller(
             }
         }
     }
+    // #21668 (glob-match): tests enter one private function through two public
+    // ones. A test that runs either caller runs the callee, whatever each call
+    // passes, so the first production caller stands with its hop reach only.
+    // Higher up such a hop would unbind the single calls below it (#14918),
+    // a test that calls the callee itself has a relation of its own, and a
+    // reached test helper declines as before.
+    //
+    // #21212 (url): one of the reached callers may have no hop of its own, for
+    // example because it writes `Host::<Cow<str>>::parse_cow(..)`. The owner
+    // runs through the others either way, so the first of them stands.
+    if visited.is_empty()
+        && reached.len() > 1
+        && production_only
+        && (reached.iter().all(|(chain, _)| !chain.hops.is_empty())
+            || LinkReading::follows_added_links())
+    {
+        LinkReading::note_added_link();
+        let chains: Vec<&HelperChain> = reached.iter().map(|(chain, _)| chain).collect();
+        if let Some(chain) = first_bound_chain(&chains) {
+            return chain;
+        }
+    }
     let mut reached: Vec<HelperChain> = reached.into_iter().map(|(chain, _)| chain).collect();
     match reached.len() {
         0 => declined("; no related test reaches any of them"),
         1 => reached.remove(0),
         _ => declined("; related tests reach more than one of them"),
+    }
+}
+
+/// Which links from a test through callers to the owner a classification reads.
+///
+/// #21212 follows calls that were not followed: a caller that spells or builds
+/// the owner's type, an entry read by its type's name,
+/// a test written by a macro, a test file with an unrelated crate import, and
+/// an index narrowed to the changed packages. Those links show that a test may
+/// run the owner; the settled ones are the links without them. A type read from
+/// the parent file (#21297) is not among them: it settles which function a
+/// direct call runs, in every reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::analysis) enum LinkReading {
+    All,
+    Settled,
+    /// All links, for a finding whose credit would rest on a name.
+    AllWithoutCredit,
+}
+
+thread_local! {
+    static LINK_READING: std::cell::Cell<LinkReading> =
+        const { std::cell::Cell::new(LinkReading::All) };
+    static ADDED_LINK_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl LinkReading {
+    pub(in crate::analysis) fn current() -> Self {
+        LINK_READING.with(std::cell::Cell::get)
+    }
+
+    /// Whether the links that #21212 added are read.
+    pub(in crate::analysis) fn follows_added_links() -> bool {
+        Self::current() != Self::Settled
+    }
+
+    /// Records that the running classification took a link that #21212 added.
+    pub(in crate::analysis) fn note_added_link() {
+        ADDED_LINK_READ.with(|read| read.set(true));
+    }
+
+    /// Whether the running classification took such a link.
+    pub(in crate::analysis) fn added_link_was_read() -> bool {
+        ADDED_LINK_READ.with(std::cell::Cell::get)
+    }
+
+    /// Runs `read` on these links, and gives the thread back as it was. A
+    /// classification always sets its own: a thread that waits inside one may
+    /// take up another.
+    pub(in crate::analysis) fn within<T>(self, read: impl FnOnce() -> T) -> T {
+        struct Restore(LinkReading, bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                LINK_READING.with(|links| links.set(self.0));
+                ADDED_LINK_READ.with(|read| read.set(self.1));
+            }
+        }
+        let _restore = Restore(
+            LINK_READING.with(|links| links.replace(self)),
+            ADDED_LINK_READ.with(|read| read.replace(false)),
+        );
+        read()
     }
 }
 
@@ -1733,13 +2236,13 @@ thread_local! {
         const { std::cell::Cell::new(PrivateEntryRule { enabled: true, fired: false }) };
 }
 
-/// [`resolve_chain`] that also reports whether the private-entry rule
+/// [`resolve_chain_for`] that also reports whether the private-entry rule
 /// (#15932) changed which caller a test reaches. The rule may let a chain
 /// progress to a real relation; when none results, the caller re-reads the
 /// chain with [`resolve_chain_without_private_rule`] so the finding is
 /// exactly the reading the rule-free walk gives.
 pub(crate) fn resolve_chain_noting_private_rule(
-    callee_name: &str,
+    callee: &FunctionSummary,
     index: &RustIndex,
     workspace_complete: bool,
 ) -> (HelperChain, bool) {
@@ -1750,15 +2253,15 @@ pub(crate) fn resolve_chain_noting_private_rule(
             fired: false,
         });
     });
-    let chain = resolve_chain(callee_name, index, workspace_complete, &[]);
+    let chain = resolve_chain_for(callee, index, workspace_complete, &[]);
     let fired = PRIVATE_ENTRY_RULE.with(|rule| rule.get().fired);
     PRIVATE_ENTRY_RULE.with(|rule| rule.set(before));
     (chain, fired)
 }
 
-/// [`resolve_chain`] with the private-entry rule off.
+/// [`resolve_chain_for`] with the private-entry rule off.
 pub(crate) fn resolve_chain_without_private_rule(
-    callee_name: &str,
+    callee: &FunctionSummary,
     index: &RustIndex,
     workspace_complete: bool,
 ) -> HelperChain {
@@ -1769,7 +2272,7 @@ pub(crate) fn resolve_chain_without_private_rule(
             fired: false,
         });
     });
-    let chain = resolve_chain(callee_name, index, workspace_complete, &[]);
+    let chain = resolve_chain_for(callee, index, workspace_complete, &[]);
     PRIVATE_ENTRY_RULE.with(|rule| rule.set(before));
     chain
 }
@@ -1848,6 +2351,8 @@ fn chain_through_caller(
         hops: Vec::new(),
         stop_above: Some(edge),
     };
+    let as_plain_calls = without_turbofish(caller, callee_name);
+    let caller = as_plain_calls.as_ref().unwrap_or(caller);
     // #19010: a callee whose name other types' methods share binds only
     // through a receiver declared as exactly its own type. The free-call,
     // qualified and `self.` routes below read the callee by name alone, so a
@@ -1856,6 +2361,7 @@ fn chain_through_caller(
         if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
             .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
             .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
+            .or_else(|| typed_call_hop::typed_call_hop(caller, callee_name, callee_type, index))
         {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
@@ -1871,6 +2377,7 @@ fn chain_through_caller(
         if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
             .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
             .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
+            .or_else(|| typed_call_hop::typed_call_hop(caller, callee_name, callee_type, index))
         {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
@@ -1957,6 +2464,71 @@ fn chain_through_caller(
         diverging_handlers: diverging_handlers(caller, callee_name, index),
     };
     extend_chain(hop, callee_name, index, workspace_complete, visited)
+}
+
+/// `caller` with `callee::<u8>(x)` read as `callee(x)` (#21668), or `None`
+/// where it holds no such call. The types that a call names choose no other
+/// function, so the hop is the one that the plain call makes.
+fn without_turbofish(caller: &FunctionSummary, callee_name: &str) -> Option<FunctionSummary> {
+    let body = plain_calls(&caller.body, callee_name)?;
+    let mut plain = caller.clone();
+    plain.body = crate::analysis::facts::SourceText::owned(body);
+    for call in &mut plain.calls {
+        if call.name == callee_name
+            && let Some(text) = plain_calls(&call.text, callee_name)
+        {
+            call.text = text.as_str().into();
+        }
+    }
+    Some(plain)
+}
+
+/// `text` without the type arguments, on one line, of each call of `name`.
+fn plain_calls(text: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}::<");
+    if !text.contains(&needle) {
+        return None;
+    }
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut plain = String::new();
+    let mut kept = 0usize;
+    for (at, _) in masked.match_indices(&needle) {
+        let open = at + needle.len() - 1;
+        if at < kept || masked[..at].chars().next_back().is_some_and(is_word) {
+            continue;
+        }
+        let Some(close) = closing_angle(&masked, open) else {
+            continue;
+        };
+        if !masked[close + 1..].starts_with('(') {
+            continue;
+        }
+        plain.push_str(text.get(kept..at + name.len())?);
+        kept = close + 1;
+    }
+    plain.push_str(text.get(kept..)?);
+    (kept > 0).then_some(plain)
+}
+
+/// Where the `<` at `open` closes, on its own line. A block, which may compare
+/// with `>`, and the arrow of a function type give no answer.
+fn closing_angle(masked: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, character) in masked.char_indices().skip_while(|(at, _)| *at < open) {
+        match character {
+            '<' => depth += 1,
+            '>' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            '{' | '-' | '\n' => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether `caller` and the one function named `callee_name` are items of two
@@ -2113,7 +2685,10 @@ pub(crate) fn test_calls_method_entry(
     use crate::analysis::facts::FunctionContainer;
     chain.hops.iter().enumerate().any(|(at, hop)| {
         let entry = &hop.caller;
-        matches!(entry.item.container, FunctionContainer::Inherent { .. })
+        // Cheapest first: most tests of a workspace never call the name, and
+        // the checks between here and the call itself read signatures.
+        test.calls.iter().any(|call| call.name == entry.name)
+            && matches!(entry.item.container, FunctionContainer::Inherent { .. })
             && !entry.source_role.is_evidence_role()
             && chain.hops[..=at]
                 .iter()
@@ -2355,44 +2930,64 @@ fn ufcs_first_argument(masked: &str, open: usize) -> Option<&str> {
     None
 }
 
-/// #17810: the tuple field `field` (a bare index such as `0`) each receiver of
-/// `entry` on the call line `line` was constructed with, read through the one
-/// receiver-value authority ([`receiver_cell_value`]).
+/// The receiver of the one `.<entry>(` call on `line`, and the text of that
+/// call's arguments (#17810, #20375).
 ///
-/// Whole-line fail closed: `None` unless every `.<entry>(` on the line has a
-/// receiver the test built as the entry's own impl type
-/// ([`receivers_are_entry_type`]) AND a constructor shape the authority reads
-/// exactly (`Type(<int>)`, or `Type::ctor(<int>)` for a unique `const fn`
-/// whose whole body is `Type(<product of its parameters>)`). A receiver that
-/// is a binding, a field, a chained call or an unreadable constructor refuses
-/// the line, so one readable call never vouches for an unreadable sibling.
-pub(in crate::analysis::classify) fn receiver_field_values_at_entry_calls(
+/// `None` unless the receiver is a value the test built as the entry's own impl
+/// type ([`receivers_are_entry_type`]). A receiver the test binds by one
+/// immutable `let` in its own block reads as the value it was bound to: with no
+/// `mut` and only plain integers read out of it, nothing can change it before
+/// the call. A `let` that holds a `&mut` borrow can, so it is not read.
+pub(in crate::analysis::classify) fn entry_receiver_and_arguments(
     index: &RustIndex,
     test: &crate::analysis::facts::TestSummary,
     entry: &FunctionSummary,
     line: &str,
-    field: &str,
-    binding: &dyn Fn(&str) -> Option<String>,
-) -> Option<Vec<String>> {
+    let_bound: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, Vec<String>)> {
     if !receivers_are_entry_type(index, test, entry, line) {
         return None;
     }
     let masked = crate::analysis::extract::mask_comments_and_strings(line);
     let needle = format!(".{}(", entry.name);
-    let mut values = Vec::new();
-    for (dot, _) in masked.match_indices(&needle) {
-        let receiver = receiver_expression(&masked, dot)?;
-        // #19131: `receivers_are_entry_type` above established each receiver's
-        // type through the owner-pin reader, in this test's file.
-        let cell = receiver_value::receiver_cell_value_typed_in(
-            &receiver,
-            index,
-            binding,
-            Some(&test.file),
-        )?;
-        values.push(project_receiver_field(&cell, field)?);
+    let mut dots = masked.match_indices(&needle).map(|(dot, _)| dot);
+    let dot = dots.next()?;
+    if dots.next().is_some() || masked.len() != line.len() {
+        return None;
     }
-    (!values.is_empty()).then_some(values)
+    let receiver = receiver_expression(&masked, dot)?;
+    // The masked text blanks string literals; the raw text keeps them.
+    let end = masked[..dot].trim_end().len();
+    let receiver = line.get(end - receiver.len()..end)?;
+    let arguments = split_call_arguments_text(line.get(dot + 1..)?, &entry.name)?;
+    let receiver = if is_identifier(receiver) {
+        let_bound(receiver).filter(|bound| {
+            let compact: String = bound.split_whitespace().collect();
+            !compact.contains("&mut") && !compact.contains("&raw")
+        })?
+    } else {
+        receiver.to_string()
+    };
+    Some((receiver, arguments))
+}
+
+/// The tuple field `field` (a bare index such as `0`) that `receiver` was
+/// constructed with, read through the one receiver-value authority
+/// ([`receiver_cell_value`]): `Type(<int>)`, or `Type::ctor(<int>)` for a
+/// unique `const fn` whose whole body is `Type(<product of its parameters>)`.
+///
+/// #19131: [`entry_receiver_and_arguments`] established the receiver's type
+/// through the owner-pin reader, in this test's file.
+pub(in crate::analysis::classify) fn receiver_tuple_field(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    receiver: &str,
+    field: &str,
+    binding: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let cell =
+        receiver_value::receiver_cell_value_typed_in(receiver, index, binding, Some(&test.file))?;
+    project_receiver_field(&cell, field)
 }
 
 /// The receiver expression ending at the `.` at `dot`: an identifier, or a
@@ -2623,22 +3218,28 @@ fn extend_chain(
     let HelperChain {
         mut hops,
         stop_above,
-    } = if caller_is_its_names_chain_definition(caller, index) {
-        resolve_chain_typed(
-            &caller.name,
-            chain_callee_type(caller, index),
-            index,
-            workspace_complete,
-            &next_visited,
-        )
-    } else {
-        // The name is admitted for another definition; this caller keeps the
-        // uniqueness stop it had before that admission.
-        HelperChain {
-            hops: Vec::new(),
-            stop_above: Some(uniqueness_stop_edge(&caller.name)),
-        }
-    };
+    } = or_rival_method_chain(
+        if caller_is_its_names_chain_definition(caller, index) {
+            resolve_chain_typed(
+                &caller.name,
+                chain_callee_type(caller, index),
+                index,
+                workspace_complete,
+                &next_visited,
+            )
+        } else {
+            // The name is admitted for another definition; this caller keeps the
+            // uniqueness stop it had before that admission.
+            HelperChain {
+                hops: Vec::new(),
+                stop_above: Some(uniqueness_stop_edge(&caller.name)),
+            }
+        },
+        caller,
+        index,
+        workspace_complete,
+        &next_visited,
+    );
     // #18342: nothing spells a `Display`/`Debug` `fmt`, so the name-based
     // chain stops at it. The one production function that formats the
     // impl's type in the same file is the edge above it, carried as reach
@@ -2995,7 +3596,12 @@ fn test_call_is_shadowed_with(
     call_line: usize,
     own_package_crates: &BTreeSet<String>,
 ) -> bool {
-    if !callee_is_unique_cached(callee, index) {
+    if !callee_is_unique_cached(callee, index)
+        || index
+            .package_scope
+            .as_deref()
+            .is_some_and(|scope| scope.may_declare(callee))
+    {
         return true;
     }
     test_call_is_shadowed_ignoring_uniqueness(index, test, callee, call_line, own_package_crates)
@@ -3010,6 +3616,34 @@ fn test_call_is_shadowed_ignoring_uniqueness(
     test: &crate::analysis::facts::TestSummary,
     callee: &str,
     call_line: usize,
+    own_package_crates: &BTreeSet<String>,
+) -> bool {
+    test_file_imports_foreign_callee(index, test, callee, own_package_crates)
+        || test_body_shadows_name(index, test, callee, call_line)
+}
+
+/// [`test_call_is_shadowed_for_entry`] without the reading of local bindings:
+/// `entry`'s name is ambiguous in the workspace, or the test's file imports
+/// it from elsewhere. For a caller that reads the bindings itself by lexical
+/// scope (`let version = version(..)`, #5334).
+pub(crate) fn entry_name_is_rivalled_or_imported(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    entry: &FunctionSummary,
+) -> bool {
+    !callee_is_unique_cached(&entry.name, index)
+        || test_file_imports_foreign_callee(
+            index,
+            test,
+            &entry.name,
+            &own_package_library_names(index, test, entry),
+        )
+}
+
+fn test_file_imports_foreign_callee(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    callee: &str,
     own_package_crates: &BTreeSet<String>,
 ) -> bool {
     let files = index.files();
@@ -3030,10 +3664,7 @@ fn test_call_is_shadowed_ignoring_uniqueness(
                 .collect(),
         )
     };
-    if source_imports_foreign_entry_among(source, callee, &crate_names) {
-        return true;
-    }
-    test_body_shadows_name(index, test, callee, call_line)
+    source_imports_foreign_entry_among(source, callee, &crate_names)
 }
 
 /// Whether a test-local closure, nested fn or binding named `name` is in
@@ -4845,6 +5476,26 @@ fn transparent_macro_name_rebound_for(
     if !caller_body.contains('!') {
         return false;
     }
+    // The scan below reads the body only through `names`, and re-parses every
+    // candidate file, so each (names, crate) pair is answered once per index.
+    // Without this, one check parsed the workspace again for every hop of
+    // every finding's chain (#13577).
+    let scope = mates
+        .as_ref()
+        .map_or_else(|| "every file".to_string(), |mates| mates.memo_key());
+    let key = format!("macro-rebound:{}:{scope}", names.join(","));
+    index.call_identity_memos.workspace_import_fact(&key, || {
+        transparent_macro_name_rebound_uncached(&names, index, &in_scope)
+    })
+}
+
+/// [`transparent_macro_name_rebound_for`]'s scan: whether a file `in_scope`
+/// binds one of `names`.
+fn transparent_macro_name_rebound_uncached(
+    names: &[&str],
+    index: &RustIndex,
+    in_scope: &dyn Fn(&std::path::Path) -> bool,
+) -> bool {
     let sites = |file: &crate::analysis::facts::FileData,
                  path: &std::path::Path,
                  requested: &[&str],
@@ -4877,8 +5528,8 @@ fn transparent_macro_name_rebound_for(
     let bound_anywhere = std::cell::OnceCell::new();
     index.files().iter().any(|(path, file)| {
         if !in_scope(path)
-            || !may_bind_any(&file, &names)
-            || sites(&file, path, &names, &names).is_empty()
+            || !may_bind_any(&file, names)
+            || sites(&file, path, names, names).is_empty()
         {
             return false;
         }
@@ -4896,7 +5547,7 @@ fn transparent_macro_name_rebound_for(
             .copied()
             .chain(extra.iter().copied().filter(|name| !bound.contains(*name)))
             .collect();
-        !sites(&file, path, &names, &context).is_empty()
+        !sites(&file, path, names, &context).is_empty()
     })
 }
 

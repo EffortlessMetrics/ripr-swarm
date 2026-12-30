@@ -4,7 +4,7 @@
 //! removed lines shows and what the user can still check (#17401: it read as
 //! "nothing to check" on a deletion-only diff), instead of "nothing to act on".
 
-use crate::domain::{ExposureClass, Finding, SourceCurrentness};
+use crate::domain::{ExposureClass, Finding, REMOVED_FUNCTION_STILL_CALLED, SourceCurrentness};
 
 /// The `State:` words for a run where nothing is selected and every omitted
 /// finding is a removed line. "no gap selected for repair" read as "nothing
@@ -31,6 +31,21 @@ pub(super) fn removal_only_safe_action_line(omitted: &[&Finding], rerun: &str) -
     if !is_removal_only(omitted) {
         return None;
     }
+    // #20827: a test that names a removed function no longer builds, so that
+    // is the thing to do, before any reading of the evidence.
+    let mut calls: Vec<String> = Vec::new();
+    for call in omitted.iter().filter_map(|finding| still_called(finding)) {
+        if !calls.contains(&call) {
+            calls.push(call);
+        }
+    }
+    if let Some(first) = calls.first() {
+        let more = match calls.len() - 1 {
+            0 => String::new(),
+            more => format!(" ({more} more removed function(s) listed with --format human-full)"),
+        };
+        return Some(format!("  Safe next action: {first}{more}\n"));
+    }
     Some(format!(
         "  Safe next action: the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the removed code: {}. Rerun with {rerun} human-full for the evidence on each removed line\n",
         removed_class_counts(omitted)
@@ -47,13 +62,16 @@ const REMOVED_ROW_LIMIT: usize = 3;
 /// "what was removed, and do tests appear to check it" without a rerun.
 /// `None` for any mix `removal_only_safe_action_line` also declines.
 ///
+/// The flag is true when the block names every removed line, so a second list
+/// of the same lines would add nothing (#20589).
+///
 /// The rows restate each finding's class in removal words. They add no
 /// verdict, select nothing for repair and claim no runtime outcome.
 pub(super) fn removal_only_rows(
     root: &std::path::Path,
     omitted: &[&Finding],
     rerun: &str,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     if !is_removal_only(omitted) {
         return None;
     }
@@ -79,7 +97,10 @@ pub(super) fn removal_only_rows(
             subject,
             // The same line can carry two findings; the kind tells them apart.
             super::super::evidence_lines::plain_probe_family(&finding.probe.family),
-            removed_class_words(&finding.class)
+            still_called(finding).map_or_else(
+                || removed_class_words(&finding.class).to_string(),
+                |call| format!("part of a removed function; {call}"),
+            )
         );
         if !rows.contains(&row) {
             rows.push(row);
@@ -96,7 +117,17 @@ pub(super) fn removal_only_rows(
             rows.len() - REMOVED_ROW_LIMIT
         ));
     }
-    Some(out)
+    Some((out, rows.len() <= REMOVED_ROW_LIMIT))
+}
+
+/// The sentence naming the test that still calls the function this removed
+/// line stood in, when the analysis found one.
+fn still_called(finding: &Finding) -> Option<String> {
+    finding
+        .missing
+        .iter()
+        .find(|missing| missing.contains(REMOVED_FUNCTION_STILL_CALLED))
+        .cloned()
 }
 
 /// What a class says about a removed line. The class was computed for the

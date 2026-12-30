@@ -31,7 +31,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         end_line: 4,
         owner_kind: None,
         decorators: decorators.iter().map(|name| (*name).to_string()).collect(),
-        imports,
+        imports: imports.into(),
         cli_receiver_names: Vec::new(),
         route_paths: Vec::new(),
         route_methods: Vec::new(),
@@ -46,10 +46,12 @@ pub(in crate::analysis::language::python) fn owner_with(
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
-        rival_definition_modules: Vec::new(),
+        rival_definition_modules: Default::default(),
         used_otherwise: false,
+        used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
+        same_class_dispatch: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
         opaque_decorator: None,
@@ -64,6 +66,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         class_facts: Default::default(),
         foreign_writes: Default::default(),
         version_conditional: false,
+        conditional: Default::default(),
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
@@ -590,7 +593,8 @@ fn pytest_collection_controls_keep_their_own_diagnosis() {
         ("pytest.collection(__test__ = False)", next),
     ] {
         // An absent diagnosis reads as "" and fails the cause prefix below.
-        let missing = super::collection_control_missing("test_price", control).unwrap_or_default();
+        let missing =
+            super::collection_control_missing("test_price", control, None).unwrap_or_default();
         assert!(missing.starts_with(cause), "{control}: {missing}");
         assert!(
             missing.contains("test_price") && missing.contains(detail),
@@ -599,7 +603,7 @@ fn pytest_collection_controls_keep_their_own_diagnosis() {
     }
     for decorator in ["pytest.mark.skip", "custom.wrapper", "pytest.collection"] {
         assert_eq!(
-            super::collection_control_missing("test_price", decorator),
+            super::collection_control_missing("test_price", decorator, None),
             None
         );
     }
@@ -638,6 +642,7 @@ fn unevaluated_approx_band_limit_names_pytests_default_rel_and_abs() -> Result<(
         owner,
         super::super::approx_band::PythonBandSource {
             text: owner_source,
+            old_text: None,
             sole_line_replacement: false,
         },
         &candidates,

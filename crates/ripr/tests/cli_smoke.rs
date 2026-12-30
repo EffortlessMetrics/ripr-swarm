@@ -39,6 +39,9 @@ mod artifact_mode_precedence;
 #[path = "cli_smoke/baseline_path_values.rs"]
 mod baseline_path_values;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/baseline_whole_check.rs"]
+mod baseline_whole_check;
+#[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/binary_alias_authority.rs"]
 mod binary_alias_authority;
 #[path = "../src/build_commit_record.rs"]
@@ -140,6 +143,9 @@ mod input_file_errors;
 mod javascript_awaited_roots;
 #[path = "cli_smoke/json_refusal_next_steps.rs"]
 mod json_refusal_next_steps;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/large_test_file_work.rs"]
+mod large_test_file_work;
 #[path = "cli_smoke/leftover_check_honesty.rs"]
 mod leftover_check_honesty;
 #[path = "cli_smoke/leftover_hints.rs"]
@@ -16994,6 +17000,84 @@ fn doctor_json_separates_detected_languages_from_enabled_languages() -> Result<(
     Ok(())
 }
 
+/// A nested package marker is enough for the doctor inventory, even when the
+/// web root owns detection and the user explicitly enabled only Rust.
+#[test]
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+fn doctor_lists_nested_python_without_enabling_or_probing_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    // Keep the checkout's ripr.toml out of the no-config control.
+    run_git(root, &["init"])?;
+    std::fs::write(root.join("tsconfig.json"), "{}")?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n",
+    )?;
+    let package = root.join("pyapp");
+    let vendor = root.join("node_modules").join("vendor_pkg");
+    std::fs::create_dir_all(&vendor)?;
+    std::fs::write(vendor.join("pyproject.toml"), "[project]\n")?;
+    let excluded = doctor_json_for(root)?;
+    if json_array(&excluded, "detected_languages")?
+        .iter()
+        .any(|row| row["language"] == "python")
+    {
+        return Err("a dependency's marker was counted as a Python project".into());
+    }
+
+    std::fs::create_dir_all(package.join("src"))?;
+    std::fs::write(package.join("pyproject.toml"), "[project]\n")?;
+    std::fs::write(package.join("src/calc.py"), "def calc(n): return n + 1\n")?;
+    let report = doctor_json_for(root)?;
+    let human = doctor_human_stdout(root)?;
+    let python = json_array(&report, "detected_languages")?
+        .iter()
+        .find(|row| row["language"] == "python");
+    let gap = json_array(&report, "preview_language_gaps")?
+        .iter()
+        .any(|row| row["config_entry"] == "python");
+    if python.and_then(|row| row["enabled"].as_bool()) != Some(false)
+        || !gap
+        || !human.lines().any(|line| {
+            line.starts_with("- Detected languages:")
+                && line.contains("python (preview) [not enabled]")
+        })
+        || !human
+            .lines()
+            .any(|line| line.starts_with("- Tip:") && line.contains("\"python\""))
+    {
+        return Err(format!(
+            "nested Python missing from the inventory or enable tip: {human}\n{report}"
+        )
+        .into());
+    }
+    if json_array(&report, "languages")?
+        .iter()
+        .any(|lang| lang == "python")
+        || json_array(&report, "runtime_probes")?
+            .iter()
+            .any(|row| row["language"] == "python")
+    {
+        return Err(format!(
+            "listing the package changed root enablement or runtime probes: {report}"
+        )
+        .into());
+    }
+    std::fs::remove_file(root.join("ripr.toml"))?;
+    let defaults = doctor_json_for(root)?;
+    if json_array(&defaults, "languages")?
+        .iter()
+        .any(|lang| lang == "python")
+    {
+        return Err(
+            format!("nested package auto-enabled Python at the web root: {defaults}").into(),
+        );
+    }
+    Ok(())
+}
+
 /// #5214 acceptance 6 / RIPR-SPEC-0007. A malformed `ripr.toml` must not leak
 /// its source excerpt into any newly typed field, and the document must not
 /// claim a configuration default it never verified.
@@ -32034,9 +32118,11 @@ fn check_clean_base_branch_with_parent_analyzes_last_commit_in_human_only() -> R
 
     // #20454: only the bare human check rescopes, so each `rerun with` hint
     // must carry the base itself. Follow every one as printed.
+    // One line may name two formats, each with its own flags.
     let reruns: Vec<Vec<&str>> = stdout
         .lines()
         .filter_map(|line| line.split_once("rerun with ").map(|(_, flags)| flags))
+        .flat_map(|flags| flags.split(" or "))
         .map(|flags| flags.split_whitespace().take(4).collect())
         .collect();
     for format in ["human-full", "json"] {
@@ -39285,6 +39371,7 @@ fn assert_input_limit_refusal(output: &Output, subject: &str) {
 /// A named device (`/dev/zero`) is refused before any read as not a regular
 /// file (#19227); a source that still streams hits the shared input limit.
 /// Either way the command ends with exit 2 instead of reading forever.
+#[cfg(unix)]
 fn assert_bounded_input_refusal(output: &Output, subject: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -39299,6 +39386,7 @@ fn assert_bounded_input_refusal(output: &Output, subject: &str) {
     );
 }
 
+#[cfg(unix)]
 const NOT_REGULAR_FILE_REFUSAL: &str = "is not a regular file (FIFO, device or socket)";
 
 /// #4480: `ripr check --diff /dev/zero` read forever. The real CLI `check`

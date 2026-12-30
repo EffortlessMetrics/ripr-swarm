@@ -27,7 +27,8 @@ mod scope;
 mod suppression;
 
 pub(crate) use config_scope::{
-    CONFIG_CHANGED_FILES, CONFIG_EXCLUDED_FILES, ReviewConfigScope, config_scope_warnings,
+    CONFIG_CHANGED_FILES, CONFIG_EXCLUDED_FILES, GITATTRIBUTES_EXCLUDED_FILES, ReviewConfigScope,
+    config_scope_warnings,
 };
 pub(crate) use scope::ReviewCommentsAnalysisScope;
 use scope::ReviewPlacement;
@@ -37,8 +38,8 @@ pub(crate) use suppression::{
 };
 
 pub(crate) use placement::{
-    displaced_seam_location, displaced_seam_prefix, normalize_path_text, placement_for,
-    placement_json,
+    displaced_seam_location, displaced_seam_prefix, is_test_like_path, normalize_path_text,
+    placement_for, placement_json,
 };
 pub(crate) use render::display_paths;
 
@@ -61,6 +62,9 @@ pub(crate) const PACKAGE_ROOT_RECOVERY: &str =
 pub(crate) const REVIEW_COMMENTS_SCHEMA_VERSION: &str = "0.1";
 pub(crate) const DEFAULT_REVIEW_MAX_INLINE_COMMENTS: usize = 3;
 pub(crate) const DEFAULT_REVIEW_MAX_SUMMARY_ITEMS: usize = 10;
+/// Owner functions listed in `unresolved_omitted_seams_by_owner`. Above this
+/// the key is left out.
+const MAX_UNRESOLVED_OMISSION_OWNERS: usize = 1000;
 
 // Closed selection-reason vocabulary (SPEC-0068). No free-text reason outside this set
 // may ship on the working-set selection path without amending the spec.
@@ -333,6 +337,15 @@ pub(crate) fn render_review_comments_json_for_subject(
     if selection.omitted_strongly_gripped > 0 {
         scope_json["strongly_gripped_omitted_seams"] = json!(selection.omitted_strongly_gripped);
     }
+    // #21190: which functions hold the other policy omissions, so baseline
+    // diff can resolve an absent entry in any other function. Left out when
+    // there are too many to list; baseline diff then resolves nothing.
+    let owners = &selection.omitted_unresolved_owners;
+    if !owners.is_empty() && owners.len() <= MAX_UNRESOLVED_OMISSION_OWNERS {
+        scope_json["unresolved_omitted_seams_by_owner"] = json!(owners);
+        scope_json["unresolved_omitted_new_owners"] =
+            json!(selection.omitted_unresolved_new_owners);
+    }
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,
         "tool": "ripr",
@@ -566,6 +579,16 @@ fn render_gap_record_review_comments_json_bound(
     ordered_suppressed.sort_by_key(|(slot, _)| *slot);
     suppressed.extend(ordered_suppressed.into_iter().map(|(_, item)| item));
 
+    let mut scope_json = analysis_scope_json(&analysis_scope);
+    let cap_omitted = suppressed
+        .iter()
+        .filter(|item| item.get("reason").and_then(Value::as_str) == Some("summary_cap"))
+        .count() as u64;
+    scope_json["cap_omitted_seams"] = json!(cap_omitted);
+    if cap_omitted > 0 {
+        scope_json["cap_omitted_seams_may_include_changed_lines"] = json!(true);
+    }
+
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,
         "tool": "ripr",
@@ -577,7 +600,7 @@ fn render_gap_record_review_comments_json_bound(
         "inputs": {
             "gap_ledger": gap_ledger_path
         },
-        "analysis_scope": analysis_scope_json(&analysis_scope),
+        "analysis_scope": scope_json,
         "rendering_limits": {
             "max_inline_comments": DEFAULT_REVIEW_MAX_INLINE_COMMENTS,
             "max_summary_items": DEFAULT_REVIEW_MAX_SUMMARY_ITEMS,

@@ -10,6 +10,7 @@ use super::callee_patch::callee_only_patch;
 use super::caplog_text::{PythonLogEvidence, substitute_caplog_aliases};
 use super::cli_subcommand::CliSubcommand;
 use super::collection_config::{COLLECT_IGNORE, UNEVALUATED_CONFTEST};
+use super::conditional_defs::ConditionalDefinition;
 use super::effect_alignment::ChangedEffect;
 use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
@@ -27,7 +28,7 @@ use super::related_tests::{
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
 use super::template_registration::is_template_registration_decorator;
-use super::unrelated_patch::unrelated_literal_patch;
+use super::unrelated_patch::{StoreReach, unrelated_literal_patch};
 use super::{
     PythonImport, PythonOracleShape, PythonOwner, PythonTest, expr_full_name,
     split_python_assignment,
@@ -52,11 +53,16 @@ pub(super) struct PythonStaticLimit {
 /// their own diagnosis so the detailed report can recommend checking discovery.
 /// The conftest ignore controls (`COLLECT_IGNORE`, `UNEVALUATED_CONFTEST`) keep
 /// their own wording at the call site and never reach this function.
-fn collection_control_missing(test: &str, control: &str) -> Option<String> {
+fn collection_control_missing(
+    test: &str,
+    control: &str,
+    verify_detail: Option<&str>,
+) -> Option<String> {
     control
         .strip_prefix("pytest.collection(")?
         .strip_suffix(')')?;
     let (cause, next) = PYTHON_PYTEST_COLLECTION_LIMIT;
+    let next = verify_detail.unwrap_or(next);
     let detail = format!("The collection control `{control}` applies to `{test}`. {next}");
     Some(format!("{cause} {detail}"))
 }
@@ -151,6 +157,47 @@ pub(super) fn module_object_rebind_limit(
         })
 }
 
+/// Whether `decorator` hands the owner back and the tests of the owner can be
+/// seen (#21932). A function that a table also hands out (`run("price", 3)`)
+/// may be tested in a way no related test shows, and so may a Celery task
+/// (`price.delay(3)`, #18099), so its limit stays unless a related test calls
+/// it and has a strong oracle for the change.
+///
+/// A line that is one string of a list handed to a call, such as a field name
+/// in Django's `update_fields=[...]`, keeps the limit too: whether the string
+/// matters is decided inside that call, and no assertion spells it.
+fn runs_as_written(
+    decorator: &str,
+    line: &str,
+    owner: &PythonOwner,
+    focus: &PythonAssertionFocus,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    owner.returned_by_decorators.iter().any(|returning| {
+        returning.name == decorator
+            && (!returning.stores
+                || !is_lone_string_item(line)
+                    && related_candidates.iter().any(|candidate| {
+                        candidate.relation.uses_oracle()
+                            && selected_assertion_is_strong(candidate.test, focus)
+                    }))
+    })
+}
+
+/// Whether a line holds one string item of a list or a call and nothing else
+/// (`'user_count',`).
+pub(super) fn is_lone_string_item(line: &str) -> bool {
+    let item = line.trim();
+    let Some(item) = item.strip_suffix(',') else {
+        return false;
+    };
+    ['"', '\''].into_iter().any(|quote| {
+        item.strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+            .is_some_and(|text| !text.contains(quote))
+    })
+}
+
 /// `focus` is the one the finding's rows are selected with (#5572): only the
 /// assertion a row selects can suppress a test-side limit, so a strong
 /// sibling-field or other-family assertion never hides one.
@@ -229,7 +276,7 @@ pub(super) fn static_limit_for_focused_change(
     if let Some(decorator) = owner.decorators.iter().find(|decorator| {
         !is_transparent_owner_decorator_for_owner(decorator, owner)
             && !is_forwarding_decorator(decorator, owner, owner_source)
-            && !owner.returned_by_decorators.contains(*decorator)
+            && !runs_as_written(decorator, trimmed, owner, focus, related_candidates)
             && !is_template_registration_decorator(decorator, owner, owner_source)
             && reached_subcommand_decorator.as_ref() != Some(*decorator)
             && (!read_property || decorator.as_str() != "property")
@@ -261,6 +308,7 @@ pub(super) fn static_limit_for_focused_change(
                 candidate.relation,
                 PythonRelationKind::ApiClientRouteCall
                     | PythonRelationKind::ApiClientRouteUnidentifiedApp
+                    | PythonRelationKind::DjangoViewRequest
             )
         })
     {
@@ -293,6 +341,28 @@ pub(super) fn static_limit_for_focused_change(
             ),
             missing: format!(
                 "Static limit `missing_import_graph`: related test `{}` calls the route of `{}` through a request client whose application the Python preview adapter does not resolve (a fixture it cannot read, a factory-built app, an app defined in the test or a router included elsewhere); it does not build an import graph through them. Build the client over the application the route is registered on, or inspect which application the test exercises.",
+                candidate.test.qualified_name, owner.qualified_name
+            ),
+        });
+    }
+    // A Django test client request runs the view (#22527), but what the
+    // response shows of the change is not read, so neither a gap nor a credit
+    // is claimed.
+    if !related_candidates
+        .iter()
+        .any(|candidate| candidate.relation.uses_oracle())
+        && let Some(candidate) = related_candidates
+            .iter()
+            .find(|candidate| candidate.relation == PythonRelationKind::DjangoViewRequest)
+    {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::MissingImportGraph,
+            evidence: format!(
+                "static_limit missing_import_graph: `{}` requests the URL of `{}`, and the response is not compared with the change",
+                candidate.test.qualified_name, owner.qualified_name
+            ),
+            missing: format!(
+                "Static limit `missing_import_graph`: related test `{}` requests a URL that leads to `{}` through Django's test client; the Python preview adapter does not read what the response shows of the changed line. Check that a request in this test reaches the changed line and that an assertion on the response, or on what the view stored, would fail if the line were wrong.",
                 candidate.test.qualified_name, owner.qualified_name
             ),
         });
@@ -375,7 +445,10 @@ pub(super) fn static_limit_for_focused_change(
                     }
                 )
             } else {
-                collection_control_missing(&test.qualified_name, decorator).unwrap_or_else(|| {
+                let verify_detail =
+                    super::test_activation::activation_control_verify_detail(test, decorator);
+                collection_control_missing(&test.qualified_name, decorator, verify_detail)
+                    .unwrap_or_else(|| {
                     format!(
                         "Static limit `test_activation_unresolved`: related test `{}` uses `{decorator}`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition.",
                         test.qualified_name
@@ -388,18 +461,47 @@ pub(super) fn static_limit_for_focused_change(
     // zero-argument stand-ins the edit cannot hide behind (`literal_patch`).
     let mut substituted_calls: Vec<String> = Vec::new();
     let mut mocked = false;
+    let mut stored = None;
+    // Read from the owner's file once, for every test and store (#21166).
+    let store_reach = std::cell::OnceCell::new();
+    let store_reach =
+        || store_reach.get_or_init(|| StoreReach::of(owner, owner_source, source.old_text));
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
         .filter(|candidate| {
             test_has_mocked_module(candidate.test)
                 || candidate.test.constant_rebinding.fixture_substitution
+                || !candidate
+                    .test
+                    .constant_rebinding
+                    .around_stores
+                    .indirect
+                    .is_empty()
         })
     {
         // The readings below cover the test's own body. A fixture that
         // substitutes is not in it, so the test keeps the limit (#20841).
-        if candidate.test.constant_rebinding.fixture_substitution {
+        let rebinding = &candidate.test.constant_rebinding;
+        let around = &rebinding.around_stores;
+        if rebinding.fixture_substitution {
+            if !store_reach().clears(candidate.test) {
+                mocked = true;
+                stored = stored.or(around.plain.first());
+                continue;
+            }
+        } else if let Some(store) = around
+            .indirect
+            .iter()
+            .find(|(_, store)| store_reach().may_meet(store, candidate.test))
+        {
             mocked = true;
+            stored = stored.or(Some(store));
+            continue;
+        }
+        if (rebinding.fixture_substitution || !around.indirect.is_empty())
+            && !test_has_mocked_module(candidate.test)
+        {
             continue;
         }
         match literal_patch_calls(
@@ -421,7 +523,12 @@ pub(super) fn static_limit_for_focused_change(
             ) => {}
             // A patch of a name the owner cannot reach substitutes
             // nothing the test pins for this owner (#9098).
-            None if unrelated_literal_patch(candidate.test, owner, owner_source) => {}
+            None if unrelated_literal_patch(
+                candidate.test,
+                owner,
+                owner_source,
+                source.old_text,
+            ) => {}
             None => mocked = true,
         }
     }
@@ -430,7 +537,14 @@ pub(super) fn static_limit_for_focused_change(
             kind: StaticLimitKind::MockedModule,
             evidence: "static_limit mocked_module: related test uses patch/mock/monkeypatch module syntax"
                 .to_string(),
-            missing: "Static limit `mocked_module`: a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics.".to_string(),
+            missing: match stored {
+                Some((file, store)) => format!(
+                    "Static limit `mocked_module`: `{}` replaces `{}` around a related Python test; the preview adapter does not establish that the changed code never reaches it.",
+                    store.site(file),
+                    store.target
+                ),
+                None => "Static limit `mocked_module`: a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics.".to_string(),
+            },
         });
     }
     if related_candidates_have_property_based_test_limit(related_candidates, focus) {
@@ -717,6 +831,112 @@ pub(super) fn is_generated_state_machine_limit(limit: &PythonStaticLimit) -> boo
         && limit.evidence.contains(GENERATED_MACHINE_EVIDENCE_MARKER)
 }
 
+/// A method that a later statement of its class body always replaces (#21803).
+/// The caller asks only for a finding an assertion would credit: that call ran
+/// the later version.
+pub(super) fn replaced_method_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
+    owner
+        .class_facts
+        .replaced_in_class
+        .then(|| PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!(
+                "static_limit unsupported_syntax: a later statement of the class body replaces `{}`",
+                owner.qualified_name
+            ),
+            missing: format!(
+                "Static limit `unsupported_syntax`: a later statement of the class body binds the name of `{}` again, so a call by that name runs the later version. Check that a test runs the changed one.",
+                owner.qualified_name
+            ),
+        })
+}
+
+/// A method that another branch of the class body also defines (#21803). A
+/// related test reaches the name, not necessarily the changed definition.
+pub(super) fn other_branch_method_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
+    owner
+        .class_facts
+        .other_branch_defines
+        .then(|| PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!(
+                "static_limit unsupported_syntax: another branch of the class body also defines `{}`",
+                owner.qualified_name
+            ),
+            missing: format!(
+                "Static limit `unsupported_syntax`: another branch of the class body also defines `{}`, and the preview adapter does not decide which definition the tests run. Check that a test runs the changed one.",
+                owner.qualified_name
+            ),
+        })
+}
+
+/// A method whose `def` the class body may skip, credited by an assertion that
+/// a missing method or a fallback that raises would not fail (#21803): the
+/// call sits in a `try`, the test asks `hasattr` first, or something outside
+/// the class body may supply the name.
+pub(super) fn skipped_method_limit(
+    owner: &PythonOwner,
+    credited: Option<&CreditedAssertion>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    let credited = credited.filter(|_| owner.class_facts.definition_may_be_skipped)?;
+    if owner.class_facts.another_source_may_supply {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!(
+                "static_limit unsupported_syntax: the class body may skip `{}`, and a base class or an outside assignment may supply it",
+                owner.qualified_name
+            ),
+            missing: format!(
+                "Static limit `unsupported_syntax`: `{}` is defined in one branch of the class body, and when that branch does not run a base class, `__getattr__`, a class decorator or a later assignment may supply the method. Check that the test runs the changed one.",
+                owner.qualified_name
+            ),
+        });
+    }
+    related_candidates
+        .iter()
+        .map(|candidate| candidate.test)
+        .find(|test| test.name == credited.test_name && test.file == credited.test_file)
+        .filter(|test| tolerates_a_failed_call(&test.body_text, &credited.text))
+        .map(|test| PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!(
+                "static_limit unsupported_syntax: the class body may skip `{}`, and test `{}` may pass without it",
+                owner.qualified_name, test.name
+            ),
+            missing: format!(
+                "Static limit `unsupported_syntax`: `{}` is defined in one branch of the class body, and test `{}` may also pass when that branch does not run. Check that the test runs the changed method.",
+                owner.qualified_name, test.name
+            ),
+        })
+}
+
+/// Whether the lines up to `assertion` can absorb an exception or skip the
+/// call: a `try`, `suppress(...)` or `hasattr(...)`, or a `raises(...)` block
+/// around the assertion.
+fn tolerates_a_failed_call(body: &str, assertion: &str) -> bool {
+    let first = assertion.lines().next().unwrap_or_default().trim();
+    let lines: Vec<&str> = body.lines().collect();
+    let end = lines
+        .iter()
+        .position(|line| !first.is_empty() && line.contains(first))
+        .unwrap_or(lines.len());
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let mut enclosing = lines.get(end).map_or(usize::MAX, |line| indent(line));
+    lines.iter().take(end).rev().any(|line| {
+        let text = line.trim();
+        if text.is_empty() {
+            return false;
+        }
+        let opens = indent(line) < enclosing;
+        enclosing = enclosing.min(indent(line));
+        text.starts_with("try:")
+            || text.contains("suppress(")
+            || text.contains("hasattr(")
+            || (opens && (text.contains("raises(") || text.contains("assertRaises")))
+    })
+}
+
 /// An owner with no related test that a registered Hypothesis state machine's
 /// class calls (`TestCounter = CounterMachine.TestCase`, #10761). pytest
 /// collects that generated test and it runs the machine's rules, which ripr
@@ -798,6 +1018,9 @@ struct Literal {
     in_field: bool,
     /// Open braces of that field (a dict or set literal nests).
     field_depth: usize,
+    /// Byte offset of this literal's opening quote in the prefix, so a later
+    /// same-quote in a field can reuse the opening pairing rule (#20753).
+    open_at: usize,
 }
 
 /// What one step of the prefix scanner did.
@@ -880,6 +1103,15 @@ fn prefix_step(
     let bytes = prefix.as_bytes();
     let at = *index;
     let byte = bytes[at];
+    // A later quote can make an already-entered single-line f-string's
+    // pairing rule hide: the 3.12 same-quote nest (#9230), a closer that a
+    // fresh opening-quote query would refuse (`f"{'{'}{x}"`, #14195), or the
+    // f-string's own quote nested inside another string. `{x}` fields are
+    // not quotes, so the issue's long f-string still pays this once, at its
+    // closer (#20753).
+    if (byte == b'\'' || byte == b'"') && stack_single_line_fstring_is_ambiguous(prefix, stack) {
+        return PrefixStep::HidesRest;
+    }
     let in_code = stack.last().is_none_or(|literal| literal.in_field);
     if in_code {
         if byte == b'#' {
@@ -894,19 +1126,16 @@ fn prefix_step(
             // A single-line f-string whose quote pairing cannot be followed
             // (3.12 same-quote nesting in a field, a newline in a field)
             // hides what follows: a miss, never an invented call (#9230).
+            // An incomplete prefix that is not yet ambiguous still enters
+            // the literal: later `{x}` fields of `f"{x}{x}..."` are settled
+            // one character at a time instead of re-scanning the opening
+            // quote on every growing prefix (#20753).
             if !triple && formatted {
                 let mut chars = prefix[at..].chars();
-                let mut ran_out = false;
-                let ambiguous = single_line_fstring_is_ambiguous(std::iter::from_fn(|| {
-                    let next = chars.next();
-                    ran_out |= next.is_none();
-                    next
-                }));
+                let ambiguous =
+                    single_line_fstring_is_ambiguous(std::iter::from_fn(|| chars.next()));
                 if ambiguous {
                     return PrefixStep::HidesRest;
-                }
-                if settled_only && ran_out {
-                    return PrefixStep::LeansOnEnd;
                 }
             }
             stack.push(Literal {
@@ -915,6 +1144,7 @@ fn prefix_step(
                 formatted,
                 in_field: false,
                 field_depth: 0,
+                open_at: at,
             });
             *index += if triple { 3 } else { 1 };
             return PrefixStep::Advanced;
@@ -1012,6 +1242,26 @@ fn ends_with_f_prefix(before: &str) -> bool {
             ),
             (None, Some('f')) | (Some('r'), Some('f')) | (Some('f'), Some('r'))
         )
+}
+
+/// The opening pairing rule for any single-line f-string still on `stack`.
+/// A later quote is hidden when a fresh query of this prefix would have
+/// refused that f-string at its opening quote.
+fn stack_single_line_fstring_is_ambiguous(prefix: &str, stack: &[Literal]) -> bool {
+    stack.iter().any(|literal| {
+        literal.formatted && !literal.triple && prefix_fstring_is_ambiguous(prefix, literal.open_at)
+    })
+}
+
+/// The opening pairing rule for the single-line f-string that starts at
+/// `open_at` in `prefix`. Used when a later step would hide the rest so a
+/// resumed scan matches a fresh query of the same prefix.
+fn prefix_fstring_is_ambiguous(prefix: &str, open_at: usize) -> bool {
+    let Some(rest) = prefix.get(open_at..) else {
+        return true;
+    };
+    let mut chars = rest.chars();
+    single_line_fstring_is_ambiguous(std::iter::from_fn(|| chars.next()))
 }
 
 /// Whether the single-line f-string literal that starts at the first character
@@ -2389,6 +2639,75 @@ pub(super) fn cross_module_reach_limit(
     {
         return None;
     }
+    let shown = named_callers(helper_callers)?;
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::MissingImportGraph,
+        evidence: format!(
+            "static_limit missing_import_graph: related tests reach `{}` only through callers in other modules ({shown})",
+            owner.name
+        ),
+        missing: format!(
+            "Static limit `missing_import_graph`: related tests reach `{}` only through functions of other modules that import it ({shown}); the Python preview adapter does not evaluate values across the module boundary, so it does not grade this edit as a gap.",
+            owner.name
+        ),
+    })
+}
+
+/// A related test reaches `owner` only by calling one of its callers, none
+/// calls it, and ripr does not evaluate what that caller does with the result
+/// (#21313). On real pull requests such lines were mostly caught by the
+/// project's tests, so the edit is not graded as a gap: the finding names the
+/// caller and says ripr cannot tell, in the words the other languages use.
+///
+/// A test beside it that relates by name only says nothing about the reach.
+/// Tests that never run, or that all replace the owner with a stand-in, keep
+/// their own findings. A set reached only from other modules is
+/// [`cross_module_reach_limit`].
+pub(super) fn reached_through_caller_limit(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    helper_callers: &[HelperOwnerCallCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    let shown = named_callers(helper_callers)?;
+    // A route handler or another module's caller alone keeps its own finding.
+    let some_caller_test_runs = related_candidates.iter().any(|candidate| {
+        candidate.relation == PythonRelationKind::HelperOwnerCall
+            && super::test_activation::never_runs(candidate.test).is_none()
+    });
+    if !some_caller_test_runs {
+        return None;
+    }
+    let running = helper_callers
+        .iter()
+        .find(|helper| super::test_activation::never_runs(helper.candidate.test).is_none())?;
+    if super::callee_patch::owner_patched_by_every_test(owner, related_candidates) {
+        return None;
+    }
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+        evidence: format!(
+            "static_limit python_transitive_reach_unresolved: related tests reach `{}` only through its callers ({shown})",
+            owner.name
+        ),
+        missing: format!(
+            "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but `{}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `{}` directly in a test with an exact-value assertion.",
+            owner.name,
+            running
+                .candidate
+                .test
+                .file
+                .display()
+                .to_string()
+                .replace('\\', "/"),
+            running.caller,
+            owner.name
+        ),
+    })
+}
+
+/// The callers the related tests call, at most three by name; `None` when
+/// there is none.
+fn named_callers(helper_callers: &[HelperOwnerCallCandidate<'_>]) -> Option<String> {
     let mut callers: Vec<&str> = helper_callers
         .iter()
         .map(|helper| helper.caller.as_str())
@@ -2401,23 +2720,11 @@ pub(super) fn cross_module_reach_limit(
         .map(|caller| format!("`{caller}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    let more = callers.len().saturating_sub(3);
-    let shown = if more == 0 {
-        shown
-    } else {
-        format!("{shown} and {more} more")
-    };
-    Some(PythonStaticLimit {
-        kind: StaticLimitKind::MissingImportGraph,
-        evidence: format!(
-            "static_limit missing_import_graph: related tests reach `{}` only through callers in other modules ({shown})",
-            owner.name
-        ),
-        missing: format!(
-            "Static limit `missing_import_graph`: related tests reach `{}` only through functions of other modules that import it ({shown}); the Python preview adapter does not evaluate values across the module boundary, so it does not grade this edit as a gap.",
-            owner.name
-        ),
-    })
+    match callers.len().saturating_sub(3) {
+        _ if callers.is_empty() => None,
+        0 => Some(shown),
+        more => Some(format!("{shown} and {more} more")),
+    }
 }
 
 /// Whether `limit` is the caller-walk `python_transitive_reach_unresolved`
@@ -2593,6 +2900,28 @@ pub(super) fn caller_chain_cut_limit(
         missing: format!(
             "Static limit `python_transitive_reach_unresolved`: ripr related no test to `{}` or to any caller it followed, but its chain of callers goes further than ripr follows ({MAX_HELPER_CALLER_DEPTH} calls deep, {MAX_HELPER_CALLERS} callers); a test may reach it through a caller past that bound, so ripr does not read this edit as having no test path.",
             owner.name
+        ),
+    })
+}
+
+/// A definition a module-level `if` or `try` binds, where ripr cannot show it
+/// is the one that runs (#20409). No test evidence is graded against it.
+pub(super) fn conditional_definition_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
+    let reason = match &owner.conditional {
+        ConditionalDefinition::Unestablished { name } => format!(
+            "which definition of `{name}` runs is not established (another binding, a runtime condition or a rebind can replace it)"
+        ),
+        ConditionalDefinition::MayBeMissing { name } => format!(
+            "`{name}` is defined only when its module-level `if` or `try` runs that far, and no test that would credit the edit is shown to fail when `{name}` is missing"
+        ),
+        _ => return None,
+    };
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::UnsupportedSyntax,
+        evidence: format!("static_limit unsupported_syntax: {reason}"),
+        missing: format!(
+            "Static limit `unsupported_syntax`: the changed line is in `{}`, and {reason}, so ripr does not grade a test against this edit.",
+            owner.qualified_name
         ),
     })
 }

@@ -250,6 +250,12 @@ ripr_get_repair_card    → one item's bounded repair card, read-only
 ripr_list_repair_attempts → durable attempt discovery, before or after refresh
 ```
 
+Read one document per listed item (#21275): `ripr_get_repair_card` when the list
+says `repair_packet_ready: true`, otherwise `ripr_get_gap`. A card or a repair
+start for any other item is refused. When no item is ready, work by hand: where
+no existing test would fail if the line were wrong, add one exact test, run it,
+refresh once, and stop.
+
 Status and list calls never return the full evidence graph; read one item at
 a time through the tool or the resource.
 
@@ -449,7 +455,15 @@ authority, then commits the completed snapshot into the session. Like
 `ripr check`, an omitted `source` reads saved staged and unstaged tracked
 edits when any exist and committed input otherwise; untracked files are
 outside either way. The initialize/discover instructions, refresh tool
-description, and MCP help disclose this before invocation.
+description, and MCP help disclose this before invocation. One case is named
+apart: a working-tree refresh reads test files from disk, so a test in an
+untracked file can close a gap. `scope.untracked_edits.remedy` on the refresh
+and a `limitations` line on `ripr_list_gaps` then name the file, say its tests
+may count although Git does not hold them, and say to `git add` it before
+committing, because a committed refresh will not see it. When a finding
+matched more related tests than it keeps, the answers say that a test in an
+untracked file may count, and name the files. A committed refresh never
+carries these sentences.
 `ripr check --committed` and `source: "committed"` select committed input;
 `ripr check --worktree --format json` and `source: "worktree"` select staged
 and unstaged tracked edits (RIPR-SPEC-0211, #7357, #13096: repair cards and readiness only with an
@@ -471,13 +485,41 @@ seam's evidence files plus, for every item, its own file and fix-site file.
 Seam evidence paths are compared in their native spelling; rendered item and
 fix-site paths drop a leading `./` and decode stable path text, so on Unix a
 literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)
-and only on Windows is it a separator. A ready Rust item whose own file, or an
+and only on Windows is it a separator.
+
+Python, TypeScript and JavaScript items run the same check on the gap,
+limitation and prepare reads (#20432). The checked files are the item's own
+file, its fix-site file and its related test files, compared as raw bytes with
+what the language adapter read during the refresh, whether or not the workspace
+holds any Rust source. Other inputs to the analysis (for example
+`conftest.py`, helper modules, `package.json` or a runner config) are not
+re-read, and neither is a change that only moves `HEAD` without changing a
+checked file: run `ripr_refresh` after such a change.
+
+An item with a file that no read compares is served, and its gap document says
+`source_currentness: "not_checked"`, never `candidate_current`.
+The files looked at are the item's own file, the existing file its fix site
+names and its related test files, except that the Rust related tests of an item
+in a Rust file are not looked at here. A file has nothing to
+compare with when a committed refresh found it different on disk from the
+`HEAD` content it analyzed (or it changed during that refresh), and for a Rust
+item when the snapshot bound no Rust custody (for example a committed refresh
+with any uncommitted or untracked Rust source or test file, related to the item
+or not; no file of a Rust item is compared then). For a Python, TypeScript or
+JavaScript item the other files are still compared and can still refuse.
+`not_checked` is an MCP read-time value: it only ever replaces
+`candidate_current`, so a gap document carries `candidate_current`,
+`not_checked`, `base_deleted`, `moved_or_renamed` or `unresolved_subject`.
+`ripr_get_top_limitation` and `ripr_prepare_repair` name the first such file in
+`limitations`: commit your edits and run `ripr_refresh`,
+or refresh with `source: "worktree"`, to compare it.
+
+A ready Rust item whose own file, or an
 existing test its fix site names, has no captured digest (an absolute or
 `..` path, or an unavailable capture) is refused with `stale_snapshot`,
 `data.custody: "not_verifiable"` and a recovery that does not promise
-`ripr_refresh` will clear it. Non-Rust items and a proposed new test file with
-no captured digest are not custody-checked; a ready packet says so in
-`limitations`. A committed refresh whose findings and checkout Rust files were not
+`ripr_refresh` will clear it. A proposed new test file with no captured digest
+is not custody-checked; a ready packet says so in `limitations`. A committed refresh whose findings and checkout Rust files were not
 shown to agree (a consumed file edited, staged, deleted or changed during the
 refresh, or any uncommitted or untracked Rust source or test file, including
 one outside the diff) likewise withholds repair cards (`incomplete_inventory`)
@@ -1050,7 +1092,9 @@ The same applies to a seam whose inline test target has uncommitted changes:
 the shared repair gate refuses it (`seam_gate_refused`), `ripr_get_repair_card`
 refuses with `incomplete_inventory` naming the file instead of reporting
 `readiness.repair_ready` true, and `ripr_prepare_repair`'s `next` is
-`commit_then_refresh` (commit or stash that file, then refresh). An item whose
+`commit_then_refresh` (commit or stash that file, then refresh). Both also name
+the route that needs no commit: read the item's evidence and write the test by
+hand (#21275). An item whose
 `probe:` finding id names no seam is resolved once more by its readable gap id,
 the identity `ripr repair` and the card accept (#15307).
 

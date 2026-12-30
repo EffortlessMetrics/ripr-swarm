@@ -303,11 +303,19 @@ fn agent_brief_diff_under_a_file_is_plain_words() -> Result<(), String> {
         .to_string();
     let output = run_ripr(&["agent", "brief", "--root", &root, "--diff", &diff, "--json"]);
     let stderr = stderr_of(&output);
+    // A path through a regular file is `ENOTDIR` on Unix and `ERROR_PATH_NOT_FOUND`
+    // on Windows, which reads as `NotFound`. The reader words each failure the way
+    // the host reports it (#9851), never as a raw errno (#19665).
+    let reason = if cfg!(windows) {
+        "not found"
+    } else {
+        "Not a directory"
+    };
     assert!(
         stderr.contains("failed to read agent brief --diff file ")
-            && stderr.contains(
-                "change.patch: Not a directory; pass the path of an existing unified diff file"
-            ),
+            && stderr.contains(&format!(
+                "change.patch: {reason}; pass the path of an existing unified diff file"
+            )),
         "{stderr}"
     );
     assert_plain(&stderr);

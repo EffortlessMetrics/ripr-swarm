@@ -2460,8 +2460,8 @@ fn logical_connective_names_the_inputs_that_split_and_from_or() -> Result<(), St
         stub.text
     );
 
-    // A chain keeps the plain description: which connective changed is not
-    // recoverable from its text.
+    // #22540: a chain does not say which part changed, but inputs that only
+    // satisfy the whole of it can do so through another part.
     const CHAIN: &str = "pub fn can_ship(a: bool, b: bool, c: bool) -> bool {
     a && b && c
 }
@@ -2475,12 +2475,73 @@ fn logical_connective_names_the_inputs_that_split_and_from_or() -> Result<(), St
     )?;
     let stub = rust_test_stub(&seam, None, CHAIN, None).map_err(|r| r.reason().to_string())?;
     assert!(
-        stub.text.contains("choose `a` so that a && b && c"),
+        stub.text.contains(
+            "choose `a` so that only the changed part of the `&&` condition decides: every other part is true (a false one hides the change)"
+        ),
         "{}",
         stub.text
     );
     assert!(!stub.text.contains("exactly one of"), "{}", stub.text);
+    assert!(!stub.text.contains("so that a && b && c"), "{}", stub.text);
     Ok(())
+}
+
+/// #22540: a stub an earlier ripr wrote names the whole chain. `--write`
+/// keeps it instead of adding a second test beside it.
+#[test]
+fn a_written_stub_that_names_the_whole_chain_is_kept() -> Result<(), String> {
+    const CHAIN: &str = "pub fn can_ship(a: bool, b: bool, c: bool) -> bool {
+    a || b || c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        CHAIN,
+        "a || b || c",
+        SeamKind::PredicateBoundary,
+        boundary("a || b || c"),
+    )?;
+    let first = rust_test_stub(&seam, None, CHAIN, None).map_err(|r| r.reason().to_string())?;
+    let now = "only the changed part of the `||` condition decides: every other part is false (a true one hides the change)";
+    let previous = first.text.replace(now, "a || b || c");
+    assert_ne!(previous, first.text, "the stub must carry the chain prompt");
+    let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
+        return Err("expected inline placement".to_string());
+    };
+    for earlier in std::iter::once(previous.clone()).chain(
+        PREVIOUS_PREDICATE_CHANGE_HINTS
+            .iter()
+            .map(|hint| previous.replace(PREDICATE_CHANGE_HINT, hint)),
+    ) {
+        let (head, tail) = CHAIN
+            .split_at_checked(offset)
+            .ok_or("invalid placement offset")?;
+        let source = format!("{head}{earlier}{tail}");
+        let second =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert!(second.already_present, "{earlier}");
+    }
+    Ok(())
+}
+
+/// #22540: a condition written over several lines is quoted without its
+/// comments; a `//` inside a string is no comment.
+#[test]
+fn quoted_code_leaves_its_comments_out() {
+    assert_eq!(
+        one_line("a\n    // only for files\n    || b /* why */ > 1"),
+        "a || b > 1"
+    );
+    assert_eq!(one_line("if a // x\n && b"), "if a && b");
+    assert_eq!(
+        one_line("url == \"https://x\"\n && b"),
+        "url == \"https://x\" && b"
+    );
 }
 
 #[test]
@@ -2701,25 +2762,43 @@ pub fn f(n: &str, d: &str, cfg: &Cfg, limit: &str, bound: &str, k: &str) -> usiz
     Ok(())
 }
 
+/// #21565: with a parameter `x`, `C { x: base }` names the field and
+/// `"depth"` a word; a raw parameter is read without its prefix.
 #[test]
-fn names_input_needs_a_whole_identifier_that_is_not_a_field() {
-    assert!(names_input("k <= bound", "k"));
-    assert!(names_input("k <= bound", "bound"));
-    assert!(names_input("self.tokens == n", "n"));
-    assert!(names_input("x.len() > 3", "x"));
-    assert!(names_input("(a+b)>c", "b"));
-    assert!(!names_input("k <= bound", "n"));
-    assert!(!names_input("k <= bound", "d"));
-    assert!(!names_input("k <= bound", "boun"));
-    assert!(!names_input("cfg.limit > 3", "limit"));
-    assert!(!names_input("limit_max > 3", "limit"));
-    assert!(!names_input("k <= bound", ""));
-    assert!(names_input("cfg.limit > limit", "limit"));
-    assert!(names_input("(0..n).contains(&k)", "n"));
-    assert!(names_input("(0..=n).contains(&k)", "n"));
-    assert!(!names_input("a.n > 3", "n"));
-    assert!(names_input("größe > 3", "größe"));
-    assert!(!names_input("größe > 3", "gr"));
+fn boundary_condition_follows_the_parsed_expression() -> Result<(), String> {
+    const SOURCE: &str = "#[derive(PartialEq, PartialOrd)]
+pub struct C {
+    pub x: usize,
+}
+
+pub fn f(x: &str, depth: &str, r#val: &str, base: &str) -> usize {
+    if (C { x: base.len() }) > (C { x: val.len() + \"depth\".len() }) { x.len() + depth.len() } else { 0 }
+}
+";
+    const COMPARISON: &str = "(C { x: base.len() }) > (C { x: val.len() + \"depth\".len() })";
+    let seam = seam_at(
+        "src/lib.rs",
+        SOURCE,
+        COMPARISON,
+        SeamKind::PredicateBoundary,
+        boundary(COMPARISON),
+    )?;
+    let stub = rust_test_stub(&seam, None, SOURCE, None).map_err(|r| r.reason().to_string())?;
+    for (input, read) in [
+        ("base", true),
+        ("r#val", true),
+        ("x", false),
+        ("depth", false),
+    ] {
+        let plain = format!("ripr: choose `{input}`");
+        let fill_in = stub
+            .fill_ins
+            .iter()
+            .find(|fill_in| fill_in.starts_with(&plain))
+            .ok_or_else(|| format!("no `{input}` in {:?}", stub.fill_ins))?;
+        assert_eq!(fill_in != &plain, read, "{fill_in}");
+    }
+    Ok(())
 }
 
 #[test]
