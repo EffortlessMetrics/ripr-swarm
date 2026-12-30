@@ -205,7 +205,7 @@ fn default_mode_blocks_on_a_gap_the_cap_cuts() -> Result<(), String> {
     assert_eq!(scope["cap_omitted_seams_itemized"], 4, "{scope}");
     assert_eq!(scope["cap_omitted_seams_not_itemized"], 0, "{scope}");
     // The review summary must not present a seam the gate judges as silenced.
-    let summary = std::fs::read_to_string(fixture.0.join("target/ripr/review/comments.md"))
+    let summary = std::fs::read_to_string(fixture.0.join("repo/target/ripr/review/comments.md"))
         .map_err(|error| format!("read comments.md: {error}"))?;
     let judged_lines = summary
         .lines()
