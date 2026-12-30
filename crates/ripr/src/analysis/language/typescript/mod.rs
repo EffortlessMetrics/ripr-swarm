@@ -183,6 +183,7 @@ mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
 mod exported_class_members;
+mod extend_plugin_reach;
 #[cfg(test)]
 mod fact_prefetch_tests;
 #[cfg(test)]
@@ -194,6 +195,7 @@ mod focused_registration;
 mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
+mod generator_yield_forward;
 mod getter_query_guard;
 mod guard_decided_guard;
 #[cfg(test)]
@@ -264,6 +266,8 @@ mod omitted_default_flow;
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
 mod one_line_guard_throw;
+#[cfg(test)]
+mod owners_import_sharing_tests;
 mod prototype_write_guard;
 mod rtl_screen_query;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
@@ -360,6 +364,7 @@ mod ternary_arm_guard;
 #[cfg(test)]
 mod tests;
 mod type_check_files;
+mod type_only_lines;
 mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
@@ -450,6 +455,14 @@ pub(crate) use comparison_edit_guard::*;
 pub(crate) use custom_matcher_guard::*;
 pub(crate) use decorated_entries::*;
 pub(crate) use discovery::*;
+
+/// Whether a reading asks if a file of this name exists: a component file, a
+/// runner's configuration or a tool's.
+pub(crate) fn presence_input(name: &str) -> bool {
+    is_component_source_path(name)
+        || vitest_config_selection::is_runner_config_name(name)
+        || gap_reach::is_tool_config(name)
+}
 pub(crate) use dropped_operand_guard::*;
 pub(crate) use dropped_term_guard::*;
 pub(crate) use dropped_term_reach::*;
@@ -2138,6 +2151,7 @@ impl TypeScriptAdapter {
                     .all(|(&line, removed)| line == removed.line);
             let mut old_file: Option<Option<old_owner::OldFile>> = None;
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
+            let mut type_lines: Option<Option<type_only_lines::TypeOnlyLines>> = None;
             // #11250: one facts lookup and one line-table build per
             // changed file, not per added line. `file_facts_cached`
             // re-hashes the whole source for its key on every call and
@@ -2276,6 +2290,43 @@ impl TypeScriptAdapter {
                         &added.text,
                         file_has_decorators,
                     )
+                }) {
+                    continue;
+                }
+                // The same for a line inside a type that is wrapped over
+                // several lines, read from both versions of the file (#21212).
+                if counterparts.get(&added.line).is_some_and(|removed| {
+                    type_lines
+                        .get_or_insert_with(|| {
+                            let source = source_by_normalized.get(&changed_norm)?;
+                            let is_private = |line: usize| {
+                                inside_private_member_boundary(&private_boundaries, line)
+                            };
+                            type_only_lines::TypeOnlyLines::read(
+                                changed,
+                                source,
+                                &counterparts,
+                                |line| {
+                                    !is_private(line.line)
+                                        && is_probe_candidate(line.line, &line.text)
+                                        && (enum_member_lines.contains_key(&line.line)
+                                            || owner_plan
+                                                .owner_index_and_ref_for_line(line.line)
+                                                .is_some())
+                                },
+                                || {
+                                    deleted_lines::recorded_removed_lines(
+                                        changed,
+                                        &counterparts,
+                                        Some(source.as_str()),
+                                        &all_owners,
+                                        is_private,
+                                    )
+                                },
+                            )
+                        })
+                        .as_ref()
+                        .is_some_and(|lines| lines.only_a_type_changed(removed.line, added.line))
                 }) {
                     continue;
                 }
