@@ -527,6 +527,7 @@ impl<'a> CallerReachIndex<'a> {
                                 caller: owner.name.clone(),
                                 test_file,
                                 wrapped_call: true,
+                                setup: false,
                             });
                         }
                     }
@@ -547,6 +548,7 @@ impl<'a> CallerReachIndex<'a> {
                             return Some(CallerReach {
                                 caller: shown(&place),
                                 test_file,
+                                wrapped_call: false,
                                 setup: true,
                             });
                         }

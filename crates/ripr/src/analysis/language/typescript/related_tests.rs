@@ -9301,18 +9301,15 @@ const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
 /// balance and then confirmed by the TypeScript parser as the type arguments
 /// of a call whose callee is the bare identifier `name`, the same standard
 /// `generic_owner_argument_list` applies to an observed expression. A list
-/// the scan cannot balance within the bound is no call (fail-closed). A
-/// list spread over several lines is no call either: it was added when the
-/// local-binding reader read one initializer line, so its arguments would
-/// stay unread and a pinned boundary would read as a missing one (#18650
-/// review). That reader now reads a wrapped initializer whole (#19354); the
-/// one-line rule stays as this arm's own fail-closed bound.
+/// the scan cannot balance within the bound is no call (fail-closed), and
+/// neither is one with a line break before its `(`. The argument list may
+/// wrap (#23023): every reader of a call takes its arguments whole.
 pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
     contains_generic_call(body_text, name, false)
 }
 
 /// The calls [`contains_generic_call_name`] refuses for their line breaks
-/// (`create<State>(\n  initial,\n)`). One relates no test, but it does show
+/// (`create<\n  State\n>(initial)`). One relates no test, but it does show
 /// that the file calls `name` (#22899).
 pub(super) fn contains_wrapped_generic_call(file: &Path, source: &str, name: &str) -> bool {
     is_typescript_syntax_file(file) && contains_generic_call(source, name, true)
@@ -9338,12 +9335,11 @@ fn contains_generic_call(body_text: &str, name: &str, wrapped: bool) -> bool {
             return false;
         };
         let end = idx + name.len() + open + close;
-        // Whether the whole call, name through the argument list's `)`, sits
-        // on one line (#18650 review; see `contains_generic_call_name`).
+        // Whether the callee and its type arguments sit on one line with the
+        // `(`; the argument list may wrap (see `contains_generic_call_name`).
         let arguments = body_text[end..].trim_start();
         let start = body_text.len() - arguments.len();
-        let on_one_line =
-            !body_text[idx..start].contains('\n') && argument_list_closes_on_line(arguments);
+        let on_one_line = !body_text[idx..start].contains(['\r', '\n', '\u{2028}', '\u{2029}']);
         if !arguments.starts_with('(') || on_one_line == wrapped {
             return false;
         }
@@ -9358,28 +9354,6 @@ fn contains_generic_call(body_text: &str, name: &str, wrapped: bool) -> bool {
         call.type_arguments.is_some()
             && matches!(&call.callee, Expression::Identifier(id) if id.name == name)
     })
-}
-
-/// Whether the argument list opening `text` closes before the line ends.
-fn argument_list_closes_on_line(text: &str) -> bool {
-    let mut depth = 0usize;
-    for ch in text.chars() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => {
-                let Some(next) = depth.checked_sub(1) else {
-                    return false;
-                };
-                depth = next;
-                if depth == 0 {
-                    return true;
-                }
-            }
-            '\n' => return false,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Byte length of the leading `<...>` list in `text` (through its closing

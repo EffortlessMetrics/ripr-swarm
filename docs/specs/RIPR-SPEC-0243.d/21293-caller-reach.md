@@ -61,8 +61,8 @@ not count either, in the spellings listed here:
   except a module that merely throws.
 
 The related-test graph refuses one call of the function itself: with type
-arguments and over several lines (`create<State>(` with the arguments below),
-unless ripr can read an assertion on its result, as in `expect(create<State>(..))`.
+arguments that are themselves spread over several lines, unless ripr can read
+an assertion on its result, as in `expect(create<..>(..))`.
 A TypeScript test file that imports the function and makes such a call counts
 too, and the finding names it (#22899).
 

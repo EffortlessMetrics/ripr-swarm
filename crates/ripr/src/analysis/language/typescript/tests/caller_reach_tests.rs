@@ -476,16 +476,16 @@ fn a_generic_call_over_several_lines_is_not_no_test() -> Result<(), String> {
     let test = |import: &str, body: &str| format!("import {{ beforeEach, expect, it }} from \"vitest\";\nimport {{ {import} }} from \"../src/width\";\n{body}\n");
     let says = "`test/persist.test.ts` calls `width` with type arguments in a call that spans several lines";
     for (label, body) in [
-        ("generic-arguments", "it(\"a\", () => {\n  const { a } = width<string>(\n    1,\n  );\n  expect(a).toBe(2);\n});"),
+        ("generic-arguments", "it(\"a\", () => {\n  const { a } = width<\n    string\n  >(1);\n  expect(a).toBe(2);\n});"),
         ("generic-types", "it(\"a\", () => {\n  const got = width<\n    string\n  >(1);\n  expect(got).toBe(2);\n});"),
-        ("generic-hook", "let got = 0;\nbeforeEach(() => {\n  got = width<string>(\n    1,\n  );\n});\nit(\"a\", () => {\n  expect(got).toBe(2);\n});"),
+        ("generic-hook", "let got = 0;\nbeforeEach(() => {\n  got = width<\n    string\n  >(1);\n});\nit(\"a\", () => {\n  expect(got).toBe(2);\n});"),
     ] {
         let files = [("src/width.ts", source), ("test/persist.test.ts", &test("width", body))];
         reached(label, "src/width.ts", &files, says)?;
     }
     for (label, import, body) in [
         ("generic-comment", "width", "/* width<string>(\n  1,\n) */\nit(\"a\", () => {\n  expect(typeof width).toBe(\"function\");\n});"),
-        ("generic-other", "other", "const width = <T,>(n: number) => n;\nit(\"a\", () => {\n  expect(width<string>(\n    1,\n  )).toBe(1);\n});"),
+        ("generic-other", "other", "const width = <T,>(n: number) => n;\nit(\"a\", () => {\n  expect(width<\n    string\n  >(1)).toBe(1);\n});"),
     ] {
         let source = format!("{source}export const other = 1;\n");
         let files = [("src/width.ts", source.as_str()), ("test/persist.test.ts", &test(import, body))];
@@ -494,7 +494,7 @@ fn a_generic_call_over_several_lines_is_not_no_test() -> Result<(), String> {
     // On one line, or where the assertion reads the call, the test relates.
     for (label, body) in [
         ("generic-one-line", "it(\"a\", () => {\n  const { a } = width<string>(1);\n  expect(a).toBe(2);\n});"),
-        ("generic-asserted", "it(\"a\", () => {\n  expect(width<string>(\n    1,\n  )).toBe(2);\n});"),
+        ("generic-asserted", "it(\"a\", () => {\n  expect(width<\n    string\n  >(1)).toBe(2);\n});"),
     ] {
         let files = [("src/width.ts", source), ("test/persist.test.ts", &test("width", body))];
         assert_eq!(finding(label, "src/width.ts", &files)?.related_tests.len(), 1, "{label}");
