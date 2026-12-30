@@ -19,6 +19,7 @@
 
 use super::build_output::{BuildOutput, build_output_of};
 use super::*;
+use crate::analysis::committed_source::is_file_at;
 
 mod omitted_assertion;
 
@@ -475,7 +476,7 @@ fn relative_import_resolves_to_workspace_file(workspace_root: &Path, base: &Path
     }
     candidates
         .iter()
-        .any(|candidate| workspace_root.join(candidate).is_file())
+        .any(|candidate| is_file_at(&workspace_root.join(candidate)))
 }
 
 /// Collect `typescript_target_unresolved` limitations from tests that reference
