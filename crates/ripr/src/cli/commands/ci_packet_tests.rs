@@ -1,6 +1,9 @@
 #![cfg(not(ripr_lib_test_skip = "cli"))]
-use super::suppression_policy::{AppliedSuppressionPolicy, SuppressionPolicySource};
+use super::suppression_policy::{
+    AppliedSuppressionPolicy, SETTINGS_RELATIVE, SuppressionPolicySource,
+};
 use super::*;
+use serde_json::Value;
 
 #[test]
 fn options_default_to_the_current_directory() {
@@ -1419,6 +1422,51 @@ fn rust_or_unwarned_pull_requests_keep_the_base_head_route() -> Result<(), Strin
     let mut unscoped = base_head_report(&[], &warning);
     unscoped["analysis_scope"] = Value::Null;
     assert!(!preview_only_seam_report(&unscoped));
+    Ok(())
+}
+
+/// #21851: settings record `applied: true` once a producer receives the policy.
+#[test]
+fn suppression_settings_mark_applied_when_producers_run() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ci-packet-settings-applied-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|err| err.to_string())?
+            .as_nanos()
+    ));
+    for input in EVERY_OPTIONAL_INPUT {
+        let path = root.join(input);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        fs::write(&path, "{\"comments\":[]}").map_err(|err| err.to_string())?;
+    }
+    fs::write(
+        root.join("target/ripr/pilot/pilot-summary.json"),
+        r#"{"top_actionable_seams":[{"seam_id":"seam-1"}]}"#,
+    )
+    .map_err(|err| err.to_string())?;
+    let policy = AppliedSuppressionPolicy {
+        argv_path: ".ripr/suppressions.toml".to_string(),
+        source: SuppressionPolicySource::Cli,
+    };
+    let (_, failed) = recorded_commands(&root, full_packet_settings(), Some(policy));
+    assert!(failed.is_empty(), "{failed:?}");
+    let text = fs::read_to_string(root.join(SETTINGS_RELATIVE)).map_err(|err| err.to_string())?;
+    let document: Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    assert_eq!(
+        document.pointer("/suppression_policy/applied"),
+        Some(&Value::Bool(true)),
+        "{document}"
+    );
+    assert_eq!(
+        document.pointer("/suppression_policy/selected"),
+        Some(&Value::Bool(true)),
+        "{document}"
+    );
+    let _ = fs::remove_dir_all(&root);
     Ok(())
 }
 

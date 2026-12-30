@@ -120,7 +120,7 @@ pub(super) fn ci_packet_command(args: &[String]) -> Result<(), CommandError> {
     let suppression = suppression_policy::resolve_suppression_policy(
         &options.root,
         options.suppression_policy.as_deref(),
-        &std::env::var(suppression_policy::SUPPRESSION_POLICY_ENV).unwrap_or_default(),
+        &suppression_policy::read_suppression_policy_env().map_err(CommandError::Failure)?,
     )
     .map_err(CommandError::Failure)?;
     let mut run = PacketRun {
@@ -138,6 +138,8 @@ pub(super) fn ci_packet_command(args: &[String]) -> Result<(), CommandError> {
         suppression_settings_written: false,
     };
     run.all_stages();
+    run.finalize_suppression_settings()
+        .map_err(CommandError::Failure)?;
     let unknown = run
         .only
         .iter()
@@ -434,19 +436,26 @@ struct PacketRun {
 }
 
 impl PacketRun {
-    fn write_suppression_settings_once(&mut self) -> StageResult {
+    fn finalize_suppression_settings(&mut self) -> StageResult {
         if self.suppression_settings_written {
             return Ok(());
         }
-        suppression_policy::write_settings(&self.root, self.suppression_policy.as_ref())?;
-        self.suppression_settings_written = true;
+        if let Some(policy) = &self.suppression_policy {
+            suppression_policy::write_settings(&self.root, Some(policy), false)?;
+            self.suppression_settings_written = true;
+        }
         Ok(())
     }
 
-    fn push_suppression_policy(&self, argv: &mut Vec<String>) {
+    fn push_suppression_policy(&mut self, argv: &mut Vec<String>) -> StageResult {
         if let Some(policy) = &self.suppression_policy {
+            if !self.suppression_settings_written {
+                suppression_policy::write_settings(&self.root, Some(policy), true)?;
+                self.suppression_settings_written = true;
+            }
             suppression_policy::append_suppression_policy(argv, policy);
         }
+        Ok(())
     }
 }
 
@@ -525,11 +534,6 @@ impl PacketRun {
                 };
                 println!("RIPR step \"{name}\" skipped: {reason}.");
             }
-            return;
-        }
-        if let Err(err) = self.write_suppression_settings_once() {
-            self.failed.push(name.to_string());
-            println!("RIPR step \"{name}\" failed: {}", workflow_data(&err));
             return;
         }
         println!("::group::{name}");
@@ -836,7 +840,7 @@ impl PacketRun {
                     "--format",
                     "sarif",
                 ]);
-                run.push_suppression_policy(&mut argv);
+                run.push_suppression_policy(&mut argv)?;
                 run.ripr_to(&argv, DIFF_SARIF)?;
                 run.keep_judged_findings_for_upload()
             },
@@ -1568,7 +1572,7 @@ impl PacketRun {
         self.mkdir("target/ripr/review")?;
         let base = format!("origin/{}", self.settings.base_ref);
         let mut check_argv = args(&["check", "--root", ".", "--base", &base, "--format", "json"]);
-        self.push_suppression_policy(&mut check_argv);
+        self.push_suppression_policy(&mut check_argv)?;
         if let Err(err) =
             self.ripr_to_env(&check_argv, PR_CHECK, &[(CHECK_FINDINGS_BYTES_ENV, "0")])
         {
@@ -1590,7 +1594,7 @@ impl PacketRun {
             "--out",
             COMMENTS_JSON,
         ]);
-        self.push_suppression_policy(&mut seam_route);
+        self.push_suppression_policy(&mut seam_route)?;
         let seam_route = seam_route;
         self.ripr(&seam_route)?;
         self.preview_gap_ledger_route(&base, &seam_route)
@@ -2268,6 +2272,7 @@ pub(super) fn recorded_commands(
         suppression_settings_written: false,
     };
     run.all_stages();
+    let _ = run.finalize_suppression_settings();
     let commands = run
         .recorded
         .take()

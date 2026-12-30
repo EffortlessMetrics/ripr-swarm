@@ -67,6 +67,35 @@ fn config_path_applies_only_when_the_file_exists() -> Result<(), String> {
 }
 
 #[test]
+fn config_without_authored_suppressions_path_stays_off() -> Result<(), String> {
+    let root = scratch("analysis-only")?;
+    std::fs::create_dir_all(root.join(".ripr")).map_err(|err| err.to_string())?;
+    std::fs::write(root.join(".ripr/suppressions.toml"), POLICY).map_err(|err| err.to_string())?;
+    std::fs::write(root.join("ripr.toml"), "[analysis]\nmode = \"fast\"\n")
+        .map_err(|err| err.to_string())?;
+    assert_eq!(
+        resolve_suppression_policy(&root, None, "")?,
+        None,
+        "ripr.toml without suppressions.path must not opt into the default manifest"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn argv_path_is_forwarded_without_normalization() -> Result<(), String> {
+    let root = scratch("slash-name")?;
+    let path_text = r"policy\choice.toml";
+    let escaped = root.join(path_text);
+    std::fs::write(&escaped, POLICY).map_err(|err| err.to_string())?;
+    let applied =
+        resolve_suppression_policy(&root, Some(path_text), "")?.ok_or("expected policy")?;
+    assert_eq!(applied.argv_path, path_text);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn env_overrides_config() -> Result<(), String> {
     let root = scratch("env-wins")?;
     std::fs::write(

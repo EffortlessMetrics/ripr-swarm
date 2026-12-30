@@ -20281,9 +20281,9 @@ fn init_ci_github_dry_run_prints_config_and_workflow_without_writing() -> Result
     assert!(stdout.contains(
         "  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
     ));
-    assert!(stdout.contains(
-        "  RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}"
-    ));
+    assert!(
+        stdout.contains("  RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}")
+    );
     assert!(stdout.contains("continue-on-error: true"));
     assert!(stdout.contains("RIPR_UPLOAD_SARIF"));
     assert!(stdout.contains("actions/upload-artifact@v7"));
@@ -20363,9 +20363,9 @@ fn init_ci_github_writes_non_blocking_report_workflow() -> Result<(), String> {
     assert!(workflow.contains(
         "  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
     ));
-    assert!(workflow.contains(
-        "  RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}"
-    ));
+    assert!(
+        workflow.contains("  RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}")
+    );
     assert!(!workspace.join("docs/CI.md").exists());
     assert!(workflow.contains("pull_request:"));
     assert!(workflow.contains("workflow_dispatch:"));

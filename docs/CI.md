@@ -2832,16 +2832,18 @@ request that changed Rust as well keeps the base/head report and its warning.
 base/head `review-comments` route, and diff SARIF (`check --diff … --format
 sarif`) before `gate evaluate` runs. The preview-language `--gap-ledger` route
 inherits suppression state from the policy-aware `check` output; repo SARIF and
-`review-comments --gap-ledger` do not take `--suppression-policy`. It reads
-`[suppressions] path` from a discovered `ripr.toml` when that manifest exists,
-or an explicit override from `--suppression-policy` or the
-`RIPR_SUPPRESSION_POLICY` repository variable. An explicit path is validated
-fail-closed; with no override, a missing configured file means no policy is
-applied. Matching seams
+`review-comments --gap-ledger` do not take `--suppression-policy`. Precedence is
+`--suppression-policy`, then non-empty `RIPR_SUPPRESSION_POLICY`, then
+`[suppressions] path` only when that key is authored in `ripr.toml` (the default
+`.ripr/suppressions.toml` spelling alone does not opt in). An explicit path is
+validated fail-closed and forwarded to child commands without rewriting; a
+non-UTF-8 `RIPR_SUPPRESSION_POLICY` is refused before any step. With no
+override, a missing configured file means no policy is applied. Matching seams
 move to the `suppressed` array and `ripr gate evaluate` reads them as
 non-blocking. The packet writes
-`target/ripr/reports/ci-packet-settings.json` stating whether a policy was
-applied. See [coming from cargo-mutants](FROM_CARGO_MUTANTS.md#suppressing-in-ci).
+`target/ripr/reports/ci-packet-settings.json` with `selected` and `applied`:
+`applied` is true only after a producer step actually receives
+`--suppression-policy`. See [coming from cargo-mutants](FROM_CARGO_MUTANTS.md#suppressing-in-ci).
 
 That renderer writes JSON and Markdown under `target/ripr/review/` and does
 not post to GitHub by itself. Teams replacing a cargo-mutants exit-`2` CI gate

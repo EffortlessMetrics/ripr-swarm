@@ -309,6 +309,7 @@ pub(super) fn seam_claimed_dedupe_keys(
 pub(super) fn gap_record_suppressed_json(record: &GapRecord, reason: &str, message: &str) -> Value {
     let mut row = json!({
         "gap_id": gap_record_id(record),
+        "canonical_gap_id": record.canonical_gap_id,
         "file": record.anchor.as_ref().and_then(|anchor| anchor.file.clone()),
         "line": record.anchor.as_ref().and_then(|anchor| anchor.line),
         "reason": reason,

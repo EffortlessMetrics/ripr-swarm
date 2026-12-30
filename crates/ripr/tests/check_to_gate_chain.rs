@@ -138,6 +138,48 @@ fn run_ripr(root: &Path, args: &[&str]) -> Result<Output, String> {
     run_ripr_env(root, args, &[])
 }
 
+fn git_stdout(root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .map_err(|error| format!("spawn git {args:?} in {}: {error}", root.display()))?;
+    if !output.status.success() {
+        return Err(diagnose(&format!("git {args:?}"), &output));
+    }
+    Ok(String::from_utf8(output.stdout)
+        .map_err(|error| format!("git output not UTF-8: {error}"))?
+        .trim()
+        .to_string())
+}
+
+const CI_PACKET_SETTINGS: &str = "target/ripr/reports/ci-packet-settings.json";
+
+fn write_pull_request_event(root: &Path) -> Result<(), String> {
+    let head_sha = git_stdout(root, &["rev-parse", "HEAD"])?;
+    std::fs::write(
+        root.join("event.json"),
+        serde_json::json!({
+            "number": 1,
+            "repository": {"default_branch": "main"},
+            "pull_request": {
+                "number": 1,
+                "labels": [],
+                "user": {"login": "ripr-test-user"},
+                "head": {"sha": head_sha, "repo": {"full_name": "ripr-test/retry_gate_fixture"}}
+            }
+        })
+        .to_string(),
+    )
+    .map_err(|error| format!("write event.json: {error}"))
+}
+
+fn install_origin_main_at_base(root: &Path) -> Result<(), String> {
+    let base_sha = git_stdout(root, &["rev-parse", "HEAD~1"])?;
+    fixture_git_ok(root, &["update-ref", "refs/remotes/origin/main", &base_sha])
+        .map_err(|error| format!("install origin/main: {error}"))
+}
+
 /// `run_ripr` with explicit environment overrides. The GitHub Actions run
 /// variables `reports ci-packet` reads are removed first, so a hosted test
 /// run cannot leak its own event into the packet under test.
@@ -155,6 +197,7 @@ fn run_ripr_env(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Outp
             "RIPR_COMMENT_MODE",
             "RIPR_UPLOAD_SARIF",
             "RIPR_PILOT_TIMEOUT_MS",
+            "RIPR_SUPPRESSION_POLICY",
         ] {
             command.env_remove(name);
         }
@@ -2199,6 +2242,172 @@ fn ci_packet_style_producers_with_suppression_policy_clear_the_gate() -> Result<
     assert_ne!(gate["status"], "blocked", "{gate}");
     assert_eq!(gate["summary"]["blocking"], 0, "{gate}");
     assert_eq!(gate_output.status.code(), Some(0));
+    Ok(())
+}
+
+/// #21851: `reports ci-packet` itself applies an authored config policy and
+/// exits 0 under `acknowledgeable` when the suppressed gaps clear.
+#[test]
+fn reports_ci_packet_applies_config_suppression_and_clears_gate() -> Result<(), String> {
+    let fixture = build_retry_repo("ci-packet-reports-e2e")?;
+    let root = &fixture.0;
+    edit_retry_expressions(root)?;
+    write_policy(
+        root,
+        ".ripr/suppressions.toml",
+        &format!(
+            "{}{}",
+            function_entry("retry_allowed"),
+            function_entry("backoff_ms")
+        ),
+    )?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[suppressions]\npath = \".ripr/suppressions.toml\"\n",
+    )
+    .map_err(|error| format!("write ripr.toml: {error}"))?;
+    mkdir_chain_dirs(root)?;
+    install_origin_main_at_base(root)?;
+    write_pull_request_event(root)?;
+    let packet = run_ripr_env(
+        root,
+        &[
+            "reports",
+            "ci-packet",
+            "--root",
+            ".",
+            "--step",
+            "Capture pull request diff",
+            "--step",
+            "Run RIPR PR guidance report",
+            "--step",
+            "Evaluate RIPR gate decision",
+        ],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_EVENT_PATH", "event.json"),
+            ("GITHUB_BASE_REF", "main"),
+            ("RIPR_GATE_MODE", "acknowledgeable"),
+            ("RIPR_UPLOAD_SARIF", "false"),
+            ("RIPR_COMMENT_MODE", "off"),
+        ],
+    )?;
+    if packet.status.code() != Some(0) {
+        return Err(diagnose(
+            "reports ci-packet with authored suppression",
+            &packet,
+        ));
+    }
+    let settings = read_json(&root.join(CI_PACKET_SETTINGS))?;
+    assert_eq!(
+        settings.pointer("/suppression_policy/applied"),
+        Some(&Value::Bool(true)),
+        "{settings}"
+    );
+    assert_eq!(
+        settings
+            .pointer("/suppression_policy/source")
+            .and_then(Value::as_str),
+        Some("config"),
+        "{settings}"
+    );
+    let gate = read_json(&root.join(GATE_JSON))?;
+    assert_ne!(gate["status"], "blocked", "{gate}");
+    assert_eq!(gate["summary"]["blocking"], 0, "{gate}");
+    Ok(())
+}
+
+/// #21851: a non-UTF-8 `RIPR_SUPPRESSION_POLICY` is refused before any step.
+#[test]
+#[cfg(unix)]
+fn reports_ci_packet_refuses_non_utf8_suppression_env() -> Result<(), String> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let root = unique_root("ci-packet-bad-suppression-env")?;
+    std::fs::create_dir_all(&root)
+        .map_err(|error| format!("create {}: {error}", root.display()))?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&root)
+        .args(["reports", "ci-packet", "--root", "."])
+        .env("RIPR_SUPPRESSION_POLICY", OsString::from_vec(vec![0xff]))
+        .output()
+        .map_err(|error| format!("spawn ci-packet with bad env: {error}"))?;
+    if output.status.code() == Some(0) {
+        return Err(diagnose("non-UTF-8 suppression env must fail", &output));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("not valid UTF-8"),
+        "stderr must name the env refusal: {stderr}"
+    );
+    assert!(
+        !root.join("target").try_exists().unwrap_or(false),
+        "refusal must happen before writing target/ripr"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// #21851: a labels-only packet run selects a policy but does not mark it applied.
+#[test]
+fn reports_ci_packet_labels_only_records_selected_not_applied() -> Result<(), String> {
+    let root = unique_root("ci-packet-labels-settings")?;
+    std::fs::create_dir_all(&root)
+        .map_err(|error| format!("create {}: {error}", root.display()))?;
+    std::fs::write(
+        root.join("event.json"),
+        serde_json::json!({
+            "repository": {"default_branch": "main"},
+            "pull_request": {
+                "number": 1,
+                "labels": [],
+                "user": {"login": "ripr-test-user"},
+                "head": {"sha": "deadbeef", "repo": {"full_name": "ripr-test/labels"}}
+            }
+        })
+        .to_string(),
+    )
+    .map_err(|error| format!("write event.json: {error}"))?;
+    mkdir_chain_dirs(&root)?;
+    let policy_entry = function_entry("retry_allowed");
+    write_policy(&root, "policy/suppress.toml", &policy_entry)?;
+    let packet = run_ripr_env(
+        &root,
+        &[
+            "reports",
+            "ci-packet",
+            "--root",
+            ".",
+            "--suppression-policy",
+            "policy/suppress.toml",
+            "--step",
+            "Capture RIPR gate labels",
+        ],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_EVENT_PATH", "event.json"),
+            ("GITHUB_BASE_REF", "main"),
+        ],
+    )?;
+    if !packet.status.success() {
+        return Err(diagnose(
+            "reports ci-packet labels-only with suppression",
+            &packet,
+        ));
+    }
+    let settings = read_json(&root.join(CI_PACKET_SETTINGS))?;
+    assert_eq!(
+        settings.pointer("/suppression_policy/selected"),
+        Some(&Value::Bool(true)),
+        "{settings}"
+    );
+    assert_eq!(
+        settings.pointer("/suppression_policy/applied"),
+        Some(&Value::Bool(false)),
+        "{settings}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

@@ -37,11 +37,25 @@ impl SuppressionPolicySource {
     }
 }
 
+/// Reads `RIPR_SUPPRESSION_POLICY` as UTF-8 text. A non-UTF-8 value is refused
+/// before any packet step when the CLI did not supply an override (#21851).
+pub(super) fn read_suppression_policy_env() -> Result<String, String> {
+    match std::env::var_os(SUPPRESSION_POLICY_ENV) {
+        None => Ok(String::new()),
+        Some(raw) => raw.into_string().map_err(|_invalid| {
+            format!(
+                "{COMMAND}: {SUPPRESSION_POLICY_ENV} is not valid UTF-8; set it to a repository-relative policy path or unset it"
+            )
+        }),
+    }
+}
+
 /// Resolves the suppression policy for this packet run.
 ///
 /// An explicit `--suppression-policy` or non-empty `RIPR_SUPPRESSION_POLICY`
-/// is validated fail-closed. Otherwise, when `ripr.toml` selects a path and
-/// that file exists under the root, it is applied with the same validation.
+/// is validated fail-closed. Otherwise, when `ripr.toml` declares
+/// `suppressions.path` and that file exists under the root, it is applied with
+/// the same validation.
 pub(super) fn resolve_suppression_policy(
     root: &Path,
     cli: Option<&str>,
@@ -57,9 +71,10 @@ pub(super) fn resolve_suppression_policy(
     let Ok(config) = crate::config::load_for_root(root) else {
         return Ok(None);
     };
-    // Without a discovered `ripr.toml`, defaults must not imply an implicit
-    // policy just because `.ripr/suppressions.toml` happens to exist (#21851).
     if config.source_path.is_none() {
+        return Ok(None);
+    }
+    if !config.suppressions_path_explicit() {
         return Ok(None);
     }
     let configured = config.suppressions().path();
@@ -84,7 +99,7 @@ fn validate_policy(
         )
     })?;
     Ok(AppliedSuppressionPolicy {
-        argv_path: path_text.replace('\\', "/"),
+        argv_path: path_text.to_string(),
         source,
     })
 }
@@ -119,21 +134,24 @@ struct SettingsDocument<'a> {
 struct SuppressionPolicyRecord<'a> {
     path: &'a str,
     source: &'a str,
+    selected: bool,
     applied: bool,
 }
 
 pub(super) fn write_settings(
     root: &Path,
     policy: Option<&AppliedSuppressionPolicy>,
+    applied: bool,
 ) -> Result<(), String> {
     std::fs::create_dir_all(root.join(REPORTS)).map_err(|err| {
         format!("cannot create {REPORTS}: {err}; check you can write under target/ripr, then rerun")
     })?;
     let document = SettingsDocument {
-        suppression_policy: policy.map(|applied| SuppressionPolicyRecord {
-            path: &applied.argv_path,
-            source: applied.source.as_str(),
-            applied: true,
+        suppression_policy: policy.map(|selected| SuppressionPolicyRecord {
+            path: &selected.argv_path,
+            source: selected.source.as_str(),
+            selected: true,
+            applied,
         }),
     };
     let mut json = serde_json::to_string_pretty(&document).map_err(|err| {
@@ -143,12 +161,20 @@ pub(super) fn write_settings(
     crate::output::file_write::write(&root.join(SETTINGS_RELATIVE), json.as_bytes()).map_err(
         |err| format!("cannot write {SETTINGS_RELATIVE}: {err}; check you can write under target/ripr, then rerun"),
     )?;
-    if let Some(applied) = policy {
-        println!(
-            "ripr: {COMMAND}: applying suppression policy {} (from {})",
-            applied.argv_path,
-            applied.source.as_str()
-        );
+    if let Some(selected) = policy {
+        if applied {
+            println!(
+                "ripr: {COMMAND}: applying suppression policy {} (from {})",
+                selected.argv_path,
+                selected.source.as_str()
+            );
+        } else {
+            println!(
+                "ripr: {COMMAND}: selected suppression policy {} (from {}); no check, review-comments or diff SARIF step ran",
+                selected.argv_path,
+                selected.source.as_str()
+            );
+        }
     }
     Ok(())
 }
