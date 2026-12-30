@@ -68,23 +68,30 @@ fn discards(
         .next()
         .unwrap_or(row.text.as_str())
         .trim();
-    super::test_of_row(row, related_candidates).is_some_and(|test| {
-        if in_a_failure_message(test, row) {
-            return true;
-        }
-        if nested_in_a_block(test, row.line) {
-            return false;
-        }
-        // The row shows the whole line, or a window of a long one, so the
-        // call's own place says which of the statements makes it.
-        let own = joined_statement(test, row.line, row.call_start);
-        // The call of `assertRaises(E, owner, 20)` has no place in the body.
-        let joined = own.is_some()
-            || (row.call_start.is_none()
-                && line_start(test, row.line)
-                    .is_some_and(|(_, text)| joined_statements(text).len() > 1));
-        statement_discards_result(test, row.line, own.unwrap_or(shown), joined, returns)
-    })
+    related_candidates
+        .iter()
+        .map(|candidate| candidate.test)
+        .find(|test| {
+            test.file == row.file
+                && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
+        })
+        .is_some_and(|test| {
+            if in_a_failure_message(test, row) {
+                return true;
+            }
+            if nested_in_a_block(test, row.line) {
+                return false;
+            }
+            // The row shows the whole line, or a window of a long one, so the
+            // call's own place says which of the statements makes it.
+            let own = joined_statement(test, row.line, row.call_start);
+            // The call of `assertRaises(E, owner, 20)` has no place in the body.
+            let joined = own.is_some()
+                || (row.call_start.is_none()
+                    && line_start(test, row.line)
+                        .is_some_and(|(_, text)| joined_statements(text).len() > 1));
+            statement_discards_result(test, row.line, own.unwrap_or(shown), joined, returns)
+        })
 }
 
 /// The statement that makes the call at `start`, when `;` joins it to others

@@ -158,10 +158,12 @@ fn nested_python_packages_if_unclaimed(
 
 /// Doctor can report Python packages under a Rust or web root without changing
 /// that root's default configuration or requesting Python runtime probes.
-/// The walk has its own allowance: root detection already visited much of the
-/// same tree, so sharing one would call a tree partly read at half its size
-/// (#21979). Root detection's scope stays separate, so that a listing cutoff
-/// cannot alter a core check.
+/// Spend only the entries remaining after root detection. Keep its original
+/// scope separate so that a listing cutoff cannot alter a core check.
+///
+/// The entries that remain are those of a fresh allowance (#21979): both walks
+/// read the same tree, so one count for the two would call a tree partly read
+/// at half its size.
 pub(crate) fn doctor_language_inventory(
     root: &Path,
     detection: &LanguageDetectionOutcome,
