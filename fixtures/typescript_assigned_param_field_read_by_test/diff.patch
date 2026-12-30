@@ -1,0 +1,11 @@
+diff --git a/src/cart.ts b/src/cart.ts
+--- a/src/cart.ts
++++ b/src/cart.ts
+@@ -5,6 +5,6 @@ export interface Cart {
+ 
+ export function addItem(cart: Cart, item: string): number {
+   cart.items.push(item);
+-  cart.dirty = true;
++  cart.dirty = false;
+   return cart.items.length;
+ }

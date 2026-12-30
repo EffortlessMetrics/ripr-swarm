@@ -94,7 +94,10 @@ fn parse_repository(value: &Value) -> Result<RepositoryObservation, Unavailable>
     }
 }
 
-fn parse_comment(value: &Value, repository: &str) -> Result<CommentObservation, Unavailable> {
+pub(super) fn parse_comment(
+    value: &Value,
+    repository: &str,
+) -> Result<CommentObservation, Unavailable> {
     let incomplete =
         |what: &str| Unavailable::new("incomplete_observation", format!("comment lacks {what}"));
     let text = |pointer: &str, what: &str| {

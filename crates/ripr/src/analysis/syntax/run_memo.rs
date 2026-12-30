@@ -10,7 +10,7 @@
 //!
 //! The memo is thread-local: a caller opts in on its own thread with
 //! [`enter`]. The analysis thread enters one, and each parallel classification
-//! worker enters its own (rayon `map_init` in the Rust language analysis), so
+//! worker holds its own for the whole pass (the Rust language analysis), so
 //! workers memoize independently and never share entries. A thread without a
 //! scope (tests, other analyses) computes every product directly, exactly as
 //! before. Nothing outlives the outermost scope, so no product can be served
@@ -31,6 +31,7 @@ pub(crate) enum Product {
     FunctionOracles,
     ForeignEntryImport,
     SourceNamings,
+    ReachImportNames,
     CallMakingClosure,
     OwnerItemScan,
     ModuleScopes,
@@ -43,17 +44,25 @@ pub(crate) enum Product {
     EmbedFileScan,
     StrippedFileImports,
     ItemSyntax,
+    TypeNameBindings,
     FnCfgGates,
     LocalMacroCalls,
     CfgGatesOfFn,
     OwnerFoldPlan,
     OwnerBranchIndex,
+    LocalAssertionPins,
     ModuleDeclarationGate,
     OwnerMatchArms,
     ClosedOwnerRead,
     ExitRecordTypes,
     ScalarReturnExits,
     ReturnsLeaveTheFunction,
+    ModuleStaticsByFn,
+    /// Keyed by the declaring file's directories beside its source (#20592).
+    LibraryModulePaths,
+    /// Not a syntax product: the workspace `cargo metadata` probe, keyed by
+    /// the workspace root (#18102).
+    CargoMetadataProbe,
 }
 
 impl Product {
@@ -64,6 +73,7 @@ impl Product {
             Self::FunctionOracles => "function_oracles",
             Self::ForeignEntryImport => "foreign_entry_import",
             Self::SourceNamings => "source_namings",
+            Self::ReachImportNames => "reach_import_names",
             Self::CallMakingClosure => "call_making_closure",
             Self::OwnerItemScan => "owner_item_scan",
             Self::ModuleScopes => "module_scopes",
@@ -76,17 +86,22 @@ impl Product {
             Self::EmbedFileScan => "embed_file_scan",
             Self::StrippedFileImports => "stripped_file_imports",
             Self::ItemSyntax => "item_syntax",
+            Self::TypeNameBindings => "type_name_bindings",
             Self::FnCfgGates => "fn_cfg_gates",
             Self::LocalMacroCalls => "local_macro_calls",
             Self::CfgGatesOfFn => "cfg_gates_of_fn",
             Self::OwnerFoldPlan => "owner_fold_plan",
             Self::OwnerBranchIndex => "owner_branch_index",
+            Self::LocalAssertionPins => "local_assertion_pins",
             Self::ModuleDeclarationGate => "module_declaration_gate",
             Self::OwnerMatchArms => "owner_match_arms",
             Self::ClosedOwnerRead => "closed_owner_read",
             Self::ExitRecordTypes => "exit_record_types",
             Self::ScalarReturnExits => "scalar_return_exits",
             Self::ReturnsLeaveTheFunction => "returns_leave_the_function",
+            Self::ModuleStaticsByFn => "module_statics_by_fn",
+            Self::LibraryModulePaths => "library_module_paths",
+            Self::CargoMetadataProbe => "cargo_metadata_probe",
         }
     }
 }

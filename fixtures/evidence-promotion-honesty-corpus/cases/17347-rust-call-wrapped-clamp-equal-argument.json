@@ -1,0 +1,24 @@
+{
+  "id": "rust_call_wrapped_clamp_equal_argument_at_every_asserted_input",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/invisible_change_call_wrapped_clamp",
+  "vector": "clamp_passed_through_a_shared_call_wrapper_agrees_at_every_asserted_input",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

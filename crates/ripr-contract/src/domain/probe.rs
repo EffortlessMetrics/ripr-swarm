@@ -158,11 +158,9 @@ pub enum StopReason {
     /// the ambiguous name but cannot bind it to one workspace function.
     /// Classification is `static_unknown`. See RIPR-SPEC-0159 / #7272.
     HelperIdentityUnresolved,
-    /// The changed line is a compile-time assertion (`const _: () = assert!(..)`,
-    /// `static_assertions::const_assert!`). A violating edit fails to build; it
-    /// is not a test-kill question, so ripr states that instead of placing the
-    /// line in a function. Classification stays `static_unknown`, never
-    /// `exposed` (#11547).
+    /// The change involves a potential compile-time assertion. A violation
+    /// can prevent a build that evaluates the assertion. Classification
+    /// stays `static_unknown` (#11547).
     CompileTimeInvariant,
     /// The changed code states an unsafe contract the compiler does not
     /// check: an `unsafe fn` (callers now carry a safety obligation) or an
@@ -257,8 +255,8 @@ impl StopReason {
                  is not unique"
             }
             StopReason::CompileTimeInvariant => {
-                "the changed line is a compile-time assertion, so a violating edit fails to \
-                 build instead of failing a test"
+                "the change involves a possible compile-time assertion, and a violation can prevent \
+                 builds that evaluate it"
             }
             StopReason::UnsafeObligation => {
                 "the change adds or alters an unsafe contract (an unsafe function or an \
@@ -766,7 +764,7 @@ pub struct ActivationEvidence {
 /// Next-step text for a finding whose related test has a strong check that
 /// ripr cannot tie to the changed line. The TypeScript classifier writes it
 /// and the preview card reads it, so both stay in step (#12463).
-pub const STRONG_CHECK_UNTIED_NEXT_STEP: &str = "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.";
+pub const STRONG_CHECK_UNTIED_NEXT_STEP: &str = "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; check by hand whether that test already notices this change, and only if it does not, exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.";
 
 /// One test related by ripr to a finding's changed behavior, with the
 /// assertion it uses. Relating a test is static evidence; it does not mean the test runs
@@ -1098,6 +1096,10 @@ pub struct Finding {
     /// Stable snake_case reason token explaining the `oracle_alignment` value.
     /// Additive optional per RIPR-SPEC-0028.
     pub alignment_reason: Option<String>,
+    /// When family selection replaces `alignment_reason`, the strength-only
+    /// sink-alignment reason before the override (#6910).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_alignment_reason: Option<String>,
     /// Producer-owned resolution of this finding's source against the
     /// candidate (head-side) revision (#3212 / #3280). Set by the producer
     /// that observed the diff evidence; `UnresolvedSubject` is the explicit
@@ -1323,6 +1325,18 @@ impl Finding {
         self.related_tests
             .iter()
             .filter(|test| test.is_contributing())
+    }
+
+    /// The first contributing related test that calls the owner directly and
+    /// pins it with a strong oracle: positive evidence that an exact
+    /// assertion on the owner already exists (#15320). It says nothing about
+    /// which input the assertion supplies or which branch that input takes.
+    pub fn exact_owner_pin(&self) -> Option<&RelatedTest> {
+        self.oracle_related_tests().find(|test| {
+            test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+                && test.oracle_strength == crate::domain::OracleStrength::Strong
+                && test.oracle.is_some()
+        })
     }
 
     /// Public count projection without changing retained evidence or selection.

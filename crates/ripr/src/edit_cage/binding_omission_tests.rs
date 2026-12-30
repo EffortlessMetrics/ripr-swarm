@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "edit_cage"))]
 //! Identity omission is custody, not directory membership. These pure controls
 //! supply captured path states to the actual omission owners; Git capture and
 //! full CLI currentness are exercised separately by the installed journeys.
@@ -350,9 +351,9 @@ fn only_the_unstaged_derived_scan_bundle_leaves_the_delta() -> Result<(), String
     let bundle = crate::analysis::seam_cache::module_tree_scan_bundle_default_relative_path();
     assert_eq!(
         bundle,
-        "target/ripr/cache/repo-module-tree-scans/0.1/scans.json"
+        "target/ripr/cache/repo-module-tree-scans/0.3/scans.json"
     );
-    let neighbor = "target/ripr/cache/repo-module-tree-scans/0.1/other.json";
+    let neighbor = "target/ripr/cache/repo-module-tree-scans/0.3/other.json";
     let mut staged = captured_change(&bundle, "staged");
     if let Some(state) = staged.after_state.as_mut() {
         state.index_entry = Some("100644 staged".to_string());

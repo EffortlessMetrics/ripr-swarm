@@ -1,0 +1,12 @@
+# Rule 18 reads a changed return past a leading nullish parameter guard (#18981).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/classifier/nullish_param_guard/tests.rs::leading_nullish_guards_are_stripped_with_their_parameter_positions",
+  "crates/ripr/src/analysis/language/typescript/classifier/nullish_param_guard/tests.rs::a_guard_with_an_else_or_on_a_non_parameter_refuses",
+  "crates/ripr/src/analysis/language/typescript/classifier/nullish_param_guard/tests.rs::other_leading_statements_end_the_scan_without_a_guard",
+  "crates/ripr/src/analysis/language/typescript/classifier/nullish_param_guard/tests.rs::only_non_nullish_literal_arguments_skip_a_guard",
+]
+fixtures = [
+  "fixtures/typescript_nullish_guarded_param_boundary_unwitnessed",
+]

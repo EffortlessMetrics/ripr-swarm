@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::super::{
     is_assertion_macro, is_assertion_macro_leaf, parser_oracles_for_function,
     summarize_file_with_parser,
@@ -228,6 +229,34 @@ fn ordinary_files_and_macro_lookalikes_have_no_property_witness() -> Result<(), 
     ] {
         let facts = summarize_file_with_parser(Path::new("src/lib.rs"), source)?;
         assert!(facts.unresolved_property_macros.is_empty());
+    }
+    Ok(())
+}
+
+/// #21352: indexmap's `quickcheck_limit!` hands its properties to `quickcheck!`.
+#[test]
+fn a_file_macro_that_writes_a_property_macro_is_as_opaque() -> Result<(), String> {
+    let wrapper = |body: &str| {
+        format!(
+            "macro_rules! limited {{\n ($($code:tt)*) => ({body});\n}}\nlimited! {{\n fn holds(x: u32) -> bool {{ gate(x) }}\n}}\n"
+        )
+    };
+    let read = |source: &str| {
+        summarize_file_with_parser(Path::new("tests/quick.rs"), source)
+            .map(|facts| facts.unresolved_property_macros)
+    };
+    let found = read(&wrapper("quickcheck::quickcheck! { $($code)* }"))?;
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].name.as_str(), found[0].line), ("limited", 4));
+    assert!(found[0].mentioned_identifiers.iter().any(|m| m == "gate"));
+    // Not a witness: the word in a comment, a function of the name, and a
+    // `quickcheck!` around something else than the input.
+    for body in [
+        "/* quickcheck! */ $($code)*",
+        "quickcheck($($code)*)",
+        "quickcheck! { fn other(x: u32) -> bool { x == x } }",
+    ] {
+        assert!(read(&wrapper(body))?.is_empty(), "{body}");
     }
     Ok(())
 }

@@ -568,3 +568,139 @@ fn ensure(condition: bool, message: &str) -> Result<(), String> {
         Err(format!("feedback test failed: {message}"))
     }
 }
+
+#[test]
+fn feedback_stages_each_confirmed_family_without_changing_the_selected_denominator()
+-> Result<(), String> {
+    let (fixture, refs, adjudications, records) = seeded_pipeline("feedback-confirmed-families")?;
+    let sources: Vec<_> = refs.iter().map(String::as_str).collect();
+    for (role, identity) in [
+        ("human_operator", "alice"),
+        ("second_human_reviewer", "bob"),
+    ] {
+        let mut decision = judge_request(
+            "feedback-limit-row",
+            role,
+            identity,
+            "weakly_exposed",
+            Some(false),
+            Some(true),
+        );
+        decision.wrong_target = Some(true);
+        decision.invalid_command = Some(true);
+        adjudicate_case_at(&fixture.root, &sources, &adjudications, &records, &decision)?;
+        let staged = derive_feedback(
+            &fixture.root,
+            &sources,
+            Path::new(&records),
+            Path::new(&adjudications),
+            &adjudications,
+        )?;
+        let out = fixture.root.join("feedback");
+        write_staging(&out, &staged)?;
+        verify_staged(&out, &staged)?;
+        let read = |name: &str| -> Result<Value, String> {
+            serde_json::from_slice(&fs::read(out.join(name)).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())
+        };
+        let index = read("index.json")?;
+        assert_eq!(index["selected_cases"], 3);
+        assert_eq!(index["confirmed_over_credits"], 1);
+        assert_eq!(index["confirmed_by_family"]["over_credit"], 1);
+        let confirmed = role == "second_human_reviewer";
+        assert_eq!(staged.proposal_files.len(), if confirmed { 4 } else { 1 });
+        for (family, authority) in [
+            ("wrong_target", "owner-identity"),
+            ("invalid_command", "verification"),
+            ("limitation_promotion", "limitation"),
+        ] {
+            assert_eq!(index["confirmed_by_family"][family], usize::from(confirmed));
+            if confirmed {
+                let proposal = read(&format!("feedback-limit-row~{family}.proposal.json"))?;
+                assert_eq!(proposal["failure_family"], family);
+                assert_eq!(
+                    proposal["confirmed_judgment"]["expected_direction"],
+                    "should_limit"
+                );
+                assert_eq!(
+                    proposal["provenance"]["replay_record"],
+                    "feedback-limit-row.json"
+                );
+                assert!(
+                    proposal["promotion_recipe"]["step_1"]
+                        .as_str()
+                        .is_some_and(|text| text.contains(authority))
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn feedback_distinguishes_a_promoted_limitation_from_imprecise_language_or_incomplete_evidence()
+-> Result<(), String> {
+    let base = json!({
+        "case_id": "limit",
+        "anchor": {"file": "routes.py", "line": 3},
+        "expected_direction": "should_limit",
+        "replay": {"identity_current": true, "outcome": "complete"},
+        "adjudication": {"state": "adjudicated", "verdict": "static_unknown",
+            "limitation_quality": "imprecise", "false_actionable": "false", "false_exposed": "false",
+            "wrong_target": "undecided", "invalid_command": "disputed"}
+    });
+    let stage = |row: &Value| super::derive_staging(&json!({"cases": [row]}));
+    assert!(stage(&base)?.proposal_files.is_empty());
+    let mut promoted = base.clone();
+    promoted["adjudication"]["verdict"] = json!("exposed");
+    promoted["adjudication"]["false_exposed"] = json!("true");
+    assert_eq!(
+        stage(&promoted)?.proposal_files,
+        [
+            "limit.proposal.json",
+            "limit~limitation_promotion.proposal.json"
+        ]
+    );
+    for (where_, field, value) in [
+        ("anchor", "file", Value::Null),
+        ("anchor", "line", json!(0)),
+        ("replay", "identity_current", json!(false)),
+        ("replay", "outcome", json!("partial")),
+        ("adjudication", "state", json!("disputed")),
+    ] {
+        let mut unresolved = promoted.clone();
+        unresolved[where_][field] = value;
+        assert!(stage(&unresolved)?.proposal_files.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn family_proposals_do_not_overwrite_legacy_cases_with_dotted_ids() -> Result<(), String> {
+    let row = |id, direction, verdict, false_exposed, wrong_target| {
+        json!({
+            "case_id": id, "anchor":{"file":"routes.py", "line":3}, "expected_direction":direction,
+            "replay":{"identity_current":true,"outcome":"complete"},
+            "adjudication":{"state":"adjudicated","verdict":verdict,
+                "false_exposed":false_exposed,"wrong_target":wrong_target}
+        })
+    };
+    let staged = super::derive_staging(&json!({"cases":[
+        row("route", "should_stay_quiet", "weakly_exposed", "false", "true"),
+        row("route.wrong_target", "should_gap", "exposed", "true", "false")
+    ]}))?;
+    let fixture = TempFixture::new("feedback-filename-overlap")?;
+    let out = fixture.root.join("feedback");
+    write_staging(&out, &staged)?;
+    verify_staged(&out, &staged)?;
+    for (file, id) in [
+        ("route~wrong_target.proposal.json", "route"),
+        ("route.wrong_target.proposal.json", "route.wrong_target"),
+    ] {
+        let stored: Value =
+            serde_json::from_slice(&fs::read(out.join(file)).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        assert_eq!(stored["case_id"], id);
+    }
+    Ok(())
+}

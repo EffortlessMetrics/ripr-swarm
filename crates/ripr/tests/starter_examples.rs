@@ -62,18 +62,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
 /// Runs the command each example's README gives, from the example directory,
 /// and returns the findings after checking that the analysis is complete.
 fn findings(example: &Path) -> Result<Vec<serde_json::Value>, String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(example)
-        .args([
-            "check",
-            "--root",
-            "project",
-            "--diff",
-            "change.diff",
-            "--json",
-        ])
-        .output()
-        .map_err(|error| format!("run ripr: {error}"))?;
+    let output = run_readme_check(example, "--json")?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let document: serde_json::Value = serde_json::from_str(&stdout).map_err(|error| {
         format!(
@@ -92,6 +81,16 @@ fn findings(example: &Path) -> Result<Vec<serde_json::Value>, String> {
         .as_array()
         .cloned()
         .ok_or_else(|| "findings is not an array".to_string())
+}
+
+/// The one ripr invocation: the README's `ripr check --root project --diff
+/// change.diff`, run from the example directory, plus one output-mode flag.
+fn run_readme_check(example: &Path, mode: &str) -> Result<std::process::Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(example)
+        .args(["check", "--root", "project", "--diff", "change.diff", mode])
+        .output()
+        .map_err(|error| format!("run ripr: {error}"))
 }
 
 /// The class of the example's single finding, which must be the changed
@@ -194,4 +193,45 @@ fn typescript_starter_example_goes_from_weak_to_exposed() -> Result<(), String> 
         test: "test/pricing.test.ts",
         boundary: "subtotal == DISCOUNT_THRESHOLD",
     })
+}
+
+/// #17363: the README route (`--diff` without `--base`) cannot print a
+/// gap-bound repair start for a preview-language finding, and the human
+/// screen must say why: the run has no base, not that the language is
+/// Rust-only or that the packet is incomplete.
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+fn patch_route_names_missing_base(name: &str, language: &str) -> Result<(), String> {
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "ripr-starter-example-patch-{name}-{}",
+        std::process::id()
+    )));
+    copy_tree(&examples_root().join(name), &scratch.0)?;
+    let output = run_readme_check(&scratch.0, "--quiet")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{name}: status {}", output.status);
+    let expected = format!(
+        "no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this {language} finding"
+    );
+    assert!(
+        stdout.contains(&expected),
+        "{name}: missing-base reason absent:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("covers Rust files only, so this")
+            && !stdout.contains("no repair start offered: ripr has no complete repair packet"),
+        "{name}: patch route still blames the language or packet:\n{stdout}"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_starter_patch_route_names_missing_base() -> Result<(), String> {
+    patch_route_names_missing_base("python-bulk-discount", "Python")
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_starter_patch_route_names_missing_base() -> Result<(), String> {
+    patch_route_names_missing_base("typescript-discount-threshold", "TypeScript")
 }

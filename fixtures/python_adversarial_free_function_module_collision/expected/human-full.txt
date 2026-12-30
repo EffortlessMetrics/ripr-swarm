@@ -47,10 +47,10 @@ Evidence
   - local flow reaches returned value: return payload.strip() == "ok" (line 2)
 
 Weakness
-  - No Python test references `validate(`; add a pytest or unittest test that calls the changed owner
+  - ripr found no Python test that references `validate(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner
 
 Next step
-  Python preview: no statically linked test calls `validate(`; add a test that calls the changed owner with an exact return-value assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding
+  Python preview: no statically linked test calls `validate(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with an exact return-value assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_adversarial_free_function_module_collision/input --diff <cwd>/fixtures/python_adversarial_free_function_module_collision/diff.patch --mode fast probe:src_handler.py:python_preview:c48883f0

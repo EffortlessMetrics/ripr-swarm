@@ -3,10 +3,10 @@
   "tool": "ripr",
   "mode": "fast",
   "root": "fixtures/atomic_ordering_swap_strong_object_oracle/input",
-  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":2,"changed_files_by_language":[{"language":"rust","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
-    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:38c6eaf880eefb5f26841614e327792cf2c9cf50ba1c712c2c65196ae785615b","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:1dc3d056f4aa9ed02a9a7fb8249c8a924e4bab5a3b582d419444cd609282afb9","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":4,"candidate_line_count":2,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
   },
   "findings": [
     {
@@ -48,25 +48,31 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"unknown","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach claim: claims_an_empty_slot", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator unknown: Assertions exist, but oracle strength is unknown", "local flow reaches unknown sink (line 12)", "related test src/lib.rs:22 claims_an_empty_slot uses whole object equality oracle, not graded against this probe: assert_eq!(slot.snapshot(), Snapshot { owner: 7 });", "source function argument value id = 7 at line 24", "source assertion argument value 7 at line 25"],
+      "evidence_path": ["reach yes: Related tests appear to reach claim: claims_an_empty_slot", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator unknown: Assertions exist, but oracle strength is unknown", "local flow reaches unknown sink (line 12)", "related test src/lib.rs:26 claims_an_empty_slot uses whole object equality oracle, not graded against this probe: assert_eq!(slot.snapshot(), Snapshot { owner: 7 });", "related test src/lib.rs:33 try_claims_an_empty_slot uses no oracle: assert!(slot.try_claim(7));", "source function argument value id = 7 at line 28", "source assertion argument value 7 at line 29", "source assertion argument value 7 at line 36"],
       "flow_sinks": [
         {"kind":"unknown","text":"unknown sink","line":12}
       ],
       "evidence": ["A related test observes a value or effect near the changed behavior", "Assertions exist, but oracle strength is unknown", "Changed syntax is not mapped to a high-confidence probe family", "No propagation model is available for this changed syntax", "Related tests appear to reach claim: claims_an_empty_slot"],
       "missing": ["No strong discriminator was detected", "Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests"],
       "assertion_texts": {
-        "24": "slot.claim(7);",
-        "25": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });"
+        "28": "slot.claim(7);",
+        "29": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });",
+        "36": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });"
       },
       "activation": {
         "observed_values": [
           {
-            "line": 24,
+            "line": 28,
             "value": "id = 7",
             "context": "function_argument"
           },
           {
-            "line": 25,
+            "line": 29,
+            "value": "7",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 36,
             "value": "7",
             "context": "assertion_argument"
           }
@@ -76,34 +82,176 @@
       },
       "observed_values": [
         {
-          "line": 24,
+          "line": 28,
           "value": "id = 7",
           "context": "function_argument"
         },
         {
-          "line": 25,
+          "line": 29,
+          "value": "7",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 36,
           "value": "7",
           "context": "assertion_argument"
         }
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 1,
+      "related_tests_total": 2,
       "related_tests": [
         {
           "name": "claims_an_empty_slot",
           "file": "src/lib.rs",
-          "line": 22,
+          "line": 26,
           "oracle_strength": "unknown",
           "oracle_kind": "whole_object_equality",
           "oracle": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high"
+        },
+        {
+          "name": "try_claims_an_empty_slot",
+          "file": "src/lib.rs",
+          "line": 33,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "assert!(slot.try_claim(7));",
+          "relation_reason": "owner_named_test",
+          "relation_confidence": "medium",
+          "miss": "assertion_not_observing",
+          "why": "asserts, but not on the changed value"
         }
       ],
       "stop_reasons": ["static_probe_unknown"],
       "oracle_kind": "whole_object_equality",
       "oracle_strength": "unknown",
+      "recommended_next_step": "Inspect the changed behavior and its existing tests; ripr has not established a test gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "suggested_next_action": "Inspect the changed behavior and its existing tests; ripr has not established a test gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:static_unknown:ac6810bc",
+      "canonical_gap_id": "gap:rust:src/lib.rs:impl Slot::try_claim:static_unknown:static_unknown:self.inner.compare_exchange_0_id_ordering_release_ordering_acquire_.is_ok",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:impl Slot::try_claim:static_unknown:static_unknown:self.inner.compare_exchange_0_id_ordering_release_ordering_acquire_.is_ok",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "impl Slot::try_claim",
+        "behavior_kind": "static_unknown",
+        "probe_kind": "static_unknown",
+        "normalized_discriminator": "self.inner.compare_exchange_0_id_ordering_release_ordering_acquire_.is_ok"
+
+      },
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.38,
+      "probe": {
+        "id": "probe:src_lib.rs:static_unknown:ac6810bc",
+        "family": "static_unknown",
+        "delta": "unknown",
+        "file": "./src/lib.rs",
+        "line": 16,
+        "expression": "self.inner.compare_exchange(0, id, Ordering::Release, Ordering::Acquire).is_ok()"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach try_claim: try_claims_an_empty_slot"},
+        "infect": {"state":"unknown","confidence":"unknown","summary":"Changed syntax is not mapped to a high-confidence probe family"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"No propagation model is available for this changed syntax"},
+        "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"unknown"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach try_claim: try_claims_an_empty_slot", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches unknown sink (line 16)", "related test src/lib.rs:26 claims_an_empty_slot uses whole object equality oracle, not graded against this probe: assert_eq!(slot.snapshot(), Snapshot { owner: 7 });", "related test src/lib.rs:33 try_claims_an_empty_slot uses no oracle: assert!(slot.try_claim(7));", "source assertion argument value 7 at line 29", "source function argument value id = 7 at line 35", "source assertion argument value 7 at line 36"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"unknown sink","line":16}
+      ],
+      "evidence": ["Changed syntax is not mapped to a high-confidence probe family", "No propagation model is available for this changed syntax", "Related tests appear to reach try_claim: try_claims_an_empty_slot", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
+      "missing": ["No relevant oracle was detected", "No strong discriminator was detected", "Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests"],
+      "assertion_texts": {
+        "29": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });",
+        "35": "assert!(slot.try_claim(7));",
+        "36": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 29,
+            "value": "7",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 35,
+            "value": "id = 7",
+            "context": "function_argument"
+          },
+          {
+            "line": 36,
+            "value": "7",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 29,
+          "value": "7",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 35,
+          "value": "id = 7",
+          "context": "function_argument"
+        },
+        {
+          "line": 36,
+          "value": "7",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "claims_an_empty_slot",
+          "file": "src/lib.rs",
+          "line": 26,
+          "oracle_strength": "unknown",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(slot.snapshot(), Snapshot { owner: 7 });",
+          "relation_reason": "same_test_file",
+          "relation_confidence": "medium",
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
+        },
+        {
+          "name": "try_claims_an_empty_slot",
+          "file": "src/lib.rs",
+          "line": 33,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "assert!(slot.try_claim(7));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_not_observing",
+          "why": "asserts, but not on the changed value"
+        }
+      ],
+      "stop_reasons": ["static_probe_unknown"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "Inspect the changed behavior and its existing tests; ripr has not established a test gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "suggested_next_action": "Inspect the changed behavior and its existing tests; ripr has not established a test gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "language": "rust",

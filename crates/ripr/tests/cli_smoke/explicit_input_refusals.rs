@@ -19,9 +19,13 @@ fn fixture(label: &str) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(&root).map_err(|error| format!("create fixture: {error}"))?;
     std::fs::write(root.join("bad.json"), "{ not json")
         .map_err(|error| format!("write bad.json: {error}"))?;
+    // Commands without `--root` walk up from the current directory to the
+    // enclosing workspace (#18181), and TMPDIR can sit inside this checkout:
+    // `[workspace]` keeps that walk, and every report written before a
+    // refusal, inside the fixture.
     std::fs::write(
         root.join("Cargo.toml"),
-        "[package]\nname = \"refusal-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"refusal-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )
     .map_err(|error| format!("write Cargo.toml: {error}"))?;
     Ok(root)
@@ -92,10 +96,17 @@ fn suppression_health_refuses_named_missing_manifest_but_not_the_default() -> Re
     let root = fixture("suppression-manifest-refusal")?;
     assert_refusal(
         &root,
-        &["policy", "suppression-health", "--manifest", "nope.toml"],
+        &[
+            "policy",
+            "suppression-health",
+            "--root",
+            ".",
+            "--manifest",
+            "nope.toml",
+        ],
         &["--manifest nope.toml", "does not exist", "pass --manifest"],
     )?;
-    let output = run(&root, &["policy", "suppression-health"])?;
+    let output = run(&root, &["policy", "suppression-health", "--root", "."])?;
     if output.status.code() != Some(0) {
         return Err(format!(
             "an absent default manifest stays a quiet skip: {:?}\n{}",
@@ -107,7 +118,14 @@ fn suppression_health_refuses_named_missing_manifest_but_not_the_default() -> Re
         .map_err(|error| error.to_string())?;
     assert_refusal(
         &root,
-        &["policy", "suppression-health", "--manifest", "bad.toml"],
+        &[
+            "policy",
+            "suppression-health",
+            "--root",
+            ".",
+            "--manifest",
+            "bad.toml",
+        ],
         &["could not use --manifest bad.toml", "config_error"],
     )?;
     let absolute = root.join("absent.toml");
@@ -157,6 +175,116 @@ fn policy_reports_refuse_unreadable_supplied_inputs() -> Result<(), String> {
         &["policy", "waiver-aging", "--ledger", "nope.json"],
         &["--ledger", "nope.json", "Pass an existing file"],
     )?;
+    ignore_remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn json_inputs_that_do_not_parse_are_refused_like_missing_ones() -> Result<(), String> {
+    // #15254: a supplied input that exists but is not JSON was read as
+    // `malformed` inside the report while the command exited 0.
+    let root = fixture("malformed-json-inputs-refusal")?;
+    std::fs::write(root.join("ok.json"), "{}").map_err(|error| error.to_string())?;
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &["policy", "operations", "--policy-readiness", "bad.json"],
+            "--policy-readiness",
+        ),
+        (
+            &[
+                "policy",
+                "promote",
+                "--to",
+                "visible-only",
+                "--operations",
+                "bad.json",
+            ],
+            "--operations",
+        ),
+        (
+            &[
+                "policy",
+                "promote",
+                "--to",
+                "visible-only",
+                "--operations",
+                "ok.json",
+                "--history",
+                "bad.json",
+            ],
+            "--history",
+        ),
+        (
+            &["policy", "waiver-aging", "--ledger", "bad.json"],
+            "--ledger",
+        ),
+        (&["policy", "history", "--current", "bad.json"], "--current"),
+        (
+            &[
+                "policy",
+                "preview-promote",
+                "--language",
+                "typescript",
+                "--class",
+                "x",
+                "--evidence",
+                "bad.json",
+            ],
+            "--evidence",
+        ),
+        (
+            &["assistant-loop", "proof", "--pr-guidance", "bad.json"],
+            "--pr-guidance",
+        ),
+        (
+            &["assistant-loop", "proof", "--agent-packet", "bad.json"],
+            "--agent-packet",
+        ),
+        (
+            &["assistant-loop", "proof", "--before", "bad.json"],
+            "--before",
+        ),
+    ];
+    for (args, flag) in cases {
+        assert_refusal(
+            &root,
+            args,
+            &[
+                &format!("{flag}: "),
+                "bad.json is not valid JSON",
+                "Pass an existing file",
+            ],
+        )?;
+        // The same flag with a missing file keeps its existing refusal.
+        let missing: Vec<&str> = args
+            .iter()
+            .map(|arg| if *arg == "bad.json" { "nope.json" } else { arg })
+            .collect();
+        assert_refusal(
+            &root,
+            &missing,
+            &[flag, "nope.json", "Pass an existing file"],
+        )?;
+    }
+    // A parseable input stays a clean run.
+    let output = run(
+        &root,
+        &[
+            "policy",
+            "promote",
+            "--to",
+            "visible-only",
+            "--operations",
+            "ok.json",
+        ],
+    )?;
+    if output.status.code() != Some(0) {
+        return Err(format!(
+            "parseable input must stay exit 0, got {:?}: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
     ignore_remove_dir_all(&root);
     Ok(())
 }

@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,5 +1,5 @@
+ pub fn discount(price: u32) -> u32 {
+-    if price > 100 { price - 10 } else { price }
++    if price >= 100 { price - 10 } else { price }
+ }
+ 
+ pub fn checkout(price: u32) -> u32 {

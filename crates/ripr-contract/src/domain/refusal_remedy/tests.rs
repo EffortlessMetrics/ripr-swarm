@@ -261,13 +261,32 @@ fn flag_list_is_capped_at_max_listed_preserving_order() {
 }
 
 #[test]
-fn gated_flag_only_prose_respects_the_list_cap() {
+fn flags_only_remedy_signals_only_distinct_overflow() {
     let flags: Vec<String> = (1..=17).map(|n| format!("--only-{n:02}")).collect();
-    let prose = format!("pass {}", flags.join(" and "));
-    let remedy = RefusalRemedy::from_prose(&prose);
-    assert_eq!(remedy.kind, RemedyKind::Flags);
-    assert_eq!(remedy.flags.len(), MAX_LISTED);
-    assert_eq!(remedy.flags, flags[..MAX_LISTED].to_vec());
+    for (count, kind, prose_has_more) in [
+        (0, RemedyKind::None, false),
+        (16, RemedyKind::Flags, false),
+        (17, RemedyKind::Flags, true),
+    ] {
+        let mut listed = flags[..count].to_vec();
+        if count == 16 {
+            listed.push(flags[0].clone());
+        }
+        let remedy = RefusalRemedy::from_prose(&format!(
+            "pass {}. The message mentions --ignored",
+            listed.join(" and ")
+        ));
+        assert_eq!(remedy.kind, kind, "{count} distinct flags");
+        assert_eq!(
+            remedy.flags,
+            flags[..count.min(16)],
+            "{count} distinct flags"
+        );
+        assert_eq!(
+            remedy.prose_has_more, prose_has_more,
+            "{count} distinct flags"
+        );
+    }
 }
 
 #[test]
@@ -372,6 +391,20 @@ fn a_sentence_end_or_semicolon_closes_an_earlier_condition() {
 }
 
 #[test]
+fn a_semicolon_inside_an_earlier_backtick_span_keeps_the_condition_open() {
+    // The `;` sits inside a quoted shell line before the command, so it is
+    // not a clause end and the `If ...,` condition still governs the step.
+    let remedy = RefusalRemedy::from_prose("If `cargo build; cargo test` fails, run `ripr doctor`");
+    assert_eq!(remedy.kind, RemedyKind::Command);
+    assert_eq!(remedy.command.as_deref(), Some("ripr doctor"));
+    assert!(remedy.conditional);
+    // Control: the same `;` outside backticks ends the condition.
+    let remedy = RefusalRemedy::from_prose("If cargo build fails; run `ripr doctor`");
+    assert_eq!(remedy.command.as_deref(), Some("ripr doctor"));
+    assert!(!remedy.conditional);
+}
+
+#[test]
 fn a_mention_after_a_copula_is_an_instruction_only_with_an_imperative_word() {
     let explanatory = RefusalRemedy::from_prose(&format!(
         "{} is a {} finding ID",
@@ -439,6 +472,16 @@ fn flags_inside_a_command_span_belong_to_the_command() {
 }
 
 #[test]
+fn a_command_span_after_earlier_backtick_spans_still_owns_its_trailing_flag() {
+    // Two quoted values before the command move its byte range; the range
+    // must still cover the flag at the end of the span.
+    let remedy = RefusalRemedy::from_prose("Neither `a` nor `b` helped; run `ripr check --all`.");
+    assert_eq!(remedy.command.as_deref(), Some("ripr check --all"));
+    assert_eq!(remedy.flags, Vec::<String>::new());
+    assert!(!remedy.prose_has_more);
+}
+
+#[test]
 fn without_a_step_only_instructed_or_listed_flags_count() {
     assert_eq!(
         flags("pass --before, --after"),
@@ -464,6 +507,19 @@ fn without_a_step_only_instructed_or_listed_flags_count() {
     // A flag that is only described is not a remedy.
     assert_eq!(flags("the --before value is stale"), Vec::<String>::new());
     assert_eq!(flags("and --after"), Vec::<String>::new());
+}
+
+#[test]
+fn an_open_paren_semicolon_or_colon_glued_to_the_verb_still_separates_it() {
+    for prose in [
+        "missing root (pass --root)",
+        "missing root;pass --root",
+        "missing root:pass --root",
+    ] {
+        assert_eq!(flags(prose), strings(&["--root"]), "{prose}");
+    }
+    // Control: a glued word that is not a separator hides the verb.
+    assert_eq!(flags("missing root/pass --root"), Vec::<String>::new());
 }
 
 #[test]

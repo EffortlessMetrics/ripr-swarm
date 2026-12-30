@@ -1,0 +1,24 @@
+{
+  "id": "javascript_prototype_method_exposed",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_prototype_method_exposed",
+  "vector": "commonjs_prototype_method_called_on_a_fresh_instance_is_owned_and_related",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

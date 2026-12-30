@@ -22,6 +22,11 @@ pub(crate) use timeout::{
 /// modules (#2628).
 pub(super) use crate::output::markdown::command_shell_disclosure;
 
+#[cfg(test)]
+pub(super) fn plain_route_needs(missing: &[String]) -> Option<String> {
+    render_helpers::plain_route_needs(missing)
+}
+
 pub(super) fn why_line(entry: &crate::analysis::ClassifiedSeam) -> String {
     render_helpers::why_line(entry)
 }

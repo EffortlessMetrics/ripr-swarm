@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis_outcome::{
     AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
@@ -115,6 +116,7 @@ fn check_output_with_finding(root: PathBuf, file: PathBuf) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -303,6 +305,7 @@ fn diff_report_preserves_diff_complete_full_repo_limited_status() -> Result<(), 
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -333,7 +336,14 @@ fn diff_report_preserves_diff_complete_full_repo_limited_status() -> Result<(), 
     let human = render_diff_report_human(&report);
     assert!(human.contains("RIPR diff status: diff_complete_full_repo_limited"));
     assert!(human.contains("full repo context: full_repo_limited"));
-    assert!(human.contains("receipt path: target/ripr/receipts/"));
+    assert!(human.contains(
+        "only the changed files were analyzed. For whole-repository context run `ripr check --format repo-exposure-summary-json`."
+    ));
+    assert!(human.contains("receipt: not written (`ripr diff` writes no receipt file)"));
+    assert!(
+        !human.contains("target/ripr/receipts/"),
+        "human diff output must not name a receipt file it never writes: {human}"
+    );
     Ok(())
 }
 
@@ -380,6 +390,7 @@ fn diff_report_projects_incomplete_analysis_outcome() -> Result<(), String> {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: Some(outcome),
@@ -469,6 +480,7 @@ fn diff_report_complete_outcome_with_eol_only_disclosure_drops_the_incomplete_he
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: Some(outcome),
@@ -567,6 +579,7 @@ fn sample_finding() -> crate::domain::Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -591,6 +604,7 @@ fn diff_report_includes_preview_languages_when_ts_files_in_scope() -> Result<(),
                 language: "typescript".to_string(),
                 file_count: 2,
                 sample_paths: vec!["src/discount.ts".to_string()],
+                changed_paths: Vec::new(),
                 javascript_file_count: 0,
                 enabled: true,
                 nested_packages: Vec::new(),
@@ -601,6 +615,7 @@ fn diff_report_includes_preview_languages_when_ts_files_in_scope() -> Result<(),
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -659,6 +674,7 @@ fn diff_report_omits_preview_languages_for_pure_rust_scope() -> Result<(), Strin
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -690,4 +706,84 @@ fn diff_report_root_renders_through_display_path() {
         PathBuf::from("repo%41/src/lib.rs"),
     );
     assert_eq!(report.root, "repo%2541");
+}
+
+/// #20589: a seam with the advice and evidence of an earlier one names that
+/// seam; a difference in either prints both lines, and JSON keeps every field.
+#[test]
+fn a_repeated_seam_advice_points_at_the_seam_that_printed_it() -> Result<(), String> {
+    let mut report = report_for(PathBuf::from("repo"), PathBuf::from("repo/src/lib.rs"));
+    let mut first = report.changed_seams[0].clone();
+    first.seam_id = "probe:one".to_string();
+    first.recommended_next_step = Some("Check the boundary.".to_string());
+    first.evidence = vec!["a test observes a value".to_string()];
+    let mut same = first.clone();
+    same.seam_id = "probe:two".to_string();
+    let mut other_evidence = first.clone();
+    other_evidence.seam_id = "probe:three".to_string();
+    other_evidence.evidence = vec!["no test observes a value".to_string()];
+    let mut other_step = first.clone();
+    other_step.seam_id = "probe:four".to_string();
+    other_step.recommended_next_step = Some("Check the error.".to_string());
+    // Rows without a next action never claim to share one.
+    let mut no_step = first.clone();
+    no_step.seam_id = "probe:five".to_string();
+    no_step.recommended_next_step = None;
+    no_step.evidence = vec!["nothing to do here".to_string()];
+    let mut no_step_again = no_step.clone();
+    no_step_again.seam_id = "probe:six".to_string();
+    // A shared action without evidence does not claim shared evidence.
+    let mut no_evidence = first.clone();
+    no_evidence.seam_id = "probe:seven".to_string();
+    no_evidence.recommended_next_step = Some("Check the call.".to_string());
+    no_evidence.evidence = Vec::new();
+    let mut no_evidence_again = no_evidence.clone();
+    no_evidence_again.seam_id = "probe:eight".to_string();
+    report.changed_seams = vec![
+        first,
+        same,
+        other_evidence,
+        other_step,
+        no_step,
+        no_step_again,
+        no_evidence,
+        no_evidence_again,
+    ];
+
+    let human = render_diff_report_human(&report);
+    assert_eq!(
+        human
+            .matches("    next action: Check the boundary.\n")
+            .count(),
+        2,
+        "{human}"
+    );
+    assert_eq!(
+        human
+            .matches("    next action and evidence: same as probe:one above\n")
+            .count(),
+        1,
+        "{human}"
+    );
+    assert!(
+        human.contains("    next action: same as probe:seven above\n"),
+        "{human}"
+    );
+    assert!(
+        human.contains("    evidence: no test observes a value\n")
+            && human.contains("    next action: Check the error.\n"),
+        "{human}"
+    );
+    assert_eq!(
+        human.matches("    evidence: nothing to do here\n").count(),
+        2,
+        "{human}"
+    );
+    assert_eq!(
+        render_diff_report_json(&report)?
+            .matches("Check the boundary.")
+            .count(),
+        3
+    );
+    Ok(())
 }

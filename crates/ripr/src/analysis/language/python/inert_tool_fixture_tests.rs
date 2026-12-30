@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A conftest fixture that only builds a `CliRunner` with literal arguments
 //! hides no discriminator or expected value, so it does not trigger the
 //! `unresolved_pytest_fixture` limit (#11016, pallets/click's `runner`). Every
@@ -265,7 +266,9 @@ fn indirect_class_patching_keeps_the_limit() -> Result<(), String> {
         (
             "dotted base",
             format!("{CONFTEST}\nimport click.testing\n\nclick.testing.CliRunner.invoke = None\n"),
-            StaticLimitKind::UnresolvedPytestFixture,
+            // A write through `import click.testing` is read as a patch,
+            // like `setattr` below (#21435 review).
+            StaticLimitKind::MockedModule,
         ),
         (
             "alias",

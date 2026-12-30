@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "fixtures/effect-corpus/corpus.json",
+  "fixtures/effect-corpus/runtime/harness.test.mjs",
+  "fixtures/effect-corpus/runtime/static-contract.test.mjs",
+  "xtask/src/fixture_contracts/effect.rs",
+]
+code = [
+  "fixtures/effect-corpus/runtime/replay.mjs",
+  "xtask/src/fixture_contracts/effect.rs",
+]

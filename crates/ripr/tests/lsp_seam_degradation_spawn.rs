@@ -454,6 +454,39 @@ fn expect_result<'a>(
 
 /// `initialize` against `root_uri` with the #7170 options, then `initialized`.
 fn handshake(session: &mut SpawnSession, root_uri: &str) -> Result<(), String> {
+    handshake_with_capabilities(session, root_uri, serde_json::json!({}))
+}
+
+fn handshake_with_capabilities(
+    session: &mut SpawnSession,
+    root_uri: &str,
+    capabilities: serde_json::Value,
+) -> Result<(), String> {
+    handshake_with_profile(session, root_uri, capabilities, "full")
+}
+
+fn handshake_with_profile(
+    session: &mut SpawnSession,
+    root_uri: &str,
+    capabilities: serde_json::Value,
+    diagnostic_profile: &str,
+) -> Result<(), String> {
+    handshake_with_profile_and_mode(
+        session,
+        root_uri,
+        capabilities,
+        diagnostic_profile,
+        "instant",
+    )
+}
+
+fn handshake_with_profile_and_mode(
+    session: &mut SpawnSession,
+    root_uri: &str,
+    capabilities: serde_json::Value,
+    diagnostic_profile: &str,
+    check_mode: &str,
+) -> Result<(), String> {
     let initialize = session.request(
         "initialize",
         serde_json::json!({
@@ -461,10 +494,10 @@ fn handshake(session: &mut SpawnSession, root_uri: &str) -> Result<(), String> {
             "rootUri": root_uri,
             "initializationOptions": {
                 "baseRef": "HEAD",
-                "checkMode": "instant",
-                "diagnosticProfile": "full"
+                "checkMode": check_mode,
+                "diagnosticProfile": diagnostic_profile
             },
-            "capabilities": {},
+            "capabilities": capabilities,
         }),
     )?;
     expect_result(&initialize, "initialize")?;
@@ -1200,6 +1233,447 @@ fn spawned_server_refresh_recovery_requires_negotiated_command() -> Result<(), S
     }
     if !mismatches.is_empty() {
         return Err(mismatches.join("\n"));
+    }
+    Ok(())
+}
+
+#[test]
+fn spawned_server_negotiates_related_information_on_ordinary_pushes() -> Result<(), String> {
+    let fixture = seeded_git_fixture_root("push-related-information")?;
+    let root = file_uri_for_fixture(&fixture.path)?;
+    let uri = file_uri_for_fixture(&fixture.path.join("src/lib.rs"))?;
+    let mut projections = Vec::new();
+    for supported in [false, true] {
+        let capabilities = if supported {
+            serde_json::json!({"textDocument": {"publishDiagnostics": {"relatedInformation": true}}})
+        } else {
+            serde_json::json!({})
+        };
+        let mut session = SpawnSession::spawn(None)?;
+        handshake_with_capabilities(&mut session, &root, capabilities)?;
+        let (messages, refresh) = collect_refresh(&mut session)?;
+        expect_result(&refresh, "ripr.refresh")?;
+        let diagnostics = last_lib_publish(&uri, &messages)
+            .and_then(|publish| publish["params"]["diagnostics"].as_array())
+            .ok_or("missing ordinary diagnostic publication")?;
+        let mut portable = Vec::new();
+        let mut saw_related = false;
+        for diagnostic in diagnostics {
+            if let Some(rows) = diagnostic.get("relatedInformation") {
+                assert!(supported);
+                assert!(rows.as_array().is_some_and(|rows| !rows.is_empty()));
+                saw_related = true;
+            }
+            portable.push(serde_json::json!([
+                diagnostic["code"],
+                diagnostic["severity"],
+                diagnostic["range"],
+                diagnostic["message"]
+            ]));
+        }
+        assert_eq!(saw_related, supported);
+        let seam = diagnostics
+            .iter()
+            .find(|row| row["code"] == "ripr-seam-weakly-gripped")
+            .ok_or("missing seeded seam diagnostic")?;
+        let hover = session.request(
+            "textDocument/hover",
+            serde_json::json!({
+                "textDocument": {"uri": uri},
+                "position": seam["range"]["start"]
+            }),
+        )?;
+        let text = expect_result(&hover, "textDocument/hover")?["contents"]["value"]
+            .as_str()
+            .ok_or("missing seam hover content")?;
+        assert!(text.contains("tests/pricing.rs:4"));
+        assert!(text.contains("tests/pricing.rs:9"));
+        projections.push(portable);
+        shutdown_exit_and_wait(&mut session)?;
+    }
+    assert_eq!(projections[0], projections[1]);
+    Ok(())
+}
+
+/// A committed crate whose only change is a boundary on a computed local
+/// (`scaled > 30` to `>=`) that a test reaches with a literal on one side
+/// only: `ripr check` leads with an `infection_unknown` finding (the strsim
+/// shape from #17414).
+fn unknown_boundary_fixture_root(name: &str) -> Result<FixtureRoot, String> {
+    let fixture = unique_fixture_root(name)?;
+    fs::create_dir_all(fixture.path.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fs::create_dir_all(fixture.path.join("tests")).map_err(|err| format!("create tests: {err}"))?;
+    fs::write(
+        fixture.path.join("Cargo.toml"),
+        "[package]\nname = \"scaled\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|err| format!("write Cargo.toml: {err}"))?;
+    let lib = "pub fn bonus(points: u32) -> u32 {\n    let scaled = points * 3;\n    if scaled > 30 {\n        return scaled + 5;\n    }\n    scaled\n}\n";
+    fs::write(fixture.path.join("src/lib.rs"), lib).map_err(|err| format!("write lib: {err}"))?;
+    fs::write(
+        fixture.path.join("tests/bonus.rs"),
+        "#[test]\nfn bonus_is_positive() {\n    assert!(scaled::bonus(4) > 0);\n}\n",
+    )
+    .map_err(|err| format!("write test: {err}"))?;
+    fixture_git_ok(&fixture.path, &["init", "-q"])?;
+    fixture_git_ok(&fixture.path, &["add", "-A"])?;
+    fixture_git_ok(
+        &fixture.path,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "fixture baseline",
+        ],
+    )?;
+    let changed = lib.replace("scaled > 30", "scaled >= 30");
+    fs::write(fixture.path.join("src/lib.rs"), changed)
+        .map_err(|err| format!("write changed lib: {err}"))?;
+    Ok(fixture)
+}
+
+/// Refresh the unknown-boundary fixture under `profile` and return the last
+/// status plus the last `src/lib.rs` diagnostics array.
+fn refresh_unknown_boundary(
+    fixture: &FixtureRoot,
+    profile: &str,
+) -> Result<(serde_json::Value, Vec<serde_json::Value>), String> {
+    refresh_lib_in_mode(fixture, profile, "instant")
+}
+
+fn refresh_lib_in_mode(
+    fixture: &FixtureRoot,
+    profile: &str,
+    check_mode: &str,
+) -> Result<(serde_json::Value, Vec<serde_json::Value>), String> {
+    let root_uri = file_uri_for_fixture(&fixture.path)?;
+    let lib_uri = file_uri_for_fixture(&fixture.path.join("src").join("lib.rs"))?;
+    let mut session = SpawnSession::spawn(None)?;
+    handshake_with_profile_and_mode(
+        &mut session,
+        &root_uri,
+        serde_json::json!({}),
+        profile,
+        check_mode,
+    )?;
+    let (notifications, refresh) = collect_refresh(&mut session)?;
+    expect_result(&refresh, "ripr.refresh")?;
+    let status = analysis_status_params(&notifications)
+        .last()
+        .cloned()
+        .ok_or_else(|| format!("{profile} refresh published no analysis status"))?;
+    let diagnostics = last_lib_publish(&lib_uri, &notifications)
+        .and_then(|message| message["params"]["diagnostics"].as_array().cloned())
+        .unwrap_or_default();
+    shutdown_exit_and_wait(&mut session)?;
+    Ok((status, diagnostics))
+}
+
+/// #17414: a file whose only changed behavior is a withheld `*_unknown`
+/// finding must not read clean under the default actionable profile. The
+/// production refresh publishes one passive withheld marker naming the
+/// unknown share (no finding code, no finding identity), the status still
+/// counts it, and the full profile publishes the finding itself with no
+/// marker.
+#[test]
+fn withheld_unknown_finding_gets_a_passive_file_marker_under_the_actionable_profile()
+-> Result<(), String> {
+    const MARKER: &str = "ripr-diagnostic-preview-withheld";
+    let fixture = unknown_boundary_fixture_root("withheld-unknown-marker")?;
+
+    let (status, diagnostics) = refresh_unknown_boundary(&fixture, "actionable")?;
+    let withheld = &status["withheld_findings"];
+    let unknown_classes = withheld["classes"]
+        .as_array()
+        .map(|classes| {
+            classes
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|class| class.ends_with("_unknown"))
+                .count()
+        })
+        .unwrap_or(0);
+    if withheld["count"].as_u64() != Some(1) || unknown_classes != 1 {
+        return Err(format!(
+            "the fixture must withhold exactly one *_unknown finding: {withheld}"
+        ));
+    }
+    if diagnostics
+        .iter()
+        .any(|diagnostic| FINDING_CODES.contains(&diagnostic["code"].as_str().unwrap_or_default()))
+    {
+        return Err(format!(
+            "the actionable profile must not publish the unknown finding itself: {diagnostics:?}"
+        ));
+    }
+    let markers: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["code"].as_str() == Some(MARKER))
+        .collect();
+    let [marker] = markers.as_slice() else {
+        return Err(format!(
+            "expected exactly one withheld marker on src/lib.rs: {diagnostics:?}"
+        ));
+    };
+    if marker["severity"].as_u64() != Some(4)
+        || marker["data"]["kind"].as_str() != Some("unknown_findings_withheld")
+        || marker["data"].get("finding_id").is_some()
+    {
+        return Err(format!(
+            "the marker must be a passive unknown Hint: {marker}"
+        ));
+    }
+    let message = marker["message"].as_str().unwrap_or_default();
+    if !message.contains("could not tell from reading the code")
+        || message.contains("no static test path")
+    {
+        return Err(format!(
+            "the marker must describe the unknown share: {message}"
+        ));
+    }
+
+    // Control: the full profile publishes the finding and no marker.
+    let (_, full) = refresh_unknown_boundary(&fixture, "full")?;
+    if full
+        .iter()
+        .any(|diagnostic| diagnostic["code"].as_str() == Some(MARKER))
+    {
+        return Err(format!(
+            "the full profile must not carry the marker: {full:?}"
+        ));
+    }
+    if !full.iter().any(|diagnostic| {
+        diagnostic["code"]
+            .as_str()
+            .is_some_and(|code| code.ends_with("_unknown"))
+    }) {
+        return Err(format!(
+            "the full profile must publish the unknown finding: {full:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// A committed crate whose edit adds a `let mut` line ripr cannot classify
+/// above a changed comparison, and deletes a guard from another function. The
+/// topmost row is neither the finding to look at first nor, for the deleted
+/// guard, one that asks for a change (a real merged change has this shape, #21212).
+fn lead_below_topmost_fixture_root(name: &str) -> Result<FixtureRoot, String> {
+    let fixture = unknown_boundary_fixture_root(name)?;
+    let lib = "pub fn fee(points: u32) -> u32 {\n    if points > 7 {\n        return 1;\n    }\n    0\n}\n\npub fn bonus(points: u32) -> u32 {\n    points * 3\n}\n";
+    fs::write(fixture.path.join("src/lib.rs"), lib).map_err(|err| format!("write lib: {err}"))?;
+    fixture_git_ok(
+        &fixture.path,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "--amend",
+            "-qam",
+            "lead baseline",
+        ],
+    )?;
+    let changed = lib
+        .replace("    if points > 7 {\n        return 1;\n    }\n", "")
+        .replace(
+            "    points * 3\n",
+            "    let mut scaled = points * 3;\n    if scaled > 30 {\n        scaled -= 5;\n    }\n    scaled\n",
+        );
+    fs::write(fixture.path.join("src/lib.rs"), changed)
+        .map_err(|err| format!("write changed lib: {err}"))?;
+    Ok(fixture)
+}
+
+/// #21212: the editor points at the finding `ripr check` leads with. Under the
+/// actionable profile the withheld marker sits on that line and says so, in
+/// both profiles the status names its place, and under the full profile the
+/// rows about removed code are Hints, so none stands above a live finding.
+#[test]
+fn editor_points_at_the_finding_ripr_check_leads_with() -> Result<(), String> {
+    let fixture = lead_below_topmost_fixture_root("lead-line")?;
+    let check = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--base", "HEAD"])
+        .current_dir(&fixture.path)
+        .output()
+        .map_err(|err| format!("run ripr check: {err}"))?;
+    let human = String::from_utf8_lossy(&check.stdout).into_owned();
+    let lead = human
+        .split_once("Start here:")
+        .and_then(|(_, rest)| {
+            rest.lines()
+                .find_map(|line| line.trim().strip_prefix("File: "))
+        })
+        .and_then(|place| place.rsplit_once(':'))
+        .and_then(|(_, line)| line.trim().parse::<u64>().ok())
+        .ok_or_else(|| format!("ripr check named no first finding: {human}"))?;
+
+    let (status, diagnostics) = refresh_lib_in_mode(&fixture, "actionable", "draft")?;
+    let (full_status, full) = refresh_lib_in_mode(&fixture, "full", "draft")?;
+    let line_of = |diagnostic: &serde_json::Value| {
+        diagnostic["range"]["start"]["line"]
+            .as_u64()
+            .map(|line| line + 1)
+    };
+    let severity_of = |diagnostic: &serde_json::Value| diagnostic["severity"].as_u64();
+    let removed = |diagnostic: &&serde_json::Value| {
+        diagnostic["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("Not a candidate edit target"))
+    };
+
+    // The fixture must discriminate: a live row above the lead, and a row
+    // about removed code.
+    if !full
+        .iter()
+        .any(|row| !removed(&row) && line_of(row).is_some_and(|line| line < lead))
+        || !full.iter().any(|row| removed(&row))
+    {
+        return Err(format!(
+            "the fixture needs a live row above line {lead} and a removed-code row: {full:?}"
+        ));
+    }
+
+    let [marker] = diagnostics.as_slice() else {
+        return Err(format!(
+            "expected only the withheld marker: {diagnostics:?}"
+        ));
+    };
+    if line_of(marker) != Some(lead)
+        || !marker["message"]
+            .as_str()
+            .is_some_and(|message| message.ends_with("Of these, look at this line first"))
+    {
+        return Err(format!("the marker must sit on line {lead}: {marker}"));
+    }
+    for status in [&status, &full_status] {
+        let place = &status["start_here"];
+        if place["file"].as_str() != Some("src/lib.rs") || place["line"].as_u64() != Some(lead) {
+            return Err(format!("the status must name line {lead}: {place}"));
+        }
+    }
+    for row in &full {
+        if removed(&row) != (severity_of(row) == Some(4)) {
+            return Err(format!(
+                "only rows about removed code are Hints in the full profile: {row}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A committed Python package whose only change is `total < base` to `<=`,
+/// reached by a pytest loop with an exact-value assertion: a preview
+/// `weakly_exposed` finding with related tests but no resolved missing
+/// discriminator and no named static limit (the humanize shape, #17414).
+#[cfg(feature = "lang-python")]
+fn python_weak_boundary_fixture_root(name: &str) -> Result<FixtureRoot, String> {
+    let fixture = unique_fixture_root(name)?;
+    let package = fixture.path.join("src").join("sizes");
+    fs::create_dir_all(&package).map_err(|err| format!("create package: {err}"))?;
+    fs::create_dir_all(fixture.path.join("tests")).map_err(|err| format!("create tests: {err}"))?;
+    fs::write(
+        fixture.path.join("pyproject.toml"),
+        "[project]\nname = \"sizes\"\nversion = \"0.1.0\"\n",
+    )
+    .map_err(|err| format!("write pyproject: {err}"))?;
+    fs::write(package.join("__init__.py"), "").map_err(|err| format!("write init: {err}"))?;
+    let core = "def label(value, base):\n    total = value * 2\n    if total < base:\n        return \"small\"\n    return \"large\"\n";
+    fs::write(package.join("core.py"), core).map_err(|err| format!("write core: {err}"))?;
+    fs::write(
+        fixture.path.join("tests").join("test_core.py"),
+        "from sizes.core import label\n\n\ndef test_label():\n    for value, base, expected in [(1, 10, \"small\"), (9, 10, \"large\")]:\n        assert label(value, base) == expected\n",
+    )
+    .map_err(|err| format!("write test: {err}"))?;
+    fixture_git_ok(&fixture.path, &["init", "-q"])?;
+    fixture_git_ok(&fixture.path, &["add", "-A"])?;
+    fixture_git_ok(
+        &fixture.path,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "fixture baseline",
+        ],
+    )?;
+    fs::write(
+        package.join("core.py"),
+        core.replace("total < base", "total <= base"),
+    )
+    .map_err(|err| format!("write changed core: {err}"))?;
+    Ok(fixture)
+}
+
+/// #17414: a finding whose fix instruction is withheld only because ripr did
+/// not resolve the exact missing check must not be labelled a "static
+/// limitation" in hover while the same hover lists its related tests. The
+/// hover goes through the real `ripr lsp --stdio` refresh and hover path.
+#[cfg(feature = "lang-python")]
+#[test]
+fn hover_does_not_call_an_unresolved_discriminator_a_static_limitation() -> Result<(), String> {
+    let fixture = python_weak_boundary_fixture_root("hover-fix-instruction")?;
+    let root_uri = file_uri_for_fixture(&fixture.path)?;
+    let core_uri = file_uri_for_fixture(&fixture.path.join("src").join("sizes").join("core.py"))?;
+    let mut session = SpawnSession::spawn(None)?;
+    handshake(&mut session, &root_uri)?;
+    let (notifications, refresh) = collect_refresh(&mut session)?;
+    expect_result(&refresh, "ripr.refresh")?;
+    let diagnostics = last_lib_publish(&core_uri, &notifications)
+        .and_then(|message| message["params"]["diagnostics"].as_array().cloned())
+        .unwrap_or_default();
+    let Some(finding) = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic["code"].as_str() == Some("weakly_exposed"))
+    else {
+        return Err(format!(
+            "the fixture must publish a weakly_exposed finding on core.py: {diagnostics:?}"
+        ));
+    };
+    if finding["data"]
+        .get("static_limit_kind")
+        .is_some_and(|kind| !kind.is_null())
+    {
+        return Err(format!(
+            "the fixture must not name a static limit: {finding}"
+        ));
+    }
+    let hover = session.request(
+        "textDocument/hover",
+        serde_json::json!({
+            "textDocument": {"uri": core_uri},
+            "position": finding["range"]["start"].clone(),
+        }),
+    )?;
+    let markdown = expect_result(&hover, "textDocument/hover")?["contents"]["value"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    shutdown_exit_and_wait(&mut session)?;
+    if !markdown.contains("## Related Tests") {
+        return Err(format!("the hover must list the related test: {markdown}"));
+    }
+    if markdown.contains("limit of static analysis") {
+        return Err(format!(
+            "an unresolved discriminator is not a static limitation: {markdown}"
+        ));
+    }
+    if !markdown.contains(
+        "**Fix instruction:** none — ripr could not work out exactly which check is missing; compare the related tests below",
+    ) {
+        return Err(format!("the hover must name the unresolved check: {markdown}"));
     }
     Ok(())
 }

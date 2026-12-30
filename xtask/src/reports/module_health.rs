@@ -895,13 +895,8 @@ impl Discriminator for ReachSummary {}
     }
 
     fn temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "{label}_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("{label}_{}", crate::tests::unique_temp_suffix()));
         let _ = std::fs::create_dir_all(&dir);
         dir
     }

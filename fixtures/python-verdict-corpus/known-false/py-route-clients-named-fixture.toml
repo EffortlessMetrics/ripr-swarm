@@ -1,0 +1,4 @@
+case = "py-route-clients-named-fixture"
+issue = 14149
+accepted_growth = 14147
+reason = "py-route-clients-named-fixture is a known false actionable: #14147 identifies the fixture-injected `api_client` as the route receiver, but aligning that client's exact json() response assertion with the handler's returned field is #14149, so the verdict reads gap (weakly_exposed) instead of credited until that alignment lands. Same shape as py-route-clients-nested-fixture-exact."

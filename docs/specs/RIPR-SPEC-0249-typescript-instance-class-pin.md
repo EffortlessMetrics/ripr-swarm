@@ -155,7 +155,10 @@ ladder and in its related-test row, when all of these hold:
   template literal or `/` outside a comment, and the plain lexer that
   reads it must agree with the shared masker the other scans use (the
   masker reads a quote after a word as JSX text, which could hide code
-  from them). A top-level statement or variable, a type alias, an
+  from them). Both keep a block comment's line breaks, so a multi-line
+  comment (a JSDoc or license header) leaves the two texts, and every
+  line offset read from the masked text, aligned with the source
+  (#18312). A top-level statement or variable, a type alias, an
   interface, a decorator, a method, `this` or a field fails.
 
   The earlier token checks stay as a second line:

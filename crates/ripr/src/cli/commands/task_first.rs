@@ -12,13 +12,13 @@ use std::path::PathBuf;
 
 use crate::app::task_first::{
     ContinueSelection, RepairRefusalCode, RepairStartDecision, RepairSubject, resolve_repair_start,
-    resolve_repair_subject, select_continue_attempt,
+    resolve_repair_start_with_progress, resolve_repair_subject, select_continue_attempt,
 };
 use crate::cli::CommandError;
 use crate::cli::agent::{
     AgentCardOptions, AgentRepairOptions, AgentRepairPhase, AgentStatusOptions,
 };
-use crate::cli::commands_context::ensure_command_root;
+use crate::cli::commands_context::ensure_command_root_noted;
 use crate::cli::help;
 use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::unknown_argument;
@@ -150,7 +150,8 @@ Options:
   --root PATH      Workspace root. Defaults to the current directory, then
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
-  --json           Emit the machine-readable status report. Human Markdown is the default.
+  --json           Emit the machine-readable status report. Human Markdown is
+                   the default.
   --quiet          Accepted for uniformity with `repair` and `continue`;
                    status writes no progress or `wrote` lines.
 
@@ -456,7 +457,16 @@ fn typed_choice_decision(
     CommandError::Decision(code.message_with_stderr_line(&message))
 }
 
-fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandError> {
+fn run_facade_repair(options: RepairFacadeOptions) -> Result<(), CommandError> {
+    // The tracked answer cannot change while this one command runs (#21874).
+    // Selection and the start phase share it instead of asking Git again for
+    // every per-seam cache they open.
+    crate::analysis::seam_cache::with_one_answer_per_cache_base(|| {
+        run_facade_repair_uncached(options)
+    })
+}
+
+fn run_facade_repair_uncached(mut options: RepairFacadeOptions) -> Result<(), CommandError> {
     // #8767: same implicit root `ripr check` uses; `--root .` opts out.
     // #12417: where no project anchors the directory the gate refuses instead
     // of retaining it, so the selector never reads an unrelated tree.
@@ -465,7 +475,7 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
         options.root_explicit,
     )
     .map_err(|message| typed_decision(RepairRefusalCode::UnanchoredRoot, message))?;
-    ensure_command_root(&options.root, "repair")?;
+    ensure_command_root_noted(&options.root, "repair")?;
     // #15488: a repair attempt starts only at the exact Git top-level, so a
     // start decided under a subdirectory root would refuse at the before
     // phase. Refuse here, before the selector reads or writes anything,
@@ -490,8 +500,23 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
             }
         }
         None => {
-            let resolved = resolve_repair_start(&options.root, options.base.as_deref())
-                .map_err(CommandError::from)?;
+            // #15616: with no readable change the selector classifies the
+            // whole repository (minutes on a large workspace), so its
+            // inventory reports the shared progress stages on stderr. The
+            // progress run covers the inventory only and ends here, so a
+            // start, menu or refusal below prints after `completed`.
+            let progress = repair_start_progress_sink(options.quiet, options.json);
+            let resolved = resolve_repair_start_with_progress(
+                &options.root,
+                options.base.as_deref(),
+                progress
+                    .as_deref()
+                    .map(|sink| sink as &dyn crate::app::AnalysisProgressSink),
+            )
+            .map_err(CommandError::from)?;
+            if let Some(sink) = progress {
+                sink.commit_success();
+            }
             // #13701: a start or menu chosen with no readable change says it is
             // not narrowed to the change and names the `--base` rerun.
             let bound = crate::agent::loop_commands::bound_root(&options.root.to_string_lossy());
@@ -521,6 +546,7 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
                             options.base.as_deref(),
                             change,
                             total_seams,
+                            resolved.zero_seam_check,
                             &reasons,
                             reasons_total,
                         ),
@@ -603,6 +629,7 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
             &existing,
             options.json,
             unscoped.as_ref(),
+            options.base.as_deref(),
         );
     }
     // The start's stdout is held until the handoff card renders too: a
@@ -645,6 +672,9 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
             root: options.root.clone(),
             root_explicit: true,
             seam_id: seam_id.clone(),
+            // The card's witness compares against the same base the selection
+            // was asked for (#17670); an unresolvable base binds no witness.
+            base: options.base.clone(),
             json: false,
         },
         &before_stdout,
@@ -666,6 +696,24 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
     print!("{before_stdout}");
     print!("{card_stdout}");
     Ok(())
+}
+
+/// The stderr progress sink for a repair start's seam inventory (#15616),
+/// silenced by `--quiet`, `RIPR_QUIET` and, off a terminal, `--json`, as
+/// `ripr pilot`'s is.
+fn repair_start_progress_sink(
+    quiet: bool,
+    json: bool,
+) -> Option<std::sync::Arc<crate::cli::progress::CliProgressSink>> {
+    if crate::cli::progress::progress_silenced(quiet, json) {
+        return None;
+    }
+    Some(std::sync::Arc::new(
+        crate::cli::progress::CliProgressSink::for_stderr(
+            crate::cli::progress::stderr_interactive(),
+            crate::cli::progress::ProgressPolicy::STANDARD,
+        ),
+    ))
 }
 
 /// Why a bare `ripr repair` start or menu is not narrowed to the change
@@ -708,6 +756,7 @@ fn resume_awaiting_attempt(
     existing: &crate::app::task_first::ReusableAttempt,
     json: bool,
     unscoped: Option<&UnscopedSelection>,
+    base: Option<&str>,
 ) -> Result<(), CommandError> {
     if json {
         // The existing attempt's typed status document, from the same
@@ -736,6 +785,9 @@ fn resume_awaiting_attempt(
         root: root.to_path_buf(),
         root_explicit: true,
         seam_id: seam_id.to_string(),
+        // The retry's card compares against the base this retry was given,
+        // the same comparison a first start with that base uses.
+        base: base.map(str::to_owned),
         json: false,
     })
     .map_err(|error| {
@@ -796,7 +848,7 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
     // the attempt lookup or the repair-start explanation can read the tree.
     super::check::resolve_implicit_command_root_refusing(&mut options.root, options.root_explicit)
         .map_err(|message| typed_decision(RepairRefusalCode::UnanchoredRoot, message))?;
-    ensure_command_root(&options.root, "continue")?;
+    ensure_command_root_noted(&options.root, "continue")?;
     match select_continue_attempt(&options.root, options.attempt_id.as_deref()).map_err(
         |error| {
             CommandError::from(super::agent::repair_attempt_input_error(
@@ -975,12 +1027,18 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
                 items: candidates
                     .iter()
                     .take(MAX_LISTED)
-                    .map(|id| {
+                    .map(|candidate| {
                         crate::output::refusal::RefusalChoice::new(
-                            format!("repair attempt {id}"),
+                            format!(
+                                "repair attempt {} ({})",
+                                candidate.attempt_id,
+                                continue_candidate_subject(candidate)
+                            ),
                             format!(
                                 "ripr continue --attempt {} --root {root}",
-                                crate::agent::loop_commands::shell_arg(id.as_str())
+                                crate::agent::loop_commands::shell_arg(
+                                    candidate.attempt_id.as_str()
+                                )
                             ),
                         )
                     })
@@ -990,8 +1048,12 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
                 "ripr: {} current attempts under {root}; select one explicitly:\n",
                 candidates.len()
             );
-            for id in candidates.iter().take(MAX_LISTED) {
-                rendered.push_str(&format!("  {id}\n"));
+            for candidate in candidates.iter().take(MAX_LISTED) {
+                rendered.push_str(&format!(
+                    "  {}  {}\n",
+                    candidate.attempt_id,
+                    continue_candidate_subject(candidate)
+                ));
             }
             if candidates.len() > MAX_LISTED {
                 rendered.push_str(&format!("  (and {} more)\n", candidates.len() - MAX_LISTED));
@@ -1006,6 +1068,21 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
                 choices,
             ))
         }
+    }
+}
+
+/// What an attempt offered for selection repairs (#15266): the changed
+/// `file:line` from its retained packet, else its seam id with the missing
+/// location said plainly.
+fn continue_candidate_subject(candidate: &crate::app::task_first::ContinueCandidate) -> String {
+    match &candidate.location {
+        // Repository-derived text: escape control and bidi characters once so
+        // the stderr line and the JSON label agree.
+        Some(location) => format!("repairs {}", crate::terminal_text::single_line(location)),
+        None => format!(
+            "seam {}; changed location not retained",
+            crate::terminal_text::single_line(&candidate.seam_id)
+        ),
     }
 }
 
@@ -1037,20 +1114,66 @@ fn start_fresh_clause(
 /// consults the same auto selector `ripr repair` runs, so a start the build
 /// would refuse is not offered.
 fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
-    match resolve_repair_start(root, None).map(|resolved| resolved.decision) {
-        Ok(RepairStartDecision::NoEligible {
+    let resolved = match resolve_repair_start(root, None) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            return format!(
+                "could not verify a repair start ({error}); rerun `ripr check --root {root_arg}` to re-read the current gaps"
+            );
+        }
+    };
+    match resolved.decision {
+        RepairStartDecision::NoEligible {
             total_seams,
             change,
-            reasons,
-            reasons_total,
-        }) => format!(
-            "`ripr repair` starts nothing right now: {}",
-            no_eligible_seam_message(root, None, change, total_seams, &reasons, reasons_total)
-        ),
+            mut reasons,
+            mut reasons_total,
+        } => {
+            // #20589: `continue` answers one question, so it leaves the list of
+            // reasons to `ripr repair`. With no spots at all, the reasons are
+            // the answer and stay. They also stay under a subdirectory root,
+            // where `ripr repair` refuses before it lists anything (#15488).
+            let listed = !reasons.is_empty();
+            if total_seams > 0
+                && crate::edit_cage::subdirectory_attempt_root_refusal(root).is_none()
+            {
+                reasons.clear();
+                reasons_total = 0;
+            }
+            let message = no_eligible_seam_message(
+                root,
+                None,
+                change,
+                total_seams,
+                resolved.zero_seam_check,
+                &reasons,
+                reasons_total,
+            );
+            let mut text = format!("`ripr repair` starts nothing right now: {message}");
+            if listed && reasons.is_empty() {
+                // The spots counted above may not be the change's own. The note
+                // names `--base`, which `continue` does not take, so the
+                // command that does follows it. An open change already ends on
+                // that command.
+                let takes_base = match resolved.unscoped_note {
+                    Some(note) => {
+                        text.push_str(&format!(". {note}"));
+                        " and takes `--base <ref>`"
+                    }
+                    None => "",
+                };
+                if change != crate::app::task_first::NoEligibleChange::OpenOnChange {
+                    text.push_str(&format!(
+                        ". `ripr repair --root {root_arg}` lists the reasons{takes_base}"
+                    ));
+                }
+            }
+            text
+        }
         // The auto selector uses only the packet-eligibility gate; the start
         // itself also applies the edit-target and held-inline checks, so the
         // picked seam goes through the same shared gate before it is offered.
-        Ok(RepairStartDecision::Start { seam_id }) => {
+        RepairStartDecision::Start { seam_id } => {
             match crate::app::task_first::repair_start_refusal(root, &seam_id) {
                 Some(refusal) => crate::app::task_first::repair_start_withheld_note(
                     &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
@@ -1062,11 +1185,8 @@ fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
         }
         // The auto selector needs a named seam: `ripr repair` alone would
         // not start one, so it is not printed as the start.
-        Ok(RepairStartDecision::Action(..)) => format!(
+        RepairStartDecision::Action(..) => format!(
             "`ripr repair` cannot choose a start by itself right now; run `ripr pilot --root {root_arg}` to list current repair IDs and name one"
-        ),
-        Err(error) => format!(
-            "could not verify a repair start ({error}); rerun `ripr check --root {root_arg}` to re-read the current gaps"
         ),
     }
 }
@@ -1096,14 +1216,10 @@ fn no_eligible_seam_message(
     base: Option<&str>,
     change: crate::app::task_first::NoEligibleChange,
     total_seams: usize,
+    prior: Option<crate::app::diff_source::DefaultBranchCheck>,
     reasons: &[String],
     reasons_total: usize,
 ) -> String {
-    let changed_non_rust = if total_seams == 0 {
-        crate::app::task_first::changed_non_rust_languages(root, base)
-    } else {
-        Vec::new()
-    };
     let root_path = root;
     let root = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
         &root.to_string_lossy(),
@@ -1122,6 +1238,8 @@ fn no_eligible_seam_message(
         ". Next: write a test for this change by hand; `{check}` shows what ripr can tell about it"
     );
     if total_seams == 0 {
+        let changed_non_rust =
+            crate::app::task_first::changed_non_rust_languages(root_path, base, prior);
         if !changed_non_rust.is_empty() {
             // #13790: the reader runs the printed `ripr check` from here, so
             // name the root relative to the working directory when it is
@@ -1162,6 +1280,11 @@ fn no_eligible_seam_message(
             "Nothing to do for this change: the existing tests already check it, and `{check}` reports the same. To look for gaps elsewhere in the repository, run `ripr pilot --root {root}`"
         ),
         NoEligibleChange::NoRepairableCode => by_hand.trim_start_matches(". ").to_string(),
+        // Some changed spots may be checked already, and one may be startable
+        // by its ID, so the listing decides what to write by hand.
+        NoEligibleChange::OpenOnChange if reasons.is_empty() => format!(
+            "Next: run `ripr repair --root {root}`, which says what the changed spots still need"
+        ),
         NoEligibleChange::OpenOnChange => format!(
             "Next: each changed spot below says what it still needs; write that test by hand (`{check}` shows the detail)"
         ),
@@ -1172,14 +1295,18 @@ fn no_eligible_seam_message(
     // #11883: the next step leads on its own sentence and the reasons follow
     // as one bullet each, instead of one unwrapped line with the command last.
     // #15615: an open change may sit beside repairable spots outside it, so
-    // its lead scopes "none is ready" to the changed lines.
-    let scope = if change == NoEligibleChange::OpenOnChange {
-        " on your changed lines"
-    } else {
-        ""
-    };
+    // its lead scopes "none is ready" to the changed lines. `continue` prints no
+    // reasons, so no row says that spots elsewhere are ready: whenever the
+    // change decided the outcome, its lead is scoped too (#20589).
+    let decided_by_change = change != NoEligibleChange::Other;
+    let scope =
+        if change == NoEligibleChange::OpenOnChange || (decided_by_change && reasons.is_empty()) {
+            " on your changed lines"
+        } else {
+            ""
+        };
     let mut message = format!(
-        "ripr looked at {total_seams} {noun} in the code under {root}; none is ready for an automatic repair{scope}. {next}"
+        "ripr found {total_seams} {noun} in the code under {root}; none is ready for an automatic repair{scope}. {next}"
     );
     if !reasons.is_empty() {
         message.push_str("\nWhy:");
@@ -1255,6 +1382,9 @@ fn run_facade_status(mut options: StatusFacadeOptions) -> Result<(), CommandErro
     // of reporting "no repair state" about a tree that is not a project.
     super::check::resolve_implicit_command_root_refusing(&mut options.root, options.root_explicit)
         .map_err(|message| typed_decision(RepairRefusalCode::UnanchoredRoot, message))?;
+    // Checked here so the refusal names `status`, the command typed, not
+    // the shared `agent status` body.
+    ensure_command_root_noted(&options.root, "status")?;
     super::agent::run_agent_status(AgentStatusOptions {
         out_dir: None,
         root: options.root,

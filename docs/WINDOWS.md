@@ -13,6 +13,11 @@ add the extracted directory to your user `Path` (search the Start menu for "Edit
 [install channels](INSTALL_CHANNELS.md) for which channels exist today; the
 npm and PyPI packages are Linux-only until more platforms publish.
 
+From 0.11, the released `ripr.exe` carries its own C runtime and needs nothing
+beyond Windows. If an earlier archive prints nothing, or Windows reports that
+`VCRUNTIME140.dll` was not found, install the x64
+[Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
+
 ## Which shell
 
 Generated commands (workflow packets, repair loops, receipts) are quoted for the
@@ -67,6 +72,14 @@ Windows refuses a process working directory longer than 258 UTF-16 units
 (`MAX_PATH`), even with `LongPathsEnabled=1`. If the workspace root is over that
 limit, ripr stops with "clone or move the repository to a shorter path". Move the
 repository to a shorter path closer to the drive root.
+
+`cargo install --git https://github.com/EffortlessMetrics/ripr-swarm ripr`
+checks the repository out under `%USERPROFILE%\.cargo\git\checkouts`. Every
+path in the repository is at most 165 UTF-16 code units, so with a user name of
+up to 20 characters that checkout fits under the 260-unit limit without
+`core.longpaths`; `cargo xtask check-file-policy` refuses a longer path. A
+`CARGO_HOME` deeper than the default can still need
+`git config --global core.longpaths true`.
 
 ## Editor
 

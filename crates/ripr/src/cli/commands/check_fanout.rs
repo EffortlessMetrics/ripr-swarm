@@ -113,7 +113,7 @@ impl Custody {
                 return Err("--output-dir configuration drifted during loading".into());
             }
         }
-        if config.perl().producer().is_some() {
+        if config.active_perl_producer().is_some() {
             return Err("--output-dir does not support configured Perl producers; pass explicit --perl-facts instead".into());
         }
         let suppression = self.root.join(config.suppressions().path());
@@ -339,7 +339,9 @@ pub(super) fn publish(
     let pending = destination.join("manifest.pending");
     write_new(&pending, &bytes)?;
     final_check()?;
-    std::fs::rename(&pending, destination.join("manifest.json"))
+    let published = destination.join("manifest.json");
+    crate::atomic_file::replace_retry::rename_replacing(&pending, &published)
+        .map_err(|e| crate::atomic_file::replace_retry::with_holder_hint(&published, e))
         .map_err(|e| format!("publish manifest: {e}; output set is incomplete; narrow the diff, or drop --output-dir to print the report instead"))
 }
 

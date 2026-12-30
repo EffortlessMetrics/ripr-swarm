@@ -1,0 +1,29 @@
+{
+  "subject_id": "authored-py-pytest-dead-rows",
+  "origin": "authored",
+  "version_label": "authored@bc703b4e",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "deadrows/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "deadrows/checks.py",
+      "sha256": "5f732c7868003bfe4f8bdc2620bbf64a60306d2ee40471816690b97bb3b26b1c"
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "21ae8a7798b7e158ac4807496d34e7e1c213b53141c78f6aa28c2cf6ed0a6cca"
+    },
+    {
+      "path": "tests/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "tests/test_checks.py",
+      "sha256": "31ce5a0f0e2a9ea155d56c6df4e659702a666967c709332c2dea57d19f4f6273"
+    }
+  ]
+}

@@ -884,28 +884,45 @@ fn field_value(element: &str) -> &str {
 
 /// The value a statement block ends in (`a == b` in `{ let a = 1; a == b }`);
 /// any other text is its own value.
+///
+/// Each level of `{ .. }` is unwrapped in a loop, and only
+/// [`BLOCK_TAIL_LEVELS`] of them: this reader runs on files the syntax-tree
+/// parse refused for nesting, and as a recursion it overflowed the worker
+/// stack on an operand of 100,000 nested blocks and aborted the run
+/// (#20412). Each level also masks the text again, so the bound keeps the
+/// work linear in the operand. A block nested past it is its own value, like
+/// any text that is not a block: the callers that unwrap until nothing
+/// changes then stop at once.
 fn block_tail(value: &str) -> &str {
-    let value = value.trim();
-    let masked = mask_comments_and_strings(value);
-    let whole = masked.starts_with('{')
-        && super::arguments::delimited_contents_at(value, 0)
-            .is_some_and(|contents| contents.len() + 2 == value.len());
-    let Some(inner) = whole.then(|| value.get(1..value.len() - 1)).flatten() else {
-        return value;
-    };
-    let inner_masked = mask_comments_and_strings(inner);
-    let mut depth = 0usize;
-    let mut start = 0;
-    for (index, byte) in inner_masked.bytes().enumerate() {
-        match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b';' if depth == 0 => start = index + 1,
-            _ => {}
+    let whole_value = value.trim();
+    let mut value = whole_value;
+    for _ in 0..=BLOCK_TAIL_LEVELS {
+        let masked = mask_comments_and_strings(value);
+        let whole = masked.starts_with('{')
+            && super::arguments::delimited_contents_at(value, 0)
+                .is_some_and(|contents| contents.len() + 2 == value.len());
+        let Some(inner) = whole.then(|| value.get(1..value.len() - 1)).flatten() else {
+            return value;
+        };
+        let inner_masked = mask_comments_and_strings(inner);
+        let mut depth = 0usize;
+        let mut start = 0;
+        for (index, byte) in inner_masked.bytes().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b';' if depth == 0 => start = index + 1,
+                _ => {}
+            }
         }
+        value = inner.get(start..).unwrap_or_default().trim();
     }
-    block_tail(inner.get(start..).unwrap_or_default())
+    whole_value
 }
+
+/// Nested statement blocks [`block_tail`] unwraps: the same count as the Rust
+/// nesting budget, past which no syntax-tree reader sees the text either.
+const BLOCK_TAIL_LEVELS: usize = 256;
 
 /// The receiver of a method that returns what it holds (`.unwrap()`,
 /// `.expect(..)`, `.clone()`, `.to_owned()`; #8101), when the receiver is

@@ -110,7 +110,7 @@ silence for "reviewed and clean".
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/trybuild_fixtures.rs` tests:
+- `crates/ripr/src/analysis/trybuild_fixtures/tests.rs` tests:
   `trybuild_crate_fixtures_are_named_with_their_paths`,
   `member_crate_manifest_owns_its_fixtures`,
   `ui_directory_in_a_crate_without_trybuild_is_not_named`,

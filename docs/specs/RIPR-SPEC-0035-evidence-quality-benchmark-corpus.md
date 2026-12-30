@@ -421,6 +421,53 @@ calls the owner and differs from the owner side at most in owner-call
 arguments, order or grouping). A same-named local, a field, a struct literal or
 a value built by another receiver keeps its credit.
 
+Given an expected value the same diff changes, the assertion is capped the
+same way (#20854): both sides may have moved together, so it can hold before
+and after. The expected side is followed from its names through a test `let`,
+a `use .. as` in the test file, a constant's initializer and a called
+function's body, up to four steps, to a production `const`, `static`, `fn`,
+`type`, re-export, macro, associated item or trait implementation whose text
+differs between the old and the new file, through an inserted or deleted line
+too. A declaration only one side has is
+not a change of that name, and a file under `tests/` or a `#[cfg(test)]`
+module is not production. A literal, an unchanged item and the test's own
+constant keep the credit. When neither side names the owner, a side that moves
+may be the caller that observes it, so the cap also needs the other side to
+move or to read a value the test holds. Limits: a method call on the expected side is not
+followed, items are matched by name and type rather than by module, and a
+re-exported type that keeps its own name does not count as changed.
+
+Given a changed condition and an assertion whose every operand is a value the
+test body fixes by itself (a literal, or an immutable local bound once to one
+through tuples, arrays, operators, argument-free std methods or one field of a
+record literal), the assertion is capped the same way (#21140): it holds whatever
+the changed code does. Every other kind of change already refuses it. A call of
+any other function, a constant, a whole record and a `mut` or rebound local end
+that reading and keep today's.
+
+Given an owner whose one changed line differs only by a cleaning method on an
+unmodified parameter (`trim`, `trim_start`, `trim_end`, the `to_` case methods or
+`abs`, added or dropped), an assertion that reads the owner only through calls
+whose literal argument the method gives back unchanged is capped the same way
+(#20444): `slug("a b")` returns the same with and without `.trim()`. A literal the
+method alters, an argument ripr cannot read, any other method and an owner that
+calls itself, which may pass on another argument, keep today's reading.
+
+The caps of #20854 and #20444 apply only when every use of the owner in the test, and of each other free function or local the assertion
+compares, is inside an assertion they cap. A result bound to a local that
+only such assertions read counts as inside. When a method gives the local its
+value (`let v = slug(" a").strip_prefix('a').unwrap();`), one of them must read
+the local, because the method may be the test's own check. Inside is
+also a statement call of an owner that returns nothing. Any other use, such as a helper call, an `if`, a loop,
+a discarded call that may overflow or a printed value, keeps today's reading,
+because the test may notice the change there.
+
+The scalar self-computed cap maps Strong and Medium to Weak and preserves
+Weak, Smoke, None and Unknown exactly. An independent assertion keeps its
+original strength. The exact-variant contract and its bounded proof are in
+[SPEC-0371](RIPR-SPEC-0371-kani-bounded-model-checking-lane.md#exact-self-computed-oracle-cap-12109);
+that proof does not establish source detection or call-relation soundness.
+
 Given a changed presentation text constant, the benchmark expects one
 evidence-quality item for the declaration and literal, records visibility and
 actionability, and prevents RIPR from treating text alone as user test debt or
@@ -436,6 +483,19 @@ affinity.
 
 ## Test Mapping
 
+- `xtask/src/tests.rs::evidence_quality_benchmark_corpus_is_valid`
+- `xtask/src/tests.rs::evidence_quality_benchmark_reports_contract_drift`
+- `xtask/src/tests.rs::evidence_quality_benchmark_keeps_runtime_only_signal_nonstatic`
+
+- `analysis::classify::reveal::cap_contract::tests::self_computed_cap_matches_every_literal_case`
+  checks all strength/Boolean pairs against literal expected variants.
+- `analysis::classify::reveal::cap_contract::tests::self_computed_none_mutant_passes_rank_laws_but_fails_exact_contract`
+  retains a wrong implementation that distinguishes exact mapping from the
+  original rank-only properties.
+- `analysis::classify::reveal::tests::self_computed_cap::self_computed_reveal_uses_exact_cap_for_credited_and_uncredited_rows`
+  exercises both real cap call sites over nonempty related assertion rows.
+- `analysis::classify::reveal::tests::self_computed_cap::self_computed_detection_does_not_confuse_text_or_independent_values_with_owner_calls`
+  pins bounded direct-call detector controls separately from the scalar proof.
 - `xtask/src/fixture_contracts/benchmark_oracles/tests.rs` contains synthetic
   contract tests for absent/unreviewed status, corrected/original polarity,
   independent basis, exact weak-test removal, complete pairing, input fences,
@@ -574,11 +634,9 @@ affinity.
 - `fixtures/evidence-quality-benchmark/corpus.json` contains benchmark cases.
 - `fixtures/evidence-quality-benchmark/README.md` explains corpus scope,
   evidence classes, and must-not-claim rules.
-- `xtask/src/main.rs` validates the corpus through
+- `xtask/src/fixture_contracts/general_validators.rs` validates the corpus through
   `check-fixture-contracts`.
-- The future Lane 1 Evidence Quality Leadership tracker records the benchmark
-  corpus as the fixture foundation for later analyzer and calibration work when
-  that tracker lands.
+- `xtask/src/tests.rs` checks the benchmark inputs and rejects contract drift.
 
 ## Metrics
 

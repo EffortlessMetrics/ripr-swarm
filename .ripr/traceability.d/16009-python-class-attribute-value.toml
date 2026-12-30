@@ -6,4 +6,6 @@ tests = [
   "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::class_attribute_value_stays_exposed_when_a_test_reads_it",
   "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::class_attribute_value_fails_open_when_readers_are_not_all_in_the_class",
   "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::class_attribute_value_with_an_effectful_initializer_fails_open",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_reader_name_on_another_class_does_not_observe_the_value",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::a_reader_on_an_owner_instance_still_observes_the_value",
 ]

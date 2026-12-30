@@ -1,0 +1,8 @@
+{
+  "name": "ripr-node-test-tsx-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

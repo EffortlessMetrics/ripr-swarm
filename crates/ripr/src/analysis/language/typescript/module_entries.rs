@@ -30,6 +30,10 @@
 //! the importer's exports as entries of the imported module's owners, under
 //! the same three-hop total bound and the same weaker-than-direct contract.
 
+mod callback_decorator;
+use callback_decorator::{MatcherKey, decorated_keys, decorator, matcher_key};
+
+use super::exported_class_members::{ExportedClass, ExportedClassMember, exported_class_members};
 use super::module_class_nodes::{
     ModuleClass, constructed_method_calls, method_nodes, module_class, this_method_calls,
 };
@@ -44,6 +48,8 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod function_members;
+
 /// Maximum call edges followed from an exported entry to the owner. Matches
 /// the Rust helper-owner graph bound (`HELPER_OWNER_CALL_GRAPH_MAX_HOPS`).
 pub(crate) const MODULE_ENTRY_MAX_HOPS: usize = 3;
@@ -57,6 +63,31 @@ pub(crate) const MODULE_CLOSURE_MAX_HOPS: usize = 8;
 
 /// Closure entries kept per owner; an owner past it keeps none (#13592).
 pub(crate) const MAX_CLOSURE_ENTRIES_PER_OWNER: usize = 32;
+
+/// The stable local factory and how its product can consume a callback (#18334).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CallbackFactory {
+    pub(crate) name: String,
+    pub(crate) result: CallbackProductKind,
+    /// A local wrapper proved to return the original callback product.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub(crate) decorator: Option<CallbackDecorator>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CallbackDecorator {
+    pub(crate) name: String,
+    /// Module specifier and exported name when the matcher's key is computed.
+    pub(crate) symbol_import: Option<(String, String)>,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub(crate) enum CallbackProductKind {
+    Callback,
+    MatcherObject,
+}
 
 /// An exported name of the owner's module whose code reaches the owner.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -106,6 +137,11 @@ pub(crate) struct TypeScriptModuleEntry {
     /// modeled, so such reach is never more than unknown.
     #[serde(default)]
     pub(crate) closure: bool,
+    /// The local factory in `export const entry = factory(owner)` (#18334).
+    /// A test can pass the product on without ever calling it by name.
+    // A null field records a checked non-product. Missing metadata is stale.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub(crate) callback_factory: Option<CallbackFactory>,
     /// `true` when the entry is the module's CommonJS whole export
     /// (`module.exports = other`, `export = other`, #16369): a test binds it
     /// with `const other = require(...)`, so its stand-in is a CommonJS whole
@@ -113,6 +149,56 @@ pub(crate) struct TypeScriptModuleEntry {
     /// named function is the whole export.
     #[serde(default)]
     pub(crate) commonjs_whole: bool,
+    /// `Some(property)` when the entry is an arrow/function value stored as
+    /// `property` of the exported `const` object literal `name` (#18333):
+    /// `export const util = { dbl: (n) => twice(n) }` gives `twice` the entry
+    /// `util` with property `dbl`. A test reaches it only by calling
+    /// `util.dbl(...)` on a named import of `util` whose object its file
+    /// never writes or lets escape; `name` itself is no callable entry.
+    #[serde(default)]
+    pub(crate) object_property: Option<String>,
+    /// `Some` when the entry is a constructor, plain method or getter of an
+    /// exported class whose code reaches the owner (#17560). `name` is the
+    /// member name (`constructor` for a constructor); a test reaches it
+    /// through a receiver it constructs, like any member of that class.
+    #[serde(default)]
+    pub(crate) exported_class: Option<TypeScriptExportedClassMember>,
+}
+
+impl TypeScriptModuleEntry {
+    /// The entry as finding text names it: `Class.member` for a member of an
+    /// exported class, `object.property` for an object property entry
+    /// (#18333), the exported name otherwise.
+    pub(crate) fn display_name(&self) -> String {
+        if let Some(member) = self.exported_class.as_ref() {
+            return format!("{}.{}", member.class_name, self.name);
+        }
+        match self.object_property.as_deref() {
+            Some(property) => format!("{}.{property}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// The exported class a member entry belongs to (#17560).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TypeScriptExportedClassMember {
+    pub(crate) class_name: String,
+    /// The class is its module's `export default class`, so a test names it
+    /// through a default import under any local name.
+    pub(crate) default_export: bool,
+    /// Constructor, ordinary method or getter.
+    pub(crate) method_kind: TypeScriptMethodKind,
+}
+
+impl TypeScriptModuleEntry {
+    /// `true` for a same-module call entry whose chain to the owner is longer
+    /// than [`MODULE_ENTRY_MAX_HOPS`] (#17562). Such reach reads unknown.
+    pub(crate) fn beyond_call_bound(&self) -> bool {
+        !self.closure
+            && self.cross_module.is_none()
+            && usize::from(self.hops) > MODULE_ENTRY_MAX_HOPS
+    }
 }
 
 /// What an `instance_factory` entry names (#15924).
@@ -144,6 +230,15 @@ pub(crate) enum TypeScriptInstanceKind {
     Subclass,
 }
 
+/// Receiver required to reach the calling export. An ordinary export
+/// with the same spelling does not imply the same binding.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) enum TypeScriptImportReceiver {
+    StaticClass(String),
+    /// The entry already holds the full `Namespace.member` name.
+    Namespace,
+}
+
 /// Where a cross-module entry lives and which modules and bindings its reach
 /// to the owner passes through, so a test that mocks or fabricates any of them
 /// is refused per test.
@@ -151,6 +246,8 @@ pub(crate) enum TypeScriptInstanceKind {
 pub(crate) struct TypeScriptCrossModuleLink {
     /// The file that exports the entry name.
     pub(crate) file: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) receiver: Option<TypeScriptImportReceiver>,
     /// Canonical modules the chain imports through: every imported module and
     /// every re-export barrel resolved on the way (sorted, deduplicated).
     pub(crate) via_modules: Vec<String>,
@@ -164,10 +261,16 @@ pub(crate) struct TypeScriptCrossModuleLink {
 /// workspace-level resolution never re-parses the importer.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct OutboundImportCall {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) receiver: Option<TypeScriptImportReceiver>,
     pub(crate) import: TypeScriptImport,
     /// Exports of the importing module whose code reaches the call, each with
     /// the call edges from the export to the calling function.
     pub(crate) entries: Vec<TypeScriptModuleEntry>,
+    /// The code references the binding without bare-calling it (#12950). It
+    /// relates only to an imported module value, and only as closure reach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) value_read: bool,
 }
 
 /// The decorated method a pass-through decorator owner reaches, with the
@@ -191,6 +294,16 @@ struct ModuleNode<'s> {
     /// Factory whose returned function this node's value is (`const p = f()`).
     /// Borrowed from an AST atom — no per-node allocation (#10087).
     factory: Option<&'s str>,
+    /// Sole bare argument of a call that initializes a constant.
+    callback_argument: Option<&'s str>,
+    /// The inner factory and its argument in `outer(inner(callback))`.
+    wrapped_callback: Option<(&'s str, &'s str)>,
+    /// A synchronous decorator returning Object.assign(input, methods).
+    decorated_keys: Option<Vec<&'s str>>,
+    /// Sole property of a matcher object, for checking whether decoration replaces it.
+    matcher_key: Option<MatcherKey<'s>>,
+    /// Form of the callback-bearing value returned by this factory.
+    callback_result: Option<CallbackProductKind>,
     /// Function texts the declaration returns directly, when it is a factory.
     returned_texts: Vec<CallText<'s>>,
     /// Names the declaration's code references (#13592): every identifier
@@ -230,6 +343,30 @@ struct ModuleValues<'s> {
     built: BTreeMap<&'s str, BuiltValue<'s>>,
     /// Top-level class declarations whose methods may be nodes (#15928).
     classes: Vec<ModuleClass<'s>>,
+    /// Exported `const` object literals whose function-valued properties may
+    /// be entries (#18333).
+    objects: Vec<ObjectExport<'s>>,
+    /// Exported class declarations whose members may be entries (#17560).
+    exported_classes: Vec<ExportedClass<'s>>,
+}
+
+/// `export const NAME = { key: (..) => .., other() { .. } }` (#18333): an
+/// exported `const` object literal made only of plain, uniquely keyed
+/// `key: value` and method entries, with its function-valued properties.
+struct ObjectExport<'s> {
+    name: &'s str,
+    /// Parsed offset of the binding identifier.
+    decl_start: usize,
+    /// The whole initializer, for the `this` refusal.
+    span: oxc_span::Span,
+    properties: Vec<(&'s str, PropertyFunction<'s>)>,
+}
+
+/// The function stored as one property of an [`ObjectExport`].
+#[derive(Clone, Copy)]
+enum PropertyFunction<'s> {
+    Arrow(&'s ArrowFunctionExpression<'s>),
+    Function(&'s Function<'s>),
 }
 
 /// `const X = (function () { ... })()`: the function that builds the value.
@@ -287,11 +424,17 @@ pub(crate) fn module_entries_and_outbound<'a>(
         &mut exports,
         &mut exported_values,
     );
+    // `fn.member = (...) => ...` on a function of this module (#20609).
+    let reassigned = reassigned_names(statements);
+    let function_members =
+        function_members::collect_function_members(statements, source, &reassigned, &mut nodes);
     let ModuleValues {
         names: mut values,
         decl_starts,
         built,
         classes,
+        mut objects,
+        exported_classes,
     } = module_values;
     // A value is followable only while nothing in the file writes it; a name
     // that is also a function/factory node keeps its bare-call edges only.
@@ -305,9 +448,37 @@ pub(crate) fn module_entries_and_outbound<'a>(
         // A building function and a module-private class read values too.
         .chain(built.values().map(|value| value.text))
         .chain(classes.iter().map(|class| class.text))
+        .chain(exported_classes.iter().map(ExportedClass::text))
         .flat_map(|text| {
             text.split(|ch: char| !is_javascript_identifier_char(ch))
                 .filter(|token| !token.is_empty())
+        })
+        .collect();
+    // A value a function references outside the read-only allowlist below may
+    // still be observed by that function (in its body or a default
+    // parameter): an exported value another module may import and mutate
+    // (#18431), or a module-private one the function aliases
+    // (`a ?? DEFAULT`, `const r = X`), casts, computes with or passes along
+    // (#11137, #18675). Such a value is a closure target only, so its
+    // readers' entries read unknown and never more. A mutation through the
+    // value or an alias leaves that reading unknown too, so no mutation scan
+    // is needed: `extract_owners` (owners.rs) reads every entry of an owner
+    // outside `value_names` as a closure entry, and a followable value
+    // reached only along a closure edge gets a closure entry from
+    // `reachable_through_closures`. A bare rebinding of the name anywhere in
+    // the module (`reassigned`) removes the edge, so the reading falls back
+    // to `no_static_path`. A call-built value is a node of its own. An export
+    // list or `export default y` records the local name in the export map
+    // without marking its declaration as exported; such a name stays with
+    // the read-only rule.
+    let mut referenced_values: BTreeSet<&str> = values
+        .iter()
+        .copied()
+        .filter(|name| {
+            (exported_values.contains(name) || !exports.contains_key(*name))
+                && !nodes.contains_key(name)
+                && !built.contains_key(name)
+                && mentioned.contains(name)
         })
         .collect();
     values.retain(|name| {
@@ -315,14 +486,34 @@ pub(crate) fn module_entries_and_outbound<'a>(
     });
     // The whole-module mask is built only when a value or class needs it.
     let mut method_nodes_of_classes = Vec::new();
-    if !values.is_empty() || !classes.is_empty() {
+    if !values.is_empty() || !classes.is_empty() || !objects.is_empty() {
         let masked_source = byte_preserving_mask(source, &ts_mask_literals_and_comments(source));
         // Dynamic code (`eval`, `Function(...)`) or an identifier spelled with
         // a unicode escape can write any value or class under a spelling the
         // text scan cannot see, so the module follows none of them.
         if runs_dynamic_or_escaped_code(&masked_source) {
             values.clear();
+            objects.clear();
+            referenced_values.retain(|name| exported_values.contains(name));
         }
+        // The object checks read parsed offsets in the mask.
+        if masked_source.len() != source.len() {
+            objects.clear();
+        }
+        // An exported object's properties are entries only while nothing in
+        // the module can replace one (#18333): every mention of the name past
+        // its declaration is a read (no `util.dbl = ...`, no
+        // `Object.assign(util, ...)`, no alias or argument), and no property
+        // code reaches the object through `this`.
+        objects.retain(|object| {
+            never_mutated_in_module(
+                source,
+                &masked_source,
+                object.name,
+                Some(object.decl_start),
+                None,
+            ) && !mentions_this(&masked_source, object.span)
+        });
         values.retain(|name| {
             never_mutated_in_module(
                 source,
@@ -352,6 +543,16 @@ pub(crate) fn module_entries_and_outbound<'a>(
         });
     }
     let method_nodes_of_classes = method_nodes_of_classes;
+    // Members of exported classes as entries (#17560). A name the module
+    // reassigns may hold another class.
+    let exported_members: Vec<ExportedClassMember<'a>> = if exported_classes.is_empty() {
+        Vec::new()
+    } else {
+        let masked_source = byte_preserving_mask(source, &ts_mask_literals_and_comments(source));
+        exported_class_members(&exported_classes, source, &masked_source, |name| {
+            reassigned.contains(name)
+        })
+    };
     // Imported bindings a node may bare-call: named, value, bound once, and
     // not also a top-level declaration of this module.
     let bindings: BTreeMap<&str, &TypeScriptImport> = imports
@@ -373,11 +574,38 @@ pub(crate) fn module_entries_and_outbound<'a>(
         .copied()
         .chain(bindings.keys().copied())
         .collect();
-    // A name the module ever reassigns may hold some other value: a
-    // reference to it (`keys.sort(compare)`) is no call edge, and no closure
-    // edge targets it.
-    let reassigned = reassigned_names(statements);
+    // A name the module ever reassigns (`reassigned`, above) may hold some
+    // other value: a reference to it (`keys.sort(compare)`) is no call edge,
+    // and no closure edge targets it.
     let built_names: BTreeSet<&str> = built.keys().copied().collect();
+    // One node per function-valued property of a qualifying exported object
+    // (#18333), keyed `object#property`: no identifier, class method key
+    // (`Class.method`) or bare call can spell it, so only the entry walk
+    // below starts from it.
+    let property_nodes: Vec<(String, &str, &str, ModuleNode<'_>)> = objects
+        .iter()
+        .flat_map(|object| {
+            object.properties.iter().filter_map(|(property, function)| {
+                let mut node = BTreeMap::new();
+                let built = match function {
+                    PropertyFunction::Arrow(arrow) => {
+                        collect_arrow_as(arrow, object.name, source, &mut node);
+                        true
+                    }
+                    PropertyFunction::Function(func) => {
+                        collect_function_as(func, object.name, source, &mut node)
+                    }
+                };
+                let node = node.remove(object.name).filter(|_| built)?;
+                Some((
+                    format!("{}#{property}", object.name),
+                    object.name,
+                    *property,
+                    node,
+                ))
+            })
+        })
+        .collect();
     let mut callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut import_callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (name, node) in &nodes {
@@ -385,8 +613,27 @@ pub(crate) fn module_entries_and_outbound<'a>(
             node_callees(node, &nodes, &names, &values, &reassigned, &built_names)
                 .into_iter()
                 .partition(|callee| nodes.contains_key(callee) || values.contains(callee));
+        let mut top_level = top_level;
+        top_level.extend(function_members::member_calls(
+            node,
+            &nodes,
+            &function_members,
+        ));
         callees.insert(*name, top_level);
         if !imported.is_empty() {
+            // A local function declaration can look like a bare call in the
+            // text scan, for instance `function* decode()`. Require a free
+            // reference from the same AST. A factory product uses the
+            // factory's returned body, whose calls are already separated.
+            let imported = if node.factory.is_some() {
+                imported
+            } else {
+                node.references
+                    .iter()
+                    .copied()
+                    .filter(|local| imported.contains(*local))
+                    .collect()
+            };
             import_callees.insert(*name, imported);
         }
     }
@@ -439,6 +686,38 @@ pub(crate) fn module_entries_and_outbound<'a>(
         ));
         callees.insert(method.key.as_str(), edges);
     }
+    // A member of an exported class is an entry node `Class::member`
+    // (#17560): it calls what its text bare-calls, any method it runs on a
+    // module-private class it constructs, and the imported bindings it
+    // bare-calls, like an exported function.
+    for member in &exported_members {
+        let node = ModuleNode {
+            call_texts: vec![CallText {
+                calls: std::borrow::Cow::Borrowed(member.calls.as_ref()),
+                scope: member.text,
+            }],
+            ..ModuleNode::default()
+        };
+        let (top_level, imported): (BTreeSet<&str>, BTreeSet<&str>) =
+            node_callees(&node, &nodes, &names, &values, &reassigned, &built_names)
+                .into_iter()
+                .filter(|callee| !declares_member_named(member.shadow_scope.as_ref(), callee))
+                .partition(|callee| nodes.contains_key(callee) || values.contains(callee));
+        let mut edges = top_level;
+        edges.extend(constructed_method_calls(
+            &member.calls,
+            member.text,
+            &method_nodes_of_classes,
+        ));
+        callees.insert(member.key.as_str(), edges);
+        if !imported.is_empty() {
+            import_callees.insert(member.key.as_str(), imported);
+        }
+        exports
+            .entry(member.key.clone())
+            .or_default()
+            .insert(member.entry.clone());
+    }
     if !method_nodes_of_classes.is_empty() {
         for (name, node) in &nodes {
             if node.factory.is_some() {
@@ -477,7 +756,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .copied()
                 .filter(|target| {
                     target != name
-                        && nodes.contains_key(target)
+                        && (nodes.contains_key(target) || referenced_values.contains(target))
                         && !reassigned.contains(target)
                         && !calls.is_some_and(|calls| calls.contains(target))
                 })
@@ -485,6 +764,48 @@ pub(crate) fn module_entries_and_outbound<'a>(
             (*name, targets)
         })
         .collect();
+    // A property node calls what its function bare-calls, like any function
+    // node; the walk from it never leaves the module and takes no closure
+    // edge (#18333).
+    for (key, _, _, node) in &property_nodes {
+        let edges: BTreeSet<&str> =
+            node_callees(node, &nodes, &names, &values, &reassigned, &built_names)
+                .into_iter()
+                .filter(|callee| nodes.contains_key(callee) || values.contains(callee))
+                .collect();
+        callees.insert(key.as_str(), edges);
+    }
+    // Imported bindings each function, or member of an exported class,
+    // references without bare-calling them (#12950): a constant another module
+    // exports, read by code here.
+    let mut import_reads: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let node_references = nodes.iter().flat_map(|(name, node)| {
+        // A built value also reads what its factory's returned functions do.
+        let built = node
+            .factory
+            .filter(|factory| !reassigned.contains(factory))
+            .and_then(|factory| nodes.get(factory))
+            .map(|factory| factory.returned_references.as_slice())
+            .unwrap_or_default();
+        node.references
+            .iter()
+            .chain(built)
+            .map(|target| (*name, *target))
+    });
+    let member_references = exported_members.iter().flat_map(|member| {
+        member
+            .references
+            .iter()
+            .map(|target| (member.key.as_str(), *target))
+    });
+    for (reader, target) in node_references.chain(member_references) {
+        let called = import_callees
+            .get(reader)
+            .is_some_and(|called| called.contains(target));
+        if bindings.contains_key(target) && !called {
+            import_reads.entry(reader).or_default().insert(target);
+        }
+    }
     let mut entries: BTreeMap<String, Vec<TypeScriptModuleEntry>> = BTreeMap::new();
     // (import local) -> exports of this module that reach a call of it.
     let mut outbound: BTreeMap<&str, BTreeMap<String, TypeScriptModuleEntry>> = BTreeMap::new();
@@ -514,7 +835,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                         ..entry.clone()
                     };
                     by_name
-                        .entry(entry.name.clone())
+                        .entry(entry.display_name())
                         .and_modify(|seen| {
                             if entry.hops < seen.hops {
                                 *seen = entry.clone();
@@ -528,6 +849,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
     // Owners reached from an export only along a path with a closure edge:
     // an entry of their own, marked so it reads unknown and never chains
     // like a call (#13592).
+    let intrinsic_assign = std::cell::OnceCell::new();
     for (local, exported) in &exports {
         for (reached, hops) in reachable_through_closures(local, &callees, &closure_callees) {
             if reached == local.as_str() {
@@ -537,22 +859,105 @@ pub(crate) fn module_entries_and_outbound<'a>(
             // export already reaches by calls, and each export is visited
             // once, so no entry here duplicates another.
             let owner_entries = entries.entry(reached.to_string()).or_default();
+            let callback_factory = nodes.get(local.as_str()).and_then(|node| {
+                let outer = node.factory?;
+                if reassigned.contains(outer) || reassigned.contains(local.as_str()) {
+                    return None;
+                }
+                let (factory, decorator) = if node.callback_argument == Some(reached) {
+                    (outer, None)
+                } else {
+                    let (inner, callback) = node.wrapped_callback?;
+                    if callback != reached
+                        || reassigned.contains(inner)
+                        || !*intrinsic_assign
+                            .get_or_init(|| intrinsic_only_called(source, "Object", "assign"))
+                    {
+                        return None;
+                    }
+                    let wrapper = decorator(outer, nodes.get(outer)?, nodes.get(inner)?, imports)?;
+                    (inner, Some(wrapper))
+                };
+                Some(CallbackFactory {
+                    name: factory.to_owned(),
+                    result: nodes.get(factory)?.callback_result?,
+                    decorator,
+                })
+            });
             owner_entries.extend(exported.iter().map(|entry| TypeScriptModuleEntry {
                 hops: u8::try_from(hops).unwrap_or(u8::MAX),
                 closure: true,
+                callback_factory: callback_factory.clone(),
                 ..entry.clone()
             }));
         }
     }
+    // Owners a function-valued property of an exported object reaches by
+    // bare calls (#18333): the entry is the object with that property.
+    for (key, object, property, _) in &property_nodes {
+        for (reached, hops) in reachable_within_hops(key.as_str(), &callees) {
+            if reached == key.as_str() {
+                continue;
+            }
+            let entry = TypeScriptModuleEntry {
+                hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                object_property: Some((*property).to_string()),
+                ..export_entry(object)
+            };
+            let owner_entries = entries.entry(reached.to_string()).or_default();
+            if !owner_entries.contains(&entry) {
+                owner_entries.push(entry);
+            }
+        }
+    }
+    // Owners a plain call chain reaches only past `MODULE_ENTRY_MAX_HOPS`
+    // (#17562): an entry whose `hops` exceeds that bound, so the reach reads
+    // unknown with the depth disclosed instead of "no related test". Like a
+    // closure entry it never chains across modules (only the call loop above
+    // feeds `outbound`).
+    for (local, exported) in &exports {
+        for (reached, hops) in reachable_beyond_call_bound(local, &callees) {
+            let owner_entries = entries.entry(reached.to_string()).or_default();
+            for entry in exported {
+                // A closure entry of the same export already makes the owner
+                // reachable-unknown; keep one entry per export.
+                if owner_entries
+                    .iter()
+                    .any(|seen| seen.name == entry.name && seen.class_member == entry.class_member)
+                {
+                    continue;
+                }
+                owner_entries.push(TypeScriptModuleEntry {
+                    hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                    ..entry.clone()
+                });
+            }
+        }
+    }
+    let outbound_reads = outbound_value_reads(
+        &exports,
+        &callees,
+        &closure_callees,
+        &import_reads,
+        |local| commonjs_locals.contains(local),
+    );
     for owner_entries in entries.values_mut() {
         // A densely connected module (a combinator grammar with many
         // exports) could give an owner a closure entry per export, and every
         // related test rechecks them all. Past the cap the owner keeps only
         // its call entries: the reading before closure reach, which may be
-        // `no_static_path` though the analysis saw the reach.
-        if owner_entries.iter().filter(|entry| entry.closure).count()
-            > MAX_CLOSURE_ENTRIES_PER_OWNER
-        {
+        // `no_static_path` though the analysis saw the reach. Entries past
+        // the call bound (#17562) share the budget but go first, so they
+        // never cost an owner the closure entries it kept before them.
+        let closures = owner_entries.iter().filter(|entry| entry.closure).count();
+        let beyond = owner_entries
+            .iter()
+            .filter(|entry| entry.beyond_call_bound())
+            .count();
+        if closures + beyond > MAX_CLOSURE_ENTRIES_PER_OWNER {
+            owner_entries.retain(|entry| !entry.beyond_call_bound());
+        }
+        if closures > MAX_CLOSURE_ENTRIES_PER_OWNER {
             owner_entries.retain(|entry| !entry.closure);
         }
         owner_entries.sort();
@@ -561,16 +966,71 @@ pub(crate) fn module_entries_and_outbound<'a>(
         .into_iter()
         .filter_map(|(binding, by_name)| {
             Some(OutboundImportCall {
+                receiver: None,
                 import: (*bindings.get(binding)?).clone(),
                 entries: by_name.into_values().collect(),
+                value_read: false,
             })
         })
+        .chain(outbound_reads.into_iter().filter_map(|(binding, by_name)| {
+            Some(OutboundImportCall {
+                receiver: None,
+                import: (*bindings.get(binding)?).clone(),
+                entries: by_name.into_values().collect(),
+                value_read: true,
+            })
+        }))
         .collect();
     (
         entries,
         outbound,
         values.into_iter().map(str::to_string).collect(),
     )
+}
+
+/// The exports of this module that reach a function reading an imported
+/// binding (#12950), per binding. Every entry is a closure entry: what the
+/// code does with the value is not modeled, so the reach reads unknown.
+fn outbound_value_reads<'a>(
+    exports: &BTreeMap<String, BTreeSet<TypeScriptModuleEntry>>,
+    callees: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    closure_callees: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    import_reads: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    is_commonjs: impl Fn(&str) -> bool,
+) -> BTreeMap<&'a str, BTreeMap<String, TypeScriptModuleEntry>> {
+    let mut outbound: BTreeMap<&str, BTreeMap<String, TypeScriptModuleEntry>> = BTreeMap::new();
+    if import_reads.is_empty() {
+        return outbound;
+    }
+    for (local, exported) in exports {
+        if is_commonjs(local) {
+            continue;
+        }
+        let reached = reachable_within_hops(local, callees)
+            .into_iter()
+            .chain(reachable_through_closures(local, callees, closure_callees));
+        for (reached, hops) in reached {
+            for &binding in import_reads.get(reached).into_iter().flatten() {
+                let by_name = outbound.entry(binding).or_default();
+                for entry in exported {
+                    let entry = TypeScriptModuleEntry {
+                        hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                        closure: true,
+                        ..entry.clone()
+                    };
+                    by_name
+                        .entry(entry.display_name())
+                        .and_modify(|seen| {
+                            if entry.hops < seen.hops {
+                                *seen = entry.clone();
+                            }
+                        })
+                        .or_insert(entry);
+                }
+            }
+        }
+    }
+    outbound
 }
 
 fn collect_statement<'a>(
@@ -588,8 +1048,9 @@ fn collect_statement<'a>(
         Statement::VariableDeclaration(decl) => {
             collect_variables(decl, source, nodes, values);
         }
-        // An exported class is constructed by tests directly; only a
-        // module-private one needs the entry graph.
+        // A module-private class is reached through the exported entries
+        // that construct it (#15928); an exported class's own members are
+        // entries (#17560).
         Statement::ClassDeclaration(class) => {
             values.classes.extend(module_class(class, source));
         }
@@ -607,13 +1068,33 @@ fn collect_statement<'a>(
                     for name in collect_variables(decl, source, nodes, values) {
                         record_export(exports, name, name);
                     }
+                    if decl.kind == oxc_ast::ast::VariableDeclarationKind::Const {
+                        values
+                            .objects
+                            .extend(decl.declarations.iter().filter_map(exported_object));
+                    }
                     // An exported value may be imported and mutated by another
                     // module, which this file cannot see: never followed.
+                    // A `const` primitive literal holds no state to mutate and
+                    // cannot be reassigned through an import (#12950).
+                    let is_const = decl.kind == oxc_ast::ast::VariableDeclarationKind::Const;
                     for declarator in &decl.declarations {
                         if let Some(name) = binding_identifier_name(&declarator.id) {
-                            exported_values.insert(name);
+                            let primitive = is_const
+                                && declarator
+                                    .init
+                                    .as_ref()
+                                    .is_some_and(|init| is_primitive_literal(init));
+                            if !primitive {
+                                exported_values.insert(name);
+                            }
                         }
                     }
+                }
+                Some(Declaration::ClassDeclaration(class)) => {
+                    values
+                        .exported_classes
+                        .push(ExportedClass::new(class, source, false));
                 }
                 Some(_) => {}
                 // `export { local as exported }` without a source names local
@@ -652,6 +1133,11 @@ fn collect_statement<'a>(
             ExportDefaultDeclarationKind::Identifier(ident) => {
                 record_export(exports, ident.name.as_str(), "default");
             }
+            ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                values
+                    .exported_classes
+                    .push(ExportedClass::new(class, source, true));
+            }
             _ => {}
         },
         _ => {}
@@ -668,7 +1154,7 @@ fn record_commonjs_exports<'a>(
     exported_values: &mut BTreeSet<&'a str>,
 ) -> BTreeSet<&'a str> {
     use super::commonjs_entries::{InlineWhole, commonjs_exports};
-    let (commonjs, inline) = commonjs_exports(statements, source);
+    let (commonjs, inline, inline_named) = commonjs_exports(statements, source);
     // An inline function whose key a declaration already holds is not a node
     // of its own, so it is no entry either.
     let inline_key = match inline {
@@ -689,6 +1175,11 @@ fn record_commonjs_exports<'a>(
             continue;
         }
         let whole = export.property.is_none();
+        // A named export references a module binding, while this key belongs
+        // to the inline whole-export expression.
+        if !whole && inline_key == Some(export.local) {
+            continue;
+        }
         if whole && inline.is_some() && inline_key != Some(export.local) {
             continue;
         }
@@ -703,6 +1194,34 @@ fn record_commonjs_exports<'a>(
                 name,
                 exported_as_default: whole,
                 commonjs_whole: whole,
+                ..export_entry("")
+            });
+    }
+    // #17783: `exports.parse = function parse(s) {...}` is a node keyed by the
+    // property it is written to, and an entry under that name, unless a
+    // declaration already holds the key.
+    for inline in inline_named {
+        let key = inline.property;
+        if nodes.contains_key(key) || reassigned.contains(key) || inline_key == Some(key) {
+            continue;
+        }
+        let collected = match inline.value {
+            InlineWhole::Function(func, _) => collect_function_as(func, key, source, nodes),
+            InlineWhole::Arrow(arrow) => {
+                collect_arrow_as(arrow, key, source, nodes);
+                true
+            }
+        };
+        if !collected {
+            continue;
+        }
+        exported_values.insert(key);
+        locals.insert(key);
+        exports
+            .entry(key.to_string())
+            .or_default()
+            .insert(TypeScriptModuleEntry {
+                name: key.to_string(),
                 ..export_entry("")
             });
     }
@@ -721,7 +1240,7 @@ fn record_export(
 }
 
 /// A plain call-graph entry for the exported name `exported`.
-fn export_entry(exported: &str) -> TypeScriptModuleEntry {
+pub(super) fn export_entry(exported: &str) -> TypeScriptModuleEntry {
     TypeScriptModuleEntry {
         name: exported.to_string(),
         exported_as_default: exported == "default",
@@ -732,7 +1251,10 @@ fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         hops: 0,
         cross_module: None,
         closure: false,
+        callback_factory: None,
         commonjs_whole: false,
+        object_property: None,
+        exported_class: None,
     }
 }
 
@@ -753,12 +1275,26 @@ fn collect_function_as<'a>(
     source: &'a str,
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
 ) -> bool {
+    // Calling a generator runs none of its body; its body starts only when
+    // the returned iterator is advanced, which this entry graph does not model.
+    if func.generator {
+        return false;
+    }
     let Some(body) = func.body.as_ref() else {
         return false;
     };
     let returned = returned_functions(&body.statements);
-    add_function_node(name, func.span, &returned, source, nodes);
-    add_function_references(name, &func.params, body, &returned, nodes);
+    let dormant = returned_generators(&body.statements);
+    add_function_node(name, func.span, &returned, &dormant, source, nodes);
+    if !func.r#async
+        && let Some(node) = nodes.get_mut(name)
+    {
+        let result = single_return(&body.statements);
+        node.callback_result = callback_result(&func.params, result);
+        node.decorated_keys = decorated_keys(&func.params, result);
+        node.matcher_key = matcher_key(&func.params, result);
+    }
+    add_function_references(name, &func.params, body, &returned, &dormant, nodes);
     // A named function expression binds its own name inside its body
     // (`const label = function helper() { return helper.name; }`): a
     // reference to that name is the function itself, never a top-level
@@ -779,17 +1315,131 @@ fn collect_arrow_as<'a>(
     source: &'a str,
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
 ) {
-    let returned = if arrow.expression {
+    let (returned, dormant) = if arrow.expression {
         // `(m) => (...args) => ...`: the expression body is the returned value.
-        arrow_expression_body(arrow)
-            .and_then(function_span)
-            .into_iter()
-            .collect()
+        let body = arrow_expression_body(arrow);
+        (
+            body.and_then(function_span).into_iter().collect(),
+            body.and_then(generator_span).into_iter().collect(),
+        )
     } else {
-        returned_functions(&arrow.body.statements)
+        (
+            returned_functions(&arrow.body.statements),
+            returned_generators(&arrow.body.statements),
+        )
     };
-    add_function_node(name, arrow.span, &returned, source, nodes);
-    add_function_references(name, &arrow.params, &arrow.body, &returned, nodes);
+    add_function_node(name, arrow.span, &returned, &dormant, source, nodes);
+    if !arrow.r#async
+        && let Some(node) = nodes.get_mut(name)
+    {
+        let result = if arrow.expression {
+            arrow_expression_body(arrow)
+        } else {
+            single_return(&arrow.body.statements)
+        };
+        node.callback_result = callback_result(&arrow.params, result);
+        node.decorated_keys = decorated_keys(&arrow.params, result);
+        node.matcher_key = matcher_key(&arrow.params, result);
+    }
+    add_function_references(name, &arrow.params, &arrow.body, &returned, &dormant, nodes);
+}
+
+/// Accept a global intrinsic only while every use in this module is a direct
+/// call to its expected method. Aliasing, shadowing or writing it refuses.
+pub(super) fn intrinsic_only_called(source: &str, builtin: &str, method: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(source);
+    !runs_dynamic_or_escaped_code(&masked)
+        && !masked
+            .split(|ch: char| !is_javascript_identifier_char(ch))
+            .any(|token| matches!(token, "globalThis" | "global" | "window" | "self"))
+        && super::mock_payload_guard::identifier_offsets(&masked, builtin)
+            .into_iter()
+            .all(|at| {
+                masked[at + builtin.len()..]
+                    .trim_start()
+                    .strip_prefix('.')
+                    .and_then(|tail| tail.trim_start().strip_prefix(method))
+                    .is_some_and(|tail| tail.trim_start().starts_with('('))
+            })
+}
+
+fn single_return<'a>(statements: &'a [Statement<'a>]) -> Option<&'a Expression<'a>> {
+    let [Statement::ReturnStatement(ret)] = statements else {
+        return None;
+    };
+    ret.argument.as_ref()
+}
+
+fn sole_parameter<'a>(params: &'a FormalParameters<'a>) -> Option<&'a str> {
+    let [param] = params.items.as_slice() else {
+        return None;
+    };
+    if params.rest.is_some() || param.initializer.is_some() {
+        return None;
+    }
+    binding_identifier_name(&param.pattern)
+}
+
+/// An array method can invoke a returned callback, but an object retaining
+/// that callback needs a pattern consumer. Ignore a factory that discarded it.
+fn callback_result<'a>(
+    params: &'a FormalParameters<'a>,
+    result: Option<&'a Expression<'a>>,
+) -> Option<CallbackProductKind> {
+    let param = sole_parameter(params)?;
+    let result = unwrap_type_wrappers(result?);
+    if matches!(result, Expression::Identifier(id) if id.name == param) {
+        return Some(CallbackProductKind::Callback);
+    }
+    if !matches!(result, Expression::ObjectExpression(_)) {
+        return None;
+    }
+    struct Invocation<'p> {
+        parameter: &'p str,
+        called: bool,
+        rebound: bool,
+    }
+    impl<'a> Visit<'a> for Invocation<'_> {
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            self.called |=
+                matches!(&call.callee, Expression::Identifier(id) if id.name == self.parameter);
+            walk::walk_call_expression(self, call);
+        }
+
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            self.rebound |= id.name == self.parameter;
+        }
+
+        // A matcher may replace the captured callback before invoking it.
+        // Only writes to the binding count, not writes to a same-named field.
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            self.rebound |= match target {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => id.name == self.parameter,
+                _ => matches!(
+                    target.get_expression().map(Expression::get_inner_expression),
+                    Some(Expression::Identifier(id)) if id.name == self.parameter
+                ),
+            };
+            walk::walk_simple_assignment_target(self, target);
+        }
+
+        fn visit_assignment_target_property_identifier(
+            &mut self,
+            target: &AssignmentTargetPropertyIdentifier<'a>,
+        ) {
+            self.rebound |= target.binding.name == self.parameter;
+            walk::walk_assignment_target_property_identifier(self, target);
+        }
+
+        fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
+    }
+    let mut invocation = Invocation {
+        parameter: param,
+        called: false,
+        rebound: false,
+    };
+    invocation.visit_expression(result);
+    (invocation.called && !invocation.rebound).then_some(CallbackProductKind::MatcherObject)
 }
 
 /// A function node: its own calls exclude the functions it returns, which
@@ -798,53 +1448,12 @@ fn add_function_node<'a>(
     name: &'a str,
     span: oxc_span::Span,
     returned: &[oxc_span::Span],
+    dormant: &[oxc_span::Span],
     source: &'a str,
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
 ) {
     let scope = span_text(source, span);
-    // Blank the returned functions by building the owned text once from
-    // sorted span segments — clipping overlaps so the blanked region is
-    // exactly the union of the segments, matching copy-then-`replace_range`
-    // for any overlap shape — instead of copying the whole scope and
-    // allocating a throwaway blank string per returned function (#10087).
-    // Functions with no directly returned functions (the common case) borrow
-    // the scope instead of copying it at all (#10096 review).
-    let mut blanks: Vec<(usize, usize)> = returned
-        .iter()
-        .map(|inner| {
-            (
-                inner.start.saturating_sub(span.start) as usize,
-                inner.end.saturating_sub(span.start) as usize,
-            )
-        })
-        .filter(|(start, end)| {
-            *start <= *end
-                && *end <= scope.len()
-                && scope.is_char_boundary(*start)
-                && scope.is_char_boundary(*end)
-        })
-        .collect();
-    blanks.sort_unstable();
-    let calls = if blanks.is_empty() {
-        std::borrow::Cow::Borrowed(scope)
-    } else {
-        let mut own = String::with_capacity(scope.len());
-        let mut cursor = 0usize;
-        for (start, end) in blanks {
-            // Clip to the cursor: a segment overlapping the previous one only
-            // contributes its tail, so the blanked region is the union — the
-            // same result the old per-range `replace_range` produced.
-            let start = start.max(cursor);
-            if start >= end {
-                continue;
-            }
-            own.push_str(&scope[cursor..start]);
-            own.extend(std::iter::repeat_n(' ', end - start));
-            cursor = end;
-        }
-        own.push_str(&scope[cursor..]);
-        std::borrow::Cow::Owned(own)
-    };
+    let calls = blank_spans(scope, span.start, returned.iter().chain(dormant));
     let node = nodes.entry(name).or_default();
     node.call_texts.push(CallText { calls, scope });
     node.returned_texts
@@ -856,6 +1465,20 @@ fn add_function_node<'a>(
 
 /// Top-level `const`/`let`/`var` declarators this module can follow; returns
 /// the bound names that became graph nodes.
+/// A string, number, bigint, boolean or `null` literal, or a template without
+/// interpolation (#12950).
+fn is_primitive_literal(init: &Expression<'_>) -> bool {
+    match unwrap_type_wrappers(init) {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        _ => false,
+    }
+}
+
 fn collect_variables<'a>(
     decl: &'a VariableDeclaration<'a>,
     source: &'a str,
@@ -877,11 +1500,12 @@ fn collect_variables<'a>(
             BindingPattern::BindingIdentifier(identifier) => identifier.span.start as usize,
             _ => continue,
         };
+        // A `let`/`var` value is followed like a `const` (#17783): the
+        // whole-module scan below drops any binding that some other mention
+        // (an assignment, a second declaration, an update) can rebind.
         let add_value = |values: &mut ModuleValues<'a>| {
-            if is_const {
-                values.names.insert(name);
-                values.decl_starts.insert(name, start);
-            }
+            values.names.insert(name);
+            values.decl_starts.insert(name, start);
         };
         match unwrap_type_wrappers(init) {
             Expression::ArrowFunctionExpression(arrow) => {
@@ -904,7 +1528,24 @@ fn collect_variables<'a>(
                     add_value(values);
                     continue;
                 }
-                nodes.entry(name).or_default().factory = Some(callee.name.as_str());
+                let node = nodes.entry(name).or_default();
+                node.factory = Some(callee.name.as_str());
+                if is_const && !call.optional {
+                    match call.arguments.as_slice() {
+                        [Argument::Identifier(id)] => {
+                            node.callback_argument = Some(id.name.as_str())
+                        }
+                        [Argument::CallExpression(inner)] if !inner.optional => {
+                            if let Expression::Identifier(factory) = &inner.callee
+                                && let [Argument::Identifier(callback)] = inner.arguments.as_slice()
+                            {
+                                node.wrapped_callback =
+                                    Some((factory.name.as_str(), callback.name.as_str()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 // The callee and every argument (callbacks included) are
                 // closure references of the built value (#13592).
                 let mut references = References::default();
@@ -923,6 +1564,66 @@ fn collect_variables<'a>(
         }
     }
     names
+}
+
+/// An exported `const` object literal whose function-valued properties may be
+/// entries (#18333). Fail-closed: a spread, computed key, getter, setter,
+/// `__proto__` key or repeated key can replace or hide a property, so any of
+/// them disqualifies the whole object. A generator property runs none of its
+/// body when called and is no entry; a non-function property is no entry.
+fn exported_object<'a>(declarator: &'a VariableDeclarator<'a>) -> Option<ObjectExport<'a>> {
+    use oxc_ast::ast::PropertyKind;
+    let BindingPattern::BindingIdentifier(identifier) = &declarator.id else {
+        return None;
+    };
+    let init = declarator.init.as_ref()?;
+    let Expression::ObjectExpression(object) = unwrap_type_wrappers(init) else {
+        return None;
+    };
+    let mut keys: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut properties = Vec::new();
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        if property.kind != PropertyKind::Init || property.computed {
+            return None;
+        }
+        let key = match &property.key {
+            PropertyKey::StaticIdentifier(key) => key.name.as_str(),
+            PropertyKey::StringLiteral(key) => key.value.as_str(),
+            _ => return None,
+        };
+        if key == "__proto__" || !keys.insert(key) {
+            return None;
+        }
+        match unwrap_type_wrappers(&property.value) {
+            Expression::ArrowFunctionExpression(arrow) => {
+                properties.push((key, PropertyFunction::Arrow(arrow)));
+            }
+            Expression::FunctionExpression(func) if !func.generator => {
+                properties.push((key, PropertyFunction::Function(func)));
+            }
+            _ => {}
+        }
+    }
+    (!properties.is_empty()).then(|| ObjectExport {
+        name: identifier.name.as_str(),
+        decl_start: identifier.span.start as usize,
+        span: init.span(),
+        properties,
+    })
+}
+
+/// `true` when the masked text of `span` mentions `this`: a method of the
+/// object can then rebind a sibling property (`this.dbl = stub`).
+fn mentions_this(masked: &str, span: oxc_span::Span) -> bool {
+    masked
+        .get(span.start as usize..span.end as usize)
+        .is_none_or(|text| {
+            text.split(|ch: char| !is_javascript_identifier_char(ch))
+                .any(|token| token == "this")
+        })
 }
 
 /// Identifier references and bindings of one declaration's code (#13592).
@@ -945,6 +1646,16 @@ impl<'a> Visit<'a> for References<'a> {
     fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
 }
 
+/// All value references, including those captured by a nested closure.
+/// A shadowed occurrence can only keep a possibly unused binding live.
+pub(super) fn referenced_names<'a>(
+    body: &oxc_ast::ast::FunctionBody<'a>,
+) -> std::collections::HashSet<&'a str> {
+    let mut names = References::default();
+    names.visit_function_body(body);
+    names.referenced.into_iter().collect()
+}
+
 /// Record a function node's references: its own code minus the functions it
 /// returns directly, and, apart, those returned functions' references, which
 /// a value the function builds reaches (like `returned_texts`). Fail-closed:
@@ -957,11 +1668,27 @@ fn add_function_references<'a>(
     params: &'a FormalParameters<'a>,
     body: &'a oxc_ast::ast::FunctionBody<'a>,
     returned: &[oxc_span::Span],
+    dormant: &[oxc_span::Span],
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
 ) {
     let mut all = References::default();
     all.visit_formal_parameters(params);
-    all.visit_function_body(body);
+    if dormant.is_empty() {
+        all.visit_function_body(body);
+    } else {
+        // A returned generator's body runs for neither the factory nor its
+        // product (#16249): skip its references but keep its bindings, which
+        // stay fail-closed shadows.
+        for statement in &body.statements {
+            if returns_one_of(statement, generator_span, dormant) {
+                let mut skipped = References::default();
+                skipped.visit_statement(statement);
+                all.bound.extend(skipped.bound);
+            } else {
+                all.visit_statement(statement);
+            }
+        }
+    }
     if returned.is_empty() {
         let node = nodes.entry(name).or_default();
         push_unbound(&mut node.references, all.referenced, &all.bound);
@@ -972,14 +1699,9 @@ fn add_function_references<'a>(
     let mut own = References::default();
     own.visit_formal_parameters(params);
     for statement in &body.statements {
-        let returns_function = match statement {
-            Statement::ReturnStatement(ret) => ret.argument.as_ref(),
-            Statement::ExpressionStatement(expression) => Some(&expression.expression),
-            _ => None,
-        }
-        .and_then(function_span)
-        .is_some_and(|span| returned.contains(&span));
-        if !returns_function {
+        if !returns_one_of(statement, function_span, returned)
+            && !returns_one_of(statement, generator_span, dormant)
+        {
             own.visit_statement(statement);
         }
     }
@@ -999,6 +1721,18 @@ fn add_function_references<'a>(
     );
 }
 
+/// Names a function's parameters and body read and nothing in it binds.
+pub(super) fn function_references<'a>(function: &oxc_ast::ast::Function<'a>) -> Vec<&'a str> {
+    let mut all = References::default();
+    all.visit_formal_parameters(&function.params);
+    if let Some(body) = &function.body {
+        all.visit_function_body(body);
+    }
+    let mut references = Vec::new();
+    push_unbound(&mut references, all.referenced, &all.bound);
+    references
+}
+
 fn push_unbound<'a>(
     into: &mut Vec<&'a str>,
     referenced: Vec<&'a str>,
@@ -1015,7 +1749,9 @@ fn push_unbound<'a>(
 /// Names the module assigns or updates anywhere (`x = ...`, `x++`, a
 /// destructuring or `for (x of ...)` target), so a closure edge never
 /// follows a binding that may hold some other value.
-fn reassigned_names<'a>(statements: &'a [Statement<'a>]) -> std::collections::HashSet<&'a str> {
+pub(super) fn reassigned_names<'a>(
+    statements: &'a [Statement<'a>],
+) -> std::collections::HashSet<&'a str> {
     #[derive(Default)]
     struct Reassigned<'a> {
         names: std::collections::HashSet<&'a str>,
@@ -1024,7 +1760,13 @@ fn reassigned_names<'a>(statements: &'a [Statement<'a>]) -> std::collections::Ha
     // `obj[key]++` mutate `obj` and read `key`, they rebind neither.
     impl<'a> Visit<'a> for Reassigned<'a> {
         fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+            // Type wrappers disappear at runtime. Only the bare binding
+            // beneath them counts, never a property with the same name.
             if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = it {
+                self.names.insert(id.name.as_str());
+            } else if let Some(Expression::Identifier(id)) =
+                it.get_expression().map(Expression::get_inner_expression)
+            {
                 self.names.insert(id.name.as_str());
             }
             walk::walk_simple_assignment_target(self, it);
@@ -1247,7 +1989,7 @@ fn bound_from_this(code: &str, rest: &str) -> bool {
 /// does not declare (`this.valueOf()` returns the instance), or a receiver
 /// `NAME.call(this` / `NAME.apply(this` unless the body binds `NAME` from
 /// `this` (`const handler = this["$" + type]`).
-fn hands_this_out(code: &str) -> bool {
+pub(super) fn hands_this_out(code: &str) -> bool {
     code.match_indices("this").any(|(idx, _)| {
         if !word_at(code, idx, "this") || code[..idx].ends_with('.') {
             return false;
@@ -1279,9 +2021,7 @@ fn hands_this_out(code: &str) -> bool {
         else {
             return true;
         };
-        let start = callee
-            .rfind(|ch: char| !is_javascript_identifier_char(ch))
-            .map_or(0, |offset| offset + 1);
+        let start = callee.trim_end_matches(is_javascript_identifier_char).len();
         let callee = &callee[start..];
         callee.is_empty()
             || callee.starts_with(|ch: char| ch.is_ascii_digit())
@@ -1332,9 +2072,64 @@ fn declares_member_named(text: &str, name: &str) -> bool {
     })
 }
 
+/// `scope` (which starts at source byte `base`) with each of `spans` blanked
+/// to spaces, borrowed when nothing is blanked. Shared by function nodes and
+/// exported class members (#17560), whose returned functions run only when
+/// the caller calls what they return.
+pub(super) fn blank_spans<'a, 'b>(
+    scope: &'a str,
+    base: u32,
+    spans: impl Iterator<Item = &'b oxc_span::Span>,
+) -> std::borrow::Cow<'a, str> {
+    // Blank the returned functions by building the owned text once from
+    // sorted span segments — clipping overlaps so the blanked region is
+    // exactly the union of the segments, matching copy-then-`replace_range`
+    // for any overlap shape — instead of copying the whole scope and
+    // allocating a throwaway blank string per returned function (#10087).
+    // Functions with no directly returned functions (the common case) borrow
+    // the scope instead of copying it at all (#10096 review).
+    // A returned generator (#16249) is blanked too: neither the factory nor
+    // its product runs that body.
+    let mut blanks: Vec<(usize, usize)> = spans
+        .map(|inner| {
+            (
+                inner.start.saturating_sub(base) as usize,
+                inner.end.saturating_sub(base) as usize,
+            )
+        })
+        .filter(|(start, end)| {
+            *start <= *end
+                && *end <= scope.len()
+                && scope.is_char_boundary(*start)
+                && scope.is_char_boundary(*end)
+        })
+        .collect();
+    blanks.sort_unstable();
+    if blanks.is_empty() {
+        std::borrow::Cow::Borrowed(scope)
+    } else {
+        let mut own = String::with_capacity(scope.len());
+        let mut cursor = 0usize;
+        for (start, end) in blanks {
+            // Clip to the cursor: a segment overlapping the previous one only
+            // contributes its tail, so the blanked region is the union — the
+            // same result the old per-range `replace_range` produced.
+            let start = start.max(cursor);
+            if start >= end {
+                continue;
+            }
+            own.push_str(&scope[cursor..start]);
+            own.extend(std::iter::repeat_n(' ', end - start));
+            cursor = end;
+        }
+        own.push_str(&scope[cursor..]);
+        std::borrow::Cow::Owned(own)
+    }
+}
+
 /// Spans of the function expressions the body returns from its own top-level
 /// `return` statements. Nested returns (inside `if` or loops) are not followed.
-fn returned_functions(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
+pub(super) fn returned_functions(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
     statements
         .iter()
         .filter_map(|statement| match statement {
@@ -1345,10 +2140,49 @@ fn returned_functions(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
         .collect()
 }
 
+/// Spans of the generator function expressions the body returns from its own
+/// top-level `return` statements. Calling the product runs none of their
+/// bodies (#16249), so they belong to neither the factory nor the product.
+pub(super) fn returned_generators(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
+    statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::ReturnStatement(ret) => ret.argument.as_ref(),
+            _ => None,
+        })
+        .filter_map(generator_span)
+        .collect()
+}
+
+fn generator_span(expression: &Expression<'_>) -> Option<oxc_span::Span> {
+    match unwrap_type_wrappers(expression) {
+        Expression::FunctionExpression(func) if func.generator => Some(func.span),
+        _ => None,
+    }
+}
+
+/// Whether the statement returns (or, for an arrow's expression body, is) a
+/// function whose span `span_of` finds in `spans`.
+fn returns_one_of(
+    statement: &Statement<'_>,
+    span_of: fn(&Expression<'_>) -> Option<oxc_span::Span>,
+    spans: &[oxc_span::Span],
+) -> bool {
+    match statement {
+        Statement::ReturnStatement(ret) => ret.argument.as_ref(),
+        Statement::ExpressionStatement(expression) => Some(&expression.expression),
+        _ => None,
+    }
+    .and_then(span_of)
+    .is_some_and(|span| spans.contains(&span))
+}
+
 fn function_span(expression: &Expression<'_>) -> Option<oxc_span::Span> {
     match unwrap_type_wrappers(expression) {
         Expression::ArrowFunctionExpression(arrow) => Some(arrow.span),
-        Expression::FunctionExpression(func) => Some(func.span),
+        // A returned generator runs none of its body when the product is
+        // called (#16249).
+        Expression::FunctionExpression(func) if !func.generator => Some(func.span),
         _ => None,
     }
 }
@@ -1406,6 +2240,8 @@ fn node_callees<'n, 'a>(
         let mut masked: Option<String> = None;
         // The code that runs when the function runs, for built values.
         let mut executed: Option<Option<String>> = None;
+        // The enclosing scope masked both ways, at most once per text.
+        let mut scope_masks: Option<ScopeMasks> = None;
         let mut checked: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for token in text
             .calls
@@ -1455,7 +2291,7 @@ fn node_callees<'n, 'a>(
             // Only a declaration of this module the module never reassigns
             // is run by a reference passed to a synchronous array method.
             let stable_here = nodes.contains_key(name) && !reassigned.contains(name);
-            if text_calls_top_level(text, name, stable_here) {
+            if text_calls_top_level(text, name, stable_here, &mut scope_masks) {
                 callees.insert(name);
             }
         }
@@ -1469,14 +2305,54 @@ fn node_callees<'n, 'a>(
 /// #15928), which calls it before returning. An imported binding passed by
 /// reference is no edge: cross-module reach stays bare calls only.
 /// Fail-closed: every mention of `name` in the scope must be one of those two
-/// forms. Any other mention (a parameter, including destructured and
+/// forms or name a property of it (`name.member`). Any other mention (a parameter, including destructured and
 /// nested-callback parameters, an assignment, a `function name` declaration, a
 /// value stored or passed to anything else, such as `setTimeout(name)` or
 /// `promise.then(name)`) may bind, alias or defer it, so no edge is recorded.
-fn text_calls_top_level(text: &CallText<'_>, name: &str, declared_here: bool) -> bool {
-    (contains_call_name(&text.calls, name)
+/// A word inside a comment or a string/template literal body is no mention
+/// (`// see \`name\``, #18983); `${...}` interpolations stay code. The scope
+/// is scanned under both literal masks and each must agree, so a
+/// regex-versus-division misjudgement in one mask cannot hide a real
+/// non-call mention and add an edge.
+fn text_calls_top_level(
+    text: &CallText<'_>,
+    name: &str,
+    declared_here: bool,
+    scope_masks: &mut Option<ScopeMasks>,
+) -> bool {
+    if !(contains_call_name(&text.calls, name)
         || (declared_here && runs_function_reference(&text.calls, name)))
-        && every_mention_is_a_bare_call(text.scope, name)
+    {
+        return false;
+    }
+    let masks = scope_masks.get_or_insert_with(|| ScopeMasks::of(text.scope));
+    every_mention_calls_or_names_a_property(&masks.regex_aware, name)
+        && every_mention_calls_or_names_a_property(&masks.division_only, name)
+}
+
+/// Like [`every_mention_is_a_bare_call`], and a mention that only names a
+/// property of `name` (`parse.fastpaths(input)`) is no rebinding either
+/// (#20609).
+fn every_mention_calls_or_names_a_property(scope: &str, name: &str) -> bool {
+    every_mention(scope, name, |after| {
+        after.starts_with('.') && !after.starts_with("..")
+    })
+}
+
+/// A function scope with comments and literal bodies blanked, once with
+/// regex literals recognized and once with every `/` read as division.
+struct ScopeMasks {
+    regex_aware: String,
+    division_only: String,
+}
+
+impl ScopeMasks {
+    fn of(scope: &str) -> Self {
+        Self {
+            regex_aware: ts_mask_literals_and_comments(scope),
+            division_only: super::classifier::ts_mask_literals_and_comments_division_only(scope),
+        }
+    }
 }
 
 /// The raw scan is the cheap filter; the reference counts only when it is
@@ -1500,7 +2376,13 @@ fn is_sync_callback_reference(before: &str, after: &str) -> bool {
         && callback_runs_synchronously(head)
 }
 
-fn every_mention_is_a_bare_call(scope: &str, name: &str) -> bool {
+pub(super) fn every_mention_is_a_bare_call(scope: &str, name: &str) -> bool {
+    every_mention(scope, name, |_| false)
+}
+
+/// Every mention of `name` is a bare call, a reference a synchronous array
+/// callback method runs, or is `allowed` by the text after it.
+fn every_mention(scope: &str, name: &str, allowed: impl Fn(&str) -> bool) -> bool {
     scope.match_indices(name).all(|(idx, _)| {
         let before = &scope[..idx];
         let after = &scope[idx + name.len()..];
@@ -1528,7 +2410,10 @@ fn every_mention_is_a_bare_call(scope: &str, name: &str) -> bool {
         let rest = after.trim_start();
         let called = rest.starts_with('(') || rest.starts_with("?.(");
         // `x.name(...)` is a member call, which is another binding entirely.
-        member || (called && !declared) || is_sync_callback_reference(before, after)
+        member
+            || (called && !declared)
+            || is_sync_callback_reference(before, after)
+            || (!declared && allowed(rest))
     })
 }
 
@@ -1575,6 +2460,30 @@ fn reachable_through_closures<'n>(
         }
     }
     reached
+}
+
+/// Names a plain call chain from `start` reaches only past
+/// [`MODULE_ENTRY_MAX_HOPS`] and within [`MODULE_CLOSURE_MAX_HOPS`] edges,
+/// each with its shortest distance (#17562).
+fn reachable_beyond_call_bound<'n>(
+    start: &'n str,
+    callees: &BTreeMap<&'n str, BTreeSet<&'n str>>,
+) -> BTreeMap<&'n str, usize> {
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::from([(start, 0)]);
+    let mut queue: VecDeque<(&str, usize)> = VecDeque::from([(start, 0)]);
+    while let Some((name, hops)) = queue.pop_front() {
+        if hops == MODULE_CLOSURE_MAX_HOPS {
+            continue;
+        }
+        for &callee in callees.get(name).into_iter().flatten() {
+            if !seen.contains_key(callee) {
+                seen.insert(callee, hops + 1);
+                queue.push_back((callee, hops + 1));
+            }
+        }
+    }
+    seen.retain(|_, hops| *hops > MODULE_ENTRY_MAX_HOPS);
+    seen
 }
 
 /// Names reachable from `start` within the hop bound, each with its shortest

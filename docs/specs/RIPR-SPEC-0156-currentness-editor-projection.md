@@ -63,7 +63,9 @@ no end-to-end corpus a downstream consumer could run against.
     one line or wraps its parameters across several; a removed callback,
     call argument or control-block header leads on to the enclosing
     owner, and a header
-    an added header replaces (a type-only edit) keeps its owner live. A
+    an added header replaces (a type-only edit) keeps its owner live. In
+    Python that includes a wrapped header joined on one line, or the
+    reverse, in the block that deletes the body line. A
     removed import, re-export, comment or closing bracket records
     nothing, and a module-level deletion has no owner and records
     nothing.
@@ -82,7 +84,13 @@ no end-to-end corpus a downstream consumer could run against.
     file: the body rows of a block comment are comment text, a statement
     after a closed comment (`/* note */ return value;`) is code, and an
     unreadable candidate file unpairs nothing. A comment line inside a
-    template literal is not told apart from a comment. A comment added beside replacement code keeps its
+    template literal is not told apart from a comment. A row whose only
+    code is a regex literal (a wrapped `const` pattern, a pattern on its
+    own argument row) is code, on the added and the removed side: before
+    #18932 the stripped pattern left a lone `;` or `,` and the edit
+    produced no finding at all. The same holds for a wrapped division
+    row (`/ 2;` under its dividend), which this line reader takes for an
+    unclosed pattern. A comment added beside replacement code keeps its
     pairing: the code line of the run carries the change. In Python that
     holds only while a code line of the run has no counterpart of its own,
     or while every name and number of the removed line appears in the
@@ -92,6 +100,8 @@ no end-to-end corpus a downstream consumer could run against.
     rule Python reported the comment text as a changed `predicate` and
     could grade it `exposed`, and TypeScript recorded nothing for the
     removed line.
+    A docstring line in Python always leaves removed code unpaired
+    (#21458): it is never an edit of the code whose place it takes.
 
 ## Required Evidence
 
@@ -142,12 +152,12 @@ no end-to-end corpus a downstream consumer could run against.
 
 ## Implementation Mapping
 
-- `lsp/lens.rs` — the eligibility filter.
-- `analysis/language/python/deleted_lines.rs` — Python removed-only
+- `crates/ripr/src/lsp/lens.rs` — the eligibility filter.
+- `crates/ripr/src/analysis/language/python/deleted_lines.rs` — Python removed-only
   probes.
-- `analysis/language/typescript/deleted_lines.rs` — TypeScript and
+- `crates/ripr/src/analysis/language/typescript/deleted_lines.rs` — TypeScript and
   JavaScript removed-only probes.
-- `analysis/diff/model.rs` `added_lines_in_quiet_runs` and
+- `crates/ripr/src/analysis/diff/model.rs` `added_lines_in_quiet_runs` and
   `analysis/language/python/no_behavior.rs` `unpair_runs_without_code`,
   `analysis/language/typescript/deleted_lines.rs`
   `added_lines_in_runs_without_code` —

@@ -1,0 +1,12 @@
+# A partial clone's on-demand fetch cannot run a repository-named transport program (#17489).
+[[extend]]
+id = "RIPR-SPEC-0084"
+tests = [
+  "crates/ripr/src/git_helper_pin_tests.rs::repository_transport_programs_are_reset_and_user_helpers_return_in_order",
+  "crates/ripr/src/git_helper_pin_tests.rs::listing_pattern_names_planted_transport_programs",
+  "crates/ripr/src/git_helper_pin_tests.rs::listing_free_calls_never_fetch_and_every_call_limits_transports",
+  "crates/ripr/tests/cli_smoke/offline_network.rs::planted_promisor_transport_program_does_not_run",
+]
+code = [
+  "crates/ripr/src/git.rs",
+]

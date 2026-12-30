@@ -1,0 +1,171 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_unittest_mixin_file_off_boundary_weak/input",
+  "config_path": "<cwd>/fixtures/python_unittest_mixin_file_off_boundary_weak/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:bd3ea4cf6add2b0238493f53e8d1d50e2dd0561b58b442353c172c5fafb17211","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_size.py:python_preview:cbc4c1be",
+      "canonical_gap_id": "gap:python:src/size.py:is_small:predicate_boundary:predicate:n<=10",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/size.py:is_small:predicate_boundary:predicate:n<=10",
+        "language": "python",
+        "file": "src/size.py",
+        "owner": "is_small",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "n<=10"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_size.py:python_preview:cbc4c1be",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/size.py",
+        "line": 2,
+        "expression": "    return n <= 10",
+        "owner": "python:src/size.py::is_small"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `is_small`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `is_small`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: return n <= 10 (line 2)", "related test tests/test_size.py:17 test_limit uses strong exact value oracle: self.assertTrue(is_small(3))", "source function argument value n = 3 at line 18", "missing discriminator n == 10: No strong related test call places n equal to 10; observed n values: 3"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"return n <= 10","line":2}
+      ],
+      "evidence": ["owner: is_small", "owner_kind: function", "missing_discriminator: n == 10", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_size.py", "suggested_test_name: test_limit", "suggested_test_qualified_name: SizeTests.test_limit", "suggested_verify_command: python -m unittest tests.test_size.SizeTests.test_limit", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_limit)", "test_verify_command: python -m unittest tests.test_size.SizeTests.test_limit (test_limit)", "related_test_relation: syntactic_call (test_limit)", "test_oracle: exact_value strong (test_limit)"],
+      "missing": ["A strong Python oracle reaches `is_small`, but static evidence does not place a related test input at the changed predicate boundary `n == 10`. No strong related test call places n equal to 10; observed n values: 3."],
+      "assertion_texts": {
+        "18": "self.assertTrue(is_small(3))"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 18,
+            "value": "n = 3",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "n == 10",
+            "reason": "No strong related test call places n equal to 10; observed n values: 3",
+            "flow_sink": {"kind":"unknown","text":"return n <= 10","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 18,
+          "value": "n = 3",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "n == 10",
+          "reason": "No strong related test call places n equal to 10; observed n values: 3",
+          "flow_sink": {"kind":"unknown","text":"return n <= 10","line":2}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_limit",
+          "file": "tests/test_size.py",
+          "line": 17,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "self.assertTrue(is_small(3))"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_size.py",
+        "suggested_test_name": "test_limit",
+        "verify_command": "python -m unittest tests.test_size.SizeTests.test_limit",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:src/size.py:is_small:predicate_boundary:predicate:n<=10",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "is_small",
+        "changed_behavior": "predicate_boundary changed at src/size.py:2: `return n <= 10`",
+        "current_test_evidence": "tests/test_size.py:17 test_limit currently has oracle_strength=strong, oracle_kind=exact_value: self.assertTrue(is_small(3))",
+        "missing_discriminator": "n == 10",
+        "recommended_test_shape": "Strengthen the existing unittest boundary assertion for `n == 10`.",
+        "suggested_assertion": "Assert the owner result or effect at the boundary `n == 10`.",
+        "suggested_location": {
+          "test_file": "tests/test_size.py",
+          "test_name": "test_limit"
+         },
+        "verify": {
+          "command": "python -m unittest tests.test_size.SizeTests.test_limit",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `n == 10`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `n == 10`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "observed_sink": "self.assertTrue(is_small(3))",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/size.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/size.py","digest":"sha256:28954d6da08c22479f800741ca51e1f1133c20e2c13c73b5b4b4b9d82ba4ae0e"},{"path":"tests/test_size.py","digest":"sha256:36ab0f3c78609eddaeeffa07d8a8627024fbf28640398038f73cce5f43039c4d"}]}
+}

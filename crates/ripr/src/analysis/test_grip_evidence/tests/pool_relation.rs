@@ -87,7 +87,18 @@ fn complete_answer(
     pool: &BTreeSet<usize>,
     counts: fn(RelationReason) -> bool,
 ) -> bool {
-    !find_related_tests_in(seam, context, RelationScope::Pool(pool, counts)).is_empty()
+    // The unscoped relation, filtered here: the pool routes and their
+    // package shortcut stay out of their own reference.
+    find_related_tests_with_context(seam, context)
+        .into_iter()
+        .any(|(related, reason)| {
+            counts(reason)
+                && context
+                    .tests
+                    .iter()
+                    .position(|indexed| std::ptr::eq(indexed, related))
+                    .is_some_and(|position| pool.contains(&position))
+        })
 }
 
 #[test]

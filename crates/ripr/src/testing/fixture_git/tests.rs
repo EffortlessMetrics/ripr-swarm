@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "testing"))]
 use super::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -1,9 +1,11 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_classification"))]
 use super::*;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamKind};
 use crate::analysis::test_grip_evidence::TestGripEvidence;
 use crate::domain::{
     Confidence, DiscriminatorShape, MissingDiscriminatorFact, StageEvidence, StageState,
 };
+use std::collections::BTreeMap;
 
 fn sample_seam() -> RepoSeam {
     RepoSeam::new(
@@ -45,6 +47,7 @@ fn evidence_with(
         missing_discriminators: missing,
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: std::collections::BTreeMap::new(),
     }
 }
 
@@ -112,6 +115,65 @@ fn given_related_tests_with_missing_boundary_discriminator_then_seam_is_weakly_g
         classify_seam(&sample_seam(), &evidence),
         SeamGripClass::WeaklyGripped
     );
+}
+
+#[test]
+fn filesystem_withdrawal_never_raises_a_seam_class() {
+    // #4292: a stale terminal recapture withdraws target-bearing facts,
+    // including `missing_discriminators`. Clearing that list alone would lift
+    // an all-`Yes` weak grip to `StronglyGripped`; withdrawal demotes the
+    // stages instead, so every input classifies `Opaque` (never stronger).
+    use crate::analysis::test_grip_evidence::{EvidencePass, FILESYSTEM_CURRENTNESS_WITHDRAWN};
+    let weak = evidence_with(
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        one_missing(),
+    );
+    assert_eq!(
+        classify_seam(&sample_seam(), &weak),
+        SeamGripClass::WeaklyGripped
+    );
+    let strong = evidence_with(
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        StageState::Yes,
+        no_missing(),
+    );
+    let ungripped = evidence_with(
+        StageState::No,
+        StageState::No,
+        StageState::No,
+        StageState::No,
+        StageState::No,
+        no_missing(),
+    );
+    let mut withdrawn = vec![weak, strong, ungripped];
+    EvidencePass::withdraw_target_bearing_evidence(&mut withdrawn);
+    // A second withdrawal (first stage, then the joined rest) is idempotent.
+    EvidencePass::withdraw_target_bearing_evidence(&mut withdrawn);
+    for evidence in &withdrawn {
+        assert!(evidence.missing_discriminators.is_empty());
+        assert!(evidence.new_test_target.is_none());
+        assert_eq!(evidence.reach.state, StageState::Opaque);
+        assert_eq!(evidence.reach.summary, FILESYSTEM_CURRENTNESS_WITHDRAWN);
+        for stage in [
+            &evidence.activate,
+            &evidence.propagate,
+            &evidence.observe,
+            &evidence.discriminate,
+        ] {
+            assert_eq!(stage.state, StageState::Unknown);
+        }
+        assert_eq!(
+            classify_seam(&sample_seam(), evidence),
+            SeamGripClass::Opaque
+        );
+    }
 }
 
 #[test]
@@ -383,6 +445,7 @@ fn classify_seams_pairs_evidence_by_seam_id_not_index() -> Result<(), String> {
         missing_discriminators: no_missing(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     let ungripped_evidence = TestGripEvidence {
         seam_id: ungripped_seam.id().clone(),
@@ -397,6 +460,7 @@ fn classify_seams_pairs_evidence_by_seam_id_not_index() -> Result<(), String> {
         missing_discriminators: no_missing(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
 
     // Seams in one order, evidence in the OPPOSITE order. With
@@ -449,6 +513,7 @@ fn classify_seams_skips_seams_without_matching_evidence() {
         missing_discriminators: no_missing(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
 
     let classified = classify_seams(std::slice::from_ref(&seam), &[evidence]);
@@ -484,6 +549,7 @@ fn classify_seams_uses_matching_evidence_when_orphan_evidence_is_present() {
         missing_discriminators: no_missing(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     let matching_evidence = evidence_with(
         StageState::Yes,

@@ -1,4 +1,4 @@
-use crate::cli::commands_context::ensure_command_root;
+use crate::cli::commands_context::ensure_command_root_noted;
 use crate::cli::commands_numeric::parse_positive_usize;
 use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::{unknown_argument, unknown_value};
@@ -17,7 +17,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;
     let mut gap_ledger = PathBuf::from("target/ripr/reports/gap-decision-ledger.json");
-    let mut language = "python".to_string();
+    let mut language = output::agent_seam_packets::QUEUE_ALL_LANGUAGES.to_string();
     let mut top = 10usize;
 
     let mut i = 0usize;
@@ -84,7 +84,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
 }
 
 pub(super) fn run(options: Options) -> Result<(), String> {
-    ensure_command_root(&options.root, "swarm queue")?;
+    ensure_command_root_noted(&options.root, "swarm queue")?;
     let contents = read_gap_ledger(&options.gap_ledger)?;
     let rendered = render_from_gap_ledger_contents(&options, &contents)?;
     print!("{rendered}");
@@ -95,7 +95,7 @@ pub(super) fn run(options: Options) -> Result<(), String> {
 /// diagnostic (#9851): plain `not found` — never a raw OS errno — plus the
 /// producer command, in the sibling `reports gap-ledger` vocabulary.
 fn read_gap_ledger(path: &Path) -> Result<String, String> {
-    crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         let mut message = format!(
             "swarm queue --gap-ledger {} is invalid: {}",
             output::outcome::display_path(path),

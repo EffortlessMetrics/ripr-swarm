@@ -60,7 +60,7 @@
       "limited"
     ]
   },
-  "reasoning": "both_zero_rejects_nonzero_x pins both_zero(1, 0) and both_zero(2, 0) to false. On both runs x == 0 is false, so && returns before the changed 0 == y runs; 2 of 5 listed mutants pass cargo test. RIPR-SPEC-0197's short-circuit tail rule admits the pin only on a call that evaluates every operand, and no call does, so the line keeps its gap.",
+  "reasoning": "both_zero_rejects_nonzero_x pins both_zero(1, 0) and both_zero(2, 0) to false. On both runs x == 0 is false, so && returns before the changed 0 == y runs; 2 of 5 listed mutants pass cargo test. RIPR-SPEC-0197's short-circuit tail rule admits the pin only on a call that evaluates every operand, and no call does, so the pin earns no credit. Since #19523 ripr reads the line as propagation_unknown (limited, an acceptable verdict) instead of weakly_exposed (gap): it withholds the claim without crediting the pin.",
   "labeling_observation": {
     "ripr_commit": "fcc151c",
     "full_checkout_verdict": "gap",

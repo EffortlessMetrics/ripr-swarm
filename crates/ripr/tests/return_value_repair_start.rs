@@ -28,9 +28,6 @@ impl Repo {
         repo.write("src/lib.rs", old_src)?;
         repo.write("tests/t.rs", test)?;
         repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
-        repo.git(&["config", "user.email", "t@example.com"])?;
-        repo.git(&["config", "user.name", "t"])?;
-        repo.git(&["config", "commit.gpgSign", "false"])?;
         repo.git(&["add", "-A"])?;
         repo.git(&["commit", "-qm", "base"])?;
         repo.write("src/lib.rs", new_src)?;
@@ -45,6 +42,14 @@ impl Repo {
     fn git(&self, args: &[&str]) -> Result<(), String> {
         let output = Command::new("git")
             .current_dir(&self.0)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgSign=false",
+            ])
             .args(args)
             .output()
             .map_err(|e| e.to_string())?;
@@ -128,7 +133,7 @@ fn assert_repair_ready(case: &str, old_src: &str, new_src: &str, test: &str) -> 
     assert!(ok, "{case}: repair must start:\n{repair}");
     assert!(repair.contains("Ready to repair."), "{case}: {repair}");
     assert!(
-        repair.contains("edit one test file: tests/t.rs"),
+        repair.contains("to tests/t.rs; leave production code and existing tests unchanged"),
         "{case}: repair must name the test edit target:\n{repair}"
     );
     assert!(!repair.contains("producer-owned"), "{case}: {repair}");
@@ -178,7 +183,8 @@ fn err_variant_with_is_err_assert_reaches_repair() -> Result<(), String> {
     let (ok, repair) = repo.repair_text(&[&seam])?;
     assert!(ok, "{repair}");
     assert!(
-        repair.contains("Ready to repair.") && repair.contains("edit one test file: tests/t.rs"),
+        repair.contains("Ready to repair.")
+            && repair.contains("to tests/t.rs; leave production code and existing tests unchanged"),
         "{repair}"
     );
     Ok(())
@@ -221,9 +227,12 @@ fn assert_plain_reason(case: &str, old_src: &str, new_src: &str, test: &str) -> 
 
 #[test]
 fn return_value_with_no_test_gives_one_plain_reason_in_both_commands() -> Result<(), String> {
+    // Unchanged code calls `dbl`. A function that nothing calls starts a
+    // repair instead (`uncalled_function_repair_start.rs`).
+    let caller = "\npub fn after_dbl(x: i32) -> i32 {\n    dbl(x) + 1\n}\n";
     let repo = Repo::create(
-        "pub fn dbl(x: i32) -> i32 {\n    x * 2\n}\n",
-        "pub fn dbl(x: i32) -> i32 {\n    x * 3\n}\n",
+        &format!("{DBL_OLD}{caller}"),
+        &format!("{DBL_NEW}{caller}"),
         "// no tests\n",
     )?;
     let check = repo.check_text()?;
@@ -889,13 +898,14 @@ fn calls_that_are_not_the_owner_do_not_observe_it() -> Result<(), String> {
         "X::dbl(2)",
         "u32::dbl(2)",
     ];
-    for call in calls {
-        for shape in ["assert!(@ > 0);", "let r = @;\n    assert!(r > 0);"] {
-            for (fx, real) in [(DBL, "ar::dbl(2)"), (W, "ar::W::dbl(2)")] {
-                let test =
-                    format!("{RIVALS}\n#[test]\nfn t() {{\n    let _ = {real};\n    {shape}\n}}\n");
-                refuses_unless_genuine(fx, &test, call, real)?;
+    for shape in ["assert!(@ > 0);", "let r = @;\n    assert!(r > 0);"] {
+        for (fx, real) in [(DBL, "ar::dbl(2)"), (W, "ar::W::dbl(2)")] {
+            let test =
+                format!("{RIVALS}\n#[test]\nfn t() {{\n    let _ = {real};\n    {shape}\n}}\n");
+            for call in calls {
+                assert_no_start(call, fx.0, fx.1, &test.replace("@", call))?;
             }
+            assert_repair_ready(real, fx.0, fx.1, &test.replace("@", real))?;
         }
     }
     let frame = "#[test]\nfn t() {\n    let _ = ar::dbl(2);\n    @\n}\n";
@@ -1761,7 +1771,9 @@ fn long_literal_gap_round_trips_through_explain_repair_and_receipt() -> Result<(
         );
         let (ready, repair) = repo.repair_text(&[gap])?;
         assert!(
-            ready && repair.contains("edit one test file: tests/t.rs"),
+            ready
+                && repair
+                    .contains("to tests/t.rs; leave production code and existing tests unchanged"),
             "{repair}"
         );
         if literal.len() == 30_000 {
@@ -1785,6 +1797,7 @@ fn long_literal_gap_round_trips_through_explain_repair_and_receipt() -> Result<(
             "cargo test",
             "--status",
             "not_run",
+            "--json",
         ])?;
         assert!(receipt.status.success(), "{}", text(&receipt));
         let written: serde_json::Value =

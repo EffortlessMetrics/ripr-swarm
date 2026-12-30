@@ -81,7 +81,7 @@ without a second round-trip.
 
 | Field | Real producer / artifact | not_available condition |
 | --- | --- | --- |
-| `receipt_status` | `GapRecord.receipt.movement` from `target/ripr/reports/gap-decision-ledger.json` (`parse_gap_records_json`) | ledger absent, unreadable, or no matching record |
+| `receipt_status` | `GapRecord.receipt.movement` from `target/ripr/reports/gap-decision-ledger.json` (`parse_gap_records_json`); when the ledger has none, `verify_<verify_status>` from the canonical receipt `ripr receipt write` keeps for the gap under `target/ripr/receipts/`. That value repeats what the receipt recorded about the verify command and is never a movement | no movement in the ledger, and no receipt that `ripr receipt check --gap` accepts |
 | `missing_receipt_reason` | `GapRecord.gap_state == "actionable"` + `receipt_command.is_some()` + movement absent | receipt present, or gap not actionable-repairable |
 | `copy_receipt_command` | `ValidatedGapArtifact.receipt_commands` first entry (via `command_payload_is_safe`) | no snapshot, limitation present, packet incomplete (missing verify_command or receipt_command) |
 | `open_attempt_ledger` | `target/ripr/reports/swarm-attempt-ledger.json` file-exists check | file absent |
@@ -260,17 +260,21 @@ No-snapshot sentinel (no analysis run yet):
 ## Implementation Mapping
 
 - `crates/ripr/src/lsp.rs` — `COLLECT_RECEIPT_STATUS_COMMAND` constant.
-- `crates/ripr/src/lsp/capabilities.rs` — command registered (7 total).
-- `crates/ripr/src/lsp/backend.rs` — `collect_receipt_status`,
-  `collect_receipt_status_fields`, `receipt_status_from_ledger`,
-  `read_latest_attempt_outcome`, `read_route_quality_summary`,
-  `workspace_receipt_status_report_paths`,
-  `workspace_status_receipt_summary` (augments `collect_workspace_status`).
+- `crates/ripr/src/lsp/capabilities.rs` — registers the command in the
+  server set described by RIPR-SPEC-0069.
+- `crates/ripr/src/lsp/backend.rs` — `collect_receipt_status` and
+  `workspace_status_receipt_summary` project the receipt status into the
+  command result and workspace summary.
+- `crates/ripr/src/lsp/backend/command_handler.rs` reads the optional
+  artifacts through `collect_receipt_status_fields`, `receipt_status_from_ledger`,
+  `read_latest_attempt_outcome`, `read_route_quality_summary` and
+  `workspace_receipt_status_report_paths`.
 
 ## CI Proof
 
 - `RUSTFLAGS="-D warnings" cargo build -p ripr -p xtask` — exit 0 each.
-- `cargo test -p ripr lsp` — 259 pass (8 new receipt-status tests).
+- `cargo test -p ripr --lib receipt_status` checks artifact availability,
+  command safety, capability registration and the workspace summary.
 - `cargo clippy -p ripr -p xtask --all-targets -- -D warnings` clean.
 - `cargo fmt --check` clean.
 - `cargo xtask check-static-language` pass.

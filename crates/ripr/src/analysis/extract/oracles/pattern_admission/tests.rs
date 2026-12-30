@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::pattern_assertion_classification;
 use crate::domain::{OracleKind, OracleStrength};
 

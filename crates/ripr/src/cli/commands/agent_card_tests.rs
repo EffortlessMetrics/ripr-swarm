@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 /// #5007: every deliberate named refusal kind renders the versioned
@@ -42,6 +43,7 @@ fn refusal_envelope_names_kind_seam_message_and_remedy() -> Result<(), String> {
             root: std::path::PathBuf::from("."),
             root_explicit: true,
             seam_id: "seam-a".to_string(),
+            base: None,
             json: true,
         };
         let rendered = render_agent_card_refusal(&options, kind, "the exact human prose.")?;
@@ -279,7 +281,7 @@ fn prose_test_decision_with_limitations(
         },
         NextActionClass::RunCommand,
         Some(NextActionCommandRef {
-            command_id: "ripr:agent:packet".to_string(),
+            command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
             role: CommandRole::Inspection,
             display: "ripr agent packet --seam-id seam:demo --json".to_string(),
         }),
@@ -514,6 +516,53 @@ fn plain_brief_not_ready_uses_plain_words_and_stays_capped() -> Result<(), Strin
     Ok(())
 }
 
+/// #17731: a limit is a full sentence, so the brief joins two of them
+/// without leaving `.;` between them, and the done-when line names the
+/// result `ripr check` prints after the repair (the change stays listed).
+#[test]
+fn plain_brief_joins_sentence_limits_and_names_the_check_result() -> Result<(), String> {
+    let mut card = prose_test_card();
+    card.limitations = vec![
+        "No exact assertion location.".to_string(),
+        "No runtime proof. ".to_string(),
+    ];
+    let brief = |card: &RepairCardV1| {
+        agent_card_plain_lines(
+            card,
+            "ripr agent packet --seam-id seam:demo --json",
+            None,
+            None,
+            None,
+        )
+    };
+    let lines = brief(&card);
+    let limits = "  Limits: No exact assertion location; No runtime proof";
+    if !lines.iter().any(|line| line == limits) {
+        return Err(format!("limits line wrong:\n{}", lines.join("\n")));
+    }
+    card.limitations.push("A third limit.".to_string());
+    let lines = brief(&card);
+    let capped = format!("{limits}; and 1 more (see --verbose)");
+    if !lines.contains(&capped) {
+        return Err(format!("capped limits line wrong:\n{}", lines.join("\n")));
+    }
+    // #20589: the witness's own sentences read in plain words; JSON keeps them.
+    card.limitations = vec![
+        crate::domain::WITNESS_LIMIT_NO_ORACLE_LINE.to_string(),
+        crate::domain::WITNESS_LIMIT_NO_ASSERTION.to_string(),
+    ];
+    let lines = brief(&card);
+    let plain = "  Limits: ripr does not know which line the related test's assertion is on; ripr has no finished assertion for you to paste";
+    if !lines.iter().any(|line| line == plain) || lines.join("\n").contains("producer") {
+        return Err(format!("plain limits line wrong:\n{}", lines.join("\n")));
+    }
+    let done = "  Done when: the new test passes and `ripr check` reports no test gap for it.";
+    if !lines.iter().any(|line| line == done) {
+        return Err(format!("done-when line wrong:\n{}", lines.join("\n")));
+    }
+    Ok(())
+}
+
 /// After a fresh start the card leaves out a fact only when the start
 /// summary printed that exact text; a differing changed behavior or a
 /// card-only assertion stays on the card.
@@ -646,6 +695,91 @@ fn plain_brief_keeps_card_wording_for_a_gate_refusal_without_a_next_step() -> Re
     Ok(())
 }
 
+/// The brief says one thing about whether a repair can start or has started,
+/// and only offers the start when it would work.
+#[test]
+fn plain_brief_states_one_verdict_for_every_attempt_state() {
+    use crate::app::task_first::CardStartHold;
+    let hold = |next: Option<&str>| CardStartHold {
+        reason: "the target has uncommitted changes".to_string(),
+        next: next.map(str::to_string),
+        command: None,
+    };
+    let (plain_hold, hold_with_next) = (hold(None), hold(Some("commit it")));
+    let started = "  Ready to repair. The repair has started and is waiting for your test.";
+    let held = "  Not ready to repair yet: the target has uncommitted changes";
+    let ended = "  The repair attempt has ended; inspect its status for the outcome.";
+    for (attempt, hold, verdict) in [
+        (None, None, "  Ready to repair."),
+        (Some("awaiting_edit"), None, started),
+        (Some("awaiting_edit"), Some(&plain_hold), held),
+        (Some("awaiting_edit"), Some(&hold_with_next), held),
+        (
+            Some("prepared"),
+            None,
+            "  The attempt was prepared but has not started; inspect its status.",
+        ),
+        (
+            Some("ready_to_finish"),
+            None,
+            "  The attempt's after phase has finished; inspect its status for the outcome.",
+        ),
+        (Some("completed"), None, ended),
+        (Some("completed"), Some(&hold_with_next), ended),
+    ] {
+        let mut card = prose_test_card();
+        card.attempt = attempt.map(|state| crate::domain::RepairCardAttempt {
+            attempt_id: "repair-attempt-1".to_string(),
+            state: state.to_string(),
+        });
+        let lines = agent_card_plain_lines(&card, "ripr agent packet --json", None, hold, None);
+        let case = format!("{attempt:?} {}:\n{}", hold.is_some(), lines.join("\n"));
+        let verdicts: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("eady to repair") || line.contains("inspect its status"))
+            .collect();
+        assert_eq!(verdicts, [verdict], "{case}");
+        assert_eq!(
+            lines.iter().any(|line| line.contains("Next: ripr repair ")),
+            attempt.is_none() && hold.is_none(),
+            "{case}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("Next: commit it")),
+            "a hold's own next step is for a repair that has not started: {case}"
+        );
+    }
+}
+
+/// A line with nothing to say is left out instead of printed empty.
+#[test]
+fn plain_brief_leaves_out_empty_facts() {
+    let mut card = prose_test_card();
+    card.allowed_files.clear();
+    card.forbidden_files.clear();
+    card.limitations.clear();
+    card.readiness.repair_ready = false;
+    card.readiness.missing_evidence.clear();
+    let render = |card: &RepairCardV1| {
+        agent_card_plain_lines(card, "ripr agent packet --json", None, None, None)
+    };
+    card.exact_blocker = Some(String::new());
+    let lines = render(&card);
+    assert!(
+        lines.contains(&"  Not ready to repair yet.".to_string()),
+        "{lines:?}"
+    );
+    for label in ["Files you may change", "Do not change", "Limits"] {
+        assert!(!lines.iter().any(|line| line.contains(label)), "{lines:?}");
+    }
+    card.exact_blocker = Some("the owner is unresolved".to_string());
+    let lines = render(&card);
+    assert!(
+        lines.contains(&"  Not ready to repair yet: the owner is unresolved".to_string()),
+        "{lines:?}"
+    );
+}
+
 /// #11397: the commands the brief now prints (repair start, continue) are
 /// bash spellings, so a root with an apostrophe gets the shared
 /// `(PowerShell)` pair line directly after each, like every other
@@ -762,7 +896,7 @@ fn plain_brief_is_short_and_free_of_ledger_vocabulary() -> Result<(), String> {
 fn prose_falls_back_without_canonical_action() -> Result<(), String> {
     let mut card = prose_test_card();
     card.next_action = Some(crate::domain::RepairCardCommandRef {
-        command_id: "ripr:agent:packet".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
         role: "inspection".to_string(),
         display: "ripr agent packet --seam-id seam:demo --json".to_string(),
     });
@@ -777,8 +911,12 @@ fn prose_falls_back_without_canonical_action() -> Result<(), String> {
     let card = prose_test_card();
     let lines = agent_card_prose_lines(&card, "ripr agent packet --seam-id seam:demo --json", None);
     let text = lines.join("\n");
-    if !text.contains("  next action: none (instruction fix_site_ready") {
+    if !text.contains("  next action: none (instruction: fix site found, no exact edit ready;") {
         return Err(format!("legacy refusal line lost:\n{text}"));
+    }
+    // #10250: one spelling of the instruction state on the card.
+    if text.contains("fix_site_ready") {
+        return Err(format!("raw instruction wire name printed:\n{text}"));
     }
     Ok(())
 }
@@ -792,7 +930,7 @@ fn prose_words_enums_for_a_newcomer_and_omits_the_schema_line() -> Result<(), St
     let text = agent_card_prose_lines(&card, "ripr agent packet --seam-id seam:demo --json", None)
         .join("\n");
     for expected in [
-        "  snapshot: workspace:demo @ abc123 (committed HEAD)",
+        "  snapshot: workspace:demo @ abc123 (this seam's files match committed HEAD)",
         "  instruction: fix site found, no exact edit ready (fix site: yes, suggested assertion: no)",
         "  done when: the selected route closes the gap; the focused test passes; edits stay inside the edit cage; mutation testing is not requested; the snapshot is current",
     ] {
@@ -826,12 +964,99 @@ fn prose_words_enums_for_a_newcomer_and_omits_the_schema_line() -> Result<(), St
     let text = agent_card_prose_lines(&other, "ripr agent packet --seam-id seam:demo --json", None)
         .join("\n");
     for expected in [
-        "(your uncommitted working tree)",
+        "(uncommitted changes in this seam's files)",
         "ripr does not run the focused test",
         "the uncommitted draft snapshot is accepted",
     ] {
         if !text.contains(expected) {
             return Err(format!("missing alternate wording {expected:?}:\n{text}"));
+        }
+    }
+    // #10250: the remaining done-when variants word differently too.
+    let mut other = prose_test_card();
+    other.done_when.static_movement = StaticMovementGoal::ImprovedAccordingToSelectedRoute;
+    other.done_when.mutation_confirmation = MutationConfirmationGoal::OptionalSeparateConfirmation;
+    let text = agent_card_prose_lines(&other, "ripr agent packet --seam-id seam:demo --json", None)
+        .join("\n");
+    for expected in [
+        "  done when: the selected route improves the gap;",
+        "; mutation confirmation is optional and separate;",
+    ] {
+        if !text.contains(expected) {
+            return Err(format!("missing alternate wording {expected:?}:\n{text}"));
+        }
+    }
+    Ok(())
+}
+
+/// #10250: every instruction state has its own plain wording on both the
+/// instruction line and the no-next-action fallback line, and neither line
+/// prints the wire spelling (underscore-free states included).
+#[test]
+fn prose_words_every_instruction_state_once() -> Result<(), String> {
+    let cases = [
+        (
+            FixInstructionState::FixSiteReady,
+            "fix_site_ready",
+            "fix site found, no exact edit ready",
+        ),
+        (
+            FixInstructionState::StaticLimitation,
+            "static_limitation",
+            "static limitation, no bounded repair route",
+        ),
+        (
+            FixInstructionState::Stale,
+            "stale",
+            "stale, refresh the analysis first",
+        ),
+        (
+            FixInstructionState::InspectOnly,
+            "inspect_only",
+            "inspect only, nothing to fix",
+        ),
+        (
+            FixInstructionState::Unavailable,
+            "unavailable",
+            "no witness available",
+        ),
+    ];
+    for (state, wire, words) in cases {
+        // A new variant fails to compile here until the table names it.
+        match state {
+            FixInstructionState::FixSiteReady
+            | FixInstructionState::StaticLimitation
+            | FixInstructionState::Stale
+            | FixInstructionState::InspectOnly
+            | FixInstructionState::Unavailable => {}
+        }
+        if super::wire_name(&state) != wire {
+            return Err(format!(
+                "wire spelling of {state:?} moved; update this table"
+            ));
+        }
+        let mut card = prose_test_card();
+        card.instruction.state = state;
+        card.readiness.repair_ready = true;
+        let text =
+            agent_card_prose_lines(&card, "ripr agent packet --seam-id seam:demo --json", None)
+                .join("\n");
+        let instruction = format!("  instruction: {words} (");
+        let fallback = format!("  next action: none (instruction: {words}; repair_ready=true;");
+        for expected in [&instruction, &fallback] {
+            if !text.contains(expected.as_str()) {
+                return Err(format!("missing {expected:?} for {state:?}:\n{text}"));
+            }
+        }
+        for line in text.lines().filter(|line| {
+            line.starts_with("  instruction: ") || line.starts_with("  next action: ")
+        }) {
+            if line.contains(&format!("instruction {wire}"))
+                || line.contains(&format!("instruction: {wire};"))
+                || line.contains(&format!("instruction: {wire} ("))
+            {
+                return Err(format!("wire spelling {wire:?} printed: {line}"));
+            }
         }
     }
     Ok(())

@@ -38,7 +38,7 @@ Preview actionability
   gap state: unknown
   category: missing_context
   repair packet ready: false
-  why not actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  why not actionable: no trusted related test or observer is available for a bounded TypeScript repair route
   repair route: add trusted related-test matching for this owner shape before emitting a repair packet
   missing fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
   evidence needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   oracle: unknown (none)
   suggested assertion shape: Add an exact return-value assertion for the changed output.
   repair packet ready: false
-  why not actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  why not actionable: no trusted related test or observer is available for a bounded TypeScript repair route
   repair route: add trusted related-test matching for this owner shape before emitting a repair packet
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
@@ -77,7 +77,7 @@ TypeScript preview card (advisory)
 
 TypeScript repair packet (advisory)
   status: not actionable
-  limitation: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  limitation: no trusted related test or observer is available for a bounded TypeScript repair route
   next capability needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
 
 Next step

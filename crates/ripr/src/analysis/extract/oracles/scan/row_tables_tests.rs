@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::RowTables;
 
 /// #11895: the per-row tables answer exactly what re-walking the body

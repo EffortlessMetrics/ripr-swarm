@@ -205,12 +205,18 @@ fn path_identity_key_keeps_distinct_non_utf8_paths_distinct() {
 #[test]
 fn host_predicate_matches_target_platform() {
     assert_eq!(
-        super::host_paths_case_insensitive(),
+        host_paths_case_insensitive(),
         cfg!(any(windows, target_os = "macos"))
     );
     if cfg!(target_os = "linux") {
         assert!(!super::host_paths_case_insensitive());
     }
+    // Only macOS APFS treats NFC and NFD spellings as one file; Linux and
+    // Windows keep the code points, so the predicate is false there.
+    assert_eq!(
+        host_paths_normalization_insensitive(),
+        cfg!(target_os = "macos")
+    );
 }
 
 /// The host form folds case only on a case-insensitive host and never
@@ -218,7 +224,7 @@ fn host_predicate_matches_target_platform() {
 #[test]
 fn host_key_follows_the_host_case_rule() {
     let key = path_identity_key(Path::new("Src/Lib.rs"));
-    if host_paths_case_insensitive() {
+    if cfg!(any(windows, target_os = "macos")) {
         assert_eq!(key, "src/lib.rs");
     } else {
         assert_eq!(key, "Src/Lib.rs");
@@ -232,7 +238,8 @@ fn host_key_follows_the_host_case_rule() {
 fn case_insensitive_key_folds_normalization_only_on_a_normalizing_host() {
     let composed = path_identity_key_on(Path::new("Caf\u{e9}.rs"), false, true);
     let decomposed = path_identity_key_on(Path::new("Cafe\u{301}.rs"), false, true);
-    if host_paths_normalization_insensitive() {
+    // Branch on the target, not on the predicate under test.
+    if cfg!(target_os = "macos") {
         assert_eq!(composed, decomposed);
     } else {
         assert_eq!(composed, "caf\u{e9}.rs");

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::artifacts::{LSP_COCKPIT_ARTIFACT, OPERATOR_COCKPIT_ARTIFACT, REPO_EXPOSURE_ARTIFACT};
 use super::types::AGENT_REVIEW_SUMMARY_SCHEMA_VERSION;
 use super::*;
@@ -956,7 +957,13 @@ fn agent_review_summary_fresh_repo_uses_plain_early_state_copy() -> Result<(), S
     );
 
     let markdown = render_agent_review_summary_markdown(&report);
-    assert!(markdown.contains(EXPECTED), "{markdown}");
+    // #20589: the headline says it once; no other line repeats it.
+    assert_eq!(markdown.matches(EXPECTED).count(), 1, "{markdown}");
+    assert!(
+        markdown.contains("Analysis outcome: not available yet"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("What changed:"), "{markdown}");
     assert!(
         !markdown.contains("producer analysis outcome is unavailable"),
         "{markdown}"

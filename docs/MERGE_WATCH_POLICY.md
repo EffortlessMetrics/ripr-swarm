@@ -23,6 +23,10 @@ status, review state, Droid status, and the suggested next action. Required-chec
 completeness remains unknown; the packet does not read protection settings or
 grant merge authority.
 
+For each later wake, prefer the
+[single GraphQL snapshot](agent-context/remote-wait-discipline.md#one-wake-one-snapshot)
+to several overlapping status commands.
+
 If GitHub CLI's GraphQL path is rate-limited or stale, use a read-only REST
 fallback for inspection:
 
@@ -44,6 +48,7 @@ snapshot is not completion; inspect actual failures, queue delays or missing
 evidence before deciding whether a retry is warranted.
 
 Do not poll every few seconds unless you are debugging the status tool itself.
+Do not watch the queue run after enqueue; read the landing in a spaced snapshot.
 
 ## Safe Next Actions
 
@@ -83,10 +88,11 @@ Before pushing your own branch update:
 Never force-push over external branch movement unless the maintainer explicitly
 asks for that operation.
 
-## Droid And Advisory Checks
+## Advisory Checks
 
-Droid and other advisory checks are review signals unless branch protection or a
-repo policy makes them required for the PR. Do not block a ready PR only because
+Advisory checks and bot reviews are review signals unless branch protection or a
+repo policy makes them required for the PR. Unresolved review threads, including
+bot threads, do block admission. Do not block a ready PR only because
 an advisory check is still running. Do inspect advisory failures when they touch
 the changed surface or identify a concrete regression risk.
 

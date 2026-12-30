@@ -11,12 +11,11 @@ pub(crate) fn pr_evidence(args: &[String]) -> Result<(), String> {
         print_help();
         return Ok(());
     }
-    execute_pr_evidence(parse_options(args)?)
+    execute_pr_evidence(parse_options(args)?, super::pilot::write_canonical_snapshot)
 }
 
 pub(crate) fn parse_options(args: &[String]) -> Result<PrEvidenceOptions, String> {
     let mut options = PrEvidenceOptions::default();
-    let mut root_explicit = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -29,12 +28,12 @@ pub(crate) fn parse_options(args: &[String]) -> Result<PrEvidenceOptions, String
                 // error naming both values.
                 let reconciled = reconcile_root(
                     std::path::Path::new(&options.root),
-                    root_explicit,
+                    options.root_explicit,
                     value,
                     "pr-evidence",
                 )?;
                 options.root = reconciled.display().to_string();
-                root_explicit = true;
+                options.root_explicit = true;
             }
             "--base" => {
                 i += 1;
@@ -49,10 +48,14 @@ pub(crate) fn parse_options(args: &[String]) -> Result<PrEvidenceOptions, String
                     non_empty_arg("pr-evidence", args, i, "--head", NonEmptyPlaceholder::Value)?
                         .to_string();
             }
+            "--canonical-delta" => options.canonical_delta = true,
             "--check" => options.check = true,
             other => return Err(unknown_argument("pr-evidence", other)),
         }
         i += 1;
+    }
+    if options.check && options.canonical_delta {
+        return Err("choose either --check to verify the packet or --canonical-delta to regenerate the comparison".into());
     }
     Ok(options)
 }

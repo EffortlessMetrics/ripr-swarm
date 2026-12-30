@@ -34,7 +34,11 @@ fn quoted_title_finding(label: &str, source: &str) -> Result<Finding, String> {
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/quoted.ts", &[QUOTED_TITLE_LINE])],
+        &[replaced_line(
+            "src/quoted.ts",
+            "  if (1000 < input) {",
+            QUOTED_TITLE_LINE,
+        )],
     );
     let _ = std::fs::remove_dir_all(&root);
     result?
@@ -83,6 +87,63 @@ fn object_each_callback_comment_pair_stays_exposed() -> Result<(), String> {
         let finding = quoted_title_finding(label, &source)?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
         assert_evidence_lacks(&finding, "typescript_table_case_unresolved");
+    }
+    Ok(())
+}
+
+#[test]
+fn object_each_spread_preserves_rows_without_claiming_a_missed_boundary() -> Result<(), String> {
+    let source = object_each_source("(t) => {\n  expect(quotedTitle(...t.input)).toBe(t.out);\n}")
+        .replace("input: 999", "input: [999]")
+        .replace("input: 1000", "input: [1000]");
+    let mut rows = expected_rows(7);
+    rows[0].0 = Some("quotedTitle(...[999])".to_string());
+    rows[1].0 = Some("quotedTitle(...[1000])".to_string());
+    assert_eq!(observed_and_expected(&source), rows);
+    let below = source.replace("1000", "998").replace("gold", "silver");
+    for (label, table) in [("both", source), ("below", below)] {
+        let finding = quoted_title_finding(label, &table)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        let summary = &finding.ripr.reveal.discriminate.summary;
+        assert!(summary.contains("spread arguments"), "{summary}");
+        assert!(summary.contains("cannot determine"), "{summary}");
+        assert!(summary.contains("1000 == input"), "{summary}");
+        assert_eq!(finding.missing.first(), Some(summary));
+        assert!(
+            finding
+                .missing
+                .iter()
+                .all(|note| !note.contains("inputs on one side"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn spreads_outside_the_first_argument_keep_the_fixed_input_explanation() -> Result<(), String> {
+    for (label, statements) in [
+        (
+            "unrelated",
+            "expect(other(...xs)).toBe(7); expect(quotedTitle(t.input)).toBe(t.out);",
+        ),
+        (
+            "trailing",
+            "expect(quotedTitle(t.input, ...xs)).toBe(t.out);",
+        ),
+    ] {
+        let table = object_each_source(&format!("(t) => {{\n  {statements}\n}}"))
+            .replace("1000", "998")
+            .replace("gold", "silver");
+        let finding = quoted_title_finding(label, &table)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|note| note.contains("inputs on one side")),
+            "{label}: {:?}",
+            finding.missing
+        );
     }
     Ok(())
 }

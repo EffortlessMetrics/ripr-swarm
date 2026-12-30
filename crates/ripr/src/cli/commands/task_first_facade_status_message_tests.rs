@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::{
     ContinueFacadeCommand, RepairFacadeCommand, StatusFacadeCommand, facade_status_message,
     parse_continue_args, parse_repair_args, parse_status_args,

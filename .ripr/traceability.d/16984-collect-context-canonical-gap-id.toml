@@ -1,0 +1,19 @@
+# Registers the canonical-gap-id route of ripr.collectContext and the
+# no-packet-source wording of ripr.collectRepairPacket (#16984).
+[[extend]]
+id = "RIPR-SPEC-0046"
+tests = [
+  "crates/ripr/src/lsp/backend/list_actionable_items_tests.rs::collect_context_gap_id_resolves_the_published_canonical_gap_id",
+  "crates/ripr/src/lsp/backend/list_actionable_items_tests.rs::collect_context_gap_id_refuses_ambiguous_ids_and_explicit_ledgers",
+  "crates/ripr/src/lsp/backend/list_actionable_items_tests.rs::collect_context_unknown_gap_id_error_names_the_finding_id_route",
+]
+code = [
+  "crates/ripr/src/lsp/backend.rs",
+  "crates/ripr/src/lsp/state.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0077"
+code = [
+  "crates/ripr/src/lsp/backend/command_handler.rs",
+]

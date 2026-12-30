@@ -1,0 +1,23 @@
+{
+  "id": "python_string_transform_far_input_no_exposed_credit",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_string_transform_far_input_no_exposed_credit",
+  "vector": "string_literal_change_in_method_chain_no_related_input_separates_must_not_credit",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

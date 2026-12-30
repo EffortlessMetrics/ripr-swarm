@@ -78,8 +78,10 @@ concern; it is tracked separately and not addressed in this PR.
 
 ### A — INFECT: wildcard discard → `infection_unknown`
 
-If `probe.expression.trim_start().starts_with("let _ =")` or
-`starts_with("let _:")` (exact wildcard discard, NOT `let _name`), return
+When the expression starts with the tokens `let`, `_` and either `=` or
+`:`, the infection and flow stages recognize the same wildcard discard.
+Rust lexical whitespace can vary, so both `let _=value` and
+`let _ : Ty = value` qualify. For a discard, the infection stage returns
 `StageEvidence { state: Unknown, confidence: Low, summary: "Changed value
 is bound to a discard pattern; it cannot infect a sink" }`.
 
@@ -115,6 +117,16 @@ filters `kind != Unknown` → `propagation_unknown`.
 
 Preserve sink-KIND labeling (display); gate only the propagate STATE on
 escape.
+
+### Trailing comment on a changed return line (#20419)
+
+The returned-value sink is read from the code of the changed line. A comment
+that ends the line (`Some(4) // note`, `Some(4) /* note */`) is not part of
+the returned expression, so the line reads as `Some(4)` does. Only a comment
+after the last code token is dropped; comment markers inside a string or
+character literal are text and stay. The reading can only equal the
+uncommented line's reading, never exceed it: a smoke check beside a commented
+line earns what it earns beside the bare line.
 
 ## Non-Goals
 
@@ -193,20 +205,20 @@ escape.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/infection.rs::tests::wildcard_discard_is_infection_unknown_even_with_related_tests`
-- `crates/ripr/src/analysis/classify/infection.rs::tests::typed_wildcard_discard_is_infection_unknown`
-- `crates/ripr/src/analysis/classify/infection.rs::tests::named_binding_is_not_a_discard_stays_yes`
-- `crates/ripr/src/analysis/classify/infection.rs::tests::return_value_read_into_tail_stays_exposed`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::swallowed_ok_tail_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::wildcard_discard_binding_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::drop_wrapper_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::returned_call_is_not_swallowed_stays_return_value`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::chained_ok_map_is_not_swallowed`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::println_macro_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::eprintln_macro_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::log_info_macro_stays_log_message_not_downgraded`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::local_vec_push_yields_unknown_sink`
-- `crates/ripr/src/analysis/classify/flow.rs::tests::self_field_push_stays_state_write_not_downgraded`
+- `crates/ripr/src/analysis/classify/infection/tests.rs::wildcard_discard_is_infection_unknown_even_with_related_tests`
+- `crates/ripr/src/analysis/classify/infection/tests.rs::typed_wildcard_discard_is_infection_unknown`
+- `crates/ripr/src/analysis/classify/infection/tests.rs::named_binding_is_not_a_discard_stays_yes`
+- `crates/ripr/src/analysis/classify/infection/tests.rs::return_value_read_into_tail_stays_exposed`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::swallowed_ok_tail_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::wildcard_discard_binding_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::drop_wrapper_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::returned_call_is_not_swallowed_stays_return_value`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::chained_ok_map_is_not_swallowed`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::println_macro_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::eprintln_macro_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::log_info_macro_stays_log_message_not_downgraded`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::local_vec_push_yields_unknown_sink`
+- `crates/ripr/src/analysis/classify/flow/tests.rs::self_field_push_stays_state_write_not_downgraded`
 - `fixtures/infect_wildcard_discard`
 - `fixtures/infect_value_returned`
 - `fixtures/propagate_swallowed_ok`
@@ -214,7 +226,21 @@ escape.
 - `fixtures/propagate_stdout_macro`
 - `fixtures/propagate_log_message`
 
+The shared wildcard predicate has three direct controls.
+
+- `crates/ripr/src/analysis/classify/text/wildcard/tests.rs::accepts_wildcard_discards_across_whitespace_shapes`
+- `crates/ripr/src/analysis/classify/text/wildcard/tests.rs::rejects_named_bindings_and_non_binding_wildcards`
+- `crates/ripr/src/analysis/classify/text/wildcard/tests.rs::whitespace_is_the_rust_lexical_set_not_general_unicode`
+
+- Trailing comment on a changed return line (#20419):
+  `crates/ripr/tests/trailing_comment_return_sink.rs` (line and block comments,
+  a computed tail and a mutation-tool marker read like the uncommented line
+  for an exact check and for a smoke check; the smoke check stays uncredited).
+
 ## Implementation Mapping
+
+- `crates/ripr/src/analysis/classify/text/wildcard.rs` owns the shared
+  `is_wildcard_discard_binding` predicate for infection and flow.
 
 - `crates/ripr/src/analysis/classify/infection.rs` — `is_wildcard_discard`
   + guard in `_ =>` arm.
@@ -248,9 +274,8 @@ escape.
 
 ## Failure Modes
 
-- A: `let _:` prefix check covers typed discards but NOT destructuring
-  (`let (_, b) = …`). Those patterns fall through to `Yes` (fail-open).
-  This is intentional — tuple destructuring may still use `b`.
+- The wildcard check covers typed discards. It leaves tuple destructuring
+  (`let (_, b) = …`) to the remaining rules because the code may use `b`.
 - B: Only exact tail patterns are matched; compound chains (e.g.
   `.ok().unwrap()`) fall through to `Yes` (fail-open). Intentional.
 - C: Local-receiver detection uses string matching on owner body; it can

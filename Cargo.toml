@@ -9,12 +9,14 @@ exclude = ["evals"]
 # with `version.workspace = true`; the VS Code extension is compared against it
 # by `cargo xtask release-readiness` (`extension-version-match`), and the npm
 # launcher by `cargo xtask check-release-targets`. Bumping a release means
-# running `cargo xtask bump-version`, which rewrites this line, the two editor
-# manifests, and the npm launcher manifest atomically, not scattered package
-# versions (#2711).
+# running `cargo xtask bump-version`, which also updates the CLI's exact
+# ripr-contract requirements, Cargo.lock, both editor manifests, and the npm
+# launcher manifest (#2711).
 version = "0.11.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+# Source minimum, independent of the 1.100.0 development/release compiler.
+# Keep new API use within this minimum; see docs/ci/rust-1.100-upgrade.md.
 rust-version = "1.95"
 repository = "https://github.com/EffortlessMetrics/ripr/"
 
@@ -137,6 +139,7 @@ needless_type_cast = "warn"
 decimal_bitwise_operands = "warn"
 manual_checked_ops = "warn"
 manual_take = "warn"
+manual_pop_if = "warn"
 duration_suboptimal_units = "warn"
 unnecessary_trailing_comma = "warn"
 
@@ -200,9 +203,19 @@ debug = "line-tables-only"
 # 749 MB for the ripr lib-test binary alone; ~43 GB of PDBs across a full
 # local target dir). Dropping test debuginfo shrinks every test artifact
 # and speeds up linking and cache save/restore. Step-debugging a failing
-# test remains available via `CARGO_PROFILE_TEST_DEBUG=line-tables-only`.
+# test remains available via `CARGO_PROFILE_TEST_DEBUG=line-tables-only`
+# together with `CARGO_PROFILE_TEST_STRIP=none`, because the strip setting
+# below removes debuginfo too.
+#
+# Symbol names go too. Each of about 380 integration test programs links the
+# whole library, and names are half of such a program (258 MB against 130 MB
+# on Linux). A hosted shard has 110 GB free and builds all of them, so with
+# names the build ran out of disk. A panic still prints its message, file and
+# line. To name backtrace frames, set `CARGO_PROFILE_TEST_STRIP=none`; the
+# coverage run sets its own value because it needs the symbols.
 [profile.test]
 debug = 0
+strip = "symbols"
 
 # Optimize retained JSON parsing without changing repository code settings or
 # debug assertions in the normal dev and inherited test profiles.
@@ -235,6 +248,11 @@ opt-level = 2
 
 [profile.dev.package.smol_str]
 opt-level = 2
+
+# The allocator is C code. Unoptimized, it took about a sixth of a debug
+# `ripr check` of a file with 1,000 tests (#21393).
+[profile.dev.package.libmimalloc-sys]
+opt-level = 3
 
 # Binary identity and cache integrity hash whole debug binaries (about 270 MB
 # for `ripr`); unoptimized SHA-256 spent about 5 s per hash in the sweep-refresh

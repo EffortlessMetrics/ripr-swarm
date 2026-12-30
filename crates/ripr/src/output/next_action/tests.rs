@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::domain::{
     CommandPlatform, CommandRole, NextActionAlternative, NextActionCommandRef,
@@ -67,7 +68,7 @@ fn run_action() -> Result<CanonicalNextActionV1, String> {
         test_currentness(),
         crate::domain::NextActionClass::RunCommand,
         Some(NextActionCommandRef {
-            command_id: "ripr:agent:packet".to_string(),
+            command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
             role: CommandRole::Inspection,
             display: "ripr agent packet --seam-id seam:demo --json".to_string(),
         }),
@@ -114,7 +115,7 @@ fn control_9_human_and_json_agree_from_one_dto() -> Result<(), String> {
     let actions = vec![
         run_action()?,
         stopped_action(NextActionStop::RouteRefused {
-            command_id: "ripr:agent:after".to_string(),
+            command_id: crate::testing::fixture_command_id("ripr:agent:after"),
             reason: "head moved".to_string(),
         })?,
         stopped_action(NextActionStop::TerminalComplete {
@@ -165,7 +166,7 @@ fn control_9_human_and_json_agree_from_one_dto() -> Result<(), String> {
                         .and_then(|id| id.as_str()),
                     Some(command.command_id.as_str())
                 );
-                assert!(human.contains(&command.command_id));
+                assert!(human.contains(command.command_id.as_str()));
                 assert!(human.contains(&command.display));
             }
             None => {
@@ -209,7 +210,7 @@ fn control_8_stopped_renders_omit_command_strings() -> Result<(), String> {
         crate::domain::NextActionClass::UnsupportedOrLimited,
         None,
         Some(NextActionStop::PlatformUnavailable {
-            command_id: "ripr:agent:packet".to_string(),
+            command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
             supported_platforms: vec![CommandPlatform::Windows],
             alternative_route: "ripr agent packet --seam-id seam:demo --json".to_string(),
         }),
@@ -228,7 +229,7 @@ fn control_8_stopped_renders_omit_command_strings() -> Result<(), String> {
 
     // Manual instructions render qualified, never as a runnable command.
     let manual = stopped_action(NextActionStop::ManualStep {
-        command_id: "ripr:agent:packet".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
         instruction: "open the packet and read".to_string(),
     })?;
     let human = render_next_action_human(&manual);
@@ -366,16 +367,16 @@ fn every_stop_renders_one_nonempty_line() -> Result<(), String> {
             restart_route: "r".to_string(),
         },
         NextActionStop::RouteRefused {
-            command_id: "c".to_string(),
+            command_id: crate::testing::fixture_command_id("c"),
             reason: "r".to_string(),
         },
         NextActionStop::PlatformUnavailable {
-            command_id: "c".to_string(),
+            command_id: crate::testing::fixture_command_id("c"),
             supported_platforms: vec![CommandPlatform::Linux],
             alternative_route: "r".to_string(),
         },
         NextActionStop::ManualStep {
-            command_id: "c".to_string(),
+            command_id: crate::testing::fixture_command_id("c"),
             instruction: "i".to_string(),
         },
         NextActionStop::TerminalComplete {

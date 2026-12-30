@@ -21,6 +21,7 @@ Linked plan:
 Linked issues:
 
 - #8999
+- #20309 (an undeclared file beside a `cfg_attr` module path)
 - #14768 (benchmark inputs that contain module-generating syntax)
 - #14962 (tests compiled only into a target `cargo test` skips: `[lib]
   test = false`, `[[bin]] test = false`, a bin's unmet default-feature
@@ -106,6 +107,27 @@ retains its assertion-binding uncertainty.
 Any doubt keeps the file as before: it stays indexed with its tests. The
 change only removes credit; it never adds a relation, raises a class or
 strengthens an oracle.
+
+### A module whose file a `cfg_attr` chooses (#20309)
+
+A `src/<name>.rs` that no declaration names (#7426) was left alone as soon as
+any declaration of the workspace had an unresolved `#[path]`, because that path
+might name the file. `#[cfg_attr(windows, path = "windows.rs")] mod imp;` is
+unresolved in that sense, so one such module made every undeclared file count as
+loaded, and a test in it was credited.
+
+Which file such a declaration loads depends on the build, but the files it can
+load are written there. When every unresolved declaration sits at the top level
+of its file and each of its `path` values is one plain string literal, only the
+files those literals name stay unreported; any other `src/<name>.rs` that meets
+the #7426 conditions is outside the module tree. A `cfg_attr` whose condition no
+build satisfies (`any()`) names nothing. A computed path, an attribute the
+reader cannot lex, or a declaration inside a block or an inline module keeps
+every file as before.
+
+The files the literals do name keep their tests whatever the condition, so a
+test in `windows.rs` is still credited on another platform. The rule for files
+outside `src/` (above) is unchanged.
 
 ### Targets `cargo test` skips (#14962)
 
@@ -377,6 +399,18 @@ change.
 - Build scripts that write sources into the tree, `cargo script` files and
   other non-Cargo compilers are not modelled; a file only they compile loses
   its tests here.
+- Assumed invocation (#17280): every skip rule here models a plain `cargo test
+  --workspace`. An explicit target selection runs targets this spec treats as
+  skipped (checked with cargo 1.97): `--lib` runs a `[lib] test = false`
+  unit-test binary, `--bins` or `--bin <name>` runs a `[[bin]] test = false`
+  binary's tests, `--examples` or `--example <name>` runs example tests,
+  `--benches` runs bench, library and binary tests, and `--all-targets` runs
+  every one of them. `--test <name>` runs a `[[test]] test = false` target,
+  which `--all-targets` does not. A workspace whose CI tests with those
+  selections loses credit for tests that do run (under-credit), and the #5316 partial-index
+  abstention does not count such a file as an unindexed test that may run.
+  The model is disclosed in `docs/STATIC_LIMITS.md`. A configurable
+  selection is #17280's follow-up.
 - Skipped targets (#14962): a non-member package outside the workspace root
   that `#[path]`-mounts the file is not walked. The mount scan is textual, so
   an unrelated mention of the file name or a same-named `mod` anywhere keeps
@@ -469,14 +503,14 @@ change.
 - `crates/ripr/tests/outside_target_haystack.rs`.
 - `crates/ripr/src/analysis/facts/stray_files.rs` unit and index tests.
 - `crates/ripr/tests/lib_test_false_credit.rs` (#14962).
-- `crates/ripr/src/analysis/workspace/cargo_targets.rs`:
+- `crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs`:
   `crate_root_unit_test_skip_follows_metadata_test_flags` (#14962).
-- `crates/ripr/src/analysis/facts/role_composition.rs`:
+- `crates/ripr/src/analysis/facts/role_composition/tests.rs`:
   `mount_operand_doubt_needs_a_dynamic_mount_operand` (#14962 review).
-- `crates/ripr/src/analysis/seam_inventory.rs`:
+- `crates/ripr/src/analysis/seam_inventory/tests.rs`:
   `reuse_reviving_cargo_test_skipped_tests_matches_fresh` (#14962).
 - `crates/ripr/tests/workspace_feature_unification.rs` (#15079).
-- `crates/ripr/src/analysis/workspace/cargo_targets.rs`:
+- `crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs`:
   `workspace_features_unify_member_requests_and_record_doubt` (#15079).
 
 ## Implementation Mapping

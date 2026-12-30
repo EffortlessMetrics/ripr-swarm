@@ -1,0 +1,4 @@
+[package]
+name = "rust_field_construction_nested_record_field_read_past_fixture"
+version = "0.0.0"
+edition = "2024"

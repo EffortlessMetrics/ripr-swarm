@@ -202,8 +202,8 @@ fn python_without_a_route_does_not_get_an_agent_repair_start() -> Result<(), Str
     fixture_git_ok(&root, &["commit", "-q", "-m", "drop the tests"])?;
     let agent = check(&root, "HEAD~2", "agent")?;
     // The finding must still be reported, so the control cannot pass vacuously.
-    // #13594: a no_static_path finding prints no `missing=-` record, so its id
-    // is carried by the `next=ripr explain` drill-in instead.
+    // The finding is named by a `limit=` row and by the `next=ripr explain`
+    // drill-in.
     if !agent.contains("findings=1")
         || !agent
             .lines()

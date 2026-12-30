@@ -1,0 +1,2 @@
+crates/ripr/tests/receipt_cross_ref_advice.rs|Command::new|2|cli-tests|#16511: runs git (scratch repository init and one empty commit) and the built ripr binary (`receipt write`, `receipt check --ledger`) in isolated temp directories to follow the printed failure advice. Direct argv spawns, no shell, network, or user-repository mutation; bounded by `.output()`.
+crates/ripr/tests/receipt_cross_ref_advice.rs|use std::process::Command|1|cli-tests|Import for the two bounded spawn sites described above.

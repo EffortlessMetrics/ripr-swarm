@@ -1,0 +1,21 @@
+{
+  "id": "python_method_result_alternate_constructor_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_method_result_alternate_constructor_exposed",
+  "vector": "exact_equality_on_an_owner_call_whose_receiver_the_class_alternate_constructor_built_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -1,6 +1,8 @@
 use super::omission_tests::{document_report, drained_parity_backend, result_id, workspace_report};
 use super::*;
-use crate::lsp::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE;
+use crate::lsp::diagnostic_catalog::{
+    DIAGNOSTIC_ANALYSIS_FAILED_CODE, DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+};
 use tower_lsp_server::ls_types::PreviousResultId;
 
 const ANALYSIS_PENDING_RESULT_ID: &str = "ripr:analysis-pending:save_or_refresh";
@@ -35,9 +37,12 @@ fn assert_pending_marker_with_recovery(
         ));
     }
     let marker = &items[0];
-    if marker["severity"] != 3 {
+    // A running first analysis needs nothing from the user, so only that
+    // state is a Hint.
+    let severity = if recovery == "analysis_running" { 4 } else { 3 };
+    if marker["severity"] != severity {
         return Err(format!(
-            "marker must be Information (3), got {}",
+            "{recovery}: marker severity must be {severity}, got {}",
             marker["severity"]
         ));
     }
@@ -169,7 +174,8 @@ fn analysis_pending_marker_names_the_recorded_failure_after_a_failed_attempt() -
         .as_array()
         .and_then(|items| items.first())
         .ok_or_else(|| format!("marker missing: {report}"))?;
-    if marker["code"] != DIAGNOSTIC_ANALYSIS_PENDING_CODE
+    // #17006: a failed attempt has its own code, distinct from pending.
+    if marker["code"] != DIAGNOSTIC_ANALYSIS_FAILED_CODE
         || marker["data"]["state"] != "no_snapshot"
         || marker["data"]["recovery"] != "fix_failure_then_refresh"
         || marker["data"]["failure_kind"] != "analysis_error"
@@ -251,6 +257,7 @@ fn push_marker_recovery_shows_running_when_a_retry_starts_after_a_failure() {
     let failed = AnalysisPendingRecovery::AnalysisFailed {
         kind: AnalysisFailureKind::AnalysisError,
         detail: "workspace analysis failed: not a Git work tree.".to_string(),
+        next_step: None,
     };
     assert_eq!(
         Backend::push_marker_recovery(failed.clone(), true),
@@ -689,7 +696,7 @@ fn unresolvable_base_failure_withdraws_the_retained_snapshot_and_other_failures_
     let [marker] = items.as_slice() else {
         return Err(format!("exactly one withdrawal marker expected: {items:?}"));
     };
-    if marker["code"] != DIAGNOSTIC_ANALYSIS_PENDING_CODE
+    if marker["code"] != DIAGNOSTIC_ANALYSIS_FAILED_CODE
         || marker["severity"] != 3
         || marker["data"]["kind"] != "delivery_limitation"
         || marker["data"]["state"] != "withdrawn_analysis_failure"

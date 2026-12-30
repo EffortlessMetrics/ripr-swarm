@@ -129,7 +129,7 @@ fn unread_field_of_a_bound_owner_result_starts_repair() -> Result<(), String> {
     if code != Some(0)
         || !repair.contains("Ready to repair.")
         || !repair.contains("missing discriminator: retries: 5")
-        || !repair.contains("Test to extend: tests/t.rs:4")
+        || !repair.contains("Nearby test (left unchanged): tests/t.rs:4")
     {
         return Err(format!(
             "repair must start on the one binding test (exit {code:?}):\n{repair}"
@@ -152,7 +152,7 @@ fn unread_field_of_a_bound_owner_result_starts_repair() -> Result<(), String> {
     if by_id.status.code() != Some(0)
         || !by_id_text.contains("Ready to repair.")
         || !by_id_text.contains("Changed behavior: retries: 5")
-        || !by_id_text.contains("Test to extend: tests/t.rs:4")
+        || !by_id_text.contains("Nearby test (left unchanged): tests/t.rs:4")
         || !by_id_text.contains(&format!("Repair ID: {id}"))
     {
         return Err(format!(
@@ -221,7 +221,7 @@ fn weak_read_through_a_crate_name_import_starts_repair() -> Result<(), String> {
     if code != Some(0)
         || !repair.contains("Ready to repair.")
         || !repair.contains("missing discriminator: retries: 5")
-        || !repair.contains("Test to extend: tests/t.rs:4")
+        || !repair.contains("Nearby test (left unchanged): tests/t.rs:4")
     {
         return Err(format!(
             "a weak read through the crate-name import must start (exit {code:?}):\n{repair}"

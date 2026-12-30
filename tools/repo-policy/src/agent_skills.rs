@@ -4,6 +4,8 @@ use std::path::Path;
 
 use serde_json::json;
 
+mod root_contract;
+
 const SKILLS: [&str; 7] = [
     "build-candidate",
     "deliver-goal",
@@ -184,6 +186,7 @@ const PROVIDERS: [(&str, &str, &str, &str, Option<&str>); 3] = [
 
 pub fn check() -> Result<(), String> {
     let mut findings = Vec::new();
+    root_contract::validate(&mut findings);
     validate_architecture_maps(&mut findings);
     validate_agents_operating_contract(&mut findings);
     validate_shared_review_conversation_route(&mut findings);
@@ -358,11 +361,11 @@ pub fn check() -> Result<(), String> {
         "status": status,
         "findings": findings,
         "not_enforced": [
-            "prose identity", "section-order symmetry", "equal agent counts",
+            "prose identity outside the shared evidence block", "section-order symmetry", "equal agent counts",
             "equal model choices", "one role per pass",
             "one provider as generated canonical source", "mandatory separate reviewer identity",
             "semantic truth of declared review and operating contract markers",
-            "full prose identity beyond the checked operating markers",
+            "full prose identity beyond the checked operating markers and shared evidence block",
             "provider runtime loading and compliance"
         ]
     });
@@ -374,7 +377,8 @@ pub fn check() -> Result<(), String> {
     )?;
     let mut markdown = format!("# Agent skill structure\n\n- Status: {status}\n\n");
     markdown.push_str(
-        "Scope: checked files, declared markers, and routes only. This is not proof of \
+        "Scope: checked files, declared markers, routes, required precommit inventories, \
+         and shared evidence-block equality. This is not proof of \
          semantic consistency, provider runtime loading, or agent compliance.\n\n",
     );
     if findings.is_empty() {

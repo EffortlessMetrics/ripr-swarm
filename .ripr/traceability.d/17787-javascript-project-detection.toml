@@ -1,0 +1,16 @@
+# A JavaScript-only tree reads as JavaScript in doctor and first-pr, and init enables it without a package.json (#17787).
+[[extend]]
+id = "RIPR-SPEC-0026"
+tests = [
+  "crates/ripr/src/config/language_detection/javascript_project_tests.rs::a_package_json_beside_javascript_only_reads_as_javascript",
+  "crates/ripr/src/config/language_detection/javascript_project_tests.rs::doctor_scope_names_javascript_once_when_typescript_enables_it",
+  "crates/ripr/src/config/language_detection/javascript_project_tests.rs::first_pr_names_a_javascript_project",
+  "crates/ripr/src/config/language_detection/javascript_project_tests.rs::init_enables_manifestless_javascript_source",
+  "crates/ripr/src/config/language_detection/javascript_project_tests.rs::init_keeps_typescript_off_for_stray_or_tooling_javascript",
+]
+code = [
+  "crates/ripr/src/config/language_detection.rs",
+  "crates/ripr/src/config.rs",
+  "crates/ripr/src/output/doctor.rs",
+  "crates/ripr/src/output/first_pr/preflight.rs",
+]

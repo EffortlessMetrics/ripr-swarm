@@ -1,0 +1,24 @@
+{
+  "id": "rust_base_cfg_reexport_twin",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_base_cfg_reexport_twin",
+  "vector": "removing_a_cfg_gated_module_and_its_test_twin_preserves_the_reexport_text",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "maximum_class",
+      "class": "propagation_unknown"
+    },
+    {
+      "type": "must_not_promote"
+    }
+  ]
+}

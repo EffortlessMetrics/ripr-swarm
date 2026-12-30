@@ -195,6 +195,8 @@ pub(crate) fn ts_lookup_table_change(
         return None;
     }
     let source = owner.source_text.as_deref()?;
+    // `lines()` drops a CRLF's `\r`; a CRLF diff line keeps it (#18071).
+    let line_text = line_text.trim_end_matches('\r');
     if source.lines().filter(|line| *line == line_text).count() != 1 {
         return None;
     }

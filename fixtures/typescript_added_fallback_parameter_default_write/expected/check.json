@@ -45,11 +45,11 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `label`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.", "local flow reaches returned value: return name || 'anon'; (line 2)", "related test tests/label.test.ts:7 labels a null name uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator return value == name || 'anon': changed TypeScript returned-value at line 2 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `label`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.", "local flow reaches returned value: return name || 'anon'; (line 2)", "related test tests/label.test.ts:7 labels a null name uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator return value == (name || 'anon'): changed TypeScript returned-value at line 2 lacks a concrete preview discriminator"],
       "flow_sinks": [
         {"kind":"return_value","text":"return name || 'anon';","line":2}
       ],
-      "evidence": ["owner: label", "missing_discriminator: return value == name || 'anon'", "typescript_oracle_observed: label(null)", "typescript_oracle_expected: 'Bob'", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/label.test.ts:8", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/label.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_label.ts:typescript_preview:f1a70d02;owner=label", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "evidence": ["owner: label", "missing_discriminator: return value == (name || 'anon')", "typescript_oracle_observed: label(null)", "typescript_oracle_expected: 'Bob'", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/label.test.ts:8", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/label.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_label.ts:typescript_preview:f1a70d02;owner=label", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
       "missing": ["The change to `label` only differs when `name` is missing or falsy (undefined, null, \"\", 0, or false), but `label` writes or rebinds `name` before the fallback reads it, so ripr cannot read which call input reaches it, and the related assertion is not established to tell the versions apart.", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
       "assertion_texts": {
       },
@@ -58,7 +58,7 @@
         ],
         "missing_discriminators": [
           {
-            "value": "return value == name || 'anon'",
+            "value": "return value == (name || 'anon')",
             "reason": "changed TypeScript returned-value at line 2 lacks a concrete preview discriminator",
             "flow_sink": {"kind":"return_value","text":"return name || 'anon';","line":2}
           }
@@ -68,7 +68,7 @@
       ],
       "missing_discriminators": [
         {
-          "value": "return value == name || 'anon'",
+          "value": "return value == (name || 'anon')",
           "reason": "changed TypeScript returned-value at line 2 lacks a concrete preview discriminator",
           "flow_sink": {"kind":"return_value","text":"return name || 'anon';","line":2}
         }
@@ -98,7 +98,7 @@
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
-        "missing_discriminator": "return value == name || 'anon'",
+        "missing_discriminator": "return value == (name || 'anon')",
         "oracle_kind": "exact_value",
         "oracle_strength": "strong",
         "owner": "label",
@@ -156,8 +156,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == name || 'anon'`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
-      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == name || 'anon'`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (name || 'anon')`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (name || 'anon')`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",

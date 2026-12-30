@@ -1,0 +1,27 @@
+{
+  "id": "javascript_prototype_method_instance_shadow_partial",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_prototype_method_instance_shadow_partial",
+  "vector": "prototype_method_shadowed_by_an_instance_write_must_stay_disclosed",
+  "assertions": [
+    {
+      "type": "expected_partial_analysis",
+      "limitation_kind": "language_scope_unsupported",
+      "producer_stage": "language_adapter",
+      "path": "lib/negotiator.js",
+      "affected_items": 1,
+      "detail_contains": "typescript_owner_extraction_partial: member-assigned function"
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 0
+    },
+    {
+      "type": "must_not_promote"
+    }
+  ]
+}

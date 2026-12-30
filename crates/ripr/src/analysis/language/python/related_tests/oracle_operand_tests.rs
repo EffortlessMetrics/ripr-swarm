@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::{exception_body_calls, oracle_operand_calls, oracle_operand_names};
 
 #[test]

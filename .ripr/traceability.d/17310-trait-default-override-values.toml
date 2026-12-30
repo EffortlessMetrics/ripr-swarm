@@ -1,0 +1,15 @@
+# A changed trait default gets no direct owner credit from a call whose
+# receiver is the overriding type through an enum variant, a const or static,
+# a use or type alias, a lowercase pattern, an aliased, Deref-holder, generic
+# or projected return, or an unboxed move or block tail; the same spellings
+# over a default-keeping type keep credit (#17310).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::override_values_through_variants_aliases_and_moves_run_the_override",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::default_values_through_variants_aliases_and_moves_keep_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/dispatch_target.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/dyn_box.rs",
+]

@@ -5,7 +5,11 @@ use std::path::Path;
 
 pub(super) fn load_json(repo: &Path, relative: &str) -> JsonInput {
     let path = repo.join(relative);
-    let text = match crate::bounded_input::read_artifact_text(&path) {
+    // The summary reads files a user names (a baseline, an evidence packet),
+    // so they are read through the regular-file reader: a FIFO at that path
+    // would block the read until some other process opened the write end
+    // (#19227).
+    let text = match crate::bounded_input::read_regular_artifact_text(&path) {
         Ok(text) => text,
         // A file that is there but cannot be decoded (truncated UTF-16 from
         // a PowerShell 5.1 redirect, or not UTF-8 at all) is invalid, not

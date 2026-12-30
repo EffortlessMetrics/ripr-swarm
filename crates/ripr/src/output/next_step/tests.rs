@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::app::{CheckOutput, Mode};
 use crate::config::RiprConfig;
@@ -28,7 +29,7 @@ fn limited_journey_names_the_edge_and_does_not_prescribe_tests_to_close_it() {
     finding.recommended_next_step = Some("add a direct test for parse_unit".to_string());
     let step = reconcile_next_step(&finding);
     assert!(
-        step.contains("Tests cannot close this static-analysis limitation"),
+        step.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{step}"
     );
     assert!(
@@ -52,6 +53,74 @@ fn limited_journey_names_the_edge_and_does_not_prescribe_tests_to_close_it() {
         reconcile_next_step(&finding),
         "add a direct test for parse_unit"
     );
+}
+
+fn helper_path_finding(kind: crate::domain::StaticLimitKind, route: Option<&str>) -> Finding {
+    let mut finding = complete_ts_finding();
+    finding.language = Some(LanguageId::Rust);
+    finding.language_status = None;
+    finding.static_limit_kind = Some(kind);
+    finding.evidence = vec![
+        "limitation_first_unresolved_edge: entry `try_quote` -> owner `double_quoted_ok` through a transitive Rust helper path".to_string(),
+    ];
+    finding.evidence.extend(route.map(str::to_string));
+    finding.recommended_next_step = Some("add a direct test".to_string());
+    finding
+}
+
+const DIRECT_ROUTE: &str = "limitation_direct_test_route: `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives";
+
+#[test]
+fn a_test_in_the_owners_file_gets_the_direct_test_route() {
+    // #18998: `double_quoted_ok` is private, yet a test beside the one that
+    // reaches `try_quote` can call it, and ripr reads that call.
+    let finding = helper_path_finding(
+        crate::domain::StaticLimitKind::RustTransitiveReachUnresolved,
+        Some(DIRECT_ROUTE),
+    );
+    assert_eq!(
+        reconcile_next_step(&finding),
+        "ripr cannot trace entry `try_quote` -> owner `double_quoted_ok` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test."
+    );
+}
+
+#[test]
+fn a_step_that_names_the_test_file_is_printed_as_written() {
+    // #21363: the producer's sentence wins over the edge wording, which names
+    // no test.
+    use crate::domain::StaticLimitKind::RustTransitiveReachUnresolved;
+    let step = "No test is seen calling `double_quoted_ok` directly, but `src/bytes.rs` uses `try_quote`, and ripr matched calls from `try_quote` to `double_quoted_ok` by name only. ripr cannot tell whether that test would notice this change. Read `quotes` (line 9). If it would not fail when this line is wrong, add a test that would.";
+    for (route, rest) in [
+        (None, " This limitation does not establish a missing test."),
+        (
+            Some(DIRECT_ROUTE),
+            " `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test.",
+        ),
+    ] {
+        let mut finding = helper_path_finding(RustTransitiveReachUnresolved, route);
+        finding.recommended_next_step = Some(step.to_string());
+        assert_eq!(reconcile_next_step(&finding), format!("{step}{rest}"));
+    }
+}
+
+#[test]
+fn without_a_recorded_direct_route_the_limit_wording_stays() {
+    use crate::domain::StaticLimitKind::{
+        RustIntegrationPublicApiPathUnresolved, RustTransitiveReachUnresolved,
+    };
+    for (kind, route) in [
+        (RustTransitiveReachUnresolved, None),
+        // The integration public-API limit keeps its wording.
+        (RustIntegrationPublicApiPathUnresolved, Some(DIRECT_ROUTE)),
+    ] {
+        let step = reconcile_next_step(&helper_path_finding(kind, route));
+        assert!(
+            step.starts_with(
+                "Tests through the public API cannot close this static-analysis limitation"
+            ),
+            "{route:?}: {step}"
+        );
+    }
 }
 
 #[test]
@@ -85,11 +154,12 @@ fn limited_journey_absent_next_step_stays_absent_with_a_typed_edge() {
     let human = human_render_with_config(&output, &config);
     let json = json_render_with_config(&output, &config, None);
     assert!(
-        !human.contains("Tests cannot close this static-analysis limitation"),
+        !human
+            .contains("Tests through the public API cannot close this static-analysis limitation"),
         "{human}"
     );
     assert!(
-        !json.contains("Tests cannot close this static-analysis limitation"),
+        !json.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{json}"
     );
     assert!(json.contains("\"recommended_next_step\": \"\""), "{json}");
@@ -156,6 +226,7 @@ fn complete_ts_finding() -> Finding {
             "typescript_package_confidence: high".to_string(),
             "typescript_verify_command: jest tests/discount.test.ts".to_string(),
             "typescript_oracle_observed: applyDiscount(100, 100)".to_string(),
+            "typescript_repair_witness: applyDiscount = applyDiscount(100, 100)".to_string(),
             "typescript_oracle_expected: 50".to_string(),
             "typescript_oracle_confidence: high".to_string(),
             "typescript_oracle_evidence_ref: tests/discount.test.ts:3".to_string(),
@@ -202,6 +273,7 @@ fn complete_ts_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -237,6 +309,7 @@ fn check_output_for(finding: Finding) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -439,9 +512,21 @@ fn next_step_parity_blocked_packet_all_surfaces_disclose() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    // #20589: the action line carries the disclosure, with its reason and the
+    // commands that refuse, so the Next step no longer repeats it.
+    for disclosure in [
+        "Safe next action: this TypeScript preview finding's repair packet is not ready (",
+        "`ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it",
+    ] {
+        assert_eq!(
+            human.matches(disclosure).count(),
+            1,
+            "human surface must preserve blocked-case disclosure for incomplete packet.\nHuman output: {human}"
+        );
+    }
     assert!(
-        human.contains("no actionable repair packet is emitted"),
-        "human surface must preserve blocked-case disclosure for incomplete packet.\nHuman output: {human}"
+        !human.contains("no actionable repair packet is emitted"),
+        "{human}"
     );
 
     // JSON surface
@@ -481,5 +566,61 @@ fn next_step_parity_blocked_packet_all_surfaces_disclose() {
     assert!(
         github_out.contains("no actionable repair packet is emitted"),
         "GitHub surface must preserve blocked-case disclosure for incomplete packet.\nGitHub output: {github_out}"
+    );
+}
+
+/// #16708: the same complete evidence without the producer's declaration
+/// witness, or with a witness for another call, is not a complete packet.
+#[test]
+fn reconcile_next_step_withholds_tail_without_repair_witness() {
+    for witness in [
+        None,
+        Some("typescript_repair_witness: applyDiscount = applyDiscount(90, 100)"),
+    ] {
+        let mut finding = complete_ts_finding();
+        finding
+            .evidence
+            .retain(|line| !line.starts_with("typescript_repair_witness: "));
+        finding.evidence.extend(witness.map(str::to_string));
+        let step = reconcile_next_step(&finding);
+        assert!(
+            !step.contains("the repair packet is complete (advisory"),
+            "{witness:?}: {step}"
+        );
+        assert!(
+            step.contains("no actionable repair packet is emitted"),
+            "{witness:?}: {step}"
+        );
+    }
+}
+
+/// #20570: a related test whose expected value ripr could not read may already
+/// cover the change, so the step sends the reader there before asking for an
+/// assertion. Without that limitation line the producer's step is unchanged.
+#[test]
+fn unread_expected_value_step_checks_the_existing_test_first() {
+    let mut finding = complete_ts_finding();
+    let plain = {
+        let mut plain = finding.clone();
+        plain
+            .evidence
+            .retain(|line| !line.starts_with("typescript_verify_command:"));
+        plain
+    };
+    assert_eq!(plain.class, ExposureClass::WeaklyExposed, "fixture subject");
+    assert_eq!(
+        Some(reconcile_next_step(&plain)),
+        plain.recommended_next_step
+    );
+
+    finding.evidence = plain.evidence.clone();
+    finding.evidence.push(
+        "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at tests/discount.test.ts:7"
+            .to_string(),
+    );
+    let step = reconcile_next_step(&finding);
+    assert!(
+        step.starts_with("TypeScript preview advisory: check by hand whether the test at `tests/discount.test.ts:7` already covers this change; only if it does not, add or strengthen a focused assertion for the missing check `amount == threshold`; no actionable repair packet"),
+        "{step}"
     );
 }

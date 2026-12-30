@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{GateVerdict, missing_decision_line};
 use serde_json::json;
 

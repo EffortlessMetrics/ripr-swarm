@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::go"))]
 use super::super::GoAdapter;
 use super::{Alias, FileImports, Limit, Limitation, ProjectFile, Target};
 

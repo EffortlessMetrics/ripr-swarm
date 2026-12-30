@@ -11,13 +11,13 @@
 //! These are static-evidence suggestions. None claims that the suggested test
 //! exists, would pass, or would change the classification.
 
-use super::{StaticLimitKind, StopReason};
+use super::{LanguageId, StaticLimitKind, StopReason};
 
 impl StaticLimitKind {
     /// Every kind, so tests and closed consumers (for example the renderer
     /// category set in #14965, which must not shadow a typed token) can walk
     /// the vocabulary. The ordinal test keeps this list in step with the enum.
-    pub const ALL: [StaticLimitKind; 39] = [
+    pub const ALL: [StaticLimitKind; 55] = [
         StaticLimitKind::DynamicDispatch,
         StaticLimitKind::Metaprogramming,
         StaticLimitKind::MissingImportGraph,
@@ -57,6 +57,22 @@ impl StaticLimitKind {
         StaticLimitKind::ActivationBoundaryInputUnresolved,
         StaticLimitKind::RustGatedDoctestUnread,
         StaticLimitKind::RustUnownedLiteralReaderUnresolved,
+        StaticLimitKind::TestActivationUnresolved,
+        StaticLimitKind::RustComputedArmInput,
+        StaticLimitKind::GoBuildContextUnresolved,
+        StaticLimitKind::GoModuleGraphUnresolved,
+        StaticLimitKind::GoInterfaceDispatch,
+        StaticLimitKind::GoFunctionValue,
+        StaticLimitKind::GoCgoBoundary,
+        StaticLimitKind::GoAssemblyOrLinkname,
+        StaticLimitKind::GoConcurrencyObserver,
+        StaticLimitKind::GoDynamicTableOrSubtest,
+        StaticLimitKind::GoTestmainGate,
+        StaticLimitKind::GoExcludedByContext,
+        StaticLimitKind::GoTransitiveHelperUnresolved,
+        StaticLimitKind::GoCustomCmpOptions,
+        StaticLimitKind::GoTestVariantAmbiguous,
+        StaticLimitKind::GoTestRunnerUnavailable,
     ];
 
     /// What to do so ripr can settle this limitation. One imperative
@@ -80,8 +96,8 @@ impl StaticLimitKind {
                  an exact value so a wrong result fails."
             }
             StaticLimitKind::MockedModule => {
-                "Add a test that runs the real implementation, with no mock replacing the \
-                 changed module, and assert on its result."
+                "Assert the exact result that the mocked data should give, or, if the mock \
+                 replaces the changed code itself, add a test that runs the real code."
             }
             StaticLimitKind::OpaqueCustomAssertionHelper => {
                 "Assert inline on the changed value with the framework's own assertion \
@@ -142,16 +158,17 @@ impl StaticLimitKind {
                  its return value."
             }
             StaticLimitKind::RustSubprocessBinaryReachUnresolved => {
-                "Add a unit or library-level test that calls the changed owner directly; ripr \
-                 cannot map the spawned binary back to it."
+                "Check whether a test that runs the program checks the changed behavior. ripr \
+                 cannot map the spawned binary back to the changed owner; it can read a test \
+                 that calls the owner directly."
             }
             StaticLimitKind::WrapperErrorBindingUnresolved => {
                 "Assert the specific error variant the callee returns (`matches!` or a `match` \
                  arm), not only that an error occurred."
             }
             StaticLimitKind::PythonTransitiveReachUnresolved => {
-                "Call the changed method directly on an instance of its class in a test and \
-                 assert on the result."
+                "Call the changed function, or the changed method on an instance of its class, \
+                 directly in a test and assert on the result."
             }
             StaticLimitKind::RustAssertionContextUnresolved => {
                 "Add an ungated test that uses the standard assertion macro on the changed value, \
@@ -234,6 +251,113 @@ impl StaticLimitKind {
                  rendered help output; ripr does not follow a string literal outside every \
                  function to the code that reads it. Add a test only if none compares it."
             }
+            StaticLimitKind::TestActivationUnresolved => {
+                "Add an independent test with no skip mark or collection control that asserts \
+                 on the changed behavior, or check the activation condition so the related \
+                 test runs where verification runs."
+            }
+            StaticLimitKind::RustComputedArmInput => {
+                "Make sure one exact assertion calls the owner with inputs that take the changed \
+                 arm (add one if none does) and check that it fails on the base revision; more \
+                 tests will not change this static result."
+            }
+            StaticLimitKind::GoBuildContextUnresolved => {
+                "Check the file's build tags and filename against the intended build context."
+            }
+            StaticLimitKind::GoModuleGraphUnresolved => {
+                "Check the applicable `go.mod`, `go.work` and local replacement paths."
+            }
+            StaticLimitKind::GoInterfaceDispatch => {
+                "Check which concrete receiver is assigned to the interface at this call."
+            }
+            StaticLimitKind::GoFunctionValue => {
+                "Check the assignment of the function or bound method at the call site."
+            }
+            StaticLimitKind::GoCgoBoundary => {
+                "Check the C declaration and implementation used by the Go caller."
+            }
+            StaticLimitKind::GoAssemblyOrLinkname => {
+                "Check the assembly symbol or the target named by the linkname directive."
+            }
+            StaticLimitKind::GoConcurrencyObserver => {
+                "Check the goroutine and channel operations between the changed value and its \
+                 observer."
+            }
+            StaticLimitKind::GoDynamicTableOrSubtest => {
+                "Check the row inputs and the name passed to `t.Run` for the case in question."
+            }
+            StaticLimitKind::GoTestmainGate => {
+                "Check whether the package's `TestMain` skips, filters or repeats `m.Run`."
+            }
+            StaticLimitKind::GoExcludedByContext => {
+                "Check which GOOS, GOARCH and build tags select the changed file."
+            }
+            StaticLimitKind::GoTransitiveHelperUnresolved => {
+                "Check the calls after the last established edge for a further helper, a cycle or \
+                 a dynamic call."
+            }
+            StaticLimitKind::GoCustomCmpOptions => {
+                "Check the comparison options, the compared types and any `Equal` method they \
+                 reach."
+            }
+            StaticLimitKind::GoTestVariantAmbiguous => {
+                "Rename the internal or external test so each has a distinct runtime name."
+            }
+            StaticLimitKind::GoTestRunnerUnavailable => {
+                "Check which runner or execution wrapper can run tests for the selected target."
+            }
+        }
+    }
+}
+
+impl StaticLimitKind {
+    /// True when the TypeScript/JavaScript adapter raises this kind from the
+    /// changed production line or the owner's own decorator, so no change to a
+    /// test can clear it (#17693).
+    pub fn is_production_side_in_typescript(&self) -> bool {
+        matches!(
+            self,
+            StaticLimitKind::DynamicDispatch
+                | StaticLimitKind::Metaprogramming
+                | StaticLimitKind::MissingImportGraph
+                | StaticLimitKind::DecoratorIndirection
+        )
+    }
+
+    /// [`Self::next_step`] for the finding's language. A TypeScript or
+    /// JavaScript finding whose limit comes from production code gets a step
+    /// that says a test cannot close it; every other pairing keeps the shared
+    /// wording.
+    pub fn next_step_for_language(&self, language: Option<LanguageId>) -> &'static str {
+        if !matches!(
+            language,
+            Some(LanguageId::TypeScript | LanguageId::JavaScript)
+        ) {
+            return self.next_step();
+        }
+        match self {
+            StaticLimitKind::DynamicDispatch => {
+                "Check by hand that a test pins the dispatched result for the key this change \
+                 selects, or confirm it with real mutation testing; a test cannot clear this \
+                 limit, because it comes from the changed line's computed call."
+            }
+            StaticLimitKind::Metaprogramming => {
+                "Check by hand that a test asserts on the behavior this line creates, or \
+                 confirm it with real mutation testing; a test cannot clear this limit, \
+                 because it comes from the changed line's Proxy, Reflect or property-definition \
+                 code."
+            }
+            StaticLimitKind::MissingImportGraph => {
+                "Check by hand that a test asserts on the effect of that call, or confirm it \
+                 with real mutation testing; a test cannot clear this limit, because it comes \
+                 from an import the changed production line calls."
+            }
+            StaticLimitKind::DecoratorIndirection => {
+                "Check by hand that a test asserts on the decorated result, or confirm it \
+                 with real mutation testing; a test cannot clear this limit, because it comes \
+                 from a decorator on the changed owner."
+            }
+            _ => self.next_step(),
         }
     }
 }

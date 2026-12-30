@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "build_commit_record_tests"))]
 use super::*;
 
 #[test]

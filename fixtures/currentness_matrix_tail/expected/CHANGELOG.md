@@ -415,3 +415,36 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — currentness_matrix_tail (31)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless currentness_matrix_tail --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — currentness_matrix_tail (32)
+
+Reason:
+RIPR-SPEC-0156: removal-only next step says what to check (#17401)
+
+Command:
+`cargo xtask goldens bless currentness_matrix_tail --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — currentness_matrix_tail (35)
+
+Reason:
+RIPR-SPEC-0122: the default screen lists removed lines once and puts the remainder under its rows (#20589)
+
+Command:
+`cargo xtask goldens bless currentness_matrix_tail --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -1,0 +1,8 @@
+[package]
+name = "err_tuple_payload_mut_slice_iter_control_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "err_tuple_payload_mut_slice_iter_control_fixture"
+path = "src/lib.rs"

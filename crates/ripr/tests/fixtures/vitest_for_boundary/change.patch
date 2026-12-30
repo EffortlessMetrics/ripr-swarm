@@ -1,0 +1,11 @@
+diff --git a/src/tier.ts b/src/tier.ts
+index 96af72e..99e7b77 100644
+--- a/src/tier.ts
++++ b/src/tier.ts
+@@ -1,5 +1,5 @@
+ export function tier(score: number): string {
+-  if (score > 50) {
++  if (score >= 50) {
+     return "gold";
+   }
+   return "basic";

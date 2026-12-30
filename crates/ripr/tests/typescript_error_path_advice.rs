@@ -1,0 +1,325 @@
+//! Advice for the observable outcome of an error path (#21337, #22005,
+//! RIPR-SPEC-0243). A handler can turn a throw into a returned value.
+
+#![cfg(feature = "lang-typescript")]
+
+use ripr::app::check_workspace_with_config;
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempRepo {
+    root: PathBuf,
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+const SOURCE: &str = "export function load(read: () => string): Promise<string> {\n  try {\n    return Promise.resolve(read())\n  } catch (error) {\n    return Promise.reject(error)\n  }\n}\n";
+
+/// The class and next step of the changed `Promise.reject(error)` line when
+/// the only test file is `imports` plus one test with `body`.
+fn next_step(imports: &str, body: &str) -> Result<(ExposureClass, String), String> {
+    advice(
+        SOURCE,
+        "    return Promise.resolve('')",
+        "    return Promise.reject(error)",
+        imports,
+        body,
+    )
+}
+
+fn advice(
+    source: &str,
+    before: &str,
+    after: &str,
+    imports: &str,
+    body: &str,
+) -> Result<(ExposureClass, String), String> {
+    let line = source
+        .lines()
+        .position(|text| text == after)
+        .ok_or("missing changed line")?
+        + 1;
+    let diff = format!(
+        "diff --git a/src/load.ts b/src/load.ts\n--- a/src/load.ts\n+++ b/src/load.ts\n@@ -{line},1 +{line},1 @@\n-{before}\n+{after}\n"
+    );
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let repo = TempRepo {
+        root: std::env::temp_dir().join(format!(
+            "ripr-ts-error-path-advice-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        )),
+    };
+    for directory in ["src", "tests"] {
+        std::fs::create_dir_all(repo.root.join(directory))
+            .map_err(|error| format!("create {directory} failed: {error}"))?;
+    }
+    let test = format!(
+        "{imports}\nimport {{ load }} from '../src/load'\n\ntest('load', async () => {{\n  {body}\n}})\n"
+    );
+    for (path, text) in [
+        ("package.json", "{\"name\":\"w\"}\n"),
+        ("src/load.ts", source),
+        ("tests/load.test.ts", test.as_str()),
+        ("diff.patch", diff.as_str()),
+    ] {
+        std::fs::write(repo.root.join(path), text)
+            .map_err(|error| format!("write {path} failed: {error}"))?;
+    }
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::TypeScript];
+    let output = check_workspace_with_config(
+        CheckInput {
+            root: repo.root.clone(),
+            base: None,
+            diff_file: Some(repo.root.join("diff.patch")),
+            mode: Mode::Draft,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
+    match output.findings.as_slice() {
+        [finding] => {
+            assert_eq!(finding.probe.family, ripr::domain::ProbeFamily::ErrorPath);
+            assert_eq!(finding.probe.location.line, line);
+            assert!(finding.activation.missing_discriminators.is_empty());
+            Ok((
+                finding.class.clone(),
+                finding.recommended_next_step.clone().unwrap_or_default(),
+            ))
+        }
+        findings => Err(format!("expected one finding, got {}", findings.len())),
+    }
+}
+
+const VITEST: &str = "import { expect, test } from 'vitest'";
+
+#[test]
+fn a_changed_rejection_with_no_error_assertion_asks_for_one() -> Result<(), String> {
+    let (class, step) = next_step(VITEST, "expect(await load(() => 'a')).toBeTruthy()")?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    assert!(step.contains("asserts the exact error"), "{step}");
+    assert!(step.contains("`rejects`"), "{step}");
+    assert!(!step.contains("toEqual"), "{step}");
+    Ok(())
+}
+
+#[test]
+fn a_related_error_assertion_is_checked_before_another_test_is_asked_for() -> Result<(), String> {
+    let boom = "() => { throw new Error('boom') }";
+    for (imports, body, form) in [
+        (
+            VITEST,
+            format!("await expect(load({boom})).rejects.toThrow()"),
+            "toThrow('<message>')",
+        ),
+        (
+            "import test from 'node:test'\nimport assert from 'node:assert'",
+            format!("await assert.rejects(load({boom}))"),
+            "assert.rejects",
+        ),
+    ] {
+        let (class, step) = next_step(imports, &body)?;
+        // The advice changes, the class does not.
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            step.contains("check by hand whether that test already notices this change"),
+            "{body}: {step}"
+        );
+        assert!(step.contains(form), "{body}: {step}");
+        assert!(!step.contains("toEqual"), "{body}: {step}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_handler_can_change_what_reaches_the_caller() -> Result<(), String> {
+    let caught = "return (e as Error).message";
+    for (edit, handler, local) in [
+        ("throw mk('new')", caught, true),
+        ("return await Promise.reject(mk('new'))", caught, true),
+        ("return Promise.reject(mk('new'))", caught, false),
+        ("throw mk('new')", "throw e", false),
+    ] {
+        let modifier = if edit.starts_with("return") {
+            "async "
+        } else {
+            ""
+        };
+        let after = format!("      {edit}");
+        let source = format!(
+            r#"function mk(message: string) {{ return new Error(message) }}
+export {modifier}function load(x: number) {{
+  try {{
+    if (x < 0) {{
+{after}
+    }}
+    return "ok"
+  }} catch (e) {{ {handler} }}
+}}
+"#
+        );
+        let (class, step) = advice(
+            &source,
+            &after.replace("new", "old"),
+            &after,
+            VITEST,
+            if local {
+                "expect(await load(-1)).toBeTruthy()"
+            } else {
+                "try { await load(-1) } catch (e) { expect(e).toBeTruthy() }"
+            },
+        )?;
+        assert_eq!(class, ExposureClass::WeaklyExposed);
+        assert_eq!(step.contains("return value"), local, "{edit}: {step}");
+        assert_eq!(
+            step.contains("asserts the exact error"),
+            !local,
+            "{edit}: {step}"
+        );
+        assert!(!local || !step.contains("toThrow"), "{step}");
+        assert!(step.contains("fails on the old version"), "{step}");
+    }
+    Ok(())
+}
+
+#[test]
+fn check_the_error_property_that_changed() -> Result<(), String> {
+    for (old, new, property) in [
+        ("'bad input here'", "'bad input'", "full message"),
+        ("'bad', 400", "'bad', 422", "code"),
+        (
+            "'bad', 400, TypeError",
+            "'bad', 400, RangeError",
+            "constructor",
+        ),
+    ] {
+        let source = format!(
+            r#"function mk(message: string, code = 400, kind = Error) {{
+  return Object.assign(new kind(message), {{ code }})
+}}
+export function load(x: number) {{
+  if (x < 0) {{
+    throw mk({new})
+  }}
+  return "ok"
+}}
+"#
+        );
+        for body in [
+            "try { await load(-1) } catch (e) { expect(e).toBeTruthy() }",
+            "expect(() => load(-1)).toThrow()",
+        ] {
+            let (class, step) = advice(
+                &source,
+                &format!("    throw mk({old})"),
+                &format!("    throw mk({new})"),
+                VITEST,
+                body,
+            )?;
+            assert_eq!(class, ExposureClass::WeaklyExposed);
+            assert!(
+                step.contains(property) && step.contains("fails on the old version"),
+                "{step}"
+            );
+            assert!(step.contains("substring"), "{step}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rejection_handler_observes_its_receiver_not_its_own_callback() -> Result<(), String> {
+    for (start, end, handled) in [
+        (
+            "return Promise.resolve().then(() => {",
+            "}).catch((e: Error) => e.message)",
+            true,
+        ),
+        (
+            "return Promise.resolve().then(() => {",
+            "}).then(undefined, (e: Error) => e.message)",
+            true,
+        ),
+        (
+            "const p = Promise.resolve().then(() => {",
+            "})\n  return await p.catch((e: Error) => e.message)",
+            true,
+        ),
+        (
+            "const p = Promise.resolve().then(() => {",
+            "})\n  return await p.then(v => v).catch((e: Error) => e.message)",
+            true,
+        ),
+        (
+            "const p = Promise.resolve().then(() => {",
+            "})\n  try { return await p } catch (e) { return (e as Error).message }",
+            true,
+        ),
+        (
+            "const p = Promise.resolve().then(() => {",
+            "})\n  try { return p } catch (e) { return (e as Error).message }",
+            false,
+        ),
+        (
+            "let p: Promise<never>\n  p = Promise.resolve().then(() => {",
+            "})\n  return await p.catch((e: Error) => e.message)",
+            true,
+        ),
+        (
+            "let p = Promise.resolve().then(() => {",
+            "})\n  const initial = p\n  p = Promise.reject(new Error('different'))\n  await p.catch((e: Error) => e.message)\n  return initial",
+            false,
+        ),
+        (
+            "const p = Promise.resolve().then(() => {",
+            "})\n  { const p = Promise.resolve(1); await p.catch(() => 0) }\n  return p",
+            false,
+        ),
+        (
+            "return Promise.resolve().then(() => {",
+            "}).then(value => value)",
+            false,
+        ),
+        ("return Promise.reject(1).catch(() => {", "})", false),
+    ] {
+        let source = format!(
+            r#"function mk(message: string) {{ return new Error(message) }}
+export async function load() {{
+  {start}
+    throw mk("new")
+  {end}
+}}
+"#
+        );
+        let (class, step) = advice(
+            &source,
+            r#"    throw mk("old")"#,
+            r#"    throw mk("new")"#,
+            VITEST,
+            if handled {
+                "expect(await load()).toBeTruthy()"
+            } else {
+                "try { await load() } catch (e) { expect(e).toBeTruthy() }"
+            },
+        )?;
+        assert_eq!(class, ExposureClass::WeaklyExposed);
+        assert_eq!(step.contains("return value"), handled, "{source}: {step}");
+        assert_eq!(
+            step.contains("asserts the exact error"),
+            !handled,
+            "{source}: {step}"
+        );
+        assert!(step.contains("fails on the old version"), "{step}");
+    }
+    Ok(())
+}

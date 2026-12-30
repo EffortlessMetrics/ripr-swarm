@@ -1,0 +1,8 @@
+# Registers the overflowing-call unpinned-value reading (#19611) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_value/tests.rs::an_overflowing_version_is_unpinned_except_at_its_wrapped_value",
+  "crates/ripr/tests/guard_return_closed_pin.rs::an_overflowing_call_credits_no_pin_neither_version_computes",
+  "crates/ripr/tests/guard_return_closed_pin.rs::an_overflowing_call_keeps_the_pin_of_a_value_a_version_returns",
+]

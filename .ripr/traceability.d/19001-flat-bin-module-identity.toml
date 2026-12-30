@@ -1,0 +1,14 @@
+[[extend]]
+id = "RIPR-SPEC-0117"
+tests = [
+  "crates/ripr/tests/flat_bin_module_identity.rs::flat_bin_sibling_module_call_is_not_a_direct_owner_call",
+  "crates/ripr/tests/flat_bin_module_identity.rs::flat_bin_own_module_call_stays_a_direct_owner_call",
+  "crates/ripr/tests/flat_bin_module_identity.rs::library_sibling_module_call_is_refused",
+  "crates/ripr/tests/flat_bin_module_identity.rs::default_main_sibling_module_call_is_refused_and_own_is_kept",
+  "crates/ripr/tests/flat_bin_module_identity.rs::multi_file_bin_directory_sibling_module_call_is_refused",
+  "crates/ripr/tests/flat_bin_module_identity.rs::ambiguous_flat_bin_layouts_keep_the_earlier_reading",
+]
+code = [
+  "crates/ripr/src/analysis/classify/call_identity.rs",
+  "crates/ripr/src/analysis/facts/member_crates.rs",
+]

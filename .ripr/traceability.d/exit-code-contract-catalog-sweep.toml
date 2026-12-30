@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0190"
+tests = [
+  "crates/ripr/tests/cli_exit_code_contract.rs::every_catalogued_command_exits_zero_for_help_and_two_for_an_unknown_flag",
+  "crates/ripr/tests/cli_exit_code_contract.rs::only_documented_commands_declare_a_decision_exit",
+]
+code = [
+  "crates/ripr/src/cli/mod.rs::CommandError",
+]
+outputs = [
+  "docs/EXIT_CODES.md",
+]

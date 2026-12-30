@@ -11,15 +11,17 @@ use crate::analysis::test_stub::TestStubPlacement;
 use crate::app::agent_brief::AgentBriefPolicy;
 use crate::app::test_stub::{
     AlreadyPresentRevalidation, StubNextRepair, StubPlacementDivergence, TargetLookup,
-    TestStubError, TestStubSelector, integration_target_lookup, line_of_offset,
-    package_manifest_for, resolve_test_stub, revalidate_already_present_stub, run_command,
-    write_test_stub,
+    TestStubError, TestStubResolution, TestStubSelector, TestTargetRegistration,
+    integration_target_lookup, line_of_offset, package_manifest_for,
+    package_outside_default_members, resolve_test_stub_replacing, revalidate_already_present_stub,
+    run_command, test_target_registration, write_test_stub,
 };
 use crate::cli::CommandError;
 use crate::cli::agent::AgentStubOptions;
-use crate::cli::commands_context::{ensure_command_root, write_stdout_refusal_json};
+use crate::cli::commands_context::{ensure_command_root_noted, write_stdout_refusal_json};
 use crate::config::{RiprConfig, load_for_root};
 use crate::output::gap_vocabulary::exposure_counterpart;
+use crate::terminal_text::single_line;
 
 /// Schema version of the `rust_test_stub` JSON document.
 const RUST_TEST_STUB_SCHEMA_VERSION: &str = "0.4";
@@ -35,9 +37,14 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     if let crate::app::test_stub::TestStubSelector::At { file, .. } = &mut options.selector {
         *file = super::check::bind_member_selector_file(prefix.as_deref(), &options.root, file)?;
     }
-    ensure_command_root(&options.root, "agent stub")?;
+    ensure_command_root_noted(&options.root, "agent stub")?;
     let config = load_for_root(&options.root).map_err(CommandError::Failure)?;
-    let mut resolution = match resolve_test_stub(&options.root, &config, &options.selector) {
+    let mut resolution = match resolve_test_stub_replacing(
+        &options.root,
+        &config,
+        &options.selector,
+        options.was.as_deref(),
+    ) {
         Ok(resolution) => resolution,
         Err(error) => {
             let (refusal_kind, message, list_selectors) = match error {
@@ -57,15 +64,12 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
                 // seam resolution would have supplied a value; the document
                 // goes to stdout and the prose still reaches stderr via
                 // `CommandError` after the envelope.
-                match render_selector_refusal_document(&options.selector, refusal_kind, &message) {
-                    // A JSON document, not report text: keep it parseable (#6309).
-                    Ok(rendered) => {
-                        write_stdout_refusal_json(rendered).map_err(CommandError::Failure)?
-                    }
-                    // No envelope could be produced, so no machine answer
-                    // exists: the typed render failure is exit 2, not decision 3.
-                    Err(render_error) => return Err(render_error),
-                }
+                // No envelope could be produced on render failure, so no
+                // machine answer exists: keep the typed operational exit 2.
+                let rendered =
+                    render_selector_refusal_document(&options.selector, refusal_kind, &message)?;
+                // A JSON document, not report text: keep it parseable (#6309).
+                write_stdout_refusal_json(rendered).map_err(CommandError::Failure)?;
             }
             let message = if list_selectors {
                 let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
@@ -90,7 +94,12 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             .as_ref()
             .is_ok_and(|stub| stub.already_present)
     {
-        match revalidate_already_present_stub(&options.root, &config, &options.selector) {
+        match revalidate_already_present_stub(
+            &options.root,
+            &config,
+            &options.selector,
+            options.was.as_deref(),
+        ) {
             Ok(AlreadyPresentRevalidation::Current(fresh))
             | Ok(AlreadyPresentRevalidation::Rewrite(fresh)) => {
                 resolution = *fresh;
@@ -112,6 +121,10 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     if let Some(note) = &resolution.at_note {
         disclosure.warnings.insert(0, note.clone());
     }
+    disclosure
+        .warnings
+        .extend(old_condition_note(&resolution, options.was.as_deref()));
+    disclosure.warnings.extend(resolution.was_scope.clone());
     // #10683: a related test already reaches the boundary and only its
     // assertion is weak. A second skeleton test would not fix that; point at
     // the existing test with `check`'s wording instead.
@@ -147,7 +160,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             &resolution.seam_id,
             kind,
             reason,
-            resolution.at_note.as_deref(),
+            [&resolution.at_note, &resolution.was_scope],
         )));
     }
     let Ok(stub) = &resolution.outcome else {
@@ -193,19 +206,53 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     let lookup = owning_manifest
         .as_ref()
         .map(|manifest| integration_target_lookup(&options.root, manifest, stub));
+    let manifest_display = |manifest: &std::path::Path| {
+        let manifest = options.root.join(manifest);
+        manifest
+            .strip_prefix(".")
+            .unwrap_or(&manifest)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
     let run = owning_manifest.as_ref().and_then(|manifest| {
         let target = match &lookup {
             Some(TargetLookup::Name(name)) => Some(name.clone()),
             _ => None,
         };
-        let manifest = options.root.join(manifest);
-        let manifest = manifest
-            .strip_prefix(".")
-            .unwrap_or(&manifest)
-            .to_string_lossy()
-            .replace('\\', "/");
-        run_command(&shell_arg(&manifest), stub, target.as_deref())
+        let package = package_outside_default_members(&options.root, manifest);
+        run_command(
+            &shell_arg(&manifest_display(manifest)),
+            package.as_deref(),
+            stub,
+            target.as_deref(),
+        )
     });
+    // #16061: with test discovery off, name the `[[test]]` entry that makes
+    // the placed file build, and the command that runs it once registered.
+    // The JSON `run_command` stays null: nothing runs until the entry exists.
+    let registration = owning_manifest.as_ref().and_then(|manifest| {
+        let entry = test_target_registration(&options.root, manifest, stub)?;
+        let display = manifest_display(manifest);
+        let package = package_outside_default_members(&options.root, manifest);
+        let run_after = run_command(
+            &shell_arg(&display),
+            package.as_deref(),
+            stub,
+            Some(&entry.name),
+        );
+        Some(RegistrationHint {
+            manifest: display,
+            entry,
+            run_after,
+        })
+    });
+
+    // #20912: a repair starts from the committed test file and adds the test
+    // itself. Once the stub is in that file, the start refuses it as an
+    // uncommitted change, and after a commit it finds the suggested test
+    // already there. No start is named then.
+    let in_file = written.is_some() || stub.already_present;
+    let next_repair = resolution.next_repair.as_ref().filter(|_| !in_file);
 
     if options.json {
         let mut document = serde_json::json!({
@@ -234,14 +281,14 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         // #8727: the repair journey this stub feeds. The block is present
         // only when the classified seam also establishes the repair route;
         // otherwise the key stays absent rather than inventing a route.
-        if let Some(next_repair) = &resolution.next_repair {
+        if let Some(next_repair) = next_repair {
             document["next_repair"] = next_repair_json(next_repair);
         }
         println!("{}", render(&document)?);
         return Ok(());
     }
 
-    let place = match line {
+    let place = single_line(&match line {
         Some(line) => format!(
             "{file}:{line} ({})",
             stub.placement.kind_str().replace('_', " ")
@@ -254,9 +301,9 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             format!("{file} (end of existing integration test file)")
         }
         None => format!("{file} (new file)"),
-    };
+    });
     for warning in &disclosure.warnings {
-        println!("{warning}");
+        println!("{}", single_line(warning));
     }
     if stub.already_present {
         println!("Stub already written at {place}.");
@@ -275,7 +322,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         println!("{detail}");
     }
     if written.is_none() && !stub.already_present {
-        println!("Write it: {}", write_command(&options));
+        println!("Write it: {}", single_line(&write_command(&options)));
     }
     println!(
         "{}",
@@ -283,17 +330,24 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             run.as_deref(),
             owning_manifest.is_some(),
             lookup.as_ref(),
-            &file
+            &file,
+            registration.as_ref(),
         )
     );
     // #8727: the stub feeds a repair journey; name its start, and when the
     // stub's placement and the repair packet's admitted surface disagree,
     // name both files here instead of letting the before phase refuse the
     // edit later at the dirty-premise gate.
-    if let Some(next_repair) = &resolution.next_repair {
-        println!("Next repair: {}", next_repair.start_command);
+    if in_file {
+        println!(
+            "Then: fill it in, run it, and rerun `{}`.",
+            single_line(&check_command(&options))
+        );
+    }
+    if let Some(next_repair) = next_repair {
+        println!("Next repair: {}", single_line(&next_repair.start_command));
         if let Some(divergence) = &next_repair.placement_divergence {
-            println!("{}", divergence_warning_line(divergence));
+            println!("{}", single_line(&divergence_warning_line(divergence)));
         }
     }
     Ok(())
@@ -304,7 +358,6 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
 /// literals, parameter names), so each is spelled single-line and
 /// terminal-safe; the JSON document keeps the raw values.
 fn stub_detail_lines(stub: &crate::analysis::test_stub::RustTestStub) -> Vec<String> {
-    use crate::terminal_text::single_line;
     let mut lines = Vec::new();
     if !stub.derived_inputs.is_empty() {
         lines.push(format!(
@@ -324,6 +377,13 @@ fn stub_detail_lines(stub: &crate::analysis::test_stub::RustTestStub) -> Vec<Str
     lines
 }
 
+/// The `[[test]]` entry a stub's file needs before Cargo builds it (#16061).
+struct RegistrationHint {
+    manifest: String,
+    entry: TestTargetRegistration,
+    run_after: Option<String>,
+}
+
 /// The human "Run it" line: the command, or why none is offered. Only a
 /// positive determination says the file is not a registered cargo target;
 /// an unresolved lookup says the target is not established.
@@ -332,12 +392,30 @@ fn run_line(
     has_owning_manifest: bool,
     lookup: Option<&TargetLookup>,
     file: &str,
+    registration: Option<&RegistrationHint>,
 ) -> String {
+    // Target names, manifest paths and `[[test]]` paths are repository text.
+    let file = single_line(file);
     match run {
-        Some(run) => format!("Run it: {run}"),
-        None if has_owning_manifest && lookup == Some(&TargetLookup::NotRegistered) => format!(
-            "Run it: {file} is not a registered cargo test target (check [[test]] entries and autotests in Cargo.toml); no command is offered."
-        ),
+        Some(run) => format!("Run it: {}", single_line(run)),
+        None if has_owning_manifest && lookup == Some(&TargetLookup::NotRegistered) => {
+            let Some(hint) = registration else {
+                return format!(
+                    "Run it: {file} is not a registered cargo test target (check [[test]] entries and autotests in Cargo.toml); no command is offered."
+                );
+            };
+            let mut line = format!(
+                "Run it: {file} is not a registered cargo test target because test auto-discovery is off for this package, so no command is offered. Register it by adding these lines to {}:",
+                single_line(&hint.manifest)
+            );
+            for toml in hint.entry.toml_lines() {
+                line.push_str(&format!("\n  {}", single_line(&toml)));
+            }
+            if let Some(run_after) = &hint.run_after {
+                line.push_str(&format!("\nThen run it: {}", single_line(run_after)));
+            }
+            line
+        }
         None if has_owning_manifest => format!(
             "Run it: the cargo test target for {file} is not established (the manifest, edition, harness or required-features could not be resolved to a runnable target); no command is offered."
         ),
@@ -393,6 +471,13 @@ fn divergent_write_refusal(seam_id: &str, next_repair: &StubNextRepair) -> Optio
 #[path = "agent_stub_run_line_tests.rs"]
 mod run_line_tests;
 
+/// The check to rerun after the stub is filled in. It names the root, so it
+/// reads the stubbed project from any directory.
+fn check_command(options: &AgentStubOptions) -> String {
+    let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
+    format!("ripr check --root {root}")
+}
+
 fn write_command(options: &AgentStubOptions) -> String {
     let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
     let selector = match &options.selector {
@@ -405,7 +490,23 @@ fn write_command(options: &AgentStubOptions) -> String {
             }
         }
     };
-    format!("ripr agent stub --root {root} {selector} --write")
+    let was = crate::app::stub_was_args(options.was.as_deref());
+    format!("ripr agent stub --root {root} {selector}{was} --write")
+}
+
+/// #21814: what the reader needs to know about the old condition. Without
+/// `--was` the inputs sit on the new boundary, which can pass on both
+/// versions; a `--was` that changed nothing is said, not dropped silently.
+fn old_condition_note(resolution: &TestStubResolution, was: Option<&str>) -> Option<String> {
+    let stub = resolution.outcome.as_ref().ok()?;
+    if resolution.old_condition_unknown && !stub.already_present {
+        return Some(
+            "note: the inputs below sit on the new condition's boundary. If the change moved a limit or added the condition, name the old one with --was (`false` for an added condition) to get inputs that tell the two apart"
+                .to_string(),
+        );
+    }
+    (was.is_some() && stub.replaced_condition.is_none())
+        .then(|| "note: --was did not change the suggested input: that input already tells the two conditions apart, the stub writes no input for this condition, or this gap is not a condition".to_string())
 }
 
 fn render(document: &serde_json::Value) -> Result<String, CommandError> {
@@ -462,9 +563,9 @@ struct StubGripDisclosure {
 /// The human refusal text. A refused nearest gap still names the seam, so the
 /// `--at` substitution note must travel with it or the line the user named
 /// is swapped for another silently (#6298).
-fn refusal_message(seam_id: &str, kind: &str, reason: &str, at_note: Option<&str>) -> String {
+fn refusal_message(seam_id: &str, kind: &str, reason: &str, notes: [&Option<String>; 2]) -> String {
     let mut message = format!("agent stub: no test stub for seam {seam_id} ({kind}): {reason}");
-    if let Some(note) = at_note {
+    for note in notes.into_iter().flatten() {
         message.push_str(&format!(". {note}"));
     }
     message

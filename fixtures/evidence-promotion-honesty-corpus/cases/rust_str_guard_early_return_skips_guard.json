@@ -1,0 +1,24 @@
+{
+  "id": "rust_str_guard_early_return_skips_guard",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_str_guard_early_return_skips_guard",
+  "vector": "non_empty_literals_skip_the_str_guard",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

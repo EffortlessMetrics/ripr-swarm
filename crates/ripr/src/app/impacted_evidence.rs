@@ -52,12 +52,24 @@ fn execute_impacted_evidence_with(
     options: &ImpactedEvidenceOptions,
     load_pr_evidence: impl FnOnce(&Path, &str) -> Result<PrEvidenceInput, String>,
 ) -> Result<(), String> {
+    // Before the stale-output cleanup, which removes files at these paths.
+    if !options.check {
+        crate::atomic_file::ensure_output_tree_contained(repo, Path::new(IMPACTED_JSON))?;
+    }
     // Taken before the evidence is read, so a refusal removes only outputs
     // that already existed when this run started (#5307).
     let previous = stamp_outputs(repo);
     let input = load_pr_evidence(repo, &options.pr_evidence)
         .map_err(|err| refuse_with_stale_cleanup(repo, err, options.check, &previous))?;
     let packet = packet_from_input(options, &input);
+    if packet["status"] == "incomplete" && packet["summary"]["mutation_mode"] == "fast_only" {
+        return Err(refuse_with_stale_cleanup(
+            repo,
+            "impacted-evidence: PR evidence is incomplete, so a fast-only route would hide unanalyzed changes. Inspect the packet warnings and rerun `ripr pr-evidence` from the repository root.".to_string(),
+            options.check,
+            &previous,
+        ));
+    }
     let json_text = serde_json::to_string_pretty(&packet)
         .map_err(|err| format!("serialize impacted evidence: {err}"))?;
     let markdown = render_impacted_evidence_markdown(&packet);
@@ -73,10 +85,12 @@ fn execute_impacted_evidence_with(
 pub(crate) const IMPACTED_EVIDENCE_HELP: &str = "\
 Route mutation mode from PR evidence and PR labels.
 
-Usage: ripr impacted-evidence [--pr-evidence <path>] [--label <label>] [--labels <csv>] [--check]
+Usage: ripr impacted-evidence [--pr-evidence <path>] [--label <label>]
+                              [--labels <csv>] [--check]
 
 Options:
-  --pr-evidence <path>  Path to repo-exposure.json (default: target/ripr/pr/repo-exposure.json)
+  --pr-evidence <path>  Path to repo-exposure.json (default:
+                        target/ripr/pr/repo-exposure.json)
   --label <label>       Add a single PR label (repeatable)
   --labels <csv>        Add comma/newline/semicolon-separated PR labels
   --check               Verify outputs are up to date
@@ -237,6 +251,15 @@ enum InputState {
 impl PrEvidenceInput {
     fn warning(&self, path: &str) -> Vec<Value> {
         match &self.state {
+            InputState::Present
+                if self.value.as_ref().and_then(|v| v["status"].as_str()) == Some("incomplete") =>
+            {
+                vec![json!({
+                    "kind": "other",
+                    "message": "PR evidence is incomplete. Check its warnings for changes missing from this route.",
+                    "path": path
+                })]
+            }
             InputState::Present => Vec::new(),
             InputState::Missing => vec![json!({
                 "kind": "missing_artifact",
@@ -266,6 +289,17 @@ fn require_pr_evidence(repo: &Path, relative: &str) -> Result<PrEvidenceInput, S
     let input = load_pr_evidence(repo, relative);
     match &input.state {
         InputState::Present => {
+            if let Some(err) = input
+                .value
+                .as_ref()
+                .and_then(super::pr_evidence::reject_pr_evidence_error_packet)
+            {
+                return Err(format!(
+                    "impacted-evidence: cannot route mutation. {err}\n\
+                     Run `ripr impacted-evidence --pr-evidence <path>` with fresh JSON from \
+                     `ripr pr-evidence` for the same --root, --base and --head."
+                ));
+            }
             let missing: Vec<&str> = ROUTING_FIELDS
                 .into_iter()
                 .filter(|field| {
@@ -429,7 +463,10 @@ fn refuse_with_stale_cleanup(
 
 fn load_pr_evidence(repo: &Path, relative: &str) -> PrEvidenceInput {
     let path = repo.join(relative);
-    let Ok(text) = crate::bounded_input::read_to_string(&path) else {
+    // The evidence file is one the user names, so it is read through the
+    // regular-file reader: a FIFO at that path would block the read until
+    // some other process opened the write end (#19227).
+    let Ok(text) = crate::bounded_input::read_regular_input(&path) else {
         return PrEvidenceInput {
             value: None,
             state: InputState::Missing,

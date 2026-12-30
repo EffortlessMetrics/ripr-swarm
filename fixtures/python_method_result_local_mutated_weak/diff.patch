@@ -1,0 +1,13 @@
+diff --git a/app/view.py b/app/view.py
+index 3ec9c1c..2de8559 100644
+--- a/app/view.py
++++ b/app/view.py
+@@ -2,7 +2,7 @@ class View:
+     def headers_for(self, status):
+         headers = {"Content-Type": "text/plain"}
+         if status >= 500:
+-            headers["Cache-Control"] = "no-store"
++            headers["Cache-Control"] = "no-cache"
+         else:
+             headers["Cache-Control"] = "public"
+         return headers

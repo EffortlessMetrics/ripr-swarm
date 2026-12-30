@@ -162,7 +162,7 @@ fn identity_invocations(
         else {
             continue;
         };
-        if shadowed_by_local_fn(&call, &identity_names, &text, foreign_macro, &[], false) {
+        if shadowed_by_local_fn(&call, &identity_names, &text, foreign_macro) {
             continue;
         }
         accepted.push((call, name, text));
@@ -201,8 +201,15 @@ fn is_test_fn(function: &ast::Fn) -> bool {
 /// Non-test `fn` names other than the one file-root item per name (the
 /// probed owner's usual home, reached from a test module through
 /// `use super::*`). Shared by pass-through binding collection and the
-/// generator-path #9967 check.
-fn collect_fn_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeSet<String>) {
+/// generator-path #9967 check. With `members` (the generator path), `impl`
+/// and `trait` members go there instead of `names`: a bare-name call never
+/// resolves to one, but a path call (`Probe::gate(..)`) may (#18064).
+fn collect_fn_bindings(
+    node: &SyntaxNode,
+    at_file_root: bool,
+    mut members: Option<&mut BTreeSet<String>>,
+    names: &mut BTreeSet<String>,
+) {
     for descendant in node.descendants() {
         // Bindings inside a function body are scoped to it; the expansion's
         // own summary already sees those.
@@ -220,12 +227,19 @@ fn collect_fn_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeS
             && descendant
                 .parent()
                 .is_some_and(|parent| ast::SourceFile::can_cast(parent.kind()));
-        if !direct_root
-            && !is_test_fn(&function)
-            && let Some(name) = function.name()
-        {
-            names.insert(plain(name.text()));
+        if direct_root || is_test_fn(&function) {
+            continue;
         }
+        let Some(name) = function.name() else {
+            continue;
+        };
+        let member = descendant
+            .parent()
+            .is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()));
+        match members.as_deref_mut() {
+            Some(members) if member => members.insert(plain(name.text())),
+            _ => names.insert(plain(name.text())),
+        };
     }
 }
 
@@ -234,7 +248,7 @@ fn collect_fn_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeS
 /// home, reached from a test module through `use super::*`). A glob import
 /// other than `super::*` contributes the sentinel `*`.
 fn collect_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeSet<String>) {
-    collect_fn_bindings(node, at_file_root, names);
+    collect_fn_bindings(node, at_file_root, None, names);
     for descendant in node.descendants() {
         if descendant
             .ancestors()
@@ -306,7 +320,7 @@ fn use_tree_names(tree: &ast::UseTree, names: &mut BTreeSet<String>) {
 }
 
 /// Identity-macro names the pass-through proof admits in `root`.
-pub(super) fn passthrough_identity_names(root: &SyntaxNode) -> BTreeSet<String> {
+fn passthrough_identity_names(root: &SyntaxNode) -> BTreeSet<String> {
     let (counts, _) = local_macro_names(root);
     passthrough_definitions(root, &counts).into_keys().collect()
 }
@@ -370,21 +384,56 @@ fn collect_emitted_source_bindings(
 
 /// Non-test `fn` names declared by already-substituted generator or identity
 /// tokens. `true` refuses when the tokens do not parse cleanly.
-fn collect_emitted_fn_bindings(source: &str, bound: &mut BTreeSet<String>) -> bool {
+fn collect_emitted_fn_bindings(
+    source: &str,
+    members: &mut BTreeSet<String>,
+    bound: &mut BTreeSet<String>,
+) -> bool {
     let Some(parse) = parse_clean_source_file(source) else {
         return true;
     };
-    collect_fn_bindings(&parse.syntax_node(), false, bound);
+    collect_fn_bindings(&parse.syntax_node(), false, Some(members), bound);
     false
 }
 
-fn expansion_mentions_bound_name(text: &str, bound: &BTreeSet<String>) -> bool {
+/// Whether the generator expansion `text` mentions a name a local `fn`
+/// binds: a free `fn` (`bound`) by any spelling but a member name, or an
+/// `impl`/`trait` member (`members`) as a path segment (`Probe::gate(..)`).
+/// A name right after a single `.` (`$s1.shout()`, a method call or a field)
+/// never reaches a free `fn`, so it is not a mention of one (#18064). The
+/// check reads tokens, because an assertion's arguments stay an unparsed
+/// token tree; `..` is two puncts there, so a range bound (`0..shout(x)`) is
+/// still a mention. The pass-through path passes `skip_member_names` false
+/// and keeps reading every spelling as a mention.
+fn expansion_mentions_bound_name(
+    text: &str,
+    bound: &BTreeSet<String>,
+    members: &BTreeSet<String>,
+    skip_member_names: bool,
+) -> bool {
     parse_clean_source_file(text).is_some_and(|parse| {
-        parse
+        let tokens: Vec<_> = parse
             .syntax_node()
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
-            .any(|token| token.kind() == SyntaxKind::IDENT && bound.contains(&plain(token.text())))
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        tokens.iter().enumerate().any(|(at, token)| {
+            if token.kind() != SyntaxKind::IDENT {
+                return false;
+            }
+            let kind = |back: usize| {
+                at.checked_sub(back)
+                    .and_then(|index| tokens.get(index))
+                    .map(|token| token.kind())
+            };
+            let name = plain(token.text());
+            let member_name = skip_member_names
+                && kind(1) == Some(SyntaxKind::DOT)
+                && kind(2) != Some(SyntaxKind::DOT);
+            let path_segment = matches!(kind(1), Some(SyntaxKind::COLON | SyntaxKind::COLON2));
+            (bound.contains(&name) && !member_name) || (members.contains(&name) && path_segment)
+        })
     })
 }
 
@@ -395,26 +444,13 @@ fn expansion_mentions_bound_name(text: &str, bound: &BTreeSet<String>) -> bool {
 /// `super::*`, or any unexpanded item-position macro call, whose expansion is
 /// unseen. The expansion is summarised alone, so this file-level refusal is
 /// the only shadow authority for pass-through tests.
-///
-/// `extra_expansions` are already-substituted generator bodies in the same
-/// file. Pass-through callers pass an empty slice so their admission is
-/// unchanged; the generator path supplies every expansion so a sibling
-/// `fn` the isolated body cannot see still refuses.
-///
-/// `fn_only` is the generator #9967 path: only a non-test `fn` in the
-/// invocation's module, a sibling expansion, or an identity invocation
-/// refuses. Imports, globs, a rebound `#[test]` attribute, and other
-/// item-position macros stay visible — those are pass-through authority,
-/// not generator-path shadow.
 pub(super) fn shadowed_by_local_fn(
     call: &ast::MacroCall,
     identity_names: &BTreeSet<String>,
     text: &str,
     foreign_macro: bool,
-    extra_expansions: &[&str],
-    fn_only: bool,
 ) -> bool {
-    if !fn_only && foreign_macro {
+    if foreign_macro {
         return true;
     }
     let Some(root) = call.syntax().ancestors().last() else {
@@ -423,52 +459,17 @@ pub(super) fn shadowed_by_local_fn(
     let mut bound = BTreeSet::new();
     let mut idents: Vec<String> = Vec::new();
     let mut test_names: Vec<String> = Vec::new();
-    if fn_only {
-        collect_fn_bindings(&root, true, &mut bound);
-    } else {
-        collect_bindings(&root, true, &mut bound);
-    }
+    collect_bindings(&root, true, &mut bound);
     // Every identity invocation in the file, whatever its macro name, is
     // inspected: its tokens are items in this file. A nested item-position
     // macro call inside them has an unseen expansion, so refuse.
-    for other in root.descendants().filter_map(ast::MacroCall::cast) {
-        let identity = other
-            .path()
-            .is_some_and(|path| identity_names.contains(&path.syntax().text().to_string()));
-        if !identity || !is_item_position(other.syntax()) {
-            continue;
-        }
-        let Some(tree) = other.token_tree() else {
-            return true;
-        };
-        let full = tree.syntax().text().to_string();
-        let Some(inner_text) = full.get(1..full.len().saturating_sub(1)) else {
-            return true;
-        };
-        if fn_only {
-            if collect_emitted_fn_bindings(inner_text, &mut bound) {
-                return true;
-            }
-        } else if collect_emitted_source_bindings(
-            inner_text,
-            &mut bound,
-            &mut idents,
-            &mut test_names,
-        ) {
+    let Some(emitted) = identity_invocation_tokens(&root, identity_names) else {
+        return true;
+    };
+    for tokens in &emitted {
+        if collect_emitted_source_bindings(tokens, &mut bound, &mut idents, &mut test_names) {
             return true;
         }
-    }
-    for extra in extra_expansions {
-        if fn_only {
-            if collect_emitted_fn_bindings(extra, &mut bound) {
-                return true;
-            }
-        } else if collect_emitted_source_bindings(extra, &mut bound, &mut idents, &mut test_names) {
-            return true;
-        }
-    }
-    if fn_only {
-        return expansion_mentions_bound_name(text, &bound);
     }
     if test_names.iter().any(|name| {
         idents.iter().filter(|ident| *ident == name).count()
@@ -500,7 +501,67 @@ pub(super) fn shadowed_by_local_fn(
     {
         return true;
     }
-    expansion_mentions_bound_name(text, &bound)
+    // The pass-through path keeps its every-spelling reading (#18064 narrows
+    // only the generator path).
+    expansion_mentions_bound_name(text, &bound, &BTreeSet::new(), false)
+}
+
+/// The tokens each item-position invocation of an identity macro hands back as
+/// items of this file. `None` when one has no readable token tree.
+fn identity_invocation_tokens(
+    root: &SyntaxNode,
+    identity_names: &BTreeSet<String>,
+) -> Option<Vec<String>> {
+    root.descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|other| {
+            other
+                .path()
+                .is_some_and(|path| identity_names.contains(&path.syntax().text().to_string()))
+                && is_item_position(other.syntax())
+        })
+        .map(|other| {
+            let full = other.token_tree()?.syntax().text().to_string();
+            full.get(1..full.len().saturating_sub(1))
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// The names a file's non-test `fn`s bind (#9967): those written in it, those
+/// an identity invocation hands back, and those its generator expansions
+/// declare. Only a `fn` refuses a generated test. Imports, globs, a rebound
+/// `#[test]` attribute and other item-position macros stay pass-through
+/// authority. Read once per file, because every invocation asks the same
+/// question of the same names.
+pub(super) struct LocalFnBindings {
+    free: BTreeSet<String>,
+    members: BTreeSet<String>,
+}
+
+impl LocalFnBindings {
+    /// `None` when tokens one of the macros emits cannot be read; every
+    /// generated test of the file is then refused.
+    pub(super) fn read<'a>(
+        root: &SyntaxNode,
+        mut expansions: impl Iterator<Item = &'a str>,
+    ) -> Option<Self> {
+        let mut free = BTreeSet::new();
+        let mut members = BTreeSet::new();
+        collect_fn_bindings(root, true, Some(&mut members), &mut free);
+        let emitted = identity_invocation_tokens(root, &passthrough_identity_names(root))?;
+        let mut refused =
+            |source: &str| collect_emitted_fn_bindings(source, &mut members, &mut free);
+        if emitted.iter().any(|source| refused(source)) || expansions.any(refused) {
+            return None;
+        }
+        Some(Self { free, members })
+    }
+
+    /// Whether the generated `text` mentions one of the names.
+    pub(super) fn shadow(&self, text: &str) -> bool {
+        expansion_mentions_bound_name(text, &self.free, &self.members, true)
+    }
 }
 
 /// Whether another item-position macro call sits between the definition and

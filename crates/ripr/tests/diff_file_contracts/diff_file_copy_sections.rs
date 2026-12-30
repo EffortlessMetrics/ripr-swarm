@@ -63,11 +63,22 @@ fn write_workspace(fee: Option<&str>) -> Result<PathBuf, String> {
 /// finding's `(file, line, classification)`.
 type Observed = (String, Vec<(String, String)>, Vec<(String, u64, String)>);
 
-fn check(fee: Option<&str>, diff: &str) -> Result<Observed, String> {
+/// The JSON document of one `ripr check` run, with the changed-line ceiling
+/// set when `line_limit` is given.
+fn check_document(
+    fee: Option<&str>,
+    diff: &str,
+    line_limit: Option<&str>,
+) -> Result<serde_json::Value, String> {
     let root = write_workspace(fee)?;
     let _guard = FixtureGuard { root: root.clone() };
     fs::write(root.join("change.diff"), diff).map_err(|error| format!("write diff: {error}"))?;
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+    command.env_remove("RIPR_MAX_DIFF_CHANGED_LINES");
+    if let Some(limit) = line_limit {
+        command.env("RIPR_MAX_DIFF_CHANGED_LINES", limit);
+    }
+    let output = command
         .current_dir(&root)
         .args([
             "check",
@@ -82,12 +93,17 @@ fn check(fee: Option<&str>, diff: &str) -> Result<Observed, String> {
         .output()
         .map_err(|error| format!("spawn ripr failed: {error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let document: serde_json::Value = serde_json::from_str(stdout.trim()).map_err(|error| {
+    serde_json::from_str(stdout.trim()).map_err(|error| {
         format!(
             "check output is not JSON: {error}\nstdout: {stdout}\nstderr: {}",
             String::from_utf8_lossy(&output.stderr)
         )
-    })?;
+    })
+}
+
+fn check(fee: Option<&str>, diff: &str) -> Result<Observed, String> {
+    let document = check_document(fee, diff, None)?;
+    let stdout = &document;
     let text = |value: Option<&serde_json::Value>, what: &str| {
         value
             .and_then(serde_json::Value::as_str)
@@ -219,5 +235,41 @@ fn a_rename_stays_moved_code_and_a_missing_copy_is_disclosed() -> Result<(), Str
         "{missing:?}"
     );
     assert!(missing.2.is_empty(), "{missing:?}");
+    Ok(())
+}
+
+#[test]
+fn a_copied_file_over_the_line_ceiling_gets_the_limited_document() -> Result<(), String> {
+    // The patch itself carries no changed line; the copied file has seven.
+    let copy = "diff --git a/src/price.rs b/src/fee.rs\nsimilarity index 100%\ncopy from src/price.rs\ncopy to src/fee.rs\n";
+    let refused = check_document(Some(PRICE), copy, Some("5"))?;
+    for (pointer, expected) in [
+        ("/analysis_scope/run_status", "diff_scope_oversized"),
+        ("/analysis_scope/basis", "rust_diff_scope_budget"),
+        ("/analysis_scope/scope", "diff"),
+        ("/run_limitations/0/category", "diff_scope_oversized"),
+    ] {
+        assert_eq!(
+            refused.pointer(pointer).and_then(serde_json::Value::as_str),
+            Some(expected),
+            "{pointer}: {refused}"
+        );
+    }
+    assert!(
+        refused
+            .pointer("/run_limitations/0/message")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|message| message.contains("files the diff creates by copy")),
+        "{refused}"
+    );
+
+    // The same patch under a ceiling it fits is analyzed.
+    let fits = check_document(Some(PRICE), copy, Some("7"))?;
+    assert_eq!(
+        fits.pointer("/analysis_outcome/outcome/kind")
+            .and_then(serde_json::Value::as_str),
+        Some("complete_with_findings"),
+        "{fits}"
+    );
     Ok(())
 }

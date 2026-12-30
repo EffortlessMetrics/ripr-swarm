@@ -254,6 +254,76 @@ fn loop_scale(label: &str, test: &str) -> Result<Finding, String> {
 }
 
 #[test]
+fn rounding_reads_named_callbacks_and_unicode_imports() -> Result<(), String> {
+    for name in ["scale", "échelle", "scaleπ", "πscaleβ"] {
+        let import = if name == "scale" {
+            name.to_owned()
+        } else {
+            format!("scale as {name}")
+        };
+        for (input, expected, class) in [
+            (4, 2, ExposureClass::WeaklyExposed),
+            (3, 1, ExposureClass::Exposed),
+        ] {
+            let assertion = format!("expect({name}({input})).toBe({expected});");
+            for body in [
+                format!("it('half', () => {{ {assertion} }});"),
+                format!("function run() {{ {assertion} }}\nit('half', run);"),
+                format!("it('half', run);\nfunction run() {{ {assertion} }}"),
+            ] {
+                let text = format!(
+                    "import {{ expect, it }} from 'vitest';\nimport {{ {import} }} from '../src/subject';\n{body}\n"
+                );
+                let finding = loop_scale("round-registration", &text)?;
+                assert_eq!(finding.class, class, "{text}");
+                assert_eq!(finding.related_tests.len(), 1, "{text}");
+                assert_eq!(
+                    finding
+                        .missing
+                        .iter()
+                        .any(|line| line.contains("rounding mode is not discriminated")),
+                    input == 4,
+                    "{text}"
+                );
+            }
+        }
+    }
+    // A different function whose name ends in the owner's entire name
+    // cannot supply the missing fractional input.
+    let other = loop_scale(
+        "round-other-identifier",
+        "import { it, expect } from 'vitest';\nimport { scale } from '../src/subject';\nit('half', () => { const πscale = (n: number) => n; πscale(3); expect(scale(4)).toBe(2); });\n",
+    )?;
+    assert_eq!(other.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn rounding_keeps_credit_for_additional_or_uncertain_inputs() -> Result<(), String> {
+    for extra in [
+        "it('shared', run);",
+        "it('odd', () => { expect(scale(3)).toBe(1); });",
+        "function helper() { return scale(3); }",
+        "beforeEach(() => { scale(3); });",
+        "scale(3);",
+    ] {
+        let test = format!(
+            "import {{ it, expect, beforeEach }} from 'vitest';\nimport {{ scale }} from '../src/subject';\nfunction run() {{ expect(scale(4)).toBe(2); }}\nit('half', run);\n{extra}\n"
+        );
+        let finding = loop_scale("round-more-inputs", &test)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{extra}");
+    }
+    // Without a semicolon the first registration and callback declaration
+    // happen to match the extractor's joined text exactly.
+    let shared = loop_scale(
+        "round-shared-callback",
+        "import { it, expect } from 'vitest';\nimport { scale } from '../src/subject';\nit('first', run)\nfunction run() { expect(scale(4)).toBe(2); }\nit('second', run);\n",
+    )?;
+    assert_eq!(shared.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn loop_registered_whole_rows_leave_the_rounding_mode_unreached() -> Result<(), String> {
     let finding = loop_scale("loop-whole", &loop_scale_test("[4, 2], [-8, -4]", ""))?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
@@ -425,4 +495,122 @@ fn a_comment_before_the_spread_does_not_hide_it() {
     // A comment alone, or around a plain argument, is not a spread.
     let plain = positional_prefix(vec!["/* x */ 4".to_string(), "5".to_string()]);
     assert_eq!(plain, vec!["/* x */ 4".to_string(), "5".to_string()]);
+}
+
+/// #17778: a rounding call added or removed around an unchanged operand.
+#[test]
+fn rounding_wrap_reads_one_call_added_or_removed() {
+    let wrap = |old: &str, new: &str| {
+        ts_rounding_wrap(old, new).map(|s| (s.old_function, s.new_function, s.operand))
+    };
+    assert_eq!(
+        wrap("  return value;", "  return Math.trunc(value);"),
+        Some((ROUNDING_IDENTITY, "trunc", "value".to_string()))
+    );
+    assert_eq!(
+        wrap("return Math.round(x / 2);", "return x / 2;"),
+        Some(("round", ROUNDING_IDENTITY, "x / 2".to_string()))
+    );
+    assert_eq!(
+        wrap(
+            "return Math.floor(a) + b;",
+            "return Math.floor(a) + Math.ceil(b);"
+        ),
+        Some((ROUNDING_IDENTITY, "ceil", "b".to_string()))
+    );
+    for (old, new) in [
+        ("return value;", "return value;"),
+        ("return value;", "return Math.abs(value);"),
+        ("return value;", "return Math.trunc(value + 1);"),
+        ("return value;", "return Math.trunc(other);"),
+        ("return value;", "return Math.trunc(value, 2);"),
+        ("return value;", "return xMath.trunc(value);"),
+        ("return Math.round(x);", "return Math.floor(x);"),
+        ("return value;", "return Math.trunc(Math.round(value));"),
+    ] {
+        assert_eq!(wrap(old, new), None, "{old} -> {new}");
+    }
+}
+
+const KEEP: &str = "export function keep(value: number): number {\n  return value;\n}\n";
+
+fn keep_finding(label: &str, new_line: &str, calls: &[(&str, &str)]) -> Result<Finding, String> {
+    let mut test = String::from(
+        "import { expect, it } from \"vitest\";\nimport { keep } from \"../src/subject\";\n",
+    );
+    for (index, (argument, expected)) in calls.iter().enumerate() {
+        test.push_str(&format!(
+            "\nit(\"keeps {index}\", () => {{\n  expect(keep({argument})).toBe({expected});\n}});\n"
+        ));
+    }
+    rounding_finding(label, KEEP, "  return value;", new_line, 2, &test)
+}
+
+#[test]
+fn an_added_rounding_call_over_whole_inputs_is_not_discriminated() -> Result<(), String> {
+    let finding = keep_finding("wrap-whole", "  return Math.trunc(value);", &[("5", "5")])?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("wraps `value` in `Math.trunc`")
+                && line.contains("pre-rounding value is whole")),
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn an_added_rounding_call_over_a_fractional_input_keeps_the_credit() -> Result<(), String> {
+    // trunc(5.2) is 5, not 5.2: the difference is under one half.
+    let finding = keep_finding(
+        "wrap-fraction",
+        "  return Math.trunc(value);",
+        &[("5", "5"), ("5.2", "5.2")],
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    // An input the reader cannot fold keeps the credit too.
+    let finding = keep_finding(
+        "wrap-unreadable",
+        "  return Math.trunc(value);",
+        &[("5", "5"), ("five", "5")],
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn a_removed_rounding_call_follows_the_same_witness() -> Result<(), String> {
+    let source = SCALE;
+    let old_line = SCALE_OLD;
+    let new_line = "  return x / 2;";
+    let finding = rounding_finding(
+        "unwrap-even",
+        source,
+        old_line,
+        new_line,
+        2,
+        &scale_test(&[("4", "2"), ("-8", "-4")]),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("removes the `Math.round` call around `x / 2`")),
+        "{:?}",
+        finding.missing
+    );
+    let finding = rounding_finding(
+        "unwrap-odd",
+        source,
+        old_line,
+        new_line,
+        2,
+        &scale_test(&[("4", "2"), ("3", "2")]),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
 }

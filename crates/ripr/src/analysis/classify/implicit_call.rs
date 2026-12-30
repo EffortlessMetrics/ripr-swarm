@@ -26,6 +26,8 @@
 //! test must spell (`Display`, `Debug`, `PartialEq`, `Hash`, `Clone`,
 //! `Default`, `FromStr`, serde) keeps its own rules.
 
+mod returned_value;
+
 use super::gap_admission::{is_ignored, withhold_gap};
 use super::related_tests::{
     expr_ending_at_has_type, impl_self_type_name, inherent_receiver_call_resolves,
@@ -109,7 +111,11 @@ pub(in crate::analysis) fn withhold_implicit_call_gap(
     index: &RustIndex,
     pre_cap_syntax_only: Option<bool>,
 ) -> bool {
-    if finding.static_limit_kind.is_some()
+    // A chain through a caller ripr could not follow says nothing about the
+    // value a test gets from a function (#22116).
+    let unfollowed_caller =
+        finding.static_limit_kind == Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    if (finding.static_limit_kind.is_some() && !unfollowed_caller)
         || !matches!(
             finding.class,
             ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
@@ -156,25 +162,52 @@ pub(in crate::analysis) fn withhold_implicit_call_gap(
     if trait_is_shadowed(owner, &self_type, index, kind) {
         return false;
     }
-    let judged: Vec<String> = index
-        .tests()
-        .iter()
-        .filter(|test| !is_ignored(test) && test_makes_implicit_call(test, owner, &self_type, kind))
-        .take(JUDGED_TEST_LIMIT)
-        .map(|test| {
-            format!(
-                "`{}` ({}:{})",
-                test.name,
-                test.file.display().to_string().replace('\\', "/"),
-                test.start_line
-            )
-        })
-        .collect();
+    let describe = |test: &TestFact| {
+        format!(
+            "`{}` ({}:{})",
+            test.name,
+            test.file.display().to_string().replace('\\', "/"),
+            test.start_line
+        )
+    };
+    let mut judged: Vec<String> = if unfollowed_caller {
+        Vec::new()
+    } else {
+        index
+            .tests()
+            .iter()
+            .filter(|test| {
+                !is_ignored(test) && test_makes_implicit_call(test, owner, &self_type, kind)
+            })
+            .take(JUDGED_TEST_LIMIT)
+            .map(describe)
+            .collect()
+    };
+    let mut gets_it = "names";
+    // Running a comparison is not enough to notice a changed boundary, so a
+    // changed condition stays a gap (#22116).
+    if judged.is_empty()
+        && finding.probe.family != ProbeFamily::Predicate
+        && let ImplicitCall::Syntax(trait_name) = kind
+    {
+        gets_it = "gets a value of type";
+        judged = index
+            .call_identity_memos
+            .returned_value_tests
+            .get_or_build(&owner.id.0, || {
+                returned_value::ReturnedValue::of(owner, &self_type, trait_name, index)
+                    .map_or_else(Vec::new, |value| value.tests(JUDGED_TEST_LIMIT))
+            })
+            .iter()
+            .filter_map(|position| index.tests().get(*position))
+            .map(describe)
+            .collect();
+    }
     if judged.is_empty() {
         return false;
     }
     let next_step = format!(
-        "{} names `{self_type}` and {}, and ripr does not follow that call to `{}`, so it does not report a gap. Check that an assertion in that test would fail if `{}` returned the wrong value; add a test only if none does.",
+        "{} {gets_it} `{self_type}` and {}, and ripr does not follow that call to `{}`, so it does not report a gap. Check that an assertion in that test would fail if `{}` returned the wrong value; add a test only if none does.",
         judged.join(", "),
         kind.advice(&owner.name),
         owner.name,
@@ -589,6 +622,12 @@ fn test_makes_implicit_call(
     }
 }
 
+// Files [`trait_is_shadowed`] masked on this thread.
+#[cfg(test)]
+thread_local! {
+    static TRAIT_DECLARATION_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether the owner's trait is not the one the implicit call reaches. A
 /// dispatch trait is shadowed when it is declared more than once in the
 /// workspace or another impl of it for the same self type defines the same
@@ -619,7 +658,12 @@ fn trait_is_shadowed(
     let declarations: usize = index
         .files()
         .values()
+        // Masking blanks bytes in place, so a file that never spells the name
+        // declares no such trait and is not masked (#11613).
+        .filter(|file| file.source.contains(short_name))
         .map(|file| {
+            #[cfg(test)]
+            TRAIT_DECLARATION_SCANS.with(|scans| scans.set(scans.get() + 1));
             let masked = crate::analysis::extract::mask_comments_and_strings(&file.source);
             let tokens: Vec<&str> = masked
                 .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
@@ -1898,6 +1942,25 @@ impl HiddenImpls {
     ///
     /// Every other source answers as in [`Self::may_define`].
     fn may_define_method(&self, self_type: &str, name: &str, owner_trait: &str) -> bool {
+        self.may_define_method_sources(self_type, name, owner_trait, true)
+    }
+
+    /// The unindexed part of [`Self::may_define_method`]. Written methods in
+    /// blanket impls and trait defaults are omitted: a caller resolving one
+    /// indexed method already reads those rows itself and fails closed on the
+    /// receiver evidence they carry. Derives, macro expansions, macro-written
+    /// blanket items and unreadable source remain invisible to that read.
+    fn may_define_unindexed_method(&self, self_type: &str, name: &str, owner_trait: &str) -> bool {
+        self.may_define_method_sources(self_type, name, owner_trait, false)
+    }
+
+    fn may_define_method_sources(
+        &self,
+        self_type: &str,
+        name: &str,
+        owner_trait: &str,
+        include_indexed_blanket_sources: bool,
+    ) -> bool {
         // A trait name stands for the owner's trait only when no other
         // workspace trait shares it: `other::Measure` records `Measure` too.
         // A raw identifier (`r#Measure`) names the same trait as the plain one.
@@ -1907,7 +1970,7 @@ impl HiddenImpls {
                 && self.trait_declarations.get(&owner_trait).copied() == Some(1)
         };
         self.unreadable_source
-            || self.blanket_methods.contains(name)
+            || (include_indexed_blanket_sources && self.blanket_methods.contains(name))
             || self
                 .blanket_macro_calls
                 .iter()
@@ -1924,7 +1987,7 @@ impl HiddenImpls {
                 .derives
                 .get(self_type)
                 .is_some_and(|d| d.unreadable || d.methods.contains(name))
-            || self.blanket_default_defines(name)
+            || (include_indexed_blanket_sources && self.blanket_default_defines(name))
             || self.unresolved_macro_may_write_impl(self_type)
             || self.macro_naming_type_may_write_fn(self_type, name)
             || self
@@ -2160,6 +2223,21 @@ pub(super) fn unindexed_impl_may_take_method_call(
             owner.name.strip_prefix("r#").unwrap_or(&owner.name),
             owner_trait,
         )
+}
+
+/// Whether an unindexed source may define `name` on `self_type` when no
+/// owner-trait exemption applies. Method-resolution evidence for an indexed
+/// method uses this broader form: even a macro-written override in the same
+/// trait impl would make the indexed row the wrong method to trust.
+pub(super) fn unindexed_method_may_take_call(
+    self_type: &str,
+    name: &str,
+    index: &RustIndex,
+) -> bool {
+    index
+        .call_identity_memos
+        .hidden_impls(index)
+        .may_define_unindexed_method(self_type, name.strip_prefix("r#").unwrap_or(name), "")
 }
 
 /// Whether the workspace declares a `struct`, `enum` or `union` of this name

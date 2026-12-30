@@ -1,0 +1,18 @@
+{
+  "id": "rust_trait_default_const_tuple_override",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_trait_default_const_tuple_override",
+  "vector": "tuple_field_selects_a_trait_override_instead_of_the_changed_default",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    }
+  ]
+}

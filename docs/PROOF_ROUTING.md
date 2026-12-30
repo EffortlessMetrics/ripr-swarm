@@ -60,6 +60,20 @@ are forbidden by this model.
    The dry-run artifact phase compares routed proof against actually-run
    proof before any lane is skipped for real.
 
+Before running the routed commands, `cargo xtask proof preflight` checks
+the evidence reports on the clean Git composition of the selected base and
+the committed local head. A base written as `REMOTE/BRANCH`, including the default `origin/main`,
+selects the branch tip advertised by that remote and fetches the commit if
+needed. For an offline snapshot, pass a full commit ID or a fully qualified
+local ref such as `refs/remotes/origin/main` with `--base`.
+
+The command prints the base, head and composed tree. A conflict, unavailable
+remote target or stale unpinned report stops preflight before a proof pack
+runs. Recapture a named report on the current generation and commit it before
+trying again. A successful scan covers every committed report and historical
+pin in that composition. The routed receipt records the checked tree. The
+published-PR check and the full queue gate still verify their own subjects.
+
 ## What CI must not be used for
 
 ```text
@@ -166,12 +180,18 @@ The landed manifest covers these packs. Paths and commands are pinned in
 | `output-contracts` | `crates/ripr/src/output/`, schema docs | output contracts, goldens, fixtures | yes |
 | `traceability-capabilities` | `.ripr/traceability.toml`, capability docs | traceability, capabilities | no |
 | `xtask-report` | `xtask/src/` report producers | focused xtask tests, report checks | partial |
-| `analysis-fixture` | `crates/ripr/src/analysis/`, `fixtures/` | workspace tests, fixtures, goldens | yes |
+| `analysis-fixture` | `crates/ripr/src/analysis/`, `crates/ripr-contract/src/analysis/`, `fixtures/` | workspace tests, fixtures, goldens, fixture contracts | yes |
 | `editor-lsp` | `editors/vscode/`, `crates/ripr/src/lsp/` | extension compile/package, LSP smoke | yes |
 | `release-package` | versions, changelogs, release workflows | full release proof, never routed away | yes |
 
 A surface in more than one pack runs the union. A surface in no pack runs
-the full proof.
+the full proof. The router counts both the removed path and the new path
+of a move so an unknown source still triggers full proof.
+
+The advisory `rust_product` risk pack in `policy/ci-risk-packs.toml` covers
+both crates' source trees and Cargo manifests. It does not choose proof packs.
+For example, `src/bounded_input.rs` in either crate still selects full proof
+because it falls outside the analysis directory and matches no other pack.
 
 ## Claim boundary
 

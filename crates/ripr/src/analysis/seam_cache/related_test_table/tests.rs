@@ -5,6 +5,7 @@ use crate::domain::{
     Confidence, OracleKind, OracleStrength, RelationConfidence, RelationReason, StageState,
     SymbolId,
 };
+use std::collections::BTreeMap;
 #[derive(Serialize, Deserialize)]
 struct Body {
     #[serde(with = "super")]
@@ -65,6 +66,7 @@ pub(in crate::analysis::seam_cache) fn seam(
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,

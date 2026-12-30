@@ -1,0 +1,4 @@
+[package]
+name = "literal_row_folded_oracle"
+version = "0.1.0"
+edition = "2024"

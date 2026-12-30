@@ -1,0 +1,56 @@
+{
+  "case_id": "rstest-case-by-table-equality",
+  "subject_id": "authored-18002-rstest-case-table",
+  "diff": "cases/rstest-case-by-table-equality.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 4
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "rstest_case_by_constant_table",
+  "hard_case": "The inputs exist only as rstest `#[case(100)]` / `#[case(99)]` rows crossed with a constant-row `for right in [99, 100]` loop; the row (99, 100), where left < right, that kills the `left <= right` mutant, comes from the second case only (#7127, #18002).",
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "left <= right",
+        "mutated_line": "left <= right",
+        "outcome": "tests_failed",
+        "failing_test": "tests::eq_case_by_table::case_2",
+        "equivalence_review": "not equivalent: (99, 100) gives true not false"
+      },
+      {
+        "replacement": "left >= right",
+        "mutated_line": "left >= right",
+        "outcome": "tests_failed",
+        "failing_test": "tests::eq_case_by_table::case_1",
+        "equivalence_review": "not equivalent: (100, 99) gives true not false"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "Each rstest case runs every loop row, so the inputs are the product {100, 99} x {99, 100}; the row (99, 100) separates == from <= and (100, 99) separates it from >=, and the relational assert_eq! checks the result at each row.",
+  "labeling_observation": {
+    "ripr_commit": "14219898",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed",
+      "propagation_unknown"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "axes": [
+    "test_library_idiom"
+  ]
+}

@@ -242,7 +242,12 @@ fn literal_param_cases(
             _ => None,
         })
         .collect();
-    let cases = PythonParametrizeCases { cases: cases? }.excluding_body_bindings(unpack.rest)?;
+    let cases = PythonParametrizeCases {
+        cases: cases?,
+        dropped_expected_failures: false,
+        may_have_more: false,
+    }
+    .excluding_body_bindings(unpack.rest)?;
     names
         .iter()
         .all(|name| cases.binds(name))
@@ -367,7 +372,12 @@ pub(super) fn unpacked_parametrize_cases(
             Some(case)
         })
         .collect();
-    let cases = PythonParametrizeCases { cases: unpacked? }.excluding_body_bindings(unpack.rest)?;
+    let cases = PythonParametrizeCases {
+        cases: unpacked?,
+        dropped_expected_failures: cases.dropped_expected_failures,
+        may_have_more: cases.may_have_more,
+    }
+    .excluding_body_bindings(unpack.rest)?;
     unpack
         .names
         .iter()

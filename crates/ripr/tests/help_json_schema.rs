@@ -5,7 +5,7 @@
 //! discovery document. The document is built from static catalog tables and
 //! is byte-stable, so one run reads every command row, flag and workflow; the
 //! coverage test below asserts that run reaches each exit-contract kind, the
-//! alias relation and every flag scope, so no branch of the schema is
+//! alias relation and every live flag scope, so no branch of the schema is
 //! "covered" by a document that skipped it.
 
 use serde_json::{Value, json};
@@ -16,11 +16,16 @@ mod published_schema;
 
 const HELP_SCHEMA: &str = "schemas/ripr/help.schema.json";
 
-fn help_document() -> Result<Value, String> {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .args(["help", "--json"])
+fn run_help(args: &[&str]) -> Result<std::process::Output, String> {
+    std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .arg("help")
+        .args(args)
         .output()
-        .map_err(|error| format!("spawn ripr help --json: {error}"))?;
+        .map_err(|error| format!("spawn ripr help {args:?}: {error}"))
+}
+
+fn help_document() -> Result<Value, String> {
+    let output = run_help(&["--json"])?;
     if !output.status.success() {
         return Err(format!(
             "ripr help --json: exit {:?}; stderr:\n{}",
@@ -69,13 +74,16 @@ fn the_checker_covers_every_keyword_the_help_schema_uses() -> Result<(), String>
 }
 
 /// The real document conforms, and it reaches every exit-contract kind,
-/// both live relation kinds, every flag scope, a flag with a closed value
+/// both live relation kinds, every live flag scope, a flag with a closed value
 /// set, a flag with an environment twin, and every workflow next-route kind.
 #[test]
 fn help_json_conforms_and_reaches_every_branch() -> Result<(), String> {
     let schema = published_schema::read(HELP_SCHEMA)?;
     let document = help_document()?;
     conforms(&document, &schema, "real")?;
+    let mut legacy = document.clone();
+    legacy["commands"][0]["flags_scope"] = json!("shared_help_body");
+    conforms(&legacy, &schema, "v5 shared scope")?;
     let flags = document["commands"]
         .as_array()
         .into_iter()
@@ -106,7 +114,7 @@ fn help_json_conforms_and_reaches_every_branch() -> Result<(), String> {
         "exit": ["advisory_findings", "completed_or_failed", "decision_or_refusal",
                  "doctor_findings", "gate_evaluate", "receipt_check"],
         "relation": ["alias_of", "canonical"],
-        "flags_scope": ["leaf_section", "no_help_body", "own_help_body", "shared_help_body"],
+        "flags_scope": ["leaf_section", "no_help_body", "own_help_body"],
         "closed_values": true,
         "env_twin": true,
         "next": ["command", "limitation", "stop"],
@@ -116,6 +124,36 @@ fn help_json_conforms_and_reaches_every_branch() -> Result<(), String> {
     } else {
         Err(format!("observed {observed}, expected {expected}"))
     }
+}
+
+/// A command links back to every workflow that lists it as a required or
+/// optional step, in catalog order. Each ID can be passed to help workflow.
+#[test]
+fn command_workflows_are_resolvable_step_memberships() -> Result<(), String> {
+    let document = help_document()?;
+    let workflows = document["workflows"]
+        .as_array()
+        .ok_or("workflows missing")?;
+    for workflow in workflows {
+        let id = workflow["id"].as_str().ok_or("workflow id missing")?;
+        let output = run_help(&["workflow", id])?;
+        assert!(output.status.success(), "help workflow {id}");
+    }
+    for command in document["commands"].as_array().ok_or("commands missing")? {
+        let expected: Vec<_> = workflows
+            .iter()
+            .filter(|w| {
+                ["steps", "optional_steps"].iter().any(|key| {
+                    w[*key].as_array().is_some_and(|steps| {
+                        steps.iter().any(|step| step["command"] == command["id"])
+                    })
+                })
+            })
+            .map(|w| &w["id"])
+            .collect();
+        assert_eq!(command["workflows"], json!(expected), "{}", command["path"]);
+    }
+    Ok(())
 }
 
 /// Index of the first command row whose `pointer` equals `value`.

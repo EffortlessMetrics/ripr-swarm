@@ -1,0 +1,56 @@
+{
+  "schema_version": "0.1",
+  "kind": "python_judged_panel_adjudication_record",
+  "spec": "RIPR-SPEC-0092",
+  "case_id": "synthetic-direct-boundary-assertion-should-stay-quiet",
+  "source_envelope": "fixtures/python-judged-pr-panel/manifest.json",
+  "expected_direction": "should_stay_quiet",
+  "must_not_claim": [
+    "Do not treat a null label as a passing judgment.",
+    "ripr should stay quiet here; a routed repair packet is false_actionable."
+  ],
+  "cited_replay_record": {
+    "binary_sha256": "5dcb273fecdb0c77699986760877b23c300dbd4a05b8e6854991a7f8c49043ea",
+    "binary_version": "ripr 0.11.0 (9fab5c50dd8fa9a773f56d22dbf80444561a8f08)",
+    "candidate_classification": "exposed",
+    "diff_sha256": "1e2039a0853db04917be8945e392614406c6d9e24bc873b3e81c6f70f60ee4e7",
+    "file": "synthetic-direct-boundary-assertion-should-stay-quiet.json"
+  },
+  "judgments": [
+    {
+      "reviewer_role": "python_domain_adjudicator",
+      "reviewer_identity": "devin-python-lane-bot-c06c0901280f",
+      "recorded_at": "2026-12-06T10:28:41Z",
+      "verdict": "exposed",
+      "false_actionable": false,
+      "false_exposed": null,
+      "wrong_target": null,
+      "invalid_command": null,
+      "limitation_quality": null,
+      "evidence_references": [
+        "fixtures/python-judged-pr-panel/diffs/direct_boundary_assertion.diff:5-8",
+        "fixtures/python-judged-pr-panel/diffs/direct_boundary_assertion.diff:12-15"
+      ],
+      "notes": "The same inclusive-to-exclusive boundary flip is directly discriminated by the retained equality-boundary assertion apply_discount(100, 100) == 90; the correct static outcome is informational exposure, not a repair card."
+    },
+    {
+      "reviewer_role": "independent_adjudicator",
+      "reviewer_identity": "devin-independent-adjudication-session-75675dcbe543464095e24af5594dabd0",
+      "recorded_at": "2026-12-06T10:29:55Z",
+      "verdict": "exposed",
+      "false_actionable": false,
+      "false_exposed": null,
+      "wrong_target": null,
+      "invalid_command": null,
+      "limitation_quality": null,
+      "evidence_references": [
+        "pricing.py:2 boundary flip >= to >",
+        "tests/test_pricing.py:4 asserts apply_discount(100, 100) == 90; old passes and new fails",
+        "assertion is a direct equality on the return value of owner apply_discount"
+      ],
+      "notes": "A direct equality assertion at exactly amount == threshold discriminates the changed behavior, so the row is exposed and should stay quiet with no repair card."
+    }
+  ],
+  "row_revision_sha256": "4405ac138cdf57449fadff773406e2b74b7563d06e4279b508bba5b1854a6d83",
+  "authority_boundary": "review_advisory_only"
+}

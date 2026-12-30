@@ -289,3 +289,40 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — atomic_ordering_swap_strong_object_oracle (23)
+
+Reason:
+RIPR-SPEC-0108: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless atomic_ordering_swap_strong_object_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — atomic_ordering_swap_strong_object_oracle (24)
+
+Reason:
+RIPR-SPEC-0108 #9080: add the returned compare_exchange(..).is_ok() ordering-only edit; both edits stay static_unknown
+
+Command:
+`cargo xtask goldens bless atomic_ordering_swap_strong_object_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+- `expected/sarif.json`
+- `expected/github.txt`
+
+## Pending — atomic_ordering_swap_strong_object_oracle (25)
+
+Reason:
+RIPR-SPEC-0017: annotation titles name the class (#17913)
+
+Command:
+`cargo xtask goldens bless atomic_ordering_swap_strong_object_oracle --reason "..."`
+
+Updated:
+- `expected/github.txt`

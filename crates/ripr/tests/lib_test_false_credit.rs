@@ -667,8 +667,12 @@ fn a_brace_or_bracket_generated_include_is_the_same_doubt_in_every_mode() -> Res
         ];
         let fixture = mounted_from_b(&b_files)?;
         let control = mounted_from_b_with(MEMBER_A_TESTED, &b_files)?;
-        // The tests-on control reads the same include doubt.
-        assert_include_doubt_in_every_mode(&control, include.trim())?;
+        // #16197: with `a`'s unit tests on, `cargo test -p a` compiles
+        // `shared.rs` through `a`'s own module path, outside the include's
+        // expansion (rustc E0659), so that copy keeps the standard
+        // `assert_eq!` and the credit stands. Only the tests-off fixture,
+        // whose sole running copy is the mounted one, stays in doubt.
+        assert_exposed_in_every_mode(&control, include.trim())?;
         assert_include_doubt_in_every_mode(&fixture, include.trim())?;
     }
     Ok(())
@@ -1048,6 +1052,51 @@ fn bench_unit_tests_are_not_a_discriminator_unless_the_bench_is_tested() -> Resu
     assert_credited_beyond_instant(&tested, "a `test = true` bench")
 }
 
+#[test]
+fn instant_abstains_only_when_an_unindexed_bench_may_run() -> Result<(), String> {
+    // #5316: `--mode instant` does not index `benches/`, so a bench whose
+    // tests `cargo test` runs leaves the definite no-path unestablished.
+    // The default bench above stays `no_static_path` because metadata and
+    // the mount scan show its tests never run; these two benches do run.
+    let lib = lib_source("");
+    let files = [
+        ("src/lib.rs", lib.as_str()),
+        ("benches/load.rs", BENCH_TESTS),
+    ];
+    let tested = TempCrate::create_in(
+        &package_manifest("", "\n[[bench]]\nname = \"load\"\ntest = true\n"),
+        &files,
+        "src/lib.rs",
+        1,
+    )?;
+    assert_eq!(
+        tested.finding_in(Mode::Instant)?.class,
+        ExposureClass::StaticUnknown,
+        "a `test = true` bench in Instant"
+    );
+    // A bin target, which `cargo test` builds with its unit tests, mounts the
+    // default bench through `include!`; the bin itself spells no test.
+    let mounted = TempCrate::create_in(
+        &package_manifest("", ""),
+        &[
+            ("src/lib.rs", lib.as_str()),
+            ("benches/load.rs", BENCH_TESTS),
+            (
+                "src/bin/tool.rs",
+                "mod load {\n    include!(\"../../benches/load.rs\");\n}\n\nfn main() {}\n",
+            ),
+        ],
+        "src/lib.rs",
+        1,
+    )?;
+    assert_eq!(
+        mounted.finding_in(Mode::Instant)?.class,
+        ExposureClass::StaticUnknown,
+        "a default bench mounted into a bin in Instant"
+    );
+    Ok(())
+}
+
 /// Cargo rejects a bare package nested in a workspace until it is admitted
 /// as a member. Check the same file, diff and API options in both layouts.
 #[test]
@@ -1354,6 +1403,83 @@ fn a_test_in_an_undiscovered_bin_is_not_a_discriminator() -> Result<(), String> 
         assert!(
             !credits_a_discriminator(&finding.class),
             "{label} never builds src/bin/extra.rs: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+// #16197 / #17332: a name a macro expansion defines or imports cannot shadow
+// the core prelude for a call outside that expansion (rustc E0659), so such a
+// site can only rebind `assert_eq!` for a test compiled inside it. A test in
+// a library whose unit tests `cargo test` runs is compiled outside every
+// expansion through its ordinary module path, and keeps its credit. The
+// generated-mount control above (`a_build_script_generated_mount_is_doubt_not_a_skip`)
+// is the paired negative: there the only running copy is the mounted one.
+
+/// A build script that writes a non-checking `macro_rules! assert_eq` into
+/// `OUT_DIR/gen.rs`, the hazard an unread `include!` stands for.
+const GENERATED_ASSERT_BUILD: &str = "use std::path::PathBuf;\nfn main() {\n    let out = PathBuf::from(std::env::var(\"OUT_DIR\").unwrap());\n    std::fs::write(out.join(\"gen.rs\"), \"macro_rules! assert_eq { ($($t:tt)*) => {}; }\\n\").unwrap();\n}\n";
+
+#[test]
+fn a_sibling_build_script_include_leaves_a_tested_library_its_credit() -> Result<(), String> {
+    let fixture = TempCrate::create_in(
+        WORKSPACE,
+        &[
+            ("a/Cargo.toml", MEMBER_A_TESTED),
+            ("a/src/lib.rs", &lib_source(UNIT_TESTS)),
+            ("b/Cargo.toml", &format!("{MEMBER_B}build = \"build.rs\"\n")),
+            ("b/build.rs", GENERATED_ASSERT_BUILD),
+            (
+                "b/src/lib.rs",
+                "pub mod generated {\n    include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n}\n",
+            ),
+        ],
+        "a/src/lib.rs",
+        1,
+    )?;
+    assert_exposed_in_every_mode(&fixture, "an `include!` in a sibling library")
+}
+
+#[test]
+fn a_sibling_library_macro_naming_assert_eq_leaves_a_tested_library_its_credit()
+-> Result<(), String> {
+    // #17332: the sibling's opaque macro mentions `assert_eq`, so its
+    // expansion may define one; it still cannot reach `a`'s own tests.
+    let fixture = TempCrate::create_in(
+        WORKSPACE,
+        &[
+            ("a/Cargo.toml", MEMBER_A_TESTED),
+            ("a/src/lib.rs", &lib_source(UNIT_TESTS)),
+            ("b/Cargo.toml", MEMBER_B),
+            ("b/src/lib.rs", "external::declare!(assert_eq);\n"),
+        ],
+        "a/src/lib.rs",
+        1,
+    )?;
+    assert_exposed_in_every_mode(&fixture, "a sibling macro naming `assert_eq`")
+}
+
+#[test]
+fn a_macro_naming_assert_eq_in_the_test_file_still_withholds_credit() -> Result<(), String> {
+    // Control: the macro's own arguments may hold the test, so a site in
+    // the test's file keeps refusing, as before.
+    let lib = format!("external::declare!(assert_eq);\n{OWNER}{UNIT_TESTS}");
+    let fixture = TempCrate::create_in(
+        WORKSPACE,
+        &[
+            ("a/Cargo.toml", MEMBER_A_TESTED),
+            ("a/src/lib.rs", &lib),
+            ("b/Cargo.toml", MEMBER_B),
+            ("b/src/lib.rs", "pub fn g() {}\n"),
+        ],
+        "a/src/lib.rs",
+        2,
+    )?;
+    for mode in MODES {
+        let finding = fixture.finding_in(mode.clone())?;
+        assert!(
+            !credits_a_discriminator(&finding.class),
+            "{mode:?}: {finding:?}"
         );
     }
     Ok(())

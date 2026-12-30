@@ -137,6 +137,35 @@ pub(crate) fn library_crate_name_for_root_file(
     Some(package.library_crate_name)
 }
 
+/// Whether a file in `tests/` could import the owner of the seam at `line` of
+/// `file`: `file` is a package library root and the nearest column-0 item
+/// above `line` is a crate-root `pub fn` (the same declaration rule admission
+/// uses). Methods in an `impl`, items in a nested module and anything this
+/// cannot place answer `false`, so a caller never advises `tests/` for an
+/// owner that only an in-crate test can reach (#15279).
+pub(crate) fn seam_owner_importable_by_integration_tests(
+    root: &Path,
+    file: &Path,
+    source: &str,
+    line: usize,
+) -> bool {
+    if library_crate_name_for_root_file(root, file, None).is_none() {
+        return false;
+    }
+    source
+        .lines()
+        .take(line)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .find(|text| {
+            text.chars().next().is_some_and(|first| {
+                !first.is_whitespace() && !matches!(first, '}' | ')' | '/' | '#')
+            })
+        })
+        .is_some_and(|declaration| crate_public_fn_declaration(declaration.trim()))
+}
+
 struct PackageFacts {
     package_dir: PathBuf,
     library_root: PathBuf,
@@ -155,7 +184,7 @@ fn owning_package(
         let relative_manifest = directory.join("Cargo.toml");
         let manifest = root.join(&relative_manifest);
         if manifest.is_file() {
-            let text = std::fs::read_to_string(&manifest)
+            let text = crate::bounded_input::read_metadata_toml(&manifest)
                 .map_err(|_read| NewTestProposalBlocker::LibraryTargetUnresolved)?;
             let value = text
                 .parse::<toml::Table>()

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 #[test]
 fn a_tolerance_macro_gets_a_numeric_next_step_and_nothing_else_changes() {
     for name in [
@@ -153,6 +154,8 @@ fn property_scope_uses_only_valid_retained_package_authority() {
                 }],
             )]),
             package_authority: Some(&authorities),
+            program_runs: Default::default(),
+            always_built: Default::default(),
         };
         for owner_path in [&absolute_owner, &selected_owner] {
             let mut finding = no_static_path_finding();
@@ -181,6 +184,8 @@ fn property_scope_uses_only_valid_retained_package_authority() {
                 }],
             )]),
             package_authority,
+            program_runs: Default::default(),
+            always_built: Default::default(),
         };
         assert!(super::apply_unresolved_property_macro_limit(
             &mut no_static_path_finding(),
@@ -311,6 +316,7 @@ fn reachable_unrevealed_finding_with_related_test(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
