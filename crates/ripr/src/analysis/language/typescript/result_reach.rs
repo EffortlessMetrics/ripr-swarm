@@ -40,6 +40,11 @@ impl Versions {
     pub(crate) fn new(old: Arc<str>, new: Arc<str>) -> Self {
         Self { old, new }
     }
+
+    /// The module before the edit.
+    pub(super) fn old(&self) -> &str {
+        &self.old
+    }
 }
 
 /// The changed line under classification.

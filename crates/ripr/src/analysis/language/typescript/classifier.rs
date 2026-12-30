@@ -12180,6 +12180,8 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Whole-file one-for-one replacement established by the diff-owning driver.
     /// A per-line old counterpart alone cannot rule out other removed calls.
     pub(crate) single_line_replacement: bool,
+    /// The edit took lines out of this file, or replaced some.
+    pub(crate) edit_removes_lines: bool,
     /// The owner's module before and after the edit, when both can be read.
     pub(crate) versions: Option<super::result_reach::Versions>,
     /// What `versions` can return for the calls the tests assert, read once.
@@ -12320,6 +12322,7 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_spy,
         added_guard: None,
         single_line_replacement: false,
+        edit_removes_lines: false,
         versions: None,
         result_reading: std::sync::OnceLock::new(),
         deleted_line: None,
@@ -14236,13 +14239,26 @@ fn classify_resolved_owner_once(
         if !pin_facts.is_empty() || lookup_change.is_some() {
             return None;
         }
+        // The owner without an added line is no version anyone ran when the
+        // edit took other lines out. The real old file has to agree then.
+        let real_old = context.edit_removes_lines.then(|| {
+            context
+                .versions
+                .as_ref()
+                .map(super::result_reach::Versions::old)
+        });
         let unseen = |old_text: Option<&str>, left_out: Option<(&str, &str)>| {
+            let before_edit = match (old_text, real_old) {
+                (None, Some(known)) => Some(known?),
+                _ => None,
+            };
             unseen_change::ts_change_unseen_by_tested_inputs(
                 &unseen_change::ReplacedLine {
                     number: line,
                     text: line_text,
                     old_text,
                     left_out,
+                    before_edit,
                 },
                 owner,
                 related_candidates,
