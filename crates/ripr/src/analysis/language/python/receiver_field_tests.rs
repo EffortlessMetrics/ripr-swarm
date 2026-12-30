@@ -5,9 +5,11 @@
 //! `self.balance >= amount`; `Account(100).can_withdraw(50)` does not. Each
 //! shape the reader cannot vouch for keeps the earlier reading.
 
+use super::fixtures::{attach_fixture_defs, mark_isolated_fixture_defs, side_effects_of};
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 const OWNER_FILE: &str = "src/bank.py";
 const TEST_FILE: &str = "tests/test_bank.py";
@@ -32,7 +34,7 @@ fn classify_edit(
     tests: &str,
 ) -> Result<ExposureClass, String> {
     let owners = extract_owners(Path::new(OWNER_FILE), owner);
-    let tests = extract_tests(Path::new(TEST_FILE), tests);
+    let tests = with_fixture_defs(owner, tests);
     let new_line = owner
         .lines()
         .nth(line - 1)
@@ -49,6 +51,35 @@ fn classify_edit(
     )
     .map(|finding| finding.class)
     .ok_or_else(|| "changed line should classify".to_string())
+}
+
+/// The tests of `source`, each with the fixture definitions its parameters
+/// name, as the workspace pass attaches them.
+fn with_fixture_defs(owner: &str, source: &str) -> Vec<PythonTest> {
+    let files = [(OWNER_FILE, owner), (TEST_FILE, source)];
+    let mut defs: BTreeMap<PathBuf, Vec<PythonFixtureDef>> = BTreeMap::new();
+    let mut side = BTreeMap::new();
+    for (path, text) in files {
+        let facts = extract_source_facts(Path::new(path), text);
+        if !facts.fixtures.is_empty() {
+            defs.insert(PathBuf::from(path), facts.fixtures.clone());
+        }
+        side.insert(PathBuf::from(path), side_effects_of(&facts));
+    }
+    let mut tests = extract_tests(Path::new(TEST_FILE), source);
+    attach_fixture_defs(&mut tests, &defs);
+    mark_isolated_fixture_defs(
+        &mut tests,
+        &defs,
+        &side,
+        |_| false,
+        |file| {
+            files
+                .iter()
+                .find_map(|(path, text)| (Path::new(path) == file).then_some(*text))
+        },
+    );
+    tests
 }
 
 const ON_INLINE: &str = "def test_full():\n    assert Account(100).can_withdraw(100) is True\n";
