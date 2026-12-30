@@ -142,6 +142,8 @@ mod config_refusal_next_step;
 mod config_validate_all_errors;
 #[path = "configured_base_ref.rs"]
 mod configured_base_ref;
+#[path = "connective_same_value_21370.rs"]
+mod connective_same_value_21370;
 #[path = "const_expectation_self_credit.rs"]
 mod const_expectation_self_credit;
 #[path = "const_reader_repair_start.rs"]
