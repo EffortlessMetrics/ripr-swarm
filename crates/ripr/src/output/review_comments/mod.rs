@@ -27,7 +27,8 @@ mod scope;
 mod suppression;
 
 pub(crate) use config_scope::{
-    CONFIG_CHANGED_FILES, CONFIG_EXCLUDED_FILES, ReviewConfigScope, config_scope_warnings,
+    CONFIG_CHANGED_FILES, CONFIG_EXCLUDED_FILES, GITATTRIBUTES_EXCLUDED_FILES, ReviewConfigScope,
+    config_scope_warnings,
 };
 pub(crate) use scope::ReviewCommentsAnalysisScope;
 use scope::ReviewPlacement;

@@ -471,7 +471,7 @@ fn narrowed_field_seam_is_printed_only_when_the_seam_id_stub_succeeds() -> Resul
 fn fold_keeps_weak_oracle_distinct_from_refusal() {
     let weak = |id: &str| (id.to_string(), SeamStubOutcome::WeakOracle("fix it".into()));
     let hard = |id: &str| (id.to_string(), SeamStubOutcome::Refused("no".into()));
-    let ok = |id: &str| (id.to_string(), SeamStubOutcome::Stub { was: None });
+    let ok = |id: &str| (id.to_string(), SeamStubOutcome::Stub(StubChoice::default()));
     let why = || "several".to_string();
     assert_eq!(
         fold_seam_outcomes(vec![weak("a")], why(), true),
