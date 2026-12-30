@@ -2,7 +2,7 @@
 id = "RIPR-SPEC-0243"
 code = [
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs::ends_in_bare_return",
-  "crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs::continues_head",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs::close",
 ]
 tests = [
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::a_bare_return_ends_its_statement_at_the_line_break",

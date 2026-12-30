@@ -7055,9 +7055,13 @@ keys); do not take the next number.
   holds whatever the next line starts with, including `(`, `[` or a
   template, and across a block comment that holds a line break. A member
   name (`a.return`) or a longer identifier is not the keyword. So
-  `if (c) return` is the same early exit as `if (c) return;`. A head is the
-  body of an `if (..)` above it only when the text before it ends in `)` or
-  `else`. `a_bare_return_ends_its_statement_at_the_line_break` holds the
+  `if (c) return` above a line that starts a control head is the same early
+  exit as `if (c) return;`, and a braced arm that holds an own-level
+  `return` among its last statements exits whatever text follows. Limit: a
+  line that starts `try`, a labelled head (`out: if`) or a declaration that
+  opens a brace (`const o = {`) is not split from the statement above it
+  without a semicolon (after `return undefined` too), so that guard is not
+  read and the verdict stands. `a_bare_return_ends_its_statement_at_the_line_break` holds the
   shapes, `a_guard_after_a_bare_return_is_read` is the production-path case
   with entered and sibling-test controls, and the honesty-corpus fixture
   `typescript_guard_skipped_after_bare_return` refuses promotion.

@@ -551,13 +551,12 @@ fn last_statement_start(masked: &[char], span: std::ops::Range<usize>) -> usize 
 }
 
 /// Whether masked text ends in `else` or in the `)` of an `if` head, so a
-/// control head on the next line is the arm's one-statement body. Text that
-/// only holds an `if (..)` further back (`if (a) x++`) does not.
+/// control head on the next line is the arm's one-statement body.
 fn continues_head(before: &str) -> bool {
     if let Some(rest) = before.strip_suffix("else") {
         return !rest.ends_with(|c: char| is_identifier_char(c) || c == '.');
     }
-    before.ends_with(')') && closing_callee(before) == Some("if")
+    closing_callee(before) == Some("if")
 }
 
 /// Whether masked text ends in the keyword `return`, not in a member name
@@ -817,15 +816,19 @@ impl PriorExits {
         let Some(block) = stack.last_mut() else {
             return;
         };
-        // #21149: the block's last statement may follow others that end
-        // at their line breaks.
+        // #21149: the block's last statements may end at their line breaks.
+        // An own-level `return` or `throw` among them leaves the block, so
+        // text after it (`return` then `null`, #21961) is never reached. A
+        // conditional one (`if (c)` then `return`) stays one piece that
+        // starts with its head.
         let tail = &masked[span];
-        if let Some(last) = line_statements(tail)
+        let pieces: Vec<String> = line_statements(tail)
             .into_iter()
             .map(|piece| tail[piece].iter().collect::<String>())
-            .rfind(|piece| !piece.trim().is_empty())
-        {
-            block.exits = starts_exit(&last);
+            .filter(|piece| !piece.trim().is_empty())
+            .collect();
+        if !pieces.is_empty() {
+            block.exits = pieces.iter().any(|piece| starts_exit(piece));
         }
         if block.exits
             && let Some(conditions) = block.exit.take()

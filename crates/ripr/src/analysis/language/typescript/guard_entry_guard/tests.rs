@@ -848,6 +848,11 @@ fn a_bare_return_ends_its_statement_at_the_line_break() {
         "if (!opts) return\n  ;[a].pop()",
         "if (!opts) {\n    log(a)\n    return\n  }",
         "log(a.return)\n  if (!opts) return",
+        // Text after the bare `return` is never reached; the arm still exits.
+        "if (!opts) {\n    return\n    null\n  }",
+        "if (!opts) {\n    return\n    cleanup()\n  }",
+        "if (!opts) {\n    return\n    `t`\n  }",
+        "if (!opts) {\n    return\n    (a)\n  }",
     ] {
         assert_eq!(conditions(guard), guarded, "{guard}");
     }
@@ -865,10 +870,31 @@ fn a_bare_return_ends_its_statement_at_the_line_break() {
     for name in ["return", "if (a) return", "x\n  return"] {
         assert!(ends_in_bare_return(name), "{name}");
     }
-    // Text that only holds an `if (..)` further back is not the head of the
-    // next line.
-    assert!(continues_head("if (a)"));
-    assert!(!continues_head("if (a) x++"));
+    // A `return` under a nested head or in a callback does not leave the arm.
+    for arm in [
+        "if (a)\n      return\n    log(a)",
+        "if (a) log(a)\n    else\n      return\n    log(a)",
+        "xs.map(() => {\n      return\n    })\n    log(a)",
+    ] {
+        let guard = format!("if (!opts) {{\n    {arm}\n  }}");
+        assert_eq!(
+            conditions(&guard),
+            Some(vec!["a === 1".to_string()]),
+            "{arm}"
+        );
+    }
+    // An `if` arm that ends in `++`, `--` or a regex does not hide the guard
+    // above it.
+    for arm in ["a++", "a--", "s = /x/", "s = /x/g"] {
+        for exit in ["return", "return;", "throw opts"] {
+            let guard = format!("if (!opts) {exit}\n  if (a > 5) {arm}");
+            assert_eq!(
+                conditions(&guard),
+                Some(vec!["!(!opts)".to_string()]),
+                "{guard}"
+            );
+        }
+    }
 }
 
 /// #21149: a line break ends a statement only where the text before it is

@@ -879,6 +879,14 @@ fn a_guard_after_a_bare_return_is_read() -> Result<(), String> {
     for (form, guard) in [
         ("same-line", "if (!coupon) return"),
         ("own-line", "if (!coupon)\n    return"),
+        (
+            "braced-dead-text",
+            "if (!coupon) {\n    return\n    null\n  }",
+        ),
+        (
+            "after-decrement",
+            "if (!coupon) return null\n  if (qty > 5) qty--",
+        ),
     ] {
         let source = format!(
             "export function price(qty: number, coupon?: string) {{\n  {guard}\n  if (qty === 1) {{\n    return 'uno'\n  }}\n  return 'other'\n}}\n"

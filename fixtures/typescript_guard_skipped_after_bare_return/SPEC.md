@@ -26,4 +26,4 @@ probe:src_price.ts:typescript_preview:626f5e7c -> reachable_unrevealed
 ## Must Not
 
 - Credit an assertion that only takes the early return to the changed line.
-- Read a bare `return` at a line end as joining the next line.
+- Read a bare `return` at a line end as joining the `if` below it.
