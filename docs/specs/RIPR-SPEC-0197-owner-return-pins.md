@@ -308,7 +308,18 @@ wrong credits.
    definitions name the crate admits no path-qualified call, and a test
    written by a macro, a property block and a doc example (which has no
    manifest check of its own) stay refused. So does a path-qualified call
-   in a check helper: only a test's own body is read this way. Its oracle kind is exact-value,
+   in a check helper: only a test's own body is read this way.
+   `tokio::join!(..)` and `tokio::try_join!(..)` in a test's own body do not
+   refuse the assertions after them (#20595): both poll their operands and
+   yield the outputs. The file has to keep the `tokio` path as it does for
+   `tokio::spawn`. An operand that spells `return`, `break`, `continue` or
+   `yield`, or a `?` in an `async` block or a closure, refuses. Which output a compared name holds is not
+   followed, so an assertion on the outputs is no pin.
+   `tokio_test::assert_ready!(..)`, or the name imported from there, does not
+   refuse the assertions after it either. One around it is read when the whole
+   compared operand is `assert_ready!(task.poll())`, the other is a constant,
+   and `task` is bound once, to `tokio_test::task::spawn(f(..))`. Any other
+   operand that holds the macro refuses. Its oracle kind is exact-value,
    whole-object or `exact_error_variant`, on a line
    inside the test's own body (or borrowed from a check helper under
    rule 7), in a test without `#[should_panic]`. The
@@ -2580,6 +2591,35 @@ type, because a one-exit tail need not spell a constructor
    does.
 3. Every gate of the wrapped comparison applies unchanged, including a pinned
    value neither version returns and a computed expectation.
+
+#### A constructor tail below early-return guards (#20528)
+
+The same-value fold of #8659 peels one shared constructor off both versions
+(`Some(n * 2)` to `Some(n * 3)`) and compares the payloads at the pinned
+input. It reads the same tail below early-return guards:
+
+```rust
+pub fn bump(n: i32) -> Option<i32> {
+    if n > 100 { return None; }
+    Some(n * 2)          // changed to Some(n * 3)
+}
+```
+
+`assert_eq!(bump(0), Some(0))` and `assert_eq!(bump(0).unwrap(), 0)` pass on
+both versions, so neither earns `exposed`; `bump(2)` separates the versions
+and keeps it.
+
+1. Every statement above the tail must be `if <condition> { return <value>; }`
+   with no `else`, and the guards must be the same text in both versions. At
+   any call either a guard returns, and both versions return that one value,
+   or none does and both reach the tail. Equal payloads at a call therefore
+   mean equal owner values there, whatever the guards decide.
+2. The reading only withholds credit. Different payloads say nothing, because
+   a guard may return first; a pin on the guard's own value keeps the reading
+   it had.
+3. A `mut` in the parameter list, or a condition holding a block, macro,
+   closure, assignment, `let` or `.await`, refuses: the condition could
+   change what the tail reads. The owner then keeps its earlier reading.
 
 ### Claims payload pins (#9619)
 
@@ -5859,6 +5899,8 @@ assertions. This repair shares the existing callback without that larger migrati
   expected value, `unwrap_or`, `unwrap_err`, `assert_ne!`, other owner,
   discarded unwrap and wrapper- or opposite-exit-binding negatives).
 - One-exit owners (#20377): `crates/ripr/tests/single_exit_unwrap_pin.rs`
+- A constructor tail below early-return guards (#20528):
+  `crates/ripr/tests/guarded_tail_same_value_pin.rs`
   (`Option`, `Result` and `expect` positives; parity with the wrapped twin for
   an input the change cannot affect, a value neither version returns, a
   computed expectation and `is_some`; a workspace `Result`, a custom `unwrap`
@@ -7427,7 +7469,17 @@ index (`[..1]`), `bytes`, `as_bytes`, `lines`, `split`, `find` and `rfind`. An
 index or a range past the end has no value, because it may panic on one version
 only. `get(&key)` looks up a key and is not read as a position.
 
-The tests are `crates/ripr/tests/part_read_21523.rs`.
+#### Branches that give one value at the boundary (#22524)
+
+`if n >= 5 { Some(n) } else { Some(5) }` returns `Some(5)` for 5 on either
+side of the changed comparison, so `assert_eq!(part(5), Some(5))` cannot notice
+the change and the finding reads `weakly_exposed`. The same holds for an array,
+whose `len` never depends on the branch, and for a local that the assertion
+reads twice (`let r = part(5); assert_eq!(r * r, 9)` with -3 and 3). When one
+read of the local hides the change and another shows it, as in
+`r.abs() + r`, the credit stays.
+
+The tests for both parts are `crates/ripr/tests/part_read_21523.rs`.
 
 ### An asserted operand that reads the owner's value through other code (#17872)
 
