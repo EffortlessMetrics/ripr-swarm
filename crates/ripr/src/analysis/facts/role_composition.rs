@@ -1171,8 +1171,7 @@ fn files_outside_module_tree(
                 let scan = invisible_declaration_scans
                     .entry(normalized_package_dir(&package_dir))
                     .or_insert_with(|| {
-                        let stems =
-                            stems_for_package(&package_direct_src_stems, &package_dir);
+                        let stems = stems_for_package(&package_direct_src_stems, &package_dir);
                         build_package_invisible_declaration_scan(
                             index,
                             workspace_root,
@@ -1239,7 +1238,7 @@ fn conditional_module_targets(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
 thread_local! {
     static INVISIBLE_DECLARATION_SOURCE_READS: Cell<usize> = const { Cell::new(0) };
     static INVISIBLE_DECLARATION_SOURCE_TRAVERSALS: Cell<usize> = const { Cell::new(0) };
-    static INVISIBLE_DECLARATION_STEM_PROBES: Cell<usize> = const { Cell::new(0) };
+    static INVISIBLE_DECLARATION_STEM_LOOKUPS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// One pass over a package's indexed sources and `build.rs` for invisible
@@ -1296,15 +1295,13 @@ fn mod_declaration_boundary_ok(text: &str, declaration_end: usize) -> bool {
         .is_some_and(|next| next.is_alphanumeric() || next == '_')
 }
 
-fn group_stems_by_byte_len<'a>(
-    stems: &'a BTreeSet<String>,
-) -> BTreeMap<usize, Vec<&'a str>> {
+fn group_stems_by_byte_len<'a>(stems: &'a BTreeSet<String>) -> BTreeMap<usize, BTreeSet<&'a str>> {
     let mut buckets = BTreeMap::new();
     for stem in stems {
         buckets
             .entry(stem.len())
-            .or_insert_with(Vec::new)
-            .push(stem.as_str());
+            .or_insert_with(BTreeSet::new)
+            .insert(stem.as_str());
     }
     buckets
 }
@@ -1314,7 +1311,7 @@ fn group_stems_by_byte_len<'a>(
 /// each full `mod {stem}` attempt (matching the reference advance rule).
 fn mentioned_candidate_stems_in_text(
     text: &str,
-    stems_by_byte_len: &BTreeMap<usize, Vec<&str>>,
+    stems_by_byte_len: &BTreeMap<usize, BTreeSet<&str>>,
     out: &mut BTreeSet<String>,
 ) {
     #[cfg(test)]
@@ -1333,21 +1330,19 @@ fn mentioned_candidate_stems_in_text(
             let Some((payload, _)) = payload_tail.split_at_checked(byte_len) else {
                 continue;
             };
-            for stem in stems {
-                if stem.as_bytes() != payload.as_bytes() {
-                    continue;
-                }
-                if at < next_eligible.get(stem).copied().unwrap_or(0) {
-                    continue;
-                }
-                #[cfg(test)]
-                INVISIBLE_DECLARATION_STEM_PROBES.with(|count| count.set(count.get() + 1));
-                let declaration_end = payload_start + byte_len;
-                if mod_declaration_boundary_ok(text, declaration_end) {
-                    out.insert((*stem).to_owned());
-                }
-                next_eligible.insert(stem, declaration_end);
+            #[cfg(test)]
+            INVISIBLE_DECLARATION_STEM_LOOKUPS.with(|count| count.set(count.get() + 1));
+            let Some(&stem) = stems.get(payload) else {
+                continue;
+            };
+            if at < next_eligible.get(stem).copied().unwrap_or(0) {
+                continue;
             }
+            let declaration_end = payload_start + byte_len;
+            if mod_declaration_boundary_ok(text, declaration_end) {
+                out.insert(stem.to_owned());
+            }
+            next_eligible.insert(stem, declaration_end);
         }
     }
 }
@@ -1378,7 +1373,7 @@ pub(super) fn invisible_declaration_source_reads_take() -> usize {
 #[cfg(test)]
 pub(super) fn invisible_declaration_source_traversals_reset() {
     INVISIBLE_DECLARATION_SOURCE_TRAVERSALS.with(|count| count.set(0));
-    INVISIBLE_DECLARATION_STEM_PROBES.with(|count| count.set(0));
+    INVISIBLE_DECLARATION_STEM_LOOKUPS.with(|count| count.set(0));
 }
 
 #[cfg(test)]
@@ -1391,8 +1386,8 @@ pub(super) fn invisible_declaration_source_traversals_take() -> usize {
 }
 
 #[cfg(test)]
-pub(super) fn invisible_declaration_stem_probes_take() -> usize {
-    INVISIBLE_DECLARATION_STEM_PROBES.with(|count| {
+pub(super) fn invisible_declaration_stem_lookups_take() -> usize {
+    INVISIBLE_DECLARATION_STEM_LOOKUPS.with(|count| {
         let value = count.get();
         count.set(0);
         value

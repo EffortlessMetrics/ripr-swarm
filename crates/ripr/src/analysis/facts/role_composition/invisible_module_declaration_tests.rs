@@ -2,9 +2,8 @@
 use super::{
     build_package_invisible_declaration_scan, compose_index_source_roles,
     invisible_declaration_source_reads_reset, invisible_declaration_source_reads_take,
-    invisible_declaration_source_traversals_reset,
-    invisible_declaration_source_traversals_take, invisible_declaration_stem_probes_take,
-    module_may_be_declared_invisibly_reference,
+    invisible_declaration_source_traversals_reset, invisible_declaration_source_traversals_take,
+    invisible_declaration_stem_lookups_take, module_may_be_declared_invisibly_reference,
 };
 use crate::analysis::facts::build_index;
 use crate::analysis::facts::model::RustIndex;
@@ -281,7 +280,7 @@ fn path_mapped_semicolon_filename_matches_reference() -> Result<(), String> {
         write(
             &root,
             "src/lib.rs",
-            "#[cfg(test)]\nmod outer {\n    #[path = \"leaf;.rs\"]\n    mod leaf;\n}\n",
+            "#[cfg(test)]\n#[path = \".\"]\nmod outer {\n    #[path = \"leaf;.rs\"]\n    mod leaf;\n}\n",
         )?,
         write(
             &root,
@@ -338,6 +337,39 @@ fn mod_stem_boundary_matches_reference() -> Result<(), String> {
 }
 
 #[test]
+fn near_miss_mod_mentions_count_one_stem_lookup_per_site() -> Result<(), String> {
+    const FILE_COUNT: usize = 4_000;
+    let root = temp_dir("near-miss-lookups")?;
+    write_manifest(&root)?;
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    let mut files = vec![
+        write(&root, "src/lib.rs", "pub fn root() {}\n")?,
+        write(&root, "build.rs", "fn main() {}\n")?,
+    ];
+    for index in 0..FILE_COUNT {
+        let stem = format!("m{index:04}");
+        let near = format!("z{index:04}");
+        let path = format!("src/{stem}.rs");
+        let source = format!("pub fn f() -> i32 {{ {index} }}\n// mod {near};\n");
+        write(&root, &path, &source)?;
+        files.push(PathBuf::from(path));
+    }
+    let mut index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    invisible_declaration_source_reads_reset();
+    invisible_declaration_source_traversals_reset();
+    compose_index_source_roles(&mut index, &root);
+    let stem_lookups = invisible_declaration_stem_lookups_take();
+    assert_eq!(
+        stem_lookups, FILE_COUNT,
+        "one set lookup per near-miss mod mention at eligible length ({stem_lookups} lookups)"
+    );
+    let candidate = PathBuf::from("src/m0000.rs");
+    assert_scan_matches_reference(&index, &root, &package_dir(), &candidate)?;
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn many_undeclared_src_files_scan_once_with_matching_results() -> Result<(), String> {
     const FILE_COUNT: usize = 800;
     let root = temp_dir("scale")?;
@@ -359,7 +391,7 @@ fn many_undeclared_src_files_scan_once_with_matching_results() -> Result<(), Str
     compose_index_source_roles(&mut index, &root);
     let source_reads = invisible_declaration_source_reads_take();
     let source_traversals = invisible_declaration_source_traversals_take();
-    let stem_probes = invisible_declaration_stem_probes_take();
+    let stem_lookups = invisible_declaration_stem_lookups_take();
     assert_eq!(
         source_reads,
         FILE_COUNT + 2,
@@ -371,8 +403,8 @@ fn many_undeclared_src_files_scan_once_with_matching_results() -> Result<(), Str
         "one mod-site pass per source read ({source_traversals} traversals)"
     );
     assert_eq!(
-        stem_probes, 0,
-        "undeclared orphans should not probe stems when sources contain no mod sites ({stem_probes} probes)"
+        stem_lookups, 0,
+        "undeclared orphans should not look up stems when sources contain no mod sites ({stem_lookups} lookups)"
     );
     for file_index in 0..FILE_COUNT {
         let candidate = PathBuf::from(format!("src/m{file_index}.rs"));
