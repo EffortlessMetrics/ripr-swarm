@@ -371,6 +371,7 @@ fn agent_brief_json_renders_loaded_config_and_empty_file_scope() -> Result<(), S
         default: DEFAULT_AGENT_BRIEF_MAX_SEAMS,
         hard_cap: AGENT_BRIEF_HARD_MAX_SEAMS,
         top_seams: Vec::new(),
+        cut_scoped_seams: Vec::new(),
         warnings: vec!["configured-off seam omitted".to_string()],
         omitted_by_cap: 0,
         omitted_by_policy: 0,

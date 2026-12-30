@@ -2,8 +2,8 @@ use crate::agent::loop_commands::display_path;
 use crate::analysis_outcome::AnalysisOutcome;
 use crate::app::Mode;
 use crate::app::agent_brief::{
-    AgentBriefResolvedWorkingSet, AgentBriefSelection, AgentBriefWhyNowConfidence,
-    AgentBriefWhyNowReason,
+    AgentBriefResolvedWorkingSet, AgentBriefSelectedSeam, AgentBriefSelection,
+    AgentBriefWhyNowConfidence, AgentBriefWhyNowReason,
 };
 use crate::app::causal_projection::{CausalDeltaArtifact, CausalDeltaSubject};
 use crate::config::RiprConfig;
@@ -193,14 +193,16 @@ pub(crate) fn render_review_comments_json_for_subject(
     // visible in `suppressed`, which `gate evaluate` reads as non-blocking.
     // Suppression runs after the brief cap, so a suppressed seam still uses
     // a cap slot (disclosed in SPEC-0007 and CONFIGURATION.md).
+    let mut cut = selection.cut_scoped_seams.iter().collect::<Vec<_>>();
     if let Some(policy) = context.suppression {
         let seams = actionable
             .iter()
+            .chain(&cut)
             .map(|selected| selected.seam)
             .collect::<Vec<_>>();
         let resolved = policy.resolve(context.root, &seams);
         warnings.extend(resolved.warnings);
-        actionable.retain(|selected| {
+        let mut keep = |selected: &&AgentBriefSelectedSeam<'_>| {
             let Some(message) = resolved.by_seam.get(selected.seam.seam.id().as_str()) else {
                 return true;
             };
@@ -210,78 +212,55 @@ pub(crate) fn render_review_comments_json_for_subject(
                 message,
             ));
             false
-        });
+        };
+        actionable.retain(&mut keep);
+        cut.retain(&mut keep);
     }
 
+    let cards = ReviewCardSource {
+        context,
+        working_set,
+        causal_projection: causal_projection.as_ref(),
+        test_changes,
+        changed_test_paths: &changed_test_paths,
+    };
     for selected in actionable.iter().take(DEFAULT_REVIEW_MAX_SUMMARY_ITEMS) {
-        let mut recommendation = review_recommendation_json(
-            context.root,
-            context.base,
-            context.mode,
-            context.config,
-            selected,
-            causal_projection.as_ref(),
-        );
-        // Per-card evidence that this PR changed a test reaching the owner.
-        // The gate reads this, never the PR-wide `unchanged_tests` flag, to
-        // keep a candidate advisory (#13893). Omitted when none qualifies;
-        // the gate treats a missing field as "no waiver".
-        let reaching = changed_reaching_tests(context.root, selected.seam, test_changes);
-        if !reaching.is_empty() {
-            recommendation["changed_reaching_tests"] = json!(reaching);
-        }
-        if cross_language_test_target_unresolved(selected.seam) {
-            let mut item = recommendation;
-            item["placement"] = Value::Null;
-            item["summary_reason"] = json!(SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE);
-            summary_only.push(item);
-            continue;
-        }
-        let recommended_test = agent_seam_packets::recommended_test_for(selected.seam);
-        // Test-file proximity does not resolve a producer-owned open seam.
-        // Keep its recommendation and existing confidence/repair limitations.
-        if !selected.seam.class.is_headline_eligible()
-            && changed_test_paths
-                .iter()
-                .any(|path| path == &normalize_path_text(Path::new(&recommended_test.file)))
-        {
-            suppressed.push(suppressed_json(
-                selected,
-                "nearby_test_changed",
-                "A nearby recommended test file changed in this pull request.",
-            ));
-            continue;
-        }
-
-        match placement_for(selected, working_set) {
-            Some(placement) if comments.len() < DEFAULT_REVIEW_MAX_INLINE_COMMENTS => {
-                let mut comment = recommendation;
+        match cards.card_for(selected) {
+            ReviewCard::Suppressed(row) => suppressed.push(row),
+            ReviewCard::NavigationOnly(item) => summary_only.push(item),
+            ReviewCard::Placed(mut comment, Some(placement))
+                if comments.len() < DEFAULT_REVIEW_MAX_INLINE_COMMENTS =>
+            {
                 comment["placement"] = placement_json(&placement);
                 comments.push(comment);
             }
-            Some(placement) => {
-                let mut item = recommendation;
-                item["placement"] = placement_json(&placement);
-                item["summary_reason"] = json!(SUMMARY_REASON_INLINE_CAP_REACHED);
-                summary_only.push(item);
-            }
-            None => {
-                let mut item = recommendation;
-                item["placement"] = Value::Null;
-                item["summary_reason"] = json!(SUMMARY_REASON_NO_SAFE_PLACEMENT);
-                summary_only.push(item);
+            ReviewCard::Placed(item, placement) => {
+                summary_only.push(summary_item(item, placement.as_ref()));
             }
         }
     }
 
-    if actionable.len() > DEFAULT_REVIEW_MAX_SUMMARY_ITEMS {
-        for selected in actionable.iter().skip(DEFAULT_REVIEW_MAX_SUMMARY_ITEMS) {
-            suppressed.push(suppressed_json(
-                selected,
-                "summary_cap",
-                "The PR guidance summary item cap was reached.",
-            ));
-        }
+    // #21204: a changed seam past the cap keeps its full card, so the gate
+    // judges it exactly as it judges a `summary_only` item. The card stays in
+    // `suppressed`: no comment or summary slot is spent on it.
+    let mut cap_itemized = 0usize;
+    for selected in actionable
+        .iter()
+        .skip(DEFAULT_REVIEW_MAX_SUMMARY_ITEMS)
+        .chain(&cut)
+    {
+        let mut item = match cards.card_for(selected) {
+            ReviewCard::Suppressed(row) => {
+                suppressed.push(row);
+                continue;
+            }
+            ReviewCard::NavigationOnly(item) => item,
+            ReviewCard::Placed(item, placement) => summary_item(item, placement.as_ref()),
+        };
+        item["reason"] = json!("summary_cap");
+        item["message"] = json!("The PR guidance summary item cap was reached.");
+        suppressed.push(item);
+        cap_itemized += 1;
     }
     // Changed-scope gap seams withheld as static limitations are itemized,
     // not dropped: `ripr check` can still list them, and the gate reads this
@@ -299,6 +278,14 @@ pub(crate) fn render_review_comments_json_for_subject(
     // Always emitted (0 when none) so a consumer can tell "nothing omitted"
     // from a producer that predates the disclosure.
     scope_json["cap_omitted_seams"] = json!(selection.omitted_by_cap);
+    // #21204: how many of them `suppressed` itemizes with a full card, and
+    // how many it does not (outside the changed code, so they cannot be
+    // placed on it, or listed under another suppression reason).
+    if selection.omitted_by_cap > 0 {
+        let itemized = cap_itemized.min(selection.omitted_by_cap);
+        scope_json["cap_omitted_seams_itemized"] = json!(itemized);
+        scope_json["cap_omitted_seams_not_itemized"] = json!(selection.omitted_by_cap - itemized);
+    }
     // #17806: whether the cap can have dropped a seam on a changed line.
     // Emitted only with a nonzero cap so other documents stay byte-stable.
     if selection.omitted_by_cap > 0 {
@@ -394,6 +381,83 @@ pub(crate) fn render_review_comments_json_for_subject(
     }
 
     super::json::render_pretty(&value, "review comments")
+}
+
+/// What one selected seam becomes in the guidance document.
+enum ReviewCard {
+    /// Listed in `suppressed` under its own reason; no card.
+    Suppressed(Value),
+    /// A summary-only card whose test target is another language: no placement.
+    NavigationOnly(Value),
+    /// A card and the changed line it can be placed on, if any.
+    Placed(Value, Option<ReviewPlacement>),
+}
+
+fn summary_item(mut item: Value, placement: Option<&ReviewPlacement>) -> Value {
+    match placement {
+        Some(placement) => {
+            item["placement"] = placement_json(placement);
+            item["summary_reason"] = json!(SUMMARY_REASON_INLINE_CAP_REACHED);
+        }
+        None => {
+            item["placement"] = Value::Null;
+            item["summary_reason"] = json!(SUMMARY_REASON_NO_SAFE_PLACEMENT);
+        }
+    }
+    item
+}
+
+/// What every card of one render reads, so a seam past the cap (#21204) is
+/// built exactly like a listed one.
+struct ReviewCardSource<'a> {
+    context: &'a ReviewCommentsRenderContext<'a>,
+    working_set: &'a AgentBriefResolvedWorkingSet,
+    causal_projection: Option<&'a CausalDeltaArtifact>,
+    test_changes: Option<&'a crate::analysis::DiffTestChanges>,
+    changed_test_paths: &'a [String],
+}
+
+impl ReviewCardSource<'_> {
+    fn card_for(&self, selected: &AgentBriefSelectedSeam<'_>) -> ReviewCard {
+        let mut recommendation = review_recommendation_json(
+            self.context.root,
+            self.context.base,
+            self.context.mode,
+            self.context.config,
+            selected,
+            self.causal_projection,
+        );
+        // Per-card evidence that this PR changed a test reaching the owner.
+        // The gate reads this, never the PR-wide `unchanged_tests` flag, to
+        // keep a candidate advisory (#13893). Omitted when none qualifies;
+        // the gate treats a missing field as "no waiver".
+        let reaching = changed_reaching_tests(self.context.root, selected.seam, self.test_changes);
+        if !reaching.is_empty() {
+            recommendation["changed_reaching_tests"] = json!(reaching);
+        }
+        if cross_language_test_target_unresolved(selected.seam) {
+            let mut item = recommendation;
+            item["placement"] = Value::Null;
+            item["summary_reason"] = json!(SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE);
+            return ReviewCard::NavigationOnly(item);
+        }
+        let recommended_test = agent_seam_packets::recommended_test_for(selected.seam);
+        // Test-file proximity does not resolve a producer-owned open seam.
+        // Keep its recommendation and existing confidence/repair limitations.
+        if !selected.seam.class.is_headline_eligible()
+            && self
+                .changed_test_paths
+                .iter()
+                .any(|path| path == &normalize_path_text(Path::new(&recommended_test.file)))
+        {
+            return ReviewCard::Suppressed(suppressed_json(
+                selected,
+                "nearby_test_changed",
+                "A nearby recommended test file changed in this pull request.",
+            ));
+        }
+        ReviewCard::Placed(recommendation, placement_for(selected, self.working_set))
+    }
 }
 
 /// Render free-text selection warnings as schema-conformant warning objects.

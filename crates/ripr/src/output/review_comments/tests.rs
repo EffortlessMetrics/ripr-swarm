@@ -386,6 +386,7 @@ fn selection<'a>(seams: &'a [ClassifiedSeam]) -> AgentBriefSelection<'a> {
                 },
             })
             .collect(),
+        cut_scoped_seams: Vec::new(),
         warnings: Vec::new(),
         omitted_by_cap: 0,
         omitted_by_policy: 0,
@@ -1371,6 +1372,7 @@ fn review_comments_suppresses_repo_actionable_fallback() -> Result<(), String> {
                 evidence: "no working-set seam matched".to_string(),
             },
         }],
+        cut_scoped_seams: Vec::new(),
         warnings: Vec::new(),
         omitted_by_cap: 0,
         omitted_by_policy: 0,
@@ -3040,6 +3042,7 @@ fn review_comments_pr_guidance_fixtures_pin_required_cases() -> Result<(), Strin
         default: 10,
         hard_cap: 10,
         top_seams: Vec::new(),
+        cut_scoped_seams: Vec::new(),
         warnings: vec![format!(
             "seam {} at src/pricing.rs:88 is configured off for weakly_gripped seams and is not included in agent brief results",
             exact_seams[0].seam.id().as_str()
@@ -3078,6 +3081,7 @@ fn review_comments_scope_discloses_strongly_gripped_policy_omissions() -> Result
         default: 10,
         hard_cap: 10,
         top_seams: Vec::new(),
+        cut_scoped_seams: Vec::new(),
         warnings: Vec::new(),
         omitted_by_cap: 0,
         omitted_by_policy,
@@ -3135,6 +3139,7 @@ fn review_comments_scope_lists_functions_with_unresolved_omissions() -> Result<(
             default: 10,
             hard_cap: 10,
             top_seams: Vec::new(),
+            cut_scoped_seams: Vec::new(),
             warnings: Vec::new(),
             omitted_by_cap: 0,
             omitted_by_policy: count,

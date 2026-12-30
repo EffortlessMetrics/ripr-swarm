@@ -1921,7 +1921,8 @@ fn first_suppressed_item(pr_guidance: Option<&Value>) -> Option<&Value> {
     pr_guidance
         .and_then(|value| value.get("suppressed"))
         .and_then(Value::as_array)
-        .and_then(|items| items.first())
+        // A seam past the review cap was not suppressed (#21204).
+        .and_then(|items| items.iter().find(|item| item["reason"] != "summary_cap"))
 }
 
 fn first_item_with_bucket<'a>(report: &'a Value, buckets: &[&str]) -> Option<&'a Value> {

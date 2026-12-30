@@ -292,6 +292,12 @@ pub(crate) struct AgentBriefSelection<'a> {
     pub(crate) default: usize,
     pub(crate) hard_cap: usize,
     pub(crate) top_seams: Vec<AgentBriefSelectedSeam<'a>>,
+    /// The seams on a changed line or in a changed function that the cap cut
+    /// from `top_seams`, in rank order (#21204). PR guidance itemizes them so
+    /// the gate judges each one; the brief and pilot show only `top_seams`.
+    /// Cut seams outside the changed code are only counted in
+    /// `omitted_by_cap`: none of them can be placed on the change.
+    pub(crate) cut_scoped_seams: Vec<AgentBriefSelectedSeam<'a>>,
     pub(crate) warnings: Vec<String>,
     /// Visible seams dropped by the brief cap. Absence of such a seam from
     /// the rendered guidance is not evidence that it was resolved (#9301).
@@ -595,7 +601,13 @@ pub(crate) fn select_agent_brief_seams<'a>(
             "{omitted_by_cap} additional visible seams were omitted by the brief cap"
         ));
     }
-    direct.candidates.truncate(max_seams);
+    let changed_scope = AgentBriefChangedScope::new(working_set);
+    let cut_scoped_seams = direct
+        .candidates
+        .split_off(max_seams.min(direct.candidates.len()))
+        .into_iter()
+        .filter(|candidate| changed_scope.contains(&candidate.seam.seam))
+        .collect();
 
     let returned = direct.candidates.len();
     AgentBriefSelection {
@@ -604,6 +616,7 @@ pub(crate) fn select_agent_brief_seams<'a>(
         default: DEFAULT_AGENT_BRIEF_MAX_SEAMS,
         hard_cap: AGENT_BRIEF_HARD_MAX_SEAMS,
         top_seams: direct.candidates,
+        cut_scoped_seams,
         warnings,
         omitted_by_cap,
         omitted_by_policy: direct.omitted_by_policy,

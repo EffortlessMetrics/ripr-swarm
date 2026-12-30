@@ -2358,6 +2358,7 @@ fn brief_names_a_head_only_arm_seam_result() -> Result<(), String> {
                 )
             })
             .collect(),
+        cut_scoped_seams: Vec::new(),
         warnings: Vec::new(),
         omitted_by_cap: 0,
         omitted_by_policy: 0,
