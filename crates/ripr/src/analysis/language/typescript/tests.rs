@@ -21058,6 +21058,22 @@ fn changed_with_lines(path: &str, lines: &[(usize, &str)]) -> ChangedFile {
     }
 }
 
+const OLD_TIER_LINE: &str = "  if (1000 < points) {";
+
+/// A comparison edit needs both headers. Treating only the opening line of
+/// a block as an insertion leaves an unmatched closing brace on the old side.
+fn replaced_line(path: &str, before: &str, (line, after): (usize, &str)) -> ChangedFile {
+    let mut change = changed_with_lines(path, &[(line, after)]);
+    change
+        .removed_lines
+        .push(crate::analysis::diff::ChangedLine {
+            line,
+            text: before.to_owned(),
+            new_side_line: line,
+        });
+    change
+}
+
 /// Shared runner: analyze a fixture whose changed line sits inside an
 /// unsupported owner shape and require the typed
 /// `typescript_owner_extraction_partial` limitation naming the shape.
@@ -23049,6 +23065,7 @@ mod throws_payload_form_tests;
 mod tool_config_tests;
 mod type_check_files_tests;
 mod typed_loose_equality_tests;
+mod ubq_runner_tests;
 mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;
 mod unnamed_default_export_tests;
