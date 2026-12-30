@@ -130,6 +130,8 @@ pub(super) fn global<'a>(name: &str) -> Option<Val<'a>> {
         "Math" => Val::Host("Math"),
         "Object" => Val::Host("Object"),
         "Array" => Val::Host("Array"),
+        "Set" => Val::Host("Set"),
+        "Map" => Val::Host("Map"),
         "vi" | "jest" => Val::Host("vi"),
         "String" => native("String"),
         "Number" => native("Number"),
@@ -154,6 +156,11 @@ impl<'a> Machine<'a> {
                 "length" => Ok(Val::Num(values.borrow().len() as f64)),
                 _ if ARRAY_METHODS.contains(&name) => Ok(method()),
                 _ => unknown("array member"),
+            },
+            Val::Keyed(held) => match name {
+                "size" => Ok(Val::Num(held.entries.borrow().len() as f64)),
+                _ if held.has_method(name) => Ok(method()),
+                _ => unknown("collection member"),
             },
             Val::Obj(held) => match held.get(name) {
                 Some(value) => Ok(value),
@@ -327,6 +334,10 @@ impl<'a> Machine<'a> {
                 let values = Rc::clone(values);
                 self.array_method(&values, name, arguments)
             }
+            Val::Keyed(held) => {
+                let held = Rc::clone(held);
+                self.keyed_method(&held, name, arguments)
+            }
             Val::Node(path) => {
                 let Some(Val::Str(argument)) = arguments.first() else {
                     return unknown("element method argument");
@@ -428,6 +439,9 @@ impl<'a> Machine<'a> {
             ("vi", body) if name == "fn" => Ok(self.new_mock(body)),
             ("Array", Some(Val::Arr(values))) if name == "from" && arguments.len() == 1 => {
                 Ok(list(values.borrow().clone()))
+            }
+            ("Array", Some(Val::Keyed(held))) if name == "from" && arguments.len() == 1 => {
+                Ok(list(held.items()))
             }
             ("Array", Some(value)) if name == "isArray" => {
                 Ok(Val::Bool(matches!(value, Val::Arr(_))))
@@ -536,6 +550,9 @@ impl<'a> Machine<'a> {
         name: &str,
         arguments: Vec<Val<'a>>,
     ) -> Run<Val<'a>> {
+        if matches!(name, "push" | "reverse" | "sort") {
+            self.may_change(&Val::Arr(Rc::clone(held)))?;
+        }
         let values = held.borrow().clone();
         let first = arguments.first().cloned();
         let each = |machine: &mut Self, index: usize, value: &Val<'a>| match &first {

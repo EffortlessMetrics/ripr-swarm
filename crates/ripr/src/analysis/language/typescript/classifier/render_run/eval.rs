@@ -71,8 +71,11 @@ impl<'a> Machine<'a> {
                         },
                     }
                 }
-                list(values)
+                let made = list(values);
+                self.note_made_once(&made);
+                made
             }
+            Expression::NewExpression(made) => self.new_collection(made, scope)?,
             Expression::ObjectExpression(literal) => {
                 let built = Object {
                     fields: RefCell::new(Vec::new()),
@@ -146,7 +149,7 @@ impl<'a> Machine<'a> {
                         Val::Num(_) => "number",
                         Val::Str(_) => "string",
                         Val::Fun(_) => "function",
-                        Val::Null | Val::Arr(_) | Val::Obj(_) => "object",
+                        Val::Null | Val::Arr(_) | Val::Obj(_) | Val::Keyed(_) => "object",
                         _ => return unknown("typeof"),
                     }),
                     _ => return unknown("unary operator"),
@@ -228,6 +231,7 @@ impl<'a> Machine<'a> {
     fn items(&mut self, expression: &'a Expression<'a>, scope: &Scope<'a>) -> Run<Vec<Val<'a>>> {
         match self.eval(expression, scope)? {
             Val::Arr(values) => Ok(values.borrow().clone()),
+            Val::Keyed(held) => Ok(held.items()),
             _ => unknown("spread of a non-array"),
         }
     }

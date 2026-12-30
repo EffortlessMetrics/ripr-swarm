@@ -683,3 +683,71 @@ fn context_wrappers_and_number_matchers_are_read() {
         Err("render options")
     );
 }
+
+/// Each expression of `C` and the text React renders for it.
+#[test]
+fn sets_and_maps_hold_what_javascript_holds() {
+    for (made, shown) in [
+        ("new Set([1, 1, 2]).size", "2"),
+        ("[...new Set(['b', 'a', 'b'])].join('-')", "b-a"),
+        ("Array.from(new Set([3, 1])).join('-')", "3-1"),
+        ("String(new Set([NaN]).has(NaN))", "true"),
+        ("String(new Set([0]).has(-0))", "true"),
+        ("String(new Set().add('x').has('x'))", "true"),
+        ("String(new Set(['x']).delete('y'))", "false"),
+        ("new Map([['a', 1], ['b', 2], ['a', 3]]).get('a')", "3"),
+        (
+            "[...new Map([['a', 1], ['b', 2], ['a', 3]])].map(([k, v]) => k + v).join()",
+            "a3,b2",
+        ),
+        ("new Map().set('k', 'v').get('k')", "v"),
+        ("String(new Map([['a', 1]]).get('b'))", "undefined"),
+        ("typeof new Map()", "object"),
+    ] {
+        let component = format!("export function C() {{\n  return <i>{{{made}}}</i>;\n}}");
+        let body = |text: &str| {
+            format!(
+                "const {{ container }} = render(<C />);\nexpect(container.textContent).toBe('{text}');"
+            )
+        };
+        assert_eq!(run(&component, &body(shown)), Ok(true), "{made}");
+        assert_eq!(run(&component, &body("?")), Ok(false), "{made}");
+    }
+    for (made, stop) in [
+        ("new WeakMap().size", "unresolved name"),
+        ("new Date(0).getTime()", "unresolved name"),
+        ("new Set('aab').size", "entries of a collection"),
+        ("[...new Set([1]).values()].length", "collection member"),
+        ("new Set([1]).length", "collection member"),
+    ] {
+        let component = format!("export function C() {{\n  return <i>{{{made}}}</i>;\n}}");
+        let result = run(&component, "render(<C />);\nexpect(1).toBe(1);");
+        assert_eq!(result, Err(stop), "{made}");
+    }
+}
+
+/// `log` lives as long as the file, so the second test finds what the first
+/// one left there.
+#[test]
+fn a_list_shared_with_an_earlier_test_stops_the_run() {
+    for (made, add, count) in [
+        ("new Set<string>()", "add", "size"),
+        ("[] as string[]", "push", "length"),
+    ] {
+        let component = format!(
+            "export const log = {made};\nexport function C({{ name }}: {{ name: string }}) {{\n  log.{add}(name);\n  return <i>{{log.{count}}}</i>;\n}}"
+        );
+        let test = "it('works', () => {\n  const { container } = render(<C name=\"a\" />);\n  expect(container.textContent).toBe('1');\n});\n";
+        let alone = format!("{HEAD}{test}");
+        let line = HEAD.lines().count() + 1;
+        assert_eq!(run_file(&component, &alone, line), Ok(true), "{made}");
+        let after = format!("{alone}it('earlier no more', () => {{}});\n");
+        assert_eq!(run_file(&component, &after, line), Ok(true), "{made}");
+        let second = format!("{HEAD}it('earlier', () => {{ render(<C name=\"b\" />); }});\n{test}");
+        assert_eq!(
+            run_file(&component, &second, line + 1),
+            Err("list or collection shared with another test"),
+            "{made}"
+        );
+    }
+}

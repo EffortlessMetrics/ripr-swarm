@@ -12,6 +12,7 @@ mod eval;
 mod events;
 mod files;
 mod hooks;
+mod keyed;
 mod library;
 mod names;
 mod react;
@@ -66,7 +67,7 @@ pub(crate) struct RenderOutcome {
 pub(crate) fn outcomes(
     root: &Path,
     component: &Path,
-    (line, old_text, new_text): (usize, &str, &str),
+    old: OldSide<'_>,
     tests: &[&TypeScriptTest],
     aliases: Option<&TsAliasMap>,
 ) -> Option<Vec<Option<RenderOutcome>>> {
@@ -76,7 +77,7 @@ pub(crate) fn outcomes(
     let after = read_run_source(root, component)?;
     let before = RunSource {
         file: after.file.clone(),
-        source: with_line(&after.source, line, new_text, old_text)?,
+        source: old.source(&after.source)?,
     };
     let mut project = Project::default();
     for file in tests.iter().flat_map(|test| test.mocks_in_file.iter()) {
@@ -146,6 +147,33 @@ fn read_run_source(root: &Path, file: &Path) -> Option<RunSource> {
         file: file.to_path_buf(),
         source,
     })
+}
+
+/// What the changed file was before the edit.
+#[derive(Clone, Copy)]
+pub(crate) enum OldSide<'a> {
+    /// Line `line` read `old` and reads `new` now.
+    Line {
+        line: usize,
+        old: &'a str,
+        new: &'a str,
+    },
+    /// The whole file, for an edit that only adds or only deletes one line.
+    File { old: &'a str, new: &'a str },
+}
+
+impl OldSide<'_> {
+    /// The old source; `None` when `source`, the file on disk, is not the new
+    /// side of the edit.
+    fn source(self, source: &str) -> Option<String> {
+        match self {
+            Self::Line { line, old, new } => with_line(source, line, new, old),
+            Self::File { old, new } => {
+                let normalize = super::super::bounded_read::normalize_crlf;
+                (normalize(new.to_string()) == source).then(|| normalize(old.to_string()))
+            }
+        }
+    }
 }
 
 /// `source` with line `line` put back to `old_text`; `None` when the line on
@@ -226,6 +254,10 @@ struct Machine<'a> {
     /// The next call is the test callback, which may be `async`.
     entering_test: bool,
     in_test: bool,
+    /// Another test of the file runs before this one.
+    follows_a_test: bool,
+    /// Lists and collections the file makes once, for all its tests.
+    made_once: Vec<Val<'a>>,
     /// Inside `act`, whose renders wait until it ends.
     in_act: bool,
     /// React is running a handler or an effect, whose updates it renders.
@@ -280,6 +312,8 @@ fn run_test(
             depth: 0,
             entering_test: false,
             in_test: false,
+            follows_a_test: false,
+            made_once: Vec::new(),
             in_act: false,
             handling: false,
             rendering: false,
@@ -543,7 +577,9 @@ impl<'a> Machine<'a> {
                         }
                         // Its body runs before any test does.
                         Some("describe") if !quiet_suite(call) => return unknown("suite call"),
-                        Some("it" | "test" | "describe" | "afterEach" | "afterAll") => {}
+                        Some("it" | "test" | "describe" | "afterEach" | "afterAll") => {
+                            self.follows_a_test |= call.span.start < at;
+                        }
                         None if top && is_module_mock(call) => {}
                         _ => {
                             // `it.each(..)(..)` and the like: another test.
@@ -555,6 +591,7 @@ impl<'a> Machine<'a> {
                             {
                                 return unknown("suite call");
                             }
+                            self.follows_a_test |= call.span.start < at;
                         }
                     }
                 }

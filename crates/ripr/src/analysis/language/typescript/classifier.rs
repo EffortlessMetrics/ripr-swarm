@@ -13644,17 +13644,29 @@ fn classify_resolved_owner_once(
     ));
     // RIPR-SPEC-0471: what each related test sees of a component before and
     // after the change.
-    let render_reading = if context.single_line_replacement {
+    let old_side = if context.single_line_replacement {
+        old_line_text.map(|old| render_run::OldSide::Line {
+            line,
+            old,
+            new: line_text,
+        })
+    } else {
+        // #20694: one added or one deleted line and nothing else.
+        context
+            .versions
+            .as_ref()
+            .and_then(super::result_reach::Versions::one_line_apart)
+            .map(|(old, new)| render_run::OldSide::File { old, new })
+    };
+    let render_reading = old_side.and_then(|old_side| {
         ts_render_reading(
             workspace_root,
             owner,
-            (line, old_line_text, line_text),
+            old_side,
             related_candidates,
             alias_map,
         )
-    } else {
-        None
-    };
+    });
     if let Some(TsRenderReading::Seen(test, assertion)) = &render_reading {
         pin_facts.credit(&test.file, assertion);
     }
@@ -18503,7 +18515,7 @@ fn ts_render_seen_summary(
 fn ts_render_reading<'a>(
     workspace_root: Option<&Path>,
     owner: &TypeScriptOwner,
-    (line, old_line_text, line_text): (usize, Option<&str>, &str),
+    old_side: render_run::OldSide<'_>,
     candidates: &[TypeScriptRelatedCandidate<'a>],
     aliases: Option<&TsAliasMap>,
 ) -> Option<TsRenderReading<'a>> {
@@ -18517,7 +18529,7 @@ fn ts_render_reading<'a>(
     let outcomes = render_run::outcomes(
         workspace_root?,
         &owner.file,
-        (line, old_line_text?, line_text),
+        old_side,
         &tests,
         aliases,
     )?;

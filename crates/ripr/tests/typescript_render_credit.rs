@@ -266,3 +266,106 @@ fn a_mocked_hook_and_the_files_of_the_project_are_followed() -> Result<(), Strin
     assert_ne!(cart_class(1, "one")?, "exposed");
     Ok(())
 }
+
+/// #20694: the edit marked `-` (deleted) or `+` (added) is all that changed.
+fn one_line_class(marked: &str, body: &str) -> Result<String, String> {
+    let lines: Vec<&str> = marked.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with(['-', '+']))
+        .ok_or("no marked line")?;
+    let added = lines[at].starts_with('+');
+    let mut now: Vec<&str> = lines.clone();
+    if added {
+        now[at] = &lines[at][1..];
+    } else {
+        now.remove(at);
+    }
+    let (old, new) = (3 - usize::from(added), 2 + usize::from(added));
+    let hunk = format!(
+        "@@ -{at},{old} +{at},{new} @@\n {}\n{}\n {}\n",
+        lines[at - 1],
+        lines[at],
+        lines[at + 1]
+    );
+    let test = format!(
+        "import {{ render, renderHook, screen }} from \"@testing-library/react\";\nimport {{ expect, test }} from \"vitest\";\nimport {{ X }} from \"./X\";\nimport {{ store }} from \"./store\";\ntest(\"works\", () => {{\n{body}\n}});\n"
+    );
+    let report = check(
+        &[
+            ("src/store.ts", "export const store = new Set<string>();\n"),
+            ("src/X.test.tsx", &test),
+        ],
+        "src/X.tsx",
+        &format!("{}\n", now.join("\n")),
+        &hunk,
+    )?;
+    match report["findings"].as_array().map(Vec::as_slice) {
+        Some([finding]) => Ok(finding["classification"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()),
+        _ => Err(format!("expected one finding: {report}")),
+    }
+}
+
+const CLEANUP: &str = "import { useEffect } from \"react\";
+import { store } from \"./store\";
+export function X(name: string) {
+  useEffect(() => {
+    store.add(name);
+    return () => {
+-      store.delete(name);
+    };
+  }, [name]);
+  return { items: [name] };
+}";
+const GUARD: &str = "export function X({ n }: { n: number }) {
+-  if (n < 0) return null;
+  return <b>{n}</b>;
+}";
+const DISABLED: &str = "export function X({ n }: { n: number }) {
+  return (
+    <button
++      disabled={n > 3}
+    >
+      {n}
+    </button>
+  );
+}";
+
+/// Vitest runs each test on both versions: the first one of a pair fails on
+/// one of them, the second passes on both.
+#[test]
+fn one_added_or_deleted_line_is_read_on_both_versions() -> Result<(), String> {
+    for (marked, seen, missed) in [
+        (
+            CLEANUP.to_string(),
+            "  const { unmount } = renderHook(() => X(\"a\"));\n  unmount();\n  expect(store.has(\"a\")).toBe(false);",
+            "  const { result } = renderHook(() => X(\"a\"));\n  expect(result.current.items).toEqual([\"a\"]);",
+        ),
+        (
+            GUARD.to_string(),
+            "  const { container } = render(<X n={-1} />);\n  expect(container.innerHTML).toBe(\"\");",
+            "  render(<X n={3} />);\n  expect(screen.getByText(\"3\").textContent).toBe(\"3\");",
+        ),
+        (
+            GUARD.replace("\n-", "\n+"),
+            "  const { container } = render(<X n={-1} />);\n  expect(container.innerHTML).toBe(\"\");",
+            "  render(<X n={3} />);\n  expect(screen.getByText(\"3\").textContent).toBe(\"3\");",
+        ),
+        (
+            DISABLED.to_string(),
+            "  render(<X n={4} />);\n  expect(screen.getByRole(\"button\")).toBeDisabled();",
+            "  render(<X n={2} />);\n  expect(screen.getByRole(\"button\")).not.toBeDisabled();",
+        ),
+    ] {
+        assert_eq!(one_line_class(&marked, seen)?, "exposed", "{marked}");
+        assert_eq!(
+            one_line_class(&marked, missed)?,
+            "weakly_exposed",
+            "{marked}"
+        );
+    }
+    Ok(())
+}

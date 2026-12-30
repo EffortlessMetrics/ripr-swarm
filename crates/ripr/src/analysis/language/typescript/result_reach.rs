@@ -40,6 +40,29 @@ impl Versions {
     pub(crate) fn new(old: Arc<str>, new: Arc<str>) -> Self {
         Self { old, new }
     }
+
+    /// Both sources, when one line more or one line less is all that sets the
+    /// versions apart.
+    pub(crate) fn one_line_apart(&self) -> Option<(&str, &str)> {
+        let (old, new) = (self.old.split('\n').count(), self.new.split('\n').count());
+        let (shorter, longer) = if old + 1 == new {
+            (&self.old, &self.new)
+        } else if new + 1 == old {
+            (&self.new, &self.old)
+        } else {
+            return None;
+        };
+        let same = shorter
+            .split('\n')
+            .zip(longer.split('\n'))
+            .take_while(|(left, right)| left == right)
+            .count();
+        shorter
+            .split('\n')
+            .skip(same)
+            .eq(longer.split('\n').skip(same + 1))
+            .then_some((&*self.old, &*self.new))
+    }
 }
 
 /// The changed line under classification.

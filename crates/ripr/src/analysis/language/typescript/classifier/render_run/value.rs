@@ -45,6 +45,8 @@ pub(super) enum Val<'a> {
     Arr(Rc<RefCell<Vec<Val<'a>>>>),
     Obj(Rc<Object<'a>>),
     Fun(Rc<Fun<'a>>),
+    /// A `Set` or a `Map`.
+    Keyed(Rc<super::keyed::Keyed<'a>>),
     Element(Rc<Element<'a>>),
     /// A page element, named by its position in the rendered tree.
     Node(Rc<str>),
@@ -220,6 +222,7 @@ impl<'a> Val<'a> {
             (Self::Str(a), Self::Str(b)) | (Self::Node(a), Self::Node(b)) => a == b,
             (Self::Arr(a), Self::Arr(b)) => Rc::ptr_eq(a, b),
             (Self::Obj(a), Self::Obj(b)) => Rc::ptr_eq(a, b),
+            (Self::Keyed(a), Self::Keyed(b)) => Rc::ptr_eq(a, b),
             (Self::Fun(a), Self::Fun(b)) => match (a.as_ref(), b.as_ref()) {
                 (Fun::Native(a), Fun::Native(b)) => a == b,
                 (
@@ -315,6 +318,7 @@ impl<'a> Val<'a> {
             | (_, Self::Element(_) | Self::Node(_) | Self::Regex(_) | Self::Host(_)) => {
                 unknown("equality of page elements")
             }
+            (Self::Keyed(_), _) | (_, Self::Keyed(_)) => unknown("equality of a collection"),
             _ => Ok(self.same(other)),
         }
     }
