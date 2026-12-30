@@ -294,16 +294,26 @@ fn a_deref_wildcard_arm_is_credited_only_by_an_input_that_reaches_it() -> Result
     expect_not_exposed(&classes_const, "f(&Beta) with a constant not reaching `_`")
 }
 
-/// An argument that is not exactly `&<expr>` is unreadable: a local, a
-/// reference variable, `&&x`, `&mut x`. None of them may read `exposed` on
-/// a token coincidence (#19663).
+/// An argument that is neither `&<expr>` nor a plain local that holds one is
+/// unreadable: a rebound or mutable local, `&&x`, `&mut x`. None of them may
+/// read `exposed` on a token coincidence (#19663).
 #[test]
 fn a_deref_scrutinee_does_not_read_an_argument_that_is_not_a_borrow_expression()
 -> Result<(), String> {
     let owner = deref_owner();
+    // #21775: a plain local reads as its initializer, so these pass `&Beta`.
     for (setup, argument) in [
         ("let k = Kind::Beta;", "&k"),
         ("let k = Kind::Beta; let r = &k;", "r"),
+    ] {
+        let body = format!("{setup} assert_eq!(f({argument}), 7);");
+        let classes = arm_classes(&owner, "", &body)?;
+        expect_exposed(&classes, &format!("{setup} f({argument}) on `match *k`"))?;
+    }
+    for (setup, argument) in [
+        ("let k = Kind::Alpha;", "&k"),
+        ("let k = Kind::Alpha; let k = Kind::Beta;", "&k"),
+        ("let mut k = Kind::Beta; k = Kind::Alpha;", "&k"),
         ("", "&&Kind::Beta"),
         ("", "&mut Kind::Beta"),
     ] {
