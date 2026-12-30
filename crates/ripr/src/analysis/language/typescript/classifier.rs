@@ -4679,9 +4679,12 @@ fn ts_added_fallback_change(
     new_line: &str,
     owner: &TypeScriptOwner,
 ) -> Option<TsInputClassChange> {
-    // #20455: `if (!freezeShallow(obj) || !deep) return obj` dropping `|| !deep`
-    // is a boolean disjunct, not a value fallback such as `kv[1] || ''`.
-    if ts_dropped_boolean_operand(old_line, new_line).is_some() {
+    // #20455: an early-return `if` guard that only adds or drops a `&&` / `||`
+    // operand is a boolean disjunct, not a value fallback such as `kv[1] || ''`.
+    if ts_dropped_boolean_operand(old_line, new_line).is_some()
+        && (super::probe_shape::typescript_if_condition(old_line).is_some()
+            || super::probe_shape::typescript_if_condition(new_line).is_some())
+    {
         return None;
     }
     // An arrow owner's text starts at the arrow, so its first line up to the
