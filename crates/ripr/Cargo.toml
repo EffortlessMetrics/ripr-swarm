@@ -661,6 +661,7 @@ test = [
   { name = "typescript_spy_other_method", path = "tests/typescript_spy_other_method.rs", test = false },
   { name = "typescript_structural_sibling_oracle", path = "tests/typescript_structural_sibling_oracle.rs", test = false },
   { name = "typescript_subpath_imports", path = "tests/typescript_subpath_imports.rs", test = false },
+  { name = "typescript_tested_caller_more_rules", path = "tests/typescript_tested_caller_more_rules.rs", test = false },
   { name = "typescript_testing_modules", path = "tests/typescript_testing_modules.rs", test = false },
   { name = "typescript_throw_snapshot_boundary", path = "tests/typescript_throw_snapshot_boundary.rs", test = false },
   { name = "typescript_truncated_discovery", path = "tests/typescript_truncated_discovery.rs", test = false },

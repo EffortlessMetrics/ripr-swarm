@@ -178,6 +178,8 @@ mod typescript_spy_other_method;
 mod typescript_structural_sibling_oracle;
 #[path = "typescript_subpath_imports.rs"]
 mod typescript_subpath_imports;
+#[path = "typescript_tested_caller_more_rules.rs"]
+mod typescript_tested_caller_more_rules;
 #[path = "typescript_testing_modules.rs"]
 mod typescript_testing_modules;
 #[path = "typescript_throw_snapshot_boundary.rs"]
