@@ -40,6 +40,7 @@ fn otherwise_beside(
         file,
         source,
         owner,
+        &tests,
         Some(&names).filter(|names| !names.is_empty()),
         &Modules::of(&sources),
         raises_are_read,
