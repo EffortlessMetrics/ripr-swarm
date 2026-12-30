@@ -29,7 +29,9 @@ pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_sour
 pub(crate) use unchanged_lines::unchanged_lines;
 pub mod records;
 
-pub(crate) use every_section::{every_changed_file, has_a_rust_binary_patch};
+pub(crate) use every_section::{
+    every_changed_file, has_a_rust_binary_patch, rust_source_hidden_by_deleted_or_binary,
+};
 pub(crate) use load::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use load::bare_repository_message;
@@ -58,7 +60,7 @@ pub use load::{
     probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_default_base_commit,
     resolve_effective_base, working_tree_has_tracked_changes,
 };
-pub(crate) use parse::{ParsedDiff, parse_unified_diff_with_metadata};
+pub(crate) use parse::{ParsedDiff, parse_unified_diff_with_metadata, stated_old_paths};
 
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) use model::lines_look_alike;

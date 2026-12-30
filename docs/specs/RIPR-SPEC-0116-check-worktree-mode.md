@@ -344,6 +344,16 @@ worktree diff until staged or supplied through an explicit diff, and the LSP
 workspace-status limits note names that boundary so zero findings cannot imply
 that untracked source was analyzed.
 
+A refresh lists all untracked files only for an empty scope. For any scope it
+also asks Git about the documents open in the editor (#20388), in one literal
+`git ls-files --others --exclude-standard` read that names only those files; no
+eligible open document means no read, and more than 64 are asked in groups. A
+document Git returns carries the `ripr-diagnostic-untracked-file` marker and
+hover with its `git add -N` command. Tests in it can still count as evidence
+for tracked changes, and the text says so. A failed read marks nothing, and an
+ignored file is not called untracked. A document opened after the analysis is
+asked about on open, without a new analysis.
+
 ## Non-Goals
 
 - Auto-staging, reading untracked files, or inventing a diff for untracked

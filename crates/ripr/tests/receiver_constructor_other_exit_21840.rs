@@ -36,6 +36,22 @@ const TRY: Owner = Owner {
     foot: "    }\n}\n",
 };
 
+/// #22270: `step` builds the receiver with `Version::new` before calling `next`.
+const STEP_ENTRY: Owner = Owner {
+    head: "impl Version {\n    pub fn next(&self) -> Option<Self> {\n        let b = self.minor.checked_add(1)?;\n",
+    before: "        Some(Version::new(b, 0))\n",
+    after: "        Some(Version::new(self.major, b))\n",
+    foot: "    }\n    pub fn step(&self) -> Option<Self> {\n        Version::new(self.major, self.minor).next()\n    }\n}\n",
+};
+
+/// #22270: `step` builds the receiver with a record literal before calling `next`.
+const STEP_RECORD_ENTRY: Owner = Owner {
+    head: "impl Version {\n    pub fn next(&self) -> Option<Self> {\n        let b = self.minor.checked_add(1)?;\n",
+    before: "        Some(Version::new(b, 0))\n",
+    after: "        Some(Version::new(self.major, b))\n",
+    foot: "    }\n    pub fn step(&self) -> Option<Self> {\n        let v = Version { major: self.major, minor: self.minor };\n        v.next()\n    }\n}\n",
+};
+
 const GUARD: Owner = Owner {
     head: "impl Version {\n    pub fn next(&self) -> Option<Self> {\n        if self.minor > 9 {\n            return None;\n        }\n        let b = self.minor + 1;\n",
     ..TRY
@@ -183,6 +199,12 @@ fn a_constructor_in_the_owner_call_input_does_not_observe_the_tail() -> Result<(
             "let v = Version::new(1, u64::MAX);\n        assert_eq!(v.next(), None);",
             false,
         ),
+        (
+            "step entry",
+            &STEP_ENTRY,
+            "assert_eq!(Version::new(1, u64::MAX).step(), None);",
+            false,
+        ),
     ] {
         let got = classes(owner, test, whole)?;
         if !got
@@ -264,6 +286,11 @@ fn a_test_that_reaches_the_tail_and_pins_it_stays_exposed() -> Result<(), String
             &STRAIGHT,
             "assert_eq!(Version::make(370).norm(), Version::make(370));",
         ),
+        (
+            "step entry reaches tail",
+            &STEP_ENTRY,
+            "assert_eq!(Version::new(1, 2).step(), Some(Version::new(1, 3)));",
+        ),
     ] {
         let got = classes(owner, test, false)?;
         if !got.iter().any(|class| class == "return_value exposed") {
@@ -275,4 +302,26 @@ fn a_test_that_reaches_the_tail_and_pins_it_stays_exposed() -> Result<(), String
     } else {
         Err(format!("expected exposed:\n{}", wrong.join("\n")))
     }
+}
+
+#[test]
+fn step_record_entry_overflow_via_step_is_not_exposed() -> Result<(), String> {
+    let got = classes(
+        &STEP_RECORD_ENTRY,
+        "assert_eq!(Version::new(1, u64::MAX).step(), None);",
+        false,
+    )?;
+    if got.iter().any(|class| class.ends_with(" exposed")) {
+        return Err(format!("expected no exposed, got {got:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn step_record_direct_next_overflow_is_not_exposed() -> Result<(), String> {
+    let got = classes(&STEP_RECORD_ENTRY, MAX, false)?;
+    if got.iter().any(|class| class.ends_with(" exposed")) {
+        return Err(format!("expected no exposed, got {got:?}"));
+    }
+    Ok(())
 }

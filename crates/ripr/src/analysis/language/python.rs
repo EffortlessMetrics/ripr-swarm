@@ -523,6 +523,7 @@ use discriminators::{
     python_return_dict_field_discriminator, python_string_literal_value, split_python_assignment,
     top_level_python_segments,
 };
+pub(crate) use no_behavior::def_line_has_parameter_default;
 use no_behavior::{
     BracketEvidence, header_param_line_defaults, is_annotation_only_header_line_change,
     is_python_import_line, is_python_structural_line, is_structural_def_header_text,
@@ -700,7 +701,7 @@ fn stamp_related_tests_changed_in_diff(
 
 /// Whether `text` holds `name` as a whole Python identifier.
 fn mentions_python_name(text: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     !name.is_empty()
         && text.match_indices(name).any(|(start, _)| {
             let end = start + name.len();
@@ -1596,7 +1597,7 @@ fn significant_change_tokens(line_text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     for ch in line_text.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             current.push(ch);
         } else {
             push_identifier(&mut out, &mut current, STOP);
@@ -2372,9 +2373,11 @@ impl PythonAdapter {
         );
         related_tests::apply_rival_definition_modules(&mut all_owners);
         related_tests::apply_class_facts(&mut all_owners);
-        bool_oracle::mark_repair_blocked_by_runtime_rewrite(&mut all_owners, &|file| {
-            workspace_read.sources.get(file).map(String::as_str)
-        });
+        bool_oracle::mark_repair_blocked_by_runtime_rewrite(
+            &mut all_owners,
+            |file| changed_paths.contains(&normalized_path(file)),
+            &|file| workspace_read.sources.get(file).map(String::as_str),
+        );
         // A client over a factory that returns a route's application, or over
         // an application that includes its router, is identified through
         // these aliases (#14144, #14145).
@@ -3795,6 +3798,9 @@ mod known_equality_helpers_tests;
 
 #[cfg(test)]
 mod collection_config_tests;
+
+#[cfg(test)]
+mod collection_config_nested_project_tests;
 
 #[cfg(test)]
 mod conftest_admission_tests;

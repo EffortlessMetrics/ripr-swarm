@@ -252,6 +252,41 @@ fn unreached_assertion_lines(
         .collect()
 }
 
+/// #20277: whether the one owner call `assertion_text` compares is shown,
+/// by its literal arguments, to leave `owner` through an earlier return or
+/// an untaken branch before any code on `line` runs. Such a call returns a
+/// value the changed line never produced, so the assertion's pin cannot
+/// observe that line. `false` whenever the call, its arguments or the
+/// owner's control flow is not read.
+pub(in crate::analysis) fn assertion_call_leaves_before_line(
+    owner: &FunctionSummary,
+    line: usize,
+    test: &TestSummary,
+    assertion_text: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let qualified = super::own_crate_qualified_owner_path(index, test, owner);
+    let Some(arguments) = crate::analysis::test_grip_evidence::compared_owner_call_arguments(
+        owner,
+        assertion_text,
+        qualified.as_deref(),
+        test,
+    ) else {
+        return false;
+    };
+    let owner_source = index
+        .files()
+        .get(&owner.file)
+        .map(|facts| &*facts.data().source);
+    earlier_exit::call_leaves_before_line(
+        owner,
+        owner_source,
+        line,
+        (&arguments, &test.file),
+        &index.member_crates,
+    )
+}
+
 /// `test` as [`reached_test_views`] read it: its view when it has one.
 pub(in crate::analysis) fn reached_view_of<'a>(
     tests: &[&'a TestSummary],
@@ -4475,6 +4510,20 @@ pub(in crate::analysis) fn operator_edit_rows_at_equality(
     )
 }
 
+/// Whether related tests' owner-call rows separate the old comparison read
+/// with the old constant from the new comparison read with the new one
+/// (#20541, #20914).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::analysis) enum MovedConstantRows {
+    /// A related test names the constant, feeds the owner indirectly, or
+    /// leaves a call unread, so this reading declines.
+    Unreadable,
+    /// Every read row agrees across the two versions.
+    AllAgree,
+    /// Some read row in some related test disagrees across the versions.
+    Separates,
+}
+
 /// #20541: the constant one side of a changed comparison names, whose own
 /// declaration the same diff moves to another integer (`CAP` from 10 to 20
 /// beside `n > CAP` to `n >= CAP`). The source on hand holds only the new
@@ -4528,17 +4577,14 @@ impl MovedConstant {
         })
     }
 
-    /// Whether every owner call of the related tests is read and none of
-    /// them evaluates the old comparison at the old value and the new one at
-    /// the new value differently, although some integer would. A test that
-    /// names the constant may feed the moved value to the owner, so it leaves
-    /// the reading unchanged.
-    pub(in crate::analysis) fn no_row_separates(
+    /// Reads each related test's owner-call rows with the old comparison at
+    /// the old constant and the new comparison at the new constant.
+    pub(in crate::analysis) fn row_reading(
         &self,
         view: &Probe,
         owner: &FunctionSummary,
         related_tests: &[&TestSummary],
-    ) -> bool {
+    ) -> MovedConstantRows {
         let name = self.operand.rsplit("::").next().unwrap_or(&self.operand);
         let comparisons = || {
             Some((
@@ -4549,7 +4595,7 @@ impl MovedConstant {
         let Some(((old_operator, old_left, old_right), (new_operator, new_left, new_right))) =
             comparisons()
         else {
-            return false;
+            return MovedConstantRows::Unreadable;
         };
         if old_left != new_left
             || old_right != new_right
@@ -4560,7 +4606,7 @@ impl MovedConstant {
                     || words_named(&body, &owner.name) != owner_calls_written(&body, &owner.name)
             })
         {
-            return false;
+            return MovedConstantRows::Unreadable;
         }
         let parameters = function_parameters(owner);
         let tested = if new_left == self.operand {
@@ -4571,7 +4617,7 @@ impl MovedConstant {
         if !parameters.iter().any(|parameter| parameter == tested)
             || parameter_may_be_rebound(owner, tested, view.location.line)
         {
-            return false;
+            return MovedConstantRows::Unreadable;
         }
         let holds = |operator: &str, tested: i128, constant: i128| {
             if new_left == self.operand {
@@ -4597,35 +4643,46 @@ impl MovedConstant {
                 holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
             })
         {
-            return false;
+            return MovedConstantRows::Unreadable;
         }
-        // Call by call, so a call the row reader leaves out (`over(7 + 8)`)
-        // counts as unread instead of vanishing.
+        let classify_integer = |value: &str| -> Option<bool> {
+            let value = plain_integer(value)?;
+            Some(holds(old_operator, value, self.before) == holds(new_operator, value, self.after))
+        };
+        let Some(position) = parameters.iter().position(|parameter| parameter == tested) else {
+            return MovedConstantRows::Unreadable;
+        };
         let mut calls = related_tests
             .iter()
             .flat_map(|test| test.calls.iter())
             .filter(|call| call.name == owner.name)
             .peekable();
-        let agrees = |value: &str| {
-            plain_integer(value).is_some_and(|value| {
-                holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
-            })
-        };
-        let Some(position) = parameters.iter().position(|parameter| parameter == tested) else {
-            return false;
-        };
-        calls.peek().is_some()
-            && calls.all(|call| {
-                // The call facts of one line share its text, so each of its
-                // calls is read by itself and has to pass a plain integer.
-                let written = owner_calls_written(&call.text, &owner.name);
-                let read = owner_call_argument_rows(&call.text, &owner.name, is_free(owner));
-                if written > 1 {
-                    return read.len() == written
-                        && read
-                            .iter()
-                            .all(|row| row.get(position).is_some_and(|cell| agrees(cell)));
+        if calls.peek().is_none() {
+            return MovedConstantRows::Unreadable;
+        }
+        let mut separates = false;
+        // Call by call, so a call the row reader leaves out (`over(7 + 8)`)
+        // counts as unread instead of vanishing.
+        for call in calls {
+            // The call facts of one line share its text, so each of its
+            // calls is read by itself and has to pass a plain integer.
+            let written = owner_calls_written(&call.text, &owner.name);
+            let read = owner_call_argument_rows(&call.text, &owner.name, is_free(owner));
+            if written > 1 {
+                if read.len() != written {
+                    return MovedConstantRows::Unreadable;
                 }
+                for row in &read {
+                    let Some(cell) = row.get(position) else {
+                        return MovedConstantRows::Unreadable;
+                    };
+                    match classify_integer(cell) {
+                        None => return MovedConstantRows::Unreadable,
+                        Some(true) => {}
+                        Some(false) => separates = true,
+                    }
+                }
+            } else {
                 let rows = owner_call_parameter_values_where(
                     related_tests,
                     &owner.name,
@@ -4651,13 +4708,184 @@ impl MovedConstant {
                                 readable == 0 || readable == cases
                             })
                     });
-                !rows.is_empty()
-                    && reads_every_case
-                    && rows.iter().all(|row| {
-                        parameter_value(row, tested).is_some_and(|cell| agrees(&cell.value))
-                    })
+                if rows.is_empty() || !reads_every_case {
+                    return MovedConstantRows::Unreadable;
+                }
+                for row in &rows {
+                    let Some(cell) = parameter_value(row, tested) else {
+                        return MovedConstantRows::Unreadable;
+                    };
+                    match classify_integer(&cell.value) {
+                        None => return MovedConstantRows::Unreadable,
+                        Some(true) => {}
+                        Some(false) => separates = true,
+                    }
+                }
+            }
+        }
+        if separates {
+            MovedConstantRows::Separates
+        } else {
+            MovedConstantRows::AllAgree
+        }
+    }
+
+    /// Whether every owner call of the related tests is read and none of
+    /// them evaluates the old comparison at the old value and the new one at
+    /// the new value differently, although some integer would. A test that
+    /// names the constant may feed the moved value to the owner, so it leaves
+    /// the reading unchanged.
+    pub(in crate::analysis) fn no_row_separates(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        related_tests: &[&TestSummary],
+    ) -> bool {
+        matches!(
+            self.row_reading(view, owner, related_tests),
+            MovedConstantRows::AllAgree
+        )
+    }
+
+    /// Whether an admitted assertion's owner call separates the old and new
+    /// comparisons, including `rstest` `#[case]` rows when plain literals are
+    /// not spelled in the call text (#20914).
+    /// rows for each owner call the admitted assertion executes (#20914).
+    pub(in crate::analysis) fn assertion_call_separates_in_test(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        test: &TestSummary,
+        call_text: &str,
+        line: usize,
+        restrict_call_line: bool,
+    ) -> bool {
+        let Some(context) = self.separator_context(view, owner) else {
+            return false;
+        };
+        if self.plain_owner_call_separates(view, owner, call_text) {
+            return true;
+        }
+        let parameters = function_parameters(owner);
+        let related = [test];
+        test.calls
+            .iter()
+            .filter(|call| {
+                call.name == owner.name
+                    && call_text.contains(call.text.as_ref())
+                    && (!restrict_call_line || call.line == line)
+            })
+            .any(|call| {
+                owner_call_parameter_values_where(
+                    &related,
+                    &owner.name,
+                    is_free(owner),
+                    &parameters,
+                    |_, seen| std::ptr::eq(seen, call),
+                    &ReceiverParameters::none(),
+                )
+                .iter()
+                .filter_map(|row| parameter_value(row, &context.tested))
+                .filter_map(|cell| plain_integer(&cell.value))
+                .any(|value| self.integer_input_separates(&context, value))
             })
     }
+
+    fn separator_context(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+    ) -> Option<MovedConstantSeparatorContext<'_>> {
+        let comparisons = || {
+            Some((
+                single_comparison(view.before.as_deref()?)?,
+                single_comparison(&view.expression)?,
+            ))
+        };
+        let ((old_operator, old_left, old_right), (new_operator, new_left, new_right)) =
+            comparisons()?;
+        if old_left != new_left || old_right != new_right {
+            return None;
+        }
+        let parameters = function_parameters(owner);
+        let tested = if new_left == self.operand {
+            new_right.clone()
+        } else {
+            new_left.clone()
+        };
+        if !parameters.iter().any(|parameter| parameter == &tested)
+            || parameter_may_be_rebound(owner, &tested, view.location.line)
+        {
+            return None;
+        }
+        Some(MovedConstantSeparatorContext {
+            old_operator,
+            new_operator,
+            new_left,
+            tested,
+            before: self.before,
+            after: self.after,
+        })
+    }
+
+    fn integer_input_separates(
+        &self,
+        context: &MovedConstantSeparatorContext<'_>,
+        value: i128,
+    ) -> bool {
+        let holds = |operator: &str, tested: i128, constant: i128| {
+            if context.new_left == self.operand {
+                comparison_holds(operator, constant, tested)
+            } else {
+                comparison_holds(operator, tested, constant)
+            }
+        };
+        holds(context.old_operator, value, context.before)
+            != holds(context.new_operator, value, context.after)
+    }
+
+    fn plain_owner_call_separates(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        call_text: &str,
+    ) -> bool {
+        let Some(context) = self.separator_context(view, owner) else {
+            return false;
+        };
+        let Some(position) = function_parameters(owner)
+            .iter()
+            .position(|parameter| parameter == &context.tested)
+        else {
+            return false;
+        };
+        let masked = crate::analysis::extract::mask_comments_and_strings(call_text);
+        let needle = format!("{}(", owner.name);
+        let mut calls = masked.match_indices(&needle);
+        let (Some((start, _)), None) = (calls.next(), calls.next()) else {
+            return false;
+        };
+        if masked[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch == ':' || ch == '.' || ch == '_' || ch.is_alphanumeric())
+        {
+            return false;
+        }
+        call_arguments(call_text, &owner.name)
+            .and_then(|arguments| arguments.get(position).cloned())
+            .and_then(|text| plain_integer(&text))
+            .is_some_and(|value| self.integer_input_separates(&context, value))
+    }
+}
+
+struct MovedConstantSeparatorContext<'a> {
+    old_operator: &'a str,
+    new_operator: &'a str,
+    new_left: String,
+    tested: String,
+    before: i128,
+    after: i128,
 }
 
 /// How often the masked source `text` writes the word `name`.
@@ -7430,7 +7658,10 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
             {
                 continue;
             }
-            inputs.extend(guard.unentered_inputs(test)?);
+            // #22622: a call spelled through the package's own library path
+            // is read as the bare call.
+            let spelled = package_path_call::spelled_bare(index, owner, test);
+            inputs.extend(guard.unentered_inputs(spelled.as_ref().unwrap_or(test))?);
             read_any = true;
         }
         (read_any && !inputs.is_empty()).then_some(inputs)
@@ -8450,7 +8681,7 @@ pub(in crate::analysis) fn unread_expansion_looked_past(
     index: &crate::analysis::rust_index::RustIndex,
     tests: &[&TestSummary],
 ) -> bool {
-    let sites = names_rebound_sites(index, &["assert", "assert_eq", "assert_ne"], true);
+    let sites = names_rebound_sites(index, &ASSERTION_MACROS, true);
     !sites.is_empty() && !sites.reach_any(index, tests.iter().copied())
 }
 
@@ -8472,16 +8703,15 @@ pub(super) fn names_rebound_sites(
     names: &[&str],
     resolve: bool,
 ) -> std::sync::Arc<ReboundSites> {
-    let mut key: Vec<String> = names.iter().map(ToString::to_string).collect();
-    key.sort();
-    key.dedup();
-    index.call_identity_memos.macro_rebound((resolve, key), || {
-        if resolve {
-            super::owner_pin::rebound_scan_through_modules(index, names)
-        } else {
-            rebound_scan(index, names, &|_, _, _| false)
-        }
-    })
+    index
+        .call_identity_memos
+        .macro_rebound(rebound_key(names, resolve), || {
+            if resolve {
+                super::owner_pin::rebound_scan_through_modules(index, names)
+            } else {
+                rebound_scan(index, names, &|_, _, _| false)
+            }
+        })
 }
 
 /// The indexed sites that bind a requested macro name to something other
@@ -8518,44 +8748,226 @@ impl ReboundSites {
     }
 }
 
-/// The unmemoized whole-index rebound scan [`macro_names_rebound`]
-/// caches.
-pub(super) fn rebound_scan(
+/// Resolves an out-of-line module declaration (file, line, declaration text)
+/// to its indexed file, for [`rebound_scan`].
+pub(super) type ModuleResolved<'a> = &'a (dyn Fn(&std::path::Path, usize, &str) -> bool + Sync);
+
+/// The sites in one indexed file that bind one of `names`, or `None` for a
+/// file whose macro candidates can bind none of them (no parse). A pure
+/// reading of that file, so [`rebound_scan`] and [`prime_rebound_scans`] may
+/// read files in any order and on any thread.
+fn file_rebound_sites(
     index: &crate::analysis::rust_index::RustIndex,
+    path: &std::path::Path,
+    file: &crate::analysis::rust_index::FileFactsView<'_>,
     names: &[&str],
-    module_resolved: &dyn Fn(&std::path::Path, usize, &str) -> bool,
-) -> ReboundSites {
-    let mut found = ReboundSites::default();
+    module_resolved: ModuleResolved<'_>,
+    reuse: Option<&crate::analysis::seam_cache::RepoMacroSiteScanCache>,
+) -> Option<Vec<crate::analysis::syntax::MacroBindingSite>> {
+    if file
+        .macro_candidates
+        .as_deref()
+        .is_some_and(|candidates| names.iter().all(|name| !candidates.may_bind(name)))
+    {
+        return None;
+    }
     // #11613: a file whose text a stored scan holds is not parsed again, so
     // a repeat check after an edit reads the edited files.
-    let reuse = super::owner_pin::stored_macro_scans(index);
-    for (path, file) in index.files().iter() {
-        if file
-            .macro_candidates
-            .as_deref()
-            .is_some_and(|candidates| names.iter().all(|name| !candidates.may_bind(name)))
-        {
-            continue;
-        }
-        for (_, site) in super::owner_pin::stored_macro_binding_sites(
-            reuse.as_deref(),
+    Some(
+        super::owner_pin::stored_macro_binding_sites(
+            reuse,
             &file.source,
             index.macro_scope_crates(),
             names,
             &|line, declaration| module_resolved(path, line, declaration),
             &|krate| index.drop_in_manifests.verified_root(path, krate),
-        ) {
-            if !super::owner_pin::binds_through_expansion(&site) {
-                found.anywhere = true;
-                return found;
+        )
+        .into_iter()
+        .map(|(_, site)| site)
+        .collect(),
+    )
+}
+
+impl ReboundSites {
+    /// Adds one file's sites, in source order. `true` once a site may rebind
+    /// the name anywhere: the scan's answer is settled and it reads no
+    /// further file.
+    fn absorb(
+        &mut self,
+        path: &std::path::Path,
+        sites: &[crate::analysis::syntax::MacroBindingSite],
+    ) -> bool {
+        for site in sites {
+            if !super::owner_pin::binds_through_expansion(site) {
+                self.anywhere = true;
+                return true;
             }
-            found.expansion.insert((
-                path.clone(),
-                super::owner_pin::expansion_reaches_own_file(&site),
+            self.expansion.insert((
+                path.to_path_buf(),
+                super::owner_pin::expansion_reaches_own_file(site),
             ));
+        }
+        false
+    }
+}
+
+/// The unmemoized whole-index rebound scan [`macro_names_rebound`]
+/// caches. Files are read in index order and the scan stops at the first
+/// site that rebinds a name anywhere.
+pub(super) fn rebound_scan(
+    index: &crate::analysis::rust_index::RustIndex,
+    names: &[&str],
+    module_resolved: ModuleResolved<'_>,
+) -> ReboundSites {
+    let mut found = ReboundSites::default();
+    let reuse = super::owner_pin::stored_macro_scans(index);
+    for (path, file) in index.files().iter() {
+        if let Some(sites) =
+            file_rebound_sites(index, path, &file, names, module_resolved, reuse.as_deref())
+            && found.absorb(path, &sites)
+        {
+            return found;
         }
     }
     found
+}
+
+/// The assertion macros whose rebinding the input-assertion reading asks
+/// about ([`super::owner_pin::OwnerPinSyntax::input_assertion_rebinding`]).
+pub(super) const INPUT_ASSERTION_MACROS: [&str; 5] = [
+    "assert",
+    "debug_assert",
+    "assert_eq",
+    "assert_ne",
+    "matches",
+];
+
+/// The three assertion macros most readings ask about.
+pub(super) const ASSERTION_MACROS: [&str; 3] = ["assert", "assert_eq", "assert_ne"];
+
+/// The rebound scans nearly every classified probe asks for first: the
+/// input-assertion reading, the looked-past expansion check and the two
+/// assertion-family refusals.
+const PRIMED_REBOUND_SCANS: [(bool, &[&str]); 4] = [
+    (false, &INPUT_ASSERTION_MACROS),
+    (true, &ASSERTION_MACROS),
+    (false, &ASSERTION_MACROS),
+    (false, &super::owner_pin::ADMITTED_ASSERTION_MACROS),
+];
+
+/// Fills the [`names_rebound_sites`] memo for [`PRIMED_REBOUND_SCANS`]
+/// before any probe is queued (#21592).
+///
+/// Each of those scans otherwise ran in line on the classify worker that
+/// asked first, and workers that miss the memo together each run it, so a
+/// four-worker run walked the corpus four times per name set. Here each
+/// file is read for every name set on one thread, so the sets share its
+/// memoized parse, and the files are read over the pool, as
+/// [`super::owner_pin::OwnerPinSyntax::prime_workspace_macro_scan`] reads
+/// its scan. Each memo entry is the ordered fold [`rebound_scan`] computes,
+/// so no answer changes.
+///
+/// The input-assertion reading asks its module-resolving scan only where
+/// the unresolved one found a site
+/// ([`super::owner_pin::OwnerPinSyntax::input_assertion_rebinding`]), so
+/// that scan is primed in a second pass under the same condition: a
+/// workspace with no such site never pays for it.
+pub(in crate::analysis) fn prime_rebound_scans(index: &crate::analysis::rust_index::RustIndex) {
+    super::owner_pin::with_primed_scan_fan_out(|| {
+        let through_modules = super::owner_pin::module_resolver(index);
+        let files: Vec<_> = index.files().iter().collect();
+        let unresolved_input =
+            prime_rebound_pass(index, &files, &through_modules, &PRIMED_REBOUND_SCANS)
+                .into_iter()
+                .next();
+        if unresolved_input.is_some_and(|sites| !sites.is_empty()) {
+            prime_rebound_pass(
+                index,
+                &files,
+                &through_modules,
+                &[(true, &INPUT_ASSERTION_MACROS)],
+            );
+        }
+    });
+}
+
+/// One priming pass: fills the memo for each of `scans` and returns the
+/// entries in the same order.
+fn prime_rebound_pass(
+    index: &crate::analysis::rust_index::RustIndex,
+    files: &[(
+        &std::path::PathBuf,
+        crate::analysis::rust_index::FileFactsView<'_>,
+    )],
+    through_modules: ModuleResolved<'_>,
+    scans: &[(bool, &[&str])],
+) -> Vec<std::sync::Arc<ReboundSites>> {
+    let unresolved: ModuleResolved<'_> = &|_, _, _| false;
+    let resolver = |resolve: bool| if resolve { through_modules } else { unresolved };
+    let mut found: Vec<ReboundSites> = scans.iter().map(|_| ReboundSites::default()).collect();
+    // A scan is settled once a site rebinds a name anywhere; the in-line
+    // scan reads no file past it. Reading a bounded batch at a time keeps
+    // that: a settled name set drops out of the later batches, and no batch
+    // is read once every set has settled.
+    let mut settled = vec![false; scans.len()];
+    let reuse = super::owner_pin::stored_macro_scans(index);
+    for batch in files.chunks(PRIMED_REBOUND_BATCH) {
+        if settled.iter().all(|settled| *settled) {
+            break;
+        }
+        let per_file = super::owner_pin::map_scans(batch, |(path, file)| {
+            scans
+                .iter()
+                .zip(&settled)
+                .map(|((resolve, names), settled)| {
+                    (!settled)
+                        .then(|| {
+                            file_rebound_sites(
+                                index,
+                                path,
+                                file,
+                                names,
+                                resolver(*resolve),
+                                reuse.as_deref(),
+                            )
+                        })
+                        .flatten()
+                })
+                .collect::<Vec<_>>()
+        });
+        for (slot, found) in found.iter_mut().enumerate() {
+            for ((path, _), scans) in batch.iter().zip(&per_file) {
+                if settled[slot] {
+                    break;
+                }
+                if let Some(sites) = &scans[slot] {
+                    settled[slot] = found.absorb(path, sites);
+                }
+            }
+        }
+    }
+    scans
+        .iter()
+        .zip(found)
+        .map(|((resolve, names), found)| {
+            index
+                .call_identity_memos
+                .macro_rebound(rebound_key(names, *resolve), || found)
+        })
+        .collect()
+}
+
+/// How many files [`prime_rebound_scans`] reads before it folds them and
+/// drops the name sets that have settled.
+const PRIMED_REBOUND_BATCH: usize = 256;
+
+/// The [`names_rebound_sites`] memo key: the module-edge reading and the
+/// sorted requested name set.
+fn rebound_key(names: &[&str], resolve: bool) -> (bool, Vec<String>) {
+    let mut key: Vec<String> = names.iter().map(ToString::to_string).collect();
+    key.sort();
+    key.dedup();
+    (resolve, key)
 }
 
 /// Whether `body` invokes a macro other than [`READ_MACROS`], whose
@@ -15623,6 +16035,7 @@ fn looks_like_builder_method(line: &str) -> bool {
 
 mod earlier_exit;
 pub(in crate::analysis::classify) mod loop_operand;
+mod package_path_call;
 mod unread_argument;
 pub(in crate::analysis) use unread_argument::definite_unread_argument_reason;
 
