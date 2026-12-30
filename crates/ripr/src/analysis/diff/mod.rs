@@ -14,16 +14,18 @@ mod separator;
 mod side_prefix;
 mod source;
 pub(crate) use base_owner::{
-    ModuleDeclarations, OmittedGateSources, added_owner_may_be_swapped,
+    BaseOwner, ModuleDeclarations, OldSources, OmittedGateSources, added_owner_may_be_swapped,
     function_gates_hold_by_default, function_gates_provably, may_declare_module,
     owner_has_same_path_twin, owner_may_be_swapped, verified_base_owner,
 };
 pub(crate) use copy_section::expand_copy_destinations;
 pub(crate) use separator::separator_only_lines;
+#[cfg(feature = "lang-python")]
+pub(crate) use separator::{MAX_LINES_BACK as SEPARATOR_MAX_LINES_BACK, differ_by_one_comma};
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
 pub mod records;
 
-pub(crate) use every_section::every_changed_file;
+pub(crate) use every_section::{every_changed_file, has_a_rust_binary_patch};
 pub(crate) use load::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use load::bare_repository_message;

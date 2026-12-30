@@ -46,6 +46,8 @@ mod typescript_bom_source;
 mod typescript_boolean_projection;
 #[path = "typescript_callback_argument.rs"]
 mod typescript_callback_argument;
+#[path = "typescript_class_field_initializer.rs"]
+mod typescript_class_field_initializer;
 #[path = "typescript_class_source_prototype_writes.rs"]
 mod typescript_class_source_prototype_writes;
 #[path = "typescript_clause_boundary_witness.rs"]
@@ -102,6 +104,8 @@ mod typescript_jsx_owner_render;
 mod typescript_literal_inputs_agree;
 #[path = "typescript_loaded_module_prototype_write.rs"]
 mod typescript_loaded_module_prototype_write;
+#[path = "typescript_loaded_static_member_write.rs"]
+mod typescript_loaded_static_member_write;
 #[path = "typescript_mocha_verify_command.rs"]
 mod typescript_mocha_verify_command;
 #[path = "typescript_mock_file_scope.rs"]
@@ -120,6 +124,8 @@ mod typescript_named_object_calls;
 mod typescript_namespace_member_chain;
 #[path = "typescript_nested_package_verify_cwd.rs"]
 mod typescript_nested_package_verify_cwd;
+#[path = "typescript_new_default_mock.rs"]
+mod typescript_new_default_mock;
 #[path = "typescript_no_config_detection.rs"]
 mod typescript_no_config_detection;
 #[path = "typescript_node_test_member_registration.rs"]
@@ -168,8 +174,12 @@ mod typescript_setup_file_mocks;
 mod typescript_spy_count_forms;
 #[path = "typescript_spy_other_method.rs"]
 mod typescript_spy_other_method;
+#[path = "typescript_structural_sibling_oracle.rs"]
+mod typescript_structural_sibling_oracle;
 #[path = "typescript_subpath_imports.rs"]
 mod typescript_subpath_imports;
+#[path = "typescript_testing_modules.rs"]
+mod typescript_testing_modules;
 #[path = "typescript_throw_snapshot_boundary.rs"]
 mod typescript_throw_snapshot_boundary;
 #[path = "typescript_truncated_discovery.rs"]

@@ -1,0 +1,6 @@
+# A stub that is already in its file names no repair start (#20912).
+[[extend]]
+id = "RIPR-SPEC-0287"
+tests = [
+  "crates/ripr/tests/agent_stub_compiles.rs::a_stub_in_its_file_names_no_repair_start",
+]

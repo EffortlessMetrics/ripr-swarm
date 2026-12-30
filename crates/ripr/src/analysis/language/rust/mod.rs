@@ -58,7 +58,8 @@ const CLASSIFY_WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(test)]
 thread_local! {
-    /// Worker count a test pins for the classify pool on this thread.
+    /// Worker count a test pins for the classify pool on this thread; with
+    /// `Some(0)` the pool cannot be built.
     static CLASSIFY_THREADS_FOR_TEST: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
 }
@@ -66,6 +67,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 mod lexical_test_grip;
+pub(crate) use lexical_test_grip::LIMITATION_NAME as RUST_LEXICAL_TEST_INDEX_PARTIAL;
 
 /// Default ceiling on the number of Rust files a diff-scoped analysis will
 /// load into the index. A large multi-crate diff expands the index far beyond
@@ -3481,6 +3483,19 @@ fn diff_needs_rust_workspace(options: &AnalysisOptions, changed_rust_paths: &[Pa
         || matches!(options.mode, AnalysisMode::Deep | AnalysisMode::Ready)
 }
 
+/// How much of the diff the changed files handed to this adapter cover.
+/// The default claims nothing.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DiffCoverage {
+    /// Every section of the diff is there (#18826).
+    pub(crate) whole: bool,
+    /// Every edit of a source file or manifest that still exists is there
+    /// (#21350).
+    pub(crate) every_source_edit: bool,
+    /// The old and the new path of each renamed file.
+    pub(crate) renames: Vec<(std::path::PathBuf, std::path::PathBuf)>,
+}
+
 /// The probes of each of `files` (indices into the changed files), read on a
 /// pool of workers. Empty, so the caller reads each file in line, for fewer
 /// than two files or when the pool cannot be built. A cancelled run leaves
@@ -3530,7 +3545,7 @@ impl RustAdapter {
             false,
             // #18826: this entry cannot tell whether `changed_files` is the
             // whole diff, so it does not claim so (no rendering credit).
-            false,
+            &DiffCoverage::default(),
             &|| None,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
@@ -3551,7 +3566,7 @@ impl RustAdapter {
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
         single_file_patch: bool,
-        diff_is_whole: bool,
+        diff_coverage: &DiffCoverage,
         // Every file of the diff, those the run sets aside included, or `None`
         // when some Rust code in it is unread. Read for a changed constant only.
         every_changed_file: &dyn Fn() -> Option<Vec<ChangedFile>>,
@@ -4443,9 +4458,16 @@ impl RustAdapter {
                 // adapter ran: its per-file counts would read that file as
                 // unchanged.
                 .with_changed_line_counts(
-                    diff_is_whole
+                    diff_coverage
+                        .whole
                         .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
                 )
+                // #21350: generated files too; a re-export may stand in one.
+                .with_edited_files(classify::EditedFiles::from_changed_files(
+                    changed_files,
+                    diff_coverage.every_source_edit,
+                    &diff_coverage.renames,
+                ))
                 .with_changed_consts(
                     classify::ChangedConsts::from_changed_files(&analyzable_changed_files)
                         .with_old_build(&options.root, every_changed_file),
@@ -4486,7 +4508,11 @@ impl RustAdapter {
                             )
                         }),
                         &omitted_gates,
-                    ),
+                    )
+                    .with_renames(&diff_coverage.renames, |path| {
+                        crate::analysis::rust_index::find_file_facts(&index, path)
+                            .map(|facts| facts.data().source.clone())
+                    }),
                 );
             let token = cancellation::current_token();
             let overlay = committed_source::current_overlay();
@@ -4546,6 +4572,8 @@ impl RustAdapter {
                 .thread_name(|worker| format!("ripr-classify-{worker}"));
             #[cfg(test)]
             let builder = match CLASSIFY_THREADS_FOR_TEST.with(std::cell::Cell::get) {
+                // No system hands a thread this much stack.
+                Some(0) => builder.stack_size(1 << (usize::BITS - 2)),
                 Some(threads) => builder.num_threads(threads),
                 None => builder,
             };
@@ -4604,12 +4632,24 @@ impl RustAdapter {
                     let _run_memo = crate::analysis::syntax::run_memo::enter();
                     // The other scans above run when a probe first asks. This
                     // one does not, and answers no until it has run.
-                    if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
-                        related_test_candidate_index
-                            .changed_consts()
-                            .prime_old_build(&index);
+                    let primed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        #[cfg(test)]
+                        injected_classify_panic::fire(&options.root, &options.root);
+                        if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                            related_test_candidate_index
+                                .changed_consts()
+                                .prime_old_build(&index);
+                        }
+                    }));
+                    if primed.is_err() {
+                        // As in the pool: every probe depends on this scan.
+                        seeded_probes
+                            .iter()
+                            .map(|_| ClassifiedProbe::Panicked)
+                            .collect()
+                    } else {
+                        seeded_probes.iter().map(classify_one).collect()
                     }
-                    seeded_probes.iter().map(classify_one).collect()
                 }
             }
         };

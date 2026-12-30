@@ -1399,3 +1399,97 @@ fn a_method_is_run_where_its_instance_is_used() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #22251: a non-ASCII letter or Windows line ends move bytes, not meaning.
+/// The input both versions agree on stays weak, and one that tells them apart
+/// stays exposed.
+#[test]
+fn other_letters_and_line_ends_keep_the_reading() -> Result<(), String> {
+    for (input, want, class) in [("0", "0", "weakly_exposed"), ("3", "9", "exposed")] {
+        let test = |title: &str, above: &str, below: &str| {
+            file(&format!(
+                "import {{ f }} from \"./m\";\n{above}it(\"{title}\", () => {{ expect(f({input})).toBe({want}); }});\n{below}"
+            ))
+        };
+        assert_class(
+            &[
+                ("a comment above", &FACTOR, test("c", "// caf\u{e9}\n", "")),
+                (
+                    "a comment below",
+                    &FACTOR,
+                    test("c", "", "// \u{65e5}\u{672c}\n"),
+                ),
+                ("a title", &FACTOR, test("na\u{ef}ve \u{1f600}", "", "")),
+                (
+                    "a string",
+                    &FACTOR,
+                    test("c", "const name = \"\u{e9}\";\n", ""),
+                ),
+                (
+                    "Windows line ends",
+                    &FACTOR,
+                    test("c", "// a\n\n", "").replace('\n', "\r\n"),
+                ),
+                (
+                    "both",
+                    &FACTOR,
+                    test("\u{e9}", "// \u{e9}\n", "").replace('\n', "\r\n"),
+                ),
+            ],
+            class,
+        )
+        .map_err(|error| format!("f({input}): {error}"))?;
+    }
+    Ok(())
+}
+
+/// #22251: a no-break space beside the owner's name does not hide a check
+/// ripr did not read, and wide spaces elsewhere leave the reading as it was.
+#[test]
+fn a_wide_space_reads_as_a_space() -> Result<(), String> {
+    let unread = |space: &str| {
+        file(&format!(
+            "import {{ f }} from \"./m\";\nconst verify = expect;\nit(\"\u{e9}\", () => {{ expect(f(0)).toBe(0); verify({space}f(3)).toBe(9); }});\n"
+        ))
+    };
+    assert_class(
+        &[
+            ("an ASCII space", &FACTOR, unread(" ")),
+            ("a no-break space", &FACTOR, unread("\u{a0}")),
+            ("an ideographic space", &FACTOR, unread("\u{3000}")),
+            ("a zero-width no-break space", &FACTOR, unread("\u{feff}")),
+        ],
+        "exposed",
+    )?;
+    // The caller that a second test file checks. What that test notices is not
+    // established, as for a function over several lines (#22299); a caller that is
+    // not seen would leave `weakly_exposed`.
+    let alone = file("import { f } from \"./m\";\nit(\"a\", () => { expect(f(0)).toBe(0); });\n");
+    for space in [" ", "\u{a0}", "\u{3000}"] {
+        let caller = format!(
+            "import {{{space}f }} from \"./m\";\nexport const g = (n: number) =>{space}f(n) + 1;\n"
+        );
+        let class = class_beside(&FACTOR, &alone, &[("src/g.ts", &caller), CALLER_TEST])?;
+        if class != "static_unknown" {
+            return Err(format!("a caller with {space:?}: got {class}"));
+        }
+    }
+    let read = |above: &str, space: &str| {
+        file(&format!(
+            "import {{ f }} from \"./m\";\n{above}\nit(\"c\", () => {{ expect({space}f(0)).toBe(0); }});\n"
+        ))
+    };
+    assert_class(
+        &[
+            ("in a comment", &FACTOR, read("// a\u{a0}b", "")),
+            (
+                "in a regular expression",
+                &FACTOR,
+                read("const r = [/a\u{a0}b/, `t`];", ""),
+            ),
+            ("in other code", &FACTOR, read("const\u{3000}r = 1;", "")),
+            ("beside a call it reads", &FACTOR, read("", "\u{a0}")),
+        ],
+        "weakly_exposed",
+    )
+}

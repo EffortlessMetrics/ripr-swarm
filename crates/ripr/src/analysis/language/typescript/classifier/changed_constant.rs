@@ -59,6 +59,13 @@ impl TsChangedConstant {
         }
     }
 
+    /// The compared name of the discriminating comparison.
+    pub(crate) fn subject(&self) -> Option<&str> {
+        self.boundary_text()
+            .split_once(" == ")
+            .map(|(subject, _)| subject)
+    }
+
     /// The inputs that tell a strictness edit apart, `None` for any other edit.
     pub(crate) fn strictness_inputs(&self) -> Option<&[String]> {
         match self {
@@ -112,7 +119,6 @@ impl TsChangedConstant {
     ) -> Option<TypeScriptBoundaryFact> {
         let Self::Discriminated {
             fact_value: Some(value),
-            witness_literals,
             ..
         } = self
         else {
@@ -120,7 +126,7 @@ impl TsChangedConstant {
         };
         match fact {
             TypeScriptBoundaryFact::Input(mut input) => {
-                input.operand = witness_literals.first()?.clone();
+                input.operand = value.to_string();
                 input.value = *value;
                 Some(TypeScriptBoundaryFact::Input(input))
             }
@@ -180,6 +186,87 @@ pub(crate) fn typescript_changed_constant(
     } else {
         Some(TsChangedConstant::Underived)
     }
+}
+
+/// An edit of only the operator of one comparison, where both versions agree
+/// at the compared value (`x === 10` to `x >= 10`, #22276). The inputs that
+/// tell them apart lie beside it: above for this edit, below for `<=`, on both
+/// sides for `<` to `>`. `None` when the two disagree at the value itself, which
+/// is then the input to name, or when anything else on the line changed.
+///
+/// `differs` runs both versions with the compared value at an input. An earlier
+/// guard can keep the comparison from deciding (`if (x > 10) return 2;`), so an
+/// input shown to change nothing is not named, and only one shown to change the
+/// result is offered as a finished repair.
+pub(crate) fn typescript_changed_operator(
+    old_line: Option<&str>,
+    new_line: &str,
+    new_text: &str,
+    differs: &dyn Fn(&str, i64) -> Option<bool>,
+) -> Option<TsChangedConstant> {
+    let old_line = old_line?;
+    let (left, new_operator, right) = comparison_operands(new_text)?;
+    let old_operator = ["===", "!==", "==", "!=", "<=", ">=", "<", ">"]
+        .into_iter()
+        .find(|old| only_constant_differs(old_line, new_line, old, new_operator))?;
+    let (old, new) = (answers(old_operator)?, answers(new_operator)?);
+    // `==` and `===` differ by coercion, not by side.
+    if old == new || old[1] != new[1] {
+        return None;
+    }
+    let (subject, constant, constant_on_left) =
+        match (is_constant_literal(&left), is_constant_literal(&right)) {
+            (false, true) => (left, right, false),
+            (true, false) => (right, left, true),
+            _ => return Some(TsChangedConstant::Underived),
+        };
+    let Some(value) = plain_integer(&constant).filter(|value| is_safe_number_integer(*value))
+    else {
+        return Some(TsChangedConstant::Underived);
+    };
+    // `10 < x` answers at 9 what `x < 10` answers at 11.
+    let (below, above) = if constant_on_left { (2, 0) } else { (0, 2) };
+    let mut inputs = Vec::new();
+    if old[above] != new[above] && is_safe_number_integer(value + 1) {
+        inputs.push(value + 1);
+    }
+    // The call reader takes no negative number, and no length is below zero.
+    if old[below] != new[below] && value > 0 {
+        inputs.push(value - 1);
+    }
+    let shown = |input: &i64| differs(&subject, *input);
+    let finished = inputs
+        .iter()
+        .copied()
+        .find(|input| shown(input) == Some(true));
+    let named = finished.or_else(|| {
+        inputs
+            .iter()
+            .copied()
+            .find(|input| shown(input) != Some(false))
+    });
+    Some(match named {
+        Some(named) => TsChangedConstant::Discriminated {
+            boundary_text: format!("{subject} == {named}"),
+            witness_literals: Vec::new(),
+            fact_value: finished,
+            strictness: false,
+        },
+        None => TsChangedConstant::Underived,
+    })
+}
+
+/// What `x <operator> c` answers for `x` below, at and above `c`.
+fn answers(operator: &str) -> Option<[bool; 3]> {
+    Some(match operator {
+        "===" | "==" => [false, true, false],
+        "!==" | "!=" => [true, false, true],
+        "<" => [true, false, false],
+        "<=" => [true, true, false],
+        ">" => [false, false, true],
+        ">=" => [false, true, true],
+        _ => return None,
+    })
 }
 
 /// An edit that only makes an equality strict or loose (`x == null` to

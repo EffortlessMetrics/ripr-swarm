@@ -210,6 +210,10 @@ pub(crate) use ripr_contract::domain::python_pytest_verify_display_for;
 /// goes beside. The finding's verify command then names the whole test file
 /// and no pytest node, because the new test has no name yet (#22006).
 pub(crate) const PYTHON_NEW_TEST_BESIDE: &str = "suggested_new_test_beside: ";
+/// Evidence line that names a function the change adds and no test calls. The
+/// test that [`PYTHON_NEW_TEST_BESIDE`] names then tests another function of
+/// the module and is no related test of the finding (#21206).
+pub(crate) const PYTHON_NEW_FUNCTION: &str = "new_function_without_test: ";
 
 /// Alternate cwd for the Windows Python project route. The legacy command
 /// continues to use the workspace root.
