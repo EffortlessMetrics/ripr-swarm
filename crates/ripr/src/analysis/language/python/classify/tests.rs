@@ -2472,21 +2472,18 @@ fn parametrize_case_on_boundary_stays_exposed() -> Result<(), String> {
 /// the call. Since #15287 that unread input fails closed to weak.
 #[test]
 fn uncertain_parametrize_cases_fail_closed() -> Result<(), String> {
-    for tests in [
-        "import pytest\nfrom src.subject import bulk_discount\n\n@pytest.mark.parametrize(\"quantity\", [50])\ndef test_bulk_discount(quantity):\n    quantity = quantity * 2\n    assert bulk_discount(quantity) == 0.0\n",
-    ] {
-        let finding = classify_case(
-            DISCOUNT_SOURCE,
-            tests,
-            2,
-            "    if quantity > 100:",
-            "    if quantity >= 100:",
-        )?;
-        assert_owner(&finding, "bulk_discount");
-        // #15287: argvalues the reader cannot certify are unreadable inputs,
-        // which fail closed instead of keeping the oracle's `exposed`.
-        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
-    }
+    let tests = "import pytest\nfrom src.subject import bulk_discount\n\n@pytest.mark.parametrize(\"quantity\", [50])\ndef test_bulk_discount(quantity):\n    quantity = quantity * 2\n    assert bulk_discount(quantity) == 0.0\n";
+    let finding = classify_case(
+        DISCOUNT_SOURCE,
+        tests,
+        2,
+        "    if quantity > 100:",
+        "    if quantity >= 100:",
+    )?;
+    assert_owner(&finding, "bulk_discount");
+    // #15287: argvalues the reader cannot certify are unreadable inputs,
+    // which fail closed instead of keeping the oracle's `exposed`.
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
     Ok(())
 }
 

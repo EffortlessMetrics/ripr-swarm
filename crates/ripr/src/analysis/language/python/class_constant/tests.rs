@@ -217,7 +217,7 @@ fn parametrize_rows(source: &str) -> Option<Vec<Vec<(String, String)>>> {
 }
 
 #[test]
-fn parametrize_reads_a_stable_module_case_list() {
+fn parametrize_reads_a_stable_module_case_list() -> Result<(), String> {
     let source = "\
 CASES = [(20, \"yes\"), (10, \"yes\")]
 
@@ -226,12 +226,12 @@ def test_ok(amount, expect):
     pass
 ";
     let Some(rows) = parametrize_rows(source) else {
-        assert!(false, "expected case rows");
-        return;
+        return Err("expected case rows".to_string());
     };
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0][0].1, "20");
     assert_eq!(rows[1][0].1, "10");
+    Ok(())
 }
 
 #[test]
