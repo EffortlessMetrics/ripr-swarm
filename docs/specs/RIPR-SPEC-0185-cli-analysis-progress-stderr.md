@@ -183,12 +183,17 @@ second stage vocabulary.
    stderr.
 3. `--format sarif` and `--format github` with and without `--quiet` produce
    identical stdout.
-4. `--diff` pointing at a missing file exits non-zero, prints the real error,
+4. `--diff` pointing at a missing file, or a diff ripr cannot use (supplied
+   or read from Git; malformed, combined or conflict-marked, exit 2 with
+   `unsupported_input`, #17342), exits non-zero, prints the real error,
    projects no `failed` line (the path is input the user can fix, #9922), and
    never `completed`. An unresolvable base, unusable root, or invalid config
    or suppression policy behaves the same, as does a `ripr context` or
-   `ripr explain` selector miss (#9244, #13239); genuine internal failures
-   still project `ripr progress: failed`.
+   `ripr explain` selector miss (#9244, #13239), and a `ripr doctor` run
+   whose report carries failed checks (exit 3): the diagnosis completed and
+   its `!` rows are the answer, so no terminal line follows them, and a run
+   past the quiet window ends on its last stage line (#20301). Genuine
+   internal failures still project `ripr progress: failed`.
 5. A TTY run that finishes under 250ms emits no stage spray.
 5a. A non-TTY human-format run that finishes under 2s emits no progress; one past 2s prints its stage and `completed`; `RIPR_PROGRESS` forces immediate lines.
 6. A blocked analyzing stage keeps emitting heartbeats at most one per 8
@@ -248,6 +253,7 @@ second stage vocabulary.
 - `crates/ripr/tests/cli_progress.rs::check_progress_failure_emits_failed_not_completed`
 - `crates/ripr/tests/cli_progress.rs::check_quiet_failure_keeps_errors_and_drops_progress`
 - `crates/ripr/tests/cli_progress.rs::check_unwritable_artifact_projects_failed_not_completed`
+- `crates/ripr/tests/cli_progress.rs::check_unusable_diff_prints_error_without_a_failed_progress_line`
 - `crates/ripr/tests/cli_progress.rs::check_help_does_not_spray_progress`
 - `crates/ripr/src/cli/commands/pilot_tests.rs::pilot_progress_run_emits_stage_heartbeat_and_cancelled_on_timeout`
 - `crates/ripr/src/cli/commands/pilot_tests.rs::pilot_progress_stream_absent_when_quiet_or_sink_removed`

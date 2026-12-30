@@ -43,6 +43,163 @@ export function missingRepairQueueLeadLine(relativePath: string): string {
   return `Repair queue: no saved gap report yet (${relativePath}). This is optional; ripr diagnostics, hover and code actions work without it.`;
 }
 
+/**
+ * The Show Status line for a server that has no analysis snapshot yet
+ * (#18817 finding 4). While the first analysis is queued or running, it says
+ * so instead of asking for a save; otherwise it names the two ways to start
+ * one, with the same file wording as the status bar next step, because the
+ * workspace may be Python, TypeScript or JavaScript. `analysisInProgress` is the editor's own typed
+ * status (queued, running or still starting), not a guess from this line.
+ */
+export function noSnapshotWorkspaceStatusLine(analysisInProgress: boolean, refreshCommandTitle: string): string {
+  if (analysisInProgress) {
+    return 'ripr workspace status: No results yet. The first analysis is still running; results appear when it finishes.';
+  }
+  return `ripr workspace status: No analysis yet. Open or save a Rust or enabled preview-language file, or run ${refreshCommandTitle}, to start one.`;
+}
+
+/**
+ * The Show Status line for a server run-state token (#20306 finding 7). A
+ * known token gets one sentence and keeps the token in a trailing
+ * `(state: ...)` so it can still be searched for; an unknown token is printed
+ * as it arrived instead of being given a guessed meaning. `no_snapshot` has
+ * its own line above.
+ */
+export function workspaceRunStatusLine(runStatus: string): string {
+  const sentence = workspaceRunStatusSentence(runStatus);
+  if (!sentence) {
+    return `ripr workspace status: ${runStatus}`;
+  }
+  return `ripr workspace status: ${sentence} (state: ${runStatus})`;
+}
+
+function workspaceRunStatusSentence(runStatus: string): string | undefined {
+  switch (runStatus) {
+    case 'full':
+      return 'The last analysis finished and recorded no limit.';
+    case 'seams_deferred':
+      return 'The last analysis finished for the changed lines. The full gap list was deferred to keep the editor responsive, so it is not complete yet.';
+    case 'limited':
+      return 'The last analysis finished with a limit: a finding names a static analysis limit, or one part of the analysis did not complete.';
+    case 'limited_partial_scope':
+      return 'Only part of the diff was analyzed because an analysis budget was reached.';
+    case 'limited_incomplete_input':
+      return 'The last analysis did not finish its full input, so missing findings are not a clean result.';
+    case 'cache_limited':
+      return 'A saved ripr report was rejected, so its findings are not used.';
+    case 'stale':
+      return 'The results shown are out of date for this workspace.';
+    default:
+      return undefined;
+  }
+}
+
+/** The `not_available` token the server sends for a field it has no value for. */
+const NOT_AVAILABLE = 'not_available';
+
+export interface ReceiptStatusFields {
+  receiptStatus: string;
+  latestOutcome: string;
+  missingReason: string;
+  /** The response's own `status`, when the server sent one. */
+  status?: string;
+}
+
+/**
+ * Why the server had nothing to read, for the two response states in which it
+ * did not look at any receipt. Undefined for every other state.
+ */
+function receiptNotCheckedSentence(status: string | undefined): string | undefined {
+  switch (status) {
+    case 'no_snapshot':
+      return 'Nothing has been analyzed yet, so no gap is known and ripr did not look for a receipt.';
+    case 'workspace_root_blocked':
+      return 'ripr did not look for a receipt because it has no single workspace root to read from.';
+    default:
+      return undefined;
+  }
+}
+
+/** A sentence for a known `missing_receipt_reason` token, or undefined. */
+function missingReceiptReasonSentence(reason: string): string | undefined {
+  switch (reason) {
+    case 'no_attempt_recorded':
+      return 'A receipt command is offered for the top gap, but no result from it is recorded.';
+    case 'workspace_root_ambiguous':
+      return 'More than one workspace folder could be analyzed, so ripr has not picked one.';
+    case 'workspace_root_unavailable':
+      return 'The selected workspace folder is not available.';
+    case 'workspace_root_removed':
+      return 'The selected workspace folder was removed.';
+    case 'workspace_root_changed':
+      return 'The selected workspace folder changed.';
+    case 'analysis_snapshot_stale':
+      return 'The saved analysis is out of date for this workspace.';
+    default:
+      return undefined;
+  }
+}
+
+function missingReceiptReasonText(reason: string): string {
+  const sentence = missingReceiptReasonSentence(reason);
+  return sentence ? `${sentence} (reason: ${reason})` : reason;
+}
+
+/**
+ * The `ripr: Show Receipt Status` report body (#20306 finding 7): one labelled
+ * sentence per field. A value the server reported is printed unchanged. The
+ * `not_available` placeholder means "ripr has no value here", which covers a
+ * server that did not look (several workspace roots, no analysis yet) or could
+ * not read the ledger, so its words never say that no receipt or attempt
+ * exists. A known reason gets a sentence and keeps its token.
+ */
+export function receiptStatusReportLines(fields: ReceiptStatusFields): string[] {
+  const lines = ['ripr receipt status:'];
+  const notChecked = receiptNotCheckedSentence(fields.status);
+  if (notChecked) {
+    lines.push(`  ${notChecked} (state: ${fields.status})`);
+  }
+  lines.push(fields.receiptStatus === NOT_AVAILABLE
+    ? '  Receipt for the top gap: ripr has no receipt to show.'
+    : `  Receipt for the top gap: ${fields.receiptStatus}`);
+  lines.push(fields.latestOutcome === NOT_AVAILABLE
+    ? '  Latest repair attempt: ripr has no repair attempt to show.'
+    : `  Latest repair attempt: ${fields.latestOutcome}`);
+  if (fields.receiptStatus === NOT_AVAILABLE && fields.missingReason !== NOT_AVAILABLE) {
+    lines.push(`  Why: ${missingReceiptReasonText(fields.missingReason)}`);
+  }
+  return lines;
+}
+
+/** The one-line notification for `ripr: Show Receipt Status`. */
+export function receiptStatusSummary(fields: ReceiptStatusFields): string {
+  if (fields.receiptStatus !== NOT_AVAILABLE) {
+    return `ripr receipt status: ${fields.receiptStatus}`;
+  }
+  const notChecked = receiptNotCheckedSentence(fields.status);
+  if (notChecked) {
+    return `ripr receipt status: ${notChecked}`;
+  }
+  if (fields.latestOutcome !== NOT_AVAILABLE) {
+    return `ripr receipt status: ripr has no receipt to show for the top gap; latest repair attempt: ${fields.latestOutcome}`;
+  }
+  if (fields.missingReason !== NOT_AVAILABLE) {
+    return `ripr receipt status: ripr has no receipt to show for the top gap. ${missingReceiptReasonText(fields.missingReason)}`;
+  }
+  return 'ripr receipt status: ripr has no receipt to show for the top gap.';
+}
+
+/**
+ * The `ripr: Show Route Quality` line. `summary` is the formatted report, or
+ * empty when the server sent none. The server also sends none when it did not
+ * look, so the words do not say that no report exists.
+ */
+export function routeQualityLine(summary: string | null | undefined): string {
+  return !summary
+    ? 'ripr route quality: ripr has no route quality report to show.'
+    : `ripr route quality: ${summary}`;
+}
+
 export interface TopLimitationFields {
   status?: string;
   category?: string;

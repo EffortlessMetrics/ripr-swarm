@@ -750,7 +750,7 @@ struct ClientPatchSubject {
 
 /// HTTP calls a fixture may make through the client without changing which
 /// application serves the test's request.
-const CLIENT_REQUEST_METHODS: &[&str] = &[
+pub(super) const CLIENT_REQUEST_METHODS: &[&str] = &[
     "get", "post", "put", "patch", "delete", "head", "options", "request",
 ];
 
@@ -922,19 +922,58 @@ fn autouse_may_patch_client(
 /// into it first), and no scope file but its own binds the name (a nearer
 /// conftest's `from helpers import account` replaces it). A third-party
 /// plugin fixture outside the workspace is not visible to this read.
-pub(super) fn mark_isolated_fixture_defs(
+pub(super) fn mark_isolated_fixture_defs<'src>(
     tests: &mut [PythonTest],
     defs_by_file: &BTreeMap<PathBuf, Vec<PythonFixtureDef>>,
     side_by_file: &BTreeMap<PathBuf, FixtureSideEffects>,
     mut is_unreadable_conftest: impl FnMut(&Path) -> bool,
+    read_source: impl Fn(&Path) -> Option<&'src str>,
 ) {
     let module_files = ModuleFiles::new(side_by_file);
     // Tests of one file share a scope, so the answer is per (file, fixture).
     type Scope = (bool, Vec<(PathBuf, PythonImport)>);
     let mut cache: BTreeMap<(PathBuf, PathBuf, String), Scope> = BTreeMap::new();
+    let mut monkeypatch_scopes = BTreeMap::new();
+    let mut monkeypatch_files = BTreeMap::new();
     let mut client_patch_cache: BTreeMap<(PathBuf, PathBuf, String), bool> = BTreeMap::new();
     for test in tests {
         let test_file = test.file.clone();
+        // A parameter named monkeypatch may be supplied by a user fixture,
+        // a fixture alias, a plugin or an unread conftest instead of pytest.
+        if test.fixtures.iter().any(|name| name == "monkeypatch")
+            && (test.body_text.contains("setenv") || test.body_text.contains("delenv"))
+        {
+            test.constant_rebinding.builtin_monkeypatch = *monkeypatch_scopes
+                .entry(test_file.clone())
+                .or_insert_with(|| {
+                    module_files.files("os").is_empty()
+                        && std::iter::once(test_file.clone())
+                            .chain(conftest_chain(&test_file))
+                            .all(|file| {
+                                !is_unreadable_conftest(&file)
+                                    && *monkeypatch_files.entry(file.clone()).or_insert_with(|| {
+                                        read_source(&file).is_none_or(|source| {
+                                            super::environment_default::plain_fixture_scope(
+                                                &file, source,
+                                            )
+                                        })
+                                    })
+                                    && side_by_file.get(&file).is_none_or(|side| {
+                                        !side.opaque
+                                            && !side.bound.iter().any(|name| name == "monkeypatch")
+                                            && side.texts.is_empty()
+                                            && side.from_imports.iter().all(|import| {
+                                                import_brings_no_fixture(
+                                                    import,
+                                                    defs_by_file,
+                                                    side_by_file,
+                                                    &module_files,
+                                                )
+                                            })
+                                    })
+                            })
+                });
+        }
         // A requested fixture runs before the test body, so one that may
         // patch a route-client fixture or its app changes the client the test
         // gets; so may an autouse fixture in scope.
@@ -964,6 +1003,36 @@ pub(super) fn mark_isolated_fixture_defs(
                 )
             })
             .collect();
+        // A module-level client is patched the same ways (#20397).
+        if !test.constant_rebinding.module_route_clients.is_empty() {
+            let unreadable = conftest_chain(&test_file).any(|file| is_unreadable_conftest(&file));
+            let kept: Vec<_> = test
+                .constant_rebinding
+                .module_route_clients
+                .iter()
+                .filter(|client| {
+                    let subject = ClientPatchSubject {
+                        client: client.name.clone(),
+                        app_names: vec![client.application.spelled_name().to_string()],
+                        definitions: Vec::new(),
+                    };
+                    !unreadable
+                        && !test
+                            .fixture_defs
+                            .iter()
+                            .any(|other| subject.may_be_patched_by(other))
+                        && !autouse_may_patch_client(
+                            &test_file,
+                            &subject,
+                            defs_by_file,
+                            side_by_file,
+                            &module_files,
+                        )
+                })
+                .cloned()
+                .collect();
+            test.constant_rebinding.module_route_clients = std::sync::Arc::new(kept);
+        }
         for (def, patch) in test.fixture_defs.iter_mut().zip(client_patch) {
             if let Some(patch) = patch {
                 def.client_patch_possible = patch;
@@ -1297,10 +1366,7 @@ pub(super) fn literal_owner_instance_fixture(
     let Some((class, _)) = owner.qualified_name.rsplit_once('.') else {
         return false;
     };
-    if class.contains('.')
-        || test_body_binds_local(test, fixture)
-        || !injected_parameter(test, fixture)
-    {
+    if class.contains('.') || test_body_binds_local(test, fixture) {
         return false;
     }
     let Some(def) = test.fixture_defs.iter().find(|def| def.name == fixture) else {
@@ -1330,6 +1396,9 @@ pub(super) fn literal_owner_instance_fixture(
             .scope_imports
             .iter()
             .all(|(file, import)| import_source_module_matches_owner(import, owner, file))
+        // Last, because it parses the test: most fixtures build no instance
+        // of the owner's class and are settled above (#11613).
+        && injected_parameter(test, fixture)
 }
 
 /// Test-support classes whose construction with literal arguments only
@@ -1402,12 +1471,21 @@ pub(super) fn inert_tool_fixture(test: &PythonTest, fixture: &str) -> bool {
             .all(|decorator| decorator.starts_with("pytest.mark."))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test bodies [`injected_parameter`] parsed on this thread.
+    pub(super) static TEST_SIGNATURE_PARSES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Whether the test's signature takes `fixture` as a parameter pytest
 /// injects: a required positional-or-keyword or keyword-only parameter. The
 /// fixture argument reader skips positional-only parameters for a test as it
 /// does for a fixture, and it leaves `account=FakeAccount(100)` alone, so the
 /// default is what runs.
 pub(super) fn injected_parameter(test: &PythonTest, fixture: &str) -> bool {
+    #[cfg(test)]
+    TEST_SIGNATURE_PARSES.with(|count| count.set(count.get() + 1));
     let Ok(Mod::Module(module)) = parse(&test.body_text, Mode::Module, "<python-test-signature>")
     else {
         return false;
@@ -1462,7 +1540,7 @@ pub(super) fn attach_fixture_defs(
 /// positional-only parameters, and it leaves a defaulted parameter
 /// (`def client(items_app=other)`) at its default, so neither requests a
 /// fixture of that name.
-fn fixture_injects_parameter(body_text: &str, name: &str) -> bool {
+pub(super) fn fixture_injects_parameter(body_text: &str, name: &str) -> bool {
     let Ok(Mod::Module(module)) = parse(body_text, Mode::Module, "<python-fixture-signature>")
     else {
         return false;
@@ -1588,7 +1666,8 @@ pub(super) fn conftest_chain(test_file: &Path) -> impl Iterator<Item = PathBuf> 
 /// it: an autouse fixture, a `pytest_runtest_*` hook, `pytest_plugins`, or a
 /// conftest RIPR could not read (#6657). A recognized assertion stays
 /// recognized; only a clean no-assertion state is downgraded, so a conftest
-/// can never grant `NoAssertionLike`.
+/// can never grant `NoAssertionLike`. The same conftest also ends the reading
+/// that a test's calls run a module-level stand-in.
 ///
 /// `implicit_conftests` are the workspace-relative conftest paths known to
 /// install implicit setup. `is_unreadable_conftest` answers for a chain
@@ -1600,13 +1679,20 @@ pub(super) fn taint_admission_by_conftest(
     mut is_unreadable_conftest: impl FnMut(&Path) -> bool,
 ) {
     for test in tests {
-        if test.assertion_admission != PythonAssertionAdmission::NoAssertionLike {
+        if test.assertion_admission != PythonAssertionAdmission::NoAssertionLike
+            && test.constant_rebinding.module_stand_ins.is_empty()
+        {
             continue;
         }
         if conftest_chain(&test.file).any(|conftest| {
             implicit_conftests.contains(&conftest) || is_unreadable_conftest(&conftest)
         }) {
-            test.assertion_admission = PythonAssertionAdmission::Unresolved;
+            if test.assertion_admission == PythonAssertionAdmission::NoAssertionLike {
+                test.assertion_admission = PythonAssertionAdmission::Unresolved;
+            }
+            // Such a conftest may put the imported function back
+            // (`request.module.fee = core.fee`, #21626).
+            test.constant_rebinding.module_stand_ins.clear();
         }
     }
 }

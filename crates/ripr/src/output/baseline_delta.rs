@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::baseline_whole_check::{CheckAbsence, WholeCheckFacts, check_absence};
 use crate::app::causal_projection::{CausalDeltaArtifact, insert_canonical_delta_fields};
 use crate::output::gate::{GATE_DECISION_KNOWN_STATUSES, GATE_STATUS_CONFIG_ERROR};
 
@@ -260,11 +261,19 @@ struct BaselineRecord {
     /// decision's `repair_route.changed_owner`. `None` on entries written
     /// before it was recorded.
     changed_owner: Option<String>,
+    /// Which evidence the entry was recorded from (#21852).
+    source: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct CurrentDecision {
     identity: Identity,
+    /// The id `ripr check` prints for the same gap. An entry written by
+    /// `ripr baseline create --from-check` names the gap by it (#20363).
+    check_gap_id: Option<String>,
+    /// The row records a seam the tests already catch, so it is not a gap an
+    /// entry can still name (#20367).
+    already_observed: bool,
     path: Option<String>,
     line: Option<u64>,
     static_class: Option<String>,
@@ -330,6 +339,8 @@ struct CurrentParse {
     /// baseline's recorded build so identity loss across an analyzer
     /// upgrade is disclosed, never read as resolved (issue #7421).
     subject_analyzer_version: Option<String>,
+    /// Set when the current side is a whole-repository check (#21852).
+    whole_check: Option<WholeCheckFacts>,
 }
 
 #[derive(Clone, Debug)]
@@ -408,8 +419,41 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
         push_missing_input_items(&baseline, &current, &mut items);
     } else {
         let indexes = build_current_indexes(&current.decisions);
+        let entries_per_gap = entries_per_canonical_gap(
+            baseline
+                .entries
+                .iter()
+                .map(|record| record.identity.canonical_gap_id.as_deref()),
+        );
         for baseline_record in &baseline.entries {
-            match match_current_decision(&baseline_record.identity, &indexes) {
+            let matched = match baseline_record
+                .identity
+                .canonical_gap_id
+                .as_deref()
+                .and_then(|id| {
+                    covered_shared_gap(
+                        id,
+                        baseline_record
+                            .identity
+                            .seam_id
+                            .as_deref()
+                            .and_then(|seam| indexes.seam_id.get(seam).map(Vec::as_slice)),
+                        &indexes.canonical_gap_id,
+                        &entries_per_gap,
+                        &matched_current,
+                    )
+                }) {
+                Some(index) => MatchResult::Match {
+                    index,
+                    matched_by: shared_gap_selector(
+                        &baseline_record.identity,
+                        &current.decisions[index].identity,
+                    )
+                    .to_string(),
+                },
+                None => match_current_decision(&baseline_record.identity, &indexes),
+            };
+            match matched {
                 MatchResult::Match { index, matched_by } if matched_current.contains(&index) => {
                     let item = stale_item(
                         baseline_record,
@@ -459,6 +503,22 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                             ),
                             baseline_record.identity.fallback.clone(),
                             current_decision.identity.canonical_gap_id.clone(),
+                        ));
+                    } else if matched_by != "canonical_gap_id"
+                        && let Some(divergence) =
+                            canonical_divergence(baseline_record, current_decision)
+                    {
+                        // The seam id is minted from a byte offset, so an
+                        // edited predicate can keep it (#20364).
+                        warnings.push(format!(
+                            "baseline entry {} matched current evidence by {matched_by} but canonical identity diverged ({divergence}); treated as stale, not historical",
+                            baseline_record.identity.sort_key()
+                        ));
+                        items.push(stale_item(
+                            baseline_record,
+                            format!(
+                                "Reviewed baseline identity matched current evidence by {matched_by}, but the canonical gap id diverged ({divergence}); refresh the baseline identity instead of treating the current gap as historical."
+                            ),
                         ));
                     } else if matched_by == "fallback"
                         && let Some(roots) =
@@ -521,6 +581,34 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     });
                 }
                 MatchResult::None => {
+                    // #21852: an entry recorded from a whole-repository check
+                    // is judged by one, and by nothing else.
+                    match check_absence(
+                        current.whole_check.as_ref(),
+                        baseline_record.source.as_deref(),
+                        baseline_record.identity.canonical_gap_id.as_deref(),
+                        baseline_record.path.as_deref(),
+                        (
+                            baseline.subject_analyzer_version.as_deref(),
+                            current.subject_analyzer_version.as_deref(),
+                        ),
+                    ) {
+                        Some(CheckAbsence::Resolved(reason)) => {
+                            let mut item = resolved_item(baseline_record);
+                            item.reason = reason;
+                            items.push(item);
+                            continue;
+                        }
+                        Some(CheckAbsence::NotEvaluated(reason)) => {
+                            warnings.push(format!(
+                                "baseline entry {} is absent from current evidence but not evaluated: {reason}",
+                                baseline_record.identity.sort_key()
+                            ));
+                            items.push(not_evaluated_item(baseline_record, reason));
+                            continue;
+                        }
+                        None => {}
+                    }
                     // #14898: an entry whose owner the current side withheld
                     // by an owner opt-out is absent because it was opted
                     // out, not because a test now catches it.
@@ -551,23 +639,41 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     // a boundary), so the entry keeps the stale-bucket
                     // semantics of the existing fallback-divergence refusal
                     // and carries both sides' builds.
-                    match analyzer_version_discontinuity(
+                    //
+                    // A baseline that records no build (every `--from-check`
+                    // baseline) cannot show that anything changed, so an
+                    // entry outside the disclosed scope is reported as that.
+                    // A decision that discloses no scope says nothing about the
+                    // file, so the missing build stays the reason (#7421).
+                    let unevaluated = absence_not_evaluated_reason(
+                        &absence_scope,
+                        baseline_record.path.as_deref(),
+                        baseline_record.changed_owner.as_deref(),
+                    );
+                    let discontinuity = analyzer_version_discontinuity(
                         baseline.subject_analyzer_version.as_deref(),
                         current.subject_analyzer_version.as_deref(),
-                    ) {
+                    )
+                    .filter(|versions| {
+                        versions.baseline.is_some()
+                            || unevaluated.is_none()
+                            || current.analysis_scope.is_none()
+                    });
+                    match discontinuity {
                         Some(discontinuity) => {
                             warnings.push(format!(
-                                "baseline entry {} is absent from current evidence but the producing analyzer build changed (baseline `{}` -> current `{}`); treated as stale identity discontinuity, not resolved debt",
+                                "baseline entry {} is absent from current evidence but {} (baseline `{}` -> current `{}`); treated as stale identity discontinuity, not resolved debt",
                                 baseline_record.identity.sort_key(),
+                                build_comparison_clause(
+                                    discontinuity.baseline.as_deref(),
+                                    discontinuity.current.as_deref(),
+                                ),
                                 disclosed_version(discontinuity.baseline.as_deref()),
                                 disclosed_version(discontinuity.current.as_deref()),
                             ));
                             items.push(identity_discontinuity_item(baseline_record, discontinuity));
                         }
-                        None => match absence_not_evaluated_reason(
-                            &absence_scope,
-                            baseline_record.path.as_deref(),
-                        ) {
+                        None => match unevaluated {
                             // ISSUE #9301 F2: absence outside the analyzed
                             // scope is not evidence of resolution.
                             Some(reason) => {
@@ -817,15 +923,14 @@ pub(crate) fn render_baseline_delta_markdown(report: &BaselineDeltaReport) -> St
             }
             match item.canonical_replacement_candidate.as_deref() {
                 Some(replacement) => out.push_str(&format!(
-                    "  Canonical replacement candidate: {replacement}\n"
+                    "  Canonical replacement candidate: {replacement}\n  Action: review, then run `ripr baseline update --migrate-legacy-identities` or refresh the entry.\n"
                 )),
+                // `--migrate-legacy-identities` keeps an entry without a
+                // replacement as it is, so do not name that command here.
                 None => out.push_str(
-                    "  Canonical replacement candidate: none; refresh or narrow the baseline identity.\n",
+                    "  Canonical replacement candidate: none\n  Action: `--migrate-legacy-identities` cannot replace this entry. Review the gaps on this line, then edit the entry or re-create the baseline with `ripr baseline create --from <current gate-decision> --force`, which resets every entry's owner, reason and review date.\n",
                 ),
             }
-            out.push_str(
-                "  Action: review, then run `ripr baseline update --migrate-legacy-identities` or refresh the entry.\n",
-            );
         }
     }
 
@@ -900,7 +1005,7 @@ pub(crate) fn render_baseline_delta_markdown(report: &BaselineDeltaReport) -> St
                 out.push_str(&format!("  Reason: {reason}\n"));
             }
             out.push_str(
-                "  Action: run an analysis that covers this file before treating the entry as fixed; it is neither resolved nor removable.\n",
+                "  Action: check the entry by hand, or run an analysis that covers it, before treating it as fixed; it is neither resolved nor removable.\n",
             );
         }
     }
@@ -1083,6 +1188,7 @@ fn parse_current_decisions(path: &str, json_text: Result<String, String>) -> Cur
             }
         },
         subject_analyzer_version: string_field(value.pointer("/subject/analyzer_version")),
+        whole_check: WholeCheckFacts::of_current(&value),
     }
 }
 
@@ -1155,6 +1261,7 @@ fn baseline_record_from_value(value: &Value) -> Option<BaselineRecord> {
         review: review_metadata_from_value(value.get("review")),
         root: string_field(value.get("root")),
         changed_owner: string_field(value.get("changed_owner")),
+        source: string_field(value.get("source")),
     })
 }
 
@@ -1168,7 +1275,8 @@ fn current_decision_from_value(value: &Value) -> Option<CurrentDecision> {
         source_id: string_field(value.get("source_id")),
         id: string_field(value.get("id")),
         dedupe_key: string_field(value.get("dedupe_key")),
-        fallback: crate::output::baseline::fallback_identity(
+        fallback: super::baseline_whole_check::current_fallback_identity(
+            value,
             path.as_deref(),
             line,
             static_class.as_deref(),
@@ -1181,6 +1289,8 @@ fn current_decision_from_value(value: &Value) -> Option<CurrentDecision> {
 
     Some(CurrentDecision {
         identity,
+        check_gap_id: check_gap_id_from_value(value),
+        already_observed: is_already_observed(value),
         path,
         line,
         static_class,
@@ -1220,11 +1330,21 @@ fn build_current_indexes(decisions: &[CurrentDecision]) -> CurrentIndexes {
         fallback: BTreeMap::new(),
     };
     for (index, decision) in decisions.iter().enumerate() {
+        if decision.already_observed {
+            continue;
+        }
         push_index(
             &mut indexes.canonical_gap_id,
             decision.identity.canonical_gap_id.as_ref(),
             index,
         );
+        if decision.check_gap_id != decision.identity.canonical_gap_id {
+            push_index(
+                &mut indexes.canonical_gap_id,
+                decision.check_gap_id.as_ref(),
+                index,
+            );
+        }
         push_index(
             &mut indexes.seam_id,
             decision.identity.seam_id.as_ref(),
@@ -1294,8 +1414,57 @@ fn match_current_decision(identity: &Identity, indexes: &CurrentIndexes) -> Matc
     first_ambiguity.unwrap_or(MatchResult::None)
 }
 
-/// The `old-canonical -> new-canonical` pair when a fallback join hides a
-/// canonical identity change (issue #1964). `None` unless both sides carry a
+/// How many baseline entries carry each canonical gap id.
+pub(super) fn entries_per_canonical_gap<'a>(
+    ids: impl Iterator<Item = Option<&'a str>>,
+) -> BTreeMap<&'a str, usize> {
+    let mut counts = BTreeMap::new();
+    for id in ids.flatten() {
+        *counts.entry(id).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// The current decision a baseline entry covers when several gaps share its
+/// canonical id and the baseline has an entry for each of them, as the gate
+/// reads it (#20365). A shared id is otherwise ambiguous and needs a seam id.
+/// The entry's own seam is preferred, then the first one no entry took.
+pub(super) fn covered_shared_gap(
+    canonical_gap_id: &str,
+    seam: Option<&[usize]>,
+    current: &BTreeMap<String, Vec<usize>>,
+    entries_per_gap: &BTreeMap<&str, usize>,
+    taken: &BTreeSet<usize>,
+) -> Option<usize> {
+    let sharing = current.get(canonical_gap_id)?;
+    let entries = entries_per_gap.get(canonical_gap_id).copied()?;
+    if sharing.len() < 2 || sharing.len() > entries {
+        return None;
+    }
+    let free = |index: &&usize| !taken.contains(index);
+    seam.unwrap_or_default()
+        .iter()
+        .filter(|index| sharing.contains(index))
+        .find(free)
+        .or_else(|| sharing.iter().find(free))
+        .copied()
+}
+
+/// The selector that settled a shared canonical id: the seam id when it names
+/// the same gap on both sides, otherwise the canonical id with its entry count.
+fn shared_gap_selector(baseline: &Identity, current: &Identity) -> &'static str {
+    if baseline.seam_id.is_some()
+        && baseline.seam_id == current.seam_id
+        && baseline.canonical_gap_id == current.canonical_gap_id
+    {
+        "seam_id"
+    } else {
+        "canonical_gap_id"
+    }
+}
+
+/// The `old-canonical -> new-canonical` pair when another selector joins two
+/// different canonical identities (issues #1964, #20364). `None` unless both sides carry a
 /// canonical gap id and they differ.
 fn canonical_divergence(baseline: &BaselineRecord, current: &CurrentDecision) -> Option<String> {
     canonical_identity_divergence(
@@ -1304,8 +1473,9 @@ fn canonical_divergence(baseline: &BaselineRecord, current: &CurrentDecision) ->
     )
 }
 
-/// The single owner of the fallback-join divergence rule, shared by the delta
-/// and by the gate's baseline comparison so they cannot disagree (issue #1964).
+/// The single owner of the divergence rule for non-canonical joins, shared by
+/// the delta and by the gate's baseline comparison so they cannot disagree
+/// (issue #1964).
 pub(super) fn canonical_identity_divergence(
     baseline: Option<&str>,
     current: Option<&str>,
@@ -1357,6 +1527,19 @@ fn analyzer_version_discontinuity(
     }
 }
 
+/// What the two recorded builds establish. A side that records none does not
+/// show that the build changed (#20363).
+pub(super) fn build_comparison_clause(
+    baseline: Option<&str>,
+    current: Option<&str>,
+) -> &'static str {
+    if baseline.is_some() && current.is_some() {
+        "the producing analyzer build changed"
+    } else {
+        "the producing analyzer builds cannot be compared"
+    }
+}
+
 fn disclosed_version(version: Option<&str>) -> String {
     version.map_or_else(|| "none recorded".to_string(), ToOwned::to_owned)
 }
@@ -1371,7 +1554,11 @@ fn identity_discontinuity_item(
     let mut item = stale_item(
         baseline,
         format!(
-            "Reviewed baseline identity is absent from current gate-decision evidence, but the producing analyzer build changed (baseline `{}` -> current `{}`); the identity may have been invalidated by the upgrade rather than the debt resolved. Re-create the baseline with the current build (`ripr baseline create --from <current gate-decision> --force`) or verify the gap is genuinely fixed before treating it as resolved.",
+            "Reviewed baseline identity is absent from current gate-decision evidence, but {} (baseline `{}` -> current `{}`); the identity may have been invalidated by the upgrade rather than the debt resolved. Re-create the baseline with the current build (`ripr baseline create --from <current gate-decision> --force`) or verify the gap is genuinely fixed before treating it as resolved.",
+            build_comparison_clause(
+                discontinuity.baseline.as_deref(),
+                discontinuity.current.as_deref(),
+            ),
             disclosed_version(discontinuity.baseline.as_deref()),
             disclosed_version(discontinuity.current.as_deref()),
         ),
@@ -1778,47 +1965,163 @@ fn comparable_path(path: &str) -> String {
 pub(super) fn absence_not_evaluated_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry_path: Option<&str>,
+    entry_owner: Option<&str>,
 ) -> Option<String> {
-    absence_reason(analysis_scope, entry_path, PolicyOmissions::Refuse)
+    absence_reason(
+        analysis_scope,
+        entry_path,
+        PolicyOmissions::RefuseIn(entry_owner),
+        None,
+    )
 }
 
 /// [`absence_not_evaluated_reason`] for a posted inline comment whose gap the
 /// review guidance no longer lists (#17596). Returns `Some(reason)` when the
 /// comment may not be called no longer reported.
 ///
-/// It differs in one place. A baseline entry can be any seam, so any policy
-/// omission leaves its absence unexplained. A posted comment was an
+/// It differs in one place. A baseline entry can be any seam, so a policy
+/// omission in its own function leaves its absence unexplained. A posted comment was an
 /// actionable gap on a changed line, and the moment its test is added the
 /// seam is judged, found not actionable, and counted in `omitted_by_policy`;
 /// refusing on that count would refuse every fixed gap. So the count must be
 /// disclosed but may be above zero, provided none of those omissions is one
-/// ripr could not judge (`static_limited_omitted_seams`, #14082). Every other
+/// ripr could not judge (`static_limited_omitted_seams`, #14082) in the
+/// function the comment sits in. That count covers the whole diff scope, so
+/// when it is above zero `comment_line` must be inside a function the producer
+/// lists in `fully_judged_changed_functions` (#20321); a scope without that
+/// list cannot say which seam was unjudged and keeps the comment. Every other
 /// condition is shared.
 pub(super) fn reported_gap_absence_not_evaluated_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     comment_path: &str,
+    comment_line: u64,
 ) -> Option<String> {
     absence_reason(
         analysis_scope,
         Some(comment_path),
         PolicyOmissions::AllowJudged,
+        Some(comment_line),
     )
+}
+
+/// Whether the scope lists `path:line` inside a changed function in which
+/// ripr judged every seam (#20321). A missing or malformed list says no.
+fn in_fully_judged_function(scope: &Value, path: Option<&str>, line: Option<u64>) -> bool {
+    let (Some(path), Some(line), Some(functions)) = (
+        path.map(normalize_scope_path),
+        line.filter(|line| *line > 0),
+        scope
+            .get("fully_judged_changed_functions")
+            .and_then(Value::as_array),
+    ) else {
+        return false;
+    };
+    functions.iter().any(|function| {
+        let bound = |key: &str| function.get(key).and_then(Value::as_u64);
+        function
+            .get("file")
+            .and_then(Value::as_str)
+            .is_some_and(|file| normalize_scope_path(file) == path)
+            && bound("start_line").is_some_and(|start| 0 < start && start <= line)
+            && bound("end_line").is_some_and(|end| line <= end)
+    })
 }
 
 /// How [`absence_reason`] reads `analysis_scope.omitted_by_policy`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PolicyOmissions {
-    /// Any policy omission leaves absence unexplained.
-    Refuse,
+enum PolicyOmissions<'a> {
+    /// A policy omission leaves absence unexplained, unless the scope says
+    /// which functions hold the omitted seams and this owner is none of them
+    /// (#21190).
+    RefuseIn(Option<&'a str>),
     /// Omissions ripr judged (configured off, not a gap) are allowed; ones it
-    /// could not judge are not.
+    /// could not judge are allowed only when they sit outside the comment's
+    /// own function.
     AllowJudged,
+}
+
+/// Why `omitted` policy-omitted seams leave this entry's absence unexplained
+/// (#21190); `None` when all of them are in other functions.
+///
+/// `unresolved_omitted_seams_by_owner` counts them per owner function. A seam
+/// id moves with its byte offset, so the function is compared, not the id. A
+/// `#<n>` suffix tells same-named functions apart and is renumbered when one
+/// is added, so it is ignored. An entry that records no function is compared
+/// by file. A disclosure that is missing, malformed, or does not add up to
+/// `omitted` establishes nothing.
+///
+/// The code of an entry may also have moved, with nothing fixed. So an entry
+/// stays when one of the functions has its function's name in another place,
+/// or is one of `unresolved_omitted_new_owners`, which the base may not have.
+fn policy_omission_reason(
+    scope: &Value,
+    omitted: u64,
+    entry_path: Option<&str>,
+    entry_owner: Option<&str>,
+) -> Option<String> {
+    let Some(disclosure) = scope.get("unresolved_omitted_seams_by_owner") else {
+        return Some(
+            "the current analysis dropped seams (`omitted_by_policy` > 0) and does not say which functions they are in, so absence is not evidence of resolution"
+                .to_string(),
+        );
+    };
+    let owners = disclosure.as_object().and_then(|owners| {
+        let mut total = 0u64;
+        for (owner, seams) in owners {
+            let seams = seams.as_u64().filter(|seams| *seams > 0)?;
+            owner.split_once("::")?;
+            total = total.checked_add(seams)?;
+        }
+        (total == omitted).then_some(owners)
+    });
+    let new_owners = scope
+        .get("unresolved_omitted_new_owners")
+        .and_then(Value::as_array)
+        .and_then(|new| new.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+        .filter(|new| {
+            owners.is_some_and(|owners| new.iter().all(|name| owners.contains_key(*name)))
+        });
+    let (Some(owners), Some(new_owners)) = (owners, new_owners) else {
+        return Some(
+            "the current gate decision's analysis scope has a malformed `unresolved_omitted_seams_by_owner` or `unresolved_omitted_new_owners`, or one that does not add up to `omitted_by_policy`, so coverage is not established"
+                .to_string(),
+        );
+    };
+    let base = |owner: &str| {
+        comparable_owner(crate::output::outcome::duplicate_owner_base(owner).unwrap_or(owner))
+    };
+    let path = entry_path.map(comparable_path);
+    let entry_owner = entry_owner.filter(|owner| owner.contains("::")).map(base);
+    let own = owners.iter().find(|(owner, _)| match &entry_owner {
+        Some(entry_owner) => base(owner) == *entry_owner,
+        None => path.as_deref().is_none_or(|path| {
+            base(owner)
+                .split_once("::")
+                .is_some_and(|(file, _)| file == path)
+        }),
+    });
+    if let Some((owner, seams)) = own {
+        return Some(format!(
+            "the current analysis left out {seams} seam(s) in `{owner}` that it could not judge or that are configured off, and this entry may be one of them, so absence is not evidence of resolution"
+        ));
+    }
+    let name = |owner: &str| base(owner).rsplit("::").next().map(str::to_string);
+    let (owner, seams) = owners.iter().find(|(owner, _)| {
+        new_owners.contains(&owner.as_str())
+            || entry_owner
+                .as_deref()
+                .is_some_and(|entry_owner| name(entry_owner) == name(owner))
+    })?;
+    Some(format!(
+        "the change adds or moves `{owner}`, where the current analysis left out {seams} seam(s) that it could not judge or that are configured off, and this entry's code may have moved there, so absence is not evidence of resolution"
+    ))
 }
 
 fn absence_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry_path: Option<&str>,
-    policy_omissions: PolicyOmissions,
+    policy_omissions: PolicyOmissions<'_>,
+    comment_line: Option<u64>,
 ) -> Option<String> {
     let Some(scope) = analysis_scope.scope.filter(|scope| scope.is_object()) else {
         return Some(
@@ -1912,9 +2215,16 @@ fn absence_reason(
                     "the current gate decision's analysis scope reports more `strongly_gripped_omitted_seams` than `{key}`, so coverage is not established"
                 ));
             }
-            Some(Some(_))
-                if key == "omitted_by_policy"
-                    && policy_omissions == PolicyOmissions::AllowJudged => {}
+            Some(Some(count)) if key == "omitted_by_policy" => {
+                let PolicyOmissions::RefuseIn(owner) = policy_omissions else {
+                    continue;
+                };
+                if let Some(reason) =
+                    policy_omission_reason(scope, count - not_dropped, entry_path, owner)
+                {
+                    return Some(reason);
+                }
+            }
             Some(Some(_)) => {
                 return Some(format!(
                     "the current analysis dropped seams (`{key}` > 0), so absence is not evidence of resolution"
@@ -1936,9 +2246,10 @@ fn absence_reason(
     if policy_omissions == PolicyOmissions::AllowJudged {
         match scope.get("static_limited_omitted_seams").map(Value::as_u64) {
             None | Some(Some(0)) => {}
+            Some(Some(_)) if in_fully_judged_function(scope, entry_path, comment_line) => {}
             Some(_) => {
                 return Some(
-                    "the current analysis withheld changed seams it could not judge (`static_limited_omitted_seams`), so absence is not evidence of resolution"
+                    "the current analysis withheld seams it could not judge (`static_limited_omitted_seams`) and does not list this line in a fully judged changed function, so absence is not evidence of resolution"
                         .to_string(),
                 );
             }
@@ -2021,8 +2332,18 @@ fn absence_reason(
     if covered {
         None
     } else {
+        // #20367: a PR that only adds tests changes no production file, so
+        // its own decision can never cover the entry. Repo-wide evidence can,
+        // for Rust.
+        let route = if matches!(policy_omissions, PolicyOmissions::RefuseIn(_))
+            && path.ends_with(".rs")
+        {
+            "; to evaluate it, follow \"After a test-only change\" in docs/BASELINE_LEDGER_WORKFLOW.md"
+        } else {
+            ""
+        };
         Some(format!(
-            "`{path}` is outside the files the current analysis covered (scope `{kind}`)"
+            "`{path}` is outside the files the current analysis covered (scope `{kind}`){route}"
         ))
     }
 }
@@ -2476,6 +2797,21 @@ fn item_headline(item: &DeltaItem) -> String {
         (Some(path), None, None) => path.to_string(),
         _ => item.identity.sort_key(),
     }
+}
+
+/// Whether a current gate decision is a gap ledger's record of a seam that is
+/// already observed. The whole-workspace ledger lists every seam, so a closed
+/// gap leaves this row behind instead of disappearing (#20367). It joins no
+/// baseline entry; the analysis scope then decides whether the entry's absence
+/// counts as resolved.
+pub(super) fn is_already_observed(value: &Value) -> bool {
+    string_field(value.get("gap_state")).as_deref()
+        == Some(crate::domain::EvidenceState::AlreadyObserved.as_str())
+}
+
+/// The current side's `check_gap_id` (#20363).
+pub(super) fn check_gap_id_from_value(value: &Value) -> Option<String> {
+    string_field(value.get("check_gap_id"))
 }
 
 pub(super) fn canonical_gap_id_from_value(value: &Value) -> Option<String> {
