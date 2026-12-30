@@ -492,10 +492,13 @@ fn paths_enumerated(
     // `EXPECTED = months(137)`, a `setUp` storing `self.big = months(137)`,
     // a class attribute or a helper. A file whose code there names the owner
     // or any of the run's functions keeps the other rules' verdict.
-    let outside_clear = |test: &PythonTest| {
-        test.constant_rebinding
-            .outside_test_names
+    let outside_clear = |test: &PythonTest, read: bool| {
+        let bindings = &test.constant_rebinding;
+        bindings
+            .names_outside_read_helpers
             .as_deref()
+            .filter(|_| read)
+            .or(bindings.outside_test_names.as_deref())
             .is_some_and(|names| {
                 !names.iter().any(|name| {
                     name == &owner.name || owners.iter().any(|other| &other.name == name)
@@ -514,9 +517,9 @@ fn paths_enumerated(
     // (`owner_module_callees`): `from src.lib import months as m` gives `m`,
     // `import src.lib` gives `src.lib.months`. Those imports are accepted,
     // and the body scan holds every bare alias to the owner's own rule.
-    let imports_closed = |test: &PythonTest, callees: &[String]| {
+    let imports_closed = |test: &PythonTest, callees: &[String], read: bool| {
         test.bare_sibling_modules.is_empty()
-            && !test.constant_rebinding.implicit_reach
+            && !runs_unread_code(test, read)
             && test.imports.iter().all(|import| {
                 let from_import = !import.source_module.is_empty();
                 let module = if from_import {
@@ -544,9 +547,15 @@ fn paths_enumerated(
     };
     // A method owner's rows read `obj.<owner>(...)` on any receiver; a
     // function's rows read only the spellings `owner_module_callees` gives.
+    let read_whole = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let plain = |test: &PythonTest| {
         let callees = owner_module_callees(test, owner);
-        imports_closed(test, &callees)
+        // One answer for each file; the scan reads every test of the run.
+        let read = *read_whole
+            .borrow_mut()
+            .entry(test.file.clone())
+            .or_insert_with(|| reads_its_helpers_whole(test, all_tests));
+        imports_closed(test, &callees, read)
             // `Probe[5]` and `max(sizes, key=judge)` run code no call shows.
             && !reach.is_some_and(|reach| reach.leading.iter().any(|name| {
                 test.body_text
@@ -555,7 +564,7 @@ fn paths_enumerated(
             }))
             && test.fixture_defs.is_empty()
             && test.value_helpers.is_empty()
-            && outside_clear(test)
+            && outside_clear(test, read)
             && body_calls_enumerated(
                 &test.body_text,
                 &owner.name,
@@ -672,10 +681,77 @@ fn calls_an_unknown_name_of_the_package(
     })
 }
 
+/// Whether code outside the test function may reach the owner. A helper whose
+/// calls the test now holds as statements is `read` there (#22204).
+fn runs_unread_code(test: &PythonTest, read: bool) -> bool {
+    let bindings = &test.constant_rebinding;
+    bindings.setup_reach || (bindings.implicit_reach && !(read && bindings.helper_reach_inlined))
+}
+
+/// Whether the test's file wrote every call of a helper into its tests and no
+/// import of another test file names this file or a `*test*` folder it is in:
+/// such a file may call the helper with an input of its own. A file without a
+/// read test has no entry here and is not seen (RIPR-SPEC-0028).
+fn reads_its_helpers_whole(test: &PythonTest, all_tests: &[PythonTest]) -> bool {
+    if test.constant_rebinding.names_outside_read_helpers.is_none() {
+        return false;
+    }
+    let mut own: Vec<&str> = test
+        .file
+        .parent()
+        .into_iter()
+        .flat_map(|folder| folder.components())
+        .filter_map(|part| part.as_os_str().to_str())
+        .filter(|part| part.contains("test"))
+        .collect();
+    own.extend(test.file.file_stem().and_then(|stem| stem.to_str()));
+    // The tests of a file share one list, and most stand together.
+    all_tests
+        .chunk_by(|one, next| one.file == next.file)
+        .filter_map(|tests| tests.first())
+        .filter(|other| other.file != test.file)
+        .all(|other| {
+            let parts = &other.constant_rebinding.import_parts;
+            !parts.iter().any(|part| own.contains(&part.as_str()))
+        })
+}
+
+/// What `PythonTestRebinding::import_parts` holds, sorted and unique.
+pub(super) fn import_parts(file: &std::path::Path, module: &[Stmt]) -> Vec<String> {
+    let mut parts = std::collections::BTreeSet::new();
+    super::module_constants::visit_statements(module, &mut |statement| {
+        if !matches!(statement, Stmt::Import(_) | Stmt::ImportFrom(_)) {
+            return;
+        }
+        let imports = super::owners_tests::collect_imports_from_statements(
+            file,
+            std::slice::from_ref(statement),
+        );
+        for import in imports {
+            let names = [&import.source_module, &import.imported];
+            let names = names.into_iter().flat_map(|name| name.split('.'));
+            parts.extend(names.filter(|part| !part.is_empty()).map(str::to_string));
+        }
+    });
+    parts.into_iter().collect()
+}
+
 /// Every name a test file spells outside its test functions and import
 /// statements, sorted and unique; None when the file does not lex.
 pub(super) fn names_outside_tests(source: &str, module: &[Stmt]) -> Option<Vec<String>> {
-    names_outside(source, module, |name| name.starts_with("test"))
+    names_outside_tests_and(source, module, &std::collections::BTreeSet::new())
+}
+
+/// The same, without the bodies of `helpers` that nothing in the file calls
+/// (`helper_inline::helpers_read_whole`).
+pub(super) fn names_outside_tests_and(
+    source: &str,
+    module: &[Stmt],
+    helpers: &std::collections::BTreeSet<String>,
+) -> Option<Vec<String>> {
+    names_outside(source, module, |name| {
+        name.starts_with("test") || helpers.contains(name)
+    })
 }
 
 /// Every name a file spells outside the bodies of the functions

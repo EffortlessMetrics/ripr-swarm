@@ -1779,6 +1779,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         return None;
     }
 
+    // #20478: a `throw` on the line of its guard earns credit by stricter
+    // rules than the braced form these targets are made for, so a repaired
+    // check could fail or never close.
+    if evidence_value(finding, "typescript_one_line_guard: ").is_some() {
+        return None;
+    }
+
     // An unresolved repair owner withholds the packet. When the analysis
     // also confirmed a nested owner call, continue only so that refusal can
     // name the reason; its shape is never eligible. A nested call found by
