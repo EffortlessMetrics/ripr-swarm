@@ -619,6 +619,15 @@ fn muse_command(muse: &Path, args: &[String]) -> Command {
         }
         return command;
     }
+    #[cfg(unix)]
+    if muse.extension().is_some_and(|extension| extension == "sh") {
+        // Run shell stubs through the shell binary so `execve` targets `/bin/sh`
+        // (read-only script open), not the script inode a peer may still hold open
+        // for writing during publication (#21608).
+        let mut command = Command::new("/bin/sh");
+        command.arg(muse).args(args);
+        return command;
+    }
     let mut command = Command::new(muse);
     command.args(args);
     command
@@ -2690,8 +2699,8 @@ mod tests {
     /// quoting only wraps tokens that need it), so the `%1`-style
     /// comparisons below see plain values on every host. `--muse-not-found`
     /// is exercised by passing a path that does not exist instead. On Unix the
-    /// script is published through a staged rename so peer test threads cannot
-    /// fork while the executable path is still open for writing (`ETXTBSY`).
+    /// stub is published through a staged rename (narrowing the writable
+    /// window) and spawned via `/bin/sh` in `muse_command` (read-only open).
     fn write_stub_muse(root: &Path) -> Result<PathBuf, String> {
         let stub = if cfg!(windows) {
             root.join("stub-muse.cmd")
@@ -2737,13 +2746,13 @@ exit 2
         Ok(stub)
     }
 
-    /// Publish a shell script at `destination` without leaving a writable
-    /// descriptor on the published inode.
+    /// Publish a shell script at a final path via a staged sibling file.
     ///
-    /// `execve` fails with `ETXTBSY` while any process holds the target open
-    /// for writing; a peer test forking between `fs::write` and its own `exec`
-    /// is exactly that (#21608, same class as `publish_spawnable_stub` in
-    /// `reports/release.rs`).
+    /// This narrows the fork/exec window: peers only see the destination path
+    /// after `fs::write(&staged)` returns and the rename completes. A fork
+    /// during `fs::write` can still inherit a writer on the same inode after
+    /// rename, so Unix stub spawns in this module use `/bin/sh script` in
+    /// `muse_command` instead of executing the script path directly (#21608).
     fn publish_spawnable_shell_stub(destination: &Path, body: &[u8]) -> Result<(), String> {
         let staged = destination.with_extension("staged");
         let _ = fs::remove_file(&staged);
@@ -3384,31 +3393,147 @@ exit /b 2
         Ok(())
     }
 
-    /// Under `cargo test`, sibling threads share one process; a script written
-    /// and exec'd at once can hit `ETXTBSY` when another thread forks in the
-    /// write window (#21608). Exercise the remaining stub publishers together
-    /// with the inline probe peers for thousands of iterations in one process.
+    /// Minimal muse stub body for concurrency fixtures.
+    #[cfg(unix)]
+    const MUSE_STUB_VERSION_SCRIPT: &[u8] =
+        b"#!/bin/sh\necho 'Muse Code 9.9.9-test (9.9.9-test)'\nexit 0\n";
+
+    /// Negative control: `execve` on a shell path fails while this process still
+    /// holds that path open for writing (the #21608 mechanism).
     #[cfg(unix)]
     #[test]
-    fn muse_setup_stub_publishers_survive_concurrent_forks() -> Result<(), String> {
-        const ITERATIONS: usize = 4_000;
-        for iteration in 0..ITERATIONS {
-            let _ = probe_ripr_mcp(inline_probe_peer(FAST_PROBE_PEER))?;
-            let _ = probe_ripr_mcp(inline_probe_peer(PREDATES_PEER))?;
-            let root = temp_root(&format!("stub-stress-{iteration}"))?;
-            let muse = write_stub_muse(&root)?;
-            let output = muse_command(&muse, &["--version".to_string()])
-                .output()
-                .map_err(|err| format!("spawn published muse stub failed: {err}"))?;
-            if !output.status.success() {
-                return Err(format!(
-                    "published muse stub failed on iteration {iteration}: status {:?}, stderr {:?}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stderr)
-                ));
+    fn direct_shell_exec_fails_while_writer_still_open() -> Result<(), String> {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::thread;
+
+        let root = temp_root("held-writer")?;
+        let stub = root.join("held.sh");
+        let mut writer = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&stub)
+            .map_err(|err| format!("open stub for write: {err}"))?;
+        writer
+            .write_all(MUSE_STUB_VERSION_SCRIPT)
+            .map_err(|err| format!("write stub: {err}"))?;
+        let mut permissions = writer
+            .metadata()
+            .map_err(|err| format!("stat stub: {err}"))?
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&stub, permissions).map_err(|err| format!("chmod stub: {err}"))?;
+        let stub_for_exec = stub.clone();
+        let handle = thread::spawn(move || Command::new(&stub_for_exec).arg("--version").output());
+        let outcome = handle
+            .join()
+            .map_err(|err| format!("join exec thread: {err:?}"))?;
+        drop(writer);
+        let message = match outcome {
+            Err(err) => err.to_string(),
+            Ok(output) => {
+                if output.status.success() {
+                    return Err(
+                        "expected direct exec to fail while a writer was still open".to_string()
+                    );
+                }
+                String::from_utf8_lossy(&output.stderr).into_owned()
             }
+        };
+        if message.contains("Text file busy") || message.contains("os error 26") {
             let _ = fs::remove_dir_all(&root);
+            return Ok(());
         }
-        Ok(())
+        Err(format!(
+            "expected ETXTBSY while writer held open, got: {message}"
+        ))
+    }
+
+    /// Threaded `cargo test` shares one process; peer threads must not see
+    /// `ETXTBSY` from published muse stubs spawned through `/bin/sh`.
+    #[cfg(unix)]
+    #[test]
+    fn muse_shell_stubs_survive_concurrent_publish_and_spawn() -> Result<(), String> {
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let failures = Arc::new(Mutex::new(Vec::<String>::new()));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let workers = usize::min(
+            8,
+            thread::available_parallelism()
+                .map(|parallel| parallel.get())
+                .unwrap_or(4),
+        );
+        let mut handles = Vec::with_capacity(workers);
+        for worker in 0..workers {
+            let failures = Arc::clone(&failures);
+            handles.push(thread::spawn(move || {
+                let mut iteration = 0usize;
+                while Instant::now() < deadline {
+                    iteration += 1;
+                    let root = match temp_root(&format!("stress-{worker}-{iteration}")) {
+                        Ok(root) => root,
+                        Err(err) => {
+                            if let Ok(mut lock) = failures.lock() {
+                                lock.push(err);
+                            }
+                            return;
+                        }
+                    };
+                    let muse = match write_stub_muse(&root) {
+                        Ok(muse) => muse,
+                        Err(err) => {
+                            if let Ok(mut lock) = failures.lock() {
+                                lock.push(err);
+                            }
+                            let _ = fs::remove_dir_all(&root);
+                            return;
+                        }
+                    };
+                    let output = match muse_command(&muse, &["--version".to_string()]).output() {
+                        Ok(output) => output,
+                        Err(err) => {
+                            if let Ok(mut lock) = failures.lock() {
+                                lock.push(format!("spawn failed: {err}"));
+                            }
+                            let _ = fs::remove_dir_all(&root);
+                            return;
+                        }
+                    };
+                    if !output.status.success() {
+                        if let Ok(mut lock) = failures.lock() {
+                            lock.push(format!(
+                                "stub failed: status {:?}, stderr {:?}",
+                                output.status,
+                                String::from_utf8_lossy(&output.stderr)
+                            ));
+                        }
+                    }
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    if stderr.contains("Text file busy") || stderr.contains("os error 26") {
+                        if let Ok(mut lock) = failures.lock() {
+                            lock.push(format!("ETXTBSY on /bin/sh spawn: {stderr}"));
+                        }
+                    }
+                    let _ = fs::remove_dir_all(&root);
+                }
+            }));
+        }
+        for handle in handles {
+            if let Err(err) = handle.join() {
+                return Err(format!("stress worker panicked: {err:?}"));
+            }
+        }
+        let failures = failures
+            .lock()
+            .map_err(|err| format!("lock failures: {err}"))?;
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("concurrent muse stub stress failed: {failures:?}"))
+        }
     }
 }
