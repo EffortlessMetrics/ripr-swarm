@@ -202,8 +202,16 @@ pub(super) fn another_module_answers(
             })
         })
     });
-    // Python reads `fx.core.py` as no module at all.
-    let Some(name) = module_name(file).filter(|name| !name.contains(['.', '-', ' '])) else {
+    // Python reads `fx.core.py` as no module at all, and finds nothing below a
+    // folder `fx.extra`: `import fx.extra.core` looks for `fx/extra/core.py`.
+    let dotted_folder = file.parent().is_some_and(|folder| {
+        folder
+            .iter()
+            .any(|part| part.to_string_lossy().contains('.'))
+    });
+    let Some(name) =
+        module_name(file).filter(|name| !dotted_folder && !name.contains(['.', '-', ' ']))
+    else {
         return true;
     };
     on_disk

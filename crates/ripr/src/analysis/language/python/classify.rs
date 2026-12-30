@@ -3760,11 +3760,16 @@ fn classify_change_for_owner_inner<'a>(
     // The rules above tie an assertion to the edit by its text. Following a
     // whole test over both versions of the module can still name a check that
     // only one of them passes (#21436, #21437, #21506).
-    let turned_check = (static_limit.is_none()
-        && matches!(
-            class,
-            ExposureClass::WeaklyExposed | ExposureClass::InfectionUnknown
-        )
+    // A test that reaches the owner only through its callers is followed too.
+    let through_callers = static_limit
+        .as_ref()
+        .is_some_and(super::static_limits::is_caller_chain_cut_limit);
+    let turned_check = ((through_callers
+        || static_limit.is_none()
+            && matches!(
+                class,
+                ExposureClass::WeaklyExposed | ExposureClass::InfectionUnknown
+            ))
         && no_behavior.sole_line_replacement)
         .then(|| {
             followed_by_helper
@@ -3794,6 +3799,7 @@ fn classify_change_for_owner_inner<'a>(
         }
         None => (class, reach_state, observe_state, discriminate_state),
     };
+    let static_limit = static_limit.filter(|_| turned_check.is_none());
     let missing_branch = if class == ExposureClass::WeaklyExposed
         && !focus.feeds_only_a_raise()
         && static_limit.is_none()

@@ -324,8 +324,18 @@ addopts = "-q"
         }
         fs::write(root.join("src/fx/__init__.py"), "MARKER = 1\n")
             .map_err(|error| format!("write active package initializer: {error}"))?;
-        let refused = run_check(root)?;
-        assert_no_variant_credit(changed_raise(&refused)?);
+        // The variant reading refuses an initializer that runs code. Following
+        // the whole test still credits it, and pytest fails on the old side.
+        let followed = run_check(root)?;
+        let finding = changed_raise(&followed)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .all(|evidence| !evidence.starts_with("exception_variant_read:")),
+            "{finding:?}"
+        );
         fs::write(root.join("src/fx/__init__.py"), "")
             .map_err(|error| format!("restore inert package initializer: {error}"))?;
         for imports in [

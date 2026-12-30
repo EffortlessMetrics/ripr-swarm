@@ -4860,7 +4860,11 @@ finding read `exposed`. Nothing is executed.
   `globals`, `exec`, `sys.modules` and the like). No workspace file assigns an
   attribute of a name the run used, and no `conftest.py` over the test names one
   beside such a writer. No other file or package answers to the module's dotted
-  names or to `pytest`.
+  names or to `pytest`. No folder above the module holds a dot in its name:
+  `import fx.extra.core` never loads `fx.extra/core.py`.
+- A function the test reaches only through its callers is read the same way. A
+  check that turns answers what `python_transitive_reach_unresolved` leaves
+  open, so the finding drops that limit and no other.
 - No production file that names the module holds a word that writes attributes
   or namespaces, and nothing reroutes the import: an import hook, `__path__`, a
   site directory, an archive on `sys.path`, or an import path setting ripr does

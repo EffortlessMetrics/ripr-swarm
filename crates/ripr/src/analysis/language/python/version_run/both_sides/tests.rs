@@ -402,3 +402,48 @@ fn a_check_that_names_no_value_stays_weak() -> Check {
     }
     Ok(())
 }
+
+#[test]
+fn a_function_the_test_reaches_only_through_a_caller_is_followed() -> Check {
+    let source =
+        "def g(x):\n    return x + <EDIT>\n\n\ndef f(x):\n    y = g(x)\n    return \"a\" * y\n";
+    for (check, wanted) in [
+        ("f(1) == \"aa\"", true),
+        ("f(1) != \"b\"", false),
+        ("len(f(1)) > 1", false),
+    ] {
+        let test = format!("def test_f():\n    assert {check}\n");
+        let class = class_of(source, ("1", "2"), "f", &test, &[])?;
+        if (class == ExposureClass::Exposed) != wanted {
+            return Err(format!("{class:?} for {check}"));
+        }
+    }
+    Ok(())
+}
+
+/// `import app.extra.ages` looks for `app/extra/ages.py`, never for a folder
+/// spelled `app.extra`, so pytest stops at the import.
+#[test]
+fn a_folder_no_import_can_name_is_not_followed() -> Check {
+    let source =
+        "def parse_age(x):\n    if x < -1:\n        raise ValueError(\"negative\")\n    return x\n";
+    let test = "import pytest\nfrom app.extra.ages import parse_age\n\n\ndef test_age():\n    with pytest.raises(ValueError):\n        parse_age(-1)\n";
+    for (folder, wanted) in [("app/extra", true), ("app.extra", false)] {
+        let (file, package) = (format!("{folder}/ages.py"), format!("{folder}/__init__.py"));
+        let finding = classify(
+            &[
+                (package.as_str(), ""),
+                (file.as_str(), source),
+                (TEST, test),
+            ],
+            &file,
+            2,
+            "    if x < 0:",
+            "    if x < -1:",
+        )?;
+        if (finding.class == ExposureClass::Exposed) != wanted {
+            return Err(format!("{:?} for {folder}", finding.class));
+        }
+    }
+    Ok(())
+}
