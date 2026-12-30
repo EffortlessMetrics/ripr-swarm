@@ -161,6 +161,7 @@ pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read
     let imports = import_spans(&code);
     let mut read = read_spans(source, reads);
     read.extend(printed::printing_calls(&code));
+    let read = merged(read);
     let initializers: Vec<Range<usize>> = reads
         .iter()
         .filter(|read| read.held)
@@ -856,7 +857,7 @@ fn read_spans(source: &str, reads: &[Read<'_>]) -> Vec<Range<usize>> {
         lines.push(at..at + line.len());
         at += line.len();
     }
-    let mut found: Vec<Range<usize>> = reads
+    let found = reads
         .iter()
         .filter(|read| !read.held)
         .filter_map(|read| {
@@ -872,6 +873,11 @@ fn read_spans(source: &str, reads: &[Read<'_>]) -> Vec<Range<usize>> {
             Some(start..lines.get(after.checked_sub(1)?)?.end)
         })
         .collect();
+    merged(found)
+}
+
+/// `found` in the order of the text, with those that touch joined.
+fn merged(mut found: Vec<Range<usize>>) -> Vec<Range<usize>> {
     found.sort_unstable_by_key(|span| (span.start, span.end));
     let mut spans: Vec<Range<usize>> = Vec::new();
     for span in found {

@@ -623,3 +623,23 @@ fn a_value_worked_out_from_the_owner_is_read_where_its_name_is() {
         assert!(unread(code, &initializers), "{code}");
     }
 }
+
+#[test]
+fn a_printed_value_is_left_to_no_check() {
+    let held = |between: &str, reads: &[&str]| {
+        let code = format!("const t = f(1);\n{between}\nexpect(t).toBe(2);");
+        unread_beside(&code, reads)
+    };
+    assert!(!held("console.log(t);", &["f(1)", "t).toBe"]));
+    assert!(!held(
+        "console.log(JSON.stringify(t));",
+        &["f(1)", "t).toBe"]
+    ));
+    for check in [
+        "verify(t);",
+        "console.log(f(2));",
+        "vi.spyOn(console, 'log'); console.log(t);",
+    ] {
+        assert!(held(check, &["f(1)", "t).toBe"]), "{check}");
+    }
+}
