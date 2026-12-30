@@ -1259,8 +1259,30 @@ fn strip_rust_integer_suffix(body: &str) -> Option<&str> {
     Some(body)
 }
 
+/// Plain decimal spellings only (`10`, `_255`). Suffixed, hex, octal and
+/// binary initializers stay opaque for same-file `const` visibility
+/// (#6671, `NamedConstant::Opaque`).
 fn is_integer_literal(value: &str) -> bool {
-    is_rust_integer_literal(value)
+    is_plain_decimal_integer_literal(value)
+}
+
+fn is_plain_decimal_integer_literal(value: &str) -> bool {
+    let body = value
+        .trim()
+        .strip_prefix('-')
+        .unwrap_or(value.trim())
+        .trim();
+    if strip_rust_integer_suffix(body) != Some(body) {
+        return false;
+    }
+    let bytes = body.as_bytes();
+    if bytes.first() == Some(&b'0') && body.len() > 1 {
+        match bytes.get(1) {
+            Some(b'x' | b'X' | b'b' | b'B' | b'o' | b'O' | b'_') => return false,
+            _ => {}
+        }
+    }
+    decimal_literal_magnitude(body).is_some()
 }
 
 /// Position of the first top-level `;` in `text`, or `None` if no

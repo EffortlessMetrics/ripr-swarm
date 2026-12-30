@@ -3263,7 +3263,6 @@ fn exact_values_equal(left: &str, right: &str) -> bool {
             .then(|| digits.trim_start_matches('0').to_string())
     }
     left == right
-        || crate::analysis::value_resolution::integer_literals_equal(left, right)
         || plain_decimal(left)
             .zip(plain_decimal(right))
             .is_some_and(|(left, right)| left == right)
