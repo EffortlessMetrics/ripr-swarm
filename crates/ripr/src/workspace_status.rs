@@ -120,9 +120,20 @@ fn unmarked_root(root: &Path) -> Option<UnmarkedRoot> {
     root.ancestors()
         .skip(1)
         .find(|ancestor| {
-            ancestor.join(".git").exists() && git_work_tree_for(ancestor) == GitWorkTree::Detected
+            leads_to_a_git_dir(ancestor) && git_work_tree_for(ancestor) == GitWorkTree::Detected
         })
         .map(|ancestor| UnmarkedRoot::InsideRepository(ancestor.to_path_buf()))
+}
+
+/// Whether `dir/.git` is a directory, or a gitfile whose target exists. Git's
+/// words for a gitfile that leads nowhere differ between versions.
+fn leads_to_a_git_dir(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    git.is_dir()
+        || std::fs::read_to_string(&git).is_ok_and(|text| {
+            text.strip_prefix("gitdir:")
+                .is_some_and(|target| dir.join(target.trim()).is_dir())
+        })
 }
 
 /// One path as Git prints it, kept as bytes on Unix so a name that is not
