@@ -6131,19 +6131,6 @@ pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) 
     before_ok && after_ok
 }
 
-/// Whether a UFCS site `mod::Type::method` has a module path immediately
-/// before the type leaf (`p::V::name`), so resolving from the leaf alone would
-/// over-credit (#22216). A bare `Type::method` has no `::` directly before
-/// the type leaf (`assert_eq!(V::name(..))` must not be confused with an
-/// earlier `V::default()` on the same line or body).
-fn ufcs_path_has_module_before_type_leaf(text: &str, method_colon_colon_at: usize) -> bool {
-    let Some(type_leaf) = ident_ending_at(text, method_colon_colon_at) else {
-        return false;
-    };
-    let ty_start = method_colon_colon_at.saturating_sub(type_leaf.len());
-    ty_start >= 2 && text.as_bytes()[ty_start - 2] == b':' && text.as_bytes()[ty_start - 1] == b':'
-}
-
 fn ident_ending_at(text: &str, end_exclusive: usize) -> Option<&str> {
     let bytes = text.as_bytes();
     let mut end = end_exclusive.min(bytes.len());
@@ -7571,9 +7558,6 @@ fn call_site_resolves_to_type(
     if at >= 2 && bytes[at - 2] == b':' && bytes[at - 1] == b':' {
         let qualifier = ident_ending_at(text, at - 2);
         if qualifier.is_some_and(|ty| ty == impl_type) {
-            if whole_body && ufcs_path_has_module_before_type_leaf(text, at - 2) {
-                return false;
-            }
             return true;
         }
         // `<f64 as Render>::render(..)` names the impl outright;
@@ -12823,11 +12807,6 @@ fn owner_call_relation_reason_gated(
     let Some(owner) = owner_fn else {
         return RelationReason::DirectOwnerCall;
     };
-    if impl_self_type_name(&owner.id.0).is_some()
-        && super::call_identity::assertions_settle_only_on_rival_impl(index, owner, test)
-    {
-        return RelationReason::WeakTokenSubstring;
-    }
     // A module-level `fn` is never reached through a receiver or a type
     // path: `ByteSize::kb(1)` calls the associated function, not the free
     // `kb` beside it (#6713). Only a bare or module-qualified spelling is a

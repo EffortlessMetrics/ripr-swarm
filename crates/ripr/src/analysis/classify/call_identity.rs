@@ -6084,13 +6084,17 @@ pub(in crate::analysis) fn assertions_settle_only_on_rival_impl(
         return false;
     };
     if rival_impl_module_paths(index, owner, self_type).is_none() {
-        return test.assertions.iter().any(|assertion| {
+        let rival_binding = |assertion: &OracleFact| {
             assertion_exercises_rival_function_item_binding(index, owner, test, assertion)
-        });
+        };
+        return test.assertions.iter().any(rival_binding)
+            && test.assertions.iter().all(rival_binding);
     }
-    test.assertions
-        .iter()
-        .any(|assertion| assertion_settles_on_rival_inherent_method(index, owner, test, assertion))
+    test.assertions.iter().any(|assertion| {
+        assertion_settles_on_rival_inherent_method(index, owner, test, assertion)
+    }) && test.assertions.iter().all(|assertion| {
+        assertion_settles_on_rival_inherent_method(index, owner, test, assertion)
+    })
 }
 
 pub(in crate::analysis) fn simple_let_initializer_binding(line: &str) -> Option<(String, String)> {
