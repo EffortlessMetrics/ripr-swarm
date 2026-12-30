@@ -6,7 +6,7 @@
 //! holds the cache borrowed while it runs.
 
 use std::cell::RefCell;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 
 /// The `str::lines` of one source, with each line's leading-whitespace count
@@ -22,6 +22,22 @@ thread_local! {
     static LAST_INDEX: RefCell<Option<Rc<LineIndex>>> = const { RefCell::new(None) };
     #[cfg(test)]
     pub(super) static LINE_INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The byte offsets on line `number` (0-based) of `source`, its line break
+/// included: exactly those with `number` line breaks before them. Comparing
+/// a statement's offsets with this range replaces counting the line breaks
+/// before each statement (#11738).
+pub(super) fn line_offsets(source: &str, number: usize) -> Option<RangeInclusive<usize>> {
+    let start = match number.checked_sub(1) {
+        None => 0,
+        Some(breaks) => source.match_indices('\n').nth(breaks)?.0 + 1,
+    };
+    let end = source
+        .get(start..)?
+        .find('\n')
+        .map_or(source.len(), |at| start + at);
+    Some(start..=end)
 }
 
 /// The line facts of `source`, built once per distinct text.

@@ -8621,8 +8621,17 @@ fn test_references_owner(
     {
         return true;
     }
+    // One answer serves every name imported from the same source in a row: a
+    // change of 800 functions with 80 tests asked five million times (#11738).
+    let mut last_source: Option<(&str, bool)> = None;
     test.imports_in_file.iter().any(|import| {
-        if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
+        let source = import.source.as_str();
+        let from_owner = match last_source {
+            Some((last, answer)) if last == source => answer,
+            _ => import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root),
+        };
+        last_source = Some((source, from_owner));
+        if !from_owner {
             return false;
         }
         if import.namespace {

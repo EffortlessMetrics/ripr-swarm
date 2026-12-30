@@ -1,0 +1,23 @@
+# Readers that went over a whole file or function for each changed line (#11738).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites/tests.rs::a_long_owner_keeps_only_the_calls_inside_a_control_arm",
+  "crates/ripr/src/analysis/language/typescript/related_tests/named_import_tests.rs::a_test_that_does_not_name_the_owner_asks_once_per_source",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/other_throw_sites.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/language/python/later_raise/tests.rs::a_function_that_ends_in_a_non_ascii_name_is_read_to_its_end",
+  "crates/ripr/src/analysis/language/python/line_index_tests.rs::line_offsets_hold_the_offsets_with_that_many_line_breaks_before_them",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/later_raise.rs",
+  "crates/ripr/src/analysis/language/python/line_index.rs",
+]

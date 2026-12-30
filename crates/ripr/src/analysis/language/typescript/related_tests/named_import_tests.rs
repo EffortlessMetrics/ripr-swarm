@@ -44,6 +44,39 @@ fn named_import_work_is_bounded_per_owner_test_pair() {
     );
 }
 
+/// #11738: a test that does not name the owner asked about every import, each
+/// of them from the same source.
+#[test]
+fn a_test_that_does_not_name_the_owner_asks_once_per_source() {
+    let source = "export function price() { return 1; }\nexport function cost() { return 2; }\n";
+    let owners = extract_owners(Path::new("src/m0.ts"), source);
+    assert_eq!(owners.len(), 2);
+    let tests = extract_tests(
+        Path::new("tests/m0.test.ts"),
+        "import { a, b, c, d, cost } from '../src/m0';\n\
+         import { e, f } from '../src/other';\n\
+         import { price as pay } from '../src/m0';\n\
+         test('names neither', () => { expect(a(b, c, d, e, f)).toBe(1); });\n\
+         test('names price', () => { expect(typeof pay).toBe('function'); });\n",
+    );
+    assert_eq!(tests.len(), 2);
+    let _run = DirectoryModuleCacheScope::open();
+    let ask = |test: &TypeScriptTest, owner: &TypeScriptOwner| {
+        let before = IMPORT_SOURCE_CHECKS.get();
+        let answer = test_references_owner(test, owner, None, None);
+        (answer, IMPORT_SOURCE_CHECKS.get() - before)
+    };
+    for owner in &owners {
+        assert_eq!(ask(&tests[0], owner), (false, 3), "{}", owner.name);
+        assert_eq!(
+            ask(&tests[1], owner),
+            (owner.name == "price", 3),
+            "{}",
+            owner.name
+        );
+    }
+}
+
 // A source the test never calls can still probe missing sibling files. Keep
 // that input even when the only actual call is through another specifier.
 #[test]

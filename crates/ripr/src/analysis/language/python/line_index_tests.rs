@@ -1,5 +1,5 @@
 use super::guard_activation::{leading_whitespace, scan_triple_quotes};
-use super::line_index::{LINE_INDEX_BUILDS, line_index};
+use super::line_index::{LINE_INDEX_BUILDS, line_index, line_offsets};
 
 #[test]
 fn line_index_matches_str_lines_and_the_triple_quote_scan() {
@@ -37,4 +37,25 @@ fn line_index_is_built_once_per_source_text() {
     assert_eq!(line_index(second).line(1), Some("    return x + 1"));
     assert_eq!(line_index(first).line(1), Some("    return x"));
     assert_eq!(builds() - start, 3);
+}
+
+#[test]
+fn line_offsets_hold_the_offsets_with_that_many_line_breaks_before_them() {
+    for source in ["", "a", "a\n", "\n\nab\n c\n", "x = 'é'\r\ny = 2"] {
+        let breaks = source.matches('\n').count();
+        for number in 0..=breaks {
+            let expected: Vec<usize> = (0..=source.len())
+                .filter(|at| {
+                    source.as_bytes()[..*at]
+                        .iter()
+                        .filter(|b| **b == b'\n')
+                        .count()
+                        == number
+                })
+                .collect();
+            let found = line_offsets(source, number).map(|range| range.collect::<Vec<_>>());
+            assert_eq!(found, Some(expected), "{source:?} line {number}");
+        }
+        assert_eq!(line_offsets(source, breaks + 1), None, "{source:?}");
+    }
 }
