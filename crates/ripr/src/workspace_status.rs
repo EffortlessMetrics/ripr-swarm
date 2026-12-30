@@ -95,6 +95,8 @@ const UNMARKED_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// `GIT_CEILING_DIRECTORIES` bounds the walk. The marker walk answers only
 /// when Git gives no verdict: it cannot run, it refuses a repository it found
 /// (ownership), or the root is inside a `.git` directory.
+/// How Git words a dangling gitfile changes between versions, so the walk
+/// checks that itself ([`holds_repository`]).
 fn unmarked_root(root: &Path) -> Option<UnmarkedRoot> {
     let ask = |args: &[&str]| {
         crate::git::run_git_discovery_probe(root, args, UNMARKED_PROBE_TIMEOUT).ok()
@@ -120,9 +122,29 @@ fn unmarked_root(root: &Path) -> Option<UnmarkedRoot> {
     root.ancestors()
         .skip(1)
         .find(|ancestor| {
-            ancestor.join(".git").exists() && git_work_tree_for(ancestor) == GitWorkTree::Detected
+            holds_repository(ancestor) && git_work_tree_for(ancestor) == GitWorkTree::Detected
         })
         .map(|ancestor| UnmarkedRoot::InsideRepository(ancestor.to_path_buf()))
+}
+
+/// Whether `dir/.git` leads to a repository: a directory with a `HEAD`, or a
+/// gitfile whose target has one. An entry that is there but can't be read
+/// counts, because Git may only refuse it to this user.
+fn holds_repository(dir: &Path) -> bool {
+    let marker = dir.join(".git");
+    let has_head = |git_dir: &Path| match std::fs::symlink_metadata(git_dir.join("HEAD")) {
+        Ok(_) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
+    };
+    if marker.is_dir() {
+        return has_head(&marker);
+    }
+    match std::fs::read_to_string(&marker) {
+        Ok(text) => text
+            .strip_prefix("gitdir:")
+            .is_some_and(|target| has_head(&dir.join(target.trim()))),
+        Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
+    }
 }
 
 /// One path as Git prints it, kept as bytes on Unix so a name that is not
