@@ -813,5 +813,5 @@ impl Reader {
 }
 
 #[cfg(test)]
-#[path = "changed_line_mocks_tests.rs"]
+#[path = "mocks_beside_change_tests.rs"]
 mod tests;

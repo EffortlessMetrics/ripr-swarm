@@ -107,6 +107,7 @@ fn with_candidates<'a>(
         result_reading: std::sync::OnceLock::new(),
         deleted_line: context.deleted_line,
         single_owner_replacement: context.single_owner_replacement,
+        owner_brace_structure_changed: context.owner_brace_structure_changed,
         old_owner: context.old_owner.clone(),
         math_patched_elsewhere: context.math_patched_elsewhere,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
@@ -123,6 +124,7 @@ fn with_candidates<'a>(
         changed_module: context.changed_module.clone(),
         named_object_sites: context.named_object_sites.clone(),
         unrecognized_runner: context.unrecognized_runner.clone(),
+        skipped_call: context.skipped_call.clone(),
         ref_write: context.ref_write.clone(),
     }
 }

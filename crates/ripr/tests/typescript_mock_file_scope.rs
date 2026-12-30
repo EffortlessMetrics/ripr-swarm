@@ -122,7 +122,7 @@ fn has_line(finding: &Value, field: &str, needle: &str) -> bool {
 const OWNER_FILE: &str = "packages/a/src/discount.ts";
 /// The arm behind the changed condition reads the mocked module, so the mock
 /// bears on the edit. One that does not is lifted before any file is asked
-/// (#21731, `typescript_changed_line_mock.rs`).
+/// (#21731, `typescript_mock_beside_change.rs`).
 const OWNER: &str = "import { sep } from 'node:path';\n\nexport function applyDiscount(amount: number, threshold: number): number {\n    if (amount >= threshold) {\n        return amount - 10 * sep.length;\n    }\n    return amount;\n}\n";
 const OLD_LINE: (usize, &str) = (4, "    if (amount > threshold) {");
 

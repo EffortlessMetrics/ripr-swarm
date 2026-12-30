@@ -6,6 +6,7 @@ use super::tsconfig::{TsAliasMap, config_file_owns_paths};
 use super::*;
 pub(super) use default_spy_modules::default_runner_for_root;
 use std::collections::{BTreeSet, HashMap, HashSet};
+mod commonjs_reach;
 mod default_spy_modules;
 #[cfg(test)]
 mod named_import_tests;
@@ -573,7 +574,6 @@ impl ReExportIndex {
         if self.outbound_calls.is_empty()
             || namespace_functions::member_name(owner).is_some()
             || owner.class_name.is_some()
-            || owner.commonjs_whole_function
         {
             return CrossModuleEntries::default();
         }
@@ -634,6 +634,14 @@ impl ReExportIndex {
             if let Some(aliases) = self.rename_aliases.get(&frame.stand_in.name) {
                 imported_names.extend(aliases.iter().map(String::as_str));
             }
+            // `exports.parse = require('./parse')` forwards the whole export
+            // under a name (#20609).
+            if frame.stand_in.commonjs_whole_function
+                && frame.stand_in.commonjs_default_export
+                && let Some(aliases) = self.rename_aliases.get("default")
+            {
+                imported_names.extend(aliases.iter().map(String::as_str));
+            }
             let candidates: BTreeSet<usize> = imported_names
                 .iter()
                 .filter_map(|name| self.outbound_by_imported.get(*name))
@@ -649,21 +657,42 @@ impl ReExportIndex {
                 if normalized_module_path(file) == target_module {
                     continue;
                 }
-                let Some(visited) = self.import_binding_reaches(
-                    file,
-                    &call.import,
-                    &frame.stand_in,
-                    alias_map,
-                    workspace_root,
-                ) else {
+                let Some(visited) = self
+                    .import_binding_reaches(
+                        file,
+                        &call.import,
+                        &frame.stand_in,
+                        alias_map,
+                        workspace_root,
+                    )
+                    .or_else(|| {
+                        // A read value (#12950) stays with ES bindings.
+                        if frame.value {
+                            return None;
+                        }
+                        self.commonjs_binding_reaches(
+                            file,
+                            &call.import,
+                            &frame.stand_in,
+                            alias_map,
+                            workspace_root,
+                        )
+                    })
+                else {
                     continue;
                 };
                 for exported in &call.entries {
                     let total = frame.hops + 1 + usize::from(exported.hops);
                     // A member of an exported class keys under its class, so
                     // it never collides with another class's member or a
-                    // function export of the same name (#17560).
-                    let key = (normalized_module_path(file), exported.display_name());
+                    // function export of the same name (#17560). A CommonJS
+                    // whole export and a property of the same name are bound
+                    // differently by a test, so they key apart (#20609).
+                    let key = (
+                        normalized_module_path(file),
+                        exported.display_name(),
+                        exported.commonjs_whole,
+                    );
                     let bound = if frame.closure {
                         MODULE_CLOSURE_MAX_HOPS
                     } else {
@@ -711,6 +740,11 @@ impl ReExportIndex {
                         commonjs_whole: false,
                         object_property: None,
                         exported_class: exported.exported_class.clone(),
+                    };
+                    // How a test binds the entry follows its own export (#20609).
+                    let entry = TypeScriptModuleEntry {
+                        commonjs_whole: exported.commonjs_whole,
+                        ..entry
                     };
                     best.insert(key, entry.clone());
                     if best.len() > MAX_CROSS_MODULE_ENTRIES {
@@ -10334,6 +10368,11 @@ pub(super) fn build_output_at(root: &Path, joined: &str, module: &str) -> (Strin
 #[derive(Default)]
 struct RunResolverCache {
     import_files: HashMap<(PathBuf, PathBuf), Option<bool>>,
+    /// What the `.then` handler rule (#21650) asks of a file, once per run.
+    promise_is_global: HashMap<PathBuf, bool>,
+    module_loads:
+        HashMap<PathBuf, Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>>>,
+    package_manifests: HashMap<PathBuf, Option<std::sync::Arc<serde_json::Value>>>,
     sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
@@ -10537,6 +10576,39 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
         }
     });
     value
+}
+
+/// Per-run memo of whether a test file leaves `Promise` alone.
+pub(super) fn run_cached_promise_is_global(file: &Path, compute: impl FnOnce() -> bool) -> bool {
+    run_memoized(
+        &file.to_path_buf(),
+        |cache| &mut cache.promise_is_global,
+        compute,
+    )
+}
+
+/// Per-run memo of the specifiers one module loads by.
+pub(super) fn run_cached_module_loads(
+    file: &Path,
+    compute: impl FnOnce() -> Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>>,
+) -> Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>> {
+    run_memoized(
+        &file.to_path_buf(),
+        |cache| &mut cache.module_loads,
+        compute,
+    )
+}
+
+/// Per-run memo of one parsed `package.json`.
+pub(super) fn run_cached_package_manifest(
+    path: &Path,
+    compute: impl FnOnce() -> Option<std::sync::Arc<serde_json::Value>>,
+) -> Option<std::sync::Arc<serde_json::Value>> {
+    run_memoized(
+        &path.to_path_buf(),
+        |cache| &mut cache.package_manifests,
+        compute,
+    )
 }
 
 /// The alias map in force, the file, and a hash of its text.

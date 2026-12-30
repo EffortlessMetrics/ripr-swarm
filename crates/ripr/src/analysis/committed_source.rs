@@ -40,6 +40,10 @@ const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 /// Paths per `git ls-tree` invocation, keeping argument lists bounded.
 const LS_TREE_CHUNK: usize = 256;
 
+/// Paths per `ls-files` call in [`untracked_among`], small enough for the
+/// Windows command-line limit.
+const OPEN_PATHS_CHUNK: usize = 64;
+
 /// Committed content for the tracked paths that differ from `HEAD`.
 #[derive(Debug, Default)]
 pub(crate) struct CommittedSourceOverlay {
@@ -685,10 +689,10 @@ pub(crate) fn ignored_untracked_paths(root: &Path) -> Option<IgnoredUntrackedPat
         None,
     )
     .ok()?;
-    let records = parse_porcelain_z(&status).ok()?;
     let prefix =
         String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], None).ok()?).ok()?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let records = parse_porcelain_z(&status, prefix).ok()?;
     let below_root = |paths: Vec<String>| -> Vec<String> {
         paths
             .into_iter()
@@ -1232,9 +1236,9 @@ pub(crate) fn probe(
         && records.ignored_files.is_empty()
         && records.ignored_directories.is_empty()
         && records.snapshot_inputs.is_empty()
-        && records.unrouted.is_empty()
         && records.nested_repositories.is_empty()
         && records.unread_names.is_empty()
+        && records.unrouted.is_empty()
         && !unreported_member()
     {
         return Ok(None);
@@ -1275,13 +1279,13 @@ pub(crate) fn probe(
             .collect(),
         tracked_within: BTreeSet::new(),
     };
+    let unrouted = below_root(records.unrouted);
     // #5258: untracked routed paths stay in the dirty set (they have no
     // `HEAD` content, so the overlay reads them absent) and are also named
     // here, so the output layer can distinguish them from the edits
     // `--worktree` covers.
     let untracked = below_root(records.untracked);
     let snapshot_inputs = below_root(records.snapshot_inputs);
-    let unrouted = below_root(records.unrouted);
     // Snapshot inputs (package.json, tsconfig.json, runner configs) are not
     // adapter-routed, so they are not in `dirty` even when they differ from
     // `HEAD`. Load their committed bytes into the overlay so config readers
@@ -1410,7 +1414,7 @@ fn status_records(
     }
     args.extend(parent_specs.iter().map(String::as_str));
     let status = git_bytes(root, &args, deadline)?;
-    Ok(parse_porcelain_z(&status)?)
+    Ok(parse_porcelain_z(&status, prefix)?)
 }
 
 /// Select immediate files, including deleted names absent from read_dir.
@@ -1454,6 +1458,41 @@ pub(crate) fn untracked_and_ignored_routed_paths(
     Ok((untracked, ignored))
 }
 
+/// The members of `paths` Git reports as untracked and not ignored (#20388).
+///
+/// `paths` are root-relative and `/`-separated. Git is asked about exactly
+/// these names, taken literally, and only a name it returns counts: a
+/// tracked, ignored, missing or submodule path is not returned, and a read
+/// that fails is an error, so an unknown answer never reads as untracked. No
+/// paths means no Git process.
+pub(crate) fn untracked_among(
+    root: &Path,
+    paths: &BTreeSet<String>,
+    git_timeout: Option<Duration>,
+) -> Result<BTreeSet<String>, CoreError> {
+    let mut untracked = BTreeSet::new();
+    let asked = paths.iter().map(String::as_str).collect::<Vec<_>>();
+    for chunk in asked.chunks(OPEN_PATHS_CHUNK) {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ];
+        args.extend(chunk);
+        for record in git_bytes(root, &args, git_timeout)?.split(|byte| *byte == 0) {
+            if let Ok(path) = utf8_path(record)
+                && paths.contains(&path)
+            {
+                untracked.insert(path);
+            }
+        }
+    }
+    Ok(untracked)
+}
+
 /// Whether an ignored Rust file exists that the gitignored-files note leaves
 /// out because no module declares it (#17747). The note list alone cannot
 /// say that no ignored source is present: the decisions that treat an empty
@@ -1492,11 +1531,14 @@ fn untracked_and_counted_ignored_routed_paths(
         ],
         git_timeout,
     )?;
-    let records = parse_porcelain_z(&status)?;
-    if records.untracked.is_empty()
-        && records.ignored_files.is_empty()
-        && records.ignored_directories.is_empty()
-    {
+    // The strict reading answers a tree with nothing local without asking Git
+    // for the prefix, so a failed prefix read cannot fail that check. Any other
+    // status needs the prefix, which may skip a neighbour above a nested root.
+    if parse_porcelain_z(&status, "").is_ok_and(|records| {
+        records.untracked.is_empty()
+            && records.ignored_files.is_empty()
+            && records.ignored_directories.is_empty()
+    }) {
         return Ok((Vec::new(), Vec::new()));
     }
     let prefix = String::from_utf8(git_bytes(
@@ -1509,6 +1551,13 @@ fn untracked_and_counted_ignored_routed_paths(
             .to_string()
     })?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let records = parse_porcelain_z(&status, prefix)?;
+    if records.untracked.is_empty()
+        && records.ignored_files.is_empty()
+        && records.ignored_directories.is_empty()
+    {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let below_root = |paths: Vec<String>| {
         paths
             .into_iter()
@@ -1923,7 +1972,27 @@ fn ripr_output_path(path: &[u8]) -> bool {
             .any(|window| window == b"/target/ripr/")
 }
 
-fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
+/// Whether a repository-relative `git status` path lies under `selected_prefix`
+/// when the probe's working directory is that prefix (empty = repository top).
+fn status_path_within_selected_root(path: &[u8], selected_prefix: &str) -> bool {
+    if selected_prefix.is_empty() {
+        return true;
+    }
+    let prefix = selected_prefix.as_bytes();
+    let prefix = prefix.strip_suffix(b"/").unwrap_or(prefix);
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.first() == Some(&b'/'))
+}
+
+fn non_utf8_routed_may_skip(path: &[u8], index_status: u8, selected_prefix: &str) -> bool {
+    (index_status == b'?' || index_status == b'!')
+        && (routed(path) || cargo_authority_input(path))
+        && !status_path_within_selected_root(path, selected_prefix)
+}
+
+fn parse_porcelain_z(bytes: &[u8], selected_prefix: &str) -> Result<StatusRecords, String> {
     let mut out = StatusRecords::default();
     let mut records = bytes.split(|byte| *byte == 0);
     while let Some(record) = records.next() {
@@ -1957,10 +2026,18 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
                 // nothing about it, and dropping it would leave every pinned
                 // dependency unknown, so the one on disk stays readable.
                 if overlay_input(path) && !cargo_lock_input(path) {
-                    out.ignored_files.push(utf8_path(path)?);
+                    match utf8_path(path) {
+                        Ok(named) => out.ignored_files.push(named),
+                        Err(_error) if non_utf8_routed_may_skip(path, b'!', selected_prefix) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
                 if snapshot_input(path) {
-                    out.snapshot_inputs.push(utf8_path(path)?);
+                    match utf8_path(path) {
+                        Ok(named) => out.snapshot_inputs.push(named),
+                        Err(_error) if non_utf8_routed_may_skip(path, b'!', selected_prefix) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
                 if !overlay_input(path)
                     && let Ok(path) = utf8_path(path)
@@ -1988,7 +2065,17 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
             out.snapshot_inputs.push(utf8_path(path)?);
         }
         if overlay_input(path) {
-            let named = utf8_path(path)?;
+            // A tracked routed path must decode: the overlay reads it by
+            // name. An untracked (`??`) neighbour above a nested root only
+            // keys a note and cannot be opened, so skip it instead of failing
+            // an otherwise clean tree (#21214).
+            let named = match utf8_path(path) {
+                Ok(named) => named,
+                Err(_error) if non_utf8_routed_may_skip(path, *index_status, selected_prefix) => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             // #5258: `??` marks an untracked path — no adapter-routed read
             // of it can be covered by either diff mode.
             if *index_status == b'?' && routed(path) {
@@ -2005,7 +2092,12 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
         }
         if let Some(original) = original {
             if overlay_input(original) {
-                out.dirty.push(utf8_path(original)?);
+                match utf8_path(original) {
+                    Ok(named) => out.dirty.push(named),
+                    Err(_error)
+                        if non_utf8_routed_may_skip(original, *index_status, selected_prefix) => {}
+                    Err(error) => return Err(error),
+                }
             }
             if snapshot_input(original) {
                 out.snapshot_inputs.push(utf8_path(original)?);

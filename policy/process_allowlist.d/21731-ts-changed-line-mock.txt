@@ -1,1 +1,1 @@
-crates/ripr/tests/typescript_changed_line_mock.rs|Command::new|1|cli-test|#21731: runs the built ripr binary and git on a temporary fixture repository; no network
+crates/ripr/tests/typescript_mock_beside_change.rs|Command::new|1|cli-test|#21731: runs the built ripr binary and git on a temporary fixture repository; no network

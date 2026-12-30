@@ -53,7 +53,7 @@ pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
 pub(crate) use ripr_contract::analysis::path_glob;
 mod pipeline;
-pub(crate) use name_letter::{is_name_byte_at, is_name_letter, starts_value_name};
+pub(crate) use name_letter::{folds_to_itself, is_name_byte_at, is_name_letter, starts_value_name};
 pub(crate) mod python_env;
 pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 // Source-role recognition stays with the cfg-predicate authority (#3530/#3534);
@@ -196,11 +196,14 @@ pub(crate) use language::{
     python_module_fstring_reader_finding, python_module_reader_assertion_parses,
     python_module_string_reader_finding, python_module_value_without_import_identity,
 };
+#[cfg(any(feature = "lang-python", feature = "lang-perl"))]
+pub(crate) use probes::escape_id_path;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use probes::normalize_expression;
 pub(crate) use probes::{before_is_whole_line_over_condition, old_condition_of_whole_line};
 pub(crate) use probes::{
-    fingerprint_probe_id, legacy_whole_line_diff_probe_id, normalize_rust_expression, sanitize_path,
+    escape_id_controls, fingerprint_probe_id, legacy_whole_line_diff_probe_id,
+    normalize_rust_expression, sanitize_path,
 };
 pub(crate) use rust_index::{DeclinedRustFile, IndexDisclosureRun, RustIndex};
 #[cfg(test)]
@@ -268,7 +271,7 @@ pub(crate) use syntax::fn_signature::{
     syntax_node_texts_near_line,
 };
 pub(crate) use syntax::governed_cfg_test_modules;
-pub(crate) use syntax::{parse_clean_source_file, share_parses};
+pub(crate) use syntax::{line_is_help_text, parse_clean_source_file, share_parses};
 #[cfg(test)]
 pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 
@@ -283,6 +286,7 @@ pub(crate) use workspace::changed_source_files_absent_from_worktree;
 pub(crate) use workspace::classify_with;
 pub(crate) use workspace::context_for_files;
 pub(crate) use workspace::declared_crate_root_paths_from_manifest;
+pub(crate) use workspace::enclosing_workspace;
 pub(crate) use workspace::is_declared_cargo_test_surface;
 pub(crate) use workspace::is_regular_source_below_root;
 pub(crate) use workspace::is_test_surface;
@@ -294,6 +298,7 @@ pub(crate) use workspace::seeds_diff_probes;
 pub(crate) use workspace::seeds_repo_seams;
 pub(crate) use workspace::{ImplicitRootReason, resolve_project_root};
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
+pub(crate) use workspace::{enclosing_cargo_package_above, owning_manifest_dir};
 pub(crate) use workspace::{normalize_path, package_root, reverse_dependent_scope_expansion};
 
 /// Re-export workspace discovery helpers for the output layer so it can
@@ -434,7 +439,7 @@ pub(crate) fn targeted_typescript_findings_for_scope(
         ));
     }
     let absolute = root.join(file);
-    let source = std::fs::read_to_string(&absolute).map_err(|err| {
+    let source = crate::bounded_input::read_repository_artifact(&absolute).map_err(|err| {
         format!(
             "read TypeScript rerun scope {} failed: {err}",
             absolute.display()

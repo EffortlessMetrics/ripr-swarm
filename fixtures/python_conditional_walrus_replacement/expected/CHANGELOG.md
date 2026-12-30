@@ -307,3 +307,16 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_conditional_walrus_replacement (26)
+
+Reason:
+RIPR-SPEC-0028: the rebound definition owns its lines and names the ambiguity, still static_unknown (#20409)
+
+Command:
+`cargo xtask goldens bless python_conditional_walrus_replacement --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
