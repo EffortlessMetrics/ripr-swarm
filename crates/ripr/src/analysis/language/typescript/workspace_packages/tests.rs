@@ -161,7 +161,7 @@ fn build_output_targets_mirror_into_src_or_fail_closed() -> Result<(), String> {
             ),
             (
                 "packages/bundle",
-                r#"{"name":"bundle","main":"./dist/bundle.js"}"#,
+                r#"{"name":"bundle","main":"./dist/all.js"}"#,
             ),
         ],
         &["packages/core/src/index.ts", "packages/bundle/src/index.ts"],
