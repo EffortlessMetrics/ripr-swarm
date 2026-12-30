@@ -131,9 +131,7 @@ pub(super) fn parametrize_cases(
 /// mark when the root pin is unsettled (#21864).
 pub(super) fn has_pinable_pytest_import(imports: &[PythonImport]) -> bool {
     let mut pytest_roots = imports.iter().filter(|import| {
-        import.alias == "pytest"
-            && import.imported == "pytest"
-            && import.source_module.is_empty()
+        import.alias == "pytest" && import.imported == "pytest" && import.source_module.is_empty()
     });
     let Some(first) = pytest_roots.next() else {
         return false;
