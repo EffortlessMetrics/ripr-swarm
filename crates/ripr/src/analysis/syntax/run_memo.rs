@@ -127,10 +127,10 @@ impl Product {
 impl Product {
     /// Whether the product is a function of exactly its key (product,
     /// discriminator, extra text, source text) and so may outlive one run in
-    /// a long-lived server. The match is exhaustive on purpose: a new
-    /// product has to be judged here.
+    /// a long-lived server. Only the products judged here are kept: a new
+    /// one is computed again in every run until it is added to the list.
     ///
-    /// `false` for a product that reads state outside its key:
+    /// Not listed, because they read state outside their key:
     /// - `CargoMetadataProbe` runs `cargo metadata` and reads manifests, the
     ///   toolchain and the filesystem, and stores a failed state when the
     ///   probe is cancelled.
@@ -138,42 +138,43 @@ impl Product {
     ///   (addresses and a per-index revision) that a later run's index can
     ///   repeat while holding other functions.
     pub(crate) fn pure_in_its_key(self) -> bool {
-        match self {
-            Self::CargoMetadataProbe | Self::ForeignEntryImport => false,
+        matches!(
+            self,
             Self::ExternalDocs
-            | Self::LocalTestMacros
-            | Self::FunctionOracles
-            | Self::SourceNamings
-            | Self::ReachImportNames
-            | Self::CallMakingClosure
-            | Self::OwnerItemScan
-            | Self::ModuleScopes
-            | Self::ClosureArgumentPositions
-            | Self::InvokedCallbackParams
-            | Self::ReceiverLetBindings
-            | Self::MacroSites
-            | Self::DeclaredValueNames
-            | Self::IncludeDirectives
-            | Self::EmbedFileScan
-            | Self::StrippedFileImports
-            | Self::ItemSyntax
-            | Self::TypeNameBindings
-            | Self::FnCfgGates
-            | Self::LocalMacroCalls
-            | Self::CfgGatesOfFn
-            | Self::OwnerFoldPlan
-            | Self::OwnerBranchIndex
-            | Self::LocalAssertionPins
-            | Self::ModuleDeclarationGate
-            | Self::OwnerMatchArms
-            | Self::ClosedOwnerRead
-            | Self::ExitRecordTypes
-            | Self::ScalarReturnExits
-            | Self::ReturnsLeaveTheFunction
-            | Self::ModuleStaticsByFn
-            | Self::LibraryModulePaths
-            | Self::SourceMaySpliceItems => true,
-        }
+                | Self::LocalTestMacros
+                | Self::FunctionOracles
+                | Self::SourceNamings
+                | Self::ReachImportNames
+                | Self::CallMakingClosure
+                | Self::OwnerItemScan
+                | Self::ModuleScopes
+                | Self::ClosureArgumentPositions
+                | Self::InvokedCallbackParams
+                | Self::ReceiverLetBindings
+                | Self::MacroSites
+                | Self::DeclaredValueNames
+                | Self::IncludeDirectives
+                | Self::EmbedFileScan
+                | Self::StrippedFileImports
+                | Self::ItemSyntax
+                | Self::TypeNameBindings
+                | Self::FnCfgGates
+                | Self::LocalMacroCalls
+                | Self::CfgGatesOfFn
+                | Self::OwnerFoldPlan
+                | Self::OwnerBranchIndex
+                | Self::LocalAssertionPins
+                | Self::ModuleDeclarationGate
+                | Self::OwnerMatchArms
+                | Self::OwnerMatchLayout
+                | Self::ClosedOwnerRead
+                | Self::ExitRecordTypes
+                | Self::ScalarReturnExits
+                | Self::ReturnsLeaveTheFunction
+                | Self::ModuleStaticsByFn
+                | Self::LibraryModulePaths
+                | Self::SourceMaySpliceItems
+        )
     }
 }
 
