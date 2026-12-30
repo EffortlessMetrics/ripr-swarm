@@ -125,3 +125,22 @@ fn a_destructured_or_imported_free_name_bound_again_is_refused() {
         assert!(expand(&single).is_some(), "{binding}");
     }
 }
+
+/// #21528: `const check = (stats, want) => ..` is the same helper.
+#[test]
+fn a_helper_held_in_a_const_is_replaced() {
+    for helper in [
+        "const check = (stats, want) => {\n  assert.equal(stats.writes, want);\n};\n",
+        "const check = (stats, want) => assert.equal(stats.writes, want);\n",
+    ] {
+        let expanded = expand(&format!(
+            "{helper}test('t', () => {{\n  check(s, 2);\n}});\n"
+        ));
+        assert!(
+            expanded
+                .as_deref()
+                .is_some_and(|expanded| expanded.contains("  assert.equal(s.writes, 2);\n")),
+            "{helper} {expanded:?}"
+        );
+    }
+}

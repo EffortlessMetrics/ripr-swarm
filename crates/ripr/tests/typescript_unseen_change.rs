@@ -1493,3 +1493,51 @@ fn a_wide_space_reads_as_a_space() -> Result<(), String> {
         "weakly_exposed",
     )
 }
+
+/// #21474, #21528: a small check helper stands for the assertions it makes,
+/// however the test file writes it.
+#[test]
+fn a_check_helper_is_read_with_the_inputs_it_passes() -> Result<(), String> {
+    let edit = Edit {
+        source: "export function fee(n: number): number {\n  return @@;\n}\n",
+        old: "n * 2",
+        new: "n * 3",
+    };
+    for (label, helper) in [
+        (
+            "a function",
+            "function check(n: any, want: any) {\n  expect(fee(n)).toEqual(want);\n}",
+        ),
+        (
+            "an arrow function",
+            "const check = (n: any, want: any) => {\n  expect(fee(n)).toEqual(want);\n};",
+        ),
+        (
+            "a one-line arrow function",
+            "const check = (n: any, want: any) => expect(fee(n)).toEqual(want);",
+        ),
+        (
+            "a function expression",
+            "const check = function (n: any, want: any) {\n  expect(fee(n)).toEqual(want);\n};",
+        ),
+    ] {
+        let test = |input: &str, want: &str| {
+            file(&format!(
+                "import {{ fee }} from \"./m\";\n\n{helper}\n\nit(\"c\", () => {{\n  check({input}, {want});\n}});\n"
+            ))
+        };
+        assert_class(&[(label, &edit, test("0", "0"))], "weakly_exposed")?;
+        assert_class(&[(label, &edit, test("4", "12"))], "exposed")?;
+    }
+    // A helper that only returns the call.
+    let value = |input: &str, want: &str| {
+        file(&format!(
+            "import {{ fee }} from \"./m\";\n\nconst twice = (n: number) => fee(n);\n\nit(\"c\", () => {{\n  expect(twice({input})).toBe({want});\n}});\n"
+        ))
+    };
+    assert_class(
+        &[("a value helper", &edit, value("0", "0"))],
+        "weakly_exposed",
+    )?;
+    assert_class(&[("a value helper", &edit, value("4", "12"))], "exposed")
+}

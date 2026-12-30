@@ -110,7 +110,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 None => {
                     files.push(ObservingFile {
                         path: test.file.clone(),
-                        source: analyzed_source(root, &test.file)?,
+                        source: analyzed_test_source(root, &test.file)?,
                         receivers: unshadowed_owner_namespace_receivers(
                             test,
                             owner,
@@ -352,6 +352,21 @@ fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
         .and_then(super::super::decode_source_bytes)
         // Every place the analysis knows is a place in the text with `\n`.
         .map(super::super::normalize_crlf)
+}
+
+/// The text the analysis read the tests of `file` from: a small check helper
+/// stands as its assertions in each test that calls it (#9636, #21474).
+fn analyzed_test_source(root: &Path, file: &Path) -> Option<String> {
+    let source = analyzed_source(root, file)?;
+    let inlined = super::super::parse::parse_on_worker(file, &source, |file, text, allocator| {
+        let kind = super::super::source_type_for(file);
+        let parsed = oxc_parser::Parser::new(allocator, text, kind).parse();
+        if !parsed.errors.is_empty() {
+            return None;
+        }
+        super::super::helper_inline::inlined_source_without_helpers(&parsed.program.body, text)
+    });
+    Some(inlined.ok().flatten().unwrap_or(source))
 }
 
 /// The owner's file with the changed line, and with the old line in its

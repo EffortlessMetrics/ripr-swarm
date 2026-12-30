@@ -278,7 +278,7 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
     // A wrapper that only rethrows its callback's failure is unwrapped the
     // same way (decision 20), first, so a helper call inside the callback is
     // still seen by the helper pass.
-    let prepass = if source.contains("function ") {
+    let prepass = if super::named_helper::may_declare_helper(source) {
         Some(parse_on_worker(
             file,
             source,

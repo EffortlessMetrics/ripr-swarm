@@ -10,9 +10,10 @@
 //! conditions below keep the replacement a plain renaming; anything else
 //! leaves the call as written.
 
+use super::named_helper::{NamedHelper, named_helper};
 use super::suite_factory::code_bytes;
 use super::tests_extract::{identifier_occurrences, word_occurrences};
-use oxc_ast::ast::{BindingIdentifier, Expression, Function, Statement};
+use oxc_ast::ast::{BindingIdentifier, Expression, Statement};
 use oxc_ast_visit::Visit;
 use std::collections::BTreeMap;
 
@@ -36,10 +37,7 @@ pub(crate) fn expand_assertion_helpers(program: &[Statement<'_>], source: &str) 
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut bindings = Bindings::default();
     for stmt in program {
-        let Statement::FunctionDeclaration(function) = stmt else {
-            continue;
-        };
-        let Some(helper) = helper_of(function, source) else {
+        let Some(helper) = named_helper(stmt).and_then(|helper| helper_of(&helper, source)) else {
             continue;
         };
         let mentions: Vec<usize> = word_occurrences(source, &helper.name)
@@ -75,18 +73,12 @@ pub(crate) fn expand_assertion_helpers(program: &[Statement<'_>], source: &str) 
     Some(expanded)
 }
 
-fn helper_of<'a>(function: &Function<'_>, source: &'a str) -> Option<Helper<'a>> {
-    let name = function.id.as_ref()?.name.to_string();
-    let body = function.body.as_ref()?;
-    if function.generator
-        || function.r#async
-        || function.params.rest.is_some()
-        || !body.directives.is_empty()
-        || body.statements.len() != 1
-    {
+fn helper_of<'a>(helper: &NamedHelper<'_, '_>, source: &'a str) -> Option<Helper<'a>> {
+    let body = helper.body;
+    if helper.params.rest.is_some() || !body.directives.is_empty() || body.statements.len() != 1 {
         return None;
     }
-    let params = function
+    let params = helper
         .params
         .items
         .iter()
@@ -115,10 +107,10 @@ fn helper_of<'a>(function: &Function<'_>, source: &'a str) -> Option<Helper<'a>>
         .trim_end_matches(';')
         .trim();
     (!text.contains('\n')).then_some(Helper {
-        name,
+        name: helper.name.to_string(),
         params,
         body: text,
-        declaration: function.span.start as usize..function.span.end as usize,
+        declaration: helper.declaration.clone(),
     })
 }
 

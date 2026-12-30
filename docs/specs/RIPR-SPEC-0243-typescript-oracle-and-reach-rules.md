@@ -4061,6 +4061,17 @@ A helper in another file, a call under a
 condition or loop, a nested `describe` test, a computed argument, or a helper
 with control flow stays `no_static_path` exactly as before.
 
+**Amendment (2026-12-25, #21528, #21474).** A helper may also be a function
+held in a top-level, non-exported `const`:
+`const check = (n, want) => { expect(fee(n)).toBe(want); };`, the same on one
+line, or a function expression. It is read under the conditions above; `let`,
+an `async` function, a wrapped function and a `const` that declares several
+names are not. This holds for decision 19's pass and for a value helper
+(#17569) too. When every call of a helper is inlined, the reading of a change
+the tested inputs cannot show also uses the inputs the calls pass:
+`check(0, 0)` does not show `n * 2` changed to `n * 3`, and `check(4, 12)`
+does.
+
 **An exact assertion on a collapsing projection of the owner earns no exact
 credit (#18185).** A value-seam `exact_value` assertion whose actual expression
 names the owner only inside projections that commonly map the old and the new
