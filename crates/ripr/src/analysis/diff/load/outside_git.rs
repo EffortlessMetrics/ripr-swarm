@@ -11,8 +11,74 @@
 //! a different state with its own repair, and a Git that cannot run
 //! establishes nothing, so both read as `false`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+fn git_marker_present_at(ancestor: &Path) -> bool {
+    // A dangling `.git` symlink is still a present (damaged) marker (#22108).
+    ancestor.join(".git").symlink_metadata().is_ok()
+}
+
+/// Whether a `.git` file or directory exists on `root` or an ancestor.
+///
+/// Git can answer "not a git repository" when that marker is present but
+/// unreadable (for example a corrupt `HEAD`), which is not the same as
+/// having no repository at all (#22108).
+fn root_for_enclosing_marker_walk(root: &Path) -> PathBuf {
+    let joined = if root.is_absolute() {
+        root.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(root)
+    } else {
+        root.to_path_buf()
+    };
+    if let Ok(canonical) = joined.canonicalize() {
+        canonical
+    } else {
+        joined
+    }
+}
+
+fn git_ceiling_directories() -> Vec<PathBuf> {
+    std::env::var_os("GIT_CEILING_DIRECTORIES")
+        .map(|value| {
+            std::env::split_paths(&value)
+                .map(|path| path.canonicalize().unwrap_or(path))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn path_is_git_ceiling(path: &Path, ceilings: &[PathBuf]) -> bool {
+    if ceilings.is_empty() {
+        return false;
+    }
+    let candidate = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    ceilings.iter().any(|ceiling| ceiling == &candidate)
+}
+
+pub(crate) fn enclosing_git_marker_present(root: &Path) -> bool {
+    enclosing_git_marker_present_with_ceilings(root, &git_ceiling_directories())
+}
+
+/// Ancestor walk for a present `.git` marker, stopping where Git discovery stops.
+pub(crate) fn enclosing_git_marker_present_with_ceilings(
+    root: &Path,
+    ceilings: &[PathBuf],
+) -> bool {
+    let start = root_for_enclosing_marker_walk(root);
+    let mut current = Some(start.as_path());
+    while let Some(path) = current {
+        if git_marker_present_at(path) {
+            return true;
+        }
+        if path_is_git_ceiling(path, ceilings) {
+            break;
+        }
+        current = path.parent();
+    }
+    false
+}
 
 /// `true` only when Git ran in `root` and reported no repository there.
 pub(crate) fn root_is_outside_git(root: &Path, git_timeout: Option<Duration>) -> bool {
@@ -25,6 +91,7 @@ pub(crate) fn root_is_outside_git(root: &Path, git_timeout: Option<Duration>) ->
         return false;
     };
     answer_means_outside_git(output.status.code(), &output.stderr)
+        && !enclosing_git_marker_present(root)
 }
 
 /// Git exits 128 with `fatal: not a git repository (or any ...` when its
