@@ -3067,7 +3067,7 @@ fn code_name_tokens(text: &str, name: &str) -> usize {
 }
 
 /// How many whole-identifier occurrences of `name` the `text` holds.
-fn count_name_tokens(text: &str, name: &str) -> usize {
+pub(super) fn count_name_tokens(text: &str, name: &str) -> usize {
     text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .filter(|token| *token == name)
         .count()
