@@ -6131,14 +6131,17 @@ pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) 
     before_ok && after_ok
 }
 
-/// Whether a UFCS site `..::Type::method` has a module path before the type
-/// leaf (`p::V::name`), so resolving from the leaf alone would over-credit
-/// (#22216). A bare `Type::method` has no such prefix.
+/// Whether a UFCS site `mod::Type::method` has a module path immediately
+/// before the type leaf (`p::V::name`), so resolving from the leaf alone would
+/// over-credit (#22216). A bare `Type::method` has no `::` directly before
+/// the type leaf (`assert_eq!(V::name(..))` must not be confused with an
+/// earlier `V::default()` on the same line or body).
 fn ufcs_path_has_module_before_type_leaf(text: &str, method_colon_colon_at: usize) -> bool {
-    let before_method = text[..method_colon_colon_at].trim_end();
-    before_method
-        .rsplit_once("::")
-        .is_some_and(|(prefix, _ty)| !prefix.is_empty())
+    let Some(type_leaf) = ident_ending_at(text, method_colon_colon_at) else {
+        return false;
+    };
+    let ty_start = method_colon_colon_at.saturating_sub(type_leaf.len());
+    ty_start >= 2 && text.as_bytes()[ty_start - 2] == b':' && text.as_bytes()[ty_start - 1] == b':'
 }
 
 fn ident_ending_at(text: &str, end_exclusive: usize) -> Option<&str> {
