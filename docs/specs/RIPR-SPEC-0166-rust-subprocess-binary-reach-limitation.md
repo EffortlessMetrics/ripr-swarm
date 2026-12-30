@@ -55,6 +55,11 @@ these hold:
   `test = false`, `required-features`) does not count. Both files must have one known
   manifest in common.
 
+A related test that only has the owner's name in its own name does not stand in
+the way when it is in another file (#21526): `a_case_renders_its_record` says
+nothing about `HttpMetrics::record`. One in the
+owner's file, or in the `tests.rs` of its module, does.
+
 The finding keeps its class, and no test is credited or related. Its next step
 points at the file and line that names the program and says that the
 limitation does not establish a missing test. When a related test is linked by
