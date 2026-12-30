@@ -38,6 +38,7 @@ mod example_files;
 mod except_clause;
 mod fact_serde;
 mod fact_store;
+mod shared_list;
 pub(crate) use fact_store::PythonFileFactStore;
 mod multiline_separator;
 mod teardown;
@@ -461,6 +462,8 @@ mod owner_method_result;
 mod owner_reentry;
 mod owner_result_field;
 mod owner_substitution;
+#[cfg(test)]
+mod owners_import_sharing_tests;
 mod owners_tests;
 mod package_aliases;
 mod param_fixtures;
@@ -473,6 +476,7 @@ mod property_read;
 mod raised_local;
 mod raised_message;
 mod reexports;
+mod reindented_lines;
 mod related_tests;
 mod replaced_checks;
 mod repo;
@@ -739,7 +743,7 @@ struct PythonOwner {
     end_line: usize,
     owner_kind: Option<OwnerKind>,
     decorators: Vec<String>,
-    imports: Vec<PythonImport>,
+    imports: shared_list::SharedList<PythonImport>,
     cli_receiver_names: Vec<String>,
     route_paths: Vec<String>,
     /// Lowercase HTTP verbs each `route_paths` entry accepts, index-aligned;
@@ -3469,6 +3473,20 @@ impl PythonAdapter {
                     &doctest_prompts,
                 );
                 publish_production_finding(&mut findings, finding);
+            }
+            // #21333: a line the diff only re-indented is not the change.
+            if let (Some(new_source), Some(old_source)) = (
+                workspace_read.sources.get(&changed.path),
+                old_source.as_deref(),
+            ) {
+                reindented_lines::drop_reindented_line_findings(
+                    changed,
+                    new_source,
+                    old_source,
+                    &counterparts,
+                    &mut findings,
+                    file_start,
+                );
             }
         }
         new_function_test::place_each(
