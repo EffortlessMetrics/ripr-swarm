@@ -130,6 +130,7 @@ fn empty_range_output(
             loaded_diff_origin: None,
             head_commit: Some("1a2b3c4d5e6f".to_string()),
             working_tree: false,
+            ..Default::default()
         }),
     })
 }
@@ -189,6 +190,7 @@ fn a_base_that_already_contains_head_names_that_cause_in_the_headline() -> Resul
         loaded_diff_origin: None,
         head_commit: Some("1a2b3c4d5e6f".to_string()),
         working_tree,
+        ..Default::default()
     };
 
     let mut contained = empty_range_output(Some("origin/main"), no_scope, 0)?;
@@ -254,6 +256,7 @@ fn explicit_base_with_an_empty_range_explains_the_empty_result() -> Result<(), S
         loaded_diff_origin: None,
         head_commit: Some("1a2b3c4d5e6f".to_string()),
         working_tree: true,
+        ..Default::default()
     });
     let cases = [
         (
@@ -4249,6 +4252,7 @@ fn empty_live_output(no_scope_provided: bool) -> CheckOutput {
             loaded_diff_origin: None,
             head_commit: Some("1a2b3c4d5e6f".to_string()),
             working_tree: true,
+            ..Default::default()
         }),
     }
 }

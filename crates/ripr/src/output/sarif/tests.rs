@@ -673,6 +673,7 @@ fn sarif_run_properties_name_analyzed_base_and_head() -> Result<(), String> {
         loaded_diff_origin: None,
         head_commit: Some("5d6e7f8a9b0c".to_string()),
         working_tree: true,
+        ..Default::default()
     });
     let sarif = parse_json(&render_findings_sarif(&output, &RiprConfig::default(), &[]))?;
     let properties = &sarif["runs"][0]["properties"];
