@@ -53,7 +53,7 @@ Evidence
   - infection unknown: TypeScript preview adapter does not yet model infection
   - propagation unknown: TypeScript preview adapter does not yet model propagation
   - observation unknown: Strongest extracted oracle kind: `exact_value` (rank 5)
-  - discriminator unknown: TypeScript preview adapter: every exposing test file mocks a module the changed line calls; discriminate unknown (RIPR-SPEC-0243 rule 8)
+  - discriminator unknown: TypeScript preview adapter: the tests that call the changed owner do not discriminate the edit, and tests of its callers may; discriminate unknown (RIPR-SPEC-0243)
   - local flow reaches returned value: return n * 3; (line 2)
   - related test src/m.test.ts:4 doubles nothing uses strong exact value oracle: expect(...).toBe(...)
 
@@ -61,8 +61,8 @@ Weakness
   - Other tests reach `f` through its callers (`g`), and static evidence cannot confirm whether they notice the change, so it is not established either way. For the tests that call `f` itself: Every related assertion calls `f` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm
 
 Stop reasons:
-  - ripr could not model this change well enough to classify it (static_probe_unknown)
-    Next: Add a test that calls the changed code and asserts an exact result.
+  - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)
+    Next: Call the changed owner directly from a test if tests can name it; if it is private or reached only through private helpers, ripr cannot finish the call chain, so the edge can stay unresolved even with an exact assertion.
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -94,4 +94,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_blind_test_with_tested_caller/input --diff <cwd>/fixtures/typescript_blind_test_with_tested_caller/diff.patch --mode fast probe:src_m.ts:typescript_preview:ce7fb6f2
   ripr context --root <cwd>/fixtures/typescript_blind_test_with_tested_caller/input --diff <cwd>/fixtures/typescript_blind_test_with_tested_caller/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:ce7fb6f2
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
