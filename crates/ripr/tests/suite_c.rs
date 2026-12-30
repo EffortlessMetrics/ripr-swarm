@@ -24,6 +24,8 @@ mod call_budget_slice_positive;
 mod call_built_input_owner_call_site;
 #[path = "caller_loop_selector_limit.rs"]
 mod caller_loop_selector_limit;
+#[path = "caller_tested_elsewhere_20956.rs"]
+mod caller_tested_elsewhere_20956;
 #[path = "capabilities_command.rs"]
 mod capabilities_command;
 #[path = "capacity_change_21272.rs"]
