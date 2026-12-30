@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/python_added_condition_true_control/input
 config: <cwd>/fixtures/python_added_condition_true_control/input/ripr.toml
 
-Summary: 2 changed behaviors checked: 2 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked: 2 appear noticed by tests
 
 Changed file(s) by language: python = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+  Counts: 1 changed file, 2 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -48,10 +48,7 @@ Next: drill into the top finding:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output (Python preview: 1).
-    - src/shop.py:3 (exposed); kind: return_value; reason: Related Python test reaches `total` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check.
-  Hidden classes:
-    exposed = tests appear to notice the change
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  Not listed: 1 the tests appear to notice
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

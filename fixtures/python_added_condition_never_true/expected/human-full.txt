@@ -38,19 +38,19 @@ Language
   owner kind: function
 Static exposure
   weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
 Evidence
   shared evidence: E1
-  - infection weak: Related tests reach the added condition, but no strong related test call makes it true, so only one of its outcomes is observed
+  - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
   - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
   shared evidence: E2
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: if limit > 2: (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
   shared evidence: E3, E4
 Weakness
-  - A strong Python oracle reaches `total`, but no strong related test input satisfies the added condition `limit > 2`, so each observed input runs the code it ran before the change (observation_unverified). Add a test input that satisfies the added condition
+  - A strong Python oracle reaches `total`, but static evidence does not place a related test input at the changed predicate boundary `limit == 3`. No strong related test call makes the added condition `limit > 2` true, as `limit == 3` does, so each runs the code it ran before the change; observed limit values: 2
 Next step
-  - Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `limit > 2`
+  - Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `limit == 3`
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
   canonical gap: gap:python:src/shop.py:total:predicate_boundary:predicate:limit>2
@@ -59,9 +59,9 @@ Python repair card (preview/advisory)
   changed owner: total
   changed behavior: predicate_boundary changed at src/shop.py:2: `if limit > 2:`
   current test evidence: tests/test_shop.py:4 test_total currently has oracle_strength=strong, oracle_kind=exact_value: assert total([1, 2, 3], 2) == 6
-  missing discriminator: limit > 2
-  recommended test shape: Strengthen the existing pytest boundary assertion for `limit > 2`.
-  suggested assertion: Assert the owner result or effect at the boundary `limit > 2`.
+  missing discriminator: limit == 3
+  recommended test shape: Strengthen the existing pytest boundary assertion for `limit == 3`. Keep the equality case as the minimum repair; optional pytest parameterization can add `2`, `3`, and `4` rows when expected values are clear.
+  suggested assertion: Assert the owner result or effect at `limit == 3` first. Optional pytest shape: @pytest.mark.parametrize("limit, expected", [(2, ...), (3, ...), (4, ...)]); fill expected values from domain behavior only.
   suggested file: tests/test_shop.py
   suggested test: test_total
   pytest node: tests/test_shop.py::test_total
@@ -73,6 +73,7 @@ Python repair card (preview/advisory)
     - Stop if imports, fixtures, or test setup cannot call the changed owner.
     - Stop if the expected value for the missing discriminator is ambiguous.
     - Stop if adding the test appears to require a production-code edit.
+    - Stop before adding parametrized below/above rows if their expected values are not clear; keep only the equality-boundary assertion.
   limits:
     - Syntax-first Python preview evidence only.
     - No source edits, generated tests, mutation execution, provider calls, or gate authority.

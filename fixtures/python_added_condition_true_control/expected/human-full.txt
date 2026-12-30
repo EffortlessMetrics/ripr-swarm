@@ -48,8 +48,8 @@ Evidence
   - local flow reaches unknown sink: if limit > 2: (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
   shared evidence: E4
   - source function argument value limit = 2 at line 5
-  - source function argument value limit == 2 at line 5
   - source function argument value limit = 3 at line 6
+  - source function argument value limit == 3 at line 6
 Weakness
   - Related Python test reaches `total` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check
 Next step
