@@ -5668,6 +5668,73 @@ fn new_unsuppressed_excludes_advisory_candidates_with_incomplete_repair_routes()
     Ok(())
 }
 
+/// A card read against its diff offers no receipt, because the receipt reads
+/// the head source alone (#20561). Its route is complete without one, so the
+/// gate decides it as before; the same card without the marker stays limited.
+#[test]
+fn a_card_read_against_its_diff_has_a_complete_route_without_a_receipt() -> Result<(), String> {
+    let source = read_repo_fixture(Path::new(
+        "fixtures/boundary_gap/expected/pr-guidance/exact-line/comments.json",
+    ))?;
+    for (label, read_from, limited) in [
+        ("gate-diff-read-route", Some("diff"), false),
+        ("gate-no-receipt-route", None, true),
+    ] {
+        let dir = temp_dir(label)?;
+        let mut guidance: Value = serde_json::from_str(&source)
+            .map_err(|err| format!("parse current PR-guidance fixture: {err}"))?;
+        let card = guidance
+            .pointer_mut("/comments/0")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| "current PR-guidance fixture lacks a card".to_string())?;
+        if card.remove("receipt_command").is_none() {
+            return Err("current PR-guidance fixture lacks a receipt command".to_string());
+        }
+        if let Some(read_from) = read_from {
+            card.insert("boundary_read_from".to_string(), Value::from(read_from));
+        }
+        let guidance_text = serde_json::to_string_pretty(&guidance)
+            .map_err(|err| format!("render PR guidance: {err}"))?;
+        let guidance_path = write_temp_json(&dir, "comments.json", &guidance_text)?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.root = dir.clone();
+        input.pr_guidance = Some(
+            guidance_path
+                .strip_prefix(&dir)
+                .map_err(|err| err.to_string())?
+                .to_path_buf(),
+        );
+
+        let report = build_gate_decision_report(&input)?;
+        let decision = report
+            .decisions
+            .first()
+            .ok_or_else(|| format!("{label}: expected one gate decision"))?;
+        let missing = decision
+            .repair_route
+            .limitation
+            .as_ref()
+            .map(|limitation| limitation.missing_fields.clone())
+            .unwrap_or_default();
+        let expected_missing: Vec<String> = if limited {
+            vec!["receipt_command".to_string()]
+        } else {
+            Vec::new()
+        };
+        if missing != expected_missing {
+            return Err(format!("{label}: unexpected missing fields {missing:?}"));
+        }
+        if (report.new_unsuppressed.count == 0) != limited {
+            return Err(format!(
+                "{label}: unexpected policy-eligible count {}",
+                report.new_unsuppressed.count
+            ));
+        }
+        ignore_remove_dir_all(dir);
+    }
+    Ok(())
+}
+
 /// `config_error` MUST produce `basis=null, count=0, reason=<disclosure>`.
 /// This is the fail-closed sentinel: count=0 on analysis failure must NOT
 /// look like a clean pass to a downstream thresholder.

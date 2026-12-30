@@ -1290,6 +1290,11 @@ pub(crate) fn canonical_receipt_command_for(
     if gap_state != "actionable" {
         return None;
     }
+    // #20561: the receipt reads the seam from the head source alone, as the
+    // repair start does (`repair_start_command_for`).
+    if entry.seam.boundary_read_against_diff() {
+        return None;
+    }
 
     Some(agent_receipt_command(
         root,

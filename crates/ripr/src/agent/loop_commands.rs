@@ -316,6 +316,17 @@ fn analysis_outcome_command(
     )
 }
 
+/// `ripr check` of the checkout at `root` against `base`. It reads both sides
+/// of a changed line, which the seam-id commands of this module do not
+/// (#20561). `root` keeps its portable spelling.
+pub(crate) fn portable_check_against_base_command(root: &str, base: &str) -> String {
+    format!(
+        "ripr check --root {} --base {}",
+        shell_arg(&root_display(root)),
+        shell_arg(base)
+    )
+}
+
 pub(crate) fn agent_packet_command(root: &str, seam_id: &str, out_path: &str) -> String {
     format!(
         "ripr agent packet --root {} --seam-id {} --json > {}",

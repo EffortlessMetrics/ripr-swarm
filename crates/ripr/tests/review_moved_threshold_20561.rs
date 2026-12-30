@@ -299,6 +299,42 @@ fn asked_text(card: &Value) -> String {
     asked.to_string()
 }
 
+/// The card's commands name the card's own value: both are the check against
+/// the reviewed base, which prints `total == 100` when run, and none of the
+/// commands that read the seam from the head source alone is offered.
+fn assert_commands_read_the_diff(root: &Path, card: &Value) -> Result<(), String> {
+    let expected = "ripr check --root . --base 'HEAD~1'";
+    if card_text(card, "/boundary_read_from")? != "diff" {
+        return Err(format!("the card does not say it read the diff: {card}"));
+    }
+    for pointer in ["/llm_guidance/command", "/llm_guidance/verify_command"] {
+        if card_text(card, pointer)? != expected {
+            return Err(format!("{pointer} should be `{expected}`: {card}"));
+        }
+    }
+    let comments_md = std::fs::read_to_string(root.join("target/ripr/review/comments.md"))
+        .map_err(|error| format!("read comments.md: {error}"))?;
+    if card.get("receipt_command").is_some()
+        || card.to_string().contains("ripr agent")
+        || comments_md.contains("ripr agent")
+    {
+        return Err(format!(
+            "a head-only command is left on the card: {card}\n{comments_md}"
+        ));
+    }
+    if !card_text(card, "/llm_guidance/prompt")?.ends_with(&format!("Verify with `{expected}`.")) {
+        return Err(format!(
+            "the prompt should verify with `{expected}`: {card}"
+        ));
+    }
+    let checked = run_ok(root, &["check", "--root", ".", "--base", "HEAD~1"])?;
+    let printed = String::from_utf8_lossy(&checked.stdout).into_owned();
+    if !printed.contains("total == 100") {
+        return Err(format!("`{expected}` should name total == 100: {printed}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn a_raised_threshold_asks_for_the_separating_value_on_both_surfaces() -> Result<(), String> {
     // With no test near the threshold, and with a test at the new threshold:
@@ -325,6 +361,7 @@ fn a_raised_threshold_asks_for_the_separating_value_on_both_surfaces() -> Result
         if card.pointer("/llm_guidance/repair_command").is_some() {
             return Err(format!("the card offers the head-only repair: {card}"));
         }
+        assert_commands_read_the_diff(&fixture.0, &card)?;
     }
     Ok(())
 }
@@ -373,6 +410,13 @@ fn an_edit_that_moves_no_threshold_keeps_the_head_boundary_and_the_repair_start(
             .map_err(|error| format!("{old} -> {new}: {error}"))?;
         if !card_text(&card, "/llm_guidance/repair_command")?.contains("agent repair") {
             return Err(format!("{old} -> {new}: no repair start on {card}"));
+        }
+        if card.get("boundary_read_from").is_some()
+            || !card_text(&card, "/llm_guidance/command")?.contains("agent brief")
+            || !card_text(&card, "/llm_guidance/verify_command")?.contains("agent verify")
+            || !card_text(&card, "/receipt_command")?.contains("agent receipt")
+        {
+            return Err(format!("{old} -> {new}: the card lost a command: {card}"));
         }
     }
     // A test at the head boundary closes the operator-only edit on both.

@@ -136,6 +136,12 @@ Every rendered review card must include:
 - `verify_command` when the card is actionable; working-set cards write its
   output to the workflow verify artifact consumed by the receipt command.
 - a receipt command when the card is actionable.
+- `boundary_read_from: "diff"` on an actionable card whose moved comparison
+  threshold was read against the reviewed diff (#20561). The brief, verify,
+  receipt and repair commands read the head source alone and would name
+  another value, so this card replaces brief and verify with `ripr check
+  --root <root> --base <base>` and carries no receipt, analysis-outcome or
+  repair command.
 - `llm_guidance.analysis_outcome_command` on current actionable working-set
   cards: the static-completeness producer writes the analysis outcome beside
   the verify artifact before receipt, using the producing review's selected
@@ -319,6 +325,9 @@ these states as success:
   — same rule on summary-only cards.
 - `crates/ripr/src/output/review_comments/tests.rs::spec0068_actionable_card_carries_verify_and_receipt_commands`
   — actionable cards carry non-empty verify_command and receipt_command.
+- `crates/ripr/tests/review_moved_threshold_20561.rs::a_raised_threshold_asks_for_the_separating_value_on_both_surfaces`
+  — a card read against its diff offers only the check that reads that diff,
+  and running it names the card's value.
 - `crates/ripr/src/output/review_comments/tests.rs::spec0068_every_card_carries_gap_state`
   — every rendered card (inline, summary-only, cross-language) carries gap_state.
 - `crates/ripr/src/output/review_comments/tests.rs::spec0068_summary_reason_is_closed_vocabulary`

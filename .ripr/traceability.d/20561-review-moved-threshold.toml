@@ -9,5 +9,6 @@ tests = [
   "crates/ripr/tests/review_moved_threshold_20561.rs::an_edit_that_moves_no_threshold_keeps_the_head_boundary_and_the_repair_start",
 ]
 code = [
+  "crates/ripr/src/output/review_comments/render.rs",
   "crates/ripr/src/analysis/test_grip_evidence/moved_threshold.rs",
 ]
