@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr pilot` no longer ends with "there is no test to add" when an untracked `build.rs` or `xtask/` file is present, or when it could not finish looking for changed build scripts within its deadline: it names the file or points at `ripr check --worktree` instead (#21746).

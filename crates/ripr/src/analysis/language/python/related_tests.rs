@@ -17,6 +17,10 @@ use rustpython_parser::ast::{Expr, Ranged, Stmt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+pub(super) mod rival_definition_modules;
+pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitionsForName};
 
 #[cfg(test)]
 mod bound_receiver_tests;
@@ -30,6 +34,8 @@ mod import_time_caller_tests;
 mod method_result_local_tests;
 #[cfg(test)]
 mod repair_receiver_tests;
+#[cfg(test)]
+mod rival_definition_modules_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
@@ -2805,7 +2811,7 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
         import.imported == owner.name
             && (((owner
                 .rival_definition_modules
-                .contains(&import.source_module)
+                .contains(import.source_module.as_str())
                 || own_directory_binds_rival(owner, &import.source_module, &test.file))
                 && !may_be_owners_module(&import.source_module))
                 || project_name_binds_rival_definition(owner, &import.source_module, &test.file))
@@ -2872,12 +2878,39 @@ pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
 /// cross-file input of [`apply_rival_definition_modules`]. Repo mode reads one
 /// production file at a time, so it builds this once from the files its tests
 /// import names from (#13880 follow-up).
-#[derive(Default)]
+type RivalDefinitionFilePaths = (PathBuf, Arc<[String]>);
+type RivalDefinitionsByName = BTreeMap<String, Arc<RivalDefinitionsForName>>;
+
 pub(super) struct RivalDefinitionIndex {
-    modules_by_name: BTreeMap<String, Vec<(PathBuf, Vec<String>)>>,
+    modules_by_name: BTreeMap<String, Vec<RivalDefinitionFilePaths>>,
+    paths_by_file: BTreeMap<PathBuf, Arc<[String]>>,
+    frozen_by_name: Mutex<Option<Arc<RivalDefinitionsByName>>>,
+}
+
+impl Default for RivalDefinitionIndex {
+    fn default() -> Self {
+        Self {
+            modules_by_name: BTreeMap::new(),
+            paths_by_file: BTreeMap::new(),
+            frozen_by_name: Mutex::new(None),
+        }
+    }
 }
 
 impl RivalDefinitionIndex {
+    #[cfg(test)]
+    pub(super) fn rival_paths_for_file(
+        &self,
+        name: &str,
+        file: &Path,
+    ) -> Option<std::sync::Arc<[String]>> {
+        self.modules_by_name.get(name).and_then(|defs| {
+            defs.iter()
+                .find(|(path, _)| path.as_path() == file)
+                .map(|(_, paths)| std::sync::Arc::clone(paths))
+        })
+    }
+
     pub(super) fn from_owners<'a>(owners: impl Iterator<Item = &'a PythonOwner>) -> Self {
         let mut index = Self::default();
         index.extend(owners);
@@ -2892,26 +2925,67 @@ impl RivalDefinitionIndex {
             }
             let defs = self.modules_by_name.entry(owner.name.clone()).or_default();
             if !defs.iter().any(|(file, _)| *file == owner.file) {
-                defs.push((owner.file.clone(), owner_module_paths(&owner.file)));
+                let paths = self
+                    .paths_by_file
+                    .entry(owner.file.clone())
+                    .or_insert_with(|| {
+                        rival_definition_modules::rival_module_paths_for_file(&owner.file)
+                    })
+                    .clone();
+                defs.push((owner.file.clone(), paths));
             }
         }
+        *self
+            .frozen_by_name
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    fn frozen_by_name(&self) -> Arc<RivalDefinitionsByName> {
+        let mut guard = self
+            .frozen_by_name
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get_or_insert_with(|| {
+                Arc::new(
+                    self.modules_by_name
+                        .iter()
+                        .map(|(name, defs)| {
+                            let entries: Arc<[(PathBuf, Arc<[String]>)]> = defs
+                                .iter()
+                                .map(|(file, paths)| (file.clone(), Arc::clone(paths)))
+                                .collect::<Vec<_>>()
+                                .into();
+                            (
+                                name.clone(),
+                                Arc::new(rival_definition_modules::RivalDefinitionsForName {
+                                    entries,
+                                }),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .clone()
     }
 
     /// Records on each free-function owner the module paths of the other
     /// indexed files defining a free function of its name.
     pub(super) fn apply(&self, owners: &mut [PythonOwner]) {
+        let shared_by_name = self.frozen_by_name();
         for owner in owners.iter_mut() {
-            let Some(defs) = self.modules_by_name.get(&owner.name) else {
-                continue;
-            };
             if !is_free_function(owner) {
+                owner.rival_definition_modules.clear();
                 continue;
             }
-            owner.rival_definition_modules = defs
-                .iter()
-                .filter(|(file, _)| *file != owner.file)
-                .flat_map(|(_, paths)| paths.iter().cloned())
-                .collect();
+            let Some(shared) = shared_by_name.get(&owner.name) else {
+                owner.rival_definition_modules.clear();
+                continue;
+            };
+            owner
+                .rival_definition_modules
+                .attach(owner.file.clone(), Arc::clone(shared));
         }
     }
 }
@@ -5777,13 +5851,30 @@ pub(super) fn contains_call_name(body_text: &str, call_name: &str) -> bool {
 /// `def` / `class` header. The one definition both `contains_call_name`
 /// (test-to-owner calls) and `module_callees::bare_callees` (owner-to-helper
 /// edges) use, so the two cannot drift (#4568).
+/// Incremental reader for [`is_bare_call_site`] over non-decreasing `idx`.
+pub(super) struct BareCallSiteReader {
+    scan: TripleScan,
+}
+
+impl BareCallSiteReader {
+    pub(super) fn new() -> Self {
+        Self {
+            scan: TripleScan::default(),
+        }
+    }
+
+    pub(super) fn is_bare_call_site(&mut self, text: &str, idx: usize) -> bool {
+        // The full scan sees the field and its closing brace. A separate
+        // line-prefix check would hide an opening-line field, or mistake a
+        // quote used as format fill for a nested string (#9230).
+        python_callee_start_has_boundary(text, idx)
+            && !self.scan.hides(text, idx)
+            && !is_definition_name(text, idx)
+    }
+}
+
 pub(super) fn is_bare_call_site(text: &str, idx: usize) -> bool {
-    // The full scan sees the field and its closing brace. A separate
-    // line-prefix check would hide an opening-line field, or mistake a
-    // quote used as format fill for a nested string (#9230).
-    python_callee_start_has_boundary(text, idx)
-        && !TripleScan::default().hides(text, idx)
-        && !is_definition_name(text, idx)
+    BareCallSiteReader::new().is_bare_call_site(text, idx)
 }
 
 /// `def name(` / `async def name(` / `class name(` defines `name`; it does not

@@ -268,17 +268,16 @@ pub(super) fn masked_invocation_may_throw(
     if word.contains('.') {
         return true;
     }
-    let before: String = body_chars[..start].iter().collect();
-    let before = before.trim_end();
+    let constructed = word_before_is(body_chars, start, "new");
     if KEYWORDS.contains(&word.as_str()) {
         return false;
     }
     // `new Error(..)` and other built-in constructions run no user code;
     // `new Custom(..)` can throw from its constructor.
-    if before.ends_with("new") && NON_THROWING_BUILTINS.contains(&word.as_str()) {
+    if constructed && NON_THROWING_BUILTINS.contains(&word.as_str()) {
         return false;
     }
-    if before.ends_with("new") && BUILTIN_ERROR_CLASSES.contains(&word.as_str()) {
+    if constructed && BUILTIN_ERROR_CLASSES.contains(&word.as_str()) {
         return false;
     }
     // A parameter callback may throw its own error. It is exempt only
@@ -335,6 +334,16 @@ pub(crate) fn removed_line_may_throw(line: &str) -> bool {
     calls_unknown_function_except(&format!("{{{masked}"), &[], true)
 }
 
+/// Whether the text before `at`, trailing whitespace aside, ends with `word`.
+/// Reads back from `at` only as far as `word` reaches, because it is asked
+/// for every call in an owner.
+fn word_before_is(chars: &[char], at: usize, word: &str) -> bool {
+    let mut before = chars[..at].iter().rev().skip_while(|ch| ch.is_whitespace());
+    word.chars()
+        .rev()
+        .all(|expected| before.next() == Some(&expected))
+}
+
 /// Built-in error classes of which none inherits from another.
 pub(super) const SIBLING_CLASSES: [&str; 6] = [
     "TypeError",
@@ -356,12 +365,12 @@ fn inside_try_block(chars: &[char], at: usize) -> bool {
     for (index, ch) in chars[..at].iter().enumerate() {
         match ch {
             '{' => {
-                let head: String = chars[..index].iter().collect();
-                let head = head.trim_end();
-                let is_try = head.ends_with("try")
-                    && !head[..head.len() - 3]
-                        .chars()
-                        .next_back()
+                let is_try = word_before_is(chars, index, "try")
+                    && !chars[..index]
+                        .iter()
+                        .rev()
+                        .skip_while(|c| c.is_whitespace())
+                        .nth(3)
                         .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
                 stack.push(is_try);
             }

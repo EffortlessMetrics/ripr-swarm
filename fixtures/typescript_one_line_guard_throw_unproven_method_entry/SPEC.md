@@ -18,8 +18,8 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 
 One `weakly_exposed` finding. The braced reading of a one-line guarded throw
 may read `exposed` only when a related call of the owner provably enters the
-guard; a call through a receiver is not read, so the line keeps its previous
-reading.
+guard. The tested call leaves the guard closed, so the finding says that no
+related call reaches the line (#21282).
 
 ## Must Not
 

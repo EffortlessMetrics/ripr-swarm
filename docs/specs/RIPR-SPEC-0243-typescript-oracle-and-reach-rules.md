@@ -3639,7 +3639,17 @@ plain form in seven places:
    old and new threshold put on opposite sides of the comparison (`20`), and
    the expected value is one of the two arms. An argument outside that
    interval, an expected value equal to neither arm, a wrapped call and
-   equal arms keep the old reading.
+   equal arms keep the old reading. A `return` or `throw` inside a loop above
+   the conditional, or between that loop and the conditional
+   (`hit = true; break;` and then `if (hit) return 400;`), may end the call
+   first (#21365), so neither this rule nor the changed arm above credits the
+   call then, unless the expected value is a constant that exit cannot give
+   (`return 400` above, `900` expected). An exit whose value the text does
+   not show, a `throw` in an owner with a `catch`, and a `break` or
+   `continue` to a label whose statement holds the changed line may give any
+   value. The same holds for a string
+   argument whose length equals the number a changed `.length` comparison
+   names.
 5. A message that is one template literal with interpolations (`not a
    count: ${text}` becoming `not a number: ${text}`, the same expressions
    in both) is read as fixed text around holes. An anchored `toThrow`
@@ -5189,6 +5199,44 @@ that is not an object literal keep the existing credit. The alias
 form of the sibling rule (`const cfg = f(); expect(cfg.verbose)`, #14856) reads
 `weakly_exposed` and its changed-field control (`cfg.retries`) stays `exposed`.
 
+**A line no exact test reaches earns no exact credit (#21282).** It is asked
+after every rule that reads a shape of its own. `menu.add(false)` returns at
+`if (typeof item !== "object")`, before the added `this.label(item);`, so an
+exact assertion in that test, on whatever value, passes with and without the
+line. The finding reads `weakly_exposed` when all of these hold:
+
+- the changed line lies in an arm, or below an early exit, that the reader of
+  #17978 and #8569 can state as a condition. When another changed line
+  stands above it, only the exits above that one count;
+- every oracle-eligible related test that carries an exact assertion shows each
+  of its owner calls, on any receiver, with literal arguments that keep the
+  line from running. A test without an exact assertion earns no such credit and
+  is not asked, unless it calls the owner on an object that the tests share, which
+  a later one may read: made outside the tests (`const menu = new Menu()`) or in
+  `beforeAll`. An object that `beforeEach` makes anew is not shared;
+- its file names the owner only in calls inside tests, no string of the file
+  spells the owner's name (`vi.spyOn(menu, "add")`), no pattern takes it from an
+  object (`const { add: put } = menu`), and the file loads no
+  module by a call (`require(..)`, `jest.requireActual(..)`, `import(..)`);
+- no other code names the owner, since that code may call it with other
+  arguments. A test file that exports something, or holds no test, counts as
+  such code (`test/helpers/put.ts`); another suite of tests does not. A string
+  that is the owner's name counts as well (a call through `menu["add"]`,
+  `const key = "add"`);
+- every source file of the workspace was read, with none excluded by the
+  configuration.
+
+The rule only withdraws credit. A test that makes one call past the exit keeps
+it. A name put together from parts (`"a" + "dd"`) is not seen. Nor is an earlier test on another object, when the line
+writes a variable of its module that a later test reads.
+Owner: `typescript/classifier/never_reached.rs`. The production-path
+positive and controls are
+`a_line_no_exact_test_reaches_earns_no_exact_credit` and
+`a_line_an_exact_test_may_reach_keeps_its_credit` in
+`crates/ripr/tests/typescript_line_never_reached.rs`, with the fixtures
+`typescript_exact_test_never_reaches_line` and
+`typescript_exact_test_reaches_line_control`.
+
 **Rule 8. A mocked dependency on the changed line is `static_unknown`.**
 When the changed line calls a symbol imported (`imported_symbol_call`)
 from a module that the owner file imports (`TypeScriptOwner.imports`),
@@ -5702,6 +5750,43 @@ statements); an explicit admitted no-op replacement can bypass the original
 body check, but cannot supply a missing method. This does not change generic
 call-count oracle projection (#10174).
 
+### A fulfilment handler no tested input runs (#21650)
+
+A changed line in the handler of `p.then(handler, ..)` is not observed when
+every related test call passes `p` a rejected promise: it reads
+`reachable_unrevealed` with infection `no`, never `exposed` or
+`weakly_exposed`. The rule needs all of the following, and otherwise keeps the
+earlier reading. `p` is a plain owner parameter the owner mentions only as that
+receiver, so no `catch`, `finally`, earlier `then`, `await` or reassignment
+sits before the call. The owner is a top-level `function` or `const` binding,
+never a class or object method. `handler` is an inline function in the first
+argument, and the changed line lies inside it, or the one-line replacement
+changed nothing outside it. Every enumerated call passes `Promise.reject(..)`,
+written in place or bound once to a `const` in the test body, with no spread
+argument at or before it. The test file binds no `Promise` value of its own,
+does not patch it and holds no `'Promise'` string. The finding speaks only of
+the calls read; it states no runtime outcome.
+
+"Every call" reaches past the related tests. Every test body of a related test
+file may name the owner only as a plain call: `.call`, `.apply`, an alias, a
+callback hand-off (`xs.map(run)`), a computed member or a dynamic import keeps
+the earlier reading, and so does a sibling call that may fulfil. The owner's
+own module may name it only to declare and export it. No other module of the
+workspace may have a specifier (import, re-export, `require`, `import()`,
+`importActual`) that resolves to, or may resolve to, the owner's module,
+whatever it binds, and the workspace must have been read completely. A
+computed `import()` or `require()`, a module glob, `createRequire`, `require`
+passed as a value and an unparsable module count as ones that may. A specifier
+that resolves to no workspace file may be the owner's module unless it names a
+Node builtin or a registry dependency of a `package.json` at or above the
+importer and no `paths` key claims it.
+
+Limits: not seen are a file the adapter does not analyze; a `Promise` patch
+outside the related test files; an alias the adapter cannot read (bundler
+configuration, an unread `paths`) spelled like a declared dependency or a
+builtin; and a loader reached under another name with a non-relative
+specifier. A `.catch` handler that only fulfilling inputs reach is not read.
+
 ## Required Evidence
 
 - Each Problem table row reads as the acceptance examples state, in JSON
@@ -5718,7 +5803,8 @@ call-count oracle projection (#10174).
   or an inline literal table row (rule 11).
 - Rule 8 is the only path to a TypeScript `static_unknown`, and an
   `exposed` finding never carries `typescript_mock_only_observer`.
-- No TypeScript finding has class `reachable_unrevealed`.
+- No TypeScript finding has class `reachable_unrevealed`, except the
+  unrun `.then` handler below (#21650).
 - The value-family guard keeps the one-hop local credit
   (`const r = price(150); expect(r).toBe(130)` stays `exposed`).
 
@@ -6135,7 +6221,9 @@ keys); do not take the next number.
   assertion reads anything but the whole result or expects only `true`,
   `false`, `null` or `undefined`, when the line is in a loop or a callback and
   the assertion expects only what an empty input leaves (`0`, `1`, `[]`, `{}`,
-  `''`), and when
+  `''`), when such a line's test passes no list or text with something in it,
+  when an `if` holds its arm on its own line, when an earlier `return` of the
+  owner gives the very literal the test expects, and when
   it is the owner's only changed line. Pinned by
   `crates/ripr/tests/typescript_rewritten_owner.rs`.
 - #15285 case 4 (added input-class fallback): an edit that wraps a read in

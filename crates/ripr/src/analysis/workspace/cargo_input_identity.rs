@@ -3,6 +3,7 @@
 //! Keep this independent of Anyhow's stricter eligibility policy: valid Cargo
 //! configuration outside that policy and malformed configuration must differ.
 
+use crate::analysis::committed_source::{committed_bytes_at, is_file_at, read_text_at};
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -106,7 +107,7 @@ pub(crate) fn root_depends_on_ancestor_cargo_inputs(root: &Path) -> bool {
     if package_workspace_leaves_root(&manifest, &canonical) {
         return true;
     }
-    let own_lock = canonical.join("Cargo.lock").is_file();
+    let own_lock = is_file_at(&canonical.join("Cargo.lock"));
     let lexical = std::path::absolute(root).ok();
     let chains = std::iter::once(&canonical).chain(lexical.as_ref().filter(|l| **l != canonical));
     chains.into_iter().any(|start| {
@@ -123,7 +124,7 @@ pub(crate) fn root_depends_on_ancestor_cargo_inputs(root: &Path) -> bool {
 
 /// `package.workspace` is present and does not resolve to `root` itself.
 fn package_workspace_leaves_root(manifest: &Path, root: &Path) -> bool {
-    let Some(table) = std::fs::read_to_string(manifest)
+    let Some(table) = read_text_at(manifest)
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
     else {
@@ -150,19 +151,30 @@ enum ManifestWorkspace {
 }
 
 fn manifest_declares_workspace(path: &Path) -> ManifestWorkspace {
-    match std::fs::metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => ManifestWorkspace::Absent,
-        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_CONFIG_BYTES as u64 => {
-            match std::fs::read_to_string(path)
-                .ok()
-                .and_then(|text| text.parse::<toml::Table>().ok())
-            {
-                Some(table) if table.contains_key("workspace") => ManifestWorkspace::WorkspaceTable,
-                Some(_) => ManifestWorkspace::NoWorkspaceTable,
-                None => ManifestWorkspace::Unreadable,
-            }
+    match configuration_table(path) {
+        Ok(None) => ManifestWorkspace::Absent,
+        Ok(Some(table)) if table.contains_key("workspace") => ManifestWorkspace::WorkspaceTable,
+        Ok(Some(_)) => ManifestWorkspace::NoWorkspaceTable,
+        Err(Unreadable) => ManifestWorkspace::Unreadable,
+    }
+}
+
+/// A file that exists but is no regular, bounded, valid TOML file.
+struct Unreadable;
+
+/// The TOML file at `path` in the analysed snapshot, `None` when absent.
+fn configuration_table(path: &Path) -> Result<Option<toml::Table>, Unreadable> {
+    if committed_bytes_at(path).is_none() {
+        match std::fs::metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_CONFIG_BYTES as u64 => {}
+            _ => return Err(Unreadable),
         }
-        _ => ManifestWorkspace::Unreadable,
+    }
+    match read_text_at(path) {
+        Ok(text) if text.len() <= MAX_CONFIG_BYTES => text.parse().ok().map(Some).ok_or(Unreadable),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(Unreadable),
     }
 }
 
@@ -203,20 +215,15 @@ pub(crate) fn cargo_configuration_may_select_a_target(root: &Path) -> bool {
             path.file_name()
                 .is_some_and(|name| name == "config" || name == "config.toml")
         })
-        .any(|path| match std::fs::metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_CONFIG_BYTES as u64 => {
-                std::fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|text| text.parse::<toml::Table>().ok())
-                    .is_none_or(|config| {
-                        config.contains_key("include")
-                            || config
-                                .get("build")
-                                .is_some_and(|build| build.get("target").is_some())
-                    })
+        .any(|path| match configuration_table(&path) {
+            Ok(None) => false,
+            Ok(Some(config)) => {
+                config.contains_key("include")
+                    || config
+                        .get("build")
+                        .is_some_and(|build| build.get("target").is_some())
             }
-            _ => true,
+            Err(Unreadable) => true,
         })
 }
 
@@ -273,10 +280,20 @@ fn append_configuration_files(
             ),
             None => append(identity, path.as_os_str().as_encoded_bytes()),
         }
+        // A committed-history run is keyed by the configuration it reads, so
+        // an uncommitted edit neither misses nor claims another entry.
+        let committed = match committed_bytes_at(&path) {
+            Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                append(identity, b"absent");
+                continue;
+            }
+            committed => committed.transpose().ok()?,
+        };
         // Metadata handles regular files and symlinks to regular files. Refuse
         // device/FIFO/directory inputs before opening, so key acquisition does
         // not block outside the Cargo subprocess deadline.
         match std::fs::metadata(&path) {
+            _ if committed.is_some() => {}
             Ok(metadata) if !metadata.is_file() => return None,
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -285,21 +302,22 @@ fn append_configuration_files(
             }
             Err(_) => return None,
         }
-        let file = match std::fs::File::open(&path) {
-            Ok(file) => file,
-            Err(_) => return None,
+        let (real, bytes) = match committed {
+            Some(bytes) => (path, bytes),
+            None => {
+                let mut bytes = Vec::new();
+                std::fs::File::open(&path)
+                    .ok()?
+                    .take((MAX_CONFIG_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                (path.canonicalize().ok()?, bytes)
+            }
         };
         append(identity, b"present");
         if relative_to.is_none() {
-            append(
-                identity,
-                path.canonicalize().ok()?.as_os_str().as_encoded_bytes(),
-            );
+            append(identity, real.as_os_str().as_encoded_bytes());
         }
-        let mut bytes = Vec::new();
-        file.take((MAX_CONFIG_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .ok()?;
         if bytes.len() > MAX_CONFIG_BYTES {
             return None;
         }
