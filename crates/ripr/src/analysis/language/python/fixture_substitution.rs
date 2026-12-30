@@ -53,7 +53,7 @@ use std::path::{Path, PathBuf};
 
 /// Names a `usefixtures` mark with a non-literal argument may request: every
 /// substituting fixture in scope is then reachable.
-const ANY_FIXTURE: &str = "*";
+pub(super) const ANY_FIXTURE: &str = "*";
 
 /// Setup hooks a class runs around each test (`unittest` and xunit styles).
 const CLASS_SETUP_HOOKS: [&str; 8] = [
@@ -77,6 +77,7 @@ const MODULE_SETUP_HOOKS: [&str; 5] = [
 ];
 
 /// One fixture def of a file, at module level or in a class.
+#[cfg_attr(test, derive(Default))]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct SubstitutionFixture {
     /// Public name and bound name (they differ under `name=`).
@@ -572,7 +573,10 @@ fn decorators_text(source: &str, decorators: &[Expr]) -> String {
         .join("\n")
 }
 
-fn fixture_decorator<'a>(decorators: &'a [Expr], aliases: &[String]) -> Option<&'a Expr> {
+pub(super) fn fixture_decorator<'a>(
+    decorators: &'a [Expr],
+    aliases: &[String],
+) -> Option<&'a Expr> {
     decorators.iter().find(|decorator| {
         decorator_names(std::slice::from_ref(*decorator))
             .iter()
@@ -584,7 +588,7 @@ fn is_fixture_decorator_name(name: &str, aliases: &[String]) -> bool {
     name == "fixture" || name.ends_with(".fixture") || aliases.iter().any(|alias| alias == name)
 }
 
-fn fixture_aliases(imports: &[PythonImport]) -> Vec<String> {
+pub(super) fn fixture_aliases(imports: &[PythonImport]) -> Vec<String> {
     imports
         .iter()
         .filter(|import| {
@@ -596,7 +600,7 @@ fn fixture_aliases(imports: &[PythonImport]) -> Vec<String> {
 }
 
 /// The literal `name="x"` keyword of a fixture decorator.
-fn renamed_to(decorator: &Expr) -> Option<String> {
+pub(super) fn renamed_to(decorator: &Expr) -> Option<String> {
     let Expr::Call(call) = decorator else {
         return None;
     };

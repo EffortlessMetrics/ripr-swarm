@@ -33,7 +33,9 @@ mod derived_value;
 mod diff_touched;
 mod discarded_owner_value;
 mod display_text_flow;
+mod from_str_flow;
 pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
+pub(in crate::analysis) use from_str_flow::{FromStrFlow, evaluate_from_str_flow};
 mod disjunction_boundary;
 pub(in crate::analysis) use disjunction_boundary::{
     refine_changed_guard, seam_boundary_no_call_decides,
@@ -66,7 +68,9 @@ mod judged_uses;
 mod sealed_assertion;
 mod unmoved_argument;
 mod unowned_literal;
+mod untouched_part_read;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
+pub(in crate::analysis) use untouched_part_read::ReturnedParts;
 
 // Equalities the diff itself lets hold on both versions (#21140, #20444).
 pub(in crate::analysis) use judged_uses::every_use_is_judged;
@@ -116,6 +120,7 @@ mod slice_counter_boundary;
 mod stop_reason_contract;
 mod targeted_calls;
 mod text;
+mod text_boundary;
 mod transitive_reach;
 mod unary_tail;
 mod uncalled_chain;
@@ -184,8 +189,9 @@ pub(in crate::analysis) use call_identity::{
 pub(in crate::analysis) use caller_loop_selector::withhold_caller_loop_selector_gap;
 pub(in crate::analysis) use compile_time_guard::constrained_by_compile_time_assertion;
 pub(in crate::analysis) use const_flow::{
-    ChangedConsts, ConstFlow, associated_const_binding, const_value_changes, evaluate_const_flow,
-    module_scopes, shares_module_scope,
+    ChangedConsts, ConstFlow, TestRules, associated_const_binding, const_items_are_plain,
+    const_value_changes, evaluate_const_flow, mentions_call, module_scopes, readers_are_unedited,
+    shares_module_scope, test_calls_the_readers, test_declares_its_own,
 };
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
 pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
@@ -209,7 +215,9 @@ pub(in crate::analysis) use facade_reach::{
 pub(in crate::analysis) use field_reach::{
     FieldTable, mentions_in, owner_name_mentions, test_can_name_field,
 };
-pub(in crate::analysis) use field_read_tail::{FieldReadTail, added_field_read_tail};
+pub(in crate::analysis) use field_read_tail::{
+    FieldReadTail, added_field_read_tail, adds_owner, has_namesake,
+};
 pub(in crate::analysis) use flow::{
     diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
     predicate_line_arms_all_agree, propagation_evidence_with_witness,
@@ -236,7 +244,7 @@ pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
 pub(in crate::analysis) use helper_transfer::resolve_chain;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use helper_transfer::{
-    HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
+    HELPER_RESULT_NOT_FORWARDED, HelperChain, LinkReading, ReturnedLedger,
     ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_owner_result, chain_forwards_return_to_observed_hops,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops,
@@ -278,7 +286,7 @@ pub(in crate::analysis) use owner_pin::SCAN_LOG;
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
-    AssertionRefusal, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
+    AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
     claims_payload_eq_candidates, direct_call_name, early_err_may_share_its_value,
     equality_condition_operands, expected_operand_value, function_declaration_is_async,
     helper_pins_owner_call, literal_matches_assertion_operands, matches_owner_ok,
@@ -301,6 +309,9 @@ pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
 pub(in crate::analysis) use propagation_witness::owned_text_return_witness;
+pub(in crate::analysis) use propagation_witness::{
+    ENTERED_EXIT_LIMITATION, PathCompleteness, entered_exit_witness,
+};
 pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, VectorPushComparison, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
@@ -337,6 +348,7 @@ pub(in crate::analysis) use refusal_miss::{
     split_assertion_not_credited_misses,
 };
 pub(in crate::analysis) use related_tests::DependentPackageAdmission;
+pub(in crate::analysis) use related_tests::enters_chain_by_name_alone;
 pub(in crate::analysis) use related_tests::{
     DependencyEdgeContext, RelatedTestCandidateIndex,
     assertion_calls_only_a_free_function_namesake, assertion_pins_display_string,
@@ -382,6 +394,7 @@ pub(in crate::analysis) use reveal::{
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
+pub(in crate::analysis) use text_boundary::refine_text_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};
 pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
 pub(in crate::analysis) use written_field_read::{WrittenField, assertion_misses_written_field};

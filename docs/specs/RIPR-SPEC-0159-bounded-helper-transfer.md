@@ -868,9 +868,13 @@ read as item-preserving by name, so the names must be the compiler's own:
   deriving crate; that is wider than needed and only ever declines. (The
   macro scans under "Other targets" below are separate and are narrowed.)
   A nearest manifest that cannot be read or parsed decides nothing here. The deriving file must
-  also hold no glob import rooted outside `std`, `core`, `crate`, `self` and
-  `super`, and a `crate`/`self`/`super` glob in it is admitted only while no
-  indexed file holds a foreign glob it could relay. A file with no syntax
+  also hold no foreign glob import, one rooted outside `std`, `core`, `crate`,
+  `self`, `super`, a module declared beside the import and the package the root
+  manifest names (that name counts only while no indexed file spells
+  `proc_macro_derive`, #20447). A glob of the workspace's own is admitted only
+  while no indexed file holds a foreign glob it could relay. A derive that a
+  glob brings in unseen does not compile: the compiler calls its name ambiguous
+  with the standard one (E0659). A file with no syntax
   tree, or an index with no workspace root to read manifests from, declines.
   A derive spelled with a leading `::`, or spelled or imported through
   `alloc::`, declines.

@@ -6234,6 +6234,18 @@ fn before_phase_summary(
             Some(name) => lines.push(format!(
                 "  edit one test file: {test_file} (suggested test `{name}`); leave production code unchanged"
             )),
+            // #22006: the packet names no test to edit, only the one beside
+            // which the new test goes.
+            None if text("/language") == Some("python")
+                && text("/repair_route/related_test").is_some() =>
+            {
+                let beside = crate::terminal_text::single_line(
+                    text("/repair_route/related_test").unwrap_or_default(),
+                );
+                lines.push(format!(
+                    "  add one new test beside `{beside}` in {test_file}; leave production code and existing tests unchanged"
+                ));
+            }
             None => lines.push(format!(
                 "  edit one test file: {test_file}; leave production code unchanged"
             )),

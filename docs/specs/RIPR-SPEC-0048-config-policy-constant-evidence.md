@@ -227,9 +227,74 @@ evaluates the test's assertion on each result.
   a literal, with the call's arguments literals. A non-literal expected value
   (the constant itself, a value computed from it, a binding) makes it
   unevaluable.
-- An assertion that does not hold on the old initializer is stale or
-  misread; the flow is unevaluable rather than credited.
-- Integer arithmetic stays inside the declared type and `i64`; an overflow,
+- A test passes with an initializer when every one of its evaluated assertions
+  holds with it. A test that passes with neither initializer is stale or
+  misread; the flow is unevaluable rather than credited. That includes a test
+  with one assertion for the old value and one for the new.
+- A test may decide only when every assertion of it that calls a reader surely
+  runs whenever the test does, under the admission RIPR-SPEC-0096 and
+  RIPR-SPEC-0197 share.
+- A test written for the new value (one that holds only with the new
+  initializer) may decide only when, in addition:
+  - the file before the diff had the same readers of the same constant: each
+    reader spells the same apart from comments, whitespace and the attributes
+    listed below, the constant and the readers stand in the same modules, no
+    reader calls a macro that file defined under that name, and the rules on
+    single declarations and attributes hold there too. The old initializer is
+    read through the new reader, which no version had when both change
+    (`n <= 12` to `n <= LIMIT` beside `LIMIT` 10 to 12);
+  - no changed file outside the tests loses or alters a macro called `assert`,
+    `assert_eq`, `assert_ne` or `format`, an import that gives an assertion
+    macro's name or ends in `as format`, or a `#[macro_use]` module or crate
+    that may have brought such a macro: the test may have held by it. The
+    same goes for a new file of such a module that was there before;
+  - the names the test reaches the reader by led to it before the diff too.
+    Otherwise another function may have answered the test before
+    (`pub use self::tw::scale;` to `pub use self::rates::scale;`). When a
+    changed file outside the tests drops or alters an import, a module, a macro
+    call at item level or an item of a relevant name, or adds one of a relevant
+    name or beside a glob import, the project is put back as it was before the
+    diff, with today's tests and doc examples in it, and the rule of the next
+    bullet is asked there again. An import of the standard library does not
+    count (unless the workspace has a module of that name), and one of a capitalised name only when that name is relevant. A file
+    is one of tests when a test-only `mod` mounts it, when it or a file that mounts it opens with
+    `#![cfg(test)]`, when it stands in `tests/`
+    or when the manifest declares it a test target, whatever its name. The
+    answer is no when the old project cannot be put back or has no place for the
+    test, when no test-only module holds the test and a relevant import or a
+    glob import changed in a module that does, when the old project holds a second item of the name that the
+    rule cannot rule out, and when the old spelling of an import is one that the
+    rule does not follow. A change in `Cargo.toml`, a `cfg` that a
+    `cfg_attr` adds to a `mod`, a deleted file and the old
+    place of a renamed file are not seen. Files that the run leaves out
+    (`--path`, `--exclude`, a `.gitattributes` mark) are read for this question
+    all the same. The answer is no beside a submodule or symlink change, a
+    Rust file shown as binary and a section the parser did not read;
+  - each such call reaches that reader rather than another item of its name,
+    under the RIPR-SPEC-0197 free-call rule. A glob re-export
+    or a call through a module path (`m::f(2)`) counts only under that
+    spec's "Followed names" conditions, and a test they refuse stays unread;
+  - the constant and its readers carry no attribute but `allow`, `deny`, `doc`,
+    `expect`, `inline` and `must_use`, no module around them and no file carries
+    a `cfg`, and no `const _` item of the file names the constant;
+  - nothing else in the test names the constant, inline format arguments
+    included, or a reader. A plain `use` does not count.
+- A test refused by these rules is left out: another test may still decide, but
+  no gap is reported. A test that holds with both initializers and names the
+  constant in a way not evaluated is left out too.
+- A test's direct check of the constant (`assert_eq!(LIMIT, 10)`) counts when
+  deciding which initializer the test passes with, but is not evidence itself.
+  One that does arithmetic on the constant (`LIMIT - 11`) may overflow in its
+  type and is not evaluated; a test written for the new value then earns nothing.
+  A check of another constant of that name says nothing: one that the test's
+  own module declares with a literal, when the test names no path to the
+  changed one and imports nothing itself. A plain string that spells `{LIMIT}`
+  in an assertion does not name the constant.
+- A test whose assertion does arithmetic on a reader's result, which could
+  overflow in the result's type, is left out in the same way, with all that its
+  other assertions show.
+- Integer arithmetic stays inside the declared type and `i64`, and arithmetic
+  on a `len()` stays at zero or above; an overflow,
   underflow or division by zero makes the flow unevaluable.
 - Each comparison in the assertion has a literal-only side written in the test.
   `assert_eq!(read(), read())`, an expected value naming the constant, or a
@@ -241,14 +306,31 @@ evaluates the test's assertion on each result.
   block). A same-spelled constant imported into another module cannot be told
   from the edited one by name, so a reader there is not evaluated.
 
+Limits of the reading:
+
+- It assumes the rest of the test passes. A test that fails with both values for
+  a reason ripr does not evaluate (another function's assertion, a constant or
+  function derived from the changed one, the constant under another name
+  or a path, arithmetic on it, a check of it with a message, in `debug_assert!`
+  or through `matches!`, an `unwrap`) can still be credited.
+- It assumes both values build. `[T; LIMIT]`, or a constant computed from the
+  changed one, may stop the build with the other value.
+- A test written for the old value is not asked whether its call reaches the
+  reader.
+- A `process::exit` in a module the test calls, an attribute macro on a module,
+  an `include!` in the test file and a crate's own `format!` macro (unless the
+  changed file defined it under that name) are not seen.
+- An associated constant is credited only by a test written for the old value,
+  and its type is known by name only.
+
 Outcomes, over every related test that calls a reader:
 
 | Evaluation | Class |
 | --- | --- |
-| Some assertion holds on the old initializer and fails on the new | `exposed` (credited); the test discriminates the changed value |
+| Some test passes with exactly one of the two initializers, whether it was written for the old value or for the new one (#21255) | `exposed` (credited); the test discriminates the changed value |
 | Every related test is evaluated and every assertion holds on both | `weakly_exposed` (gap); the tests reach the reader and cannot tell the values apart |
 | A value-keeping rewrite | decided by the neighbour rule below |
-| Anything else: a test, assertion or reader that is unevaluable, no related test calls a reader | unchanged: `static_unknown` with reach `weak` |
+| Anything else, also beside a test that would be credited: a test, assertion or reader that is unevaluable, no related test calls a reader | unchanged: `static_unknown` with reach `weak` |
 
 A rewrite that keeps the value (`10` to `5 + 5`) has no old/new pair, so it is
 asked the mutation question instead: the integer constant is evaluated one
