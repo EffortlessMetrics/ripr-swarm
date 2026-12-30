@@ -137,13 +137,17 @@ fn an_unreadable_fixture_receiver_keeps_property_specific_advice() -> Result<(),
         &[(OWNER_PATH, &source), ("tests/test_m.py", test_src)],
         test_src,
     )?;
-    let joined = finding.evidence.join(" ");
+    let guidance = format!(
+        "{} {}",
+        finding.evidence.join(" "),
+        finding.missing.join(" ")
+    );
     if finding.class != ExposureClass::StaticUnknown
-        || joined.contains(GENERIC_UNDECORATED)
-        || !joined.contains("ripr cannot tell which class `box` is")
+        || guidance.contains(GENERIC_UNDECORATED)
+        || !guidance.contains("ripr cannot tell which class `box` is")
     {
         return Err(format!(
-            "expected static_unknown property advice without generic undecorated step: {joined}"
+            "expected static_unknown property advice without generic undecorated step: {guidance}"
         ));
     }
     Ok(())

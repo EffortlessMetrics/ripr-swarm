@@ -396,10 +396,7 @@ pub(super) fn unresolved_property_receiver_label(
     if !is_property_owner(owner) {
         return None;
     }
-    for candidate in candidates
-        .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
-    {
+    for candidate in candidates.iter() {
         let test = candidate.test;
         if property_reads(test, owner).is_some() {
             continue;
