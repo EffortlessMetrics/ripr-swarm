@@ -338,6 +338,7 @@ fn judged_results<T: Send + 'static>(
             // This answer can grant credit, and no test file is at hand here
             // that shows whether a test replaces the built-in.
             let is_plain = version.run.globals.iter().all(|name| *name == "Boolean");
+            let is_plain = is_plain && !version.run.looped;
             if !version.keeps_shared() || version.run.shared_holds_more || !is_plain {
                 return None;
             }

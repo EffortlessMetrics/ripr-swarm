@@ -19,8 +19,6 @@ tests = [
   "crates/ripr/tests/typescript_unseen_change.rs::a_call_the_reader_cannot_finish_keeps_the_class",
 ]
 fixtures = [
-  "fixtures/typescript_added_alternative_inactive_input",
-  "fixtures/typescript_added_alternative_active_control",
   "fixtures/typescript_one_line_boundary_other_clause",
   "fixtures/typescript_callback_boundary_not_reached",
   "fixtures/typescript_callback_boundary_reached_control",
@@ -35,8 +33,6 @@ code = [
 [[extend]]
 id = "RIPR-SPEC-0108"
 fixtures = [
-  "fixtures/typescript_added_alternative_inactive_input",
-  "fixtures/typescript_added_alternative_active_control",
   "fixtures/typescript_one_line_boundary_other_clause",
   "fixtures/typescript_callback_boundary_not_reached",
   "fixtures/typescript_callback_boundary_reached_control",

@@ -169,6 +169,7 @@ fn an_expression_outside_the_model_is_not_read() {
         "\"\u{e9}\".length",
         "[1] === [1]",
         "(0.5).toFixed(0)",
+        "[2, 1].slice().sort((a, b) => (a > b ? 1 : 0))",
         "[2, 1].sort",
         "\"a\".localeCompare(\"b\")",
         "({ a: 1 }).toString()",

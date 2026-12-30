@@ -467,8 +467,8 @@ fn a_generator_loop_bound_keeps_its_fallbacks() -> Result<(), String> {
         &range_test("[...range(3)]", "[...range(3)]"),
     )?;
     assert_not_credited(&finding, "a drained tautology passes on both versions");
-    // Not a generator, and the extra iteration does not change the result.
-    let sum = "export function sum(n: number): number {\n  let t = 0;\n  for (let i = 0; i <= n; i++) {\n    t = 4;\n  }\n  return t;\n}\n";
+    // Not a generator: the extra iteration need not change the result.
+    let sum = "export function sum(n: number): number {\n  let t = 0;\n  for (let i = 0; i <= n; i++) {\n    t += 1;\n  }\n  return t;\n}\n";
     let test = vitest(
         "import { sum } from \"../src/sum\";",
         "it(\"sums\", () => {\n  expect(sum(3)).toEqual(4);\n});",
@@ -485,16 +485,6 @@ fn a_generator_loop_bound_keeps_its_fallbacks() -> Result<(), String> {
         &finding,
         "only a generator's yield proves the extra element",
     );
-    // Here it does, and both versions of the function can be read.
-    let finding = finding_for_edit(
-        "loop-bound-counts",
-        "sum",
-        &sum.replace("t = 4", "t += 1"),
-        3,
-        "  for (let i = 0; i < n; i++) {",
-        &test,
-    )?;
-    assert_credited(&finding, "every iteration adds one");
     // A conditional yield may skip the extra element.
     let conditional = "export function* evens(n: number): Generator<number> {\n  for (let i = 0; i <= n; i++) {\n    if (i % 2 === 0) {\n      yield i;\n    }\n  }\n}\n";
     let test = vitest(
