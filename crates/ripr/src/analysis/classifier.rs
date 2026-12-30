@@ -921,14 +921,6 @@ fn classify_with_owner(
         )
         .filter(|_| !file_may_swap(owner))
     });
-    // #21084: the return sink of a whole-body `true` or `false` reads the
-    // new-side owner alone too, and also asks what the verified base owner
-    // does: whether plain `mod` declarations lead to the owner's file, or a
-    // macro may declare another file in its place.
-    context.owner_may_be_swapped |= owner_fn.is_some_and(|owner| {
-        super::classify::changes_whole_boolean_body(probe, owner)
-            && !candidate_index.module_declarations().declares(&owner.file)
-    });
     context.compile_time_guarded = owner_fn.is_none()
         && candidate_index
             .probe_index_file(probe, index)
@@ -1068,13 +1060,6 @@ fn classify_with_owner(
             .collect()
     });
     context.owner_file_diff = changed_file;
-    context.owner_is_added = owner_fn
-        .zip(changed_file)
-        .zip(candidate_index.changed_line_counts())
-        .is_some_and(|((owner, changed), counts)| {
-            super::classify::adds_owner(owner, changed, counts)
-                && !super::classify::has_namesake(owner, index)
-        });
     context.changed_files = Some(candidate_index.changed_files());
     // #5305: an inserted guard is read with the one return it holds. The
     // return's probe is not a predicate, so this recurses once at most. The

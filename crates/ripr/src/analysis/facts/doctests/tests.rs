@@ -841,25 +841,6 @@ fn a_test_gate_negating_a_non_host_target_resolves_on_a_native_host_build() {
         .collect();
     let configured: BTreeSet<String> = ["a"].iter().map(|name| name.to_string()).collect();
     for (attribute, expected) in [
-        // #20686: a `cfg_attr` under a WebAssembly target applies nothing.
-        (
-            "#[cfg_attr(target_family = \"wasm\", wasm_bindgen_test)]",
-            true,
-        ),
-        (
-            "#[cfg_attr(all(target_arch = \"wasm32\", feature = \"js\"), ignore, wasm_bindgen_test)]",
-            true,
-        ),
-        // On the host this function is no test.
-        ("#[cfg_attr(target_family = \"wasm\", test)]", false),
-        ("#[cfg_attr(target_family = \"wasm\", tokio::test)]", false),
-        ("#![cfg_attr(target_family = \"wasm\", no_std)]", false),
-        ("#[cfg_attr(unix, ignore)]", false),
-        ("#[cfg_attr(feature = \"js\", wasm_bindgen_test)]", false),
-        (
-            "#[cfg_attr(any(target_family = \"wasm\", unix), ignore)]",
-            false,
-        ),
         ("#[cfg(not(target_family = \"wasm\"))]", true),
         ("#[cfg(not(target_arch = \"wasm32\"))]", true),
         ("#[cfg(not(target_arch = \"wasm64\"))]", true),

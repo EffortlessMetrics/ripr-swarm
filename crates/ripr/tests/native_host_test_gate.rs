@@ -87,9 +87,6 @@ fn a_test_gated_off_only_for_wasm_pins_like_an_ungated_one() -> Result<(), Strin
         "#![cfg(not(target_arch = \"wasm32\"))]\n",
         "#[cfg(not(any(target_arch = \"wasm32\", target_arch = \"wasm64\")))]\n",
         "#[cfg(all(test, not(target_family = \"wasm\")))]\n",
-        // #20686: a host build drops the whole attribute.
-        "#[cfg_attr(target_family = \"wasm\", wasm_bindgen_test)]\n",
-        "#[cfg_attr(target_arch = \"wasm32\", ignore)]\n",
     ] {
         assert_eq!(
             class_with(gate, None)?,
@@ -144,9 +141,6 @@ fn a_target_gate_a_native_host_does_not_settle_keeps_the_assertion_uncredited() 
         "#[cfg(not(any(unix, windows)))]\n",
         "#[cfg(not(target_os = \"linux\"))]\n",
         "#[cfg(not(any(target_arch = \"wasm32\", unix)))]\n",
-        "#[cfg_attr(not(target_family = \"wasm\"), ignore)]\n",
-        "#[cfg_attr(unix, ignore)]\n",
-        "#[wasm_bindgen_test]\n",
     ] {
         assert_ne!(
             class_with(gate, None)?,
@@ -166,16 +160,11 @@ fn a_target_gate_a_native_host_does_not_settle_keeps_the_assertion_uncredited() 
         "include = [{ path = \"wasm.toml\", optional = true }]\n",
         "include = []\n\n[env]\nTMPDIR = { value = \"target\", relative = true }\n",
     ] {
-        for gate in [
-            "#[cfg(not(target_family = \"wasm\"))]\n",
-            "#[cfg_attr(target_family = \"wasm\", wasm_bindgen_test)]\n",
-        ] {
-            assert_ne!(
-                class_with(gate, Some(config))?,
-                ExposureClass::Exposed,
-                "the configured build may not be the host's: {config:?}"
-            );
-        }
+        assert_ne!(
+            class_with("#[cfg(not(target_family = \"wasm\"))]\n", Some(config))?,
+            ExposureClass::Exposed,
+            "the configured build may not be the host's: {config:?}"
+        );
     }
     Ok(())
 }

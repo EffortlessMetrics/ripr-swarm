@@ -1778,17 +1778,6 @@ impl ClassifiedProbeEvidence {
                         .filter(|_| context.changed_line_counts.is_some()),
                 )
             })
-            // #21004: a test this diff edits keeps its pin on a constant body.
-            .map(|pin| {
-                let Some((touched, owner)) = context.diff_touched.zip(context.owner_fn) else {
-                    return pin;
-                };
-                pin.keeping_edited_tests(
-                    context.related_tests.iter().map(|(test, _)| *test),
-                    &|test| touched.touches_test_or_helper(test, &owner.name),
-                )
-            })
-            .map(|pin| pin.of_added_owner(context.owner_is_added))
             // #19190: a whole-value field pin's old reading takes the owner's
             // earlier statements from the old owner, not the new one.
             .map(|pin| {
@@ -2611,15 +2600,6 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
-        // #21004: beside a body that became one constant, only the pin tells
-        // whether the test noticed.
-        let map_callback_pin_required = map_callback_pin_required
-            || owner_return_pin
-                .as_ref()
-                .is_some_and(OwnerReturnPin::constant_body_needs_the_pin)
-            || context.owner_fn.is_some_and(|owner| {
-                crate::analysis::classify::returned_call_became_a_constant(context.probe, owner)
-            });
         // #5334: tests that only a helper-built value connects to the change.
         let is_helper_value_only = |test: &TestSummary| {
             context
