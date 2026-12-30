@@ -20,8 +20,21 @@ pub(super) struct Before<'a> {
     /// The file of the changed `fmt`, and its lines there before.
     pub(super) file: &'a Path,
     pub(super) lines: RangeInclusive<usize>,
-    /// Whether each path in a test module named the changed type before too.
-    same: BTreeMap<(ModuleKey, Vec<String>), bool>,
+    /// What each path in a test module named before.
+    meanings: BTreeMap<(ModuleKey, Vec<String>), Meaning>,
+    /// Whether a name was read since this was cleared that gives the changed
+    /// type now and gave another type before. A name that could not be read
+    /// does not count.
+    pub(super) met_other_type: bool,
+}
+
+/// What a name of the changed type gave before the diff.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Meaning {
+    /// The same type, or nothing: then the test did not compile.
+    Same,
+    Other,
+    Unread,
 }
 
 fn declares_same_type(left: &Declared, right: &Declared) -> bool {
@@ -37,7 +50,8 @@ impl<'a> Before<'a> {
             builds,
             file,
             lines,
-            same: BTreeMap::new(),
+            meanings: BTreeMap::new(),
+            met_other_type: false,
         }
     }
 
@@ -51,8 +65,9 @@ impl<'a> Before<'a> {
         index: &'a RustIndex,
     ) -> bool {
         let key = (here.key(), path.to_vec());
-        if let Some(same) = self.same.get(&key) {
-            return *same;
+        if let Some(meaning) = self.meanings.get(&key) {
+            self.met_other_type |= *meaning == Meaning::Other;
+            return *meaning == Meaning::Same;
         }
         let old = self.builds.like(index, names);
         old.restart();
@@ -63,14 +78,17 @@ impl<'a> Before<'a> {
             let asking = old.module_like(here)?;
             old.restart();
             let named = old.type_named(&asking, path);
-            Some(named.map_or_else(
-                || old.is_test_code(&asking) && old.found_nothing(),
-                |named| named == target,
-            ))
+            Some(match named {
+                Some(named) if named == target => Meaning::Same,
+                Some(_) => Meaning::Other,
+                None if old.is_test_code(&asking) && old.found_nothing() => Meaning::Same,
+                None => Meaning::Unread,
+            })
         };
-        let same = read().unwrap_or(false);
-        self.same.insert(key, same);
-        same
+        let meaning = read().unwrap_or(Meaning::Unread);
+        self.meanings.insert(key, meaning);
+        self.met_other_type |= meaning == Meaning::Other;
+        meaning == Meaning::Same
     }
 
     /// Whether `path` as spelled from `test` named the same type before the diff.
@@ -88,6 +106,15 @@ impl<'a> Before<'a> {
             return false;
         };
         self.named_the_same(path, &here, names, index)
+    }
+
+    /// Whether a call gave `target`, noting a call that gave another type.
+    fn gave(&mut self, given: Option<Declared>, target: &Declared) -> bool {
+        let same = given
+            .as_ref()
+            .is_some_and(|given| declares_same_type(given, target));
+        self.met_other_type |= given.is_some() && !same;
+        same
     }
 
     fn old_display_target(
@@ -137,9 +164,8 @@ impl<'a> Before<'a> {
         let Some(old_runs) = called_function(path, &old_here, &old, index) else {
             return false;
         };
-        old_runs
-            .returned(&old)
-            .is_some_and(|returned| declares_same_type(&returned, &old_target))
+        let returned = old_runs.returned(&old);
+        self.gave(returned, &old_target)
     }
 
     /// Whether an error-producing call reached the same error type before.
@@ -194,9 +220,8 @@ impl<'a> Before<'a> {
                 let Some(old_runs) = old_runs else {
                     return false;
                 };
-                old_runs
-                    .error(&old)
-                    .is_some_and(|error| declares_same_type(&error, &old_target))
+                let error = old_runs.error(&old);
+                self.gave(error, &old_target)
             }
         }
     }

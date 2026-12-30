@@ -9,52 +9,37 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const NEW: &str = "duration was empty";
 const OLD: &str = "value was empty";
 
-const HELPERS: &str = r#"    impl E {
-        pub fn new() -> Self {
-            E::A
-        }
-    }
-    pub fn make() -> E {
-        E::A
-    }
-"#;
-
-fn v1() -> String {
+/// A module file with one `Display` type `name`, two ways to build it and `text`.
+/// Its body is one `write_str`, so the reading of pinned texts applies to it.
+fn module(name: &str, text: &str) -> String {
     format!(
-        r#"pub mod v1 {{
-    pub enum E {{ A }}
-    impl std::fmt::Display for E {{
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{
-            let _ = self;
-            f.write_str("{NEW}")
-        }}
+        r#"pub enum {name} {{ Empty }}
+impl std::fmt::Display for {name} {{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{
+        f.write_str("{text}")
     }}
-{HELPERS}}}
+}}
+impl {name} {{
+    pub fn new() -> Self {{
+        {name}::Empty
+    }}
+}}
+pub fn make() -> {name} {{
+    {name}::Empty
+}}
 "#
     )
 }
 
-fn v2(text: &str) -> String {
-    format!(
-        r#"pub mod v2 {{
-    pub enum E {{ A }}
-    impl std::fmt::Display for E {{
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{
-            let _ = self;
-            f.write_str("{text}")
-        }}
-    }}
-{HELPERS}}}
-"#
-    )
+/// The type the name in the test meant before. It already wrote the new text.
+fn v1() -> String {
+    format!("{}pub use self::Old as E;\n", module("Old", NEW))
 }
 
 struct Row {
     name: &'static str,
     before_tail: &'static str,
     after_tail: &'static str,
-    /// Extra export lines after the modules, marked `-` / `+` in the diff only.
-    below: &'static [&'static str],
     imports: &'static str,
     body: &'static str,
     exposed: bool,
@@ -64,9 +49,8 @@ const ROW: Row = Row {
     name: "",
     before_tail: "use v1 as current;\npub use current::E;\n",
     after_tail: "use v2 as current;\npub use current::E;\n",
-    below: &[],
     imports: "use demo::E;",
-    body: r#"assert_eq!(E::A.to_string(), "duration was empty");"#,
+    body: r#"assert_eq!(E::Empty.to_string(), "duration was empty");"#,
     exposed: false,
 };
 
@@ -78,41 +62,51 @@ impl Drop for TempRepo {
     }
 }
 
-fn classes_with_modules(row: &Row, include_v1: bool) -> Result<Vec<ExposureClass>, String> {
+/// One hunk that replaces the whole file `path`.
+fn rewrite(path: &str, before: &str, after: &str) -> String {
+    let side = |mark: char, text: &str| -> String {
+        text.lines().map(|line| format!("{mark}{line}\n")).collect()
+    };
+    format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,{} +1,{} @@\n{}{}",
+        before.lines().count(),
+        after.lines().count(),
+        side('-', before),
+        side('+', after),
+    )
+}
+
+/// The changed text line of `src/v2.rs` alone.
+fn text_edit() -> Result<String, String> {
+    let new = module("E", NEW);
+    let (at, line) = new
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(NEW))
+        .ok_or("module fixture: no text line")?;
+    Ok(format!(
+        "diff --git a/src/v2.rs b/src/v2.rs\n--- a/src/v2.rs\n+++ b/src/v2.rs\n@@ -{at} +{at} @@\n-{}\n+{line}\n",
+        line.replace(NEW, OLD),
+        at = at + 1,
+    ))
+}
+
+fn classes(row: &Row) -> Result<Vec<ExposureClass>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let repo = TempRepo(std::env::temp_dir().join(format!(
         "ripr-display-reexport-{}-{}",
         std::process::id(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     )));
-    let before = if include_v1 {
-        format!("{}\n{}{}", v1(), v2(OLD), row.before_tail)
-    } else {
-        format!("{}{}", v2(OLD), row.before_tail)
-    };
-    let after = if include_v1 {
-        format!("{}\n{}{}", v1(), v2(NEW), row.after_tail)
-    } else {
-        format!("{}{}", v2(NEW), row.after_tail)
-    };
-    let lib = after.clone();
-    let mut hunk = String::new();
-    for (old, new) in before.lines().zip(after.lines()) {
-        if old == new {
-            hunk.push_str(&format!(" {old}\n"));
-        } else {
-            hunk.push_str(&format!("-{old}\n+{new}\n"));
-        }
+    let lib = |tail: &str| format!("pub mod v1;\npub mod v2;\n{tail}");
+    let mut patch = text_edit()?;
+    if row.before_tail != row.after_tail {
+        patch.push_str(&rewrite(
+            "src/lib.rs",
+            &lib(row.before_tail),
+            &lib(row.after_tail),
+        ));
     }
-    for line in row.below {
-        hunk.push_str(&format!("{line}\n"));
-    }
-    let side = |other: char| hunk.lines().filter(|line| !line.starts_with(other)).count();
-    let patch = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{} +1,{} @@\n{hunk}",
-        side('+'),
-        side('-'),
-    );
     let test = format!(
         "{}\n#[test]\nfn pins() {{\n    {}\n}}\n",
         row.imports, row.body
@@ -123,7 +117,9 @@ fn classes_with_modules(row: &Row, include_v1: bool) -> Result<Vec<ExposureClass
             "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         ),
         ("diff.patch", &patch),
-        ("src/lib.rs", &lib),
+        ("src/lib.rs", &lib(row.after_tail)),
+        ("src/v1.rs", &v1()),
+        ("src/v2.rs", &module("E", NEW)),
         ("tests/t.rs", &test),
     ] {
         let path = repo.0.join(path);
@@ -148,12 +144,8 @@ fn classes_with_modules(row: &Row, include_v1: bool) -> Result<Vec<ExposureClass
 }
 
 fn require(rows: &[Row]) -> Result<(), String> {
-    require_modules(rows, true)
-}
-
-fn require_modules(rows: &[Row], include_v1: bool) -> Result<(), String> {
     for row in rows {
-        let classes = classes_with_modules(row, include_v1)?;
+        let classes = classes(row)?;
         if classes
             .iter()
             .any(|class| (*class == ExposureClass::Exposed) != row.exposed)
@@ -171,6 +163,14 @@ fn a_type_name_that_meant_another_type_says_nothing() -> Result<(), String> {
             name: "alias module retarget",
             ..ROW
         },
+        // The name of the type alone links this test to the changed `fmt`, so
+        // the reading of the pinned text is not the only rule to ask.
+        Row {
+            name: "renaming export of a type of another name",
+            before_tail: "pub use v1::Old as E;\n",
+            after_tail: "pub use v2::E;\n",
+            ..ROW
+        },
         Row {
             name: "glob plus explicit export shadows",
             before_tail: "pub use v1::*;\n",
@@ -186,7 +186,7 @@ fn a_type_name_that_meant_another_type_says_nothing() -> Result<(), String> {
         },
         Row {
             name: "format macro pins the same name",
-            body: r#"assert_eq!(format!("{}", E::A), "duration was empty");"#,
+            body: r#"assert_eq!(format!("{}", E::Empty), "duration was empty");"#,
             ..ROW
         },
         Row {
@@ -201,7 +201,6 @@ fn a_type_name_that_meant_another_type_says_nothing() -> Result<(), String> {
             imports: "use demo::make;",
             body: r#"assert_eq!(make().to_string(), "duration was empty");"#,
             exposed: false,
-            below: &[],
         },
     ])
 }
@@ -214,7 +213,6 @@ pub enum Shape {
 
 impl fmt::Display for Shape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = self;
         f.write_str("OLD")
     }
 }
@@ -316,16 +314,29 @@ fn the_same_type_name_before_and_after_stays_exposed() -> Result<(), String> {
         r#"assert_eq!(Shape::new().to_string(), "duration was empty");"#,
         "associated constructor without export swap",
     )?;
-    require_modules(
-        &[Row {
-            name: "associated constructor stable re-export",
+    require(&[
+        Row {
+            name: "variant, stable re-export",
             before_tail: "pub use v2::E;\n",
             after_tail: "pub use v2::E;\n",
-            below: &[],
-            imports: "use demo::E;",
+            exposed: true,
+            ..ROW
+        },
+        Row {
+            name: "associated constructor, stable re-export",
+            before_tail: "pub use v2::E;\n",
+            after_tail: "pub use v2::E;\n",
             body: r#"assert_eq!(E::new().to_string(), "duration was empty");"#,
             exposed: true,
-        }],
-        false,
-    )
+            ..ROW
+        },
+        Row {
+            name: "free function, stable re-export",
+            before_tail: "pub use v2::make;\n",
+            after_tail: "pub use v2::make;\n",
+            imports: "use demo::make;",
+            body: r#"assert_eq!(make().to_string(), "duration was empty");"#,
+            exposed: true,
+        },
+    ])
 }

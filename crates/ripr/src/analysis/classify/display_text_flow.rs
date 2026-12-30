@@ -69,8 +69,19 @@ pub(in crate::analysis) struct DisplayTextFlow {
     pub expects_new: bool,
 }
 
-/// The tests whose assertion pins the text the changed line writes, with the
-/// flow of the first one.
+/// What the tests that format the changed type say about the changed text.
+pub(in crate::analysis) struct DisplayTextReading<'a> {
+    /// The flow of the first test in `tests`.
+    pub flow: Option<DisplayTextFlow>,
+    /// The tests whose assertion pins the text the changed line writes.
+    pub tests: Vec<&'a TestSummary>,
+    /// The tests that only pin a value whose name gave another type before the
+    /// diff (#22321). They may have passed on the whole old version, so a match
+    /// on the type's name must not credit them either.
+    pub renamed: Vec<&'a TestSummary>,
+}
+
+/// Read every test that pins the text the changed line writes.
 pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -79,7 +90,7 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     syntax: &OwnerPinSyntax,
     modules: &ModuleDeclarations,
     workspace_complete: bool,
-) -> Option<(DisplayTextFlow, Vec<&'a TestSummary>)> {
+) -> Option<DisplayTextReading<'a>> {
     if !workspace_complete
         || !is_display_fmt_owner(owner)
         || probe.owner.as_ref() != Some(&owner.id)
@@ -179,6 +190,8 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     let replaced = old.iter().find(|writer| writer.path == edited.path);
     let mut found: Option<DisplayTextFlow> = None;
     let mut tests = Vec::new();
+    let mut renamed = Vec::new();
+    let mut renamed_values = std::collections::BTreeSet::new();
     let mut std_format = std::collections::BTreeMap::new();
     for test in index.tests() {
         if !(test.body.contains("_err")
@@ -194,6 +207,7 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         let Some(body) = TestBody::read(test) else {
             continue;
         };
+        let mut renamed_pins = 0;
         for oracle in &test.assertions {
             let Some(PinnedText {
                 value,
@@ -212,21 +226,20 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
                     {
                         continue;
                     }
-                    let formatted = built_values
-                        .entry((&test.file, test.start_line, built.clone()))
-                        .or_insert_with(|| {
-                            built.formats(
-                                test,
-                                &display,
-                                &owner.file,
-                                index,
-                                &mut builds,
-                                &mut before,
-                            )
-                        });
+                    let key = (&test.file, test.start_line, built.clone());
+                    before.met_other_type = false;
+                    let formatted = built_values.entry(key.clone()).or_insert_with(|| {
+                        built.formats(test, &display, &owner.file, index, &mut builds, &mut before)
+                    });
                     match formatted {
                         Some(formatted) => formatted.variant.clone(),
-                        None => continue,
+                        None => {
+                            if before.met_other_type {
+                                renamed_values.insert(key.clone());
+                            }
+                            renamed_pins += usize::from(renamed_values.contains(&key));
+                            continue;
+                        }
                     }
                 }
             };
@@ -311,8 +324,15 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
             }
             break;
         }
+        if renamed_pins > 0 && renamed_pins == test.assertions.len() {
+            renamed.push(test);
+        }
     }
-    Some((found?, tests))
+    Some(DisplayTextReading {
+        flow: found,
+        tests,
+        renamed,
+    })
 }
 
 /// Whether no attribute of `source` can rewrite an item: a proc macro could
