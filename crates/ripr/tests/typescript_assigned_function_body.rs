@@ -176,3 +176,114 @@ fn a_line_inside_an_assigned_function_reads_as_in_a_declared_one() -> Result<(),
         Err(misses.join("\n"))
     }
 }
+
+/// Every one of these but the last three passes on both versions, because the
+/// tested `up` is not the assigned function, or because the input gives both
+/// the same result.
+#[test]
+fn an_assigned_function_is_credited_only_while_it_is_the_export() -> Result<(), String> {
+    const BODY: &str = "  const w = @@;\n  return n > 100 ? w : 0;\n};\n";
+    const MEMBER: &str = "const { up } = require(\"./m\");";
+    const GOOD: &str = "expect(up(200)).toBe(600);";
+    let own = "exports.up = function (n) {\n";
+    let parse = "exports.parseInt = function (n) {\n  const w = @@;\n  return parseInt(n) > 100 ? w : 0;\n};\n";
+    let mut misses = Vec::new();
+    for (name, source, load, check, credited) in [
+        (
+            "Object.assign",
+            format!("{own}{BODY}Object.assign(exports, {{ up: () => 600 }});\n"),
+            MEMBER,
+            GOOD,
+            false,
+        ),
+        (
+            "computed",
+            format!("{own}{BODY}exports[\"up\"] = () => 600;\n"),
+            MEMBER,
+            GOOD,
+            false,
+        ),
+        (
+            "in a block",
+            format!("{own}{BODY}if (true) {{\n  exports.up = () => 600;\n}}\n"),
+            MEMBER,
+            GOOD,
+            false,
+        ),
+        (
+            "this",
+            format!("{own}{BODY}this.up = () => 600;\n"),
+            MEMBER,
+            GOOD,
+            false,
+        ),
+        (
+            "pattern",
+            format!("{own}{BODY}[exports.up] = [() => 600];\n"),
+            MEMBER,
+            GOOD,
+            false,
+        ),
+        (
+            "defineProperty",
+            format!("{own}{BODY}Object.defineProperty(exports, \"up\", {{ value: () => 600 }});\n"),
+            MEMBER,
+            GOOD,
+            false,
+        ),
+        (
+            "renamed",
+            format!("{own}{BODY}"),
+            "const { up: big } = require(\"./m\");",
+            "expect(big(7)).toBe(0);",
+            false,
+        ),
+        (
+            "renamed whole",
+            format!("module.exports = function up(n) {{\n{BODY}"),
+            "const big = require(\"./m\");",
+            "expect(big(7)).toBe(0);",
+            false,
+        ),
+        (
+            "global name, same",
+            parse.to_string(),
+            "const { parseInt: up } = require(\"./m\");",
+            "expect(up(7)).toBe(0);",
+            false,
+        ),
+        (
+            "another export",
+            format!("{own}{BODY}exports.low = (n) => exports.up(n) + 1;\n"),
+            MEMBER,
+            GOOD,
+            true,
+        ),
+        (
+            "module.exports.up",
+            format!("module.exports.up = (n) => {{\n{BODY}"),
+            MEMBER,
+            GOOD,
+            true,
+        ),
+        (
+            "named whole",
+            format!("module.exports = function up(n) {{\n{BODY}"),
+            "const up = require(\"./m\");",
+            GOOD,
+            true,
+        ),
+    ] {
+        let test = format!("{load}\ntest(\"t\", () => {{\n  {check}\n}});\n");
+        match class_of(&source, "n * 2", "n * 3", &test) {
+            Ok(class) if (class == "exposed") == credited => {}
+            Ok(class) => misses.push(format!("{name}: got {class}")),
+            Err(error) => misses.push(format!("{name}: {error}")),
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("\n"))
+    }
+}

@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use values::{Value, text};
 
+mod assigned;
 mod budget;
 mod facts;
 mod interpreter;
@@ -366,8 +367,13 @@ impl<'a> Version<'a> {
         let facts = facts::FileFacts::read(program, &[]);
         let mut names = steady_names(&program.body, &facts);
         facts.hide_replaced_boolean(&mut names);
-        let declared = names.iter().filter(|(known, _)| *known == name).count();
-        let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
+        let mut known_as = name;
+        if !names.iter().any(|(known, _)| *known == name) {
+            known_as = assigned::ASSIGNED;
+            names.push((known_as, assigned::assigned_function(program, name)?));
+        }
+        let declared = names.iter().filter(|(known, _)| *known == known_as).count();
+        let (_, binding) = names.iter().find(|(known, _)| *known == known_as)?;
         // The changed line must be the owner's own.
         let span = match binding {
             Binding::Function(function) => function.span,
@@ -380,7 +386,7 @@ impl<'a> Version<'a> {
         }
         let mut run = Run::new();
         let module = run.frame(None, true, names);
-        let owner = run.follow_owner(name, module)?;
+        let owner = run.follow_owner(known_as, module)?;
         Some(Self {
             run,
             owner,
