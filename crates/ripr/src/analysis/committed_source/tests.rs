@@ -524,6 +524,174 @@ fn committed_parent_runner_config_is_checked_for_a_nested_analysis_root() -> Res
     Ok(())
 }
 
+/// #20846: same-worktree runner configs hidden by skip-worktree or
+/// assume-unchanged must withhold strong snapshot credit like a superproject
+/// config already could.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn hidden_runner_configs_withhold_snapshot_credit_in_the_same_worktree() -> Result<(), String> {
+    const TEST: &str = "import { price } from \"../src/price\";\n\ntest(\"price\", () => {\n  expect(price(150)).toMatchSnapshot();\n});\n";
+    const SNAP: &str = "// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing\n\nexports[`price 1`] = `140`;\n";
+    let repo = fixture_root("hidden-runner-snapshot")?;
+    write(
+        &repo.0,
+        "pkg/src/price.ts",
+        "export function price(cents: number) { return cents - 10; }\n",
+    )?;
+    write(&repo.0, "pkg/test/price.test.ts", TEST)?;
+    write(&repo.0, "pkg/test/__snapshots__/price.test.ts.snap", SNAP)?;
+    write(
+        &repo.0,
+        "pkg/test/package.json",
+        "{ \"scripts\": { \"test\": \"jest --ci\" } }\n",
+    )?;
+    commit_all(&repo.0, "base")?;
+    let analysis = repo.0.join("pkg/test");
+    let check_credit = |expected: OracleStrength, case: &str| -> Result<(), String> {
+        let overlay = probe(&analysis, DEADLINE)?.map(Arc::new);
+        with_overlay(overlay, || {
+            assert_eq!(
+                crate::analysis::language::committed_snapshot_strengths(
+                    &analysis,
+                    Path::new("price.test.ts"),
+                    TEST,
+                ),
+                vec![expected],
+                "{case}"
+            );
+        });
+        Ok(())
+    };
+    check_credit(OracleStrength::Strong, "no runner config changes")?;
+
+    write(
+        &repo.0,
+        "jest.config.cjs",
+        "module.exports = {snapshotResolver: './resolver'};",
+    )?;
+    commit_all(&repo.0, "parent resolver")?;
+    for (mark, unmark) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(&repo.0, &["update-index", mark, "jest.config.cjs"])?;
+        std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+        assert!(
+            git(&repo.0, &["status", "--porcelain"])?.is_empty(),
+            "{mark}: removal must be hidden from status"
+        );
+        check_credit(OracleStrength::Medium, mark)?;
+        git(&repo.0, &["update-index", unmark, "jest.config.cjs"])?;
+        git(&repo.0, &["restore", "jest.config.cjs"])?;
+    }
+    std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+    check_credit(OracleStrength::Medium, "visible parent resolver removal")?;
+    git(&repo.0, &["restore", "jest.config.cjs"])?;
+
+    git(&repo.0, &["rm", "-q", "jest.config.cjs"])?;
+    commit_all(&repo.0, "drop parent resolver")?;
+    check_credit(OracleStrength::Strong, "parent resolver gone")?;
+
+    write(
+        &repo.0,
+        "pkg/jest.config.cjs",
+        "module.exports = {snapshotResolver: './local'};",
+    )?;
+    commit_all(&repo.0, "resolver under analysis root")?;
+    for (mark, unmark) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(&repo.0, &["update-index", mark, "pkg/jest.config.cjs"])?;
+        write(&repo.0, "pkg/jest.config.cjs", "module.exports = {};")?;
+        assert!(
+            git(&repo.0, &["status", "--porcelain", "pkg/jest.config.cjs"])?.is_empty(),
+            "{mark}: edit must be hidden from status"
+        );
+        check_credit(OracleStrength::Medium, &format!("under-root config {mark}"))?;
+        git(&repo.0, &["update-index", unmark, "pkg/jest.config.cjs"])?;
+        git(&repo.0, &["restore", "pkg/jest.config.cjs"])?;
+    }
+    git(&repo.0, &["rm", "-q", "pkg/jest.config.cjs"])?;
+    commit_all(&repo.0, "drop resolver under analysis root")?;
+
+    write(&repo.0, "pkg/notes.txt", "scratch\n")?;
+    commit_all(&repo.0, "notes")?;
+    git(
+        &repo.0,
+        &["update-index", "--skip-worktree", "pkg/notes.txt"],
+    )?;
+    write(&repo.0, "pkg/notes.txt", "changed\n")?;
+    check_credit(
+        OracleStrength::Strong,
+        "unrelated skip-worktree file does not demote",
+    )?;
+
+    write(
+        &repo.0,
+        "packages/shop/src/price.ts",
+        "export function price(cents: number) { return cents - 10; }\n",
+    )?;
+    write(&repo.0, "packages/shop/test/price.test.ts", TEST)?;
+    write(
+        &repo.0,
+        "packages/shop/test/__snapshots__/price.test.ts.snap",
+        SNAP,
+    )?;
+    write(
+        &repo.0,
+        "packages/shop/jest.config.cjs",
+        "module.exports = {};\n",
+    )?;
+    commit_all(&repo.0, "descendant package resolver")?;
+    let check_descendant_from_repo_root =
+        |expected: OracleStrength, case: &str| -> Result<(), String> {
+            let overlay = probe(&repo.0, DEADLINE)?.map(Arc::new);
+            with_overlay(overlay, || {
+                assert_eq!(
+                    crate::analysis::language::committed_snapshot_strengths(
+                        &repo.0,
+                        Path::new("packages/shop/test/price.test.ts"),
+                        TEST,
+                    ),
+                    vec![expected],
+                    "{case}"
+                );
+            });
+            Ok(())
+        };
+    check_descendant_from_repo_root(OracleStrength::Strong, "repo-root probe clean descendant")?;
+    for (mark, unmark) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(
+            &repo.0,
+            &["update-index", mark, "packages/shop/jest.config.cjs"],
+        )?;
+        std::fs::remove_file(repo.0.join("packages/shop/jest.config.cjs"))
+            .map_err(|e| e.to_string())?;
+        assert!(
+            git(
+                &repo.0,
+                &["status", "--porcelain", "packages/shop/jest.config.cjs"]
+            )?
+            .is_empty(),
+            "{mark}: descendant removal hidden from status"
+        );
+        check_descendant_from_repo_root(
+            OracleStrength::Medium,
+            &format!("repo-root hidden descendant config {mark}"),
+        )?;
+        git(
+            &repo.0,
+            &["update-index", unmark, "packages/shop/jest.config.cjs"],
+        )?;
+        git(&repo.0, &["restore", "packages/shop/jest.config.cjs"])?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink() -> Result<(), String>
