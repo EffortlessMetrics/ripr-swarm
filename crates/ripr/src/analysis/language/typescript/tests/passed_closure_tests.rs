@@ -16,18 +16,18 @@ fn source(body: &str) -> String {
 }
 
 fn finding(label: &str, owner: &str) -> Result<Finding, String> {
-    let line = owner
-        .lines()
-        .position(|text| text == CHANGED)
-        .map(|index| index + 1)
+    let mut lines = owner.lines().enumerate();
+    let (index, changed) = lines
+        .find(|(_, text)| text.contains(CHANGED.trim()))
         .ok_or_else(|| format!("{label}: changed line missing"))?;
+    let line = index + 1;
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/m.ts"), owner)?;
     ts_write_file(&root.join("tests/m.test.ts"), TEST)?;
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/m.ts", &[(line, CHANGED)])],
+        &[changed_with_lines("src/m.ts", &[(line, changed)])],
     );
     let _ = std::fs::remove_dir_all(&root);
     result?
