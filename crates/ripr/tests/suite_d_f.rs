@@ -156,6 +156,8 @@ mod forwarded_closure_helper;
 mod framework_oracle_limit;
 #[path = "free_call_return_pin.rs"]
 mod free_call_return_pin;
+#[path = "free_module_path_reach.rs"]
+mod free_module_path_reach;
 #[path = "full_path_same_name_type.rs"]
 mod full_path_same_name_type;
 #[path = "fuzz_inprocess.rs"]
