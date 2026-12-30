@@ -10,7 +10,9 @@
 //! `routes` passes over (`extern crate`, `macro_rules!`, types) need no look: the
 //! lookup follows none of them to a reader today.
 
-use super::admission::{enclosing, is_inert, reader_call_prefixes_in_test, tokens};
+use super::admission::{
+    enclosing, is_inert, reader_call_prefixes_in_test, test_calls_the_readers, tokens,
+};
 use crate::analysis::classify::call_identity::{integration_test_root, prime_call_identity_shapes};
 use crate::analysis::classify::owner_pin::targeted_free_call_reaches_owner;
 use crate::analysis::classify::related_tests::normalize_path;
@@ -56,6 +58,10 @@ struct Changed {
     imports: BTreeSet<(PathBuf, Vec<String>, String)>,
     /// A `Cargo.toml` `[lib] path` edit the old-files map cannot replay.
     cargo_root_moved: bool,
+    /// `changed_names` could not list what moved (macros, opaque layout).
+    layout_unreadable: bool,
+    /// A `src/**/*.rs` file was deleted without a same-path replay in the diff map.
+    deleted_src_module: bool,
 }
 
 impl OldBuild {
@@ -73,13 +79,24 @@ impl OldBuild {
     }
 
     pub(in crate::analysis) fn redirect_active(&self) -> bool {
-        self.primed
-            .get()
-            .is_some_and(|primed| !primed.changed.names.is_empty())
+        self.primed.get().is_some_and(|primed| {
+            let changed = &primed.changed;
+            !changed.layout_unreadable
+                && (!changed.imports.is_empty()
+                    || changed.cargo_root_moved
+                    || changed.deleted_src_module
+                    || !changed.names.is_empty())
+        })
     }
 
     /// Whether a diff may have rerouted imports though no constant value changed.
     pub(super) fn should_prime_layout_redirect(&self, index: &RustIndex) -> bool {
+        if self.deleted_paths.iter().any(|path| {
+            path.extension().is_some_and(|extension| extension == "rs")
+                && path.components().any(|part| part.as_os_str() == "src")
+        }) {
+            return true;
+        }
         let Some(files) = self.files.as_deref() else {
             return false;
         };
@@ -103,21 +120,24 @@ impl OldBuild {
                 return Primed {
                     changed: Changed {
                         names: [ANY.to_string()].into(),
+                        layout_unreadable: true,
                         ..Changed::default()
                     },
                     index: None,
                 };
             };
-            let wanted = if !changed.names.is_empty() {
-                true
-            } else if constants.is_empty() {
-                false
-            } else {
-                !changed.names.is_disjoint(&names_around(constants, index))
-            };
+            let wanted = changed.names.contains(ANY)
+                || constants.is_empty() && changed.deleted_src_module
+                || !changed.names.is_empty()
+                    && !changed.names.is_disjoint(&names_around(constants, index));
             let index = wanted
-                .then(|| (!changed.cargo_root_moved).then(|| old_index(&self.root, files, index)))
-                .flatten()
+                .then(|| {
+                    if changed.cargo_root_moved {
+                        None
+                    } else {
+                        old_index(&self.root, files, index)
+                    }
+                })
                 .flatten();
             Primed { changed, index }
         });
@@ -138,7 +158,7 @@ impl OldBuild {
         else {
             return false;
         };
-        if changed.names.is_empty() {
+        if changed.names.is_empty() && !changed.deleted_src_module {
             return false;
         }
         let Some(mut names) = names_in(test, index) else {
@@ -148,7 +168,7 @@ impl OldBuild {
         for reader in readers {
             names.extend(names_to(reader));
         }
-        if names.is_disjoint(&changed.names) {
+        if names.is_disjoint(&changed.names) && !changed.deleted_src_module {
             return false;
         }
         if changed.imports_beside(test, &names, index) {
@@ -207,15 +227,75 @@ impl OldBuild {
         false
     }
 
+    /// #22119: whether reach credit for an changed **owner** should be dropped
+    /// because the diff redirected how the test reaches it.
+    pub(super) fn import_redirect_withholds_reach(
+        &self,
+        test: &TestSummary,
+        readers: &[&FunctionSummary],
+        index: &RustIndex,
+    ) -> bool {
+        self.withhold_redirect_reach(test, readers, index)
+    }
+
     /// Whether each call of `test` that reaches one of `readers` reached it in
-    /// the old project too.
+    /// the old project too (#21255 constant readers; unchanged on `main`).
     pub(super) fn leads_to(
         &self,
         test: &TestSummary,
         readers: &[&FunctionSummary],
         index: &RustIndex,
     ) -> bool {
-        !self.withhold_redirect_reach(test, readers, index)
+        let Some(Primed {
+            changed,
+            index: old,
+        }) = self.primed.get()
+        else {
+            return false;
+        };
+        if changed.names.is_empty() {
+            return true;
+        }
+        let Some(mut names) = names_in(test, index) else {
+            return false;
+        };
+        names.insert(ANY.to_string());
+        for reader in readers {
+            names.extend(names_to(reader));
+        }
+        if names.is_disjoint(&changed.names) {
+            return true;
+        }
+        if changed.imports_beside(test, &names, index) {
+            return false;
+        }
+        let Some((old, syntax)) = old else {
+            return false;
+        };
+        let tests = old.tests();
+        let test = if index.doctest_source(test).is_some() {
+            test
+        } else {
+            let mut same = tests.iter().filter(|old| {
+                old.file == test.file && old.name == test.name && old.body == test.body
+            });
+            let (Some(test), None) = (same.next(), same.next()) else {
+                return false;
+            };
+            test
+        };
+        let functions = old.functions();
+        let mut before = Vec::new();
+        for reader in readers {
+            let mut named = functions
+                .iter()
+                .filter(|old| old.file == reader.file && old.name == reader.name);
+            let (Some(reader), None) = (named.next(), named.next()) else {
+                return false;
+            };
+            before.push(reader);
+        }
+        test_calls_the_readers(test, &before, old, syntax)
     }
 }
 
@@ -417,8 +497,6 @@ fn changed_names(
             .cloned()
             .or_else(|| reconstruct_old_source(after, file));
         let Some(before) = before else {
-            changed.names.insert(ANY.to_string());
-            changed.cargo_root_moved = true;
             continue;
         };
         if cargo_lib_root_moved(&before, after) {
@@ -426,18 +504,20 @@ fn changed_names(
             changed.cargo_root_moved = true;
         }
     }
-    layout_deleted_modules(&mut changed, deleted_paths);
+    // Deleted-module credit is tracked separately from `names` so constant
+    // reader flow keeps `main`'s `leads_to` answers (#21255).
+    let deleted_src_module = layout_deleted_src_modules(deleted_paths);
     for (path, before) in &sources {
-        if before.trim().is_empty() {
-            // A candidate-tree insertion is not an import redirect (#22119).
-            continue;
-        }
         let source = &index.files().get(path)?.source;
         // The assertion that holds today may have been another one.
         if !std_macros_of(before).is_subset(&std_macros_of(source))
             || before.trim().is_empty() && brought_macros_before(path, &sources, index)
         {
             return None;
+        }
+        if before.trim().is_empty() {
+            // Route diff only for files that existed before (#22119 inserts).
+            continue;
         }
         let (Some(old), Some(new)) = (routes(before), routes(source)) else {
             // Outside `src` it is as good as a fixture.
@@ -471,21 +551,27 @@ fn changed_names(
             });
         }
     }
-    Some(changed)
+    Some(Changed {
+        deleted_src_module,
+        ..changed
+    })
 }
 
-fn layout_deleted_modules(changed: &mut Changed, deleted_paths: &[PathBuf]) {
-    for path in deleted_paths {
-        if path.extension().is_some_and(|extension| extension == "rs")
+fn layout_deleted_src_modules(deleted_paths: &[PathBuf]) -> bool {
+    deleted_paths.iter().any(|path| {
+        path.extension().is_some_and(|extension| extension == "rs")
             && path.components().any(|part| part.as_os_str() == "src")
-        {
-            changed.names.insert(ANY.to_string());
-        }
-    }
+    })
 }
 
 pub(super) fn cargo_lib_root_moved(before: &str, after: &str) -> bool {
-    resolved_lib_target_path(before) != resolved_lib_target_path(after)
+    match (
+        resolved_lib_target_path(before),
+        resolved_lib_target_path(after),
+    ) {
+        (Some(before_path), Some(after_path)) => before_path != after_path,
+        _ => false,
+    }
 }
 
 /// The `[lib].path` Cargo compiles, defaulting to `src/lib.rs` when omitted.

@@ -47,6 +47,14 @@ fn a_moved_cargo_lib_path_counts_as_a_redirect() {
         &format!("{package}[lib]\npath = \"src/lib.rs\"\n"),
         &format!("{package}[lib]\nname = \"fx\"\n"),
     ));
+    assert!(!super::cargo_lib_root_moved(
+        "",
+        &format!("{package}[lib]\npath = \"src/lib.rs\"\n"),
+    ));
+    assert!(!super::cargo_lib_root_moved(
+        "",
+        &format!("{package}[workspace]\nmembers = [\"fx\"]\n",),
+    ));
 }
 
 #[test]

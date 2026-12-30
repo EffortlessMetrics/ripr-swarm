@@ -113,9 +113,11 @@ impl ChangedConsts {
         files: impl FnOnce() -> Option<Vec<ChangedFile>>,
         deleted_paths: impl FnOnce() -> Vec<std::path::PathBuf>,
     ) -> Self {
-        if let Some(files) = files() {
-            self.before =
-                old_build::OldBuild::with_deleted_paths(root, Some(files), deleted_paths());
+        if !self.by_line.is_empty() {
+            if let Some(files) = files() {
+                self.before =
+                    old_build::OldBuild::with_deleted_paths(root, Some(files), deleted_paths());
+            }
         }
         self
     }
@@ -150,6 +152,17 @@ impl ChangedConsts {
         index: &crate::analysis::facts::RustIndex,
     ) -> bool {
         self.before.leads_to(test, readers, index)
+    }
+
+    /// Whether #22119 should drop reach credit for a changed owner function.
+    pub(in crate::analysis) fn import_redirect_withholds_reach(
+        &self,
+        test: &TestSummary,
+        readers: &[&FunctionSummary],
+        index: &crate::analysis::facts::RustIndex,
+    ) -> bool {
+        self.before
+            .import_redirect_withholds_reach(test, readers, index)
     }
 
     pub(in crate::analysis) fn lookup(

@@ -514,13 +514,14 @@ fn classify_with_owner(
         }
     }
     if let Some(owner) = owner_fn
+        && probe.changed_const_name().is_none()
         && candidate_index.changed_consts().import_redirect_active()
     {
         related_tests.retain(|(test, reason)| {
             !reason.establishes_reach(true)
-                || candidate_index
+                || !candidate_index
                     .changed_consts()
-                    .led_to_readers(test, &[owner], index)
+                    .import_redirect_withholds_reach(test, &[owner], index)
         });
     }
     // #9871: a changed constant has no owner function, so the finder had no
