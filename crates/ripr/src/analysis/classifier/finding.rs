@@ -1,12 +1,12 @@
 use super::evidence::{AssertionRefusalNote, ClassifiedProbeEvidence};
 use crate::analysis::classify::{
-    ASSERTION_CONTEXT_UNESTABLISHED, CallTarget, OwnerPinSyntax, ProbeContext,
-    asserted_error_next_step, body_contains_owner_call, bool_owner_exact_result_next_step,
-    ensure_unknown_stop_reason, exact_error_variant, exact_oracle_gap_next_step,
-    is_free_function_call_at, is_partial_eq_method, missing_evidence, oracle_crediting_relations,
-    recommended_next_step, recommended_next_step_with_boundary, self_comparison_next_step,
-    shared_owner_call_identity, stop_reasons, targeted_name_is_alias, whole_word_offsets,
-    wrapper_error_seam_expression,
+    ASSERTION_CONTEXT_UNESTABLISHED, CallTarget, HELPER_VALUE_REACH_ONLY,
+    HELPER_VALUE_REACH_ONLY_NEXT_STEP, OwnerPinSyntax, ProbeContext, asserted_error_next_step,
+    body_contains_owner_call, bool_owner_exact_result_next_step, ensure_unknown_stop_reason,
+    exact_error_variant, exact_oracle_gap_next_step, is_free_function_call_at,
+    is_partial_eq_method, missing_evidence, oracle_crediting_relations, recommended_next_step,
+    recommended_next_step_with_boundary, self_comparison_next_step, shared_owner_call_identity,
+    stop_reasons, targeted_name_is_alias, whole_word_offsets, wrapper_error_seam_expression,
 };
 use crate::analysis::extract::mask::mask_comments_and_strings;
 use crate::analysis::rust_index::TestSummary;
@@ -146,7 +146,11 @@ pub(in crate::analysis) fn build_finding_with_origins(
     mut evidence: ClassifiedProbeEvidence,
     origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
 ) -> Finding {
-    let missing = missing_evidence(
+    let removed_constant = (class == ExposureClass::WeaklyExposed)
+        .then_some(context.owner_baseline.as_ref())
+        .flatten()
+        .and_then(|baseline| baseline.removed_constant_guidance(&evidence.infect));
+    let mut missing = missing_evidence(
         context.probe,
         &class,
         &evidence.infect,
@@ -154,6 +158,9 @@ pub(in crate::analysis) fn build_finding_with_origins(
         &evidence.discriminate,
         &evidence.activation,
     );
+    if let Some((check, _)) = &removed_constant {
+        missing.push(check.clone());
+    }
     // #8999: for a user `PartialEq::eq`/`ne` owner only, a fixture/builder
     // word in a test that merely shares a file or a name token with the owner
     // says nothing about the inputs that reach it. When some related test
@@ -304,7 +311,13 @@ pub(in crate::analysis) fn build_finding_with_origins(
         .flatten()
         .filter(|fact| fact.reason.starts_with(ARM_UNSELECTED_REASON_PREFIX))
         .map(|fact| format!("{} =>", fact.value));
-    let recommended_next_step = if let Some(guard) = unentered_guard {
+    let recommended_next_step = if class == ExposureClass::WeaklyExposed
+        && context.unread_panic_text
+    {
+        Some(crate::analysis::classify::PANIC_TEXT_NEXT_STEP.to_string())
+    } else if let Some((_, step)) = removed_constant {
+        Some(step)
+    } else if let Some(guard) = unentered_guard {
         Some(format!(
             "Add a related test input that enters `{guard}`; no related test call runs the changed line, so no assertion can observe it yet."
         ))
@@ -312,6 +325,12 @@ pub(in crate::analysis) fn build_finding_with_origins(
         Some(format!(
             "Add a test that calls the changed code with an input that selects the arm `{arm}` and asserts its result."
         ))
+    } else if class == ExposureClass::WeaklyExposed
+        && evidence.discriminate.summary == HELPER_VALUE_REACH_ONLY
+    {
+        // #5334: the related assertion may already be exact; ask for the
+        // input, not for a stronger assertion.
+        Some(HELPER_VALUE_REACH_ONLY_NEXT_STEP.to_string())
     } else if evidence
         .discriminate
         .summary

@@ -281,8 +281,12 @@ pub(crate) fn ts_returned_literal_already_expected(
     expected_seen
         && accounted
             .iter()
-            .all(|file| owner_named_only_in_checks(file, owner, root))
-        && no_other_source_names_owner(owner, &accounted, sources)
+            .all(|file| owner_named_only_in_checks(file, owner, root, &[]))
+        && no_other_source_names_owner(
+            owner,
+            accounted.iter().map(|file| file.test.file.as_path()),
+            sources,
+        )
         && accounted.iter().all(|file| {
             super::imported_recorders::imports_no_recorder(
                 &file.test.file,
@@ -325,7 +329,7 @@ fn names_the_owner(
 }
 
 /// The analysed snapshot of `file`, decoded and with LF line ends.
-fn snapshot_text(root: &Path, file: &Path) -> Option<String> {
+pub(crate) fn snapshot_text(root: &Path, file: &Path) -> Option<String> {
     crate::analysis::committed_source::read_source_bytes(root, file)
         .ok()
         .flatten()
@@ -435,16 +439,13 @@ fn regex_literal_flags(text: &str) -> Option<&str> {
 /// wrapper in a file discovery leaves out (a build directory, a generated
 /// file) is not in `sources`, so a source that loads one refuses as
 /// well.
-fn no_other_source_names_owner(
+pub(crate) fn no_other_source_names_owner<'a>(
     owner: &TypeScriptOwner,
-    accounted: &[AccountedFile<'_>],
+    judged: impl Iterator<Item = &'a Path>,
     sources: &std::collections::HashMap<PathBuf, String>,
 ) -> bool {
     let own = normalized_path(&owner.file);
-    let judged: Vec<String> = accounted
-        .iter()
-        .map(|file| normalized_path(&file.test.file))
-        .collect();
+    let judged: Vec<String> = judged.map(normalized_path).collect();
     sources.iter().all(|(path, text)| {
         let path = normalized_path(path);
         !loads_an_undiscovered_path(text)
@@ -480,7 +481,7 @@ pub(crate) fn loads_an_undiscovered_path(text: &str) -> bool {
 /// Mentions of `name` in plain re-exports: a member of an `export { .. }
 /// from ..` list that keeps the name, and the path of that list or of an
 /// `export * from ..` (`./isPromise.js` for a file named after its export).
-fn plain_reexport_mentions(text: &str, name: &str) -> usize {
+pub(super) fn plain_reexport_mentions(text: &str, name: &str) -> usize {
     let in_path = |after: &str| {
         let Some(rest) = after.trim_start().strip_prefix("from") else {
             return 0;
@@ -510,6 +511,76 @@ fn plain_reexport_mentions(text: &str, name: &str) -> usize {
         .sum();
     let stars: usize = text.split("export *").skip(1).map(in_path).sum();
     lists + stars
+}
+
+/// Whether every value the workspace reads from a call of `owner` reaches one
+/// of `checks` and nothing else: the owner's module names it once and hands it
+/// out under its own name only, each related test calls the owner itself, and
+/// no other line of a related test file or another source names it. The checks
+/// may use the matcher words `allowed` of [`UNREAD_CHECK_WORDS`].
+pub(super) fn owner_result_reaches_only<'a>(
+    owner: &'a TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'a>],
+    checks: impl Fn(&TypeScriptRelatedCandidate<'a>, &TypeScriptAssertion) -> bool,
+    allowed: &[&str],
+    sources: &std::collections::HashMap<PathBuf, String>,
+    alias_map: Option<&TsAliasMap>,
+    root: &Path,
+) -> bool {
+    let Some(module) = snapshot_text(root, &owner.file) else {
+        return false;
+    };
+    if module.contains("export default")
+        || module.contains("export =")
+        || module.contains(&format!("module.exports = {}", owner.name))
+        || !owner_named_once_in_code(owner, &module)
+        || quotes_the_name(&module, &owner.name)
+    {
+        return false;
+    }
+    let mut accounted: Vec<AccountedFile<'a>> = Vec::new();
+    for candidate in candidates {
+        if !matches!(
+            candidate.relation,
+            TypeScriptRelationKind::DirectOwnerCall
+                | TypeScriptRelationKind::ImportAliasOwnerCall
+                | TypeScriptRelationKind::ImportedOwnerCall
+                | TypeScriptRelationKind::ReExportChainFollowed
+        ) || local_identifier_declared_in_test_body(&candidate.test.body_text, &owner.name)
+        {
+            return false;
+        }
+        let names = ts_owner_call_names(candidate, owner, alias_map, Some(root));
+        let checked = candidate
+            .test
+            .assertions
+            .iter()
+            .filter(|assertion| checks(candidate, assertion));
+        match accounted
+            .iter_mut()
+            .find(|file| file.test.file == candidate.test.file)
+        {
+            Some(file) => {
+                file.names.extend(names);
+                file.checks.extend(checked);
+            }
+            None => accounted.push(AccountedFile {
+                test: candidate.test,
+                names,
+                checks: checked.collect(),
+            }),
+        }
+    }
+    accounted.iter().any(|file| !file.checks.is_empty())
+        && accounted
+            .iter()
+            .all(|file| owner_named_only_in_checks(file, owner, root, allowed))
+        && no_other_source_names_owner(
+            owner,
+            accounted.iter().map(|file| file.test.file.as_path()),
+            sources,
+        )
+        && !super::discovery::workspace_may_hold_component_sources(root)
 }
 
 /// One test file and the assertions judged in it.
@@ -573,6 +644,7 @@ fn owner_named_only_in_checks(
     file: &AccountedFile<'_>,
     owner: &TypeScriptOwner,
     root: &Path,
+    allowed: &[&str],
 ) -> bool {
     let Some(source) = snapshot_text(root, &file.test.file) else {
         return false;
@@ -581,6 +653,7 @@ fn owner_named_only_in_checks(
     if masked.lines().count() != source.lines().count()
         || UNREAD_CHECK_WORDS
             .iter()
+            .filter(|word| !allowed.contains(word))
             .any(|word| super::classifier::word_occurrences(&masked, word) > 0)
         // An escape can spell any name.
         || source.contains("\\u")
@@ -859,7 +932,7 @@ pub(super) fn text_after_mentions<'a>(
 /// Which lines of `source` belong to a plain import statement or a static
 /// `require` binding. `None` when an import cannot be read whole, or when it
 /// renames the owner to a local the judged tests do not call it by.
-fn import_lines(
+pub(crate) fn import_lines(
     source: &str,
     masked: &str,
     test: &TypeScriptTest,
@@ -943,7 +1016,7 @@ fn same_literal(expected: &str, change: &ReturnedLiteralPin) -> bool {
 }
 
 /// `true` when `source` spells `name` as a whole string (`self["f"](0)`).
-fn quotes_the_name(source: &str, name: &str) -> bool {
+pub(crate) fn quotes_the_name(source: &str, name: &str) -> bool {
     ['"', '\'', '`']
         .iter()
         .any(|quote| source.contains(&format!("{quote}{name}{quote}")))
@@ -952,7 +1025,7 @@ fn quotes_the_name(source: &str, name: &str) -> bool {
 /// `true` when the word-bounded owner name occurs exactly once in the code
 /// of the owner's module (comments and literals masked), not counting a
 /// file-level export of the owner under its own name.
-fn owner_named_once_in_code(owner: &TypeScriptOwner, source: &str) -> bool {
+pub(crate) fn owner_named_once_in_code(owner: &TypeScriptOwner, source: &str) -> bool {
     let exported = super::owner_export_line::owner_export_line_mentions(source, &owner.name);
     super::classifier::word_occurrences(&ts_mask_literals_and_comments(source), &owner.name)
         == 1 + exported

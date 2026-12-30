@@ -1,5 +1,6 @@
 //! A length pin cannot distinguish the value appended by a single push, and a
 //! check that cannot reach a value written to an argument does not see it.
+use super::callback_argument::{Blind, CallbackChange};
 use super::one_value_check::{OneValueMiss, SingleValueReach};
 use super::unseen_write::{Unseen, UnseenWrite};
 use super::*;
@@ -18,6 +19,8 @@ pub(crate) struct PushArgumentFacts {
     tests: HashMap<*const TypeScriptTest, PushTestWitness>,
     unseen_write: UnseenWrite,
     single_value: SingleValueReach,
+    /// The tests that pass with either version of a changed callback argument.
+    callback_blind: HashMap<*const TypeScriptTest, Blind>,
 }
 
 /// What a finding says when these facts withheld an exact assertion.
@@ -82,6 +85,13 @@ const ELSEWHERE_WORDING: WithheldWording = WithheldWording {
     observed: "An exact assertion was extracted, but it does not read the object the changed call writes to.",
     discriminated: "TypeScript preview: the exact assertion does not read the object the changed call writes to; check the written value on that object.",
     next_step: "TypeScript preview advisory: check the written value on the object the changed call writes to; no actionable repair packet is emitted.",
+};
+
+const CALLBACK_WORDING: WithheldWording = WithheldWording {
+    missing: "The related test does not check the argument the changed call hands to its callback, so it passes with the old and the new code; check that argument.",
+    observed: "An exact assertion was extracted, but it does not read the argument the changed call hands to its callback.",
+    discriminated: "TypeScript preview: the exact assertion does not read the argument the changed call hands to its callback; check that argument.",
+    next_step: "TypeScript preview advisory: check the argument the changed call hands to its callback; no actionable repair packet is emitted.",
 };
 
 impl PushArgumentFacts {
@@ -224,6 +234,7 @@ impl PushArgumentFacts {
             tests,
             unseen_write: UnseenWrite::default(),
             single_value: SingleValueReach::default(),
+            callback_blind: HashMap::new(),
         }
     }
 
@@ -235,6 +246,30 @@ impl PushArgumentFacts {
         owner: &TypeScriptOwner,
     ) -> Self {
         self.unseen_write = UnseenWrite::read(old, new, owner);
+        self
+    }
+
+    /// The same facts with the tests that cannot see a changed argument of a
+    /// callback.
+    pub(crate) fn with_callback_argument(
+        mut self,
+        old: Option<&str>,
+        new: &str,
+        before: &super::OldOwner,
+        owner: &TypeScriptOwner,
+        candidates: &[TypeScriptRelatedCandidate<'_>],
+    ) -> Self {
+        if let Some(change) = CallbackChange::read(old, new, before, owner) {
+            self.callback_blind = candidates
+                .iter()
+                .filter_map(|candidate| {
+                    Some((
+                        candidate.test as *const TypeScriptTest,
+                        change.blind(candidate.test)?,
+                    ))
+                })
+                .collect();
+        }
         self
     }
 
@@ -257,6 +292,15 @@ impl PushArgumentFacts {
         &self,
         candidates: &[TypeScriptRelatedCandidate<'_>],
     ) -> &'static WithheldWording {
+        let blind = candidates.iter().find_map(|candidate| {
+            self.callback_blind
+                .get(&(candidate.test as *const TypeScriptTest))
+        });
+        match blind {
+            None => {}
+            Some(Blind::SameValue) => return &SAME_VALUE_WORDING,
+            Some(Blind::NotRead) => return &CALLBACK_WORDING,
+        }
         let exact = || {
             candidates.iter().flat_map(|candidate| {
                 candidate
@@ -288,10 +332,21 @@ impl PushArgumentFacts {
         }
     }
 
+    /// Whether `test` cannot see the changed argument of the callback.
+    pub(crate) fn is_blind(&self, test: &TypeScriptTest) -> bool {
+        self.callback_blind
+            .contains_key(&(test as *const TypeScriptTest))
+    }
+
     /// Return true when this bounded witness cannot attribute the assertion to
     /// the appended value. Both rank and sink observation use this decision.
     pub(crate) fn withhold(&self, test: &TypeScriptTest, assertion: &TypeScriptAssertion) -> bool {
-        if self.unseen_write.missed_by(test, assertion).is_some()
+        // A looser check says nothing exact, and keeps its own name.
+        let exact = assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+            || assertion.loose_number_expected
+            || matches!(assertion.oracle_kind, OracleKind::MockExpectation);
+        if exact && self.is_blind(test)
+            || self.unseen_write.missed_by(test, assertion).is_some()
             || self.single_value.missed_by(test, assertion).is_some()
         {
             return true;

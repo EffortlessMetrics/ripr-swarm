@@ -32,7 +32,7 @@ pub(crate) fn every_changed_file(diff_text: &str, root: &Path) -> Option<Vec<Cha
 
 /// Whether `git diff --binary` wrote a Rust file as a `GIT binary patch`, which
 /// the parser passes over without a trace.
-fn has_a_rust_binary_patch(diff_text: &str) -> bool {
+pub(crate) fn has_a_rust_binary_patch(diff_text: &str) -> bool {
     let mut header = "";
     diff_text.lines().any(|line| {
         if line.starts_with("diff --git ") {
