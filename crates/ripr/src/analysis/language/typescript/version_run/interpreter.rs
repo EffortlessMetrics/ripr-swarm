@@ -1170,6 +1170,17 @@ impl<'a> Run<'a> {
         }
         if !call.optional
             && !member.optional()
+            && order::rewrites_an_array(name)
+            && let Expression::Identifier(array) = member.object()
+            && self.holds_an_array(array.name.as_str(), frame)
+        {
+            let args = self.arguments(&call.arguments, frame)?;
+            return self
+                .rewrite(array.name.as_str(), name, args, frame)
+                .map(Some);
+        }
+        if !call.optional
+            && !member.optional()
             && order::changes_an_array(name)
             && let Some((holder, field)) = self.changing_field(member.object(), frame)?
             && matches!(holder.own(&field), Some(Value::Arr(_)))

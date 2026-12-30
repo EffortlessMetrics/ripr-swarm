@@ -483,7 +483,10 @@ impl<'a> Visit<'a> for FileFacts {
                     | "Object.entries"
                     | "Object.freeze"
                     | "Array.isArray"
+                    | "JSON.stringify"
             ) || self.readers.contains(&callee)
+                // Printing a value leaves it as it is.
+                || callee.strip_prefix("console.").is_some_and(|name| !name.contains('.'))
                 // A test runner reads its table.
                 || ["it", "test", "describe"]
                     .iter()
