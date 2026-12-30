@@ -45,7 +45,7 @@ use crate::analysis::facts::cfg_predicates::{
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
     AstNode, Edition, SyntaxKind, SyntaxNode,
-    ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility},
+    ast::{self, HasAttrs, HasGenericParams, HasModuleItem, HasName, HasVisibility},
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -65,6 +65,8 @@ enum Kind {
 #[derive(Debug)]
 pub(super) struct Declaration {
     kind: Kind,
+    /// A path to this type also names its unit constructor in value position.
+    unit_struct: bool,
     name: String,
     file: PathBuf,
     modules: Vec<String>,
@@ -138,6 +140,11 @@ pub(super) fn workspace_type_declaration(name: &str, index: &RustIndex) -> Optio
             }
             Some(Declaration {
                 kind: Kind::Type,
+                unit_struct: ast::Struct::cast(node.clone()).is_some_and(|item| {
+                    item.field_list().is_none()
+                        && item.semicolon_token().is_some()
+                        && item.generic_param_list().is_none()
+                }),
                 name: name.to_string(),
                 file: file.clone(),
                 modules: enclosing_modules(&node)?,
@@ -237,19 +244,30 @@ fn crate_name_is_an_alias(krate: &str, library: &Path, index: &RustIndex) -> boo
             .is_some_and(|files| files.iter().any(|(file, own)| !own || file != library))
 }
 
+/// In value position, only a unit struct name supplies a constructor value.
+pub(super) enum PathUse {
+    Type,
+    UnitValue,
+}
+
 /// Whether the path `krate::Type`, spelled in a body of `test`, means the
-/// declaration through the library named `krate`.
+/// declaration. Unit values can also be spelled relative to the test.
 ///
 /// An expression looks the crate's name up in the test's module before the
 /// crates it links, so an import, an item, or a glob that may supply another
 /// `krate` refuses. So does an `extern crate` that gives the name to another.
 pub(super) fn crate_path_names_type(
     declaration: &Declaration,
+    usage: PathUse,
     krate: &str,
     test: &TestSummary,
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
 ) -> bool {
+    let unit = matches!(usage, PathUse::UnitValue);
+    if unit && !declaration.unit_struct {
+        return false;
+    }
     let read = || {
         if index.doctest_source(test).is_some() || !krate.is_ascii() {
             return None;
@@ -265,14 +283,24 @@ pub(super) fn crate_path_names_type(
             syntax,
             strict: true,
         };
+        // These keywords always name the current module or an ancestor.
+        // Private items are visible here. Keep this answer out of the
+        // library-path memo, whose callers require a public export.
+        if unit && matches!(krate, "crate" | "self" | "super") {
+            return Some(walk.module_reads_crate_path(krate).is_some());
+        }
         let key = (
             test.file.clone(),
             around.modules.clone(),
             format!("{krate}::{}", declaration.name),
         );
+        if unit && let Some(name) = krate.strip_prefix("::") {
+            return Some(known_crate_path(index, key, || walk.absolute_unit(name)));
+        }
         Some(
-            known_crate_path(index, key, || walk.module_reads_crate_path(krate).is_some())
-                && walk.body_leaves_alone(krate, test),
+            known_crate_path(index, key, || {
+                walk.module_reads_crate_path(krate) == Some(Visible::Everywhere)
+            }) && walk.body_leaves_alone(krate, test),
         )
     };
     read().unwrap_or(false)
@@ -304,6 +332,7 @@ fn call_target_visibility(
         syntax.item_nesting(index, &function.file, &function.name, function.start_line)?;
     let mut declaration = Declaration {
         kind: Kind::Function,
+        unit_struct: false,
         name: strip_raw(&function.name).to_string(),
         file: function.file.clone(),
         modules: nesting.modules,
@@ -439,9 +468,37 @@ impl NameWalk<'_> {
         (!head_bound).then(|| Some(import.clone()))
     }
 
+    /// Since Rust 2018, `::p::Unit` looks up `p` in the extern prelude.
+    /// The test's local modules and imports cannot supply that name.
+    fn absolute_unit(self, name: &str) -> bool {
+        let crates = &self.index.member_crates;
+        let root = composed_root(&self.declaration.file, self.index);
+        if !self.crate_root_is_known()
+            || crates.use_paths_start_at_the_root(self.from.file)
+            || root == composed_root(self.from.file, self.index)
+            || crates.library_links_to_no_target(&root)
+            || crate_name_is_an_alias(name, &root, self.index)
+        {
+            return false;
+        }
+        let linked = if crates.has_manifest_root() {
+            crates
+                .test_import_names(self.from.file, &root, false)
+                .iter()
+                .any(|krate| krate == name)
+        } else {
+            self.index.package_names.contains(name)
+        };
+        let library = Place {
+            file: &root,
+            modules: &[],
+        };
+        linked && self.visibility_in(library, HOPS) == Some(Visible::Everywhere)
+    }
+
     /// `Some` when `krate::Type` in the spelling module, outside of any body, is
     /// the declaration.
-    fn module_reads_crate_path(self, krate: &str) -> Option<()> {
+    fn module_reads_crate_path(self, krate: &str) -> Option<Visible> {
         let context = ScopeContext {
             file: self.from.file,
             source: self
@@ -466,7 +523,7 @@ impl NameWalk<'_> {
             file: &file,
             modules: &modules,
         };
-        (self.visibility_in(library, HOPS)? == Visible::Everywhere).then_some(())
+        self.visibility_in(library, HOPS)
     }
 
     /// Whether nothing in the test's own body may bind the module name `name`:

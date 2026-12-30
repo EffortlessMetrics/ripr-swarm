@@ -208,6 +208,210 @@ fn constructor_call_receiver_withdraws_credit_from_owner() {
     );
 }
 
+const READ_OWNER: &str = "\
+pub struct T;
+impl T {
+    pub fn new() -> Self { T }
+    pub fn read(&self, a: u64) -> u64 { if a > 1 { 3 } else { 4 } }
+}
+";
+const OTHER_READ: &str = "\
+pub struct S;
+impl S {
+    pub fn new() -> Self { S }
+    pub fn read(&self, a: u64) -> u64 { a + 3 }
+}
+";
+
+fn reads_other(index: &RustIndex, test: &TestSummary, syntax: &OwnerPinSyntax) -> bool {
+    let owners: Vec<_> = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.name == "read"
+                && matches!(
+                    &function.item.container,
+                    FunctionContainer::Inherent { self_ty } if self_ty == "T"
+                )
+        })
+        .collect();
+    assert_eq!(owners.len(), 1);
+    // `unwrap` can contribute a separate assertion of its own.
+    let assertions: Vec<_> = test
+        .assertions
+        .iter()
+        .filter(|a| a.text.starts_with("assert_eq!("))
+        .collect();
+    assert_eq!(assertions.len(), 1);
+    let assertion = assertions[0];
+    assertion_reads_other_receiver_method(
+        index,
+        test,
+        owners[0],
+        assertion,
+        &assertion.text,
+        &|_| false,
+        syntax,
+    )
+}
+
+#[test]
+fn a_qualified_constant_is_not_a_same_named_record_constructor() {
+    let test = "use p::T;\n#[test]\nfn probe() {\n    let t = T::new();\n    let _ = t.read(1);\n    assert_eq!(p::FLAG.read(1), 4);\n}\n";
+    let read = "impl FLAG { pub fn read(&self, a: u64) -> u64 { a + 3 } }";
+    let record = format!("pub struct FLAG {{ pub n: u64 }}\n{read}");
+    let value = "pub const FLAG: T = T;";
+    for (items, other) in [
+        (format!("pub struct FLAG;\n{read}"), true),
+        (format!("{value}\npub mod other {{\n{record}\n}}"), false),
+        (format!("{value}\n{record}"), false),
+        (
+            format!("{value}\npub mod other {{ pub struct FLAG; {read} }}"),
+            false,
+        ),
+    ] {
+        let library = format!("{READ_OWNER}{items}\n");
+        let index = fixture_index(&[("src/lib.rs", &library), ("tests/a.rs", test)]);
+        assert_eq!(
+            reads_other(
+                &index,
+                test_named(&index, "probe"),
+                &OwnerPinSyntax::default()
+            ),
+            other,
+            "{items}"
+        );
+    }
+}
+
+#[test]
+fn a_qualified_local_unit_can_be_private() {
+    let read = "impl FLAG { pub fn read(&self, a: u64) -> u64 { a + 3 } }";
+    for (root, nested) in [
+        ("crate", false),
+        ("self", false),
+        ("crate", true),
+        ("super", true),
+    ] {
+        for (items, other) in [
+            (format!("struct FLAG;\n{read}"), true),
+            (format!("pub(crate) struct FLAG;\n{read}"), true),
+            (
+                format!("const FLAG: T = T;\nmod other {{ pub struct FLAG; {read} }}"),
+                false,
+            ),
+        ] {
+            let parent = if nested { "super::" } else { "" };
+            let mut test = format!(
+                "#[test]\nfn probe() {{\n    let t = {parent}T::new();\n    let _ = t.read(1);\n    assert_eq!({root}::FLAG.read(1), 4);\n}}\n"
+            );
+            if nested {
+                test = format!("#[cfg(test)]\nmod tests {{\n{test}}}\n");
+            }
+            let library = format!("{READ_OWNER}{items}\n{test}");
+            let index = fixture_index(&[("src/lib.rs", &library)]);
+            assert_eq!(index.tests().len(), 1);
+            assert_eq!(
+                reads_other(&index, &index.tests()[0], &OwnerPinSyntax::default()),
+                other,
+                "{library}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_method_on_a_qualified_unit_can_return_the_owner() {
+    let library = format!(
+        "{READ_OWNER}pub struct FLAG;\nimpl FLAG {{\n    pub fn read(&self, a: u64) -> u64 {{ a + 3 }}\n    pub fn unwrap(self) -> T {{ T }}\n}}\n"
+    );
+    let test =
+        "#[test]\nfn probe() {\n    let v = p::FLAG.unwrap();\n    assert_eq!(v.read(1), 4);\n}\n";
+    let index = fixture_index(&[("src/lib.rs", &library), ("tests/a.rs", test)]);
+    assert!(!reads_other(
+        &index,
+        test_named(&index, "probe"),
+        &OwnerPinSyntax::default()
+    ));
+}
+
+#[test]
+fn a_local_module_can_shadow_the_library_of_a_unit_struct() {
+    let library = format!(
+        "{READ_OWNER}pub struct FLAG;\nimpl FLAG {{ pub fn read(&self, a: u64) -> u64 {{ a + 3 }} }}\n"
+    );
+    let test = "mod p { pub const FLAG: ::p::T = ::p::T; }\n\
+        #[test]\nfn local() { assert_eq!(p::FLAG.read(1), 4); }\n\
+        #[test]\nfn absolute() { assert_eq!(::p::FLAG.read(1), 4); }\n";
+    let index = fixture_index(&[("src/lib.rs", &library), ("tests/a.rs", test)]);
+    let syntax = OwnerPinSyntax::default();
+    assert!(!reads_other(&index, test_named(&index, "local"), &syntax));
+    assert!(reads_other(&index, test_named(&index, "absolute"), &syntax));
+}
+
+#[test]
+fn same_line_tests_with_identical_assertions_keep_their_own_receivers() {
+    let library = format!("{READ_OWNER}{OTHER_READ}");
+    let tests = "use p::{S, T};\n#[test] fn owner() { let t = T::new(); assert_eq!(t.read(1), 4); } #[test] fn rival() { let t = S::new(); assert_eq!(t.read(1), 4); }\n";
+    let index = fixture_index(&[("src/lib.rs", &library), ("tests/a.rs", tests)]);
+    let owner = test_named(&index, "owner");
+    let rival = test_named(&index, "rival");
+    assert_eq!(owner.start_line, rival.start_line);
+    assert_eq!(sole_assertion(owner).text, sole_assertion(rival).text);
+    for order in [
+        [(owner, false), (rival, true)],
+        [(rival, true), (owner, false)],
+    ] {
+        let syntax = OwnerPinSyntax::default();
+        for (test, other) in order {
+            assert_eq!(reads_other(&index, test, &syntax), other, "{}", test.name);
+        }
+    }
+}
+
+#[test]
+fn a_borrowed_receiver_counts_each_same_named_method_once() {
+    let mut library = READ_OWNER.to_owned();
+    for n in 0..24 {
+        library.push_str(&format!(
+            "pub struct R{n};\nimpl R{n} {{ pub fn read(&self, a: u64) -> u64 {{ a + 3 }} }}\n"
+        ));
+    }
+    let test = "use p::T;\n#[test]\nfn probe() {\n    let t = T::new();\n    assert_eq!((&t).read(1), 4);\n}\n";
+    let index = fixture_index(&[("src/lib.rs", &library), ("tests/a.rs", test)]);
+    let syntax = OwnerPinSyntax::default();
+    super::METHOD_TYPE_VISITS.with(|visits| visits.set(0));
+    assert!(!reads_other(&index, test_named(&index, "probe"), &syntax));
+    // This spelling requires trying the rivals. The one owner and all
+    // 24 rivals contribute to the uniqueness check exactly once.
+    assert_eq!(syntax.inherent_owner_calls_resolve.borrow().len(), 24);
+    assert_eq!(super::METHOD_TYPE_VISITS.with(|visits| visits.get()), 25);
+}
+
+#[test]
+fn a_trait_method_on_the_rival_still_makes_dispatch_ambiguous() {
+    let test = "use p::S;\n#[test]\nfn probe() {\n    let t = S::new();\n    assert_eq!(t.read(1), 4);\n}\n";
+    for (extra, other) in [
+        ("", true),
+        (
+            "pub trait Read { fn read(&self, a: u64) -> u64; }\nimpl Read for S { fn read(&self, a: u64) -> u64 { a } }\n",
+            false,
+        ),
+    ] {
+        let library = format!("{READ_OWNER}{OTHER_READ}{extra}");
+        let index = fixture_index(&[("src/lib.rs", &library), ("tests/a.rs", test)]);
+        assert_eq!(
+            reads_other(
+                &index,
+                test_named(&index, "probe"),
+                &OwnerPinSyntax::default()
+            ),
+            other,
+            "{extra}"
+        );
+    }
+}
+
 #[test]
 fn same_line_assertions_do_not_share_bind_other_memo() {
     let library = scaling_library(4, true);

@@ -22,13 +22,18 @@
 
 use super::super::rust_index::{RustIndex, TestSummary};
 use super::helper_transfer::{impl_self_type, receiver_expression};
-use super::owner_pin::OwnerPinSyntax;
+use super::owner_pin::{OwnerPinSyntax, receiver_test_key};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact};
 use ra_ap_syntax::{
     AstNode,
     ast::{self, HasAttrs, HasName},
 };
+
+#[cfg(test)]
+std::thread_local! {
+    static METHOD_TYPE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Whether `assertion_text` reads only other types' same-named methods.
 /// `reaches_owner` answers whether a function name has a name path to the
@@ -137,25 +142,30 @@ fn assertion_calls_bind_other_type(
     reaches_owner: &dyn Fn(&str) -> bool,
     syntax: &OwnerPinSyntax,
 ) -> bool {
+    let resolve = || {
+        assertion_calls_bind_other_type_uncached(
+            index,
+            test,
+            owner,
+            owner_type,
+            assertion,
+            reaches_owner,
+            syntax,
+        )
+    };
+    let Some(test_key) = receiver_test_key(index, test) else {
+        return resolve();
+    };
     let bind_key = (
         owner.id.0.to_string(),
-        test.file.clone(),
-        test.start_line,
+        test_key,
         assertion.line,
         assertion.text.clone(),
     );
     if let Some(known) = syntax.other_receiver_bind_other.borrow().get(&bind_key) {
         return *known;
     }
-    let verdict = assertion_calls_bind_other_type_uncached(
-        index,
-        test,
-        owner,
-        owner_type,
-        assertion,
-        reaches_owner,
-        syntax,
-    );
+    let verdict = resolve();
     syntax
         .other_receiver_bind_other
         .borrow_mut()
@@ -208,7 +218,7 @@ fn assertion_calls_bind_other_type_uncached(
     let candidate_admits = |candidate: &FunctionSummary| {
         impl_self_type(candidate).is_some_and(|candidate_type| {
             candidate_type != owner_type
-                && sole_method_of_type(index, candidate, &candidate_type)
+                && sole_method_of_type(index, candidate, &candidate_type, syntax)
                 && !method_may_run_owner(candidate, name, reaches_owner)
                 && super::owner_pin::workspace_type_name_count(&candidate_type, index) == 1
                 && assertion_inherent_owner_calls_resolve_memo(
@@ -240,35 +250,30 @@ fn inherent_other_type_positions_by_type(
     syntax: &OwnerPinSyntax,
     owner: &FunctionSummary,
     index: &RustIndex,
-) -> std::collections::BTreeMap<String, usize> {
+) -> std::sync::Arc<std::collections::BTreeMap<String, usize>> {
     let key = (owner.id.0.to_string(), owner.name.clone());
-    if let Some(known) = syntax.inherent_candidates_by_type.borrow().get(&key) {
-        return known.clone();
-    }
-    let functions = index.functions();
-    let mut map = std::collections::BTreeMap::new();
-    for &position in index
-        .call_identity_memos
-        .function_positions_named(index, &owner.name)
-    {
-        let Some(candidate) = functions.get(position) else {
-            continue;
-        };
-        if candidate.id == owner.id
-            || !candidate.item.has_self_param
-            || !matches!(candidate.item.container, FunctionContainer::Inherent { .. })
+    syntax.inherent_candidates_by_type.get_or_build(&key, || {
+        let functions = index.functions();
+        let mut map = std::collections::BTreeMap::new();
+        for &position in index
+            .call_identity_memos
+            .function_positions_named(index, &owner.name)
         {
-            continue;
+            let Some(candidate) = functions.get(position) else {
+                continue;
+            };
+            if candidate.id == owner.id
+                || !candidate.item.has_self_param
+                || !matches!(candidate.item.container, FunctionContainer::Inherent { .. })
+            {
+                continue;
+            }
+            if let Some(type_name) = impl_self_type(candidate) {
+                map.entry(type_name).or_insert(position);
+            }
         }
-        if let Some(type_name) = impl_self_type(candidate) {
-            map.entry(type_name).or_insert(position);
-        }
-    }
-    syntax
-        .inherent_candidates_by_type
-        .borrow_mut()
-        .insert(key, map.clone());
-    map
+        map
+    })
 }
 
 fn assertion_inherent_owner_calls_resolve_memo(
@@ -278,19 +283,24 @@ fn assertion_inherent_owner_calls_resolve_memo(
     candidate: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
+    let resolve = || {
+        super::related_tests::assertion_inherent_owner_calls_resolve(
+            test, assertion, candidate, index, syntax,
+        )
+    };
+    let Some(test_key) = receiver_test_key(index, test) else {
+        return resolve();
+    };
     let key = (
         candidate.id.0.to_string(),
-        test.file.clone(),
-        test.start_line,
+        test_key,
         assertion.line,
         assertion.text.clone(),
     );
     if let Some(known) = syntax.inherent_owner_calls_resolve.borrow().get(&key) {
         return *known;
     }
-    let verdict = super::related_tests::assertion_inherent_owner_calls_resolve(
-        test, assertion, candidate, index, syntax,
-    );
+    let verdict = resolve();
     syntax
         .inherent_owner_calls_resolve
         .borrow_mut()
@@ -322,7 +332,7 @@ fn other_type_method<'a>(
             .get(&resolved)
             .and_then(|&position| functions.get(position))
             .and_then(|candidate| {
-                sole_method_of_type(index, candidate, &resolved).then_some(candidate)
+                sole_method_of_type(index, candidate, &resolved, syntax).then_some(candidate)
             });
     }
     positions_by_type.values().find_map(|&position| {
@@ -339,7 +349,7 @@ fn other_type_method<'a>(
         super::owner_pin::test_receiver_named_type(test, receiver, scope, index, syntax)
             .filter(|named| named == &candidate_type)
             .and_then(|_| {
-                sole_method_of_type(index, candidate, &candidate_type).then_some(candidate)
+                sole_method_of_type(index, candidate, &candidate_type, syntax).then_some(candidate)
             })
     })
 }
@@ -724,16 +734,30 @@ fn reads_only_numbers(lets: &SoleLets, text: &str, name: &str, result_locals: bo
 
 /// Whether `candidate` is the only function named like it in an `impl` of
 /// `type_name`, inherent or trait: a second one makes the dispatch unread.
-fn sole_method_of_type(index: &RustIndex, candidate: &FunctionSummary, type_name: &str) -> bool {
-    let functions = index.functions();
-    index
-        .call_identity_memos
-        .function_positions_named(index, &candidate.name)
-        .iter()
-        .filter_map(|&position| functions.get(position))
-        .filter(|function| impl_self_type(function).as_deref() == Some(type_name))
-        .count()
-        == 1
+fn sole_method_of_type(
+    index: &RustIndex,
+    candidate: &FunctionSummary,
+    type_name: &str,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let counts = syntax.method_type_counts.get_or_build(&candidate.name, || {
+        let functions = index.functions();
+        let mut counts = std::collections::BTreeMap::new();
+        for function in index
+            .call_identity_memos
+            .function_positions_named(index, &candidate.name)
+            .iter()
+            .filter_map(|&position| functions.get(position))
+        {
+            #[cfg(test)]
+            METHOD_TYPE_VISITS.with(|visits| visits.set(visits.get() + 1));
+            if let Some(name) = impl_self_type(function) {
+                *counts.entry(name).or_default() += 1;
+            }
+        }
+        counts
+    });
+    counts.get(type_name) == Some(&1)
 }
 
 /// Whether the body of `method` calls the owner's name again or any function

@@ -1,2 +1,3 @@
 <!-- section: Fixed -->
-- Rust: memoize same-named inherent-method receiver checks when hundreds of types and tests share one method name (#20766).
+- Rust reuses method lookups when many types share a method name and keeps
+  qualified constants and same-line tests tied to their own receivers (#20766).

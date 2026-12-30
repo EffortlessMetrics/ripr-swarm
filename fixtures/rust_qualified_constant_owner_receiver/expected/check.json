@@ -1,0 +1,135 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_qualified_constant_owner_receiver/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":1,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:b6b6fa3d6a501d3fba280e5e355bf3198acd2938613fc44e292ed32f9129d3b0","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_target.rs:predicate:e5c80c6a",
+      "canonical_gap_id": "gap:rust:src/target.rs:impl T::read:predicate_boundary:predicate:a==1",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/target.rs:impl T::read:predicate_boundary:predicate:a==1",
+        "language": "rust",
+        "file": "src/target.rs",
+        "owner": "impl T::read",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "a==1"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
+      "probe": {
+        "id": "probe:src_target.rs:predicate:e5c80c6a",
+        "family": "predicate",
+        "delta": "control",
+        "file": "./src/target.rs",
+        "line": 5,
+        "expression": "a > 1"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach read: z_owner"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Detected related test input at the changed boundary"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: 3"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach read: z_owner", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: 3", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: 3 (line 6)", "related test tests/z.rs:3 z_owner uses strong exact value oracle: assert_eq!(h::FLAG.read(1), 4);", "source function argument value a = 1 at line 5", "source function argument value a == 1 at line 5", "source assertion argument value 4 at line 6", "source constant value h::FLAG at line 6"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"3","line":6}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: 3", "Detected related test input at the changed boundary", "Related tests appear to reach read: z_owner", "Strong oracle found: exact value or pattern assertion"],
+      "missing": [],
+      "assertion_texts": {
+        "5": "let _ = t.read(1);",
+        "6": "assert_eq!(h::FLAG.read(1), 4);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "a = 1",
+            "context": "function_argument"
+          },
+          {
+            "line": 5,
+            "value": "a == 1",
+            "context": "function_argument",
+            "provenance": "let _ = t.read(1); | exact input a = 1; literal operand 1 = 1"
+          },
+          {
+            "line": 6,
+            "value": "4",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 6,
+            "value": "h::FLAG",
+            "context": "constant"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "a = 1",
+          "context": "function_argument"
+        },
+        {
+          "line": 5,
+          "value": "a == 1",
+          "context": "function_argument",
+          "provenance": "let _ = t.read(1); | exact input a = 1; literal operand 1 = 1"
+        },
+        {
+          "line": 6,
+          "value": "4",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 6,
+          "value": "h::FLAG",
+          "context": "constant"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "z_owner",
+          "file": "tests/z.rs",
+          "line": 3,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(h::FLAG.read(1), 4);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

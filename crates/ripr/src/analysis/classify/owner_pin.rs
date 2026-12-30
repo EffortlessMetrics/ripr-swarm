@@ -710,7 +710,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
         SyncMemo<BTreeMap<InherentResolveKey, bool>>,
     /// #20766: other-type inherent method candidates keyed by self type name.
     pub(in crate::analysis) inherent_candidates_by_type:
-        SyncMemo<BTreeMap<(String, String), std::collections::BTreeMap<String, usize>>>,
+        SyncMemo<BTreeMap<(String, String), Arc<MethodPositions>>>,
+    /// Uniqueness includes every impl, even those ineligible as candidates.
+    pub(super) method_type_counts: SyncMemo<BTreeMap<String, Arc<MethodTypeCounts>>>,
     /// #15277: the Deref wrapper reading's workspace verdict, computed once
     /// per run (see `deref_receiver`).
     deref_workspace: OnceLock<Option<deref_receiver::DerefWorkspace>>,
@@ -751,9 +753,18 @@ type BareCallKey = (PathBuf, usize, String, PathBuf, usize);
 /// RIPR-SPEC-0225 decision 9: a field-integer key: owner file, owner name,
 /// record type name, field name.
 type FieldIntegerKey = (PathBuf, String, String, String);
-type TestReceiverNamedKey = (PathBuf, usize, String, PathBuf, usize, String);
-type OtherReceiverBindKey = (String, PathBuf, usize, usize, String);
-type InherentResolveKey = (String, PathBuf, usize, usize, String);
+type MethodPositions = BTreeMap<String, usize>;
+type MethodTypeCounts = BTreeMap<String, usize>;
+type ReceiverTestKey = ((usize, usize, u64), usize);
+type TestReceiverNamedKey = (ReceiverTestKey, String, PathBuf, usize, String);
+type OtherReceiverBindKey = (String, ReceiverTestKey, usize, String);
+type InherentResolveKey = (String, ReceiverTestKey, usize, String);
+
+/// Distinct tests can share their file, line and assertion text. Only
+/// memoize indexed occurrences. A derived view must be read afresh.
+pub(super) fn receiver_test_key(index: &RustIndex, test: &TestSummary) -> Option<ReceiverTestKey> {
+    Some((index.storage_identity(), index.test_slot(test)?))
+}
 
 /// #6974: run-scoped answers for [`OwnerReturnPin::path_reaches_owner`].
 #[derive(Clone, Debug, Default)]
@@ -23136,29 +23147,20 @@ fn binds_outside_let(masked: &str, name: &str) -> bool {
 
 /// A path whose last segment is a unit struct value, such as `p::S5` in an
 /// integration test where `p` names the library crate.
-fn qualified_unit_struct_path(path: &str, index: &RustIndex) -> Option<String> {
-    let path = path.trim();
-    let segments: Vec<&str> = path
-        .split("::")
-        .filter(|segment| !segment.is_empty())
-        .collect();
-    // Only `crate::Unit` or `p::Unit` unit-struct values; longer paths such as
-    // `chan::Mode::Flag` name enum variants and must not collapse to `Flag`.
-    if segments.len() != 2 {
+fn qualified_unit_struct_path(path: &str, test: &TestSummary, index: &RustIndex) -> Option<String> {
+    // Keep a leading `::`. A local module can shadow `p` in `p::Unit`, but
+    // not in `::p::Unit` from the extern prelude. Longer paths may name
+    // variants such as `chan::Mode::Flag`, never the unit value `Flag`.
+    let (root, type_name) = path.trim().rsplit_once("::")?;
+    let (root, type_name) = (root.trim(), type_name.trim());
+    let krate = root.strip_prefix("::").unwrap_or(root);
+    if !type_name.starts_with(|ch: char| ch.is_ascii_uppercase())
+        || !(matches!(root, "self" | "crate" | "super") || index.package_names.contains(krate))
+    {
         return None;
     }
-    let type_name = segments.last()?.trim();
-    if !type_name.starts_with(|character: char| character.is_ascii_uppercase()) {
-        return None;
-    }
-    if workspace_type_name_count(type_name, index) != 1 {
-        return None;
-    }
-    let root = segments.first()?.trim();
-    if matches!(root, "self" | "crate" | "super") || index.package_names.contains(root) {
-        return Some(type_name.to_string());
-    }
-    None
+    factory_receiver::test_path_names_unit_struct(root, type_name, test, index)
+        .then(|| type_name.to_string())
 }
 
 /// The type of one `let <receiver> ...;` binding: its annotation, or a
@@ -23229,7 +23231,7 @@ fn binding_type(
             owner,
         );
     }
-    if let Some(type_name) = qualified_unit_struct_path(initializer, index) {
+    if !unwrapped && let Some(type_name) = qualified_unit_struct_path(initializer, test, index) {
         return named_or_slice(&type_name, test, test_source, index, imports_foreign, owner);
     }
     // #20447: `semver::Version::parse(..)` names the type by its library.
@@ -24180,11 +24182,13 @@ pub(in crate::analysis) fn test_receiver_named_type(
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
 ) -> Option<String> {
-    let receiver = receiver.trim().to_string();
+    let Some(test_key) = receiver_test_key(index, test) else {
+        return test_receiver_named_type_uncached(test, receiver, owner, index, syntax);
+    };
+    let receiver = receiver.trim();
     let key = (
-        test.file.clone(),
-        test.start_line,
-        receiver.clone(),
+        test_key,
+        receiver.to_string(),
         owner.file.to_path_buf(),
         owner.start_line,
         owner.name.to_string(),
@@ -24192,7 +24196,7 @@ pub(in crate::analysis) fn test_receiver_named_type(
     if let Some(known) = syntax.test_receiver_named_types.borrow().get(&key) {
         return known.clone();
     }
-    let value = test_receiver_named_type_uncached(test, &receiver, owner, index, syntax);
+    let value = test_receiver_named_type_uncached(test, receiver, owner, index, syntax);
     syntax
         .test_receiver_named_types
         .borrow_mut()
