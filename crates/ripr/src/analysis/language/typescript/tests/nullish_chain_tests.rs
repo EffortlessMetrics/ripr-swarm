@@ -298,7 +298,7 @@ fn member_only_pin_keeps_the_ladder_result() -> Result<(), String> {
 }
 
 #[test]
-fn or_chain_keeps_the_ladder_result() -> Result<(), String> {
+fn or_chain_is_read_by_running_both_versions() -> Result<(), String> {
     let line = "  return person?.nick || person?.nick || \"anonymous\";";
     let owner = format!("export function displayName(person) {{\n{line}\n}}\n");
     let finding = finding_for(
@@ -308,7 +308,7 @@ fn or_chain_keeps_the_ladder_result() -> Result<(), String> {
         "  return person?.nick || person?.name || \"anonymous\";",
         UNREACHED,
     )?;
-    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
 
@@ -772,10 +772,10 @@ fn omitted_option_owner_shapes_that_may_skip_the_default_stay_weak() -> Result<(
             "owner-shadowed",
             "export function slugify(text: string, options: Opts = {}): string {\n  const lowercase = options.lowercase ?? true;\n  const f = () => {\n    const lowercase = 5;\n    return lowercase;\n  };\n  return \"hello-world\";\n}\n",
         ),
-        // An earlier return can skip the read.
+        // An earlier return skips the read.
         (
             "owner-early-return",
-            "export function slugify(text: string, options: Opts = {}): string {\n  const lowercase = options.lowercase ?? true;\n  if (!text) return \"hello-world\";\n  return lowercase ? \"hello-world\" : \"b\";\n}\n",
+            "export function slugify(text: string, options: Opts = {}): string {\n  const lowercase = options.lowercase ?? true;\n  if (text) return \"hello-world\";\n  return lowercase ? \"hello-world\" : \"b\";\n}\n",
         ),
         // A `var` declaration is not read.
         (

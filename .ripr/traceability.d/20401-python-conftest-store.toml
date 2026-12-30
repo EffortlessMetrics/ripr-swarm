@@ -1,0 +1,19 @@
+# RIPR-SPEC-0238: an attribute store in a conftest the owner cannot reach (#20401).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::an_attribute_store_the_owner_cannot_reach_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::an_attribute_store_the_owner_may_reach_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::the_limit_names_the_conftest_line_that_stores",
+]
+fixtures = [
+  "fixtures/python_conftest_store_out_of_reach_control",
+  "fixtures/python_conftest_store_replaces_callee",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_conftest_store_out_of_reach_control",
+  "fixtures/python_conftest_store_replaces_callee",
+]

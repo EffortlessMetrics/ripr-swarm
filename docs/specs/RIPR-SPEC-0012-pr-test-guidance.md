@@ -186,6 +186,16 @@ Baseline diff treats a nonzero `budget_stopped_seams` like
 `unevaluated_seams`: absence is not resolution. A caller abort or deadline
 during the stage still ends the attempt.
 
+The guidance lists at most ten seams. `analysis_scope.cap_omitted_seams`
+counts the ranked seams the cap dropped, and
+`cap_omitted_seams_may_include_changed_lines` says whether one of them may be
+a seam that would be placed on a changed line: its own line changed, or
+another line of its function did. `false` is a guarantee; `true` is
+conservative. The gate judges only the listed seams, so it treats a
+nonzero or malformed count as a warning, unless that statement is `false`, and
+`calibrated-gate` blocks on it (#21204). In the other modes the dropped seams
+are still unjudged: the warning is a disclosure, not a decision about them.
+
 The diff is the committed `--base`/`--head` range, but owners, tests and
 evidence are read from the files on disk. After diff discovery the command
 compares the tracked files under `--root` with the resolved `head_sha`

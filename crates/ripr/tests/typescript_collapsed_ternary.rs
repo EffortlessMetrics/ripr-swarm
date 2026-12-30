@@ -351,8 +351,7 @@ fn a_one_line_owner_with_an_optional_parameter_still_reads_the_collapse() -> Res
             ("arrow-passes-proto", passes_proto, "exposed"),
         ],
     )?;
-    // The returned expression of a one-line braced body is not read, so
-    // even a call that enters the removed arm is not credited there.
+    // A one-line body with braces reads as the arrow does (#22299).
     assert_rows(
         "parse",
         "export function parse(input: string, proto?: string): string { return input; }\n",
@@ -362,7 +361,7 @@ fn a_one_line_owner_with_an_optional_parameter_still_reads_the_collapse() -> Res
         ),
         &[
             ("function", never_passes_proto, "weakly_exposed"),
-            ("function-passes-proto", passes_proto, "weakly_exposed"),
+            ("function-passes-proto", passes_proto, "exposed"),
         ],
     )
 }
