@@ -324,7 +324,16 @@ fn a_trybuild_pass_file_keeps_its_repo_credit() -> Result<(), String> {
 fn a_file_no_trybuild_runner_selects_gets_no_repo_credit() -> Result<(), String> {
     let no_runner = "#[test]\nfn ui() {}\n";
     let other_glob = RUNNER.replace("pass_*", "other_*");
-    for runner in [no_runner, other_glob.as_str()] {
+    let ignored = RUNNER.replace("#[test]", "#[test]\n#[ignore]");
+    let compiled_out = RUNNER.replace("#[test]", "#[cfg(any())]\n#[test]");
+    let module_out = format!("#[cfg(any())]\nmod off {{\n{RUNNER}}}\n");
+    for runner in [
+        no_runner,
+        other_glob.as_str(),
+        ignored.as_str(),
+        compiled_out.as_str(),
+        module_out.as_str(),
+    ] {
         let fixture = trybuild_crate(runner, "")?;
         assert_eq!(credit_of(&fixture, PASS_FILE)?, (0, 0), "{runner}");
     }
@@ -347,7 +356,29 @@ fn a_pass_file_of_a_switched_off_runner_gets_no_repo_credit() -> Result<(), Stri
     assert_rerun_refuses(&fixture, PASS_FILE)
 }
 
+/// A pass file that a compiled target also loads as a module keeps its own
+/// `#[test]` when the runner is switched off, so a rerun does not refuse it.
+#[test]
+fn a_compiled_pass_file_with_its_own_test_is_not_refused() -> Result<(), String> {
+    let fixture = trybuild_crate(RUNNER, "[[test]]\nname = \"ui\"\ntest = false\n")?;
+    fixture.write(
+        PASS_FILE,
+        "fn main() {}\n\n#[test]\nfn discount_at_boundary() {\n    assert_eq!(p::discount(100), 90);\n}\n",
+    )?;
+    fixture.write(
+        "tests/loader.rs",
+        "#[path = \"ui/pass_a.rs\"]\nmod pass_a;\n",
+    )?;
+    let report = fixture.rerun(PASS_FILE)?;
+    assert_eq!(report["selector"]["selected_test_count"], 1, "{report}");
+    let message = report["limitation"]["message"].as_str().unwrap_or("");
+    assert!(!message.contains("does not run"), "{report}");
+    Ok(())
+}
+
 const HARNESS_FILE: &str = "tests/gate/main.rs";
+
+const FLAT_HARNESS_FILE: &str = "tests/gate.rs";
 
 const HARNESS_CONFIG: &str = "[[analysis.test_harnesses]]
 registration_id = \"gate\"
@@ -360,15 +391,19 @@ marker = \"libtest_mimic\"
 /// A directory-style `harness = false` target whose trials assert on
 /// `discount`, registered in `ripr.toml` when `registered`.
 fn harness_crate(registered: bool) -> Result<Crate, String> {
+    harness_crate_at(HARNESS_FILE, registered)
+}
+
+fn harness_crate_at(file: &str, registered: bool) -> Result<Crate, String> {
     let fixture = Crate::new("")?;
     fixture.write(
         "Cargo.toml",
         &format!(
-            "{MANIFEST}[dev-dependencies]\nlibtest-mimic = \"0.8\"\n[[test]]\nname = \"gate\"\npath = \"{HARNESS_FILE}\"\nharness = false\n"
+            "{MANIFEST}[dev-dependencies]\nlibtest-mimic = \"0.8\"\n[[test]]\nname = \"gate\"\npath = \"{file}\"\nharness = false\n"
         ),
     )?;
     fixture.write(
-        HARNESS_FILE,
+        file,
         "use libtest_mimic::{Arguments, Trial};
 
 fn main() {
@@ -386,7 +421,7 @@ fn never_run_without_libtest() {}
 ",
     )?;
     if registered {
-        fixture.write("ripr.toml", HARNESS_CONFIG)?;
+        fixture.write("ripr.toml", &HARNESS_CONFIG.replace(HARNESS_FILE, file))?;
     }
     Ok(fixture)
 }
@@ -426,4 +461,87 @@ fn an_unregistered_directory_harness_gets_no_repo_credit() -> Result<(), String>
     let fixture = harness_crate(false)?;
     assert_eq!(harness_gripped(&fixture)?, 0);
     assert_rerun_refuses(&fixture, HARNESS_FILE)
+}
+
+/// Commits the fixture, moves the boundary (`>=` to `>`) in a second commit,
+/// and returns each `check --base HEAD~1` finding's class and whether it
+/// relates the trial.
+fn boundary_change_findings(fixture: &Crate) -> Result<Vec<(String, bool)>, String> {
+    let git = |args: &[&str]| -> Result<(), String> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&fixture.0)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        Ok(())
+    };
+    git(&["init", "-q"])?;
+    git(&["add", "-A"])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    fixture.write("src/lib.rs", &LIB.replace(">= 100", "> 100"))?;
+    git(&["commit", "-q", "-a", "-m", "change"])?;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--base", "HEAD~1", "--json", "--root"])
+        .arg(&fixture.0)
+        .env("RIPR_CACHE_DIR", fixture.0.join("target/ripr-cache"))
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("no findings: {report}"))?;
+    findings
+        .iter()
+        .map(|finding| {
+            let class = finding["classification"]
+                .as_str()
+                .ok_or_else(|| format!("no classification: {finding}"))?;
+            let related = finding["related_tests"].as_array().is_some_and(|tests| {
+                tests
+                    .iter()
+                    .any(|test| test["name"] == "discount_at_boundary")
+            });
+            Ok((class.to_string(), related))
+        })
+        .collect()
+}
+
+#[test]
+fn a_diff_reads_a_registered_directory_harness_like_the_flat_form() -> Result<(), String> {
+    for file in [HARNESS_FILE, FLAT_HARNESS_FILE] {
+        let findings = boundary_change_findings(&harness_crate_at(file, true)?)?;
+        assert!(!findings.is_empty(), "{file}");
+        assert!(
+            findings
+                .iter()
+                .all(|(class, related)| class == "static_unknown" && *related),
+            "{file}: {findings:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_diff_gives_an_unregistered_directory_harness_no_credit() -> Result<(), String> {
+    let findings = boundary_change_findings(&harness_crate(false)?)?;
+    assert!(!findings.is_empty());
+    assert!(
+        findings
+            .iter()
+            .all(|(class, related)| class == "no_static_path" && !related),
+        "{findings:?}"
+    );
+    Ok(())
 }

@@ -251,12 +251,21 @@ pass file registered as trybuild evidence (#6646) is loaded by no target, but
 its `main` runs when a runner that selects it does: that registered test
 follows the runner, and is dropped in a repo scan when the walk leaves every
 such runner out. Any other test in the pass file is read as before. A
+runner function that is `#[ignore]`d, or compiled out of every test build by a
+`cfg` on it or on an enclosing inline module (`cfg(any())`), selects nothing,
+on a diff too. A
 `tests/<name>/main.rs` root that a `custom_harness` registration names, with
 Cargo metadata confirming `harness = false`, keeps its own tests as
 `tests/<name>.rs` does; the files it loads as modules do not. This second rule
-is part of the shared walk, so a diff check follows it too.
+is part of the shared walk, so a diff check now reads a registered
+directory-root harness the way it reads the flat form: the registered trial is
+related, and the finding stays `static_unknown` when ripr cannot identify the
+test function uniquely. An unregistered one stays `no_static_path`.
 
-Known limits. ripr does not run build scripts, so it does not read module
+Known limits. Beyond the two forms above, ripr does not decide whether a
+trybuild runner's `pass` call runs: a receiver rebound to another value, an
+early return, a runtime condition, a feature-gated function or a file-level
+`#![cfg(...)]` still registers the pass file. ripr does not run build scripts, so it does not read module
 declarations that `build.rs` generates and a dynamic `include!`
 (`concat!(env!("OUT_DIR"), ...)`) pulls in; that include leaves the walk
 incomplete and the credit is kept. The target-key readings need `cargo
@@ -696,8 +705,10 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   same file declared by `src/tests/mod.rs` keeps its relation.
 - Repo scan exceptions (#6979): a `tests/ui/` pass file a running trybuild
   runner selects keeps its relation, while one that no runner selects, or whose
-  runner is `test = false`, does not; a registered directory-style
-  `harness = false` root keeps its grip, and the unregistered one does not.
+  runner is `test = false`, `#[ignore]`d or compiled out, does not; a
+  registered directory-style `harness = false` root keeps its grip, and the
+  unregistered one does not. On a diff the registered root relates its trial
+  and reads `static_unknown` as the flat form does.
 - Shadowed integration tests (#19189): `tests/gate.rs` and
   `tests/gate/main.rs` beside an explicit `[[test]] name = "gate" path =
   "checks/gate.rs"` (also under an explicit `autotests = true`) are not

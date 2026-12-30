@@ -33,7 +33,8 @@
 use super::FunctionSourceRole;
 use super::invisible_owners::InvisibleOwners;
 use super::model::{
-    ModuleDeclarationFact, ModulePathTarget, ResolvedIncludeParent, RustIndex, SourceRoleProvenance,
+    ModuleDeclarationFact, ModulePathTarget, ResolvedIncludeParent, RustIndex,
+    SourceRoleProvenance, TestFact,
 };
 use super::stray_files;
 use super::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
@@ -239,30 +240,32 @@ pub(in crate::analysis) fn withhold_unrun_tests(
             .get(file)
             .map(|runners| runners.iter().any(|runner| !unreached.contains(runner)))
     };
+    let is_unrun = |test: &TestFact| match live_runner(&test.file) {
+        Some(live) if test.name == super::trybuild_pass::SYNTHETIC_PASS_TEST_NAME => !live,
+        _ => unreached.contains(&test.file),
+    };
     let keep = keep.map(crate::analysis::workspace::normalize_path);
     let is_kept = |file: &Path| Some(crate::analysis::workspace::normalize_path(file)) == keep;
-    let refused =
-        index
-            .files
-            .keys()
-            .find(|file| is_kept(file))
-            .is_some_and(|file| match live_runner(file) {
-                Some(live) => !live,
-                None => unreached.contains(file),
-            });
+    // A pass file can also be a compiled module with tests of its own, which
+    // survive a dead runner, so ask each of the file's tests.
+    let refused = index
+        .files
+        .iter()
+        .find(|(file, _)| is_kept(file))
+        .is_some_and(|(_, facts)| {
+            !facts.tests.is_empty()
+                && facts
+                    .tests
+                    .iter()
+                    .all(|&id| is_unrun(&index.test_facts[id]))
+        });
     let dropped = index
         .test_order
         .iter()
         .copied()
         .filter(|&id| {
             let test = &index.test_facts[id];
-            if refused && is_kept(&test.file) {
-                return false;
-            }
-            match live_runner(&test.file) {
-                Some(live) if test.name == super::trybuild_pass::SYNTHETIC_PASS_TEST_NAME => !live,
-                _ => unreached.contains(&test.file),
-            }
+            !(refused && is_kept(&test.file)) && is_unrun(test)
         })
         .collect::<BTreeSet<_>>();
     if !dropped.is_empty() {
