@@ -1068,6 +1068,43 @@ fn recording_git(bin: &Path) -> TestResult {
     )
 }
 
+/// A checkout made with `actions/checkout` `path:` is not the workspace, so
+/// both steps that touch the repository run in the `working-directory` input
+/// (#20398). The tests here run the blocks inside the clone, which is where
+/// the input puts them; the step keys themselves are pinned as text.
+#[test]
+fn the_repository_steps_run_in_the_working_directory_input() -> TestResult {
+    assert!(
+        ACTION.contains(
+            "  working-directory:\n    description: >-\n      Directory of the repository to check"
+        ),
+        "the input is declared"
+    );
+    for header in [
+        "    - name: Pick the ripr check base\n      id: base\n      if: inputs.install-only != 'true' || inputs.fetch-base == 'true'\n      shell: bash\n",
+        "    - name: Run ripr check\n      id: check\n      if: inputs.install-only != 'true'\n      shell: bash\n",
+    ] {
+        let start = ACTION.find(header).ok_or("step header")?;
+        let rest = &ACTION[start + header.len()..];
+        let run = rest.find("      run: |").ok_or("run block")?;
+        assert!(
+            rest[..run].contains("      working-directory: ${{ inputs.working-directory }}\n"),
+            "{header}"
+        );
+    }
+    let input = ACTION
+        .find("  working-directory:\n")
+        .map(|start| &ACTION[start..])
+        .ok_or("input")?;
+    let end = input.find("\n\n").ok_or("input end")?;
+    assert!(
+        input[..end].ends_with("    required: false\n    default: '.'"),
+        "the default is the workspace: {}",
+        &input[..end]
+    );
+    Ok(())
+}
+
 /// The base step alone, as `install-only` with `fetch-base` runs it.
 fn fetch_base_step(work: &Path, bin: &Path, env: &[(&str, &str)]) -> TestResult<Run> {
     let mut step_env = vec![

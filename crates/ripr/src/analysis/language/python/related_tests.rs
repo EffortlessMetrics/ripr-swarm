@@ -203,11 +203,11 @@ impl PythonRelationKind {
 pub(super) struct PythonRelatedCandidate<'a> {
     pub(super) test: &'a PythonTest,
     pub(super) relation: PythonRelationKind,
-    /// The test calls this same-module forwarder of the owner instead of the
+    /// The test calls this pure forwarder of the owner instead of the
     /// owner (`parse` in `def parse(s): return to_int(s)`), and its calls are
     /// read as owner calls (`caller_rows.rs`, #19203). `None` for every
     /// ordinary relation.
-    pub(super) forwarder: Option<&'a str>,
+    pub(super) forwarder: Option<super::forwarder_rows::PythonForwarder<'a>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1798,6 +1798,82 @@ pub(super) fn cross_module_callers_exceed_cap(owner: &PythonOwner, owners: &[Pyt
     cross_module_callers(owner, owners).len() > MAX_CROSS_MODULE_CALLERS
 }
 
+/// Whether a test in a file `is_read_file` does not name may reach the owner
+/// unseen (#21846): it binds the owner, a name of its module that `may_reach`
+/// it, or the whole module (`getattr(m, "check")`), or imports a module that
+/// imports the owner's module, directly or through further modules. A method,
+/// a lambda, a table or a constant there may call the owner with an input no
+/// direct test call shows (`Service().run(5)` calling `check(0, 5)`). The
+/// caller walks above follow functions only.
+pub(super) fn unread_test_may_reach_owner(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &[PythonTest],
+    may_reach: impl Fn(&str) -> bool,
+    is_read_file: impl Fn(&Path) -> bool,
+) -> bool {
+    let unread: Vec<&PythonTest> = all_tests
+        .iter()
+        .filter(|test| !is_read_file(&test.file))
+        .collect();
+    if unread.is_empty() {
+        return false;
+    }
+    // `import m`, `from pkg import m`.
+    let binds_module = |import: &PythonImport, modules: &[String]| {
+        if import.source_module.is_empty() {
+            modules.contains(&import.imported)
+        } else {
+            modules.contains(&format!("{}.{}", import.source_module, import.imported))
+        }
+    };
+    let imports_from = |imports: &[PythonImport], file: &Path, target: &PythonOwner| {
+        let modules = owner_import_modules_for(target, file);
+        imports.iter().any(|import| {
+            modules.contains(&import.source_module)
+                || binds_module(import, &modules)
+                || (import.imported == target.name
+                    && target.reexport_modules.contains(&import.source_module))
+        })
+    };
+    // `from m import *` binds the owner and all else the module defines (#21863).
+    if unread.iter().any(|test| {
+        let modules = owner_import_modules_for(owner, &test.file);
+        test.imports.iter().any(|import| {
+            let source = &import.source_module;
+            binds_module(import, &modules)
+                || (may_reach(&import.imported) && modules.contains(source))
+                || (import.imported == "*"
+                    && (modules.contains(source) || owner.reexport_modules.contains(source)))
+        })
+    }) {
+        return true;
+    }
+    // One owner of each file stands for its module; every owner of a file
+    // carries the file's imports.
+    let mut files = HashSet::from([owner.file.as_path()]);
+    let mut remaining: Vec<&PythonOwner> = owners
+        .iter()
+        .filter(|other| files.insert(other.file.as_path()))
+        .collect();
+    let mut frontier = vec![owner];
+    while let Some(target) = frontier.pop() {
+        let (importers, others): (Vec<_>, Vec<_>) = remaining
+            .into_iter()
+            .partition(|other| imports_from(&other.imports, &other.file, target));
+        remaining = others;
+        if importers.iter().any(|importer| {
+            unread
+                .iter()
+                .any(|test| imports_from(&test.imports, &test.file, importer))
+        }) {
+            return true;
+        }
+        frontier.extend(importers);
+    }
+    false
+}
+
 fn same_package_factory_callees_for_dunder(
     test: &PythonTest,
     caller: &PythonOwner,
@@ -2854,12 +2930,19 @@ pub(super) fn fixture_owner_call(test: &PythonTest, owner: &PythonOwner) -> bool
             return false;
         }
         let mut view = test.clone();
+        // A conftest resolves class names in its own module, even when a
+        // class of the same name in the test file is an inert double.
+        if test.file != def.file {
+            view.module_classes = Default::default();
+        }
         view.file = def.file.clone();
         view.body_text = def.body_text.clone();
         view.imports = def.imports.clone();
         view.assertions.clear();
         view.fixtures.clear();
         view.fixture_defs.clear();
+        // The test module's clients are not the fixture module's names.
+        view.constant_rebinding.module_route_clients = Default::default();
         related_test_relation(&view, owner).is_some_and(PythonRelationKind::uses_oracle)
     })
 }
@@ -5271,6 +5354,30 @@ fn client_app_source(
         }
         return Some((app, test.imports.clone(), test.file.clone()));
     }
+    // A module-level client (#20397). The module read already refused every
+    // shadow and rebinding of its name and application, and every dynamic
+    // namespace writer.
+    let bindings = &test.constant_rebinding;
+    if let Some(client) = bindings
+        .module_route_clients
+        .iter()
+        .find(|client| client.name == receiver)
+    {
+        let app = client.application.spelled_name();
+        // Another workspace file can assign onto this test's module.
+        // A file that imports it holds the very client object the test uses.
+        if bindings.assigns_attribute(&client.name)
+            || bindings.assigns_attribute(app)
+            || bindings.imported_by_another_file()
+        {
+            return None;
+        }
+        return Some((
+            client.application.clone(),
+            test.imports.clone(),
+            test.file.clone(),
+        ));
+    }
     // A fixture parameter: the client alias leads back to it, nothing in the
     // body rebinds it, and a class-level fixture override (which is not
     // recorded) cannot apply because the test is a module-level function.
@@ -6168,7 +6275,9 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
 /// `client.get("/")`), and there is at least one such call (#17644). Such a
 /// call dispatches to the test class's method, never to a same-named owner
 /// method, so it does not relate the test to the owner. Any other receiver,
-/// including an unresolved one, keeps the call.
+/// including an unresolved one, keeps the call, as does a class name the test
+/// binds itself in any form (a parameter, `FakeClient, _ = ...`, a `match`
+/// capture).
 pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method: &str) -> bool {
     let classes: Vec<&super::local_receivers::TestModuleClass> = test
         .module_classes
@@ -6179,10 +6288,19 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
         return false;
     }
     let body = test.body_text.as_str();
+    let needle = format!(".{method}(");
+    if !body.contains(&needle) {
+        return false;
+    }
+    let Some((parameters, statements)) = super::sink_alignment::parse_test_function_scope(body)
+    else {
+        return false;
+    };
     let is_test_class = |name: &str| {
         classes.iter().any(|class| class.name == name)
-            && !keyword_or_operator_binds_text(body, name, true)
-            && assignment_count(body, name) == 0
+            && !test_binds_local(test, name)
+            && !parameters.iter().any(|parameter| parameter == name)
+            && !super::module_callees::own_scope_binds(&statements, name)
     };
     let local_instance = |receiver: &str| {
         assignment_count(body, receiver) == 1
@@ -6195,12 +6313,12 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
                             python_callee_start_has_boundary(body, *idx)
                                 && !line_prefix_looks_like_comment_or_string(body, *idx)
                         })
-                        .any(|(idx, _)| {
+                        .any(|(idx, construct)| {
                             binding_target_for_construction(body, idx).as_deref() == Some(receiver)
+                                && construction_is_whole_value(body, idx, construct)
                         })
             })
     };
-    let needle = format!(".{method}(");
     let mut saw_call = false;
     for (dot, _) in body.match_indices(&needle) {
         if line_prefix_looks_like_comment_or_string(body, dot) {
@@ -6209,7 +6327,10 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
         saw_call = true;
         let before = body[..dot].trim_end();
         let foreign = if before.ends_with(')') {
-            inline_construct_callee(before).is_some_and(is_test_class)
+            // A parenthesis inside a string argument
+            // (`make_view("FakeClient(")`) opens no call.
+            let code = super::route_client::blank_strings_and_comments(before);
+            inline_construct_callee(code.trim_end()).is_some_and(is_test_class)
         } else {
             let start = before
                 .rfind(|ch: char| !is_python_identifier_char(ch))
