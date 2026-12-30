@@ -2390,9 +2390,12 @@ fn github_annotation_inlines_not_credited_reason() {
     let commands = finding_annotation_commands(&rendered);
     assert_eq!(commands.len(), 1, "{rendered}");
     let annotation = commands[0];
-    let segments: Vec<&str> = annotation.split("::").collect();
-    assert!(segments.len() >= 3, "{annotation}");
-    let data = segments[2];
+    // Workflow commands use `::` only around the property block; the message
+    // may contain Rust paths such as `std::env::var` (#22197).
+    let rest = annotation.strip_prefix("::").unwrap_or(annotation);
+    let (_, data) = rest
+        .split_once("::")
+        .unwrap_or_else(|| panic!("missing annotation message delimiter: {annotation}"));
     assert!(data.contains("SKIP_FEES"), "{annotation}");
     assert!(
         !data.contains("\"not credited\" note says why"),
