@@ -95,11 +95,13 @@ pub(crate) fn fixture_crate_dir(path: &Path) -> Option<String> {
 /// Reads a manifest as a table. Missing, non-regular, oversized or unparseable
 /// manifests answer `None`: the disclosure only ever under-names.
 fn read_manifest(path: &Path) -> Option<toml::Table> {
-    let metadata = std::fs::metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
-        return None;
+    if crate::analysis::committed_source::committed_bytes_at(path).is_none() {
+        let metadata = std::fs::metadata(path).ok()?;
+        if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
+            return None;
+        }
     }
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = crate::analysis::committed_source::read_text_at(path).ok()?;
     text.parse::<toml::Table>().ok()
 }
 

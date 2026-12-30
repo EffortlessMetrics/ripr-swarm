@@ -2,27 +2,82 @@
 //! Which calls certainly run the changed `throw` (#22006).
 
 use super::ChangedThrow;
-use std::path::Path;
+use crate::analysis::diff::ChangedLine;
+use crate::analysis::language::typescript::tests_extract::extract_tests;
+use crate::analysis::language::typescript::{
+    OwnerKind, TypeScriptImport, TypeScriptMethodKind, TypeScriptOwner, TypeScriptScopeBinding,
+    TypeScriptTest,
+};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 /// Whether `call` runs the one line of `source` that holds `TypeError`.
 fn runs(source: &str, call: &str) -> bool {
-    runs_from(source, call, "import { area } from './area';\n")
+    runs_from(
+        source,
+        call,
+        "import { area } from './area';\n",
+        &[TypeScriptImport {
+            source: "./area".to_string(),
+            imported: Some("area".to_string()),
+            local: "area".to_string(),
+            namespace: false,
+        }],
+    )
 }
 
-fn runs_from(source: &str, call: &str, test: &str) -> bool {
+fn area_owner() -> TypeScriptOwner {
+    TypeScriptOwner {
+        name: "area".into(),
+        file: PathBuf::from("src/area.ts"),
+        start_line: 1,
+        end_line: 20,
+        owner_kind: OwnerKind::Function,
+        class_name: None,
+        decorated: false,
+        exported_as_default: false,
+        class_default_export: false,
+        default_object_keys: Vec::new(),
+        default_object_unsafe_siblings: Vec::new(),
+        commonjs_default_export: false,
+        commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
+        constructor_callback: false,
+        module_entries: Vec::new(),
+        arity: None,
+        params: Vec::new(),
+        source_text: None,
+        imports: Default::default(),
+        method_kind: TypeScriptMethodKind::Ordinary,
+    }
+}
+
+/// A test read by the adapter, so a field added to `TypeScriptTest` needs no
+/// edit here.
+fn minimal_test(imports: &[TypeScriptImport]) -> TypeScriptTest {
+    let source = "import { test } from 'vitest';\ntest('t', () => {});\n";
+    let mut tests = extract_tests(Path::new("test/area.test.ts"), source);
+    assert_eq!(tests.len(), 1, "the source holds one test");
+    let mut test = tests.remove(0);
+    test.imports_in_file = imports.to_vec().into();
+    test
+}
+
+fn runs_from(source: &str, call: &str, test_source: &str, imports: &[TypeScriptImport]) -> bool {
     let line = source
         .lines()
         .position(|line| line.contains("TypeError"))
         .map_or(0, |at| at + 1);
+    let test = minimal_test(imports);
+    let owner = area_owner();
     ChangedThrow {
-        owner: "area",
-        file: Path::new("src/area.ts"),
+        owner: &owner,
         source,
         line,
         class: "TypeError",
         old_class: "RangeError",
     }
-    .runs_in(call, Path::new("test/area.test.ts"), test)
+    .runs_in(call, &test, test_source)
 }
 
 /// `area(w, h)` that throws under `condition`.
@@ -135,7 +190,17 @@ fn the_function_must_be_the_module_s_own() {
 fn the_class_must_be_the_built_in_one_in_both_files() {
     let source = guarded("w < 0");
     let import = "import { TypeError } from './errors';\n";
-    assert!(!runs_from(&source, "() => area(-1)", import));
+    assert!(!runs_from(
+        &source,
+        "() => area(-1)",
+        import,
+        &[TypeScriptImport {
+            source: "./area".to_string(),
+            imported: Some("area".to_string()),
+            local: "area".to_string(),
+            namespace: false,
+        }],
+    ));
     let line = source.lines().position(|line| line.contains("TypeError"));
     assert_eq!(line, Some(2));
     let owner = format!("{source}{import}");
@@ -189,4 +254,94 @@ fn another_throw_of_the_function_is_not_the_changed_one() {
     );
     assert!(!runs(&source, "() => area(-1)"));
     assert!(runs(&source, "() => area(10)"));
+}
+
+#[test]
+fn an_import_alias_of_the_owner_is_the_callable_name() {
+    let alias = [TypeScriptImport {
+        source: "./area".to_string(),
+        imported: Some("area".to_string()),
+        local: "compute".to_string(),
+        namespace: false,
+    }];
+    let source = guarded("w < 0");
+    assert!(runs_from(
+        &source,
+        "() => compute(-1)",
+        "import { area as compute } from './area';\n",
+        &alias,
+    ));
+    let mut shadowed = minimal_test(&alias);
+    shadowed.scope_bindings = vec![TypeScriptScopeBinding {
+        name: "compute".to_string(),
+        constructed_by: None,
+        namespace_member_of: Vec::new(),
+        file_level: false,
+        parameter_end: None,
+    }]
+    .into();
+    let owner = area_owner();
+    assert!(
+        !ChangedThrow {
+            owner: &owner,
+            source: &source,
+            line: source
+                .lines()
+                .position(|line| line.contains("TypeError"))
+                .map_or(0, |at| at + 1),
+            class: "TypeError",
+            old_class: "RangeError",
+        }
+        .runs_in(
+            "() => compute(-1)",
+            &shadowed,
+            "import { area as compute } from './area';\n",
+        )
+    );
+}
+
+#[test]
+fn a_jsdoc_throws_tag_in_a_removed_line_does_not_block_the_swap() {
+    let removed = [ChangedLine {
+        line: 2,
+        new_side_line: 2,
+        text: " * @throws {RangeError}".to_string(),
+    }];
+    let mut removed_without_code = BTreeSet::new();
+    removed_without_code.insert(2);
+    assert!(super::removed_lines_keep_names(
+        "area",
+        &removed,
+        &removed_without_code,
+    ));
+}
+
+#[test]
+fn a_block_wrapped_callback_still_makes_the_call() {
+    let source = guarded("w < 0");
+    for call in ["() => { area(-1); }", "() => { return area(-1); }"] {
+        assert!(runs(&source, call), "{call}");
+    }
+    for call in [
+        "() => { area(-1); area(0); }",
+        "() => { const x = 1; area(-1); }",
+    ] {
+        assert!(!runs(&source, call), "{call}");
+    }
+}
+
+#[test]
+fn a_one_line_guarded_throw_still_runs_from_the_literal_call() {
+    let source = "export function area(w: number, h: number): number {\n  if (w < 0) throw new TypeError(\"width is below zero\");\n  return w * h;\n}\n";
+    assert!(runs_from(
+        source,
+        "() => area(-1, 2)",
+        "import { area } from './area';\n",
+        &[TypeScriptImport {
+            source: "./area".to_string(),
+            imported: Some("area".to_string()),
+            local: "area".to_string(),
+            namespace: false,
+        }],
+    ));
 }
