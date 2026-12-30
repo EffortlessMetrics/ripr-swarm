@@ -40,8 +40,8 @@ pub(in crate::analysis) struct ChangedRustFiles {
     /// changed, or a new gate, path or comment may sit on one. The text of a
     /// deleted file is not part of the diff read here.
     module_unmounted: bool,
-    /// The files that lose a line. Any may hold a part of an `impl`'s heading.
-    losing_lines: Vec<ChangedFile>,
+    /// Every changed file. One that loses a line may hold a part of an old type.
+    changed: Vec<ChangedFile>,
     /// The methods taking `self` by value that a removed line declares.
     removed_by_value: BTreeSet<(PathBuf, String)>,
 }
@@ -77,11 +77,7 @@ impl ChangedRustFiles {
                     || file.added_lines.iter().any(|line| gates(&line.text))
             }),
             paths: files.iter().map(|file| file.path.clone()).collect(),
-            losing_lines: files
-                .iter()
-                .filter(|file| !file.removed_lines.is_empty())
-                .cloned()
-                .collect(),
+            changed: files.to_vec(),
             removed_by_value: files
                 .iter()
                 .flat_map(|file| file.removed_lines.iter().map(move |line| (file, line)))
@@ -96,12 +92,16 @@ impl ChangedRustFiles {
         }
     }
 
+    pub(in crate::analysis) fn changed(&self) -> &[ChangedFile] {
+        &self.changed
+    }
+
     /// The old text of the files, other than the owner's, that may have given a
     /// type another trait. `None` when a file on disk is not the one in the diff.
     fn old_sources(&self, index: &RustIndex, owner: &FunctionSummary) -> Option<Vec<String>> {
-        self.losing_lines
+        self.changed
             .iter()
-            .filter(|changed| changed.path != owner.file)
+            .filter(|changed| !changed.removed_lines.is_empty() && changed.path != owner.file)
             .filter_map(|changed| Some((index.files().get(&changed.path)?, changed)))
             .map(|(facts, changed)| reconstruct_old_source(&facts.source, changed))
             .collect()

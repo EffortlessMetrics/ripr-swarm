@@ -18,7 +18,8 @@ use ra_ap_syntax::{
 /// with `(`.
 pub(super) const REQUEST_PREFIX: &str = "(unwrapped ";
 
-/// `(Ty, ctor)` when `expression` is `Ty::ctor(..)` followed by exactly one
+/// `(Ty, ctor)`, or `(krate::Ty, ctor)`, when `expression` is `Ty::ctor(..)`
+/// or `krate::Ty::ctor(..)` followed by exactly one
 /// `.unwrap()`, `.expect(..)` or `?`.
 pub(super) fn unwrapped_constructor_call(expression: &ast::Expr) -> Option<(String, String)> {
     let inner = match expression {
@@ -44,14 +45,23 @@ pub(super) fn unwrapped_constructor_call(expression: &ast::Expr) -> Option<(Stri
     let name = path.segment()?;
     let qualifier = path.qualifier()?;
     let ty = qualifier.segment()?;
-    if qualifier.qualifier().is_some()
-        || name.generic_arg_list().is_some()
-        || ty.generic_arg_list().is_some()
-    {
+    let krate = match qualifier.qualifier() {
+        None => None,
+        Some(krate) if krate.qualifier().is_none() => {
+            let segment = krate.segment()?;
+            if krate.syntax().text() != segment.name_ref()?.syntax().text() {
+                return None;
+            }
+            Some(segment.name_ref()?.text().to_string())
+        }
+        Some(_) => return None,
+    };
+    if name.generic_arg_list().is_some() || ty.generic_arg_list().is_some() {
         return None;
     }
+    let ty = ty.name_ref()?.text().to_string();
     Some((
-        ty.name_ref()?.text().to_string(),
+        krate.map_or(ty.clone(), |krate| format!("{krate}::{ty}")),
         name.name_ref()?.text().to_string(),
     ))
 }
