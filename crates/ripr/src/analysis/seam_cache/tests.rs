@@ -2881,6 +2881,55 @@ fn given_a_cache_layer_linked_outside_when_stores_run_then_nothing_is_written_th
     real_store
 }
 
+/// Opening the publication lock creates it, so a link at its name is refused
+/// before the open.
+#[cfg(unix)]
+#[test]
+fn given_a_publication_lock_linked_outside_when_a_store_runs_then_nothing_is_created_there()
+-> Result<(), String> {
+    let root = isolated_dir("lock-link-root");
+    let outside = isolated_dir("lock-link-outside");
+    ignore_remove_dir_all(&root);
+    ignore_remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).map_err(|err| format!("mkdir outside: {err}"))?;
+    let base = cache_base_dir(&root);
+    let cache = RepoSeamFactCache::at_base(
+        &base,
+        ClassifiedCacheFamily::SeamFacts,
+        CACHE_SCHEMA_VERSION,
+    );
+    let key = empty_state().cache_key();
+    let seams = vec![sample_classified()];
+    let store = || {
+        cache.store_classified_seams_with_limit(
+            &key,
+            &seams,
+            None,
+            CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
+        )
+    };
+    let real = store();
+    let lock = cache
+        .sharded_dir
+        .join(key.filename().replace(".json", ".lock"));
+    std::fs::remove_file(&lock).map_err(|err| format!("the store must take its lock: {err}"))?;
+    let target = outside.join("created");
+    std::os::unix::fs::symlink(&target, &lock).map_err(|err| format!("symlink: {err}"))?;
+    let linked = store();
+    let created = target.exists();
+    ignore_remove_dir_all(&root);
+    ignore_remove_dir_all(&outside);
+    real?;
+    assert!(
+        linked
+            .as_ref()
+            .is_err_and(|err| err.contains("cannot be resolved")),
+        "{linked:?}"
+    );
+    assert!(!created, "the store created a file through the link");
+    Ok(())
+}
+
 #[test]
 fn given_cache_entries_tracked_by_git_when_classified_load_runs_then_none_is_admitted()
 -> Result<(), String> {
@@ -2970,6 +3019,36 @@ fn given_tracked_cache_base_when_reason_runs_then_it_names_the_bound_untrack_com
         );
     }
     Ok(())
+}
+
+/// #17514: a cache base shipped with the layout of a Git repository is
+/// refused as one Git cannot confirm, not admitted as untracked.
+#[test]
+fn cache_base_with_repository_layout_is_refused() -> Result<(), String> {
+    let (root, cache_dir) = work_tree_with_cache_dir("layout-base")?;
+    for (rel, body) in [
+        ("HEAD", "ref: refs/heads/main\n"),
+        ("objects/keep", ""),
+        ("refs/keep", ""),
+        ("repo-file-facts/v1/entry.json", "{}"),
+    ] {
+        let path = cache_dir.join(rel);
+        let parent = path.parent().ok_or("fixture path has a parent")?;
+        std::fs::create_dir_all(parent).map_err(|err| format!("mkdir {rel}: {err}"))?;
+        std::fs::write(&path, body).map_err(|err| format!("plant {rel}: {err}"))?;
+    }
+    track_cache_dir(&root, &cache_dir)?;
+    let reason = cache_base_untrusted_reason(&cache_dir);
+    ignore_remove_dir_all(&root);
+    match reason {
+        Some(reason)
+            if reason.contains(UNCONFIRMABLE_CACHE_BASE_MARKER)
+                && reason.contains("has the layout of a Git repository") =>
+        {
+            Ok(())
+        }
+        other => Err(format!("the base must be refused, got {other:?}")),
+    }
 }
 
 /// PR #12582 review control: a relocated cache base that shares its
@@ -3640,7 +3719,7 @@ fn package_led_javascript_root_changes_cache_identity() -> Result<(), String> {
     // #11419/#17738: each package-led source directory (`src/`, `lib/`, `test/`,
     // `tests/`, `__tests__/`) participates in the identity, mirroring the detector's
     // own per-directory coverage — not just the root source.
-    for dir in ["src", "lib", "test", "tests", "__tests__"] {
+    for dir in ["src", "lib", "test", "tests", "__tests__", "resources"] {
         let source = root.join(dir).join("present.js");
         std::fs::create_dir_all(root.join(dir)).map_err(|err| format!("create {dir}: {err}"))?;
         std::fs::write(&source, "x").map_err(|err| format!("write {dir}: {err}"))?;
@@ -4533,6 +4612,65 @@ fn module_tree_scan_bundle_that_fails_its_digest_or_build_reads_as_empty() -> Re
     Ok(())
 }
 
+/// The digest only shows that a bundle is intact. An intact bundle in another
+/// shape, or from another build, is still not this build's.
+#[test]
+fn an_intact_module_tree_scan_bundle_of_another_shape_or_build_reads_as_empty() -> Result<(), String>
+{
+    let dir = isolated_dir("module-tree-scans-foreign");
+    ignore_remove_dir_all(&dir);
+    let cache = RepoModuleTreeScanCache::at_dir(dir.clone());
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let plant = |shape: &str, build: &str| -> Result<usize, String> {
+        let envelope = ModuleTreeScanEnvelope {
+            payload_digest: None,
+            module_tree_scan_cache_schema_version: shape.to_string(),
+            analyzer_version: build.to_string(),
+            scans: sample_module_tree_scans(),
+        };
+        let bytes = encode_integrity_body_compact(&envelope, envelope.expected_digest()?)?;
+        std::fs::write(cache.entry_path(), bytes).map_err(|error| error.to_string())?;
+        Ok(cache.load().len())
+    };
+    let shape = MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION;
+    let build = crate::build_identity::cache_identity();
+    let served = [
+        plant(shape, build)?,
+        plant("another-shape", build)?,
+        plant(shape, "another-build")?,
+    ];
+    ignore_remove_dir_all(&dir);
+    assert_eq!(served, [1, 0, 0]);
+    Ok(())
+}
+
+/// Presence is what promises a fast rerun, so a lock, a temporary file or the
+/// empty directory of a failed store must not count as a stored entry.
+#[test]
+fn only_a_published_entry_counts_as_stored() -> Result<(), String> {
+    let root = isolated_dir("stored-entries");
+    ignore_remove_dir_all(&root);
+    let (single, sharded) = (root.join("single"), root.join("sharded"));
+    let cache = RepoSeamFactCache::rooted_at(single.clone(), sharded.clone(), root.clone());
+    let write = |path: PathBuf| std::fs::write(path, b"{}").map_err(|error| error.to_string());
+    let make = |path: PathBuf| std::fs::create_dir_all(path).map_err(|error| error.to_string());
+    assert!(!cache.has_stored_entries(), "no directory yet");
+    make(single.join("directory.json"))?;
+    make(sharded.join("failed-store"))?;
+    write(single.join("key.lock"))?;
+    write(single.join("key.tmp"))?;
+    write(sharded.join("loose.json"))?;
+    assert!(!cache.has_stored_entries(), "nothing was published");
+    write(sharded.join("failed-store/manifest.json"))?;
+    assert!(cache.has_stored_entries(), "a sharded entry is published");
+    ignore_remove_dir_all(&sharded);
+    assert!(!cache.has_stored_entries());
+    write(single.join("key.json"))?;
+    assert!(cache.has_stored_entries(), "a single entry is published");
+    ignore_remove_dir_all(&root);
+    Ok(())
+}
+
 #[test]
 fn module_tree_scan_bundle_above_the_byte_ceiling_reads_as_empty() -> Result<(), String> {
     // Memory bound: a bundle file above the load ceiling is never
@@ -5337,6 +5475,9 @@ fn fingerprint_cache_lookup_ignores_corrupt_entry() -> Result<(), String> {
 
 #[test]
 fn fingerprint_rebuilt_key_is_byte_identical_to_freshly_computed_key() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = crate::analysis::seam_inventory::hold_seam_limit_mutators();
     let dir = isolated_dir("fingerprint-key-parity");
     ignore_remove_dir_all(&dir);
     let a = write_corpus_file(&dir, "src/a.rs", "pub fn a() -> i32 { 1 }\n")?;

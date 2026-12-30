@@ -111,8 +111,8 @@ fn line_can_raise(text: &str) -> bool {
             return true;
         }
         let name_start = head
-            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .map_or(0, |index| index + 1);
+            .trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+            .len();
         let name = head.get(name_start..).unwrap_or("");
         !name.is_empty() && !NON_CALL_KEYWORDS.contains(&name)
     })

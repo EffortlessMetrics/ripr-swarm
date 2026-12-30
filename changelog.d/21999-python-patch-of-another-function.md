@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a test that patches one function (`monkeypatch.setattr(demo, "greet", ...)`) no longer makes ripr say another function's tests are mocked. The patch still counts when the changed function reads the name it replaces, when that function runs code of another file, or when ripr cannot tell. A test on the moved end of a range check (`0 <= n < 10` to `0 <= n <= 10`, called with `10`) now reads as noticing the change (#21999).

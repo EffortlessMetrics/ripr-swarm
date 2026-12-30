@@ -282,3 +282,15 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_dynamic_namespace_renamed_delattr (23)
+
+Reason:
+RIPR-SPEC-0319: the mocked_module text no longer claims the changed code is mocked (#21410)
+
+Command:
+`cargo xtask goldens bless python_dynamic_namespace_renamed_delattr --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

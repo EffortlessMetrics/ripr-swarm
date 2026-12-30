@@ -1,0 +1,29 @@
+{
+  "id": "python_env_default_supplied",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_env_default_supplied",
+  "vector": "supplied_cache_dir_masks_changed_default",
+  "probe_family": "return_value",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:idioms/env_fallback.py::cache_dir"
+    }
+  ]
+}

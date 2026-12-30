@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/related_tests.rs"]
+tests = [
+  "crates/ripr/tests/typescript_destructured_class_shadow.rs::a_destructured_class_does_not_reach_the_import",
+  "crates/ripr/tests/typescript_destructured_class_shadow.rs::a_pattern_that_does_not_rebind_the_class_keeps_the_relation",
+  "crates/ripr/tests/typescript_destructured_class_shadow.rs::a_load_of_another_module_is_a_shadow",
+  "fixtures/typescript_destructured_class_shadow",
+  "fixtures/typescript_destructured_class_shadow_control",
+]

@@ -7,7 +7,7 @@
 //! structured input.
 
 use crate::output::baseline_delta::normalize_root_for_comparison;
-use crate::output::suppressions::is_iso_date;
+use crate::output::suppressions::{is_iso_date, iso_date_problem};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -128,6 +128,7 @@ pub(crate) fn load_structured_acknowledgements_from_text(
     display: &str,
 ) -> Result<StructuredAcknowledgementLedger, String> {
     let raw: RawLedger = toml::de::from_str(text).map_err(|err| {
+        let err = super::input::toml_error_without_excerpt(text, &err);
         format!(
             "structured acknowledgements `{display}` is not valid TOML: {err}; fix the ledger or omit --acknowledgements when using label-only compatibility"
         )
@@ -212,6 +213,11 @@ fn validate_optional_date(value: &str, field: &str) -> Result<(), String> {
         ))
     } else if is_iso_date(value) {
         Ok(())
+    } else if iso_date_problem(value).starts_with("is not a calendar date") {
+        Err(format!(
+            "{field} `{value}` {}; use a date such as 2026-12-31",
+            iso_date_problem(value)
+        ))
     } else {
         Err(format!(
             "{field} must be an ISO-8601 YYYY-MM-DD date (got `{value}`); use a date such as 2026-12-31"

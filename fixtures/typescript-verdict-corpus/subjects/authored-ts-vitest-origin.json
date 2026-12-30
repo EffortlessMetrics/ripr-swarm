@@ -7,7 +7,7 @@
   "retained_files": [
     {
       "path": "package.json",
-      "sha256": "ae0a4afa56b9217d08a675e6e81be12ba7a027869c52fa843f53cf36299eed7a"
+      "sha256": "634c73d8057a0e97dfa018555e640224946062d9f7ab070e574787d89c83873f"
     },
     {
       "path": "ripr.toml",

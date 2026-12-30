@@ -72,6 +72,9 @@ Under an explicit JSON request (#6834 decision, 2026-11-08; #11584) the
 covered classes write only the minimal `cli_refusal` document to stdout: an
 unknown command, an unknown flag or stray positional, an unrecognized value
 from the CLI's shared unknown-value builder, and `explain --format json`.
+Two diff sources that cannot be used together (`--worktree`, `--committed`,
+`--diff`, `--candidate-tree`) are a covered class too: argv alone decides
+them, so they refuse as `conflicting_flags`, not `analysis_failed` (#20519).
 Other argv errors, such as a missing value, a malformed value or two
 disagreeing output selections, keep empty stdout even under a JSON request.
 Without a JSON request stdout stays empty.
@@ -130,6 +133,7 @@ Without a JSON request stdout stays empty.
 - `crates/ripr/tests/cli_smoke.rs::check_json_timeout_and_bad_base_have_distinct_identities`
 - `crates/ripr/tests/cli_smoke.rs::check_json_success_carries_no_refusal_shape`
 - `crates/ripr/tests/cli_smoke.rs::check_json_argv_usage_errors_emit_cli_refusal`
+- `crates/ripr/tests/cli_smoke.rs::check_committed_rejects_conflicting_diff_sources`
 - `crates/ripr/tests/cli_smoke.rs::check_unknown_flag_under_json_terse_format_emits_cli_refusal`
 - `crates/ripr/tests/cli_smoke.rs::argv_usage_errors_without_json_request_keep_stdout_empty`
 - `crates/ripr/tests/cli_smoke/check_artifact_stdin.rs::python_stdin_artifact_refusal_preserves_named_recovery`

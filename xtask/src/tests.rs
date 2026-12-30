@@ -7,7 +7,7 @@ mod build_feature_reuse;
 mod discarded_matcher_honesty;
 mod evidence_promotion_semantic_assertions;
 mod evidence_promotion_semantics;
-mod fixture_cache;
+pub(crate) mod fixture_cache;
 mod fixture_variants;
 mod operand_callee_honesty;
 mod packaged_repair_receipt;
@@ -44,7 +44,6 @@ use super::add_porcelain_bytes;
 use super::dispatch;
 use super::is_network_policy_candidate;
 use super::lane1_runtime_status_full;
-use super::next_pending_heading;
 use super::policy::droid_review::{
     active_yaml_lines, check_droid_action_refs, check_droid_common,
     check_droid_security_scan_config, forbids_active_line, has_active_line, strip_yaml_comment,
@@ -6593,6 +6592,22 @@ fn should_scan_static_language_path_combines_candidate_check_and_allowlist() {
         &allowlist,
         "fixtures/boundary_gap/expected/output.bin"
     ));
+    // Bless records hold reviewer-written reasons, not product output: the
+    // legacy log and a per-bless entry (#20594) are both skipped, while a
+    // golden beside them is scanned.
+    for record in [
+        "fixtures/boundary_gap/expected/CHANGELOG.md",
+        "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md",
+    ] {
+        assert!(
+            !should_scan_static_language_path(&allowlist, record),
+            "{record}"
+        );
+    }
+    assert!(should_scan_static_language_path(
+        &allowlist,
+        "fixtures/boundary_gap/expected/human.txt"
+    ));
 
     // Editor-extension source is part of the static-language policy surface.
     assert!(should_scan_static_language_path(
@@ -6722,6 +6737,9 @@ fn non_rust_programming_policy_requires_retention_rule() {
     assert!(non_rust_programming_retention_reason(".ci/contabo-product.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/contabo-result.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/arbitrary.sh").is_none());
+    assert!(non_rust_programming_retention_reason("tools/ci/packed-nextest.py").is_some());
+    assert!(non_rust_programming_retention_reason("tools/ci/run-packed-partitions.sh").is_some());
+    assert!(non_rust_programming_retention_reason("tools/ci/other-partitions.sh").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/test-activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/arbitrary.sh").is_none());
@@ -6773,9 +6791,59 @@ fn non_rust_programming_policy_requires_retention_rule() {
         )
         .is_some()
     );
+    for file in ["replay_stryker.py", "test_replay_stryker.py"] {
+        let path = format!("benchmarks/mutation_spot_check/{file}");
+        assert!(non_rust_programming_retention_reason(&path).is_some());
+    }
     assert!(
         non_rust_programming_retention_reason("benchmarks/mutation_spot_check/other.py").is_none()
     );
+}
+
+#[test]
+fn effect_runtime_instrument_retention_is_exact_and_declared() -> Result<(), String> {
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../policy/non-rust-allowlist.toml");
+    let allowlist = super::read_file_policy_allowlist(&normalize_path(&policy))?;
+    for path in [
+        "fixtures/effect-corpus/runtime/replay.mjs",
+        "fixtures/effect-corpus/runtime/harness.test.mjs",
+        "fixtures/effect-corpus/runtime/static-contract.test.mjs",
+        "fixtures/effect-corpus/runtime/test-support.mjs",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        assert!(super::matches_any_glob(&allowlist, path), "{path}");
+        let reason = non_rust_programming_retention_reason(path)
+            .ok_or_else(|| format!("Effect runtime instrument needs retention: {path}"))?;
+        assert!(
+            reason.contains("Effect") && reason.contains("Node"),
+            "{path}: {reason}"
+        );
+    }
+    // Any `.mjs` under `fixtures/` is retained as an analyzed fixture input
+    // by the general fixture rule. A neighbor of the four instrument modules
+    // may only get that reason, never the instrument's.
+    for path in [
+        "fixtures/effect-corpus/runtime/replay-extra.mjs",
+        "fixtures/effect-corpus/runtime/replay.mjs.extra.mjs",
+        "fixtures/effect-corpus/runtime/nested/replay.mjs",
+        "fixtures/effect-corpus/other/replay.mjs",
+        "fixtures/other-corpus/runtime/replay.mjs",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path)
+            .ok_or_else(|| format!("fixture input needs the general retention: {path}"))?;
+        assert!(
+            reason.contains("analyzed inputs") && !reason.contains("Effect"),
+            "{path}: {reason}"
+        );
+    }
+    let outside = "tools/effect-corpus/replay.mjs";
+    assert!(is_non_rust_programming_candidate(outside), "{outside}");
+    assert!(
+        non_rust_programming_retention_reason(outside).is_none(),
+        "{outside}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -8449,7 +8517,11 @@ fn release_workflows_publish_only_by_explicit_dispatch() -> Result<(), String> {
         std::fs::read_to_string(root.join(".github/workflows").join(name))
             .map_err(|error| format!("failed to read {name}: {error}"))
     };
-    for name in ["release-server-binaries.yml", "publish-extension.yml"] {
+    for name in [
+        "release-server-binaries.yml",
+        "release-vsix.yml",
+        "publish-extension.yml",
+    ] {
         let workflow = read(name)?;
         let triggers = workflow_trigger_keys(&workflow)
             .ok_or_else(|| format!("{name} has no block-form `on:` declaration"))?;
@@ -8496,11 +8568,11 @@ fn release_workflows_publish_only_by_explicit_dispatch() -> Result<(), String> {
         );
     }
     // One dispatch authorizes exactly one channel: zero or two must fail
-    // before anything packages, publishes or touches the Release.
+    // before anything is admitted or published.
     if !extension.contains("true/false | false/true) ;;") {
         return Err("publish-extension.yml must admit exactly one marketplace channel".to_string());
     }
-    for job in ["package", "verify-server-assets", "attach-release-asset"] {
+    for job in ["package", "verify-server-assets"] {
         let needs = extension
             .split_once(&format!("\n  {job}:\n"))
             .map(|(_, rest)| {
@@ -8534,9 +8606,13 @@ fn release_workflows_publish_only_by_explicit_dispatch() -> Result<(), String> {
                 .to_string(),
         );
     }
-    if extension.contains("gh release create") || extension.contains("--clobber") {
+    // ripr#1646: the release transaction is the only GitHub Release writer.
+    if ["gh release create", "gh release upload", "--clobber"]
+        .iter()
+        .any(|write| extension.contains(write))
+    {
         return Err(
-            "publish-extension.yml must not create the GitHub Release or replace an asset"
+            "publish-extension.yml must not create the GitHub Release or write an asset"
                 .to_string(),
         );
     }
@@ -8799,7 +8875,7 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
             return Err("qualification steps must not continue on error".to_owned());
         }
         if candidate
-            .matches("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a")
+            .matches("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
             .count()
             != 6
             || candidate
@@ -8910,7 +8986,7 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
         (
             "publication",
             workflow.replacen(
-                "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+                "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
                 "actions/upload-release-asset@deadbeef",
                 1,
             ),
@@ -9507,11 +9583,14 @@ jobs:
   rust-github:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-gates.yml
     with:
       runner-config: '"ubuntu-latest"'
@@ -9521,11 +9600,14 @@ jobs:
   rust-github-tests:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
+      (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-test-shards.yml
   docs-gate:
     name: Ripr Docs Gate
@@ -9575,6 +9657,12 @@ jobs:
       - name: Advisory reports
         if: success() && inputs.run-advisory-reports
       - name: Upload RIPR reports
+        if: failure() || inputs.upload-success-artifacts
+  pr-evidence:
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: 90
+    steps:
+      - name: Upload PR evidence
         if: failure() || inputs.upload-success-artifacts
 defaults:
   run:
@@ -10277,8 +10365,8 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         routed_rust_ready_event_contract_violations(&any_label_request)
     );
     let skippable_result = workflow.replace(
-        "    if: always()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
-        "    if: success()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (success())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
     );
     assert_ne!(
         skippable_result, workflow,
@@ -10287,7 +10375,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     assert!(
         routed_rust_ready_event_contract_violations(&skippable_result)
             .iter()
-            .any(|violation| violation.contains("job-level `if: always()`")),
+            .any(|violation| violation.contains("result job must keep the job-level")),
         "a skippable result reports success when skipped: {:?}",
         routed_rust_ready_event_contract_violations(&skippable_result)
     );
@@ -10306,7 +10394,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job of this run",
-            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select]\n",
+            "  vscode-e2e:\n    name: vscode extension e2e\n    needs: [vscode-select, admission]\n",
             "  vscode-e2e:\n    name: vscode extension e2e\n    needs: []\n",
             "run the extension e2e as a job of this run",
         ),
@@ -10318,7 +10406,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name != 'merge_group' || needs.admission.outputs.request == format('{0}-{1}', github.run_id, github.run_attempt)) && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),
@@ -10371,6 +10459,10 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         .replace(
             "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready')\n",
             "true)\n",
+        )
+        .replace(
+            "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'))\n",
+            "true))\n",
         );
         assert_ne!(
             unguarded, workflow,
@@ -11560,6 +11652,62 @@ fn pr_actionable_front_panel_fails_closed_without_artifacts() {
 }
 
 #[test]
+fn contract_source_selects_production_and_analysis_evidence() {
+    for (path, production, analysis) in [
+        (
+            "crates/ripr-contract/src/analysis/input_boundary.rs",
+            true,
+            true,
+        ),
+        ("crates/ripr-contract/src/bounded_input.rs", true, false),
+        ("crates/ripr-contract/src/analysis_outcome.rs", true, false),
+        ("crates/ripr-contract/README.md", false, false),
+        (
+            "crates/ripr-contract-extra/src/analysis/input.rs",
+            false,
+            false,
+        ),
+    ] {
+        let changes = [ChangedPath {
+            path: path.to_string(),
+            statuses: BTreeSet::from(["M".to_string()]),
+        }];
+        let warnings = pr_shape_warnings(&changes);
+        let warned = |prefix: &str| warnings.iter().any(|warning| warning.starts_with(prefix));
+        assert_eq!(warned("Production code changed"), production, "{path}");
+        assert_eq!(warned("Analysis code changed"), analysis, "{path}");
+        let surfaces = super::detected_surface_rows(&changes);
+        assert_eq!(
+            surfaces
+                .iter()
+                .any(|(name, paths)| *name == "Rust product code" && !paths.is_empty()),
+            production,
+            "{path}"
+        );
+        let missing = report_index_missing_expected(&[], &changes);
+        for report in ["pr-shape", "fixtures", "goldens", "capabilities"] {
+            assert_eq!(
+                missing.contains(&format!("target/ripr/reports/{report}.md")),
+                analysis,
+                "{path}: {report}"
+            );
+        }
+        let findings = critic_findings(&changes, &[], &[]);
+        for id in [
+            "analysis_without_behavior_evidence",
+            "analysis_missing_fixture_report",
+            "analysis_missing_golden_report",
+        ] {
+            assert_eq!(
+                findings.iter().any(|finding| finding.id == id),
+                analysis,
+                "{path}: {id}"
+            );
+        }
+    }
+}
+
+#[test]
 fn pr_shape_warnings_flag_analysis_without_evidence() {
     let changes = vec![ChangedPath {
         path: "crates/ripr/src/analysis/classifier.rs".to_string(),
@@ -11854,7 +12002,72 @@ fn critic_flags_golden_changes_without_blessing_reason() {
     let missing = golden_changes_without_blessing(&changes);
 
     assert_eq!(missing.len(), 1);
-    assert!(missing[0].contains("fixtures/boundary_gap/expected/CHANGELOG.md"));
+    assert!(missing[0].contains("fixtures/boundary_gap/expected/bless-log/"));
+}
+
+// #20594: either record of the reason satisfies the check, and only for the
+// fixture whose golden changed.
+#[test]
+fn critic_accepts_a_bless_log_entry_or_the_legacy_log_as_the_reason() {
+    let golden = |fixture: &str| ChangedPath {
+        path: format!("fixtures/{fixture}/expected/check.json"),
+        statuses: BTreeSet::from(["M".to_string()]),
+    };
+    let record = |path: &str| ChangedPath {
+        path: path.to_string(),
+        statuses: BTreeSet::from(["A".to_string()]),
+    };
+    for path in [
+        "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md",
+        "fixtures/boundary_gap/expected/CHANGELOG.md",
+    ] {
+        let changes = vec![golden("boundary_gap"), record(path)];
+        assert_eq!(
+            golden_changes_without_blessing(&changes),
+            Vec::<String>::new(),
+            "{path}"
+        );
+    }
+    // Another fixture's entry, and an entry alone, record nothing for it.
+    let changes = vec![
+        golden("boundary_gap"),
+        record("fixtures/weak_error_oracle/expected/bless-log/0123456789abcdef.md"),
+    ];
+    assert_eq!(golden_changes_without_blessing(&changes).len(), 1);
+    // A deleted or edited older entry explains nothing; an untracked
+    // `bless-log/` directory (a fresh, unstaged bless) does.
+    for status in ["D", "M"] {
+        let changes = vec![
+            golden("boundary_gap"),
+            ChangedPath {
+                path: "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md".to_string(),
+                statuses: BTreeSet::from([status.to_string()]),
+            },
+        ];
+        assert_eq!(
+            golden_changes_without_blessing(&changes).len(),
+            1,
+            "{status}"
+        );
+    }
+    let changes = vec![
+        golden("boundary_gap"),
+        ChangedPath {
+            path: "fixtures/boundary_gap/expected/bless-log/".to_string(),
+            statuses: BTreeSet::from(["??".to_string()]),
+        },
+    ];
+    assert_eq!(
+        golden_changes_without_blessing(&changes),
+        Vec::<String>::new()
+    );
+    let changes = vec![record(
+        "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md",
+    )];
+    assert_eq!(
+        golden_changes_without_blessing(&changes),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -12459,44 +12672,6 @@ fn parse_reason_rejects_missing_or_malformed_spec_ids() {
             "reason without a well-formed spec id should fail: {reason}"
         );
     }
-}
-
-// XQFg: pending changelog headings must be unique so the accumulated blessing
-// log does not trip MD024 (no-duplicate-heading), including against legacy
-// plain `## Pending` headings left by earlier blesses.
-#[test]
-fn pending_changelog_headings_stay_unique_across_blesses() {
-    assert_eq!(
-        next_pending_heading("# Golden Output Changes\n", "my_fixture"),
-        "## Pending — my_fixture (1)"
-    );
-    let after_first = "# Golden Output Changes\n\n## Pending — my_fixture (1)\n\nReason:\nx\n";
-    assert_eq!(
-        next_pending_heading(after_first, "my_fixture"),
-        "## Pending — my_fixture (2)"
-    );
-    let legacy = "# Golden Output Changes\n\n## Pending\n\nReason:\ny\n";
-    assert_eq!(
-        next_pending_heading(legacy, "my_fixture"),
-        "## Pending — my_fixture (2)"
-    );
-}
-
-// XnB: a deleted or hand-edited entry must not cause a duplicate heading —
-// the first UNUSED number wins, not count+1.
-#[test]
-fn pending_changelog_headings_skip_used_numbers() {
-    let gapped = "# Golden Output Changes\n\n## Pending — a (1)\n\nx\n\n## Pending — b (3)\n\ny\n";
-    assert_eq!(
-        next_pending_heading(gapped, "my_fixture"),
-        "## Pending — my_fixture (2)"
-    );
-    let used_all =
-        "# Golden Output Changes\n\n## Pending — a (1)\n\nx\n\n## Pending — b (2)\n\ny\n";
-    assert_eq!(
-        next_pending_heading(used_all, "my_fixture"),
-        "## Pending — my_fixture (3)"
-    );
 }
 
 #[test]
@@ -26007,7 +26182,7 @@ fn ripr_spec_0140_cli_smoke_trace_reference_matches_live_test_fn() -> Result<(),
 }
 
 #[test]
-fn traceability_symbol_suffix_is_advisory_without_blocking() -> Result<(), String> {
+fn traceability_code_symbol_suffix_is_advisory_without_blocking() -> Result<(), String> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
     let references = vec![format!("{}::tests::example", source.display())];
     let mut violations = Vec::new();
@@ -26015,11 +26190,12 @@ fn traceability_symbol_suffix_is_advisory_without_blocking() -> Result<(), Strin
 
     super::validate_trace_paths(
         "RIPR-SPEC-9999",
-        "tests",
+        "code",
         &references,
+        &mut Default::default(),
         &mut violations,
         &mut advisories,
-    );
+    )?;
 
     if !violations.is_empty() {
         return Err(format!(
@@ -26044,9 +26220,10 @@ fn traceability_missing_path_remains_blocking() -> Result<(), String> {
         "RIPR-SPEC-9999",
         "tests",
         &references,
+        &mut Default::default(),
         &mut violations,
         &mut advisories,
-    );
+    )?;
 
     if violations.len() != 1 || !violations[0].contains("path does not exist") {
         return Err(format!(
@@ -26085,6 +26262,7 @@ fn deprecated_traceability_entry_may_omit_runtime_metrics() -> Result<(), String
         super::validate_trace_behavior(
             &behavior,
             &mut behavior_ids,
+            &mut Default::default(),
             &mut violations,
             &mut advisories,
         )?;
@@ -30044,7 +30222,7 @@ fn traceability_pass_report_discloses_registered_only_scope() -> Result<(), Stri
         assert!(report.contains("## Scope of this result"));
         assert!(report.contains("does not enumerate Rust tests"));
         assert!(report.contains("does not require every newly added test"));
-        assert!(report.contains("a test role, ran, or establishes the behavior"));
+        assert!(report.contains("does not establish a test role, execution, or oracle strength"));
         assert!(report.contains("Advisories (non-blocking)"));
         assert!(report.contains("symbol suffix unverified"));
         Ok(())
@@ -30283,6 +30461,11 @@ fn spec_numbering_detects_duplicate_spec_ids() -> Result<(), String> {
 
 #[test]
 fn report_commands_dispatch_through_report_facades() -> Result<(), String> {
+    // An instrument error must not count as an actionable report diagnostic.
+    let packed = crate::test_binary::packed_ripr_binary()?;
+    if let Some(binary) = &packed {
+        crate::run_output(binary, &["--version"])?;
+    }
     with_temp_cwd("report-dispatch", |_| {
         let commands = vec![
             XtaskCommand::PrSummary,
@@ -30322,6 +30505,16 @@ fn report_commands_dispatch_through_report_facades() -> Result<(), String> {
         ];
 
         for command in commands {
+            if packed.is_some() && matches!(command, XtaskCommand::AgentSeamPackets(_)) {
+                dispatch::execute(command)?;
+                let path = "target/ripr/reports/agent-seam-packets.json";
+                let bytes = fs::read(path).map_err(|e| e.to_string())?;
+                let report: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                assert_eq!(report["scope"], "repo");
+                assert_eq!(report["run_status"], "complete");
+                assert!(report["packets"].is_array());
+                continue;
+            }
             let label = format!("{command:?}");
             match dispatch::execute(command) {
                 Ok(()) => {}
@@ -30433,9 +30626,10 @@ fn policy_checker_facade_in_subprocess() -> Result<(), String> {
     const COMPLETED: &str = "policy facade child checks completed";
     const TEST: &str = "tests::policy_checker_facade_runs_current_repo_checks";
     // The child's own progress lines, replayed live by the parent below. The
-    // child deadline is longer than the advisory step's outer one (30 minutes
-    // against 20), so an outer deadline discards the captured diagnostic those
-    // phases would otherwise arrive in: the run that hit it (#5044 lane, run
+    // child deadline was longer than the advisory step's outer one (30 minutes
+    // against 20; since #12668 it is 40 against 45), and an outer deadline
+    // discards the captured diagnostic those phases would otherwise arrive in:
+    // the run that hit it (#5044 lane, run
     // 49071240050) retained only "has been running for over 60 seconds". The
     // libtest rows stay captured — a second `test <TEST> ... ok` row in the
     // retained log reads as two observations of this facade.
@@ -30563,8 +30757,8 @@ fn packet_coverage_report_fixture() -> String {
     } else {
         concat!(
             "applicable; selected=2; tests=[",
-            "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback, ",
-            "native_packet_pilot_consumes_the_summary_artifact]",
+            "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback, ",
+            "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact]",
         )
         .to_string()
     };
@@ -30575,7 +30769,7 @@ fn packet_coverage_report_fixture() -> String {
             "portable_consumer::tests::packet_digest_matches_the_producer_formula]; ",
             "`cargo test -p xtask --bin xtask --locked --offline portable_consumer`\n",
             "- line 1; host={host}; declared=unix; {native}; ",
-            "`cargo test -p ripr --locked --offline --test portable_consumer_packet`\n",
+            "`cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::`\n",
         ),
         host = host,
         native = native,
@@ -30626,8 +30820,8 @@ fn packet_coverage_report_rejects_neighboring_selected_names() -> Result<(), Str
         for subject in [
             "portable_consumer::tests::consumer_source_does_not_search_path_or_open_a_network_client",
             "portable_consumer::tests::packet_digest_matches_the_producer_formula",
-            "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
-            "native_packet_pilot_consumes_the_summary_artifact",
+            "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback",
+            "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact",
         ] {
             // The native target is deliberately not enumerated on Windows.
             if !report.contains(subject) {
@@ -53553,6 +53747,51 @@ fn check_ci_lane_whitelist_accepts_current_policy_ledgers() -> Result<(), String
 }
 
 #[test]
+fn contract_source_and_manifest_share_the_rust_product_risk_pack() -> Result<(), String> {
+    let file = "policy/ci-risk-packs.toml";
+    let text = fs::read_to_string(repo_root()?.join(file)).map_err(|err| err.to_string())?;
+    let ledger = ci_document(file, &text)?;
+    let packs = super::ci_tables(&ledger, "risk_pack.rust_product");
+    let [pack] = packs.as_slice() else {
+        return Err("expected one rust_product risk pack".to_string());
+    };
+    let mut violations = Vec::new();
+    let paths = super::ci_required_table_array(file, pack, "paths", &mut violations)
+        .ok_or_else(|| format!("{violations:?}"))?;
+    let required = super::ci_required_table_array(file, pack, "required", &mut violations)
+        .ok_or_else(|| format!("{violations:?}"))?;
+    assert!(violations.is_empty(), "{violations:?}");
+    assert_eq!(
+        required,
+        [
+            "rust",
+            "msrv",
+            "static-language",
+            "policy",
+            "output-contracts",
+            "traceability"
+        ]
+    );
+    for (path, expected) in [
+        ("crates/ripr/src/bounded_input.rs", true),
+        ("crates/ripr/Cargo.toml", true),
+        ("crates/ripr-contract/src/bounded_input.rs", true),
+        ("crates/ripr-contract/src/analysis/input_boundary.rs", true),
+        ("crates/ripr-contract/Cargo.toml", true),
+        ("crates/ripr-contract/README.md", false),
+        ("crates/ripr-contract/tests/control.rs", false),
+        ("crates/ripr-contract-extra/src/lib.rs", false),
+    ] {
+        assert_eq!(
+            paths.iter().any(|glob| glob_matches(glob, path)),
+            expected,
+            "{path}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn check_ci_lane_whitelist_rejects_unknown_risk_pack_lane() -> Result<(), String> {
     let risk_packs =
         ci_risk_packs_fixture().replace(r#"required = ["docs"]"#, r#"required = ["missing-lane"]"#);
@@ -53636,7 +53875,7 @@ does_not_prove = "It does not demonstrate compiled analyzer behavior."
 
 [[pack]]
 id = "release-package"
-paths = ["Cargo.toml", "Cargo.lock", "crates/ripr/Cargo.toml", "CHANGELOG.md", "editors/vscode/package.json", "editors/vscode/package-lock.json", ".github/workflows/publish-extension.yml", ".github/workflows/release-server-binaries.yml", ".github/workflows/package-family-qualification.yml"]
+paths = ["Cargo.toml", "Cargo.lock", "crates/ripr/Cargo.toml", "CHANGELOG.md", "editors/vscode/package.json", "editors/vscode/package-lock.json", ".github/workflows/publish-extension.yml", ".github/workflows/release-vsix.yml", ".github/workflows/release-server-binaries.yml", ".github/workflows/package-family-qualification.yml"]
 required_commands = ["cargo test --workspace", "cargo clippy --workspace --all-targets -- -D warnings", "cargo xtask check-pr", "cargo package -p ripr --list", "cargo xtask publish-dry-run", "cargo xtask release-readiness"]
 advisory_commands = []
 ci_lane = "release-readiness-proof"

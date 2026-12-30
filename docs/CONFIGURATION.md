@@ -134,7 +134,7 @@ file with `ripr config validate`.
 
 When `languages.enabled` is set, a section for a language it does not list
 (`[languages.rust]`, `[languages.python]`, `[languages.typescript]`,
-`[typescript]`) has no effect. The file still loads, and `ripr config
+`[typescript]`, and the `producer` key of `[perl]`) has no effect. The file still loads, and `ripr config
 validate`, `ripr check` and `ripr doctor` print a warning that names the
 section: add the language to `languages.enabled`, or remove the section.
 
@@ -233,6 +233,7 @@ and [`crates/ripr/src/app.rs`](../crates/ripr/src/app.rs).
 | --- | --- |
 | `--help`, `-h` | Print top-level help. |
 | `--version`, `-V` | Print the `ripr` version and the commit it was built from. |
+| `-v`, `--verbose` | Extra diagnostics on stderr. Accepted before or after the command (not with `ripr help --json`). |
 
 ### `ripr init`
 
@@ -244,7 +245,16 @@ when the repository has Rust, then each Python or TypeScript project found. A
 repository with no Rust gets only what was detected (for example
 `["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
 includes TypeScript source
-directly inside a child directory such as `web/`. `ripr doctor` uses a looser
+directly inside a child directory such as `web/`, and Python packages beside
+nested Rust crates when the root itself is neither (for example
+`packages/billing/pyproject.toml` with `crates/core/Cargo.toml`). In a repository with no Rust,
+`init` also lists the preview languages whose source files are present in layouts
+the project markers miss (for example `mypkg/price.py` with no
+`pyproject.toml`); a root with Python project markers gains nothing this way.
+Hidden, `docs`/`doc`, dependency (including `fixtures`), virtualenv, cache and
+build-output directories do not count, nor do generated files, `.d.ts`
+declarations, Python files under `typing_tests`, or (JavaScript/TypeScript only)
+tool config files and files under the root `scripts/`. `ripr doctor` uses a looser
 check (a bare `package.json`, `.d.ts` files, or JavaScript also count), so it
 can still suggest TypeScript after `init`; enable it by hand if that fits.
 Review the list before committing. With `--ci github`, `ripr init` also writes
@@ -355,7 +365,7 @@ Runs the static exposure analysis and renders findings.
 | `--root PATH` | current directory | Workspace root used for diff and source discovery. Without `--root`, walks up to a `Cargo.toml` containing `[workspace]`; when there is none, to the nearest `Cargo.toml`, `pnpm-workspace.yaml`, `package.json` with an array or object `workspaces` field, or `pyproject.toml` with `[tool.uv.workspace]`, else a verified git top level. Scalar `workspaces` values (string, number, Boolean, or `null`) do not mark a workspace. Arrays and objects, including Yarn object forms, are structural markers without member/glob/schema validation or package-manager execution. An unverified `.git` entry bounds the walk without selecting that directory; absent a local manifest, the current directory stays selected. A moved root and its reason are printed on stderr. When that move skips a closer `ripr.toml` from the invocation directory (`ripr doctor` and `ripr pilot` walk up and skip it the same way), stderr names the skipped directory entry and which file governed. The warning's recovery passes `--root` at the directory that holds the closer file, spelled relative to the invocation directory (`.` there, `..` or `../..` from below it), and notes that the narrower root no longer reads tests outside it (#17530). When the move climbs past a closer Python project (`pyproject.toml`, `setup.py`, `setup.cfg`) or JavaScript/TypeScript project (`pnpm-workspace.yaml`, `nx.json`, `package.json`, `tsconfig.json`) whose language the resolved root does not analyze, stderr names the outermost such directory below the root and the `--root` spelling, relative to the cwd, of the outermost project directory that would analyze that language under its own `ripr.toml` and language detection; when none would, it names the `[languages] enabled` list instead (#17531). The analyzed root does not change. |
 | `--base REV` | resolved per repository | Git revision used as the diff base when `--diff` is not given. With no `--base`, ripr resolves the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that exists; when none does, it says so rather than analyzing nothing. `ripr.toml` `analysis.base_ref` replaces that search when set (see [Default base](#default-base)). An explicit `--base` is used as given and is never substituted. In a GitHub Actions pull-request job (`GITHUB_ACTIONS=true`, non-empty `GITHUB_BASE_REF`) or a GitLab merge-request pipeline (`GITLAB_CI=true`, non-empty `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, #18115), the default base is unchanged, but when it is not the branch the request merges into, stderr names that branch and the `ripr check --base origin/<branch>` to use, and an unresolved default base names `git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`, which also works in a `--single-branch` checkout (#17756). |
 | `--diff PATH` | _(unset)_ | Path to a unified diff file. Overrides `--base`. `--diff -` reads from stdin. |
-| `--candidate-tree TREE` | _(unset)_ | Analyze exactly this immutable Git tree object, deriving the diff from Git objects alone. Mutually exclusive with `--diff` and `--base`. |
+| `--candidate-tree TREE` | _(unset)_ | Analyze exactly this immutable Git tree object, deriving the diff from Git objects alone. `TREE` is a full object ID, or `HEAD`, which ripr resolves to the committed tree when the check starts and records as that tree's object ID. Mutually exclusive with `--diff` and `--base`. |
 | `--candidate-base BASE` | repository's empty tree | Base treeish for `--candidate-tree` (a commit, tag, or tree OID). |
 | `--path GLOB` | (all files) | Repeatable. Analyze only changed files matching the repository-relative file, directory or glob. Files left out are named in a `requested_scope_excluded` scope note on a complete outcome. |
 | `--exclude GLOB` | (none) | Repeatable. Skip changed files matching the pattern; wins over `--path`. Same disclosure. |
@@ -366,6 +376,8 @@ Runs the static exposure analysis and renders findings.
 | `--format FORMAT` | `human` | See [Output formats](#output-formats) for the full set. |
 | `--gap-ledger PATH` | _(unset)_ | For `repo-badge-*` formats only: render badge counts from explicit gap-decision-ledger projection targets. |
 | `--json` | _(off)_ | Shortcut for `--format json`. |
+| `--color WHEN` | `auto` | Style the human report: `auto`, `always` or `never`. See [Output formats](#output-formats). |
+| `PATH...` | _(unset)_ | A bare path argument is the same as `--path`. |
 | `--no-unchanged-tests` | `ripr.toml` `analysis.include_unchanged_tests`, otherwise tests included | Limits the source index to changed Rust files. By default unchanged tests are part of the index so `Reach` evidence can find them. |
 | `--suppression-policy PATH` | _(unset)_ | Apply a suppressions TOML (same schema as `.ripr/suppressions.toml`) to the findings-based formats (human, human-full, json, json-compact, github, missed-txt, agent) and to sarif and sarif-compact. Every other format (json-terse, badge and repo formats) refuses the flag with exit 2. Relative paths resolve against `--root`; a missing or malformed policy fails the run. Without this flag, findings-based human, human-full, JSON, JSON-compact, GitHub and missed-txt formats leave the default file unapplied and disclose a detected `.ripr/suppressions.toml` on stderr; agent leaves the default file unapplied and prints no stderr disclosure. An unused malformed file stays nonfatal; stdout and exit semantics are unchanged. |
 | `--write-artifact PATH` | _(unset)_ | Write a full-fidelity check artifact (`ripr-check-artifact-v2`) for later `ripr explain --from PATH` / `ripr context --from PATH` reuse. Diff-scoped findings runs only. Python truthiness findings that require a live physical audit refuse `--from`; run explain/context without it. A local, disposable derivative: never a gate, badge, or proof input. |
@@ -398,7 +410,7 @@ that needs the tuning.
 | `RIPR_REPO_SEAM_CACHE_LIMIT` | `20000` | Secondary maximum classified seam *count* per single entry or shard in the full repo seam cache. Encoded bytes are the primary bound (`RIPR_CLASSIFIED_SEAM_CACHE_SHARD_BYTES`). Raise this to allow more records per shard only when those records still fit the byte ceiling and the machine has enough disk and time budget. Must be a positive integer. Invalid values fail with a diagnostic naming the variable. |
 | `RIPR_CLASSIFIED_SEAM_CACHE_SHARD_BYTES` | `8388608` (8 MiB) | Encoded-byte ceiling for a classified-cache entry, shard, or manifest on read, and for an entry or shard on write (RIPR-SPEC-0222). The reader also limits reconstructed related-test references per entry or shard to the ceiling divided by the larger of 8 and the size of one `Arc` slot (1,048,576 at the default on 64-bit hosts); an over-limit unit is ignored and recomputed. This slot bound excludes the encoded buffer, decoded index vectors, and final multi-shard payload, and is not a process RSS guarantee. Record-count env vars are secondary write limits. A single record that cannot fit is skipped with `skipped_oversized_record_index_*` (`skipped_oversized_metadata_ceiling_*` when the metadata overflows); analysis output stays usable and one stderr line names the record, its encoded size and the value that fits. Must be a positive integer for writes; an invalid read value falls back to the default ceiling. |
 | `RIPR_MODULE_TREE_SCAN_CACHE_BYTES` | `33554432` (32 MiB) | Load ceiling for the single module-tree scan bundle (`scans.json`). A bundle above the ceiling is never allocated whole; the load degrades to a cold rebuild, so analysis output stays correct and only the warm-run benefit is lost. Raise this only for workspaces whose legitimate bundle exceeds 32 MiB. Must be a positive integer; an invalid value falls back to the default ceiling rather than failing the load. This is a load-path bound, not a process RSS guarantee. |
-| `RIPR_QUIET` | unset | Silences the stderr `ripr progress:` stream exactly like `--quiet` for `ripr check`, `explain`, `context`, `pilot` and the seam inventory of a `ripr repair` start (#11580, #15616), and the progress narration and `wrote <path>` lines of `ripr repair`, `ripr continue` and `ripr agent repair` (#11598). Unset, empty, `0` and `false` (any case) keep progress; any other value silences it. Stdout, exit codes, result lines and refusal/error prose are unchanged. Intended for agent harnesses that merge stderr into the model's view. |
+| `RIPR_QUIET` | unset | Silences the stderr `ripr progress:` stream exactly like `--quiet` for `ripr check`, `explain`, `context`, `pilot`, `doctor`, `evidence-health` and the seam inventory of a `ripr repair` start (#11580, #15616), for every step `ripr reports ci-packet` runs, for the analyses `ripr first-pr --run-chain` (or `start-here --run-chain`) runs, and the progress narration and `wrote <path>` lines of `ripr repair`, `ripr continue` and `ripr agent repair` (#11598). Unset, empty, `0` and `false` (any case) keep progress; any other value silences it. Stdout, exit codes, result lines and refusal/error prose are unchanged. Intended for agent harnesses that merge stderr into the model's view. |
 | `RIPR_COLOR` | `auto` | Styling choice for human output (ADR 0029): `auto` styles only when stdout is a terminal, `always` styles even when redirected, `never` never styles. Unknown values read as `auto`. `ripr check --color` wins over it; `ripr doctor` reads only the variable. `NO_COLOR` (any value) turns styling off under every choice. Machine formats are never styled. |
 | `RIPR_VERBOSE` | unset | Turns on the stderr diagnostics of the global `-v`/`--verbose` flag for every command, for harnesses that cannot edit argv (editor server, MCP host, Git hook, CI): analyzed languages, mode and diff scope, per-phase timings (`ripr: timing [worktree] analyzing took 412 ms`), and one `ripr: verdict` line per reported finding (at most 50) naming its class, stage states and the first stage that is not `yes` with its recorded reason. Unset, empty, `0` and `false` (any case) leave it off; any other value turns it on. It prints no notice of its own and is ignored on `ripr help --json` and on any `--version` query. Unlike the `-v` flag, which also widens `ripr doctor`, `ripr agent card`, `ripr agent status` and the file-cache fields of `ripr check --format json` and writes the `ripr pilot` timings file, the variable never changes stdout, JSON or exit codes. See [Troubleshooting](TROUBLESHOOTING.md#attach-a-verbose-log) for attaching the log to a bug report. |
 | `RIPR_PROGRESS` | unset | Keeps the stderr `ripr progress:` stream when a machine format (`--json`, `--format json`, `sarif`, `badge-*`, `agent` and the other document formats; `ripr context`; `ripr pilot --format json`; `ripr repair --json`) is selected and stderr is not a terminal, where progress is off by default (#11598). Unset, empty, `0` and `false` leave that default; any other value restores the stream. `--quiet` and `RIPR_QUIET` win over it. A terminal keeps progress, redrawn in place; with `TERM=dumb` or under CI (`CI` or `TF_BUILD` set to anything but empty, `0` or `false`) a terminal is treated like a pipe, so a CI pseudo-terminal gets plain lines instead of one line of repeated redraws. A human format on a non-terminal stderr holds it for the first 2s (a run that finishes sooner prints nothing); `RIPR_PROGRESS=1` makes those lines immediate. |
@@ -411,9 +423,10 @@ that needs the tuning.
 | `RIPR_REPO_EXPOSURE_SEAM_LIMIT` | `10000` | Maximum seams a full-repo `repo-exposure` analysis classifies before capping. When the cap fires, the run reports `run_status = "seam_limit_applied"` with a `limitations[]` entry naming the analyzed and total seam counts, this variable, and a repair route. Set to `0` to analyze all seams; any other value that is not a positive integer exits `2` and names the variable. `ripr doctor` reports this cap under its known limitations. `ripr pilot` scopes this built-in default to its seam budget (`RIPR_PILOT_SEAM_BUDGET`, 2000) while the variable is unset, so it does not classify seams it would not rank; the cut is disclosed as the pilot budget. An explicit value, including `0`, applies as set. |
 | `RIPR_PILOT_PACKET_BUDGET` | `3` | Maximum packets written to the `ripr pilot` `agent-seam-packets.json` artifact (#11951). A repo-scope run can hold hundreds of packets (2-4 MB), nearly all `inspect_static_limitation`, which is more than an agent can read. The file keeps `write_targeted_test` packets first, then static-limitation packets, each in its existing order and byte-identical to the uncut packet. When the bound cuts, the file reports `run_status = "packet_bound_applied"` (unless a seam cap or declined files already own it) and a `limitations[]` entry `pilot_packet_bound_applied` with `packets_emitted` and `packets_eligible`, plus `actionable_packets_omitted` and a message when the cut drops `write_targeted_test` packets themselves (#12064). Set to `0` to write every packet; any other value that is not a positive integer exits `2` and names the variable. `ripr check --format agent-seam-packets-json` and the `next` block are unaffected. |
 | `RIPR_PILOT_REPO_EXPOSURE_BYTES` | `8000000` | Byte budget for the `seams[]` entries of the `ripr pilot` `repo-exposure.json` (#12108). `RIPR_PILOT_SEAM_BUDGET` bounds the seam count only: at the default 2000 seams the file measured 13.1 MB on this repository (about 6.6 KB per seam, mostly each seam's `evidence_record`). When the entries exceed the budget, the file keeps the current-change seams first, then the remaining seams in pilot ranking order, then the rest in inventory order (written in inventory order); a seam that does not fit is skipped (counted in `seams_skipped_over_budget` when a later seam of its group was kept), and a group that skipped a seam ends the selection. It sets `run_status = "limited_repo_exposure_bytes"` (a seam limit keeps `seam_limit_applied`), adds a `limitations[]` entry `pilot_repo_exposure_byte_bound_applied` with `seams_rendered`, `seams_total`, `seam_bytes_rendered`, `byte_budget`, `limit_source`, `control` and `repair_route`, drops the `artifact` identity, and `pilot-summary.json` carries `repo_exposure_byte_bound`. A bounded file is not a comparable snapshot: `ripr outcome` and `ripr agent verify` refuse it by name. `agent-seam-packets.json`, `repo-exposure.md` and the ranking still cover every seam. Set to `0` to write every seam; any other value that is not a positive integer exits `2` and names the variable. Agents should read `pilot-summary.json` and `agent-seam-packets.json` first, and treat `repo-exposure.json` as the bounded seam listing. The budget counts each kept entry's bytes plus the 2-byte `,\n` separator the writer adds between entries, so the written `seams[]` content never exceeds it; the document adds a few KB of metadata and array framing. Sizing renders every seam once before the cut (the same per-seam serialization the writer performs), so the control bounds output bytes, not analysis time. Because a bounded file is not a comparable baseline, `ripr pilot` then prints `before_snapshot_command` (`ripr check --format repo-exposure-json` to `before.repo-exposure.json`) and points `outcome_command` at that file; `ripr calibrate cargo-mutants` also refuses a bounded file. |
+| `RIPR_PILOT_MAX_COLD_FILES` | unset | Positive limit on selected Rust files for a pilot inventory that has no usable classified cache entry. Exact cache hits remain eligible at any size. An oversized miss reports both counts and refuses before building the index. Unset to attempt the full inventory. |
 | `RIPR_PILOT_SEAM_BUDGET` | `2000` | Maximum seams written to `ripr pilot` artifacts (`repo-exposure.json`, `agent-seam-packets.json`). Set to `0` to disable the budget and write all seams, which may produce very large files; any other value that is not a positive integer exits `2` and names the variable. When the budget applies, both artifacts carry a `limitations[]` disclosure naming the variable and a repair route. The budget bounds seam count, not bytes: measured on this repository (181,217 seams, budget 2000) `repo-exposure.json` is 13.1 MB (about 6.6 KB per seam on disk, dominated by each seam's `evidence_record`), so size scales roughly as 6.6 KB times the budget (#11951). It is the `ripr outcome --before/--after` snapshot, not a file to read end to end; an agent should follow `next.inspect_packet` to `agent-seam-packets.json` (bounded by `RIPR_PILOT_PACKET_BUDGET`) or `pilot-summary.json`. `RIPR_PILOT_REPO_EXPOSURE_BYTES` now bounds the bytes of `repo-exposure.json` `seams[]` (#12108); a byte-bounded file is no longer a comparable `ripr outcome` snapshot. A file cut by this budget (or by `RIPR_REPO_EXPOSURE_SEAM_LIMIT`) keeps a prefix of the inventory, so `ripr outcome`, `ripr agent verify` and `ripr calibrate cargo-mutants` refuse it by name and control (#12150); `ripr pilot` then points `outcome_command` at a full `before.repo-exposure.json` baseline. |
 | `RIPR_CHECK_FINDINGS_BYTES` | `1000000` | Byte budget for the findings array in `ripr check --format json`. When it engages, the document carries a `limited_findings_bound` run limitation naming the variable and `analysis_outcome.document_complete: false` with rendered/total counts. The budget keeps the highest-priority findings (candidate-current, then the strongest gap classes) and the limitation names the dropped counts per class and file. Set to `0` to remove the cap; an unparseable value fails the run. |
-| `RIPR_SARIF_RESULTS_BYTES` | `1000000` | Byte budget for the results array in `ripr check --format sarif` and `--format repo-sarif`. When it engages, the run properties carry `results_rendered`, `results_total`, `results_omitted`, `results_byte_budget`, `limited_results_bound: true` and `document_complete: false`, and a `run_status` that would read `complete` reads `incomplete` (`sarif`) or `limited_results_bound` (`repo-sarif`); results are kept by level (errors, then warnings, then notes) and rendered in their original order; the first admitted result always renders. Set to `0` to remove the cap; an unparseable value fails the run. |
+| `RIPR_SARIF_RESULTS_BYTES` | `1000000` | Byte budget for the results array in `ripr check --format sarif` and `--format repo-sarif`. When it engages, the run properties carry `results_rendered`, `results_total`, `results_omitted`, `results_byte_budget`, `limited_results_bound: true` and `document_complete: false`, the run carries a warning `toolExecutionNotifications` entry, `ripr check` warns on stderr (the generated workflow's log and job summary state the count), and a `run_status` that would read `complete` reads `incomplete` (`sarif`) or `limited_results_bound` (`repo-sarif`); results are kept by level (errors, then warnings, then notes) and rendered in their original order; the first admitted result always renders. Set to `0` to remove the cap; an unparseable value fails the run. |
 | `RIPR_PYTHON_MAX_WORKSPACE_FILES` | `4000` | Maximum `.py` files discovered in one diff-mode Python walk; exceeding it produces a named limitation, and changed `.py` files are kept past it (the byte budgets still apply). Sized so a Django-sized workspace (about 2,900 files) completes in diff mode; separate from the repo-mode `RIPR_MAX_REPO_INDEX_FILES` working set. Invalid or zero values use the default bound. |
 | `RIPR_PYTHON_MAX_FILE_READ_BYTES` | `16777216` (16 MiB) | Maximum bytes accepted from one Python source file; an oversized file is refused with a named limitation. Invalid or zero values use the default bound. |
 | `RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES` | `67108864` (64 MiB) | Aggregate Python source-read budget per analysis run. Invalid or zero values use the default bound. |
@@ -695,10 +708,11 @@ A file with several unknown keys or wrong-typed values reports them together in
 a single run, in file order, each with its line and column and a hint where one
 applies (an unknown key with no close match lists the expected fields instead),
 followed by a count line (#17935). The count reads "at least N" when the list
-may be incomplete: after 64 errors, or when a bad array element removes the
-whole array. Summary surfaces (`doctor --json`, editor notices) keep the first
-error only. The loader removes each rejected entry and checks the
-rest, so one mistake prints exactly as it always did. Only structural errors
+may be incomplete, for example after 64 errors. A bad array element is removed
+on its own, so the elements after it are still checked. Summary surfaces
+(`doctor --json`, editor notices) keep the first error only. The loader
+removes each rejected entry and checks the rest, so one mistake prints
+exactly as it always did. Only structural errors
 (unknown keys, wrong value types, wrong table shapes) are collected together.
 Checks that run after parsing, such as an unknown severity value, a path rule
 or an override's shape, report one error at a time once the structural ones are
@@ -727,6 +741,15 @@ switch the setting off without a word. `config validate` lists every missing
 entry with its key and fails (#15495). Glob keys such as
 `generated_file_patterns` are not checked, because a pattern that matches no
 file today is legitimate.
+
+`ripr config show [--root PATH] [--json]` prints what is in effect: the root,
+the config file (or built-in defaults), enabled and detected languages,
+`analysis.mode`, `analysis.include_unchanged_tests`, `analysis.base_ref`, the
+oracle strengths, finding and seam severities, `lsp.seam_diagnostics`,
+`lsp.diagnostic_profile`, `reports.max_related_tests`, the suppressions path,
+`[typescript]` and any load warnings. When the file sets them, it also lists
+`analysis.production_like_targets`, `analysis.test_harnesses`, the
+`[languages.*]` tables, `[perl]`, `[profiles.bun_ub]` and `[[overrides]]`. An invalid config exits 2.
 
 ### `ripr lsp`
 
@@ -1056,19 +1079,49 @@ in the badge counts.
 
 A changed function or method that already carries cargo-mutants'
 `#[mutants::skip]` (or `#[cfg_attr(<predicate>, mutants::skip)]`) needs no
-entry here: `ripr check` reads the attribute as an owner opt-out, withholds
-that owner's findings and discloses the count with the `owner_mutants_skip`
-reason (#13819; see [Output schema](OUTPUT_SCHEMA.md)). As in cargo-mutants,
-the attribute also counts on a scope that encloses the changed owner
-(#13910): an `impl` or `trait` block, an inline `mod name { .. }` at any
+entry here: `ripr check` reads the attribute as an owner opt-out and withholds
+that owner's findings (#13819; see [Output schema](OUTPUT_SCHEMA.md)). As in
+cargo-mutants, the attribute also counts on a scope that encloses the changed
+owner (#13910): an `impl` or `trait` block, an inline `mod name { .. }` at any
 depth, or the whole file through an inner `#![mutants::skip]`; JSON names the
 scope in `findings[].withheld_scope`. A `#[mutants::skip] mod name;`
 declaration is not followed into the module's own file; put
-`#![mutants::skip]` at the top of that file instead. The human, JSON,
-GitHub, SARIF, `missed-txt` and diff-scope badge formats of `ripr check`
-withhold them, and `ripr explain` states the withholding on its first line;
-LSP diagnostics, MCP gaps and repair cards and repo-scope output still report
-them. There is no setting to turn this off; remove the attribute to see the
+`#![mutants::skip]` at the top of that file instead.
+
+Not every surface honors the opt-out:
+
+- **Left out, with the reason named:** the `ripr check` formats `human`,
+  `human-full`, `github`, `missed-txt`, `repo-exposure-json`,
+  `repo-exposure-summary-json`, `repo-exposure-md`, `repo-seams-json` and
+  `repo-seams-md`, and `ripr check --output-dir`; the MCP tools `ripr_refresh`,
+  `ripr_workspace_status` and `ripr_list_gaps` (which omit the finding) and
+  `ripr_get_gap`, `ripr_get_repair_card` and `ripr_prepare_repair` (which refuse
+  it as `owner_opt_out`); and the language server's
+  `ripr.collectWorkspaceStatus` command.
+- **Still shown, marked with the reason:** `json`, `json-compact`, `json-terse`
+  and `check-findings-json` set `withheld_by` on the finding and leave it out of
+  the class counts. `ripr explain` states the withholding (on its first line, or
+  in the `stop=` line with `--format agent`). `ripr context` puts
+  `owner_mutants_skip` in `stop_reasons` and leaves `recommended_next_step`
+  empty.
+- **Left out silently or by count only:** `sarif` and `sarif-compact` (a
+  `withheld_by_owner_opt_out` count), `agent` (names the reason only when every
+  finding is withheld), the `badge-*` and `repo-badge-*` formats (a lower
+  count), LSP finding diagnostics with their hover and code lens, and
+  `ripr.collectContext` for the finding's id.
+- **Still reported, so you can be asked to test the owner:** the `ripr check`
+  formats `repo-sarif`, `repo-sarif-compact` and `agent-seam-packets-json`;
+  `ripr diff`, `pilot`, `repair`, `continue`, `review-comments` (and
+  `annotations` over its output), `gate check` and `gate evaluate` (either can
+  block on it), `pr-evidence`, `rerun`, `reports ci-packet`,
+  `first-pr --run-chain` and `evidence-health`; `ripr agent repair`, `start`,
+  `brief`, `packet`, `card`, `stub`, `status` and `review-summary` (the last two
+  by seam ID); and LSP seam diagnostics and their hover (`full` profile).
+  Reports built from these outputs can repeat the owner: for example,
+  `swarm queue` and `repo-badge-*` with a `--gap-ledger` built from
+  `ripr pilot` artifacts still count it.
+
+There is no setting to turn the opt-out off; remove the attribute to see the
 findings again.
 
 Validated by `ripr check --format sarif`, `sarif-compact`, `badge-json`, `badge-shields` and the `badge-plus-*` / `repo-badge-plus-*` formats (loaded relative to `--root`).
@@ -1113,6 +1166,15 @@ static_class = "no_static_path"
 reason = "Generated sources are checked by the generator contract."
 owner = "code-generation"
 ```
+
+**A path glob without `static_class` suppresses every exposure class under
+it**, including findings added later: `path = "src/**"` alone hides every
+exposure gap in `src/`. Keep the glob narrow and pair it with `static_class`.
+An entry takes one class, so write one entry per class you intend to suppress.
+`ripr review-comments` does not apply a `static_class` entry to its own seams
+(see below); to carry a narrowed suppression into review comments and the gate,
+pass it the `ripr check --format json` output produced with the same policy as
+`--check-output`.
 
 Finding ids hash the parsed expression, so editing a suppressed function
 changes its id and silently drops an id-keyed entry. To keep suppressing a
@@ -1179,8 +1241,8 @@ Supported `kind` values (closed set): `exposure_gap`, `test_efficiency`.
 | `kind = "exposure_gap"` requires `finding_id`, a `path` glob, or `path` + `function` | Rejects `test`; `function` needs an exact (non-glob) `path` and cannot combine with `finding_id`; either path selector may narrow by a known `static_class`. |
 | `kind = "test_efficiency"` requires `test` | And rejects `finding_id`; `path` is optional for disambiguation. |
 | `path` repo-relative, slash-separated | Absolute paths and backslash paths fail at parse time. |
-| `expires` ISO `YYYY-MM-DD` if present | Other formats fail at parse time. |
-| `created_at`, `last_seen`, `review_by` ISO `YYYY-MM-DD` if present | Other formats fail at parse time. |
+| `expires` ISO `YYYY-MM-DD` if present | Other formats fail at parse time, and so does a day its month does not have (`2027-02-30`). |
+| `created_at`, `last_seen`, `review_by` ISO `YYYY-MM-DD` if present | Other formats fail at parse time, and so does a day its month does not have. |
 | Unknown fields and table headers rejected | Catches typos. A near-miss field, `kind` or header (`[[suppression]]`, `[suppressions]`) names the valid spelling; keys under an unknown header are not reported again. `[[ suppressions ]]` and a trailing `# comment` after the header are accepted. |
 | Duplicate fields rejected | Repeated `schema_version` headers or fields within one entry fail with the original and repeated declaration lines, including empty first values. Fields reused in separate entries remain valid. |
 | Duplicate exact selectors rejected | Same `finding_id` (or `(test, path)`, or `(path, function)`) twice fails. This check does not reject duplicate path-glob selectors. |
@@ -1477,12 +1539,12 @@ oracles.snapshot_strength = "weak"
 
 Finding severities affect human output, JSON `severity`, GitHub annotations,
 SARIF finding result levels, the `severity` field of `ripr context` packets,
-`missed-txt` output, and LSP Finding diagnostics. Valid values are `info`,
+and LSP Finding diagnostics. Valid values are `info`,
 `warning`, and `note`. Use suppressions for accepted debt; Finding severities
 cannot be `off`, except `exposed` (#17602): an exposed finding is positive
 evidence, not debt, so `exposed = "off"` keeps exposed findings out of SARIF
-results, GitHub annotations, `missed-txt` and LSP diagnostics (where code
-scanning would otherwise open a `note` alert for each). Human output, JSON
+results, GitHub annotations and LSP diagnostics (where code scanning would
+otherwise open a `note` alert for each). Human output, JSON
 and `ripr context` still list the finding, with `severity` `off`. The same
 rule applies inside `[[overrides]]`.
 
@@ -1554,9 +1616,18 @@ card refuse it); `review-comments` output still lists it, labelled `off`.
 
 ### `[languages]`
 
+A `package.json` beside JavaScript or TypeScript source under `resources/`, the
+layout of a Laravel app, selects `typescript` in the same way as one beside
+`src/` or `lib/`.
+
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `enabled` | array of strings | `["rust"]`, plus detected preview languages whenever no `enabled` list is set: with no `ripr.toml` (at the root or any ancestor up to the repository boundary), or a `ripr.toml` that does not set `enabled` (for example one that only tunes severities), `["rust", "python"]` when Python project markers (`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini`, `noxfile.py`) or detectable non-generated `.py` files under root `src/` or `tests/` are found, plus `typescript` when a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (a Deno project, with or without a `package.json`), or detectable non-generated, non-declaration `.ts`, `.tsx`, `.mts` or `.cts` files under `src/` or `tests/`, are found at the root, in a directory one level below it, or in a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package (vendored and excluded directories never count; below the root, hidden directories do not count either; `package.json` alone, or tooling config files such as `eslint.config.js`, does not select it; a root with a `package.json` and JavaScript or TypeScript source at the root or under `src/`, `lib/`, `test/`, `tests/` or `__tests__/` does, including beside a Python project, and so does a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package shaped that way, which is how a JavaScript-only workspace is selected; beside a `Cargo.toml`, only the root and `src/` count, because Rust `tests/` hold integration tests and fixtures). Set `enabled = ["rust"]` in `ripr.toml` to keep Python preview off, and TypeScript preview off too; an explicit `enabled` list replaces detection. | Language adapters the analysis pipeline will dispatch to. Valid values: `rust`, `typescript`, `javascript` (alias for `typescript`; listing both is a duplicate), `python`, `perl`. Unknown values and duplicate entries are rejected. An empty list is accepted and turns every adapter off: `ripr doctor` reports each language as not enabled and `ripr check` lists each changed source file as not analyzed. TypeScript covers `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`; Python covers `.py`. Perl consumes externally-produced `ripr-perl-facts-v1` packets and does not parse Perl source directly. Supply one with `--perl-facts <path>`, or configure a managed exporter under `[perl]`; without a packet or available exporter, Perl analysis is unavailable. `perl` is accepted only by a ripr built with Cargo feature `lang-perl`; default builds reject it at config load. Rust remains the reference adapter and the only adapter that may be `stable` per [RIPR-SPEC-0026](specs/RIPR-SPEC-0026-language-adapter-contract.md); TypeScript, Python, and Perl remain preview adapters. See [Support Tiers](status/SUPPORT_TIERS.md) and Campaign 31, #1379. |
+| `enabled` | array of strings | `["rust"]`, plus detected preview languages whenever no `enabled` list is set: with no `ripr.toml` (at the root or any ancestor up to the repository boundary), or a `ripr.toml` that does not set `enabled` (for example one that only tunes severities), `["rust", "python"]` when Python project markers (`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini`, `noxfile.py`) or detectable non-generated `.py` files under root `src/`, `tests/` or `test/` are found, plus `typescript` when a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (a Deno project, with or without a `package.json`), or detectable non-generated, non-declaration `.ts`, `.tsx`, `.mts` or `.cts` files under `src/` or `tests/`, are found at the root, in a directory one level below it, or in a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package (vendored and excluded directories never count; below the root, hidden directories do not count either; `package.json` alone, or tooling config files such as `eslint.config.js`, does not select it; a root with a `package.json` and JavaScript or TypeScript source at the root or under `src/`, `lib/`, `test/`, `tests/` or `__tests__/` does, including beside a Python project, and so does a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package shaped that way, which is how a JavaScript-only workspace is selected; beside a `Cargo.toml`, only the root and `src/` count, because Rust `tests/` hold integration tests and fixtures). Set `enabled = ["rust"]` in `ripr.toml` to keep Python preview off, and TypeScript preview off too; an explicit `enabled` list replaces detection. | Language adapters the analysis pipeline will dispatch to. Valid values: `rust`, `typescript`, `javascript` (alias for `typescript`; listing both is a duplicate), `python`, `perl`. Unknown values and duplicate entries are rejected. An empty list is accepted and turns every adapter off: `ripr doctor` reports each language as not enabled and `ripr check` lists each changed source file as not analyzed; `ripr config validate` and `ripr doctor` warn about it and name the fix. TypeScript covers `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`; Python covers `.py`. Perl consumes externally-produced `ripr-perl-facts-v1` packets and does not parse Perl source directly. Supply one with `--perl-facts <path>`, or configure a managed exporter under `[perl]`; without a packet or available exporter, Perl analysis is unavailable. `perl` is accepted only by a ripr built with Cargo feature `lang-perl`; default builds reject it at config load. Rust remains the reference adapter and the only adapter that may be `stable` per [RIPR-SPEC-0026](specs/RIPR-SPEC-0026-language-adapter-contract.md); TypeScript, Python, and Perl remain preview adapters. See [Support Tiers](status/SUPPORT_TIERS.md) and Campaign 31, #1379. |
+
+Detection also turns Python on at a root that no Rust, TypeScript or JavaScript
+project claims when Python packages (`pyproject.toml`, `setup.py`, `setup.cfg`
+or `pytest.ini`) sit up to three directories below it, as in
+`libs/core/pyproject.toml`.
 
 `[languages.rust]` configures the stable Rust adapter:
 
@@ -1678,6 +1749,12 @@ otherwise the Perl language run is reported as unavailable while other enabled
 languages continue. The accepted managed producer values are
 `perl-ripr-facts`, `perllsp`, and `perl-lsp`.
 
+An explicit `[languages] enabled` list that leaves `perl` out switches managed
+mode off (#20507): the exporter is not run, the result carries no Perl
+limitation, and `ripr check`, `ripr doctor` and `ripr config validate` warn
+that `[perl] producer` has no effect. Without an explicit list the `producer`
+key is itself the opt-in. `--perl-facts` is not affected.
+
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `producer` | string | none | Selects managed producer mode. Accepted values are `perl-ripr-facts`, `perllsp`, and `perl-lsp`. Unknown values fail at parse time with a key-named error. |
@@ -1713,7 +1790,8 @@ enabled = ["rust", "typescript", "python"]
 The Bun UB profile is an opt-in advisory profile for Bun stable-byte review.
 It records where TypeScript-family integration tests and Bun bridge hints live,
 for operators running the calibrated Blob / ArrayBuffer cross-language preview.
-Only `ripr doctor` reads it today: analysis does not consult these values, and
+Only `ripr doctor` reads it today, and reports it with `--verbose` or `--json`
+(plain `ripr doctor` does not): analysis does not consult these values, and
 the Bun bridge preview uses its own built-in test paths and bridge profile.
 
 ```toml
@@ -1730,13 +1808,13 @@ bridge_hints = "ripr.bun.bridge.toml"
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `test_roots` | non-empty array of repo-relative glob strings | none; required when the profile is present | Records the TypeScript-family Bun integration test globs; `ripr doctor` reports them. Analysis does not read this list. JavaScript test files are covered by the `typescript` adapter. |
-| `bridge_hints` | repo-relative path | none; required when the profile is present | Records the opt-in Bun TS-to-Rust bridge-hint file path; `ripr doctor` reports it. Analysis does not load this file. |
+| `test_roots` | non-empty array of repo-relative glob strings | none; required when the profile is present | Records the TypeScript-family Bun integration test globs; `ripr doctor --verbose` reports them. Analysis does not read this list. JavaScript test files are covered by the `typescript` adapter. |
+| `bridge_hints` | repo-relative path | none; required when the profile is present | Records the opt-in Bun TS-to-Rust bridge-hint file path; `ripr doctor --verbose` reports it. Analysis does not load this file. |
 
 This profile is read-only configuration. It does not enable TypeScript by
 itself, run `tsc`, start `tsserver`, execute Bun/Jest/Vitest, generate tests,
 edit source, contribute to gates, badges, baselines, or RIPR Zero, or promote
-TypeScript/JavaScript out of preview. `ripr doctor` reports whether the profile
+TypeScript/JavaScript out of preview. `ripr doctor --verbose` reports whether the profile
 is configured and repeats that authority boundary.
 
 See [Language adapter preview workflow](LANGUAGE_ADAPTER_PREVIEW.md) for how to
@@ -1826,5 +1904,5 @@ other modes:    LSP initializationOptions  >  ripr.toml  >  CheckInput::default(
   enable and interpret TypeScript/JavaScript and Python (both marker-auto
   unless `ripr.toml` sets an `enabled` list; opt out with `enabled = ["rust"]`) evidence.
 - [Roadmap](ROADMAP.md) and
-  [Implementation plan](IMPLEMENTATION_PLAN.md) — when the `ripr.toml`
-  loader and the bounded-graph keys are expected to land.
+  [Implementation plan](IMPLEMENTATION_PLAN.md) — product direction and
+  current implementation work.

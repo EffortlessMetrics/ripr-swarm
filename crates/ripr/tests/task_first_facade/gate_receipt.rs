@@ -66,7 +66,16 @@ fn post_repair_receipt_recovers_guidance_for_the_remaining_gap() -> Result<(), S
     let report: serde_json::Value =
         serde_json::from_slice(&std::fs::read(decision).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-    assert_eq!(report["warnings"], serde_json::json!([]), "{report}");
+    // The repair is still uncommitted, so the guidance was read from files that
+    // are not its head commit. That is the only warning (#19107).
+    let warnings = report["warnings"].as_array().ok_or("warnings array")?;
+    assert_eq!(warnings.len(), 1, "{report}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .is_some_and(|warning| warning.starts_with("worktree_differs_from_head: ")),
+        "{report}"
+    );
     assert_eq!(report["summary"]["evaluated"], 1, "{report}");
     assert_eq!(report["status"], "advisory");
     assert_eq!(report["decisions"][0]["decision"], "advisory");

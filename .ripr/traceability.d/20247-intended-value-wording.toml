@@ -1,0 +1,7 @@
+# The agent instruction block asks for the value the change is meant to
+# produce and stops on a mismatch (#20247).
+[[extend]]
+id = "RIPR-SPEC-0147"
+tests = [
+  "crates/ripr/src/cli/commands/init_agents_tests.rs::block_asks_for_the_intended_value_and_stops_on_a_mismatch",
+]

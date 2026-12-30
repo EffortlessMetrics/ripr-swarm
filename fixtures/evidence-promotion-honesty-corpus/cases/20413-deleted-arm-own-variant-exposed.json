@@ -1,0 +1,25 @@
+{
+  "id": "rust_deleted_arm_own_variant_exposed",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_deleted_arm_own_variant_exposed",
+  "vector": "a_deleted_match_arm_whose_variant_no_other_site_returns_keeps_its_exact_assertion_credit",
+  "control": "must_stay_exposed",
+  "probe_family": "match_arm",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

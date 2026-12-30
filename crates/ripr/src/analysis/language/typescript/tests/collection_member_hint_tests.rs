@@ -361,6 +361,8 @@ fn member_finding_in(
         resolve_tsconfig_paths: false,
         perl_facts_path: None,
         perl_producer_failure: None,
+        scip_index_path: None,
+        scip_manifest_path: None,
         git_timeout: None,
         git_candidate: None,
         production_like_targets: Default::default(),
