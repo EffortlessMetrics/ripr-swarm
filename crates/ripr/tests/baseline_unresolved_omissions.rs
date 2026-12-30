@@ -81,7 +81,7 @@ impl Repo {
         Ok(repo)
     }
 
-    fn run(&self, program: &str, args: &[&str]) -> Result<(), String> {
+    fn run(&self, program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
         let output = Command::new(program)
             .args(args)
             .current_dir(&self.root)
@@ -89,7 +89,7 @@ impl Repo {
             .output()
             .map_err(|e| format!("run {program} {args:?}: {e}"))?;
         if output.status.success() {
-            return Ok(());
+            return Ok(output.stdout);
         }
         Err(format!(
             "{program} {args:?} failed: {}\n{}",
@@ -99,7 +99,7 @@ impl Repo {
     }
 
     fn ripr(&self, args: &[&str]) -> Result<(), String> {
-        self.run(env!("CARGO_BIN_EXE_ripr"), args)
+        self.run(env!("CARGO_BIN_EXE_ripr"), args).map(drop)
     }
 
     fn commit(&self, lib: &str, tests: &str) -> Result<(), String> {
@@ -121,6 +121,7 @@ impl Repo {
                 "change",
             ],
         )
+        .map(drop)
     }
 
     fn gate_check(&self, label: &str) -> Result<(), String> {
@@ -285,18 +286,16 @@ fn a_gap_whose_code_moved_out_of_sight_stays_in_the_baseline() -> Result<(), Str
 /// Writes `{label}-gate.json`, the gate decision over a whole-workspace gap
 /// ledger of the current tree.
 fn ledger_gate(repo: &Repo, label: &str) -> Result<String, String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .args(["check", "--format", "repo-exposure-json"])
-        .current_dir(&repo.root)
-        .env("RIPR_CACHE_DIR", repo.base.join("cache"))
-        .output()
-        .map_err(|e| format!("run ripr check: {e}"))?;
+    let stdout = repo.run(
+        env!("CARGO_BIN_EXE_ripr"),
+        &["check", "--format", "repo-exposure-json"],
+    )?;
     let (exposure, ledger, gate) = (
         repo.path(&format!("{label}-exposure.json")),
         repo.path(&format!("{label}-ledger.json")),
         repo.path(&format!("{label}-gate.json")),
     );
-    fs::write(&exposure, &output.stdout).map_err(|e| e.to_string())?;
+    fs::write(&exposure, stdout).map_err(|e| e.to_string())?;
     repo.ripr(&[
         "reports",
         "gap-ledger",
