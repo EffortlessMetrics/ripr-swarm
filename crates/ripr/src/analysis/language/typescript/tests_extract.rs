@@ -2281,7 +2281,7 @@ enum Phase {
 
 /// What one setup statement binds a name to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ScopeValue {
+pub(super) enum ScopeValue {
     /// `let cart: Cart;`: declared here, assigned elsewhere or never.
     Declared,
     /// `new Cart()` / `new shop.Cart()`, by constructor text.
@@ -2417,17 +2417,25 @@ fn collect_scope_bindings(
                 if let BindingPattern::BindingIdentifier(identifier) = &declarator.id {
                     let value = match &declarator.init {
                         None => ScopeValue::Declared,
-                        Some(init) => constructed_value(init),
+                        Some(init) => match hooks.setups.helpers.instance(init) {
+                            Some(class) => ScopeValue::Constructed(class),
+                            None => constructed_value(init),
+                        },
                     };
                     sites.push(identifier.span.start as usize);
                     out.push((identifier.name.to_string(), value, Phase::Declaration));
                 } else {
+                    let instances = hooks.setups.helpers.destructured(declarator);
                     for identifier in declarator.id.get_binding_identifiers() {
-                        out.push((
-                            identifier.name.to_string(),
-                            ScopeValue::Other,
-                            Phase::Declaration,
-                        ));
+                        let at = identifier.span.start as usize;
+                        let value = match instances.iter().find(|(_, _, taken)| *taken == at) {
+                            Some((_, class, _)) => {
+                                sites.push(at);
+                                ScopeValue::Constructed(class.clone())
+                            }
+                            None => ScopeValue::Other,
+                        };
+                        out.push((identifier.name.to_string(), value, Phase::Declaration));
                     }
                 }
             }
@@ -2800,7 +2808,7 @@ fn may_return(stmt: &Statement<'_>, source: &str) -> bool {
     identifier_occurrences(text, "return").next().is_some()
 }
 
-fn constructed_value(expression: &Expression<'_>) -> ScopeValue {
+pub(super) fn constructed_value(expression: &Expression<'_>) -> ScopeValue {
     let Expression::NewExpression(new_expression) = expression.without_parentheses() else {
         return ScopeValue::Other;
     };
