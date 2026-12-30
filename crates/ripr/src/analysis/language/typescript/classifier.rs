@@ -15482,7 +15482,8 @@ fn classify_resolved_owner_once(
         && has_owner_call_evidence
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
-        && !input_not_shown
+        // An unknown fallback names no value, only the input that takes it.
+        && (!input_not_shown || fallback_unknown)
         && (field_gap.is_none()
             || predicate_activations.iter().all(|a| *a == TypeScriptPredicateActivation::MissedBoundary))
         // #18936: the changed line's own discriminator (`return value ==
