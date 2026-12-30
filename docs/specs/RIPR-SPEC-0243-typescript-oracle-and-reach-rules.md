@@ -59,7 +59,6 @@ Linked issues:
 - #20960 (a function attached to a top-level function is a node of the entry graph; rule 2)
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
 - #17992 (an export name bound to another value is no relation to the same-named declaration; rule 19)
-- #21732 (assertions of an awaited `waitFor` callback; rule 31)
 - #16370 (runner loaded with TypeScript `import x = require()`)
 - #16431 (a `tape`, `ava` or `node:test` default bound under another name)
 - #16436 (the same default bound under a suite spelling)
@@ -78,6 +77,8 @@ Linked issues:
 - #17417 (an added input-conditional alternative needs a tested input that
   activates it)
 - #12459 (an exact test of an added string guard stays weak)
+
+- #21732 (assertions of an awaited `waitFor` callback; rule 31)
 
 Linked PRs:
 
