@@ -18,10 +18,15 @@ use crate::cli::parse::{
 use crate::cli::suggest::unknown_argument;
 use crate::config::{CheckInputExplicit, RiprConfig, apply_to_check_input, load_for_root};
 use crate::core_error::CoreError;
-use crate::git::WorkTreeRootProbe;
 use crate::output;
 use crate::output::human::terminal_safe;
 use std::path::{Path, PathBuf};
+
+// The implicit-root rule lives in `analysis::workspace` so analysis can name
+// the same root this adapter resolves (#20825).
+#[cfg(test)]
+use crate::analysis::resolve_workspace_root;
+pub(super) use crate::analysis::{ImplicitRootReason, resolve_project_root};
 
 fn repo_scope_diff_bound_warning(
     format: OutputFormat,
@@ -78,163 +83,6 @@ fn validate_repo_scope_diff_inputs(
             crate::output::path::human_path(&input.root)
         )))
     }
-}
-
-pub(super) fn resolve_workspace_root(start: &Path) -> Result<Option<PathBuf>, String> {
-    let start = std::fs::canonicalize(start).map_err(|error| {
-        format!(
-            "resolve implicit workspace root from {} failed: {error}",
-            start.display()
-        )
-    })?;
-
-    for ancestor in start.ancestors() {
-        if manifest_declares_workspace(&ancestor.join("Cargo.toml")) {
-            return Ok(Some(ancestor.to_path_buf()));
-        }
-        // Verified roots and unverified markers bound the walk: an enclosing
-        // workspace must not claim a repository Git cannot inspect either.
-        match implicit_git_boundary(ancestor)? {
-            Some(WorkTreeRootProbe::Root | WorkTreeRootProbe::Unverified) => break,
-            Some(WorkTreeRootProbe::InsideWorkTree) | None => {}
-        }
-    }
-    Ok(None)
-}
-
-fn implicit_git_boundary(dir: &Path) -> Result<Option<WorkTreeRootProbe>, String> {
-    let marker = dir.join(".git");
-    if std::fs::symlink_metadata(&marker).is_err() {
-        return Ok(None);
-    }
-    // A dangling or cyclic marker is still a boundary, but Git cannot
-    // certify its target. Do not let an enclosing workspace claim this root.
-    if !marker.exists() {
-        return Ok(Some(WorkTreeRootProbe::Unverified));
-    }
-    crate::git::probe_work_tree_root(dir)
-        .map(Some)
-        .map_err(|error| {
-            format!(
-                "{error}; cannot verify implicit Git root at {}",
-                dir.display()
-            )
-        })
-}
-
-fn manifest_declares_workspace(manifest: &Path) -> bool {
-    crate::bounded_input::read_metadata_toml(manifest)
-        .ok()
-        .and_then(|contents| toml::from_str::<toml::Value>(&contents).ok())
-        .is_some_and(|document| document.get("workspace").is_some_and(toml::Value::is_table))
-}
-
-/// Why an implicit run moved away from the current directory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ImplicitRootReason {
-    Workspace,
-    Package,
-    /// #4553: JavaScript and Python workspace declarations.
-    PnpmWorkspace,
-    PackageJsonWorkspaces,
-    UvWorkspace,
-    GitTopLevel,
-}
-
-impl ImplicitRootReason {
-    fn disclosure(self) -> &'static str {
-        match self {
-            Self::Workspace => "Cargo.toml contains [workspace]",
-            Self::Package => "nearest Cargo.toml",
-            Self::PnpmWorkspace => "pnpm-workspace.yaml",
-            Self::PackageJsonWorkspaces => "package.json declares workspaces",
-            Self::UvWorkspace => "pyproject.toml contains [tool.uv.workspace]",
-            Self::GitTopLevel => "git top level; no Cargo.toml found",
-        }
-    }
-}
-
-/// Resolve the root an implicit run analyzes from `start`.
-///
-/// A `[workspace]` manifest anywhere above wins. Otherwise the nearest
-/// ancestor holding a `Cargo.toml`, a JavaScript or Python workspace
-/// declaration (`pnpm-workspace.yaml`, a `package.json` with `workspaces`,
-/// a `pyproject.toml` with `[tool.uv.workspace]`), or a verified Git top level is the
-/// root. So a run from `repo/src` of a single-crate repo analyzes the crate
-/// instead of silently scoping the diff to `src/` and reporting a clean,
-/// complete result (#4610), and a run from one package of a pnpm/npm/yarn/bun
-/// or uv monorepo analyzes the workspace, where sibling-package tests are
-/// visible (#4553). The walk stops at the git top level so a stray manifest
-/// outside the repository is never adopted. An unverified `.git` entry bounds
-/// traversal without becoming a root; absent a local manifest, retain `start`.
-pub(super) fn resolve_project_root(
-    start: &Path,
-) -> Result<Option<(PathBuf, ImplicitRootReason)>, String> {
-    if let Some(root) = resolve_workspace_root(start)? {
-        return Ok(Some((root, ImplicitRootReason::Workspace)));
-    }
-    let start = std::fs::canonicalize(start).map_err(|error| {
-        format!(
-            "resolve implicit project root from {} failed: {error}",
-            start.display()
-        )
-    })?;
-    for ancestor in start.ancestors() {
-        if ancestor.join("Cargo.toml").is_file() {
-            return Ok(Some((ancestor.to_path_buf(), ImplicitRootReason::Package)));
-        }
-        if let Some(reason) = non_cargo_workspace_marker(ancestor) {
-            return Ok(Some((ancestor.to_path_buf(), reason)));
-        }
-        match implicit_git_boundary(ancestor)? {
-            Some(WorkTreeRootProbe::Root) => {
-                return Ok(Some((
-                    ancestor.to_path_buf(),
-                    ImplicitRootReason::GitTopLevel,
-                )));
-            }
-            Some(WorkTreeRootProbe::Unverified) => break,
-            Some(WorkTreeRootProbe::InsideWorkTree) | None => {}
-        }
-    }
-    Ok(None)
-}
-
-/// Read a probe file only when it is a regular file. Opening a FIFO named
-/// like a manifest would block this implicit-root probe forever (#11579).
-fn read_regular_file_to_string(path: &Path) -> std::io::Result<String> {
-    if !std::fs::metadata(path)?.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
-    }
-    std::fs::read_to_string(path)
-}
-
-fn non_cargo_workspace_marker(dir: &Path) -> Option<ImplicitRootReason> {
-    if dir.join("pnpm-workspace.yaml").is_file() {
-        return Some(ImplicitRootReason::PnpmWorkspace);
-    }
-    if read_regular_file_to_string(&dir.join("package.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .as_ref()
-        .is_some_and(crate::config::package_json_declares_workspace)
-    {
-        return Some(ImplicitRootReason::PackageJsonWorkspaces);
-    }
-    if crate::bounded_input::read_metadata_toml(dir.join("pyproject.toml"))
-        .ok()
-        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
-        .is_some_and(|document| {
-            document
-                .get("tool")
-                .and_then(|tool| tool.get("uv"))
-                .and_then(|uv| uv.get("workspace"))
-                .is_some_and(toml::Value::is_table)
-        })
-    {
-        return Some(ImplicitRootReason::UvWorkspace);
-    }
-    None
 }
 
 /// An ordinary package or project manifest at or above the current directory.
@@ -476,6 +324,14 @@ fn skipped_closer_config_warning(invocation_root: &Path, analysis_root: &Path) -
         }
         _ => "this directory".to_string(),
     };
+    // #20825: a `--root` inside a Cargo package analyzes nothing.
+    if let Some(directory) = closer.parent()
+        && crate::analysis::rust_subdirectory_of_cargo_package(directory).is_some()
+    {
+        return Some(format!(
+            "ripr: warning: resolved analysis root `{shown_analysis}` {governed}; ignored closer `{shown_closer}`. Its directory has no Cargo.toml, so it cannot be a `--root`; move its settings into the analysis root's ripr.toml to apply them."
+        ));
+    }
     Some(format!(
         "ripr: warning: resolved analysis root `{shown_analysis}` {governed}; ignored closer `{shown_closer}`. Pass `--root {recovery_root}` to analyze {target} with the closer file; tests outside it are then not read."
     ))
@@ -1246,6 +1102,37 @@ fn check_inner(
     {
         return Err(suppression_policy_format_refusal(input.format));
     }
+    // #20519: two diff sources that cannot be used together are decided by
+    // argv alone, so they are refused here too. After the snapshot a JSON
+    // caller would read `analysis_failed` for a run that never started.
+    let diff_source_conflict = if worktree_explicitly_provided && input.diff_file.is_some() {
+        Some((
+            "--worktree",
+            "check --worktree cannot be combined with --diff",
+        ))
+    } else if !committed_explicitly_provided {
+        None
+    } else if worktree_explicitly_provided {
+        Some((
+            "--committed",
+            "check --committed and --worktree select different diff sources; pass one",
+        ))
+    } else if input.diff_file.is_some() {
+        Some((
+            "--committed",
+            "check --committed cannot be combined with --diff",
+        ))
+    } else if candidate_tree.is_some() {
+        Some((
+            "--committed",
+            "check --committed cannot be combined with --candidate-tree",
+        ))
+    } else {
+        None
+    };
+    if let Some((flag, message)) = diff_source_conflict {
+        return Err(crate::cli::usage_refusal::conflicting_flags(flag, message));
+    }
     // #6834: refusal-envelope context for every failure below. Argv usage
     // errors above return before this snapshot exists and stay prose-only.
     // `format` never changes after this point (`apply_to_check_input`
@@ -1342,53 +1229,6 @@ fn check_inner(
     })? {
         check_timeout = timeout;
     }
-    if worktree_explicitly_provided && input.diff_file.is_some() {
-        return Err(super::check_fanout::refuse(
-            super::check_fanout::refusal_destination(
-                fanout_custody.as_ref(),
-                output_dir.as_deref(),
-            ),
-            &envelope_input,
-            effective_format,
-            "check --worktree cannot be combined with --diff".to_string(),
-        ));
-    }
-    if committed_explicitly_provided {
-        if worktree_explicitly_provided {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed and --worktree select different diff sources; pass one"
-                    .to_string(),
-            ));
-        }
-        if input.diff_file.is_some() {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed cannot be combined with --diff".to_string(),
-            ));
-        }
-        if candidate_tree.is_some() {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed cannot be combined with --candidate-tree".to_string(),
-            ));
-        }
-    }
     // #9277: --path/--exclude narrow a diff's changed files. A repo-scoped
     // format reads no diff, so accepting them there would claim a bound the
     // run never applied; refuse instead. Pattern shape errors surface here,
@@ -1481,6 +1321,30 @@ fn check_inner(
             ),
             None => crate::domain::GitCandidateBase::EmptyTree,
         };
+        // #20658: `HEAD` is resolved here, so the subject only ever holds an
+        // object ID. Every other spelling still has to be a full object ID.
+        let resolved_head =
+            if tree == crate::analysis::git_candidate_execution::HEAD_CANDIDATE_SPELLING {
+                let id = crate::analysis::git_candidate_execution::resolve_head_tree(
+                    &input.root,
+                    input.git_timeout,
+                )
+                .map_err(|error| {
+                    super::check_fanout::refuse(
+                        super::check_fanout::refusal_destination(
+                            fanout_custody.as_ref(),
+                            output_dir.as_deref(),
+                        ),
+                        &envelope_input,
+                        effective_format,
+                        error,
+                    )
+                })?;
+                Some(id)
+            } else {
+                None
+            };
+        let tree = resolved_head.as_deref().unwrap_or(tree);
         let candidate = crate::domain::GitObjectId::parse(tree).map_err(|error| {
             super::check_fanout::refuse(
                 super::check_fanout::refusal_destination(
@@ -2213,6 +2077,7 @@ fn check_inner(
     // just made. Analyze it instead of costing a caller a dead-end call, and
     // say so. Human format only: gate, JSON, SARIF and GitHub formats keep
     // their empty-range contract.
+    let mut last_commit_held_nothing = false;
     if matches!(format, OutputFormat::Human)
         && !scope_explicitly_provided
         && !base_explicitly_provided
@@ -2277,6 +2142,10 @@ fn check_inner(
             // Drill-in, stub and repair routes rebuild their commands from
             // this input; keep them on the range that was actually shown.
             limited_check_input.base = Some(app::diff_source::LAST_COMMIT_BASE.to_string());
+            last_commit_held_nothing = output
+                .analysis_outcome
+                .as_ref()
+                .is_some_and(|outcome| outcome.counts.probe_count == 0);
         }
     }
     // #17756/#18115: a CI review job whose default base is not the branch it
@@ -2471,11 +2340,23 @@ fn check_inner(
     if let Some(suppression) = &output.suppression
         && !suppression.warnings.is_empty()
     {
-        eprintln!(
-            "ripr: {} suppression policy warning(s). Run `ripr check` (human format) for details, \
-             or review the suppression policy file for expired or unmatched entries.",
-            suppression.warnings.len()
-        );
+        // #20604: a human report already lists each one as a `policy
+        // warning:` line, so sending the reader to "`ripr check` (human
+        // format)" from that same run points at the command they just ran.
+        if matches!(format, OutputFormat::Human | OutputFormat::HumanFull) {
+            eprintln!(
+                "ripr: {} suppression policy warning(s). See the `policy warning:` lines in this \
+                 report, and review the suppression policy file for expired or \
+                 unmatched entries.",
+                suppression.warnings.len()
+            );
+        } else {
+            eprintln!(
+                "ripr: {} suppression policy warning(s). Run `ripr check` (human format) for details, \
+                 or review the suppression policy file for expired or unmatched entries.",
+                suppression.warnings.len()
+            );
+        }
     }
     // RIPR-SPEC-0112: the analysis sets `unanalyzed_working_tree` when a
     // committed-history diff (an explicit --base or the resolved default base;
@@ -2559,7 +2440,7 @@ fn check_inner(
             let elapsed = route_budget_tests::elapsed(elapsed);
             budget.saturating_sub(elapsed)
         });
-        let (repair_route, stub_routes) =
+        let (repair_route, displaced_repair, stub_routes) =
             super::check_budget::run_routes_within(route_budget, || {
                 #[cfg(test)]
                 route_budget_tests::observe_lookup_entry();
@@ -2570,13 +2451,20 @@ fn check_inner(
                     &output,
                     &mut seam_index,
                 );
+                let displaced_repair = crate::app::task_first::displaced_repair_route(
+                    &limited_check_input.root,
+                    &config,
+                    &output,
+                    &repair_route,
+                    &mut seam_index,
+                );
                 let stub_routes = app::test_stub::check_stub_routes(
                     &limited_check_input.root,
                     &config,
                     &output,
                     &mut seam_index,
                 );
-                (repair_route, stub_routes)
+                (repair_route, displaced_repair, stub_routes)
             });
         navigation
             .with_stub_routes(stub_routes)
@@ -2588,6 +2476,7 @@ fn check_inner(
             // no repair start renders one advisory line naming why,
             // instead of a silent gap on the triage screen.
             .with_repair_route_outcome(repair_route)
+            .with_displaced_repair_route(displaced_repair)
     } else {
         navigation
     };
@@ -2655,6 +2544,7 @@ fn check_inner(
             exit.as_ref().err().map(String::as_str),
             || custody.verify(),
         )?;
+        note_unsupported_input_refusal(progress.as_deref(), &exit);
         exit?;
         if let Some(sink) = &progress {
             sink.commit_success();
@@ -2698,7 +2588,6 @@ fn check_inner(
     // first-run legend accounting below read the unstylized render.
     let rendered_for_write;
     let rendered = if matches!(format, OutputFormat::Human | OutputFormat::HumanFull) {
-        use std::io::IsTerminal as _;
         // Precedence: the --color flag wins over RIPR_COLOR; NO_COLOR
         // suppresses styling under every choice (ADR 0029).
         let choice = color_choice.unwrap_or_else(|| {
@@ -2706,10 +2595,7 @@ fn check_inner(
                 .map(|value| crate::output::style::ColorChoice::parse(&value))
                 .unwrap_or_default()
         });
-        let enabled = choice.enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-        );
+        let enabled = choice.enabled_for_stdout();
         rendered_for_write = crate::output::style::style_human_report(&rendered, enabled);
         rendered_for_write.as_str()
     } else {
@@ -2738,6 +2624,20 @@ fn check_inner(
                 err,
             )
         })?;
+    // #20332: code scanning does not read the run properties that record a
+    // byte-bounded results array, so the person running the command is told
+    // too. stderr only; printed under `--quiet` as other completeness
+    // warnings are.
+    if matches!(
+        format,
+        OutputFormat::Sarif
+            | OutputFormat::SarifCompact
+            | OutputFormat::RepoSarif
+            | OutputFormat::RepoSarifCompact
+    ) && let Some(warning) = crate::output::sarif::sarif_results_cut_warning(rendered)
+    {
+        eprintln!("{warning}");
+    }
     // Record only a legend that was actually printed: a root whose name echoes
     // a legend line must not count, so match the renderer's whole block.
     // An explicit `--legend` is a lookup, not a first run: it must not write
@@ -2749,17 +2649,41 @@ fn check_inner(
     {
         record_human_legend_seen(&limited_check_input.root, marker);
     }
+    // #20297: after the report, because this is the reader's next step.
+    if last_commit_held_nothing
+        && let Some(note) =
+            earlier_source_commit_note(&output.root, &config, limited_check_input.git_timeout)
+    {
+        eprintln!("{}", terminal_safe(note));
+    }
     // The producer's unsupported result is already on stdout. Keep that
     // report, including retained findings and coverage identity; appending a
     // refusal here would corrupt machine output. Genuine partial reports
     // remain advisory, so completeness or zero findings cannot own this exit.
     if !format.is_repo_scope() {
+        note_unsupported_input_refusal(progress.as_deref(), &outcome_exit);
         outcome_exit?;
     }
     if let Some(sink) = &progress {
         sink.commit_success();
     }
     Ok(())
+}
+
+/// An `unsupported_input` exit refuses input the user can fix (a malformed,
+/// combined or conflict-marked diff), so the held progress run must not end in
+/// a `failed` line beside that error (#17342). Call it only where the refusal
+/// is the error about to be returned, after the report was delivered: an
+/// earlier mark would also silence a later artifact or stdout failure.
+fn note_unsupported_input_refusal(
+    progress: Option<&crate::cli::progress::CliProgressSink>,
+    exit: &Result<(), String>,
+) {
+    if exit.is_err()
+        && let Some(sink) = progress
+    {
+        crate::app::AnalysisProgressSink::user_fixable_failure(sink);
+    }
 }
 
 /// Where `check` records that the Evidence legend was shown. `None` when the
@@ -2958,6 +2882,25 @@ pub(super) fn gap_check_findings_snapshot(
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────
+
+/// The last commit held nothing to check: name the newest earlier commit that
+/// did change source, as the command that checks it.
+fn earlier_source_commit_note(
+    root: &Path,
+    config: &crate::config::RiprConfig,
+    git_timeout: Option<std::time::Duration>,
+) -> Option<String> {
+    let found =
+        app::diff_source::earlier_source_commit(root, config.languages().enabled(), git_timeout)?;
+    Some(format!(
+        "ripr: to check an earlier change, run ripr check --root {} --base {} ({} is the newest earlier commit that changed source)",
+        crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::root_display(
+            &root.display().to_string()
+        )),
+        found.base,
+        found.commit
+    ))
+}
 
 /// #16960: stderr notes for an adopted clean-tree `--base HEAD~1` fallback.
 /// When the last commit contained only non-source or unanalyzed files, its

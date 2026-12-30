@@ -1,0 +1,25 @@
+{
+  "id": "20307-rust-equal-branch-length-not-exact",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/equal_branch_length_not_exact",
+  "vector": "asserted_method_gives_one_result_for_both_branches_of_a_changed_comparison",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+# Registers rule 17's assertion options (#21841) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/tape_assertion_options_tests.rs::an_assertion_its_options_may_switch_off_is_no_oracle",
+  "crates/ripr/src/analysis/language/typescript/tests/tape_assertion_options_tests.rs::an_assertion_its_options_leave_on_keeps_its_oracle",
+  "crates/ripr/src/analysis/language/typescript/tests/tape_assertion_options_tests.rs::a_switched_off_registration_registers_no_test",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle/assertion_options.rs",
+]

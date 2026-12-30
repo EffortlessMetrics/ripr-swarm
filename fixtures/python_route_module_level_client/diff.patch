@@ -1,0 +1,8 @@
+diff --git a/shop/app.py b/shop/app.py
+--- a/shop/app.py
++++ b/shop/app.py
+@@ -6,3 +6,3 @@
+ @app.get("/ping")
+ def ping():
+-    return {"status": "ok"}
++    return {"status": "up"}

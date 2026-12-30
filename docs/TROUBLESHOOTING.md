@@ -17,8 +17,9 @@ Most surprises are explained by three parts of the `ripr check` screen.
    or an unexpected `head: HEAD` (committed history only) explains most empty
    results.
 2. **`Analysis outcome:`** says whether the analysis was complete and why the
-   result is what it is. Its `Counts:` line lists changed files, changed
-   lines, candidate lines (changed lines ripr considers) and findings.
+   result is what it is. Its `Counts:` line gives the size of the diff ripr
+   read. It adds candidate lines (changed lines ripr considers) when the
+   `Summary:` line above does not already account for them.
 3. **The exit code.** `0` means the command completed, with or without
    findings. `2` means it could not complete. `3` means ripr declined or a
    gate blocked. See [Exit codes](EXIT_CODES.md).
@@ -41,9 +42,9 @@ Safe next action: you are on `main`, which is the comparison base; edit a tracke
 `ripr` compares your work against a base branch. On the base branch itself
 with a clean tree there is nothing to compare. A plain `ripr check` in the
 default human format analyzes the last commit instead (`--base HEAD~1`) and
-says so on stderr; this message appears when that does not apply, for example
-with an explicit `--base`, another output format, or a first commit with no
-parent.
+says so on stderr; this message appears for a first commit with no parent.
+With `--base <base branch>` on a commit that has a parent, the line instead
+suggests `ripr check --base HEAD~1`.
 
 - Edit a tracked file, or switch to your feature branch.
 - To look at work that is already committed on the base branch, pass the
@@ -97,8 +98,9 @@ To enable, append "python" to the existing `languages.enabled` array in the conf
 
 Python and TypeScript are previews. Without a `[languages] enabled` list in
 `ripr.toml` (or with no `ripr.toml` at all), ripr enables them from project
-markers or source under `src/` or `tests/` (Python also reads `test/`); once that list is set, it decides. The
-note prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
+markers or source under `src/` or `tests/` (Python also reads `test/`); once that list is set, it decides. When
+no list is set, the note names the project files and directories ripr looked for at the
+root and did not find. The note also prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
 `[languages]` block to add when it does not. Apply it and run `ripr check`
 again. Results from a preview language are advisory. See
 [language configuration](CONFIGURATION.md#languages).
@@ -146,6 +148,19 @@ evidence, not a test run.
 
 ## ripr stops with an error
 
+### There is no default base
+
+```text
+could not resolve a default base (no origin/main, origin/master, or local main/master found)
+```
+
+Exit code `2`. Without `--base`, `ripr check` looks for `origin`'s default
+branch, then `origin/main`, `origin/master` and a local `main` or `master`;
+this repository has none of them, for example because its trunk has another
+name. Pass `--base <ref>`, or set `base_ref` under `[analysis]` in `ripr.toml`.
+`ripr doctor` still exits `0` here and, once the repository has a commit,
+prints a recommended first command you can run as is.
+
 ### The base does not resolve
 
 ```text
@@ -173,13 +188,13 @@ This is a shallow clone that tracks a single branch: widen it with `git remote s
 
 In GitHub Actions, set `fetch-depth: 0` on actions/checkout instead.
 
-In a shallow clone, a plain `--base` name that matches no ref here (for
-example a typo such as `--base mian`) leads with `No ref named ... exists here`
-and a did-you-mean when a branch or tag name is close. In a full clone there is
-no did-you-mean yet (#17730): the message asks you to check the spelling and,
-with a remote, suggests fetching `origin/<name>`. Check the name against
-`git branch --all` before fetching. The widening follows only as the repair for a
-branch that does live on origin, printed as `git -C <root> ...` when `--root`
+When the name is close to a branch or tag that exists (for example
+`--base mian`), the message leads with `No ref named ... exists here` and a
+did-you-mean. Otherwise, with no remote, it asks you to check the spelling and
+add a remote if the ref lives elsewhere; with a remote, it suggests fetching,
+after which a branch is named `<remote>/<name>` (usually `origin/<name>`).
+Check the name against `git branch --all` before fetching. In a shallow clone, the widening follows only as the repair
+for a branch that does live on origin, printed as `git -C <root> ...` when `--root`
 selects another directory. The fetch creates the remote-tracking ref, not a
 local branch, so rerun with `--base origin/<name>` as the advice says.
 
@@ -230,10 +245,14 @@ Fix: create the directory or pass an existing path with `--root`
 ### The root is a subdirectory of the crate
 
 ```text
-Run ripr from a Cargo workspace root (or restore the missing Cargo.toml), then re-run the analysis.
+has no Cargo.toml of its own, so the path-dependency graph is unavailable: code and tests outside this directory were not analyzed
 ```
 
+The command still exits `0`; the screen reads
+`limitations below (analysis incomplete)`.
+
 `--root` must point at the directory that holds `Cargo.toml`, not at `src`.
+The same message ends with the `ripr check --root` command to run instead.
 When you run `ripr` without `--root` from inside a crate, it finds the
 nearest `Cargo.toml` on its own.
 
@@ -256,8 +275,9 @@ a changed file is absent from the working tree during language analysis
 
 `ripr check --diff <file>` reads the patch against the files under the root.
 If the patch was made in another directory or with a path prefix, its paths
-do not match. Create the patch from the repository root, or pass the matching
-`--root`.
+do not match. The command still exits `0`; the screen reads
+`limitations below (analysis incomplete)`. Create the patch from the repository
+root, or pass the matching `--root`.
 
 ## A finding looks wrong
 
