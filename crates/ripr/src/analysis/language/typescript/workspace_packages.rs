@@ -22,10 +22,11 @@
 //!   (`./esm/middleware.mjs` or `./middleware.js` → `src/middleware`), the
 //!   layout the package's own test runner aliases to (`resolve.alias`,
 //!   `moduleNameMapper`); the mirrored sources must again be exactly one;
-//! - when no such source exists and every root entry is a bundle named after
-//!   the package (`@xstate/react` → `dist/xstate-react.cjs.js`, as Preconstruct
-//!   and Rollup setups name it), the package's one `src/index` is the source
-//!   (#22911). A bundle with any other name says nothing about its source.
+//! - when no such source exists and every target is a bundle named after the
+//!   package (`@xstate/react` → `dist/xstate-react.cjs.js`, as Preconstruct and
+//!   Rollup setups name it), the package's one `src/index` is the source, and
+//!   `src/utils` for `./utils` → `dist/floating-ui.react.utils.mjs` (#22911).
+//!   A bundle with any other name says nothing about its source.
 //!
 //! The package's own tests importing it by name (#4769, zustand) resolve the
 //! same way: the root `package.json` is one of the manifests.
@@ -270,16 +271,16 @@ impl WorkspacePackages {
             None if subpath == "." => package.entry_fields.clone(),
             None => vec![subpath.clone()],
         };
-        let bundled = subpath == "."
-            && candidates.iter().all(|target| {
-                self.source_file_for(&package.dir, target).is_none()
-                    && src_mirror(target)
-                        .is_none_or(|mirror| self.source_file_for(&package.dir, &mirror).is_none())
-            })
-            && are_bundles_of(&package.name, &candidates);
+        let entry = subpath.trim_start_matches("./");
+        let entry = (entry != ".").then_some(entry);
+        let bundled = candidates.iter().all(|target| {
+            self.source_file_for(&package.dir, target).is_none()
+                && src_mirror(target)
+                    .is_none_or(|mirror| self.source_file_for(&package.dir, &mirror).is_none())
+        }) && are_bundles_of(&package.name, entry, &candidates);
         if bundled {
             return self
-                .source_file_for(&package.dir, "src/index")
+                .source_file_for(&package.dir, &format!("src/{}", entry.unwrap_or("index")))
                 .map(PathBuf::from);
         }
         self.unique_source(&package.dir, candidates)
@@ -497,16 +498,18 @@ const BUNDLE_KINDS: [&str; 16] = [
 ];
 
 /// Whether every runtime target is a bundle named after the package, scope
-/// included or not: `dist/floating-ui.react.mjs`, `dist/xstate-react.cjs.js`.
-fn are_bundles_of(package: &str, targets: &[String]) -> bool {
+/// included or not, and then the subpath `entry`: `dist/xstate-react.cjs.js`,
+/// `dist/floating-ui.react.utils.mjs`.
+fn are_bundles_of(package: &str, entry: Option<&str>, targets: &[String]) -> bool {
     let words = |text: &str| -> Vec<String> {
         text.split(['@', '/', '-', '.', '_'])
             .filter(|word| !word.is_empty())
             .map(str::to_string)
             .collect()
     };
-    let full = words(package);
-    let short = words(package.rsplit('/').next().unwrap_or(package));
+    let named = |package: &str| [words(package), words(entry.unwrap_or_default())].concat();
+    let full = named(package);
+    let short = named(package.rsplit('/').next().unwrap_or(package));
     let mut runtime = targets
         .iter()
         .filter(|target| !super::discovery::is_typescript_declaration_file(Path::new(target)))

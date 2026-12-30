@@ -215,15 +215,24 @@ fn a_bundle_named_after_the_package_leads_to_its_index() -> Result<(), String> {
     );
     // Two index files: which one the build takes is not known.
     assert_eq!(read(named, &[index, "packages/react/src/index.tsx"])?, None);
-    // Only the root entry is the package's own bundle.
+    // A subpath's bundle is named after it too, and is not the index.
     let packages = packages(
         &[(
             "packages/react",
-            r#"{"name":"@floating-ui/react","exports":{"./utils":"./dist/floating-ui.react.utils.mjs"}}"#,
+            r#"{"name":"@floating-ui/react","exports":{"./utils":"./dist/floating-ui.react.utils.mjs","./dom":"./dist/floating-ui.react.dom.mjs","./core":"./dist/floating-ui.react.mjs"}}"#,
         )],
-        &[index],
+        &[
+            index,
+            "packages/react/src/utils.ts",
+            "packages/react/src/core.ts",
+        ],
     )?;
-    assert_eq!(packages.resolve("@floating-ui/react/utils"), None);
+    assert_eq!(
+        packages.resolve("@floating-ui/react/utils"),
+        Some(PathBuf::from("packages/react/src/utils.ts"))
+    );
+    assert_eq!(packages.resolve("@floating-ui/react/dom"), None);
+    assert_eq!(packages.resolve("@floating-ui/react/core"), None);
     Ok(())
 }
 
