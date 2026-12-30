@@ -3914,7 +3914,20 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
     ) -> bool {
-        self.binds_entry_type(test, index, method, false, None)
+        self.binds_entry_type(test, index, method, false, true, None)
+    }
+
+    /// [`Self::binds_inherent_entry_type`] for a receiver whose type a test
+    /// factory's declared return type already gives (#5330): the test file
+    /// need not name the type, but its imports and traits must still leave the
+    /// method alone.
+    pub(super) fn leaves_factory_receiver_method(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        method: &str,
+    ) -> bool {
+        self.binds_entry_type(test, index, method, false, false, None)
     }
 
     /// [`Self::binds_inherent_entry_type`] for a spelled associated-function
@@ -3928,7 +3941,7 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
     ) -> bool {
-        self.binds_entry_type(test, index, method, true, None)
+        self.binds_entry_type(test, index, method, true, true, None)
     }
 
     /// [`Self::binds_assoc_entry_type`] for the `from_str` of `impl FromStr
@@ -3944,7 +3957,7 @@ impl OwnerCallIdentity {
     ) -> bool {
         let own_file = (test.file == entry.file && declared_at_file_top_level(index, entry))
             .then_some(entry.file.as_path());
-        self.binds_entry_type(test, index, &entry.name, true, own_file)
+        self.binds_entry_type(test, index, &entry.name, true, true, own_file)
     }
 
     fn binds_entry_type(
@@ -3953,6 +3966,7 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
         assoc_path: bool,
+        names_type: bool,
         parent_glob_file: Option<&Path>,
     ) -> bool {
         use ra_ap_syntax::{AstNode, ast, ast::HasName};
@@ -4077,7 +4091,8 @@ impl OwnerCallIdentity {
         }) {
             return false;
         }
-        parent_glob_file.is_some() && super_glob_reaches_own_declaration(scopes, &self.name)
+        !names_type
+            || parent_glob_file.is_some() && super_glob_reaches_own_declaration(scopes, &self.name)
             || self.target_of(&self.resolve_bare(
                 context.file_segments.as_deref(),
                 scopes,
