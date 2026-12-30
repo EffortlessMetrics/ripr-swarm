@@ -56,6 +56,9 @@ mod bolero;
 mod bolero_tests;
 pub(crate) mod member_crates;
 mod model;
+mod package_scope;
+pub(crate) use package_scope::PackageScope;
+pub(in crate::analysis) use package_scope::is_standard_macro;
 mod parameterized_tests;
 mod process_memo;
 pub(crate) use process_memo::enable_process_fact_memo;
@@ -63,6 +66,7 @@ mod proptest;
 #[cfg(test)]
 mod proptest_tests;
 mod role_composition;
+pub(crate) mod skipped_sources;
 mod stray_files;
 
 #[cfg(test)]
@@ -379,6 +383,8 @@ fn reuse_cached_index(
         // without changing the indexed Rust files. Do not retain a cached
         // absent/present export or the assertion sites derived from it.
         cached.index.member_crates = member_crates::MemberCrates::new(root);
+        // #20863: a file that discovery skips is in no reuse comparison.
+        cached.index.skipped_rust_sources = std::sync::OnceLock::new();
         cached.index.call_identity_memos.clear();
         // #5171: embedded resource bytes are not part of the Rust-file reuse
         // comparison; refresh producer-owned edges from the current workspace.
