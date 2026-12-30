@@ -135,7 +135,7 @@ A different head, extra content, a merge conflict, a moved PR ref or missing
 history refuses. Admission is per constituent PR in `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit must form a linear single-parent squash chain, bind to its live PR head (`git merge-tree --write-tree <prev> <head>`) and `mergeQueueEntry`, pass candidate/cut/review/thread admission, and belong to the base repository before hosted product jobs are allocated. The
 `merge-ready` label request remains the H entrypoint. With the protected-base
 `native-h-admission-v1` capability it produces H admission (metadata checks plus
-formatting and product-independent workflow and agent-skill checks, #17709). Without
+formatting and product-independent policy checks, #17709 and #22519). Without
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
@@ -1483,8 +1483,10 @@ on the preview with the protected scanner before allocating the policy job
 on the admitted PR preview (#17709).
 It checks out the preview at depth two to verify its second parent, then runs
 `cargo fmt --check` followed by `cargo run --locked -p repo-policy -- preflight`.
-It checks workflow and agent-skill policy and test-file layout without
-restoring a product cache or building RIPR or native tests. Product-scoped G requires complete policy
+It checks workflow and agent-skill policy, test-file layout and the
+[changelog fragments and Unreleased entries](MERGE_FLOW.md#native-h-admission-and-g-qualification)
+without restoring a product cache or building RIPR or native tests.
+Product-scoped G requires complete policy
 and native file-policy coverage. Docs-only G retains its selected qualification.
 H does not claim either qualification passed. On the Docs route, deletion, rename, unreadable input or invalid UTF-8
 forfeits the unaffected-change-set listing skip. A skipped listing supplies no fresh evidence.

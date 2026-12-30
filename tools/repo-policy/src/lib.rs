@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 pub mod admission_incident_route;
 pub mod agent_skills;
+pub mod changelog_fragments;
 pub mod ci_scratch;
 pub mod coverage_diagnostics;
 pub mod doc_roles;
