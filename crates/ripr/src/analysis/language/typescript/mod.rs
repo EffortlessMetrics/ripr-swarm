@@ -418,6 +418,7 @@ mod typed_loose_equality_guard;
 mod types;
 mod vitest_context;
 mod workspace_packages;
+mod zone_callbacks;
 
 mod vitest_reexport;
 

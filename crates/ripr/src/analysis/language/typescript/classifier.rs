@@ -5,6 +5,8 @@ mod blanked_bodies;
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
 mod changed_constant;
+#[cfg(test)]
+mod field_read_tests;
 mod owner_mentions;
 mod unseen_change;
 
@@ -2192,7 +2194,8 @@ fn ts_effect_call_after_name(tail: &str) -> Option<&str> {
 fn ts_effect_reads_a_field(code: &str) -> bool {
     let mut at = 0;
     while let Some(byte) = code.as_bytes().get(at) {
-        let rest = &code[at + 1..];
+        // Empty inside a multi-byte character, which no arm below reads.
+        let rest = code.get(at + 1..).unwrap_or_default();
         match byte {
             b'(' | b'{' => match ts_effect_matching_close(rest) {
                 Some(close) => at += close + 1,
