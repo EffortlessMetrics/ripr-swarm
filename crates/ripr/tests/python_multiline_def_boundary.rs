@@ -42,6 +42,10 @@ impl Repo {
     }
 
     fn edit(old: &str, new: &str, test: &str) -> Result<Self, String> {
+        Self::with_helper(old, new, test, None)
+    }
+
+    fn with_helper(old: &str, new: &str, test: &str, helper: Option<&str>) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-python-multiline-def-{}-{}",
@@ -57,6 +61,9 @@ impl Repo {
         )?;
         repo.write("src/fx/__init__.py", "")?;
         repo.write("src/fx/core.py", old)?;
+        if let Some(helper) = helper {
+            repo.write("src/fx/other.py", helper)?;
+        }
         repo.write("tests/test_t.py", test)?;
         let root = &repo.0;
         fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
@@ -132,7 +139,7 @@ fn an_annotation_reader_keeps_only_the_line_and_test_for_its_key() -> Result<(),
             JOINED,
             "def f(\n    x: float,\n) -> str:\n    return x + 1\n",
             "from fx.core import f as read",
-            "read.__annotations__['return'] is int",
+            "read.__annotations__['return'] is int, 'unexpected yield'",
             3,
         ),
     ] {
@@ -168,7 +175,8 @@ fn an_annotation_reader_keeps_only_the_line_and_test_for_its_key() -> Result<(),
         assert_eq!(row["file"], "tests/test_t.py");
         assert_eq!(row["line"], imports.lines().count() + 3);
         assert_eq!(row["oracle_strength"], "unknown");
-        assert!(row.get("oracle").is_none());
+        assert_eq!(row["oracle_kind"], "unknown");
+        assert_eq!(row["oracle"], "");
         assert!(finding["evidence"].as_array().is_some_and(|entries| {
             entries
                 .iter()
@@ -210,6 +218,7 @@ fn layout_other_keys_and_shadowed_readers_keep_the_quiet_header() -> Result<(), 
         (JOINED, "assert hints(m.f)['return'] is int"),
         (JOINED, "assert m.f(3) == 4  # hints(m.f)['x']"),
         (JOINED, "assert m.f(3) == 4, hints(m.f)['x']"),
+        (JOINED, "assert hints(m.f)['x'] is int\n    yield 1"),
         (
             JOINED,
             "def hints(f):\n        return {'x': int}\n    assert hints(m.f)['x'] is int",
@@ -221,6 +230,34 @@ fn layout_other_keys_and_shadowed_readers_keep_the_quiet_header() -> Result<(), 
         let report = Repo::edit(WRAPPED, new, &test)?.report()?;
         assert_eq!(report["analysis_outcome"]["analysis_complete"], true);
         assert_eq!(report["findings"], serde_json::json!([]), "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn replaced_imports_and_annotations_do_not_link_a_reader() -> Result<(), String> {
+    let test = "import fx.core as m\nimport fx.other\n\ndef test_read():\n    assert m.f.__annotations__['x'] is int\n";
+    for (source, helper) in [
+        (
+            "from fx.core import f\ndef other(x: int): pass\nalias = (f := other)\n\ndef test_read():\n    assert f.__annotations__['x'] is int\n",
+            None,
+        ),
+        (
+            test,
+            Some("import fx.core as m\ndef other(x: int): pass\nm.f = other\n"),
+        ),
+        (
+            test,
+            Some("import fx.core as m\nm.f.__annotations__['x'] = int\n"),
+        ),
+    ] {
+        let report = Repo::with_helper(WRAPPED, JOINED, source, helper)?.report()?;
+        assert_eq!(report["analysis_outcome"]["analysis_complete"], true);
+        assert_eq!(
+            report["findings"],
+            serde_json::json!([]),
+            "{source} {helper:?}"
+        );
     }
     Ok(())
 }

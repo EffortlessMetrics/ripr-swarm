@@ -3,11 +3,12 @@
 //! Keep a test index for the precise function and literal key it checks.
 //! An ordinary call to the function says nothing about its annotations.
 
-use super::PythonTest;
+use super::module_constants::visit_exprs_in_statements;
 use super::reexports::import_binding;
 use super::related_tests::owner_module_paths;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start};
+use super::{PythonOwner, PythonTest};
 use rustpython_parser::ast::{CmpOp, Constant, Expr, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -68,7 +69,10 @@ fn symbol<'a>(
         _ => return None,
     };
     let facts = &test.constant_rebinding;
-    (!facts.rebinds(binding) && !facts.assigns_attribute(name)).then_some((module, name))
+    // The import can be replaced through a module-level walrus or another
+    // file's write even when it is the only plain binding of this name.
+    (!facts.rebinds(binding) && !facts.may_replace_class(binding) && !facts.assigns_attribute(name))
+        .then_some((module, name))
 }
 
 /// A comparison in the first statement. Never search messages, nested scopes,
@@ -82,9 +86,7 @@ fn read<'a>(
     let Stmt::Assert(check) = body.first()? else {
         return None;
     };
-    if test.constant_rebinding.assigns_attribute("__annotations__")
-        || super::mentions_python_name(&test.body_text, "yield")
-    {
+    if test.constant_rebinding.assigns_attribute("__annotations__") {
         return None;
     }
     let Expr::Compare(cmp) = &*check.test else {
@@ -122,11 +124,17 @@ fn read<'a>(
         _ => return None,
     };
     let (module, function) = symbol(target, names, test)?;
-    Some((module, function, key))
+    // A generator body does not run on a call. A message can say "yield".
+    let mut generator = false;
+    visit_exprs_in_statements(body, &mut |expr| {
+        generator |= matches!(expr, Expr::Yield(_) | Expr::YieldFrom(_));
+    });
+    (!generator).then_some((module, function, key))
 }
 
 pub(super) fn target_tests(
     tests: &[PythonTest],
+    owners: &[PythonOwner],
     sources: &HashMap<PathBuf, String>,
     unshadowed: &BTreeSet<PathBuf>,
     typing_available: impl FnOnce() -> bool,
@@ -160,12 +168,16 @@ pub(super) fn target_tests(
         return result;
     }
     let mut paths = BTreeMap::new();
-    for path in unshadowed {
-        for module in owner_module_paths(path) {
+    // Reuse the workspace write view already built for each changed module.
+    for owner in owners {
+        if !owner.is_module_owner() || !unshadowed.contains(&owner.file) {
+            continue;
+        }
+        for module in owner_module_paths(&owner.file) {
             paths
                 .entry(module)
-                .and_modify(|file| *file = None)
-                .or_insert(Some(path));
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(owner));
         }
     }
     // Parse a candidate test file once, independently of how many headers change.
@@ -189,10 +201,14 @@ pub(super) fn target_tests(
             };
             if f.name.as_str() == test.name
                 && let Some((module, function, key)) = read(&f.body, &names, test, || *typing)
-                && let Some(&Some(path)) = paths.get(module)
+                && let Some(&Some(owner)) = paths.get(module)
+                && !owner.foreign_writes.may_rebind(function, &owner.file)
+                && !owner
+                    .foreign_writes
+                    .may_rebind("__annotations__", &owner.file)
             {
                 result
-                    .entry(path.clone())
+                    .entry(owner.file.clone())
                     .or_default()
                     .entry(function.to_owned())
                     .or_default()

@@ -2719,6 +2719,7 @@ impl PythonAdapter {
             .collect();
         let annotation_tests = annotation_reads::target_tests(
             &all_tests,
+            &all_owners,
             &workspace_read.sources,
             &unshadowed_modules,
             || {

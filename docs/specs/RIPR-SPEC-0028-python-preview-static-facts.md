@@ -2034,8 +2034,11 @@ keeps that line analyzable.
 
 One exception applies to both header rules (#21928). A collected top-level
 test can compare `typing.get_type_hints(f)["x"]` or `f.__annotations__["x"]`
-with `is` or `==` in its first statement. The reader follows absolute imports
-and their aliases to a unique, undecorated module function. When the same
+with `is` or `==` in its first statement. The reader follows an absolute import
+of the function or a directly named module (`import fx.core as m`, then
+`m.f`) to a unique, undecorated module function. A replacement binding or
+possible workspace write to the function or its annotations prevents the
+link, even if the write is to a same-named attribute elsewhere. When the same
 parameter or `return` key has different simple type names on the two sides,
 the new annotation line keeps a finding even across a rewrap. Only tests
 reading a changed key on that line get the `annotation_read` relation.
