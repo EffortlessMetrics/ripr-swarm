@@ -32,15 +32,20 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 }
 
 /// One edit of `src/m.ts`: `@@` in `source` stands for `old`, then `new`.
-struct Edit {
-    source: &'static str,
-    old: &'static str,
-    new: &'static str,
+struct Edit<'a> {
+    source: &'a str,
+    old: &'a str,
+    new: &'a str,
 }
 
 /// The class of the one finding on the edited line when `src/m.test.ts` is
 /// `test`.
-fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
+fn class_of(edit: &Edit<'_>, test: &str) -> Result<String, String> {
+    class_beside(edit, test, &[])
+}
+
+/// [`class_of`] in a project that holds `files` as well.
+fn class_beside(edit: &Edit<'_>, test: &str, files: &[(&str, &str)]) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-asserted-binding-{}-{}",
@@ -59,6 +64,9 @@ fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/m.ts", &edit.source.replace("@@", edit.new))?;
     write_file(root, "src/m.test.ts", test)?;
+    for (path, contents) in files {
+        write_file(root, path, contents)?;
+    }
     write_file(
         root,
         "change.diff",
@@ -101,7 +109,7 @@ fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
 }
 
 /// Every named case reads `expected`.
-fn assert_class(cases: &[(&str, &Edit, String)], expected: &str) -> Result<(), String> {
+fn assert_class(cases: &[(&str, &Edit<'_>, String)], expected: &str) -> Result<(), String> {
     let misses: Vec<String> = cases
         .iter()
         .filter_map(|(name, edit, test)| match class_of(edit, test) {
@@ -118,7 +126,7 @@ fn assert_class(cases: &[(&str, &Edit, String)], expected: &str) -> Result<(), S
 }
 
 /// `x + 3` to `x + 4`.
-const FEE: Edit = Edit {
+const FEE: Edit<'static> = Edit {
     source: r#"export function fee(x: number): number {
   return @@;
 }
@@ -128,7 +136,7 @@ const FEE: Edit = Edit {
 };
 
 /// An owner that returns a stored object stops storing it.
-const CACHED: Edit = Edit {
+const CACHED: Edit<'static> = Edit {
     source: r#"const cache: any = {};
 export function fee(x: number): any {
   return @@;
@@ -141,7 +149,7 @@ export function fee(x: number): any {
 /// A Vitest file that imports the owner.
 fn file(rest: &str) -> String {
     format!(
-        "import {{ beforeEach, expect, it }} from \"vitest\";\nimport {{ fee }} from \"./m\";\n{rest}"
+        "import {{ beforeEach, describe, expect, it }} from \"vitest\";\nimport {{ fee }} from \"./m\";\n{rest}"
     )
 }
 
@@ -238,6 +246,19 @@ it("c", () => {
                     r#"const WANT = fee(1);
 it("c", () => {
   expect(fee(1)).toBe(WANT);
+});
+"#,
+                ),
+            ),
+            (
+                "a constant of the group",
+                &FEE,
+                file(
+                    r#"describe("fee", () => {
+  const want = fee(1);
+  it("c", () => {
+    expect(fee(1)).toBe(want);
+  });
 });
 "#,
                 ),
@@ -468,4 +489,47 @@ fn the_nearest_declaration_that_holds_the_result_keeps_its_credit() -> Result<()
         ],
         "exposed",
     )
+}
+
+/// What else the test files do with the owner decides whether the credit may
+/// go: a row reads `exposed` exactly when its tests fail on the new version.
+/// Each row was run with Vitest on both.
+#[test]
+fn credit_goes_only_when_no_other_use_may_notice_the_edit() -> Result<(), String> {
+    let rows: Value = serde_json::from_str(include_str!("data/typescript_asserted_binding.json"))
+        .map_err(|error| format!("rows are not JSON: {error}"))?;
+    let rows = rows.as_array().ok_or("rows are not a list")?;
+    if rows.len() < 20 {
+        return Err(format!("only {} rows", rows.len()));
+    }
+    let mut misses = Vec::new();
+    for row in rows {
+        let text = |key: &str| {
+            row[key]
+                .as_str()
+                .ok_or_else(|| format!("no {key} in {row}"))
+        };
+        let edit = Edit {
+            source: text("source")?,
+            old: text("old")?,
+            new: text("new")?,
+        };
+        let files: Vec<(&str, &str)> = row["files"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(path, contents)| Some((path.as_str(), contents.as_str()?)))
+            .collect();
+        let (name, expected) = (text("name")?, text("class")?);
+        match class_beside(&edit, text("test")?, &files) {
+            Ok(class) if class == expected => {}
+            Ok(class) => misses.push(format!("{name}: expected {expected}, got {class}")),
+            Err(error) => misses.push(format!("{name}: {error}")),
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("\n"))
+    }
 }

@@ -20,7 +20,13 @@
 //! owner that reads anything besides its arguments. Two equal calls of such
 //! an owner can return different values, so comparing them is a real check
 //! (a cache, a counter, a clock).
+//!
+//! Reading an assertion weak takes credit away, so every use of the owner in
+//! the tests has to be known too; see [`uses`].
 
+mod uses;
+
+use super::classifier::{compares_content, ts_results_alike, ts_use_beside_may_notice};
 use super::*;
 use oxc_ast::ast::{
     Argument, ArrayExpressionElement, AssignmentExpression, AssignmentTarget, CallExpression,
@@ -30,8 +36,9 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
-use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 /// An expression of the test file, reduced to what this reader follows.
@@ -46,7 +53,8 @@ enum Read {
     Array(Vec<Read>),
     Object(Vec<(String, Read)>),
     Member(Box<Read>, String),
-    Call(Box<Read>, Vec<Read>),
+    /// With the place of the callee.
+    Call(Box<Read>, Vec<Read>, u32),
     /// An expression-bodied function of plain parameters.
     Function(Vec<String>, Box<Read>),
     Opaque,
@@ -77,7 +85,12 @@ struct Binding {
 #[derive(Clone)]
 struct Compared {
     observed: Read,
-    expected: Option<Read>,
+    expected: Read,
+    /// Where each side stands.
+    observed_at: Range<u32>,
+    expected_at: Range<u32>,
+    /// The first argument is the observed one.
+    in_order: bool,
 }
 
 #[derive(Default)]
@@ -94,11 +107,14 @@ struct FileBindings {
     unknown_writes: bool,
     /// Keyed by the start offset of the actual argument.
     comparisons: HashMap<u32, Compared>,
+    uses: uses::Uses,
 }
 
 const DEPTH_LIMIT: usize = 24;
 /// Marks an owner call in canonical text; no source text holds it.
 const OWNER_MARK: char = '\u{1}';
+/// Stands for the primitive of an unnamed table row.
+const ROW_MARK: char = '\u{2}';
 
 impl FileBindings {
     /// The binding `name` reads in `scope`, with the scope that declares it.
@@ -164,6 +180,8 @@ struct OwnerNames {
 struct Canonical<'f> {
     file: &'f FileBindings,
     owner: &'f OwnerNames,
+    /// The owner calls the last texts were made of.
+    followed: RefCell<uses::Followed>,
 }
 
 type Bound = Vec<(String, String)>;
@@ -196,7 +214,18 @@ impl Canonical<'_> {
                 }
                 self.text(self.file.single_value(name, *scope)?, &Vec::new(), next)
             }
-            Read::Built(operator, operands) => Some(format!("({operator} {})", list(operands)?)),
+            Read::Built(operator, operands) => {
+                // What an operator makes of a result (`NaN`) is not judged.
+                let text = match operands.as_slice() {
+                    [left, right] if !operator.starts_with('[') => format!(
+                        "({} {operator} {})",
+                        self.text(left, bound, next)?,
+                        self.text(right, bound, next)?
+                    ),
+                    _ => format!("({operator} {})", list(operands)?),
+                };
+                (!text.contains(OWNER_MARK)).then_some(text)
+            }
             Read::Array(items) => Some(format!("[{}]", list(items)?)),
             Read::Object(properties) => {
                 let mut parts = Vec::with_capacity(properties.len());
@@ -206,18 +235,26 @@ impl Canonical<'_> {
                 Some(format!("{{{}}}", parts.join(",")))
             }
             Read::Member(object, property) => {
-                Some(format!("{}.{property}", self.text(object, bound, next)?))
+                // Reading a member can fail on one version alone.
+                let object = self.text(object, bound, next)?;
+                (!object.contains(OWNER_MARK)).then(|| format!("{object}.{property}"))
             }
-            Read::Call(callee, arguments) => {
+            Read::Call(callee, arguments, at) => {
                 if self.is_owner(callee, bound) {
-                    return Some(format!("{OWNER_MARK}({})", list(arguments)?));
+                    let mut written = Vec::with_capacity(arguments.len());
+                    for argument in arguments {
+                        written.push(self.text(argument, bound, next)?);
+                    }
+                    let text = format!("{OWNER_MARK}({})", written.join(","));
+                    self.followed.borrow_mut().add(*at, written);
+                    return Some(text);
                 }
                 // `[1, 2].map((x) => fee(x))`, one element per literal item.
                 if let Read::Member(object, method) = callee.as_ref()
                     && method == "map"
                     && let [mapper] = arguments.as_slice()
-                    && let Some(Read::Array(items)) = self.followed(object, bound)
-                    && let Some(Read::Function(params, body)) = self.followed(mapper, bound)
+                    && let Some(Read::Array(items)) = self.resolved(object, bound)
+                    && let Some(Read::Function(params, body)) = self.resolved(mapper, bound)
                     && let [param] = params.as_slice()
                 {
                     let mut parts = Vec::with_capacity(items.len());
@@ -229,7 +266,7 @@ impl Canonical<'_> {
                     return Some(format!("[{}]", parts.join(",")));
                 }
                 // A one-line helper the test file wrote.
-                let Some(Read::Function(params, body)) = self.followed(callee, bound) else {
+                let Some(Read::Function(params, body)) = self.resolved(callee, bound) else {
                     return None;
                 };
                 if params.len() != arguments.len() {
@@ -246,7 +283,7 @@ impl Canonical<'_> {
     }
 
     /// `read`, through names, down to the expression it stands for.
-    fn followed(&self, read: &Read, bound: &Bound) -> Option<Read> {
+    fn resolved(&self, read: &Read, bound: &Bound) -> Option<Read> {
         let mut read = read.clone();
         for _ in 0..DEPTH_LIMIT {
             let Read::Name(name, scope) = &read else {
@@ -297,20 +334,20 @@ impl Canonical<'_> {
         if self.file.unknown_writes || !self.file.writes_of(name, declared_in).is_empty() {
             return None;
         }
-        let Read::Call(callee, arguments) = self.followed(rows, &Vec::new())? else {
+        let Read::Call(callee, arguments, _) = self.resolved(rows, &Vec::new())? else {
             return None;
         };
         let (Read::Member(list, method), [mapper]) = (callee.as_ref(), arguments.as_slice()) else {
             return None;
         };
-        let Read::Array(items) = self.followed(list, &Vec::new())? else {
+        let Read::Array(items) = self.resolved(list, &Vec::new())? else {
             return None;
         };
         // A row of primitives: two owner calls cannot share an object.
         if method != "map" || !items.iter().all(|item| matches!(item, Read::Literal(_))) {
             return None;
         }
-        let Read::Function(params, body) = self.followed(mapper, &Vec::new())? else {
+        let Read::Function(params, body) = self.resolved(mapper, &Vec::new())? else {
             return None;
         };
         let ([param], Read::Array(columns)) = (params.as_slice(), body.as_ref()) else {
@@ -322,7 +359,11 @@ impl Canonical<'_> {
         if !primitive && self.file.is_touched(name, declared_in) {
             return None;
         }
-        let row = vec![(param.clone(), "row".to_string())];
+        for item in &items {
+            let item = self.text(item, &Vec::new(), depth)?;
+            self.followed.borrow_mut().rows.insert(item);
+        }
+        let row = vec![(param.clone(), ROW_MARK.to_string())];
         self.text(column, &row, depth)
     }
 }
@@ -374,8 +415,8 @@ struct Collector {
     open: Vec<(usize, bool)>,
     /// The list the next loop head walks.
     loop_source: Option<Read>,
-    /// The rows the next callback's parameters read.
-    rows: Option<Read>,
+    /// The rows the next callback's parameters read, and where they stand.
+    rows: Option<(Read, Range<u32>)>,
 }
 
 impl Collector {
@@ -454,10 +495,14 @@ impl Collector {
         }
     }
 
-    fn compare(&mut self, observed: &Expression<'_>, expected: &Expression<'_>) {
+    fn compare(&mut self, observed: &Expression<'_>, expected: &Expression<'_>, in_order: bool) {
+        let place = |side: &Expression<'_>| side.span().start..side.span().end;
         let compared = Compared {
             observed: self.read(observed),
-            expected: Some(self.read(expected)),
+            expected: self.read(expected),
+            observed_at: place(observed),
+            expected_at: place(expected),
+            in_order,
         };
         self.file
             .comparisons
@@ -613,16 +658,7 @@ fn read_expression(expression: &Expression<'_>, scope: usize, depth: usize) -> R
             Box::new(read(&member.object)),
             member.property.name.to_string(),
         ),
-        Expression::CallExpression(call) if !call.optional => {
-            let mut arguments = Vec::with_capacity(call.arguments.len());
-            for argument in &call.arguments {
-                match argument.as_expression() {
-                    Some(argument) => arguments.push(read(argument)),
-                    None => return Read::Opaque,
-                }
-            }
-            Read::Call(Box::new(read(&call.callee)), arguments)
-        }
+        Expression::CallExpression(call) => read_call(call, scope, depth),
         Expression::ArrowFunctionExpression(arrow) => {
             match (parameter_names(&arrow.params), arrow.get_expression()) {
                 (Some(params), Some(body)) => Read::Function(params, Box::new(read(body))),
@@ -631,6 +667,25 @@ fn read_expression(expression: &Expression<'_>, scope: usize, depth: usize) -> R
         }
         _ => Read::Opaque,
     }
+}
+
+fn read_call(call: &CallExpression<'_>, scope: usize, depth: usize) -> Read {
+    if call.optional {
+        return Read::Opaque;
+    }
+    let read = |inner: &Expression<'_>| read_expression(inner, scope, depth + 1);
+    let mut arguments = Vec::with_capacity(call.arguments.len());
+    for argument in &call.arguments {
+        match argument.as_expression() {
+            Some(argument) => arguments.push(read(argument)),
+            None => return Read::Opaque,
+        }
+    }
+    Read::Call(
+        Box::new(read(&call.callee)),
+        arguments,
+        call.callee.span().start,
+    )
 }
 
 /// The names of a parameter list of plain identifiers.
@@ -713,6 +768,23 @@ impl<'a> Visit<'a> for Collector {
         self.open.pop();
     }
 
+    fn visit_identifier_reference(&mut self, name: &oxc_ast::ast::IdentifierReference<'a>) {
+        let scope = self.scope();
+        let place = (name.name.to_string(), scope, name.span.start);
+        self.file.uses.places.push(place);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &oxc_ast::ast::ExpressionStatement<'a>) {
+        let mut expression = unwrapped(&statement.expression);
+        if let Expression::AwaitExpression(awaited) = expression {
+            expression = unwrapped(&awaited.argument);
+        }
+        if let Expression::CallExpression(call) = expression {
+            self.file.uses.dropped.insert(call.callee.span().start);
+        }
+        walk::walk_expression_statement(self, statement);
+    }
+
     fn visit_import_declaration(&mut self, declaration: &ImportDeclaration<'a>) {
         let scope = self.scope();
         for specifier in declaration.specifiers.iter().flatten() {
@@ -750,6 +822,22 @@ impl<'a> Visit<'a> for Collector {
                     self.bind(&name, scope, Origin::Import);
                 }
             } else {
+                if let (Origin::Value(value), Some(init), BindingPattern::BindingIdentifier(name)) =
+                    (&origin, &declarator.init, &declarator.id)
+                {
+                    let function = matches!(
+                        unwrapped(init),
+                        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                    );
+                    let at = init.span().start..init.span().end;
+                    self.hold(
+                        at,
+                        value.clone(),
+                        vec![name.name.to_string()],
+                        scope,
+                        function,
+                    );
+                }
                 self.bind_pattern(&declarator.id, scope, origin);
             }
         }
@@ -786,6 +874,8 @@ impl<'a> Visit<'a> for Collector {
         {
             let scope = self.scope();
             let body = returned_only(function, scope);
+            let at = function.span.start..function.span.end;
+            self.hold(at, body.clone(), vec![id.name.to_string()], scope, true);
             self.bind(id.name.as_str(), scope, Origin::Value(body));
         }
         walk::walk_function(self, function, flags);
@@ -804,13 +894,20 @@ impl<'a> Visit<'a> for Collector {
         let scope = self.scope();
         for (position, param) in params.items.iter().enumerate() {
             let origin = match &rows {
-                Some(rows) if param.initializer.is_none() => Origin::Row(rows.clone(), position),
+                Some((rows, _)) if param.initializer.is_none() => {
+                    Origin::Row(rows.clone(), position)
+                }
                 _ => Origin::Other,
             };
             self.bind_pattern(&param.pattern, scope, origin);
         }
         if let Some(rest) = &params.rest {
             self.bind_pattern(&rest.rest.argument, scope, Origin::Other);
+        }
+        if let Some((rows, at)) = rows
+            && let Some(names) = parameter_names(params)
+        {
+            self.hold(at, rows, names, scope, false);
         }
         walk::walk_formal_parameters(self, params);
     }
@@ -821,6 +918,17 @@ impl<'a> Visit<'a> for Collector {
         match &assignment.left {
             AssignmentTarget::AssignmentTargetIdentifier(target) => {
                 let value = self.read(&assignment.right);
+                self.file.uses.targets.insert(target.span.start);
+                if replaces {
+                    let at = assignment.right.span().start..assignment.right.span().end;
+                    self.hold(
+                        at,
+                        value.clone(),
+                        vec![target.name.to_string()],
+                        scope,
+                        false,
+                    );
+                }
                 self.file
                     .writes
                     .push((target.name.to_string(), scope, value, replaces));
@@ -858,19 +966,22 @@ impl<'a> Visit<'a> for Collector {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let read @ Read::Call(..) = read_call(call, self.scope(), 0) {
+            self.file.uses.calls.push(read);
+        }
         // `expect(actual).toBe(expected)`, then `assert.equal(actual, expected)`.
         if let Some(expect) = expect_call(&call.callee) {
             if let (Some(observed), Some(expected)) = (
                 expect.arguments.first().and_then(Argument::as_expression),
                 call.arguments.first().and_then(Argument::as_expression),
             ) {
-                self.compare(observed, expected);
+                self.compare(observed, expected, true);
             }
         } else if let [first, second, ..] = call.arguments.as_slice()
             && let (Some(first), Some(second)) = (first.as_expression(), second.as_expression())
         {
-            self.compare(first, second);
-            self.compare(second, first);
+            self.compare(first, second, true);
+            self.compare(second, first, false);
         }
         if let Expression::CallExpression(each) = unwrapped(&call.callee)
             && let Expression::StaticMemberExpression(member) = unwrapped(&each.callee)
@@ -883,7 +994,7 @@ impl<'a> Visit<'a> for Collector {
                 ..,
             ] = call.arguments.as_slice()
         {
-            self.rows = Some(self.read(rows));
+            self.rows = Some((self.read(rows), rows.span().start..rows.span().end));
         }
         // A list a `map` reads is not changed by it, and neither are the rows
         // `it.each(rows)` registers; any other call may change its argument.
@@ -1207,102 +1318,149 @@ pub(crate) fn asserted_binding_demotions(
     line_text: &str,
     old_line_text: Option<&str>,
     single_line_replacement: bool,
+    sources: Option<&HashMap<PathBuf, String>>,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> AssertedBindingDemotions {
     let mut demotions = AssertedBindingDemotions::default();
-    let Some(root) = workspace_root else {
+    let (Some(root), Some(sources), Some(old), true) = (
+        workspace_root,
+        sources,
+        old_line_text,
+        single_line_replacement
+            && matches!(
+                owner.owner_kind,
+                OwnerKind::Function | OwnerKind::ArrowFunction
+            ),
+    ) else {
         return demotions;
     };
-    let function = matches!(
-        owner.owner_kind,
-        OwnerKind::Function | OwnerKind::ArrowFunction
-    );
+    let strong = |assertion: &TypeScriptAssertion| {
+        assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+            && matches!(
+                assertion.oracle_kind,
+                OracleKind::ExactValue | OracleKind::WholeObjectEquality
+            )
+    };
+    let compares_dynamic = |assertion: &TypeScriptAssertion| {
+        assertion.dynamic_expected_text.is_some() || assertion.has_dynamic_matcher_arg
+    };
+    // The nearer-declaration reading only applies where one test declares the
+    // asserted name more than once.
+    let redeclared = |test: &TypeScriptTest, assertion: &TypeScriptAssertion| {
+        assertion
+            .observed_expression
+            .as_deref()
+            .and_then(leading_identifier)
+            .is_some_and(|name| declared_more_than_once(&test.body_text, name))
+    };
     let mut steady = None;
+    let mut judged: Vec<uses::JudgedFile> = Vec::new();
+    let mut demoted: Vec<(usize, Vec<Option<Reason>>)> = Vec::new();
     for (index, candidate) in candidates.iter().enumerate() {
-        if !candidate.relation.uses_oracle() {
-            continue;
-        }
         let test = candidate.test;
-        let strong = |assertion: &TypeScriptAssertion| {
-            assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                && matches!(
-                    assertion.oracle_kind,
-                    OracleKind::ExactValue | OracleKind::WholeObjectEquality
-                )
-                && assertion.observed_start.is_some()
-        };
-        let compares_dynamic = |assertion: &TypeScriptAssertion| {
-            function
-                && single_line_replacement
-                && (assertion.dynamic_expected_text.is_some() || assertion.has_dynamic_matcher_arg)
-        };
-        // The nearer-declaration reading only applies where one test
-        // declares the asserted name more than once.
-        let redeclared = |assertion: &TypeScriptAssertion| {
-            assertion
-                .observed_expression
-                .as_deref()
-                .and_then(leading_identifier)
-                .is_some_and(|name| declared_more_than_once(&test.body_text, name))
-        };
-        if !test.assertions.iter().any(|assertion| {
-            strong(assertion) && (compares_dynamic(assertion) || redeclared(assertion))
-        }) {
+        if !candidate.relation.uses_oracle()
+            || !test.assertions.iter().any(|assertion| {
+                strong(assertion) && (compares_dynamic(assertion) || redeclared(test, assertion))
+            })
+        {
             continue;
         }
-        let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &test.file)
-            .ok()
-            .flatten()
-            .and_then(super::decode_source_bytes)
-        else {
+        let at = match judged.iter().position(|judged| judged.path == test.file) {
+            Some(at) => at,
+            None => {
+                let names = OwnerNames {
+                    names: ts_owner_call_names(candidate, owner, alias_map, workspace_root)
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect(),
+                    receivers: unshadowed_owner_namespace_receivers(
+                        test,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    ),
+                };
+                let Some(file) = uses::JudgedFile::read(root, &test.file, names) else {
+                    continue;
+                };
+                judged.push(file);
+                judged.len() - 1
+            }
+        };
+        let Some(judged) = judged.get_mut(at) else {
             continue;
         };
-        let Some(file) = file_bindings(&test.file, &source) else {
-            continue;
-        };
-        let names = OwnerNames {
-            names: ts_owner_call_names(candidate, owner, alias_map, workspace_root)
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-            receivers: unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root),
-        };
-        let canonical = Canonical {
-            file: &file,
-            owner: &names,
-        };
-        let mut reason_of = |assertion: &TypeScriptAssertion| -> Option<Reason> {
-            if !strong(assertion) {
-                return None;
-            }
-            let start = assertion.observed_start?;
-            let written = assertion.observed_expression.as_deref()?;
-            // The recorded text must still stand at the recorded place: a
-            // substituted table row or an inlined helper reads another call.
-            if !source.get(start as usize..)?.starts_with(written.trim()) {
-                return None;
-            }
-            let compared = file.comparisons.get(&start)?;
-            if redeclared(assertion) && file.is_written_by_test(&compared.observed, 0) {
-                return Some(Reason::WrittenValue);
-            }
-            if !compares_dynamic(assertion) {
-                return None;
-            }
-            let observed = canonical.text(&compared.observed, &Vec::new(), 0)?;
-            let expected = canonical.text(compared.expected.as_ref()?, &Vec::new(), 0)?;
-            (observed == expected
-                && observed.contains(OWNER_MARK)
-                && *steady
-                    .get_or_insert_with(|| owner_is_steady(owner, line, line_text, old_line_text)))
-            .then_some(Reason::SameCall)
-        };
-        let reasons: Vec<Option<Reason>> = test.assertions.iter().map(&mut reason_of).collect();
-        if reasons.iter().all(Option::is_none) {
-            continue;
+        let file = Rc::clone(&judged.bindings);
+        let mut reasons: Vec<Option<Reason>> = Vec::with_capacity(test.assertions.len());
+        for assertion in &test.assertions {
+            let compared = strong(assertion)
+                .then(|| judged.comparison_of(assertion))
+                .flatten()
+                .and_then(|start| file.comparisons.get(&start));
+            let reason = compared.and_then(|compared| {
+                if redeclared(test, assertion)
+                    && file.is_written_by_test(&compared.observed, 0)
+                    // `const total = 5; { const total = 7;
+                    // assert.equal(total, fee(2)) }` reads the owner.
+                    && file.is_written_by_test(&compared.expected, 0)
+                {
+                    return Some(Reason::WrittenValue);
+                }
+                if !compares_dynamic(assertion) {
+                    return None;
+                }
+                let canonical = Canonical {
+                    file: &file,
+                    owner: &judged.names,
+                    followed: RefCell::default(),
+                };
+                let observed = canonical.text(&compared.observed, &Vec::new(), 0)?;
+                let expected = canonical.text(&compared.expected, &Vec::new(), 0)?;
+                let by_content = compares_content(&assertion.matcher);
+                let is_same = observed == expected
+                    && observed.contains(OWNER_MARK)
+                    // Two arrays or objects are never the same one.
+                    && (by_content || !observed.starts_with(['[', '{']))
+                    && *steady.get_or_insert_with(|| {
+                        owner_is_steady(owner, line, line_text, old_line_text)
+                    });
+                let followed = canonical.followed.into_inner();
+                is_same.then(|| {
+                    judged.follow(followed, by_content);
+                    judged.read.push(compared.expected_at.clone());
+                    Reason::SameCall
+                })
+            });
+            reasons.push(reason);
         }
-        let mut copy = test.clone();
+        if reasons.iter().any(Option::is_some) {
+            demoted.push((index, reasons));
+        }
+    }
+    if demoted.is_empty() {
+        return demotions;
+    }
+    // Credit goes only when nothing else in the tests may notice the edit.
+    let result = |arguments: &[String]| {
+        ts_results_alike((line, line_text, old), owner, arguments, workspace_root)
+    };
+    let mut accounted = Vec::new();
+    for file in &mut judged {
+        file.add_judged_assertions(candidates);
+        let Some(uses) = file.owner_uses(&result) else {
+            return demotions;
+        };
+        accounted.push((file.path.clone(), uses));
+    }
+    if ts_use_beside_may_notice(owner, candidates, &accounted, sources, alias_map) {
+        return demotions;
+    }
+    for (index, reasons) in demoted {
+        let Some(candidate) = candidates.get(index) else {
+            continue;
+        };
+        let mut copy = candidate.test.clone();
         for (assertion, reason) in copy.assertions.iter_mut().zip(&reasons) {
             let Some(reason) = reason else { continue };
             if demotions.first.is_none() {

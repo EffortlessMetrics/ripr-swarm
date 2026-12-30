@@ -6,6 +6,7 @@ tests = [
   "crates/ripr/tests/typescript_asserted_binding.rs::an_expected_side_the_edit_does_not_move_keeps_its_credit",
   "crates/ripr/tests/typescript_asserted_binding.rs::an_asserted_name_with_a_nearer_written_value_earns_no_exact_credit",
   "crates/ripr/tests/typescript_asserted_binding.rs::the_nearest_declaration_that_holds_the_result_keeps_its_credit",
+  "crates/ripr/tests/typescript_asserted_binding.rs::credit_goes_only_when_no_other_use_may_notice_the_edit",
 ]
 fixtures = [
   "fixtures/typescript_expected_side_same_owner_call",
@@ -15,6 +16,7 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/asserted_binding_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/asserted_binding_guard/uses.rs",
 ]
 
 [[extend]]

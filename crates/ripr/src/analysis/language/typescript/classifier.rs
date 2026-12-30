@@ -7,6 +7,7 @@ mod boundary_numeric_kind_tests;
 mod changed_constant;
 mod owner_mentions;
 mod unseen_change;
+pub(super) use unseen_change::{compares_content, ts_results_alike, ts_use_beside_may_notice};
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
 use super::local_constant::{
@@ -12829,6 +12830,7 @@ fn classify_resolved_owner_once(
         line_text,
         old_line_text,
         context.single_line_replacement,
+        sources,
         alias_map,
         workspace_root,
     );
