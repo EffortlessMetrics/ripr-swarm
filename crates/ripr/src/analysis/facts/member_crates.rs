@@ -623,6 +623,44 @@ impl MemberCrates {
             .is_some_and(|directory| nearest_package(&root, directory).is_some())
     }
 
+    /// Whether a bare `use` path in `file` (root-relative) starts at the crate
+    /// root, as in edition 2015 (#20447). An edition that cannot be read,
+    /// or that a target sets for itself, answers yes; an index without a manifest root answers no.
+    pub(crate) fn use_paths_start_at_the_root(&self, file: &Path) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let root = lexical(root);
+        let file = lexical(&root.join(file));
+        let Some((package, _)) = file
+            .parent()
+            .and_then(|directory| nearest_package(&root, directory))
+        else {
+            return true;
+        };
+        let sets_edition = |target: &toml::Value| target.get("edition").is_some();
+        let by_target = ["lib", "bin", "test", "example", "bench"]
+            .iter()
+            .any(|key| {
+                package.manifest.get(*key).is_some_and(|target| {
+                    sets_edition(target)
+                        || target
+                            .as_array()
+                            .is_some_and(|targets| targets.iter().any(sets_edition))
+                })
+            });
+        by_target
+            || package
+                .manifest
+                .get("package")
+                .and_then(toml::Value::as_table)
+                .and_then(|table| {
+                    let manifest = package.directory.join("Cargo.toml");
+                    crate::analysis::test_stub::package_edition(&root, &manifest, table)
+                })
+                .is_none_or(|edition| edition < 2018)
+    }
+
     /// Whether the nearest package manifests of `left` and `right`,
     /// root-relative files, are read and are two different ones (#21601).
     pub(crate) fn of_two_packages(&self, left: &Path, right: &Path) -> bool {
@@ -1258,9 +1296,10 @@ impl MemberCrates {
             if manifest.get("lib").is_some_and(|lib| {
                 lib.get("proc-macro").is_some() || lib.get("proc_macro").is_some()
             }) || chain.iter().any(|directory| {
+                use crate::analysis::committed_source::exists_at;
                 ["config.toml", "config"]
                     .iter()
-                    .any(|name| directory.join(".cargo").join(name).exists())
+                    .any(|name| exists_at(&directory.join(".cargo").join(name)))
             }) {
                 return false;
             }
@@ -1393,7 +1432,7 @@ fn rust_files_indexed(directory: &Path, indexed: &std::collections::BTreeSet<Pat
         } else {
             current.as_path()
         };
-        let Ok(entries) = std::fs::read_dir(readable) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(readable) else {
             return false;
         };
         for entry in entries {
@@ -1483,8 +1522,8 @@ fn internal_path(
 impl MemberCrates {
     /// Whether `cargo test` runs the doc examples of the library whose crate
     /// root is `crate_root`, a root-relative `src/lib.rs` (#6648): the
-    /// manifest keeps that file as its default library root
-    /// ([`Self::is_default_target_root`]), leaves `[lib] doctest` on and
+    /// manifest keeps that file as its library root
+    /// ([`Self::default_library_package`]), leaves `[lib] doctest` on and
     /// builds a Rust library a doctest can link (`lib`, `rlib` or
     /// `proc-macro`, or no `crate-type`). Without manifest authority, or with
     /// any value it cannot read, the answer is no.
@@ -1498,7 +1537,14 @@ impl MemberCrates {
         let doctest_on = lib
             .get("doctest")
             .is_none_or(|value| value.as_bool() == Some(true));
-        let linkable = lib.get("crate-type").is_none_or(|kinds| {
+        // Cargo still reads the underscore spellings.
+        let key = |dashed: &str, underscored: &str| {
+            [dashed, underscored]
+                .into_iter()
+                .filter_map(|name| lib.get(name))
+                .collect::<Vec<_>>()
+        };
+        let linkable = key("crate-type", "crate_type").into_iter().all(|kinds| {
             kinds.as_array().is_some_and(|kinds| {
                 kinds.iter().any(|kind| {
                     kind.as_str()
@@ -1508,36 +1554,57 @@ impl MemberCrates {
         });
         // A proc-macro crate exports no plain `pub fn` an example could
         // call, so it registers nothing.
-        let not_proc_macro = lib
-            .get("proc-macro")
-            .is_none_or(|value| value.as_bool() == Some(false));
+        let not_proc_macro = key("proc-macro", "proc_macro")
+            .into_iter()
+            .all(|value| value.as_bool() == Some(false));
         doctest_on && linkable && not_proc_macro
     }
 }
 
 impl MemberCrates {
-    /// The package whose default library root is `crate_root`, a
-    /// root-relative `src/lib.rs`, or `None` without manifest authority, for
-    /// a moved or non-default root, or for any manifest value it cannot read.
+    /// Whether the manifest builds the library at `crate_root` only as a
+    /// `cdylib` or `staticlib`. Cargo then passes it to no other target, so a
+    /// path in a test that starts with its name leads elsewhere.
+    pub(crate) fn library_links_to_no_target(&self, crate_root: &Path) -> bool {
+        self.default_library_package(crate_root)
+            .and_then(|package| {
+                let kinds = package.manifest.get("lib")?.get("crate-type")?.as_array()?;
+                Some(kinds.iter().all(|kind| {
+                    kind.as_str()
+                        .is_some_and(|kind| matches!(kind, "cdylib" | "staticlib"))
+                }))
+            })
+            .unwrap_or(false)
+    }
+
+    /// The package whose library root is `crate_root`, a root-relative
+    /// `src/lib.rs`, or `None` without manifest authority, for a moved root,
+    /// or for any manifest value it cannot read. A `path` on a `[[test]]`,
+    /// `[[bench]]`, `[[example]]` or `[[bin]]` target adds a crate beside the
+    /// library and leaves the library's own doc examples alone, and a
+    /// `[lib]` table is a target even with `autolib = false`
+    /// (#22103).
     fn default_library_package(&self, crate_root: &Path) -> Option<Package> {
         let root = self.root.as_ref()?;
         // Target discovery and doctest settings must describe the same manifest
         // as the feature table, even for a fence without a feature gate.
         let snapshot = crate::analysis::committed_source::current_overlay().is_some();
-        if !crate_root.ends_with(Path::new("src").join("lib.rs"))
-            || !self.default_target_root_with_flags_snapshot(
-                crate_root,
-                &["autolib", "autobins"],
-                snapshot,
-            )
-        {
+        if !crate_root.ends_with(Path::new("src").join("lib.rs")) {
             return None;
         }
         let root = lexical(root);
         let crate_root = lexical(&root.join(crate_root));
         let directory = crate_root.parent().and_then(Path::parent)?;
         let (package, _) = nearest_package_snapshot(&root, directory, snapshot)?;
-        if package.directory != directory || !is_default_library_root(&package, &crate_root) {
+        let autolib_unreadable = package
+            .manifest
+            .get("package")
+            .and_then(|table| table.get("autolib"))
+            .is_some_and(|value| value.as_bool().is_none());
+        if package.directory != directory
+            || autolib_unreadable
+            || !is_library_root(&package, &crate_root)
+        {
             return None;
         }
         Some(package)
@@ -1668,18 +1735,12 @@ impl MemberCrates {
         let package_index = chain.iter().position(|dir| *dir == package.directory)?;
         for directory in chain.iter().skip(package_index) {
             for name in ["config", "config.toml"] {
-                match std::fs::symlink_metadata(directory.join(".cargo").join(name)) {
+                let config = directory.join(".cargo").join(name);
+                match crate::analysis::committed_source::entry_kind_at(&config) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     _ => return None,
                 }
             }
-        }
-        if [root.as_path(), read_root.as_path()].iter().any(|root| {
-            crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(root)
-                .iter()
-                .any(|path| path.ends_with("Cargo.toml"))
-        }) {
-            return None;
         }
         let manifests = self
             .tree_manifests
@@ -2283,7 +2344,7 @@ fn resolve(
         && owner_chain
             .iter()
             .chain(&test_chain)
-            .any(|directory| cargo_config_differs(root, directory))
+            .any(|directory| cargo_config_is_irregular(root, directory))
     {
         return None;
     }
@@ -2576,7 +2637,7 @@ fn custom_lib_path_root_in(root: &Path, directory: &Path) -> Option<CustomLibRoo
                 .and_then(|table| table.get("autolib"))
                 .and_then(toml::Value::as_bool)
                 == Some(false);
-            if autolib_off {
+            if autolib_off && !package.manifest.contains_key("lib") {
                 return None;
             }
             Path::new("src").join("lib.rs")
@@ -2745,7 +2806,9 @@ fn read_manifest(root: &Path, directory: &Path, snapshot: bool) -> std::io::Resu
         .transpose()
 }
 
-fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
+/// Whether the Cargo configuration in `directory` is anything but a regular
+/// file or absent, in the analysed snapshot.
+fn cargo_config_is_irregular(root: &Path, directory: &Path) -> bool {
     let Some(read_root) = snapshot_root(root) else {
         return true;
     };
@@ -2770,49 +2833,24 @@ fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
                     Err(error) => error.kind() != std::io::ErrorKind::NotFound,
                 }
             }
-            crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => {
-                !crate::analysis::committed_source::ignored_authority_file_is_absent(
-                    &read_root, &path,
-                )
-            }
-            crate::analysis::committed_source::CommittedSourceRead::Committed(_) => true,
+            // `config_mentions` reads the committed text of an edited file, and
+            // HEAD has no configuration where the tree has an uncommitted one.
+            crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead
+            | crate::analysis::committed_source::CommittedSourceRead::Committed(_) => false,
         }
     })
 }
 
-/// Whether `owner_root` is the package's library target: the default
-/// `src/lib.rs`, with no `[lib] path` moving the target and `autolib` on. A
-/// module of `src/main.rs` or of a `src/bin/` target sits under `src/` too,
-/// but no other crate can import it.
-fn is_default_library_root(package: &Package, owner_root: &Path) -> bool {
-    let manifest = &package.manifest;
-    // An explicit `[lib] path` that still names the default root is not a
-    // move (#7097): fixtures and real manifests spell `src/lib.rs` out.
-    // Anything else — or an unreadable value — keeps refusing.
-    let moved = manifest
-        .get("lib")
-        .and_then(|lib| lib.get("path"))
-        .is_some_and(|path| {
-            path.as_str()
-                .is_none_or(|text| lexical(Path::new(text)) != Path::new("src").join("lib.rs"))
-        });
-    let autolib_off = manifest
-        .get("package")
-        .and_then(|package| package.get("autolib"))
-        .and_then(toml::Value::as_bool)
-        == Some(false);
-    !moved && !autolib_off && owner_root == package.directory.join("src").join("lib.rs")
-}
-
 /// Whether `owner_root` is the root file of `package`'s library: the file
-/// `[lib] path` names, else `src/lib.rs` while `autolib` is on. A `[lib] path`
+/// `[lib] path` names, else `src/lib.rs` while `autolib` is on or a `[lib]`
+/// table declares the target. A `[lib] path`
 /// that is not a plain relative string, or that leaves the package, names no
 /// root (RIPR-SPEC-0171 example 5: a custom `[lib] path` is a crate root as
 /// much as `src/lib.rs`, and a dependent imports it by the library name).
 fn is_library_root(package: &Package, owner_root: &Path) -> bool {
     let manifest = &package.manifest;
-    // `autolib = false` disables only the implicit `src/lib.rs` target; an
-    // explicit `[lib] path` is still a configured target (Cargo's
+    // `autolib = false` disables only the implicit `src/lib.rs` target; a
+    // `[lib]` table is still a configured target (Cargo's
     // `normalize_lib` keeps it in both discovery modes).
     let relative = match manifest.get("lib").and_then(|lib| lib.get("path")) {
         None => {
@@ -2821,7 +2859,8 @@ fn is_library_root(package: &Package, owner_root: &Path) -> bool {
                 .and_then(|package| package.get("autolib"))
                 .and_then(toml::Value::as_bool)
                 == Some(false);
-            if autolib_off {
+            // A `[lib]` table alone declares the target at its default path.
+            if autolib_off && manifest.get("lib").is_none() {
                 return false;
             }
             Path::new("src").join("lib.rs")

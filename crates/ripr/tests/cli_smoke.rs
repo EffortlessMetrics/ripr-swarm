@@ -39,6 +39,9 @@ mod artifact_mode_precedence;
 #[path = "cli_smoke/baseline_path_values.rs"]
 mod baseline_path_values;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/baseline_whole_check.rs"]
+mod baseline_whole_check;
+#[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/binary_alias_authority.rs"]
 mod binary_alias_authority;
 #[path = "../src/build_commit_record.rs"]
@@ -140,6 +143,9 @@ mod input_file_errors;
 mod javascript_awaited_roots;
 #[path = "cli_smoke/json_refusal_next_steps.rs"]
 mod json_refusal_next_steps;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/large_test_file_work.rs"]
+mod large_test_file_work;
 #[path = "cli_smoke/leftover_check_honesty.rs"]
 mod leftover_check_honesty;
 #[path = "cli_smoke/leftover_hints.rs"]
@@ -32112,9 +32118,11 @@ fn check_clean_base_branch_with_parent_analyzes_last_commit_in_human_only() -> R
 
     // #20454: only the bare human check rescopes, so each `rerun with` hint
     // must carry the base itself. Follow every one as printed.
+    // One line may name two formats, each with its own flags.
     let reruns: Vec<Vec<&str>> = stdout
         .lines()
         .filter_map(|line| line.split_once("rerun with ").map(|(_, flags)| flags))
+        .flat_map(|flags| flags.split(" or "))
         .map(|flags| flags.split_whitespace().take(4).collect())
         .collect();
     for format in ["human-full", "json"] {

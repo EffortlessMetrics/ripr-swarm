@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-const OWNER_WRAPPERS: [(&str, &str); 3] =
+pub(super) const OWNER_WRAPPERS: [(&str, &str); 3] =
     [("", ""), ("class __ripr_owner__ { ", " }"), ("(", ");")];
 
 struct BoundaryToken {

@@ -5083,6 +5083,7 @@ fn subprocess_limit_only_applies_to_binary_source_paths_and_integration_tests() 
             index,
             &owner,
             mentions.subprocess_package_filter(&owner),
+            || mentions.always_built(index),
         ) {
             limit.record(&mut finding);
         }

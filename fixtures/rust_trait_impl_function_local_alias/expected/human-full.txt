@@ -41,13 +41,13 @@ Evidence
   - source builder method value 9 at line 36
 
 Weakness
-  - A Rust test names the type of the changed trait-impl method and may run that method through an operator, scope exit, loop, index or a method call on a receiver whose type ripr does not infer (`dyn Trait`, a second impl of the trait), but ripr does not follow that call to the changed method. ripr does not claim a gap; this is a named limitation, not a coverage claim
+  - A Rust test names the type of the changed trait-impl method, or gets a value of that type from a function, and may run that method through an operator, scope exit, loop, index or a method call on a receiver whose type ripr does not infer (`dyn Trait`, a second impl of the trait), but ripr does not follow that call to the changed method. ripr does not claim a gap; this is a named limitation, not a coverage claim
 
 Stop reasons:
   - ripr could not establish the evidence a gap needs for this change, so it does not claim one (gap_evidence_unresolved)
 
 Static limitation
-  rust_implicit_call_unresolved — A Rust test names the type of the changed trait-impl method and may run that method through an operator, scope exit, loop, index or a method call on a receiver whose type ripr does not infer (`dyn Trait`, a second impl of the trait), but ripr does not follow that call to the changed method. ripr does not claim a gap; this is a named limitation, not a coverage claim.
+  rust_implicit_call_unresolved — A Rust test names the type of the changed trait-impl method, or gets a value of that type from a function, and may run that method through an operator, scope exit, loop, index or a method call on a receiver whose type ripr does not infer (`dyn Trait`, a second impl of the trait), but ripr does not follow that call to the changed method. ripr does not claim a gap; this is a named limitation, not a coverage claim.
   Next: Call the changed method explicitly by its fully qualified path in the test, instead of relying on an operator, `Drop`, `Deref` or other implicit trait call, and assert on its result.
 
 Limitation detail

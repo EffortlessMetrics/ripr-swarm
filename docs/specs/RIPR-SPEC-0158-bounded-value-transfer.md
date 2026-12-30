@@ -377,12 +377,75 @@ exercised boundary from a missing one.
   caller. Each caller is resolved on its own, and the chain is the one
   caller a related test reaches (a test calls the caller or a hop above it
   by name). A caller no test reaches contributes nothing. The chain
-  declines, naming the multi-caller edge, when no caller is reached, when
-  two are reached (the tests' own call path to the owner is ambiguous, even
-  through different tests), when a test calls the owner itself, or when the
-  owner has more than eight callers; a reached caller whose hop does not
-  bind carries its own stop. The binding is per chain, not per test, so a
-  second reached caller is a deliberate limit.
+  declines, naming the multi-caller edge, when no caller is reached, when a
+  test calls the owner itself, or when the owner has more than eight
+  callers; a reached caller whose hop does not bind carries its own stop.
+  When tests reach two or more callers (#21668), the owner runs whichever one
+  a test enters through, so the first reached caller in source order stands
+  for reach alone: its hop binds no argument and forwards no result. That holds
+  only when every reached caller is production code; beside a reached test
+  helper the chain declines. A reached
+  caller whose own call is not followed does not hide the others (#21212). The
+  binding is per chain, not per test, so values through a second reached caller
+  are a deliberate limit.
+- Associated functions by type name (#21301). A production caller that spells
+  every call of the changed function as `Self::name(..)` in an `impl` of its
+  type, or as `Type::name(..)`, is its caller when the function is the one
+  inherent associated function of that name on the type and no trait function
+  shares the name. So is one whose every call of a changed inherent method is
+  a receiver call, one of them on a value the caller builds as the method's
+  type (`let mut parser = Self::new(text); parser.run()`), read as a test's
+  receiver is. One of the calls must sit outside every `cfg` and outside every
+  `cfg!` branch and every closure or `async` block that a `let` or an assignment
+  stores or the caller hands back. A method that a trait may take first
+  (`Iterator::count` by value) is not followed. These hops carry reach only. A test enters a chain at an
+  associated function by calling `Type::name(..)`, through any import that
+  takes the type from the workspace: a path or a glob from `crate`, `super`,
+  `self`, a module the file declares or a workspace library, or the file that
+  declares it. In both places the workspace must declare exactly one type of the
+  name (for library code, not counting `tests/`, `examples/` and `benches/`),
+  and no package left out of the index may declare it. An import from another crate, a renamed
+  import, a type parameter or a local item of the name, a type hidden by a
+  test module, and a glob from another crate with no other source for the
+  name all refuse. So does a prelude name (`String`, `Vec`, `Option`, `Result`,
+  `Box`), since a module that does not take the file's type gets the standard
+  one. It is read only when the file declares the type at its root, or imports
+  it there by name with no `cfg`, and every inline module that writes the name has `use super::*;`.
+  A re-export under another name, an `include!`d file or a macro can still give
+  the name to another type, so a link made by the type's name alone lends reach
+  and never credit: a finding that would read `exposed` only through it reads
+  `propagation_unknown`. An import by path that leads to the entry's own
+  declaration (#5334) keeps its credit, also beside a test linked by the name.
+- Beside a test that calls the owner itself, none of the links this section adds
+  lends credit (#21212). The rules on what a caller hands back do not apply
+  beside a direct call, so an exact assertion on the caller's result could stand
+  for the owner's although an earlier exit produced it. Such a finding is read
+  again without the added links, and that reading is reported. The added links
+  are a caller that spells or builds the owner's type,
+  an entry read by its type's name, a macro-written test, a test file with an
+  unrelated crate import, and a narrowed index. They take no credit away either:
+  a finding that reads `exposed` without them stays `exposed`.
+- What does not cut a chain: an import `use crate::m::other;` in the test's
+  library file that does not bind the entry's name (#21285); an entry call
+  written in the body of a macro-generated test, when that body declares no
+  item of its own (#21286); and, in a mode that indexes only the changed
+  package and its dependents, a workspace package left out of the index
+  whose Rust sources spell none of the chain's names (#21287). A package
+  whose sources cannot be listed or read may declare any name, so it still
+  cuts the chain, and so does one with an `include!` or a macro that declares
+  a name it is given. Such a chain lends reach and never credit either.
+- A gap such a chain does not withdraw (#21212). When a macro writes every
+  test that reaches the owner through the chain, when none of those tests
+  asserts anything, or when the index holds only the changed packages, the
+  abstentions for an unread chain argument and for a
+  caller that does not forward the owner's result do not apply. The finding
+  keeps the infection reading it had without the chain, and its propagation
+  reads `weak`, so it is `weakly_exposed` or `reachable_unrevealed` and never
+  `exposed`. An abstention that rests on anything else still stands. Behind
+  any other newly followed chain the abstentions apply as they do behind a
+  chain ripr followed before, so a gap reported there can read
+  `infection_unknown` or `propagation_unknown`. So can a changed comparison
+  whose operand ripr cannot compute from the chain's inputs, in every case.
 - Asserting entry (#9329): a method hop does not forward the owner's result
   by the tail rule, but its top hop may be a `#[cfg(test)]` helper whose
   whole body is one `assert_eq!`/`assert_ne!` with one operand exactly the
@@ -516,6 +579,88 @@ file, that the receiver's type is the workspace declaration: it refuses a
 foreign import, a rename, an alias and a same-named item in the test's module
 chain. So that one file's own import does not decline the read. An import in any
 other file, and a second declaration of the name anywhere, still do.
+
+#### Named fields, `let` receivers and parameter operands (#20375)
+
+The same whole-body comparison is read in three more spellings, always against
+the pre-edit comparison of the same two operands:
+
+- The field may be a named one, `self.limit`. The struct is declared at top
+  level in the owner's own file, without generics, and is the only item of its
+  name in the workspace. The field has a builtin integer type. The receiver is
+  a literal of the struct, or a call of the type's only inherent function of
+  that name whose whole body is such a literal, `Self { limit, used: 0 }`. The
+  field is given an integer literal or a constructor parameter. Every other
+  field and argument is a literal, `None`, a parameter or a name the test binds
+  once to a literal, so building the receiver cannot panic. A `..base`, a
+  computed or clamped field, a statement in the constructor, and an attribute
+  that could rewrite or drop the item (`cfg`, an attribute macro) decline.
+- The receiver may be a name that the test's own block binds once, with
+  `let quota = Quota::new(10);`. A `mut` binding, a second binding of the name
+  (an import in an inner block that mentions it may be one), a pattern, and an
+  attribute on the statement decline.
+- The other operand may be one of the owner's integer parameters,
+  `n > self.limit`. The call's argument at that position is the boundary. Every
+  argument of the call is an integer literal, or a name the test binds once to
+  one. The receiver may be borrowed with `&`, not with `&mut`.
+
+The stored value and the boundary are the ones the new code has. So a row (the
+tuple-field ones above included) is read only when the old text of the owner's
+file, rebuilt from the diff, gives the test the same receiver and the same
+constants. The two syntax trees must agree on:
+
+- the owner's signature and the items around it, with one comparison as the
+  whole body on both sides;
+- every declaration of a name in play: a constant, type, macro or module. The
+  names in play are those the owner, the struct and the constructors the test
+  names use, and those that such a type, import, macro or module uses in turn;
+- every method called like the owner or such a constructor, in an `impl` for the
+  type or in a trait;
+- every import that mentions a name in play, every glob import from outside the
+  standard library, every item macro call, every macro call in a constant or
+  static outside a function's body, and every `impl` for the type of a trait that
+  may have a method called like the owner. Two kinds of trait may not: a common
+  standard one, spelled with its path, imported by name, or bare where no other
+  glob import reaches; and one spelled as the workspace's own (`crate`, `self`,
+  `super` or a module of the file), when no workspace trait of that name has
+  such a method and no file re-exports the name from another crate. In a module that holds
+  neither the owner, the type nor a constructor, only the re-exports and the
+  `impl`s count;
+- every constant, static and `pub use` whose name the test spells, with the items
+  around it, outside a `#[cfg(test)]` module. A private import counts too when it
+  sits in a module around the owner;
+- the file's own attributes.
+
+A tuple struct's constructor may be in another file. When the diff changes that
+file at all, a test that calls the constructor has no known old answer, since
+another file may have supplied it. The same holds when the diff removes a line
+that declares a function of that name, removes or rewrites a `mod name;` line or a
+`#[path]`, or adds a `#[path]`, a `cfg` other than `#[cfg(test)]`, or a `/*`.
+
+A trait's method that takes `self` goes before an inherent one that takes
+`&self`. So no row is read either when any file has an `impl` for the type of a trait
+that may have a method called like the owner, as above, and the test's file may
+have that trait in scope: it imports the name, or has a glob import from another
+crate or from the workspace where a `use` hands it on. `Iterator` is always in
+scope, and may answer for an owner called like one of its methods that take
+`self` and give a `bool`, such as `is_sorted`. An `impl` of such a trait
+that the diff removes, in any file it changes, counts the same way. A removed
+line in another file that declares a method taking `self` with the owner's name,
+and a removed derive that is not a standard or `serde` one, leave the old answer
+unknown. A derive that stays does not count, and neither does the text of a file
+the diff deletes: both are known limits.
+
+When the two sides differ, the old answer is unknown. Comments, blank lines, a trailing comma,
+visibility, `const fn`, the order of the items, attributes such as a standard `derive` and
+`doc`, and every other item the diff adds, changes or removes do not count. That
+includes what the test's expected value depends on without spelling its name (a
+function the test calls, a constant behind another constant, a private import or a type or test-file alias,
+a constant a macro or a trait `impl` supplies): when the diff changes one, the reading is the one any
+owner gets (#20854).
+
+Imports of the struct's name in other files do not decline the named-field
+read: the struct sits beside the owner, and the owner-pin receiver reader has
+established that the test's receiver has that type.
 
 ## Required Evidence
 
@@ -815,6 +960,8 @@ the #3295 family fixtures.
   (`method_hop`), the free-callee caller filter (`chain_callers`, which drops a
   caller that only makes `x.name()` receiver calls, since a method call cannot
   resolve to a free fn) and the multi-caller rule (`resolve_multi_caller`).
+- `crates/ripr/src/analysis/classifier/evidence/reach_only_chain.rs` — the gap a
+  newly read chain keeps.
 - `crates/ripr/src/analysis/classify/helper_transfer/receiver_value.rs` — the one reader of
   a receiver argument and of a `self.<index>` projection.
 

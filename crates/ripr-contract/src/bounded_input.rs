@@ -144,11 +144,13 @@ pub fn read_metadata_toml(path: impl AsRef<Path>) -> std::io::Result<String> {
 /// name only the configured relative path and the outside file is never read.
 /// The canonical path is what is read, and only as a regular file under the
 /// metadata TOML cap. A missing file is `Ok(None)`. `what` names the input in
-/// messages, for example `suppressions manifest` (#15546).
+/// messages, for example `suppressions manifest` (#15546). `read` is the
+/// metadata reader, such as [`read_metadata_toml`].
 pub fn read_root_metadata_toml(
     root: &Path,
     relative_path: &Path,
     what: &str,
+    read: impl FnOnce(&Path) -> std::io::Result<String>,
 ) -> Result<Option<String>, String> {
     let path = root.join(relative_path);
     // Only a genuinely missing file is absent: a permission-denied lookup or
@@ -174,7 +176,7 @@ pub fn read_root_metadata_toml(
             "refusing to read {what} {display}: it resolves outside the repository root; keep it as a regular file inside the repository"
         ));
     }
-    read_metadata_toml(&path)
+    read(&path)
         .map(Some)
         .map_err(|err| {
             format!(
@@ -285,6 +287,17 @@ pub fn read_repository_file_bytes(path: impl AsRef<Path>) -> std::io::Result<Vec
     }
     let file = open_within_limit(path, MAX_CLI_INPUT_BYTES)?;
     read_reader_with_size_hint(file, MAX_CLI_INPUT_BYTES, metadata.len())
+}
+
+/// [`read_repository_file_bytes`] of a file a finding names below `root`. A
+/// committed-history run also names one the disk now holds as a link out of
+/// the tree (#21936).
+pub fn read_file_inside(root: &Path, file: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    let path = root.join(file);
+    if path.canonicalize()?.starts_with(root.canonicalize()?) {
+        return read_repository_file_bytes(path);
+    }
+    Err(std::io::Error::other("it links out of the repository"))
 }
 
 /// Refuse a cache entry or derived report under ripr's own output directory

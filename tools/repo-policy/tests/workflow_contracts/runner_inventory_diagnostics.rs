@@ -209,6 +209,11 @@ fn hosted_jobs_require_admission_docs_and_cancellation_guards() {
         ("!cancelled() &&", "always() &&"),
         ("!cancelled() &&", "!cancelled() ||"),
         (
+            "needs.admission.outputs.request ==",
+            "needs.admission.outputs.request !=",
+        ),
+        ("github.run_id, github.run_attempt", "github.run_id, '1'"),
+        (
             "needs.admission.result == 'success' &&",
             "needs.admission.result != 'failure' &&",
         ),

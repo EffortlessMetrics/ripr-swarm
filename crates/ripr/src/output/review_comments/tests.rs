@@ -393,6 +393,8 @@ fn selection<'a>(seams: &'a [ClassifiedSeam]) -> AgentBriefSelection<'a> {
         fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     }
 }
 
@@ -1376,6 +1378,8 @@ fn review_comments_suppresses_repo_actionable_fallback() -> Result<(), String> {
         fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
 
     let rendered = render_review_comments_json(
@@ -3038,6 +3042,8 @@ fn review_comments_pr_guidance_fixtures_pin_required_cases() -> Result<(), Strin
         fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
     assert_json_fixture(
         "configured-off",
@@ -3071,6 +3077,8 @@ fn review_comments_scope_discloses_strongly_gripped_policy_omissions() -> Result
         fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
     let strong = render_value_with_selection(&working_set, &selection(3, 2))?;
     assert_eq!(strong["analysis_scope"]["omitted_by_policy"], 3);
@@ -3096,12 +3104,62 @@ fn review_comments_scope_discloses_strongly_gripped_policy_omissions() -> Result
         crate::output::baseline_delta::absence_not_evaluated_reason(
             &crate::output::baseline_delta::PreparedAnalysisScope::new(Some(&scope)),
             Some("src/pricing.rs"),
+            None,
         )
     };
     let all_strong = render_value_with_selection(&working_set, &selection(2, 2))?;
     assert_eq!(reason(&all_strong), None);
     assert!(reason(&strong).is_some_and(|r| r.contains("`omitted_by_policy` > 0")));
     assert!(reason(&none).is_some_and(|r| r.contains("`omitted_by_policy` > 0")));
+    Ok(())
+}
+
+/// #21190: the functions holding the other policy omissions are listed, and
+/// left out when there are none or too many to list.
+#[test]
+fn review_comments_scope_lists_functions_with_unresolved_omissions() -> Result<(), String> {
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 88)]);
+    let listed = |count: usize| {
+        let selection = AgentBriefSelection {
+            requested: 10,
+            returned: 0,
+            default: 10,
+            hard_cap: 10,
+            top_seams: Vec::new(),
+            warnings: Vec::new(),
+            omitted_by_cap: 0,
+            omitted_by_policy: count,
+            withheld_changed_gaps: Vec::new(),
+            omitted_static_limited: count,
+            omitted_strongly_gripped: 0,
+            fully_judged_changed_functions: Vec::new(),
+            omitted_unresolved_owners: (0..count)
+                .map(|index| (format!("src/pricing.rs::f{index}"), 1))
+                .collect(),
+            omitted_unresolved_new_owners: ["src/pricing.rs::f1".to_string()].into(),
+        };
+        render_value_with_selection(&working_set, &selection).map(|document| {
+            let scope = &document["analysis_scope"];
+            scope
+                .get("unresolved_omitted_seams_by_owner")
+                .map(|owners| {
+                    (
+                        owners.clone(),
+                        scope["unresolved_omitted_new_owners"].clone(),
+                    )
+                })
+        })
+    };
+    assert_eq!(listed(0)?, None);
+    assert_eq!(
+        listed(2)?,
+        Some((
+            json!({"src/pricing.rs::f0": 1, "src/pricing.rs::f1": 1}),
+            json!(["src/pricing.rs::f1"])
+        ))
+    );
+    assert_eq!(listed(super::MAX_UNRESOLVED_OMISSION_OWNERS + 1)?, None);
     Ok(())
 }
 
