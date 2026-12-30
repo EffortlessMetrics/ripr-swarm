@@ -928,8 +928,8 @@ pub(super) fn source_before_line(source: &str, lines_from_start: usize) -> &str 
     source.get(..end).unwrap_or("")
 }
 
-/// Whether every owner-parameter operand of the changed comparison may still
-/// hold what the call passed in everywhere above `line_index`.
+/// Whether no line above `line_index` is seen to write an owner-parameter
+/// operand of the changed comparison.
 pub(super) fn operands_kept_above_line(
     source: &str,
     line_index: usize,
@@ -953,7 +953,9 @@ fn parameter_operand_kept_above_line(
         return true;
     }
     let field = operand.split_once('.').map(|(_, field)| field);
-    held_value(source_before_line(source, line_index), base, field) == HeldValue::Kept
+    // A bare use (`for (const c of s)`, `s.trim()`) may share the value, which
+    // is no write: the readers below decide what they make of it.
+    held_value(source_before_line(source, line_index), base, field) != HeldValue::Written
 }
 
 pub(super) fn held_value(source: &str, name: &str, field: Option<&str>) -> HeldValue {
