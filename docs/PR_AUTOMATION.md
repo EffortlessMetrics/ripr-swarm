@@ -364,6 +364,7 @@ cargo xtask lsp-performance-report
 cargo xtask markdown-links
 cargo xtask merge-queue capture [--repo <owner/name>] [--out <dir>] [--input <path>] [--prior <path>]
 cargo xtask merge-queue conflicts <new-output-directory> [--input <saved-queue-pages.json>]
+cargo xtask merge-queue health [--hours <n>] [--out <dir>] [--input <saved.json>]
 cargo xtask metrics
 cargo xtask module-health [--threshold <n>]
 cargo xtask mutation-calibration [root] --mutants-json <path>
@@ -827,6 +828,10 @@ identity as separate facts under `--out` (default
 
 For conflicting queued PR heads, the operator can inspect a frozen
 [main-versus-head report](CI.md#inspect-queued-heads-against-main).
+
+`merge-queue health` reports merges, additions, removals by reason, queue
+length, rebuilt groups and run times over a recent window. See
+[how to read it](CI.md#read-the-queue-health-report).
 
 `suggested-fixes` writes `target/ripr/reports/suggested-fixes.patch` and
 `target/ripr/reports/suggested-fixes.md` with safe deterministic repair
