@@ -1,6 +1,5 @@
 //! An exact assertion on an input for which the old and the changed function
-//! return the same value (#18936, #20427, #20428, #20429, #21000, #21212), or
-//! in a test that returns before the changed line (#21282).
+//! return the same value (#18936, #20427, #20428, #20429, #21000, #21212).
 //!
 //! `expect(f("abc")).toBe(false)` runs the changed `["a", "b", "c"].includes(s)`
 //! and still gets the value the old code gave. Such an assertion passes on both
