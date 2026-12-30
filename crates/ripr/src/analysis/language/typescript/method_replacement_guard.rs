@@ -24,7 +24,9 @@ use super::tests_extract::second_argument_literal;
 use super::types::TypeScriptTest;
 
 mod harmless_spies;
-pub(crate) use harmless_spies::{harmless_spy_members, spy_may_replace_unnamed_member};
+pub(crate) use harmless_spies::{
+    harmless_spy_members, spied_member_names, spy_may_replace_unnamed_member,
+};
 
 /// Calls whose second argument names the member they replace or wrap:
 /// `spyOn(obj, 'm')`, sinon `stub` / `replace` / `replaceGetter` /

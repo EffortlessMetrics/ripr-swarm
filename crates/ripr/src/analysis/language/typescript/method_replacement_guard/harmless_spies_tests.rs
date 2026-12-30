@@ -6,7 +6,16 @@ use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 
 use super::super::super::source_type_for;
-use super::spy_may_replace_unnamed_member;
+use super::{spied_member_names, spy_may_replace_unnamed_member};
+
+fn named(source: &str) -> Vec<String> {
+    let allocator = Allocator::default();
+    let kind = source_type_for(Path::new("cart.test.ts"));
+    let ret = Parser::new(&allocator, source, kind).parse();
+    spied_member_names(&ret.program, source)
+        .into_iter()
+        .collect()
+}
 
 fn may_replace(source: &str) -> bool {
     let allocator = Allocator::default();
@@ -208,4 +217,18 @@ fn a_member_given_a_value_apart_from_its_unnamed_spy_may_be_replaced() {
         let source = with_cart(body);
         assert_eq!(may_replace(&source), expected, "{source}");
     }
+}
+
+#[test]
+fn a_member_is_named_through_every_name_of_spy_on() {
+    for spy_on in [
+        "vi.spyOn",
+        "(vi.spyOn)",
+        "const { spyOn: watch } = vi;\nwatch",
+        "const watch = vi.spyOn;\nwatch",
+    ] {
+        let source = with_cart(&format!("{spy_on}(c, 'apply').mockReturnValue(9);"));
+        assert_eq!(named(&source), ["apply"], "{source}");
+    }
+    assert!(named(&with_cart("const watch = c.apply;\nwatch(c, 'apply');")).is_empty());
 }

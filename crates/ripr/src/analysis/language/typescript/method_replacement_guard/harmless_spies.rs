@@ -256,6 +256,18 @@ pub(crate) fn harmless_spy_members(program: &Program<'_>, source: &str) -> Vec<S
         .collect()
 }
 
+/// The members a spy names, also through another name of `spyOn`, which the
+/// text of the file does not show: `watch(cart, "apply")`.
+pub(crate) fn spied_member_names(program: &Program<'_>, source: &str) -> BTreeSet<String> {
+    spies_from_program(program, source).map_or_else(BTreeSet::new, |spies| {
+        spies
+            .found
+            .into_iter()
+            .filter_map(|spy| spy.member)
+            .collect()
+    })
+}
+
 #[cfg(test)]
 #[path = "harmless_spies_tests.rs"]
 mod tests;

@@ -656,7 +656,12 @@ fn extract_tests_expanding_suite_factories(
                 test.written_locals_in_file = rewritten.clone();
             }
         }
-        let replacements = member_replacement_names(source);
+        let mut replacements = member_replacement_names(source);
+        for name in super::method_replacement_guard::spied_member_names(&ret.program, source) {
+            if !replacements.contains(&name) {
+                replacements.push(name);
+            }
+        }
         if !replacements.is_empty() {
             let replacements: Shared<_> = replacements.into();
             for test in &mut tests {

@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies_tests.rs::spy_on_reached_another_way_with_a_mock_value_may_replace_any_member",
   "crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies_tests.rs::an_imported_spy_on_calls_through",
+  "crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies_tests.rs::a_member_is_named_through_every_name_of_spy_on",
   "crates/ripr/src/analysis/language/typescript/method_replacement_guard/harmless_spies_tests.rs::a_member_given_a_value_apart_from_its_unnamed_spy_may_be_replaced",
 ]
 fixtures = [
