@@ -48,6 +48,8 @@ struct PendingDeleted {
 /// What the old side of one changed file says about its removed lines.
 pub(super) struct OldSideRanges<'a> {
     pub(super) docstrings: &'a [RangeInclusive<usize>],
+    /// Removed string data, including a value replaced by a docstring (#21928).
+    pub(super) literal_edits: &'a BTreeMap<usize, super::multiline_separator::LiteralEdit>,
     pub(super) imports: &'a [RangeInclusive<usize>],
     /// Bodies of `if TYPE_CHECKING:` in the old file: they never ran, so a
     /// line deleted from one deleted no behavior (#14156).
@@ -485,10 +487,16 @@ pub(super) fn guard_names_only_parameters(condition: &str, parameters: &[String]
 /// import, lone bracket or declaration. A removed `def`, `class` or decorator
 /// deletes or re-shapes an owner, which this record does not describe.
 fn is_removed_behavior_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>) -> bool {
-    !line_is_in_ranges(removed.line, old_side.docstrings)
-        && !line_is_in_ranges(removed.line, old_side.imports)
-        && !line_is_in_ranges(removed.line, old_side.type_checking_only)
-        && !is_python_import_line(&removed.text)
+    if line_is_in_ranges(removed.line, old_side.docstrings)
+        || line_is_in_ranges(removed.line, old_side.imports)
+        || line_is_in_ranges(removed.line, old_side.type_checking_only)
+    {
+        return false;
+    }
+    if old_side.literal_edits.contains_key(&removed.line) {
+        return true;
+    }
+    !is_python_import_line(&removed.text)
         && !is_python_no_behavior_line_at(
             &removed.text,
             old_side
@@ -512,7 +520,8 @@ fn is_removed_record_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>) -
 /// rather than an owner reshape (#18097); `decorated_owner` keeps only one
 /// whose function lives on.
 fn is_removed_decorator_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>) -> bool {
-    is_decorator_text(&removed.text)
+    !old_side.literal_edits.contains_key(&removed.line)
+        && is_decorator_text(&removed.text)
         && !line_is_in_ranges(removed.line, old_side.docstrings)
         && !line_is_in_ranges(removed.line, old_side.type_checking_only)
         && old_side

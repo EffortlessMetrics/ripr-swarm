@@ -447,20 +447,41 @@ fn in_force<'a>(
     class: Option<&str>,
     certain: bool,
 ) -> Vec<&'a SubstitutionFixture> {
-    let mine = || {
-        scope
-            .fixtures
-            .iter()
-            .filter(|fixture| fixture.class.as_deref() == class)
-    };
-    mine()
+    let fixtures = scope
+        .fixtures
+        .iter()
+        .filter(|fixture| fixture.class.as_deref() == class);
+    select_in_force(fixtures, certain)
+}
+
+fn select_in_force<'a>(
+    fixtures: impl Iterator<Item = &'a SubstitutionFixture> + Clone,
+    certain: bool,
+) -> Vec<&'a SubstitutionFixture> {
+    if !certain || fixtures.clone().all(|fixture| fixture.stands) {
+        return fixtures.collect();
+    }
+    // Only a standing binding in this layer displaces another definition.
+    // The first name is the bound name, even under @pytest.fixture(name=...).
+    // Use the set only for membership so all surviving definitions stay in order.
+    let standing: std::collections::HashSet<_> = fixtures
+        .clone()
+        .filter(|fixture| fixture.stands)
+        .filter_map(|fixture| fixture.names.first())
+        .collect();
+    fixtures
         .filter(|fixture| {
-            !certain
-                || fixture.stands
-                || !mine().any(|later| later.stands && later.names[0] == fixture.names[0])
+            fixture.stands
+                || fixture
+                    .names
+                    .first()
+                    .is_none_or(|name| !standing.contains(name))
         })
         .collect()
 }
+
+#[cfg(test)]
+mod in_force_tests;
 
 /// How much of what a class offers its tests the read has.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

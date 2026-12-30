@@ -82,6 +82,11 @@ impl<'a> SourceText<'a> {
             .partition_point(|&newline| newline < offset)
     }
 
+    /// The text of `range`.
+    pub(super) fn slice(&self, range: TextRange) -> String {
+        text_for_range(self.text, range)
+    }
+
     /// The file's `NAME = typer.Typer(...)` receivers, computed by `scan` on
     /// the first call and reused after.
     pub(super) fn cli_receiver_names(&self, scan: impl FnOnce(&str) -> Vec<String>) -> &[String] {

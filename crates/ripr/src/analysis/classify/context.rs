@@ -74,6 +74,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #5334: a test pins the whole text the changed line of a `Display`
     /// `fmt` writes, on the error of a workspace function it calls.
     pub display_text_flow: Option<super::DisplayTextFlow>,
+    /// #5334: the assertion that notices a changed `from_str` arm.
+    pub from_str_flow: Option<super::FromStrFlow>,
     /// #14852: the owner's whole-body constant tail replaced a different
     /// whole-body constant tail on the base side; `None` when any part of
     /// that reading failed.
@@ -192,6 +194,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// ([`super::attributes_inert`]), so a float literal the owner returns
     /// is the value a call returns in both versions.
     pub owner_file_attributes_inert: bool,
+    /// #21301: `exposed` would rest on a test that ripr linked to the owner by
+    /// a name alone, so the evidence says that it cannot tell.
+    pub credit_rests_on_a_name: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -230,6 +235,7 @@ impl<'a> ProbeContext<'a> {
             workspace_root: None,
             scip_bindings: None,
             display_text_flow: None,
+            from_str_flow: None,
             constant_tail_change: None,
             deleted_guard_agreement: None,
             owner_may_be_swapped: false,
@@ -259,6 +265,7 @@ impl<'a> ProbeContext<'a> {
             whole_body_tail_unpaired: false,
             owner_removes_unpaired: false,
             owner_file_attributes_inert: false,
+            credit_rests_on_a_name: false,
         }
     }
 

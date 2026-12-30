@@ -474,15 +474,19 @@ fn property_mentions_respect_known_package_boundaries() -> Result<(), String> {
             assert!(!human.contains(plain_action), "{name}: {human}");
             assert!(!human.contains(named_action), "{name}: {human}");
         } else {
-            assert!(human.contains(
+            // #21212: `no_static_path` without a named limit is a possible gap.
+            assert!(human.contains(if limited {
                 "State: ripr cannot tell from reading the code whether tests would notice this"
-            ));
+            } else {
+                "State: a possible test gap (no test path found)"
+            }));
             // #20589: the digest's own instruction is the action line, so no
             // line only sends the reader to the reason below.
             assert!(!human.contains(plain_action), "{name}: {human}");
             assert!(!human.contains(named_action), "{name}: {human}");
             let state = human
-                .split_once("whether tests would notice this\n")
+                .split_once("  State: ")
+                .and_then(|(_, rest)| rest.split_once('\n'))
                 .map_or("", |(_, rest)| rest);
             assert!(state.starts_with("  Next step: "), "{name}: {human}");
         }
