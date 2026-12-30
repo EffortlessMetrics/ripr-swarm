@@ -183,6 +183,7 @@ mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
 mod exported_class_members;
+mod extend_plugin_reach;
 #[cfg(test)]
 mod fact_prefetch_tests;
 #[cfg(test)]
@@ -194,6 +195,7 @@ mod focused_registration;
 mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
+mod generator_yield_forward;
 mod getter_query_guard;
 mod guard_decided_guard;
 #[cfg(test)]
@@ -264,6 +266,8 @@ mod omitted_default_flow;
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
 mod one_line_guard_throw;
+#[cfg(test)]
+mod owners_import_sharing_tests;
 mod prototype_write_guard;
 mod rtl_screen_query;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
