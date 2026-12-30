@@ -418,3 +418,103 @@ fn old_argument_call_seen_to_throw_keeps_exposed() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// `load` throws `new HttpError("a")`, edited to `"b"`, and the test pins
+/// `code` to `pinned`.
+fn error_class_reading_of(
+    label: &str,
+    constructor: &str,
+    beside: &str,
+    pinned: &str,
+) -> Result<ExposureClass, String> {
+    let owner = format!(
+        "export class HttpError extends Error {{\n  constructor(message: string, code: string = \"X\") {{\n    super(message);\n    {constructor}\n  }}\n}}\n{beside}\nexport async function load(id: number): Promise<number> {{\n  if (id < 0) {{\n    throw new HttpError(\"a\");\n  }}\n  return id;\n}}\n"
+    );
+    let test = format!(
+        "it(\"c\", async () => {{\n  await expect(load(-1)).rejects.toMatchObject({{ code: \"{pinned}\" }});\n}});"
+    );
+    classify_in_workspace(
+        label,
+        &owner,
+        r#"    throw new HttpError("a");"#,
+        r#"    throw new HttpError("b");"#,
+        &test,
+    )
+}
+
+/// The pinned `code` is the same on both versions.
+fn error_class_reading(
+    label: &str,
+    constructor: &str,
+    beside: &str,
+) -> Result<ExposureClass, String> {
+    error_class_reading_of(label, constructor, beside, "X")
+}
+
+/// Control 4: ordinary constructors, none of which is seen to throw or has
+/// anything written to its prototype.
+#[test]
+fn ordinary_error_class_constructor_stays_weak() -> Result<(), String> {
+    for (label, constructor, beside) in [
+        ("plain", "this.code = code;", ""),
+        (
+            "new-target",
+            "Object.setPrototypeOf(this, new.target.prototype); this.code = code;",
+            "",
+        ),
+        (
+            "own-prototype",
+            "Object.setPrototypeOf(this, HttpError.prototype); this.code = code;",
+            "",
+        ),
+        ("new-date", "this.code = code; this.at = new Date();", ""),
+        ("date-now", "this.code = code; this.at = Date.now();", ""),
+        ("string-of", "this.code = String(code);", ""),
+        ("upper", "this.code = code.toUpperCase();", ""),
+        (
+            "similar-name",
+            "this.code = code;",
+            "export const label = () => (HttpError as any).prototypeName;",
+        ),
+        (
+            "local-format",
+            "this.code = keep(code);",
+            "function keep(code: string) { return code; }",
+        ),
+    ] {
+        assert_weak(error_class_reading(label, constructor, beside)?, label)?;
+    }
+    Ok(())
+}
+
+/// Shapes 3 and 6 in their other spellings: here each test tells the two
+/// versions apart.
+#[test]
+fn error_class_seen_to_throw_or_patched_keeps_exposed() -> Result<(), String> {
+    for (label, constructor, beside, pinned) in [
+        (
+            "validated",
+            "this.code = code; this.at = String(validate(message));",
+            "function validate(text: string) { if (text === 'b') { throw { code: 'NONE' }; } return text; }",
+            "X",
+        ),
+        (
+            "defined",
+            "",
+            "Object.defineProperty(HttpError.prototype, 'code', { get() { return this.message; } });",
+            "b",
+        ),
+        (
+            "defined-several",
+            "",
+            "Object.defineProperties(HttpError.prototype, { code: { get() { return this.message; } } });",
+            "b",
+        ),
+    ] {
+        assert_exposed(
+            error_class_reading_of(label, constructor, beside, pinned)?,
+            label,
+        )?;
+    }
+    Ok(())
+}

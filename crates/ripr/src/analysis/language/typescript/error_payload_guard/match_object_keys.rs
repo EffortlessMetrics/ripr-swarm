@@ -13,10 +13,12 @@
 //! the owner may catch again: the test then sees whatever the handler throws.
 
 mod argument_reads;
+mod error_class_use;
 mod throwing_call;
 
 use super::*;
 use argument_reads::{Condition, Proof, Reads};
+use error_class_use::ErrorClassUse;
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentTarget, CallExpression, Class, ClassElement, Function,
     MethodDefinitionKind, NewExpression, TryStatement,
@@ -86,9 +88,6 @@ pub(super) fn moved_error_keys(
     })
     .ok()
     .flatten()?;
-    if class_prototype_touched(source, &edit.class) {
-        return None;
-    }
     let keys = parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
@@ -99,6 +98,17 @@ pub(super) fn moved_error_keys(
             .old_calls
             .iter()
             .any(|call| calls_a_throwing_function(&parsed.program, call))
+        {
+            return None;
+        }
+        // Building the error is seen to throw another one, or a listed
+        // property comes from outside the constructor (#21589).
+        let built = ErrorClassUse::read(&parsed.program, &edit.class);
+        if built.writes_prototype
+            || built
+                .stored_calls
+                .iter()
+                .any(|call| calls_a_throwing_function(&parsed.program, call))
         {
             return None;
         }
@@ -127,14 +137,6 @@ pub(super) fn moved_error_keys(
     .ok()
     .flatten()?;
     Some(MovedErrorKeys(keys))
-}
-
-/// Whether the file assigns to `class.prototype`, so listed own properties
-/// may come from outside the constructor ripr reads (#21589).
-fn class_prototype_touched(source: &str, class: &str) -> bool {
-    let needle = format!("{class}.prototype");
-    super::super::committed_snapshot::blank_comments(source)
-        .is_some_and(|body| body.contains(&needle))
 }
 
 /// The properties a built-in error sets from the argument at `position`:
@@ -613,9 +615,6 @@ fn class_keys(class: &Class<'_>, positions: &[usize]) -> Option<BTreeSet<String>
                 if !matches!(target.object, Expression::ThisExpression(_)) {
                     return None;
                 }
-                if constructor_rhs_may_throw(&assignment.right) {
-                    return None;
-                }
                 let mut this = ReadsThis(false);
                 this.visit_expression(&assignment.right);
                 if this.0 {
@@ -629,28 +628,6 @@ fn class_keys(class: &Class<'_>, positions: &[usize]) -> Option<BTreeSet<String>
         }
     }
     Some(keys)
-}
-
-/// Calls and `new` on the right-hand side of a constructor assignment can
-/// throw an error the reader cannot model (#21589).
-fn constructor_rhs_may_throw(expression: &Expression<'_>) -> bool {
-    struct MayThrow(bool);
-    impl<'a> Visit<'a> for MayThrow {
-        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-            if !is_error_setup(call) {
-                self.0 = true;
-            }
-            walk::walk_call_expression(self, call);
-        }
-
-        fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
-            self.0 = true;
-            walk::walk_new_expression(self, new);
-        }
-    }
-    let mut reader = MayThrow(false);
-    reader.visit_expression(expression);
-    reader.0
 }
 
 /// `Object.setPrototypeOf(this, ..)` and `Error.captureStackTrace(..)`.

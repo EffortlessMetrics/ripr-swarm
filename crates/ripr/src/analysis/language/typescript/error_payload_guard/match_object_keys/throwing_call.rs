@@ -29,6 +29,11 @@ impl CalledFunction {
         let Expression::CallExpression(call) = call else {
             return None;
         };
+        Self::called(call, awaited)
+    }
+
+    /// The function `call` calls by its bare name.
+    pub(super) fn called(call: &CallExpression<'_>, awaited: bool) -> Option<Self> {
         let Expression::Identifier(callee) = &call.callee else {
             return None;
         };
