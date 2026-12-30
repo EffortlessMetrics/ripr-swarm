@@ -974,6 +974,11 @@ fn assert_value_reference_limitation(finding: &Finding, referrer: &str) {
     );
     assert!(
         finding
+            .stop_reasons
+            .contains(&StopReason::TransitiveReachUnresolved)
+    );
+    assert!(
+        finding
             .evidence
             .iter()
             .any(|line| line == PYTHON_VALUE_REFERENCE_MESSAGE)
@@ -1236,6 +1241,14 @@ fn cross_module_dispatch_table_aliased_import_names_limitation() -> Result<(), S
 fn cross_module_table_unread_by_reached_function_stays_silent() -> Result<(), String> {
     let strf = STRF_SOURCE.replace("    return STRF_MAP[directive](offset)", "    return 0");
     let finding = isodate_style_finding(&strf, STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_dispatch_table_beside_a_star_import_stays_silent() -> Result<(), String> {
+    // The star import may bind `tz_format` or `STRF_MAP` again (#21238).
+    let finding = isodate_style_finding(&format!("from os import *\n{STRF_SOURCE}"), STRF_TESTS)?;
     assert_silent(&finding);
     Ok(())
 }
@@ -1508,5 +1521,107 @@ class Version:
         "the caller should be the same-class method `bump`: {:?}",
         finding.evidence
     );
+    Ok(())
+}
+
+#[test]
+fn iterated_dispatch_tables_name_the_value_reference() -> Result<(), String> {
+    for body in [
+        "for f in TABLE:\n        f(v)",
+        "return [f(v) for f in TABLE]",
+        "return next(f(v) for f in TABLE)",
+        // Only the first iterable resolves in the outer scope.
+        "return [TABLE(v) for TABLE in TABLE]",
+    ] {
+        let holder = format!("TABLE = [target]\n\ndef holder(v):\n    {body}\n");
+        assert_value_reference_limitation(&holder_finding(&holder)?, "holder");
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_callbacks_and_defaults_name_the_value_reference() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    t = {}\n    t['k'] = target\n    return t['k'](v)\n",
+        "def holder(obj):\n    obj.handler = target\n    return obj.handler(1)\n",
+        "def holder(self):\n    self.fn: object = target\n    return self.fn(1)\n",
+        "def holder(obj):\n    setattr(obj, 'h', target)\n    return obj.h(1)\n",
+        "def holder(v, f=target):\n    return f(v)\n",
+        "def holder(v, *, f=target):\n    return f(v)\n",
+        "def holder(v, target=target):\n    return target(v)\n",
+        "def holder(v, f=target):\n    target = len\n    return f(v)\n",
+    ] {
+        assert_value_reference_limitation(&holder_finding(holder)?, "holder");
+    }
+    Ok(())
+}
+
+#[test]
+fn literal_setattr_disclosure_preserves_namespace_guards() -> Result<(), String> {
+    for holder in [
+        "def holder(obj):\n    setattr(obj, obj.key, target)\n",
+        "def holder(obj):\n    setattr(obj, 'target', target)\n",
+        "def holder(obj):\n    setattr(obj, 'h', target)\n    exec(obj.code)\n",
+        "def holder(obj):\n    setattr(obj, 'h', target)\n    setattr(obj, obj.key, target)\n",
+        "target = len\n\ndef holder(obj):\n    setattr(obj, 'h', target)\n",
+        "def holder(obj, target):\n    setattr(obj, 'h', target)\n",
+        "from other import *\n\ndef holder(obj):\n    setattr(obj, 'h', target)\n",
+    ] {
+        assert_silent(&holder_finding(holder)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn called_alias_chains_and_conditional_callees_name_the_value_reference() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    a = target\n    b = a\n    return b(v)\n",
+        "def holder(v):\n    a = target\n    b = a\n    a = b\n    return b(v)\n",
+        "def holder(v):\n    a = target\n    b = a\n    return b\n",
+        "def holder(v):\n    return (f := target)(v)\n",
+        "def holder(v):\n    if (f := target):\n        return f(v)\n",
+        "def holder(v):\n    return (target if v else None)(v)\n",
+    ] {
+        assert_value_reference_limitation(&holder_finding(holder)?, "holder");
+    }
+    Ok(())
+}
+
+#[test]
+fn shadowed_aliases_and_unused_chains_stay_silent() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    a = target\n    b = a\n    return v\n",
+        "def holder(v):\n    a = target\n    return [a for a in v]\n",
+        "def holder(v):\n    if (f := target):\n        return v\n",
+        "def holder(v, target):\n    v.fn = target\n",
+        "def holder(v):\n    target[1] = v\n",
+        "def holder(v):\n    target.values = v\n",
+        "TABLE = [target]\n\ndef holder(TABLE):\n    return [f(1) for f in TABLE]\n",
+        "TABLE = [target]\n\ndef holder(v):\n    return [f(1) for TABLE in v for f in TABLE]\n",
+    ] {
+        assert_silent(&holder_finding(holder)?);
+    }
+    // A `lambda` parameter or comprehension target of the alias's name takes
+    // the call, so neither the call reader nor the value reader sees a reach.
+    for holder in [
+        "def holder(v):\n    a = target\n    return (lambda a: a(v))(len)\n",
+        "def holder(v):\n    a = target\n    return [a(v) for a in v]\n",
+    ] {
+        let owners = extract_owners(
+            Path::new("pkg/m.py"),
+            &format!("def target(x):\n    return x + 2\n\n\n{holder}"),
+        );
+        let read = owners
+            .iter()
+            .find(|owner| owner.name == "holder")
+            .ok_or("expected the holder owner")?;
+        assert!(
+            !read.value_refs.iter().any(|name| name == "target"),
+            "{holder}: {:?}",
+            read.value_refs
+        );
+        assert!(read.alias_callees.is_empty(), "{holder}");
+        assert_silent(&holder_finding(holder)?);
+    }
     Ok(())
 }

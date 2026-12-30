@@ -1337,6 +1337,58 @@ fn worktree_origin_cache_serves_a_default_base_load_until_the_selection_changes(
     Ok(())
 }
 
+/// Without `--base`, the cached origin serves only while `HEAD`, the base
+/// commit and the selected name all match, whether `ripr.toml` names the base
+/// or ripr selects one.
+#[test]
+fn worktree_origin_cache_without_base_argument_misses_after_each_move() -> std::io::Result<()> {
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    for configured in [false, true] {
+        let dir = unique_fixture_root("worktree-origin-cache-moves")?;
+        ignore_remove_dir_all(&dir);
+        init_git_repo(&dir, "main")?;
+        run_git_checked(&dir, &["branch", "spare"])?;
+        run_git_checked(&dir, &["checkout", "-b", "topic"])?;
+        if configured {
+            fs::write(dir.join("ripr.toml"), "[analysis]\nbase_ref = \"main\"\n")?;
+        }
+        let load = || -> std::io::Result<(LoadedDiff, bool)> {
+            let before = worktree_origin_cache_hits(&dir, None);
+            let loaded = load_worktree_diff_with_effective_base_core(&dir, None, None)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            Ok((loaded, worktree_origin_cache_hits(&dir, None) != before))
+        };
+        let commit = |text: &str| -> std::io::Result<()> {
+            fs::write(dir.join("README"), text)?;
+            run_git_checked(&dir, &["add", "README"])?;
+            run_git_checked(&dir, &["commit", "-m", text]).map(|_| ())
+        };
+        commit("first")?;
+        assert_eq!(load()?.0.effective_base.as_deref(), Some("main"));
+        assert!(load()?.1, "configured={configured}: nothing moved");
+
+        commit("second")?;
+        assert!(!load()?.1, "configured={configured}: HEAD moved");
+        assert!(load()?.1, "configured={configured}: nothing moved again");
+
+        run_git_checked(&dir, &["branch", "-f", "main", "HEAD~1"])?;
+        let (moved, hit) = load()?;
+        assert!(!hit, "configured={configured}: the base moved");
+        let origin = run_git_checked(&dir, &["merge-base", "main", "HEAD"])?;
+        assert_eq!(moved.merge_base_origin.as_deref(), Some(origin.as_str()));
+
+        if configured {
+            run_git_checked(&dir, &["branch", "-f", "spare", "main"])?;
+            fs::write(dir.join("ripr.toml"), "[analysis]\nbase_ref = \"spare\"\n")?;
+            let (renamed, hit) = load()?;
+            assert!(!hit, "another configured base at the same commit");
+            assert_eq!(renamed.effective_base.as_deref(), Some("spare"));
+        }
+        ignore_remove_dir_all(&dir);
+    }
+    Ok(())
+}
+
 #[test]
 fn worktree_origin_cache_default_base_honors_the_origin_head_symref() -> std::io::Result<()> {
     let _cache_test_guard = worktree_origin_cache_test_lock();
@@ -1468,6 +1520,214 @@ fn worktree_origin_cache_hits_are_attributed_to_the_cache_slot() -> std::io::Res
     );
     ignore_remove_dir_all(&first_dir);
     ignore_remove_dir_all(&second_dir);
+    Ok(())
+}
+
+/// One worktree load through the origin cache, as a test `io::Result`.
+fn load_worktree_for_cache_test(dir: &Path, base: Option<&str>) -> std::io::Result<LoadedDiff> {
+    load_worktree_diff_with_effective_base_core(dir, base, None)
+        .map_err(|error| std::io::Error::other(error.to_string()))
+}
+
+#[test]
+fn worktree_origin_cache_misses_when_a_branch_switch_changes_head() -> std::io::Result<()> {
+    // #10083: a branch switch that lands on another commit must re-resolve.
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    let dir = unique_fixture_root("worktree-origin-cache-branch-switch")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    run_git_checked(&dir, &["branch", "earlier"])?;
+    fs::write(dir.join("README"), "second")?;
+    run_git_checked(&dir, &["add", "."])?;
+    run_git_checked(&dir, &["commit", "-m", "second"])?;
+    run_git_checked(&dir, &["branch", "base"])?;
+    let earlier_tip = run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "earlier"])?;
+    let base_tip = run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "base"])?;
+    assert_ne!(earlier_tip, base_tip, "the two branches must differ");
+
+    let first = load_worktree_for_cache_test(&dir, Some("base"))?;
+    assert_eq!(
+        first.merge_base_origin.as_deref(),
+        Some(base_tip.as_str()),
+        "on `main` the origin is the base tip"
+    );
+
+    run_git_checked(&dir, &["checkout", "--quiet", "earlier"])?;
+
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
+    let second = load_worktree_for_cache_test(&dir, Some("base"))?;
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, Some("base")),
+        hits_before,
+        "a branch switch to another commit must miss the cache"
+    );
+    assert_eq!(
+        second.merge_base_origin.as_deref(),
+        Some(earlier_tip.as_str()),
+        "the re-resolved origin must follow the branch now checked out"
+    );
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn worktree_origin_cache_serves_a_branch_switch_at_the_same_commit() -> std::io::Result<()> {
+    // #10083: the entry is validated on commit ids, not on the branch name.
+    // Two branches at one commit have the same merge base with `base`, so
+    // serving the entry is correct; the test binds that to a fresh merge-base.
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    let dir = unique_fixture_root("worktree-origin-cache-same-commit-switch")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    run_git_checked(&dir, &["branch", "base"])?;
+    fs::write(dir.join("README"), "second")?;
+    run_git_checked(&dir, &["add", "."])?;
+    run_git_checked(&dir, &["commit", "-m", "second"])?;
+    run_git_checked(&dir, &["branch", "twin"])?;
+
+    let first = load_worktree_for_cache_test(&dir, Some("base"))?;
+
+    run_git_checked(&dir, &["checkout", "--quiet", "twin"])?;
+    assert_eq!(
+        run_git_checked(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])?,
+        "twin",
+        "the fixture must have switched branches"
+    );
+
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
+    let second = load_worktree_for_cache_test(&dir, Some("base"))?;
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, Some("base")),
+        hits_before + 1,
+        "a switch to a branch at the same commit keeps both verified commit ids"
+    );
+    let expected_origin = run_git_checked(&dir, &["merge-base", "base", "HEAD"])?;
+    assert_eq!(
+        second.merge_base_origin.as_deref(),
+        Some(expected_origin.as_str()),
+        "the served origin must equal a fresh merge-base on the new branch"
+    );
+    assert_eq!(second.merge_base_origin, first.merge_base_origin);
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn worktree_origin_cache_misses_when_the_configured_base_is_edited() -> std::io::Result<()> {
+    // #10083: `analysis.base_ref` in ripr.toml is the configured base of a
+    // default-base load (#17771). Editing it must miss even though HEAD and
+    // both refs kept their commits.
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    let dir = unique_fixture_root("worktree-origin-cache-configured-base-edit")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    run_git_checked(&dir, &["branch", "one"])?;
+    fs::write(dir.join("README"), "second")?;
+    run_git_checked(&dir, &["add", "."])?;
+    run_git_checked(&dir, &["commit", "-m", "second"])?;
+    run_git_checked(&dir, &["branch", "two"])?;
+    let one_tip = run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "one"])?;
+    let two_tip = run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "two"])?;
+    assert_ne!(one_tip, two_tip, "the two configured bases must differ");
+    let config = dir.join("ripr.toml");
+
+    fs::write(&config, "[analysis]\nbase_ref = \"one\"\n")?;
+    let first = load_worktree_for_cache_test(&dir, None)?;
+    assert_eq!(first.effective_base.as_deref(), Some("one"));
+    assert_eq!(first.merge_base_origin.as_deref(), Some(one_tip.as_str()));
+
+    // Control: with the file unchanged the entry is served, so the misses
+    // below are caused by the edits and not by a load that never caches.
+    let hits_before = worktree_origin_cache_hits(&dir, None);
+    let repeated = load_worktree_for_cache_test(&dir, None)?;
+    assert_eq!(repeated.effective_base.as_deref(), Some("one"));
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, None),
+        hits_before + 1,
+        "an unchanged configured base must be served from the cache"
+    );
+
+    fs::write(&config, "[analysis]\nbase_ref = \"two\"\n")?;
+    let hits_before = worktree_origin_cache_hits(&dir, None);
+    let edited = load_worktree_for_cache_test(&dir, None)?;
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, None),
+        hits_before,
+        "an edited configured base must miss the cache"
+    );
+    assert_eq!(edited.effective_base.as_deref(), Some("two"));
+    assert_eq!(edited.merge_base_origin.as_deref(), Some(two_tip.as_str()));
+
+    // A ripr.toml that cannot be parsed is refused by the full path; the
+    // entry stored for `two` a moment ago must not answer in its place.
+    fs::write(&config, "[analysis\n")?;
+    let hits_before = worktree_origin_cache_hits(&dir, None);
+    let refused = load_worktree_diff_with_effective_base_core(&dir, None, None);
+    assert!(
+        refused.is_err(),
+        "an invalid ripr.toml must be refused, not answered from the cache"
+    );
+    assert_eq!(worktree_origin_cache_hits(&dir, None), hits_before);
+
+    // Removing the file returns the load to the automatic search.
+    fs::remove_file(&config)?;
+    let hits_before = worktree_origin_cache_hits(&dir, None);
+    let automatic = load_worktree_for_cache_test(&dir, None)?;
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, None),
+        hits_before,
+        "a removed configured base must miss the cache"
+    );
+    assert_eq!(automatic.effective_base.as_deref(), Some("main"));
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn worktree_origin_cache_is_not_served_after_the_base_ref_is_deleted() -> std::io::Result<()> {
+    // #10083: a failed validation probe must fall through to the full path,
+    // which reports the missing base, and the stale entry must not come back
+    // when a ref of the same name reappears at another commit.
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    let dir = unique_fixture_root("worktree-origin-cache-base-deleted")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    run_git_checked(&dir, &["branch", "base"])?;
+    fs::write(dir.join("README"), "second")?;
+    run_git_checked(&dir, &["add", "."])?;
+    run_git_checked(&dir, &["commit", "-m", "second"])?;
+
+    let first = load_worktree_for_cache_test(&dir, Some("base"))?;
+    let first_origin = first.merge_base_origin.clone();
+    assert!(
+        first_origin.is_some(),
+        "the first load must resolve an origin"
+    );
+
+    run_git_checked(&dir, &["branch", "-D", "base"])?;
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
+    let missing = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None);
+    assert!(
+        missing.is_err(),
+        "a deleted base ref must be reported, not answered from the cache"
+    );
+    assert_eq!(worktree_origin_cache_hits(&dir, Some("base")), hits_before);
+
+    run_git_checked(&dir, &["branch", "base", "HEAD"])?;
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
+    let recreated = load_worktree_for_cache_test(&dir, Some("base"))?;
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, Some("base")),
+        hits_before,
+        "a base ref recreated at another commit must miss the cache"
+    );
+    assert_ne!(recreated.merge_base_origin, first_origin);
+    let expected_origin = run_git_checked(&dir, &["merge-base", "base", "HEAD"])?;
+    assert_eq!(
+        recreated.merge_base_origin.as_deref(),
+        Some(expected_origin.as_str())
+    );
+    ignore_remove_dir_all(&dir);
     Ok(())
 }
 
@@ -2203,6 +2463,17 @@ fn single_branch_shallow_clone_advice_widens_before_unshallow() -> std::io::Resu
         err.contains("tracks a single branch") && err.contains(WIDEN_ORIGIN_COMMAND),
         "a full single-branch clone must still name the widening step, got: {err}"
     );
+    // So does a base the user named: `git fetch origin` alone would repeat
+    // the same failure (#21185).
+    for base in ["origin/main", "main"] {
+        let err = load_diff(&single, Some(base), None, None).expect_err("main was never fetched");
+        assert!(
+            err.contains(WIDEN_ORIGIN_COMMAND)
+                && err.contains("then run `git fetch origin`")
+                && !err.contains("Fetch the ref"),
+            "{base} in a full single-branch clone must name the widening step, got: {err}"
+        );
+    }
     // Following the advice does.
     run_git_checked(&single, &["remote", "set-branches", "origin", "*"])?;
     run_git_checked(&single, &["fetch", "-q", "origin"])?;
@@ -3542,6 +3813,11 @@ fn offline_partial_clone_fetch_is_not_object_damage() {
     let offline = "fatal: unable to access 'https://example.invalid/r.git/': Could not resolve host: example.invalid\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\nfatal: could not fetch 2992d22562e72cc4b0de14ee1ba01e94999add3a from promisor remote\n";
     assert!(git_stderr_names_promisor_fetch_failure(offline));
     assert!(git_stderr_names_object_damage(offline));
+    assert_eq!(promisor_fetch_repair(offline), PROMISOR_FETCH_REPAIR);
+    // A transport ripr does not allow is not an unreachable remote (#21185).
+    let refused = "fatal: transport 'file' not allowed\nfatal: could not fetch 2992d22562e72cc4b0de14ee1ba01e94999add3a from promisor remote\n";
+    assert!(git_stderr_names_promisor_fetch_failure(refused));
+    assert_eq!(promisor_fetch_repair(refused), PROMISOR_TRANSPORT_REPAIR);
     // A local read failure in a full clone stays object damage.
     let damaged = "error: Could not read 0123abc\nfatal: bad object HEAD\n";
     assert!(!git_stderr_names_promisor_fetch_failure(damaged));
@@ -4236,7 +4512,7 @@ fn working_tree_probe_distinguishes_error_from_clean() -> std::io::Result<()> {
         }
     }
     // The public fn still fails closed to false on a probe error.
-    if working_tree_has_tracked_changes(&file) {
+    if working_tree_has_tracked_changes(&file, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "a failed probe must not report tracked changes",
         ));
@@ -4260,7 +4536,7 @@ fn tracked_change_detector_ignores_untracked_only_files() -> std::io::Result<()>
     init_git_repo(&dir, "main")?;
     fs::write(dir.join("scratch.rs"), "fn scratch() {}\n")?;
 
-    if working_tree_has_tracked_changes(&dir) {
+    if working_tree_has_tracked_changes(&dir, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "untracked-only files must not trigger tracked worktree disclosure",
         ));
@@ -4277,7 +4553,7 @@ fn tracked_change_detector_detects_tracked_edit() -> std::io::Result<()> {
     init_git_repo(&dir, "main")?;
     fs::write(dir.join("README"), "changed\n")?;
 
-    if !working_tree_has_tracked_changes(&dir) {
+    if !working_tree_has_tracked_changes(&dir, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "tracked edits must trigger tracked worktree disclosure",
         ));
@@ -4348,6 +4624,46 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     Ok(())
 }
 
+/// #19665: under `core.autocrlf=true` (the Windows Git default) git warns on
+/// stderr that an edited LF file will be converted. The probe must still read
+/// the edit as a difference, and a CRLF or LF restore as a match, instead of
+/// turning the warning into Unverified.
+#[test]
+fn worktree_commit_match_reads_through_autocrlf_conversion_warnings() -> std::io::Result<()> {
+    let dir = unique_fixture_root("worktree-commit-match-autocrlf")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    run_git_checked(&dir, &["config", "core.autocrlf", "true"])?;
+    fs::write(dir.join("README"), "second\n")?;
+    run_git_checked(&dir, &["commit", "-am", "second"])?;
+    let out = git_ref_output(&dir, "HEAD", None).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "HEAD was not resolved")
+    })?;
+    let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let probe = || worktree_tracked_content_matches_commit(&dir, &head, None);
+
+    fs::write(dir.join("README"), "edited\n")?;
+    // The fixture reaches the warning path: plain git reports it on stderr.
+    let warned = crate::git::run_git_output_with_deadline(
+        &dir,
+        &["diff", "--quiet", &head, "--", "."],
+        None,
+    )
+    .map_err(|err| std::io::Error::other(err.to_string()))?;
+    assert!(
+        String::from_utf8_lossy(&warned.stderr).contains("CRLF"),
+        "fixture must make git warn about CRLF conversion"
+    );
+    assert_eq!(probe(), WorktreeCommitMatch::Differs);
+
+    fs::write(dir.join("README"), "second\r\n")?;
+    assert_eq!(probe(), WorktreeCommitMatch::Matches);
+    fs::write(dir.join("README"), "second\n")?;
+    assert_eq!(probe(), WorktreeCommitMatch::Matches);
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
 /// RIPR-SPEC-0116 amendment: the dirty-tree default counts a staged or
 /// unstaged edit of any tracked file, and no untracked file, routed or
 /// not: the working-tree diff cannot contain an untracked file.
@@ -4400,7 +4716,7 @@ fn tracked_change_detector_ignores_parent_repo_changes_outside_root() -> std::io
     fs::create_dir_all(&nested)?;
     fs::write(dir.join("README"), "changed outside nested root\n")?;
 
-    if working_tree_has_tracked_changes(&nested) {
+    if working_tree_has_tracked_changes(&nested, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "tracked edits outside the requested root must not trigger tracked worktree disclosure",
         ));
@@ -4491,5 +4807,35 @@ fn zero_deadline_base_probes_fail_closed_instead_of_hanging() -> std::io::Result
     );
 
     ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+/// An expired deadline is no answer: never "no branch" and never "not
+/// shallow". The unexpired calls are the answered controls.
+#[test]
+fn doctor_base_probes_keep_an_unanswered_git_apart_from_no() -> Result<(), String> {
+    let dir = unique_fixture_root("doctor-unanswered").map_err(|error| error.to_string())?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "trunk").map_err(|error| error.to_string())?;
+    let expired = Some(Duration::ZERO);
+    let expired_answers = (
+        shallow_probe(&dir, expired).is_ok(),
+        base_branch_for_head(&dir, expired).is_ok(),
+        base_branches(&dir, expired, REFUSAL_BRANCH_CAP).answered,
+        no_default_base_step(&dir, expired),
+    );
+    let answered = (
+        matches!(shallow_probe(&dir, None), Ok(false)),
+        matches!(base_branch_for_head(&dir, None), Ok(None)),
+        base_branches(&dir, None, REFUSAL_BRANCH_CAP).answered,
+        no_default_base_step(&dir, None),
+    );
+    ignore_remove_dir_all(&dir);
+    if expired_answers != (false, false, false, NoDefaultBaseStep::Unknown) {
+        return Err(format!("expired deadline: {expired_answers:?}"));
+    }
+    if answered != (true, true, true, NoDefaultBaseStep::FirstCommit) {
+        return Err(format!("answered controls: {answered:?}"));
+    }
     Ok(())
 }

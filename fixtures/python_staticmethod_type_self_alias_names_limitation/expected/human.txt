@@ -24,7 +24,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: an analysis limit (python transitive reach unresolved) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  Safe next action: an analysis limit (call chain from the tests not followed) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: src/version.py:8
   Language: python
   Language status: preview
@@ -32,21 +32,21 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: return token + ".2"
-  Analyzer limit: python transitive reach unresolved; No test calls `_increment_prerelease`
+  Analyzer limit: call chain from the tests not followed; No test calls `_increment_prerelease`
     directly, but `tests/test_version.py` uses `Version.bump_prerelease`, whose code leads to it.
     ripr cannot tell whether that test would notice this change. Check its assertions, or call
     `_increment_prerelease` directly in a test with an exact-value assertion
   No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
     - reach weak: 1 heuristic Python test link(s) found for owner `_increment_prerelease`; relation is uncertain
-    - infection unknown: Analysis limit (python transitive reach unresolved) prevents a safe Python infection claim
+    - infection unknown: Analysis limit (call chain from the tests not followed) prevents a safe Python infection claim
     - 4 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_staticmethod_type_self_alias_names_limitation/input --diff <cwd>/fixtures/python_staticmethod_type_self_alias_names_limitation/diff.patch --mode fast probe:src_version.py:python_preview:993826eb
   ripr context --root <cwd>/fixtures/python_staticmethod_type_self_alias_names_limitation/input --diff <cwd>/fixtures/python_staticmethod_type_self_alias_names_limitation/diff.patch --mode fast --at probe:src_version.py:python_preview:993826eb
-  no repair start offered: ripr has no complete repair packet for this Python finding (analysis limit: python transitive reach unresolved); follow the Safe next action above, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this Python finding (analysis limit: call chain from the tests not followed); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
@@ -58,4 +58,4 @@ Note: ripr could not classify any of the 1 changed expression(s) in this diff we
   through macros, helper-call chains, or integration tests that ripr's static model does not yet
   trace; if none does, add co-located tests that observe the changed behavior.
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

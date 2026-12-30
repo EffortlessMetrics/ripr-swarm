@@ -10,6 +10,9 @@ use std::process::{Command, Output};
 #[path = "common/git_environment.rs"]
 mod git_environment;
 
+#[path = "frontdoor/qualification_plan.rs"]
+mod qualification_plan;
+
 fn copy(from: &Path, to: &Path) -> Result<(), String> {
     if from.is_dir() {
         std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
@@ -815,6 +818,49 @@ fn executable_frontdoor_matches_predecessor_decisions_and_report_bytes() -> Resu
     let output = fixture.run("check-executable-files")?;
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("git ls-files --stage failed with"));
+    Ok(())
+}
+
+/// The merge-ready preflight itself refuses the two `ripr` test-file mistakes
+/// that otherwise first fail in the merge queue (#21160).
+#[test]
+fn preflight_refuses_test_named_production_modules_and_too_many_test_programs() -> Result<(), String>
+{
+    let fixture = Fixture::executable()?;
+    let write = |path: &str, text: &str| {
+        let path = fixture.0.join(path);
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|e| e.to_string())
+    };
+    write("crates/ripr/Cargo.toml", "[package]\nname = \"ripr\"\n")?;
+    write("crates/ripr/src/lib.rs", "mod added;\n")?;
+    fixture.git(&["add", "crates/ripr"])?;
+    let output = fixture.run("preflight")?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    write("crates/ripr/src/lib.rs", "mod added_tests;\n")?;
+    write("crates/ripr/src/added_tests.rs", "pub struct Added;\n")?;
+    for index in 0..251 {
+        write(&format!("crates/ripr/tests/case_{index}.rs"), "")?;
+    }
+    fixture.git(&["add", "crates/ripr"])?;
+    let output = fixture.run("preflight")?;
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("crates/ripr/src/added_tests.rs is used by production code"),
+        "{message}"
+    );
+    assert!(
+        message.contains("251 files in crates/ripr/tests/"),
+        "{message}"
+    );
     Ok(())
 }
 

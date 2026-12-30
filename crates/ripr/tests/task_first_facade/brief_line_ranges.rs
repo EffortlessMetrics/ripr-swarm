@@ -1,4 +1,5 @@
 use super::{Fixture, assert_exit, git_commit, run_git, run_ripr, weaken_boundary_predicate};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 fn expand(mut value: Value) -> Result<Value, String> {
@@ -13,9 +14,10 @@ fn expand(mut value: Value) -> Result<Value, String> {
     let mut lines = Vec::new();
     for group in groups.as_array().ok_or("groups")? {
         for pair in group["ranges"].as_array().ok_or("pairs")? {
-            let start = pair[0].as_u64().ok_or("start")?;
-            let end = pair[1].as_u64().ok_or("end")?;
-            assert!(start <= end);
+            let [start, end] = <[u64; 2]>::deserialize(pair).map_err(|e| e.to_string())?;
+            if start > end {
+                return Err(format!("range starts after its end: {pair}"));
+            }
             for line in start..=end {
                 lines.push(json!({"file":group["file"],"line":line}));
             }
@@ -116,6 +118,12 @@ fn brief_line_ranges_real_diff_preserves_full_document_and_measures_bytes() -> R
             "these specific repeated-path fixtures must shrink; no universal claim"
         );
         // Deliberately wrong profile forms must fail the semantic oracle.
+        let pair = &ranged["working_set"]["changed_line_ranges"][0]["ranges"][0];
+        for invalid in [json!([pair[0], pair[1], 99]), json!([2, 1])] {
+            let mut malformed = ranged.clone();
+            malformed["working_set"]["changed_line_ranges"][0]["ranges"][0] = invalid;
+            assert!(expand(malformed).is_err(), "malformed pair was expanded");
+        }
         let mut dropped = ranged.clone();
         dropped["working_set"]["changed_line_ranges"]
             .as_array_mut()

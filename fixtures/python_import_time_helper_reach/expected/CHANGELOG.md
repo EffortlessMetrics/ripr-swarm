@@ -49,6 +49,8 @@ Updated:
 ## Pending — python_import_time_helper_reach (5)
 
 Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
 RIPR-SPEC-0028: reach only through a caller is no gap (#21313)
 
 Command:

@@ -1169,24 +1169,41 @@ fn unsafe_obligation_requires_static_unknown_family_and_label() {
     )));
 }
 
+/// #20534: a related-test body is marked fixture-opaque only through a
+/// whole `fixture`, `builder` or `arb_` name segment, never through a
+/// longer word that merely contains one.
 #[test]
-fn assert_kind_matches_exactly_the_former_body_predicate() {
-    fn legacy_test_body(body: &str) -> bool {
-        body.contains("fixture") || body.contains("builder") || body.contains("arb_")
-    }
-    let bodies = [
+fn test_body_signals_match_whole_name_segments() {
+    for body in [
         "let input = load_fixture();",
+        "let rows = fixtures::orders();",
+        "#[pytest.fixture]\ndef client(): ...",
         "Request::builder().build()",
+        "let b = OrderBuilders::builder_for(1);",
         "let n = arb_u32();",
+        "let n = small_arb_value();",
+        "fixture_builder_arb_",
+        "// uses the shared fixture",
+    ] {
+        assert!(
+            super::AssertKind::matches_in_test_body(body),
+            "should mark: {body}"
+        );
+    }
+    for body in [
         "plain test",
         "async fn helper() {}",
-        "fixture_builder_arb_",
-    ];
-    for body in bodies {
-        assert_eq!(
-            super::AssertKind::matches_in_test_body(body),
-            legacy_test_body(body),
-            "body: {body}"
+        "let p = prefixture(1);",
+        "let r = rebuilder.run();",
+        "let grams = carb_count(meal);",
+        "let x = garb_;",
+        "let f = Fixture::new();",
+        "let b = loadBuilder();",
+        "let n = arb;",
+    ] {
+        assert!(
+            !super::AssertKind::matches_in_test_body(body),
+            "should not mark: {body}"
         );
     }
 }
@@ -1524,6 +1541,96 @@ fn bool_owner_step_needs_the_asserted_call_to_be_the_owner() {
             Some(&owner),
             &both,
             &owner_module,
+        ),
+        None
+    );
+}
+
+// #15274: a test that already asserts the changed error as written has no
+// stronger assertion to write; the step says how that test settles it.
+#[test]
+fn an_asserted_error_value_is_not_asked_for_again() {
+    let step = |oracle: &str, expression: &str| {
+        let row = RelatedTest {
+            oracle: Some(oracle.to_string()),
+            ..related_test(
+                "minus_is_refused",
+                OracleKind::ExactErrorVariant,
+                OracleStrength::Strong,
+            )
+        };
+        asserted_error_next_step(
+            &probe(ProbeFamily::ErrorPath, expression),
+            &ExposureClass::WeaklyExposed,
+            &[row],
+            &FunctionSummary {
+                name: "parse".to_string(),
+                ..bool_owner("fn parse(s: &str) -> bool")
+            },
+            &|_, qualifier| qualifier.first().is_none_or(|first| first == "demo"),
+        )
+    };
+    let changed = "return Err(E::Invalid(0))";
+    for oracle in [
+        "assert_eq!(parse(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(Err(E::Invalid(0)), demo::parse(\"-1\"), \"refused\")",
+        "assert_eq!(\n    parse(\"-1\"),\n    Err(E::Invalid(0)),\n);",
+    ] {
+        let step = step(oracle, changed).unwrap_or_default();
+        assert!(
+            step.contains("`minus_is_refused` already asserts an exact value"),
+            "{oracle}: {step}"
+        );
+        assert!(step.contains("Undo only this line's change"), "{step}");
+        assert!(!step.contains("is_err"), "{step}");
+    }
+    for oracle in [
+        "assert_eq!(parse(\"-1\"), Err(E::Invalid(1)));",
+        "assert_eq!(parse(\"-1\"), Err(E::Other));",
+        "assert_ne!(parse(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(scan(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(parse(\"-1\").or(retry()), Err(E::Invalid(0)));",
+        "assert!(parse(\"-1\").is_err());",
+        // A call the resolver does not settle on the owner, or cannot read.
+        "assert_eq!(other::parse(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(W.parse(\"-1\"), Err(E::Invalid(0)));",
+    ] {
+        assert_eq!(step(oracle, changed), None, "{oracle}");
+    }
+    // A construction over several lines is named on one.
+    let spread = "return Err(\n            E::Invalid(0),\n        );";
+    assert!(
+        step("assert_eq!(parse(\"-1\"), Err(E::Invalid(0)));", spread)
+            .is_some_and(|step| step.contains("value, `Err(E::Invalid(0))`,"))
+    );
+    let bare = "assert_eq!(parse(\"-1\"), Err(E::Invalid(n)));";
+    assert_eq!(step(bare, "return Err(e)"), None);
+    // One spelling is one value only when nothing in it can be bound twice.
+    for (value, same) in [
+        ("Err(E::Invalid(n))", false),
+        ("Err(E::Invalid(LIMIT))", false),
+        ("Err(E::Invalid(N))", false),
+        ("Err(E::Invalid(limit()))", false),
+        ("Err(E::Invalid(lim::MAX))", false),
+        ("Err(E::Range { low, high: 2 })", false),
+        ("Err(E::Range { low: 1, high: 2 })", true),
+        ("Err(crate::error::E::Kind(Kind::Sign))", true),
+        ("Err(E::Msg(\"a  b\".to_string()))", true),
+        ("Err(E::Msg(String::from(\"n\")))", true),
+        ("Err(E::Invalid(u32::MAX, 1_u8, true))", true),
+    ] {
+        let oracle = format!("assert_eq!(parse(\"-1\"), {value});");
+        assert_eq!(
+            step(&oracle, &format!("return {value};")).is_some(),
+            same,
+            "{value}"
+        );
+    }
+    // Spacing inside a literal is part of the value.
+    assert_eq!(
+        step(
+            "assert_eq!(parse(\"-1\"), Err(E::Msg(\"a b\")));",
+            "return Err(E::Msg(\"a  b\"));"
         ),
         None
     );

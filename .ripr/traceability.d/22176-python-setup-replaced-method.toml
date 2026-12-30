@@ -1,0 +1,14 @@
+# Registers the reading of code that replaces a method before the test runs (#22176) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/replacing_setup/tests.rs::code_that_replaces_the_method_before_the_test_withholds",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/replacing_setup/tests.rs::a_replacement_that_returns_the_changed_text_withholds",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/replacing_setup/tests.rs::setup_that_leaves_the_method_alone_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/replacing_setup.rs",
+]
+fixtures = [
+  "fixtures/python_bound_receiver_setup_replaced_method_no_exposed_credit",
+]

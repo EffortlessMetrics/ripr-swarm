@@ -219,15 +219,20 @@ fn helper_chain_only_reach_states_the_unsupported_shape() -> Result<(), String> 
 }
 
 #[test]
-fn a_chain_test_beside_a_name_proximity_link_still_names_the_caller() -> Result<(), String> {
+fn a_chain_test_beside_a_name_proximity_link_keeps_the_heuristic_text() -> Result<(), String> {
     let root = workspace("mixed", "tests/test_slug.py", SAME_STEM_TEST)?;
     fs::write(root.join("tests/test_decode.py"), VALUE_HELPER_TEST)
         .map_err(|error| format!("write value-helper test: {error}"))?;
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        joined.contains("No test calls `_ref` directly, but `tests/"),
-        "a name-proximity link beside the chain says nothing about its reach: {:?}",
+        joined.contains("Only heuristic Python test links were found for `_ref`"),
+        "a name-proximity link keeps the heuristic wording: {:?}",
+        found.missing
+    );
+    assert!(
+        !joined.contains("No test calls `_ref` directly"),
+        "the test's own helper is no caller of the project: {:?}",
         found.missing
     );
     assert!(
@@ -255,7 +260,7 @@ fn a_direct_call_does_not_get_the_helper_chain_limitation() -> Result<(), String
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        !joined.contains("only through `") && !joined.contains("Only heuristic"),
+        !joined.contains("No test calls `_ref` directly") && !joined.contains("Only heuristic"),
         "a test that calls the owner directly reaches it without a helper chain: {:?}",
         found.missing
     );
@@ -276,7 +281,7 @@ fn a_test_with_no_call_chain_claims_no_helper_reach() -> Result<(), String> {
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        !joined.contains("only through `"),
+        !joined.contains("No test calls `_ref` directly"),
         "no call chain exists, so none may be claimed: {:?}",
         found.missing
     );
