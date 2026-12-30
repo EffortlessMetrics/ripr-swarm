@@ -920,6 +920,28 @@ fn a_test_gate_negating_a_non_host_target_resolves_on_a_native_host_build() {
         ("#[cfg(not(feature = \"absent\"))]", false),
         ("#[cfg(not(target_family = wasm))]", false),
         ("#[cfg_attr(not(target_family = \"wasm\"), ignore)]", false),
+        // #22552: every native host is one of the two families.
+        ("#[cfg(any(unix, windows))]", true),
+        ("#[cfg(any( windows , unix, ))]", true),
+        (
+            "#[cfg(any(target_family = \"unix\", target_family = \"windows\"))]",
+            true,
+        ),
+        ("#[cfg(any(target_os = \"wasi\", unix, windows))]", true),
+        ("#[cfg(all(test, any(unix, windows)))]", true),
+        ("#[cfg(unix)]", false),
+        ("#[cfg(windows)]", false),
+        ("#[cfg(any(unix))]", false),
+        ("#[cfg(any(unix, target_os = \"windows\"))]", false),
+        ("#[cfg(any(unix, not(windows)))]", false),
+        ("#[cfg(all(unix, windows))]", false),
+        ("#[cfg(not(any(unix, windows)))]", false),
+        (
+            "#[cfg(any(unix, all(windows, feature = \"absent\")))]",
+            false,
+        ),
+        ("#[cfg(any(unix, feature = \"windows\"))]", false),
+        ("#[cfg_attr(any(unix, windows), ignore)]", false),
         // The marker is not a feature a gate can name.
         ("#[cfg(feature = \"cfg(native host build)\")]", false),
     ] {
@@ -932,10 +954,10 @@ fn a_test_gate_negating_a_non_host_target_resolves_on_a_native_host_build() {
             expected || !test_gate_is_default_enabled(attribute, Some(&configured)),
             "{attribute}"
         );
-        if attribute.contains("not(") && !attribute.contains("feature") {
+        if !attribute.contains("feature") {
             assert!(
                 !test_gate_is_default_enabled(attribute, Some(&configured)),
-                "a configured target build resolves no negation: {attribute}"
+                "a configured target build resolves no target gate: {attribute}"
             );
         }
     }
