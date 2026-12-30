@@ -4,7 +4,8 @@
 //! passed as `f(*args)` (#20516), and a changed condition below guards that
 //! let only some calls through (#20517).
 //!
-//! Every refusal case also carries a test that passes its input through a
+//! Added flags beside unchanged comparisons (#22359) use literal calls.
+//! Earlier refusal cases also carry a test that passes its input through a
 //! `*list(args)` row, which the reader cannot see, so a refused shape reads
 //! `weakly_exposed` and only a placed boundary reads `exposed`.
 //!
@@ -55,6 +56,16 @@ const UNREAD: &str = "@pytest.mark.parametrize(\"args, expected\", [([[1]], \"sm
 /// by `after` (or adds `after` when `before` is empty) in `owner`, whose text
 /// already holds `after`.
 fn finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value, String> {
+    finding_in(&Scratch::create()?, owner, before, after, tests)
+}
+
+fn finding_in(
+    scratch: &Scratch,
+    owner: &str,
+    before: &str,
+    after: &str,
+    tests: &str,
+) -> Result<Value, String> {
     let line = owner
         .lines()
         .position(|text| text == after)
@@ -68,7 +79,7 @@ fn finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value,
     let diff = format!(
         "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -{range} +{line},1 @@\n{removed}+{after}\n"
     );
-    let findings = findings_of(owner, &diff, tests)?;
+    let findings = findings_in(scratch, owner, &diff, tests)?;
     let [finding] = findings.as_slice() else {
         return Err(format!("expected one finding: {findings:?}"));
     };
@@ -94,7 +105,15 @@ fn in_a_new_function(owner: &str, line: &str, tests: &str) -> Result<Value, Stri
 
 /// Every finding for `diff` over `owner` and `tests`.
 fn findings_of(owner: &str, diff: &str, tests: &str) -> Result<Vec<Value>, String> {
-    let scratch = Scratch::create()?;
+    findings_in(&Scratch::create()?, owner, diff, tests)
+}
+
+fn findings_in(
+    scratch: &Scratch,
+    owner: &str,
+    diff: &str,
+    tests: &str,
+) -> Result<Vec<Value>, String> {
     scratch.write("size.py", owner)?;
     scratch.write("tests/__init__.py", "")?;
     scratch.write(
@@ -552,6 +571,942 @@ fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), Str
     ] {
         let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    Ok(())
+}
+
+/// Replace the setup and the comparison together. The assignment can have a
+/// separate finding, so select the predicate at its new coordinate (#22360).
+fn changed_length_input(before: &[&str], after: &[&str], tests: &str) -> Result<Value, String> {
+    let (header, setup) = after.split_last().ok_or("missing header")?;
+    let mut diff = format!(
+        "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,{} +2,{} @@\n",
+        before.len(),
+        after.len()
+    );
+    for (sign, block) in [('-', before), ('+', after)] {
+        for line in block {
+            diff.push_str(&format!("{sign}    {line}\n"));
+        }
+    }
+    let findings = findings_of(&owner(setup, header), &diff, tests)?;
+    let mut matched = findings.into_iter().filter(|entry| {
+        entry["probe"]["line"] == after.len() + 1 && entry["probe"]["family"] == "predicate"
+    });
+    let (Some(found), None) = (matched.next(), matched.next()) else {
+        return Err(format!("expected one predicate on {header}"));
+    };
+    Ok(found)
+}
+
+#[test]
+fn a_changed_copy_compares_the_length_at_each_condition() -> Result<(), String> {
+    let tests = "def test_a():\n    assert pick([1, 1]) == 'small'\n\ndef test_b():\n    assert pick([1, 1, 1, 1]) == 'big'\n";
+    let before = ["ys = xs[1:]", "if len(ys) > 1:"];
+    let after = ["ys = list(xs)", "if len(ys) > 2:"];
+    let found = changed_length_input(&before, &after, tests)?;
+    assert_eq!(class(&found), "weakly_exposed");
+    let activation = &found["activation"];
+    assert_eq!(activation["missing_discriminators"], serde_json::json!([]));
+    let observed = &activation["observed_values"];
+    assert_eq!(observed[0]["value"], "len(ys) = 1 before, 2 after");
+    assert_eq!(observed[1]["value"], "len(ys) = 3 before, 4 after");
+
+    // At [1, 1], both comparisons hold for two. Only the old slice gives
+    // one, which changes the result. The same applies in reverse.
+    let moved = ["ys = list(xs)", "if 0 < len(ys):"];
+    for (old, new, expected) in [(&before, &moved, "big"), (&moved, &before, "small")] {
+        let found = changed_length_input(old, new, &asserts(&[("[1, 1]", expected)]))?;
+        assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_fill_places_none_separately_from_an_empty_list() -> Result<(), String> {
+    let before = ["if xs is None: xs = [1]", "if len(xs) > 0:"];
+    let after = ["if xs is None:", "    xs = []", "if len(xs) >= 0:"];
+    let none = asserts(&[("None", "big")]);
+    let found = changed_length_input(&before, &after, &none)?;
+    assert_eq!(class(&found), "weakly_exposed");
+    let evidence = &found["activation"];
+    assert_eq!(
+        evidence["observed_values"][0]["value"],
+        "len(xs) = 1 before, 0 after"
+    );
+    assert_eq!(evidence["missing_discriminators"], serde_json::json!([]));
+
+    // [] still has length zero on both versions. Its assertion witnesses
+    // the edit even beside the passing call on None.
+    let both = asserts(&[("None", "big"), ("[]", "big")]);
+    assert_eq!(
+        class(&changed_length_input(&before, &after, &both)?),
+        "exposed"
+    );
+
+    // Changing the fill in the other direction really switches the branch.
+    let empty = ["if xs is None: xs = []", "if len(xs) > 0:"];
+    let one = ["if xs is None: xs = [1]", "if len(xs) >= 0:"];
+    let found = changed_length_input(&empty, &one, &none)?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+
+    // An explicit else places the terminal if directly after the fill.
+    // The earlier if is not the condition selecting these returns.
+    let source = "def pick(xs):\n    if xs is None: xs = [1]\n    if len(xs) >= 0:\n        return 'big'\n    else:\n        return 'small'\n";
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,2 +2,2 @@\n-    if xs is None: xs = []\n-    if len(xs) > 0:\n+    if xs is None: xs = [1]\n+    if len(xs) >= 0:\n";
+    let rows = findings_of(source, diff, &none)?;
+    let predicate = rows
+        .iter()
+        .find(|f| f["probe"]["line"] == 3 && f["probe"]["family"] == "predicate")
+        .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+    assert_eq!(class(predicate), "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_changed_length_needs_a_check_that_can_see_the_result() -> Result<(), String> {
+    let old = ["if xs is None: xs = [1]", "if len(xs) > 0:"];
+    let new = ["if xs is None: xs = []", "if len(xs) > 1:"];
+    for check in [
+        "assert bool(pick(None)) is True",
+        "assert pick(None) in ('big', 'small')",
+        "pick(None)\n    assert pick([1, 2]) == 'big'",
+        "assert pick(None) == 'small'\n    assert pick(None) == 'big'",
+    ] {
+        let tests = format!("def test_pick():\n    {check}\n");
+        let found = changed_length_input(&old, &new, &tests)?;
+        assert_ne!(class(&found), "exposed", "{check}");
+    }
+    for tests in [
+        asserts(&[("None", "small")]),
+        asserts(&[("[1, 2]", "big"), ("None", "small")]),
+        "import unittest\nclass TestPick(unittest.TestCase):\n    def test_pick(self):\n        self.assertEqual(pick(None), 'small')\n".into(),
+    ] {
+        let found = changed_length_input(&old, &new, &tests)?;
+        assert_eq!(class(&found), "exposed", "{tests}: {}", missing(&found));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unknown_old_or_new_length_cannot_use_the_other_versions_input() -> Result<(), String> {
+    for changed in [
+        &["ys = [v for v in xs if v]", "if len(ys) > 1:"][..],
+        &["ys = xs[::2]", "if len(ys) > 1:"],
+        &["xs.pop()", "ys = list(xs)", "if len(ys) > 1:"],
+        &["ys = list(xs)", "ys.pop()", "if len(ys) > 1:"],
+        &[
+            "if len(xs) == 2:",
+            "    return 'small'",
+            "ys = list(xs)",
+            "if len(ys) > 1:",
+        ],
+    ] {
+        let plain = &["ys = list(xs)", "if len(ys) > 2:"][..];
+        for (old, new) in [(changed, plain), (plain, changed)] {
+            let found = changed_length_input(old, new, &asserts(&[("[1, 0]", "small")]))?;
+            assert_eq!(class(&found), "weakly_exposed", "{old:?} -> {new:?}");
+            assert_eq!(
+                found["activation"]["missing_discriminators"],
+                serde_json::json!([])
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_failing_setup_is_not_a_length_witness() -> Result<(), String> {
+    let suffix = ["ys = xs[1:]", "if len(ys) > 2:"];
+    for (setup, input) in [
+        (&["ys = sorted(xs)", "if len(ys) > 1:"][..], "[1, 'a']"),
+        (&["ys = [1 / v for v in xs]", "if len(ys) > 1:"], "[0, 0]"),
+        (&["v = xs[2]", "ys = list(xs)", "if len(ys) > 1:"], "[1, 2]"),
+        (
+            &["n = len(ys)", "ys = list(xs)", "if len(ys) > 1:"],
+            "[1, 2]",
+        ),
+    ] {
+        for (a, b) in [(setup, &suffix[..]), (&suffix[..], setup)] {
+            let found = changed_length_input(a, b, &asserts(&[(input, "small")]))?;
+            assert_eq!(class(&found), "weakly_exposed", "{a:?} -> {b:?}");
+            assert_eq!(
+                found["activation"]["observed_values"],
+                serde_json::json!([])
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_computed_decorator_can_replace_the_length_reader() -> Result<(), String> {
+    for prefix in [
+        "@(lambda f: lambda xs: 'small')\n",
+        "adapters = [lambda f: lambda xs: 'small']\n@adapters[0]\n",
+    ] {
+        let start = prefix.lines().count() + 2;
+        let diff = format!(
+            "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -{start},2 +{start},2 @@\n-    ys = list(xs)\n-    if len(ys) > 1:\n+    ys = xs[1:]\n+    if len(ys) > 2:\n"
+        );
+        let body = owner(&["ys = xs[1:]"], "if len(ys) > 2:");
+        let rows = findings_of(
+            &format!("{prefix}{body}"),
+            &diff,
+            &asserts(&[("[1, 2]", "small")]),
+        )?;
+        let found = rows
+            .iter()
+            .find(|f| f["probe"]["family"] == "predicate" && f["probe"]["line"] == start + 1)
+            .ok_or("missing decorated condition")?;
+        assert_eq!(class(found), "weakly_exposed", "{prefix}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_replaced_test_cannot_pin_a_changed_length_input() -> Result<(), String> {
+    let old = ["ys = list(xs)", "if len(ys) > 1:"];
+    let suffix = ["ys = xs[1:]", "if len(ys) > 2:"];
+    let copy = ["ys = tuple(xs)", "if len(ys) > 2:"];
+    let test = asserts(&[("[1, 2]", "small")]);
+    let decorated = [
+        format!("@(lambda f: lambda: None)\n{test}"),
+        format!("def wrap(f): return lambda: None\n\n@wrap\n{test}"),
+        "import unittest\n\nclass TestPick(unittest.TestCase):\n    @(lambda f: lambda self: None)\n    def test_pick(self):\n        self.assertEqual(pick([1, 2]), 'small')\n".into(),
+    ];
+    for after in [suffix, copy] {
+        for tests in &decorated {
+            let found = changed_length_input(&old, &after, tests)?;
+            assert_eq!(class(&found), "weakly_exposed", "{tests}");
+        }
+        let active = format!("@pytest.mark.skipif(False, reason='active')\n{test}");
+        let found = changed_length_input(&old, &after, &active)?;
+        assert_eq!(class(&found), "exposed");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_changed_setup_must_bind_names_before_using_them() -> Result<(), String> {
+    let suffix = ["ys = xs[1:]", "if len(ys) > 2:"];
+    let test = asserts(&[("[1, 2]", "small")]);
+    for (first, second, expected) in [
+        ("print(n)", "n = len(xs)", "weakly_exposed"),
+        ("print(f'count={n}')", "n = len(xs)", "weakly_exposed"),
+        ("n = len(xs)", "print(n)", "exposed"),
+        ("n = len(xs)", "print(f'count={n}')", "exposed"),
+    ] {
+        let before = [first, second, "ys = list(xs)", "if len(ys) > 1:"];
+        for (a, b) in [(&before[..], &suffix[..]), (&suffix[..], &before[..])] {
+            let found = changed_length_input(a, b, &test)?;
+            assert_eq!(class(&found), expected, "{a:?} -> {b:?}");
+        }
+    }
+    for (copy, expected) in [
+        ("[str(str) for str in xs]", "weakly_exposed"),
+        ("[str(x) for x in xs]", "exposed"),
+    ] {
+        let source = format!("ys = {copy}");
+        let before = [source.as_str(), "if len(ys) > 1:"];
+        let found = changed_length_input(&before, &suffix, &test)?;
+        assert_eq!(class(&found), expected, "{copy}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_length_after_sorting_needs_comparable_items() -> Result<(), String> {
+    let old = ["ys = sorted(xs)", "if len(ys) > 1:"];
+    for after in [
+        ["ys = sorted(xs)", "if len(ys) > 2:"],
+        ["ys = xs[1:]", "if len(ys) > 2:"],
+    ] {
+        for (input, expected) in [
+            ("[1, 2]", "exposed"),
+            ("['b','a']", "exposed"),
+            ("[1, 'a']", "weakly_exposed"),
+        ] {
+            let found = changed_length_input(&old, &after, &asserts(&[(input, "small")]))?;
+            assert_eq!(class(&found), expected, "{input} with {after:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_class_decorator_can_replace_the_method_with_the_length_check() -> Result<(), String> {
+    let old = ["ys = sorted(xs)", "if 2 < len(ys):"];
+    let new = ["ys = xs[2:]", "if 1 < len(ys):"];
+    let method =
+        "class TestPick:\n    def test_live(self):\n        assert pick([1, 2, 3]) == 'small'\n";
+    for (prefix, expected) in [
+        ("", "exposed"),
+        ("@pytest.mark.skipif(False, reason='active')", "exposed"),
+        (
+            "from pytest import mark\n@mark.skipif(False, reason='active')",
+            "exposed",
+        ),
+        ("@(lambda cls: cls)\nclass Unrelated: pass", "exposed"),
+        (
+            "def wrap(cls):\n    cls.test_live = lambda self: None\n    return cls\n\n@wrap",
+            "weakly_exposed",
+        ),
+        (
+            "class StandIn:\n    def test_live(self): pass\n\n@(lambda cls: StandIn)",
+            "weakly_exposed",
+        ),
+        (
+            "wrappers = [lambda cls: type('Other', (), {'test_live': lambda self: None})]\n@wrappers[0]",
+            "weakly_exposed",
+        ),
+    ] {
+        let found = changed_length_input(&old, &new, &format!("{prefix}\n{method}"))?;
+        assert_eq!(class(&found), expected, "{prefix}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_later_method_write_can_replace_a_length_assertion() -> Result<(), String> {
+    let old = ["ys = list(xs)", "if len(ys) > 1:"];
+    let method =
+        "class TestPick:\n    def test_live(self):\n        assert pick([1, 2]) == 'small'\n";
+    for setup in ["ys = xs[1:]", "ys = tuple(xs)"] {
+        let new = [setup, "if len(ys) > 2:"];
+        for (write, expected) in [
+            ("TestPick.display_label = 'live'", "exposed"),
+            ("TestPick.test_live = lambda self: None", "weakly_exposed"),
+        ] {
+            let found = changed_length_input(&old, &new, &format!("{method}\n{write}\n"))?;
+            assert_eq!(class(&found), expected, "{setup}, {write}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unknown_earlier_comparison_does_not_mean_fallthrough() -> Result<(), String> {
+    let after = ["ys = xs[1:]", "if len(ys) > 2:"];
+    for (earlier, expected) in [
+        ("if len(xs) is 2:", "weakly_exposed"),
+        ("if len(xs) is not 1:", "weakly_exposed"),
+        ("if len(xs) == 2:", "weakly_exposed"),
+        ("if len(xs) != 2:", "exposed"),
+    ] {
+        let old = [
+            earlier,
+            "    return 'small'",
+            "ys = list(xs)",
+            "if len(ys) > 1:",
+        ];
+        let found = changed_length_input(&old, &after, &asserts(&[("[1, 2]", "small")]))?;
+        assert_eq!(class(&found), expected, "{earlier}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_owner_and_both_copy_functions_must_keep_their_bindings() -> Result<(), String> {
+    let tests = asserts(&[("[1, 2]", "small")]);
+    let body = owner(&["ys = xs[1:]"], "if len(ys) > 2:");
+    let source =
+        format!("def staticmethod(f):\n    return lambda xs: 'small'\n\n@staticmethod\n{body}");
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -6,2 +6,2 @@\n-    ys = list(xs)\n-    if len(ys) > 1:\n+    ys = xs[1:]\n+    if len(ys) > 2:\n";
+    let rows = findings_of(&source, diff, &tests)?;
+    let header =
+        |f: &&Value| f["probe"]["family"] == "predicate" && f["probe"]["file"] == "size.py";
+    let found = rows
+        .iter()
+        .find(header)
+        .ok_or("missing decorated comparison")?;
+    assert_eq!(class(found), "weakly_exposed");
+
+    // The old tuple call took a slice before the helper stopped overriding it.
+    let source = format!(
+        "{}\nimport helper\n",
+        owner(&["ys = list(xs)"], "if len(ys) > 2:")
+    );
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,2 +2,2 @@\n-    ys = tuple(xs)\n-    if len(ys) > 1:\n+    ys = list(xs)\n+    if len(ys) > 2:\ndiff --git a/helper.py b/helper.py\n--- a/helper.py\n+++ b/helper.py\n@@ -2,1 +2,1 @@\n-size.tuple = lambda xs: xs[1:]\n+VALUE = 1\n";
+    let scratch = Scratch::create()?;
+    scratch.write("helper.py", "import size\nVALUE = 1\n")?;
+    let rows = findings_in(&scratch, &source, diff, &tests)?;
+    let found = rows.iter().find(header).ok_or("missing copy comparison")?;
+    assert_eq!(class(found), "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_changed_setup_that_keeps_the_length_preserves_the_boundary() -> Result<(), String> {
+    let old = ["ys = tuple(xs)", "if len(ys) > 1:"];
+    let new = ["ys = list(xs)", "if len(ys) > 2:"];
+    let found = changed_length_input(&old, &new, &asserts(&[("[1, 2]", "small")]))?;
+    assert_eq!(class(&found), "exposed");
+    let gap = changed_length_input(&old, &new, &asserts(&[("[1, 2, 3]", "big")]))?;
+    assert_eq!(class(&gap), "weakly_exposed");
+    assert!(missing(&gap).contains("len(xs) == 2"));
+
+    // A real branch change still means nothing to an equality if both
+    // branches return the same literal.
+    let source = owner(&["ys = list(xs)"], "if len(ys) > 2:").replace("small", "big");
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,2 +2,2 @@\n-    ys = tuple(xs)\n-    if len(ys) > 1:\n+    ys = list(xs)\n+    if len(ys) > 2:\n";
+    let rows = findings_of(&source, diff, &asserts(&[("[1, 1]", "big")]))?;
+    let masked = rows
+        .iter()
+        .find(|f| f["probe"]["line"] == 3 && f["probe"]["family"] == "predicate")
+        .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+    assert_eq!(class(masked), "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn changed_length_inputs_match_the_non_promotion_corpus() -> Result<(), String> {
+    // Constrain just the changed predicates. Assignments can have their own
+    // findings. This is an expected projection of the public producer.
+    let project = |case: &str, found: Value| {
+        serde_json::json!({
+            "id": case,
+            "classification": found["classification"],
+            "probe": { "family": found["probe"]["family"], "line": found["probe"]["line"] },
+            "missing_discriminators": found["activation"]["missing_discriminators"],
+        })
+    };
+    let slice = changed_length_input(
+        &["ys = xs[1:]", "if len(ys) > 1:"],
+        &["ys = list(xs)", "if len(ys) > 2:"],
+        &asserts(&[("[1, 1]", "small")]),
+    )?;
+    let fill = changed_length_input(
+        &["if xs is None:", "    xs = [1]", "if len(xs) > 0:"],
+        &["if xs is None:", "    xs = []", "if len(xs) >= 0:"],
+        &asserts(&[("None", "big")]),
+    )?;
+    let findings = [
+        project("slice_to_list", slice),
+        project("changed_none_fill", fill),
+    ];
+    let observed = serde_json::json!({
+        "kind": "python_changed_length_input_expected_test_projection",
+        "summary": { "findings": findings.len() },
+        "findings": findings,
+    });
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/evidence-promotion-honesty-corpus/reports/python-changed-length-input.json"
+    )).map_err(|error| error.to_string())?;
+    assert_eq!(observed, expected);
+    Ok(())
+}
+
+#[test]
+fn the_changed_fill_must_belong_to_the_function_the_test_calls() -> Result<(), String> {
+    // A call written without xs can still receive a list. A helper or the
+    // module itself can replace the declared default before the test runs.
+    let source = "def pick(xs=None):\n    if xs is None: xs = []\n    if len(xs) > 1:\n        return 'big'\n    return 'small'\n";
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,2 +2,2 @@\n-    if xs is None: xs = [1]\n-    if len(xs) > 0:\n+    if xs is None: xs = []\n+    if len(xs) > 1:\n";
+    let tests = asserts(&[("", "small")]);
+    for (postlude, helper, expected) in [
+        ("", "", "exposed"),
+        ("pick.__defaults__ = ([],)\n", "", "weakly_exposed"),
+        (
+            "",
+            "from size import pick\npick.__defaults__ = ([],)\n",
+            "weakly_exposed",
+        ),
+        (
+            "def pick(xs=None):\n    return 'small'\n",
+            "",
+            "weakly_exposed",
+        ),
+    ] {
+        let scratch = Scratch::create()?;
+        let prefix = if helper.is_empty() {
+            ""
+        } else {
+            scratch.write("helper.py", helper)?;
+            "import helper\n"
+        };
+        let rows = findings_in(
+            &scratch,
+            &format!("{source}\n{postlude}"),
+            diff,
+            &format!("{prefix}{tests}"),
+        )?;
+        let found = rows
+            .iter()
+            .find(|f| f["probe"]["line"] == 3 && f["probe"]["family"] == "predicate")
+            .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+        assert_eq!(
+            class(found),
+            expected,
+            "{postlude} {helper}: {}",
+            missing(found)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_removed_override_cannot_invent_an_old_length() -> Result<(), String> {
+    // This edit alone changes pick() from small to big. A previous write
+    // to its default can already have made it big before the edit.
+    let source = "def pick(xs=None):\n    if xs is None: xs = [1]\n    if len(xs) >= 0:\n        return 'big'\n    return 'small'\n";
+    let owner = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -2,2 +2,2 @@\n-    if xs is None: xs = []\n-    if len(xs) > 0:\n+    if xs is None: xs = [1]\n+    if len(xs) >= 0:\n";
+    let tests = format!("import helper\n{}", asserts(&[("", "big")]));
+    for (before, expected) in [
+        ("size.pick.__defaults__ = ([7],)", "weakly_exposed"),
+        ("size.len = lambda value: 1", "weakly_exposed"),
+        ("VALUE = 0", "exposed"),
+    ] {
+        let scratch = Scratch::create()?;
+        scratch.write("helper.py", "import size\nVALUE = 1\n")?;
+        let diff = format!(
+            "{owner}diff --git a/helper.py b/helper.py\n--- a/helper.py\n+++ b/helper.py\n@@ -2,1 +2,1 @@\n-{before}\n+VALUE = 1\n"
+        );
+        let rows = findings_in(&scratch, source, &diff, &tests)?;
+        let found = rows
+            .iter()
+            .find(|f| {
+                f["probe"]["file"] == "size.py"
+                    && f["probe"]["line"] == 3
+                    && f["probe"]["family"] == "predicate"
+            })
+            .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+        assert_eq!(class(found), expected, "{before}: {}", missing(found));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unrelated_edit_does_not_make_a_preexisting_slice_readable() -> Result<(), String> {
+    let source = "# after\ndef pick(xs):\n    ys = xs[1:]\n    if len(ys) > 2:\n        return 'big'\n    return 'small'\n";
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -1,1 +1,1 @@\n-# before\n+# after\n@@ -4,1 +4,1 @@\n-    if len(ys) > 0:\n+    if len(ys) > 2:\n";
+    let rows = findings_of(source, diff, &asserts(&[("[1, 1]", "small")]))?;
+    let found = rows
+        .iter()
+        .find(|f| f["probe"]["line"] == 4)
+        .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+    assert_eq!(class(found), "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn an_unpaired_comparison_in_a_wider_rewrite_is_not_an_inserted_guard() -> Result<(), String> {
+    // The old headers tie in the diff matcher. The short input never
+    // reaches len(ys) on the old version. The longer one enters the arm on both versions.
+    let prior = [
+        "if len(xs) == 2:",
+        "    return 'small'",
+        "ys = xs[1:]",
+        "if len(ys) > 1:",
+    ];
+    let current = ["ys = list(xs)", "if len(ys) > 2:"];
+    let tests = asserts(&[("[1, 1]", "small"), ("[1, 1, 1]", "big")]);
+    for (old, new) in [(&prior[..], &current[..]), (&current[..], &prior[..])] {
+        let found = changed_length_input(old, new, &tests)?;
+        assert_eq!(class(&found), "weakly_exposed");
+        assert_eq!(
+            found["activation"]["missing_discriminators"],
+            serde_json::json!([])
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_header_left_as_context_in_another_function_is_not_the_old_site() -> Result<(), String> {
+    // Git leaves pick's old condition as unchanged context inside other.
+    // Pick still has its own terminal length check on each version.
+    let source = "def other(xs):\n    ys = list(xs)\n    if len(ys) > 1:\n        return 'old'\n\ndef pick(xs):\n    ys = list(xs)\n    if len(ys) > 2:\n        return 'big'\n    return 'small'\n";
+    let diff = "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -1,5 +1,10 @@\n-def pick(xs):\n-    ys = xs[1:]\n+def other(xs):\n+    ys = list(xs)\n     if len(ys) > 1:\n+        return 'old'\n+\n+def pick(xs):\n+    ys = list(xs)\n+    if len(ys) > 2:\n         return 'big'\n     return 'small'\n";
+    let tests = asserts(&[("[1, 1]", "small"), ("[1, 1, 1]", "big")]);
+    for (threshold, expected) in [("1", "weakly_exposed"), ("0", "exposed")] {
+        let replace = |text: &str| text.replace("> 1:", &format!("> {threshold}:"));
+        let rows = findings_of(&replace(source), &replace(diff), &tests)?;
+        let found = rows
+            .iter()
+            .find(|f| f["probe"]["line"] == 8 && f["probe"]["family"] == "predicate")
+            .ok_or_else(|| format!("missing length guard: {rows:?}"))?;
+        assert_eq!(class(found), expected);
+        assert_eq!(
+            found["activation"]["observed_values"][0]["value"],
+            "len(ys) = 1 before, 2 after"
+        );
+    }
+    Ok(())
+}
+
+/// Direct assertions for a flag added to an otherwise unchanged length test
+/// (RIPR-SPEC-0028, #22359). The only change is the condition itself.
+fn added_flag(before: &str, after: &str, tests: &str) -> Result<Value, String> {
+    let after = format!("    if {after}:");
+    let owner =
+        format!("def pick(xs, strict=False):\n{after}\n        return 'no'\n    return 'ok'\n");
+    finding(&owner, &format!("    if {before}:"), &after, tests)
+}
+
+#[test]
+fn an_assertion_can_notice_a_flag_beside_an_unchanged_length() -> Result<(), String> {
+    let original = "len(xs) > 2";
+    let changed = "len(xs) > 2 or strict";
+    let tests = "def test_no():\n    assert pick([], True) == 'no'\n\ndef test_ok():\n    assert pick([1]) == 'ok'\n";
+    let found = added_flag(original, changed, tests)?;
+    assert_eq!(
+        found["probe"]["expression"],
+        "    if len(xs) > 2 or strict:"
+    );
+    assert_eq!(found["related_tests_total"], 2);
+    assert_eq!(class(&found), "exposed", "{found}");
+    let values = found["activation"]["observed_values"]
+        .as_array()
+        .ok_or("missing observed inputs")?;
+    assert_eq!(values.len(), 2, "{found}");
+    // Line 6 asserts the empty list. The later unrelated call supplies neither fact.
+    for value in ["len(xs) = 0", "strict = True"] {
+        assert!(
+            values.iter().any(|v| v["value"] == value && v["line"] == 6),
+            "{found}"
+        );
+    }
+    assert_eq!(
+        found["activation"]["missing_discriminators"],
+        serde_json::json!([])
+    );
+    let unittest = "import unittest\n\nclass Case(unittest.TestCase):\n    def test_no(self):\n        self.assertEqual(pick([], True), 'no')\n";
+    let found = added_flag(original, changed, unittest)?;
+    assert_eq!(class(&found), "exposed", "{found}");
+    let found = added_flag(
+        original,
+        "len(xs) > 2 and strict",
+        &asserts(&[("[1, 2, 3]", "ok")]),
+    )?;
+    assert_eq!(class(&found), "exposed", "{found}");
+    let defaults = found["activation"]["observed_values"]
+        .as_array()
+        .ok_or("missing defaulted flag")?;
+    assert!(
+        defaults.iter().any(|v| v["value"] == "strict = False"),
+        "{found}"
+    );
+    for (before, after, argument, expected) in [
+        (
+            "bool(len(xs) > 2)",
+            "bool(len(xs) > 2 or strict)",
+            "[], True",
+            "no",
+        ),
+        (
+            "not (len(xs) > 2)",
+            "not (len(xs) > 2 or strict)",
+            "[], True",
+            "ok",
+        ),
+        (
+            "2 < len(xs)",
+            "strict or 2 < len(xs)",
+            "(1,), strict=True",
+            "no",
+        ),
+        ("len(xs) == 2", "len(xs) == 2 or strict", "[], True", "no"),
+        ("len(xs) != 2", "len(xs) != 2 and strict", "[], False", "ok"),
+        (
+            "len(xs) <= 2",
+            "strict and len(xs) <= 2",
+            "'hi', False",
+            "ok",
+        ),
+    ] {
+        let found = added_flag(before, after, &asserts(&[(argument, expected)]))?;
+        assert_eq!(class(&found), "exposed", "{after}: {found}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_flag_and_length_must_switch_the_same_asserted_call() -> Result<(), String> {
+    let before = "len(xs) > 2";
+    let after = "len(xs) > 2 or strict";
+    for tests in [
+        asserts(&[("[1, 2, 3], True", "no"), ("[], False", "ok")]),
+        asserts(&[("[], True", "neither")]),
+        "def test_msg():\n    assert pick([1]) == 'ok', pick([], True)\n".into(),
+        "import unittest\n\nclass Case(unittest.TestCase):\n    def test_msg(self):\n        self.assertEqual(pick([1]), 'ok', msg=pick([], True))\n".into(),
+        "def test_unused():\n    pick([], True)\n    assert pick([1]) == 'ok'\n".into(),
+        "def test_type():\n    assert isinstance(pick([], True), str) is True\n".into(),
+        "def test_same():\n    assert (pick([1]), pick([], True))[0] == 'ok'\n".into(),
+        asserts(&[("[], True", "no"), ("[1]", "neither")]),
+    ] {
+        let found = added_flag(before, after, &tests)?;
+        assert_eq!(class(&found), "weakly_exposed", "{tests}: {found}");
+    }
+    let found = added_flag(
+        before,
+        after,
+        &asserts(&[("[1]", "ok"), ("[], True", "no")]),
+    )?;
+    assert_eq!(class(&found), "exposed", "{found}");
+    for (before, after, argument, result) in [
+        (
+            "bool(len(xs) > 2)",
+            "bool(len(xs) > 2 or strict)",
+            "[1,2,3], True",
+            "no",
+        ),
+        (
+            "not (len(xs) > 2)",
+            "not (len(xs) > 2 or strict)",
+            "[], False",
+            "no",
+        ),
+        (before, "strict and len(xs) > 2", "[], False", "ok"),
+        (before, "len(xs) > 2 and strict", "[1,2,3], True", "no"),
+        (
+            "len(xs) == 2",
+            "len(xs) == 2 or strict",
+            "[1,2], True",
+            "no",
+        ),
+        (
+            "len(xs) != 2",
+            "len(xs) != 2 and strict",
+            "[1,2], False",
+            "ok",
+        ),
+        (before, "len(xs) > 3 or strict", "[], True", "no"),
+        (before, "not (len(xs) > 2 or strict)", "[], True", "ok"),
+    ] {
+        let found = added_flag(before, after, &asserts(&[(argument, result)]))?;
+        assert_eq!(class(&found), "weakly_exposed", "{after}: {found}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_opaque_length_or_an_identical_return_cannot_witness_the_flag() -> Result<(), String> {
+    let old = "    if len(xs) > 2:";
+    let new = "    if len(xs) > 2 or strict:";
+    for (prefix, setup, other) in [
+        ("def len(xs):\n    return 5\n\n", "", "ok"),
+        ("", "    xs.extend([1, 2, 3])\n", "ok"),
+        ("", "    if strict:\n        return 'no'\n", "ok"),
+        ("", "", "no"),
+    ] {
+        let owner = format!(
+            "{prefix}def pick(xs, strict=False):\n{setup}{new}\n        return 'no'\n    return '{other}'\n"
+        );
+        let found = finding(&owner, old, new, &asserts(&[("[], True", "no")]))?;
+        assert_eq!(class(&found), "weakly_exposed", "{owner}: {found}");
+    }
+    let owner = "def pick(xs, strict=False, bool=lambda x: True):\n    if bool(len(xs) > 2 or strict):\n        return 'no'\n    return 'ok'\n";
+    let found = finding(
+        owner,
+        "    if bool(len(xs) > 2):",
+        "    if bool(len(xs) > 2 or strict):",
+        &asserts(&[("[], True", "no")]),
+    )?;
+    assert_eq!(class(&found), "weakly_exposed", "{found}");
+    // A tuple assignment can bind the builtin on a different line from '='.
+    // sum([3]) already exceeds two. The replacement bool always returns True.
+    for (prefix, old, new) in [
+        ("(\n    len,\n    other,\n) = sum, 0\n", old, new),
+        (
+            "(\n    bool,\n    other,\n) = (lambda x: True), 0\n",
+            "    if bool(len(xs) > 2):",
+            "    if bool(len(xs) > 2 or strict):",
+        ),
+    ] {
+        let owner = format!(
+            "{prefix}\ndef pick(xs, strict=False):\n{new}\n        return 'no'\n    return 'ok'\n"
+        );
+        let found = finding(&owner, old, new, &asserts(&[("[3], True", "no")]))?;
+        assert_eq!(class(&found), "weakly_exposed", "{owner}: {found}");
+    }
+    // The name _1 is a default expression, not a spelling of the integer 1.
+    // A literal override still makes the two returns different.
+    for (default, checks, expected) in [
+        ("_1", "assert pick([3], True) == 0", "weakly_exposed"),
+        ("_1", "assert pick([3], True, 1) == 1", "exposed"),
+        ("1_000", "assert pick([3], True) == 1000", "exposed"),
+        (
+            "_1",
+            "assert pick([3], True, 1) == 1\n    assert pick([3], True) == 1",
+            "weakly_exposed",
+        ),
+    ] {
+        let owner = format!(
+            "_1 = 0\n\ndef pick(xs, strict=False, out={default}):\n{new}\n        return out\n    return 0\n"
+        );
+        let tests = format!("def test_pick():\n    {checks}\n");
+        let found = finding(&owner, old, new, &tests)?;
+        assert_eq!(class(&found), expected, "{owner}: {tests}: {found}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shadowed_builtin_or_test_name_cannot_witness_a_flag() -> Result<(), String> {
+    let old = "    if len(xs) > 2:";
+    let new = "    if len(xs) > 2 or strict:";
+    let tests = asserts(&[("[2, 2], True", "no")]);
+    // U+2113 in an identifier folds to 'l'. The old branch already runs
+    // when the builtin is replaced by sum. The same applies to a folded
+    // spelling of bool that always returns True.
+    let plain = "xs, strict=False";
+    let wrapped = "    if bool(len(xs) > 2):";
+    let changed = "    if bool(len(xs) > 2 or strict):";
+    for (prefix, args, before, after) in [
+        ("\u{2113}en = sum\n", plain, old, new),
+        ("", "xs, strict=False, \u{2113}en=sum", old, new),
+        ("\u{ff42}ool = lambda x: True\n", plain, wrapped, changed),
+        // A variadic parameter can hide a builtin on a separate line. Both
+        // calls then raise before their return values can be checked.
+        ("", "\n    xs,\n    strict=False,\n    *len,\n", old, new),
+        (
+            "",
+            "\n    xs,\n    strict=False,\n    **bool,\n",
+            wrapped,
+            changed,
+        ),
+    ] {
+        let owner =
+            format!("{prefix}def pick({args}):\n{after}\n        return 'no'\n    return 'ok'\n");
+        let found = finding(&owner, before, after, &tests)?;
+        assert_eq!(class(&found), "weakly_exposed", "{owner}: {found}");
+    }
+    let owner = format!("def pick({plain}):\n{new}\n        return 'no'\n    return 'ok'\n");
+    let shadow = format!("\u{ff50}ick = lambda *args: 'no'\n\n{tests}");
+    let found = finding(&owner, old, new, &shadow)?;
+    assert_eq!(class(&found), "weakly_exposed", "{found}");
+    // Spelling the same text in prose binds nothing.
+    let owner = format!("'\u{2113}en = sum'\n{owner}");
+    let found = finding(&owner, old, new, &format!("# {shadow}"))?;
+    assert_eq!(class(&found), "exposed", "{found}");
+    Ok(())
+}
+
+#[test]
+fn the_flag_needs_the_original_function_and_defaults() -> Result<(), String> {
+    let old = "    if len(xs) > 2:";
+    let new = "    if len(xs) > 2 or strict:";
+    let source =
+        format!("def pick(xs, strict=False, out=1):\n{new}\n        return out\n    return 0\n");
+    let pin = |n| format!("def test_pick():\n    assert pick([], True) == {n}\n");
+    let found = finding(&source, old, new, &pin(1))?;
+    assert_eq!(class(&found), "exposed", "{found}");
+    let replaced = format!("{source}\npick.__defaults__ = (False, 0)\n");
+    let found = finding(&replaced, old, new, &pin(0))?;
+    assert_eq!(class(&found), "weakly_exposed", "{found}");
+    // The imported file discovers the function at import time without
+    // naming it. The writes make both versions return zero. Reading the
+    // default tuple leaves the new return at one.
+    for (action, target, expected) in [
+        ("fn.__defaults__ = (False, 0)", 0, "weakly_exposed"),
+        ("fn.__\u{ff44}efaults__ = (False, 0)", 0, "weakly_exposed"),
+        (
+            "fn.__code__ = (lambda xs, strict=False, out=1: 0).__code__",
+            0,
+            "weakly_exposed",
+        ),
+        ("fn.__kwdefaults__.update(out=0)", 0, "weakly_exposed"),
+        ("saved = fn.__defaults__", 1, "exposed"),
+    ] {
+        let scratch = Scratch::create()?;
+        scratch.write(
+            "adapt.py",
+            &format!("import size\nimport inspect\nfor name, fn in inspect.getmembers(size, inspect.isfunction):\n    {action}\n"),
+        )?;
+        let mut owner = format!("{source}\nimport adapt\n");
+        if action.contains("__kwdefaults__") {
+            owner = owner.replace("out=1", "*, out=1");
+        }
+        let found = finding_in(&scratch, &owner, old, new, &pin(target))?;
+        assert_eq!(class(&found), expected, "{action}: {found}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_helper_can_replace_a_builtin_used_by_the_length_check() -> Result<(), String> {
+    let plain = ("    if len(xs) > 2:", "    if len(xs) > 2 or strict:");
+    let wrapped = (
+        "    if bool(len(xs) > 2):",
+        "    if bool(len(xs) > 2 or strict):",
+    );
+    for ((old, new), assignment, expected) in [
+        (plain, "m.len = sum", "weakly_exposed"),
+        (plain, "m.\u{2113}en = sum", "weakly_exposed"),
+        (wrapped, "m.bool = lambda value: True", "weakly_exposed"),
+        // The plain condition never calls bool. A spelling in a comment
+        // does not replace a name either.
+        (plain, "m.bool = lambda value: True", "exposed"),
+        (plain, "# m.\u{2113}en = sum", "exposed"),
+    ] {
+        let scratch = Scratch::create()?;
+        scratch.write("adapt.py", &format!("import size as m\n{assignment}\n"))?;
+        let owner = format!(
+            "def pick(xs, strict=False):\n{new}\n        return 'no'\n    return 'ok'\n\nimport adapt\n"
+        );
+        let found = finding_in(&scratch, &owner, old, new, &asserts(&[("[3], True", "no")]))?;
+        assert_eq!(class(&found), expected, "{assignment}: {found}");
+    }
+    Ok(())
+}
+
+#[test]
+fn unittest_siblings_must_pass_on_the_same_version() -> Result<(), String> {
+    let method = |receiver, body: &str| {
+        let body = body.replace('\n', "\n        ");
+        format!(
+            "import unittest\n\nclass Case(unittest.TestCase):\n    def test_no({receiver}):\n        {body}\n"
+        )
+    };
+    let selected = "self.assertEqual(pick([], True), 'no')";
+    let passes = "self.assertEqual(pick([1]), 'ok')";
+    let fails = "self.assertEqual(pick([1]), 'no')";
+    for (receiver, body, expected) in [
+        ("self", format!("{passes}\n{selected}"), "exposed"),
+        ("self", format!("{selected}\n{passes}"), "exposed"),
+        ("self", format!("{fails}\n{selected}"), "weakly_exposed"),
+        ("self", format!("{selected}\n{fails}"), "weakly_exposed"),
+        ("self", format!("self = None\n{selected}"), "weakly_exposed"),
+        ("self, missing", selected.to_string(), "weakly_exposed"),
+        ("self, *, missing", selected.to_string(), "weakly_exposed"),
+        ("self, optional=None", selected.to_string(), "exposed"),
+        ("other", selected.to_string(), "weakly_exposed"),
+        (
+            "self",
+            format!("{selected}\nself.assertEqual(pick([], True), 'ok')"),
+            "weakly_exposed",
+        ),
+    ] {
+        let found = added_flag(
+            "len(xs) > 2",
+            "len(xs) > 2 or strict",
+            &method(receiver, &body),
+        )?;
+        assert_eq!(class(&found), expected, "{body}: {found}");
+    }
+    for (declaration, receiver) in [
+        ("@classmethod", "self"),
+        ("@staticmethod", "self=None"),
+        ("def \u{ff41}ssertEqual(self, a, b): pass", "self"),
+    ] {
+        let tests = method(receiver, &format!("{passes}\n{selected}")).replace(
+            "    def test_no",
+            &format!("    {declaration}\n    def test_no"),
+        );
+        let found = added_flag("len(xs) > 2", "len(xs) > 2 or strict", &tests)?;
+        assert_eq!(class(&found), "weakly_exposed", "{tests}: {found}");
+    }
+    // Widening equality still reads only bare assert pins.
+    for (body, expected) in [
+        ("assert pick(3) == 'ok'\nassert pick(1) == 'no'", "exposed"),
+        (
+            "self.assertEqual(pick(3), 'ok')\nself.assertEqual(pick(1), 'no')",
+            "weakly_exposed",
+        ),
+    ] {
+        let found = added_flag("xs == 2", "xs <= 2", &method("self", body))?;
+        assert_eq!(class(&found), expected, "{body}: {found}");
     }
     Ok(())
 }
