@@ -960,8 +960,28 @@ fn runs_under_a_skip(
         return true;
     }
     let own = scopes.get(file);
-    if let (Some((class, _)), Some(own)) = (test.qualified_name.rsplit_once('.'), own)
-        && own.skipping_classes.iter().any(|listed| listed == class)
+    let class = test.qualified_name.rsplit_once('.').map(|(class, _)| class);
+    if let Some(own) = own
+        && own
+            .skipping_classes
+            .iter()
+            .any(|listed| listed == class.unwrap_or(NO_CLASS))
+    {
+        return true;
+    }
+    if let Some(own) = own
+        && own.skipping_classes.iter().any(|entry| {
+            entry.split_once(' ').is_some_and(|(hook, of)| {
+                (of == NO_CLASS || class == Some(of))
+                    && conftest_chain(file)
+                        .filter_map(|conftest| scopes.get(&conftest))
+                        .any(|scope| {
+                            scope
+                                .skipping_classes
+                                .contains(&uncalled_hook(hook, NO_CLASS))
+                        })
+            })
+        })
     {
         return true;
     }
@@ -1010,29 +1030,6 @@ fn read_substitution(
         .rsplit_once('.')
         .map(|(class, _)| class.to_string());
     let own = scopes.get(file);
-    if skips
-        && class.is_none()
-        && own.is_some_and(|own| own.skipping_classes.iter().any(|listed| listed == NO_CLASS))
-    {
-        return true;
-    }
-    if skips
-        && let Some(own) = own
-        && own.skipping_classes.iter().any(|entry| {
-            entry.split_once(' ').is_some_and(|(hook, of)| {
-                (of == NO_CLASS || class.as_deref() == Some(of))
-                    && conftest_chain(file)
-                        .filter_map(|conftest| scopes.get(&conftest))
-                        .any(|scope| {
-                            scope
-                                .skipping_classes
-                                .contains(&uncalled_hook(hook, NO_CLASS))
-                        })
-            })
-        })
-    {
-        return true;
-    }
     if let (Some(class), Some(own)) = (&class, own)
         && own
             .patching_classes
