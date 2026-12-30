@@ -333,6 +333,115 @@ fn a_swapped_class_closes_in_the_test_that_checks_the_message() -> Result<(), St
             )],
             ..Case::default()
         },
+    )?;
+    let inline = |statement: &str| {
+        format!(
+            "export function area(w: number, h: number): number {{\n  if (w < 0) {statement}\n  return w * h;\n}}\n"
+        )
+    };
+    closes(
+        "the guard and throw share one line",
+        &Case {
+            base: inline(OLD),
+            head: inline(NEW),
+            ..Case::default()
+        },
+    )?;
+    let with_throws = |statement: &str| {
+        format!(
+            "/**\n * @throws {{RangeError}}\n */\n{}",
+            guarded(statement).trim_start()
+        )
+    };
+    closes(
+        "the jsdoc throw tag changes with the throw",
+        &Case {
+            base: with_throws(OLD),
+            head: with_throws(NEW).replace("RangeError", "TypeError"),
+            ..Case::default()
+        },
+    )?;
+    let with_adjacent_throws = |statement: &str, throws_class: &str| {
+        format!(
+            "export function area(w: number, h: number): number {{\n  if (w < 0) {{\n    /** @throws {{{throws_class}}} */\n    {statement}\n  }}\n  return w * h;\n}}\n"
+        )
+    };
+    closes(
+        "a jsdoc tag adjacent to the throw in one hunk",
+        &Case {
+            base: with_adjacent_throws(OLD, "RangeError"),
+            head: with_adjacent_throws(NEW, "TypeError"),
+            ..Case::default()
+        },
+    )?;
+    closes_with(
+        "the test wraps the call in a block",
+        &Case {
+            tests: TESTS.replace(
+                "expect(() => area(-1, 2))",
+                "expect(() => { area(-1, 2); })",
+            ),
+            ..Case::default()
+        },
+        "expect(() => { area(-1, 2); }).toThrow(TypeError)",
+    )?;
+    closes_with(
+        "the test imports the owner under an alias",
+        &Case {
+            tests: TESTS
+                .replace("import { area }", "import { area as compute }")
+                .replace("area(-1, 2)", "compute(-1, 2)"),
+            ..Case::default()
+        },
+        "expect(() => compute(-1, 2)).toThrow(TypeError)",
+    )?;
+    Ok(())
+}
+
+/// Four shapes that used to miss the throw-class repair start (#22153).
+#[test]
+fn edge_shapes_still_refuse_when_the_guard_or_body_also_changes() -> Result<(), String> {
+    let inline = |condition: &str, statement: &str| {
+        format!(
+            "export function area(w: number, h: number): number {{\n  if ({condition}) {statement}\n  return w * h;\n}}\n"
+        )
+    };
+    refuses(
+        "the one-line guard condition changes too",
+        &Case {
+            base: inline("w < 0", OLD),
+            head: inline("w <= 0", NEW),
+            ..Case::default()
+        },
+    )?;
+    let with_throws = |statement: &str| {
+        format!(
+            "/**\n * @throws {{RangeError}}\n */\n{}",
+            guarded(statement).trim_start()
+        )
+    };
+    refuses(
+        "a comment and a statement both change",
+        &Case {
+            base: with_throws(OLD),
+            head: with_throws(NEW)
+                .replace("RangeError", "TypeError")
+                .replace("return w * h", "return w * h + 0"),
+            ..Case::default()
+        },
+    )?;
+    refuses(
+        "a shadowed import alias",
+        &Case {
+            tests: TESTS
+                .replace("import { area }", "import { area as compute }")
+                .replace("area(-1, 2)", "compute(-1, 2)")
+                .replace(
+                    "test(\"below zero\", () => {",
+                    "test(\"below zero\", () => {\n  const compute = () => 0;",
+                ),
+            ..Case::default()
+        },
     )
 }
 
@@ -476,23 +585,77 @@ fn no_start_when_the_call_may_not_run_the_changed_throw() -> Result<(), String> 
     Ok(())
 }
 
-/// #20478: a one-line guard earns credit by stricter rules than the braced one,
-/// so a repair it starts could stay open for good.
+/// A one-line guard that no test enters reads as in braces: the test cannot
+/// run the changed throw, so asking it for an error payload would not help.
 #[test]
-fn no_start_for_a_guard_on_the_line_of_its_throw() -> Result<(), String> {
+fn a_one_line_guard_no_test_enters_reads_as_in_braces() -> Result<(), String> {
     let one_line = |statement: &str| {
         format!(
             "export function area(w: number, h: number): number {{\n  if (w < 0) {statement}\n  return w * h;\n}}\n"
         )
     };
-    refuses(
-        "a one-line guard",
-        &Case {
-            base: one_line(OLD),
-            head: one_line(NEW),
-            ..Case::default()
-        },
-    )
+    let import =
+        "import { expect, test } from \"vitest\";\nimport { area } from \"../src/area\";\n\n";
+    for check in [
+        "expect(area(1, 2)).toBe(2);",
+        "expect(() => area(1, 2)).not.toThrow(\"negative\");",
+    ] {
+        let tests = format!("{import}test(\"area\", () => {{\n  {check}\n}});\n");
+        for (spelling, base, head) in [
+            ("one line", one_line(OLD), one_line(NEW)),
+            ("braces", guarded(OLD), guarded(NEW)),
+        ] {
+            let label = format!("{spelling}, {check}");
+            let guard = repository(&Case {
+                base,
+                head,
+                tests: tests.clone(),
+                ..Case::default()
+            })?;
+            let json = text(&ripr(
+                guard.0.as_path(),
+                &[
+                    "check", "--root", ".", "--base", "HEAD~1", "--format", "json",
+                ],
+            )?);
+            if !json.contains("\"reachable_unrevealed\"")
+                || !json.contains("No related test call enters `w < 0`")
+                || json.contains("typescript_error_class_pin")
+            {
+                return Err(format!("{label}:\n{json}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A one-line guard after a helper that throws first: the class check passes on
+/// both versions, so it is no credit for the swapped class (#20478).
+#[test]
+fn a_class_check_that_an_earlier_throw_satisfies_is_not_credited() -> Result<(), String> {
+    let owner = |statement: &str| {
+        format!(
+            "function deny(): void {{\n  throw new TypeError(\"width is below zero\");\n}}\n\nexport function area(w: number, h: number): number {{\n  deny();\n  if (w < 0) {statement}\n  return w * h;\n}}\n"
+        )
+    };
+    let guard = repository(&Case {
+        base: owner(OLD),
+        head: owner(NEW),
+        tests: TESTS.replace("toThrow(\"width is below zero\")", "toThrow(TypeError)"),
+        ..Case::default()
+    })?;
+    let json = text(&ripr(
+        guard.0.as_path(),
+        &[
+            "check", "--root", ".", "--base", "HEAD~1", "--format", "json",
+        ],
+    )?);
+    if !json.contains("\"classification\": \"weakly_exposed\"")
+        || json.contains("\"classification\": \"exposed\"")
+    {
+        return Err(json);
+    }
+    Ok(())
 }
 
 /// The named class would pass on both versions, or the tests check it already.

@@ -38,8 +38,8 @@ pub(crate) use suppression::{
 };
 
 pub(crate) use placement::{
-    displaced_seam_location, displaced_seam_prefix, normalize_path_text, placement_for,
-    placement_json,
+    displaced_seam_location, displaced_seam_prefix, is_test_like_path, normalize_path_text,
+    placement_for, placement_json,
 };
 pub(crate) use render::display_paths;
 
@@ -847,5 +847,7 @@ fn outer_function_spans_a_change(working_set: &AgentBriefResolvedWorkingSet) -> 
     })
 }
 
+#[cfg(test)]
+mod receipt_build_identity_tests;
 #[cfg(test)]
 mod tests;
