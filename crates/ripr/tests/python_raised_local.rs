@@ -326,7 +326,9 @@ fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result
         ]
         .contains(&name);
         let found = finding(source, RETURNS)?;
-        let expected = if both_run {
+        // Its `finally` runs too: no tested call comes past the text.
+        let not_run = name == "replaced by finally";
+        let expected = if both_run || not_run {
             "weakly_exposed"
         } else {
             "exposed"
@@ -336,6 +338,11 @@ fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result
         assert_eq!(
             missing.contains("`limit(0)` raises"),
             both_run,
+            "{name}\n{missing}"
+        );
+        assert_eq!(
+            missing.contains("no related call runs the changed line"),
+            not_run,
             "{name}\n{missing}"
         );
     }
