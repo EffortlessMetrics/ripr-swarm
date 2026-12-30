@@ -50,10 +50,8 @@ mod gated;
 use self::enclosing::enclosing_gate_refuses;
 pub(crate) use self::gated::owner_gate_atoms;
 use super::cfg_predicates::rust_ident_name;
-use super::index::IndexedFileFacts;
 use super::{FunctionSourceRole, RustIndex, SourceRoleProvenanceEdgeKind, TestFact};
 use crate::analysis::syntax::ra::summarize_file_with_parser;
-use crate::analysis::{cancellation, committed_source};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -102,42 +100,109 @@ impl DocExample {
     }
 }
 
-/// What one file's doc comments contribute to the index.
+/// What one file contributes to [`register_doctests`]: the gate atoms of
+/// the examples refused for a gate, under the file's library root, and the
+/// admitted examples in source order.
 #[derive(Default)]
 struct FileDoctests {
-    generated: Vec<(TestFact, Arc<str>)>,
-    /// The library root and the cfg atoms of its refused examples.
     refused_gate_atoms: Option<(PathBuf, BTreeSet<String>)>,
+    generated: Vec<(TestFact, Arc<str>)>,
+}
+
+/// [`register_doctests`]'s reading of one file. It reads the index and
+/// writes nothing, so files can be read on separate threads.
+fn file_doctests(index: &RustIndex, path: &Path, source: &str) -> FileDoctests {
+    let mut found = FileDoctests::default();
+    // Most files hold no fenced example; check that before the manifest.
+    if !source.contains("```") {
+        return found;
+    }
+    let Some(root) = doctested_library_root(index, path) else {
+        return found;
+    };
+    let defaults = index.member_crates.default_library_features(&root);
+    let defaults = defaults.as_ref();
+    // As for the admission below, only a document on a public production
+    // function counts: rustdoc compiles no example in a `#[cfg(test)]` module.
+    let mut refused = BTreeSet::new();
+    let mut any_refused = false;
+    for (item_line, atoms) in gated::refused_example_gate_atoms(source, defaults) {
+        if documents_production_function(index, path, item_line) {
+            any_refused = true;
+            refused.extend(atoms);
+        }
+    }
+    if any_refused {
+        found.refused_gate_atoms = Some((root, refused));
+    }
+    if file_has_inner_cfg_gate(source, defaults) {
+        return found;
+    }
+    for example in doc_examples(source, defaults) {
+        if !documents_production_function(index, path, example.item_line) {
+            continue;
+        }
+        // A gate on an enclosing mod, impl or `mod name;` declaration
+        // gates the example as a gate on the item does (#12453).
+        if enclosing_gate_refuses(index, path, example.item_line, defaults) {
+            continue;
+        }
+        let synthetic = example.synthetic_source();
+        let Ok(facts) = summarize_file_with_parser(path, &synthetic) else {
+            continue;
+        };
+        let Some(mut test) = facts
+            .tests
+            .into_iter()
+            .find(|test| test.name == SYNTHETIC_NAME)
+        else {
+            continue;
+        };
+        test.name = display_name(path, source, &example);
+        test.file = path.to_path_buf();
+        found.generated.push((test, Arc::from(synthetic)));
+    }
+    found
 }
 
 pub(super) fn register_doctests(index: &mut RustIndex) {
     use rayon::prelude::*;
+    // Every file's examples are read from the index alone and each example
+    // is parsed on its own, so the files are read on the rayon pool. The
+    // indexed collect keeps file order, so the merge below sees what the
+    // serial walk produced. Only files that hold a fence are dispatched.
+    let token = crate::analysis::cancellation::current_token();
+    // The pool's threads do not see the caller's committed-source overlay,
+    // under which the manifests are read.
+    let overlay = crate::analysis::committed_source::current_overlay();
+    let per_file: Vec<FileDoctests> = {
+        let shared: &RustIndex = index;
+        let fenced: Vec<(&PathBuf, &Arc<str>)> = shared
+            .files
+            .iter()
+            .filter(|(_, file)| file.data.source.contains("```"))
+            .map(|(path, file)| (path, &file.data.source))
+            .collect();
+        fenced
+            .par_iter()
+            .map(|(path, source)| {
+                crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+                    crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                        file_doctests(shared, path, source)
+                    })
+                })
+            })
+            .collect()
+    };
     let mut generated: Vec<(TestFact, Arc<str>)> = Vec::new();
     // Rebuilt whole on every pass, so a reused index never keeps the atoms
     // of a file whose examples changed or went away (#14935).
     let mut refused_gate_atoms: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
-    // One file's examples depend on no other file's, so files are read on the
-    // rayon pool; the indexed collect keeps file order. Manifests are read
-    // under the caller's committed-source overlay.
-    let token = cancellation::current_token();
-    let overlay = committed_source::current_overlay();
-    let files: Vec<_> = index.files.iter().collect();
-    let shared: &RustIndex = index;
-    let per_file: Vec<FileDoctests> = files
-        .par_iter()
-        .map(|(path, file)| {
-            cancellation::with_optional_token(token.as_ref(), || {
-                committed_source::with_overlay(overlay.clone(), || {
-                    file_doctests(shared, path, file)
-                })
-            })
-        })
-        .collect();
-    for found in per_file {
-        generated.extend(found.generated);
-        if let Some((root, atoms)) = found.refused_gate_atoms {
+    for file in per_file {
+        if let Some((root, atoms)) = file.refused_gate_atoms {
             refused_gate_atoms.entry(root).or_default().extend(atoms);
         }
+        generated.extend(file.generated);
     }
     index.refused_doctest_gate_atoms = refused_gate_atoms;
     let mut touched = std::collections::BTreeSet::new();
@@ -178,60 +243,6 @@ pub(super) fn register_doctests(index: &mut RustIndex) {
             });
         }
     }
-}
-
-/// The runnable doc examples of the file at `path`, as tests.
-fn file_doctests(index: &RustIndex, path: &Path, file: &IndexedFileFacts) -> FileDoctests {
-    let mut found = FileDoctests::default();
-    // Most files hold no fenced example; check that before the manifest.
-    if !file.data.source.contains("```") {
-        return found;
-    }
-    let Some(root) = doctested_library_root(index, path) else {
-        return found;
-    };
-    let defaults = index.member_crates.default_library_features(&root);
-    let defaults = defaults.as_ref();
-    // As for the admission below, only a document on a public production
-    // function counts: rustdoc compiles no example in a `#[cfg(test)]` module.
-    for (item_line, atoms) in gated::refused_example_gate_atoms(&file.data.source, defaults) {
-        if documents_production_function(index, path, item_line) {
-            found
-                .refused_gate_atoms
-                .get_or_insert_with(|| (root.clone(), BTreeSet::new()))
-                .1
-                .extend(atoms);
-        }
-    }
-    if file_has_inner_cfg_gate(&file.data.source, defaults) {
-        return found;
-    }
-    let examples = doc_examples(&file.data.source, defaults);
-    for example in examples {
-        if !documents_production_function(index, path, example.item_line) {
-            continue;
-        }
-        // A gate on an enclosing mod, impl or `mod name;` declaration
-        // gates the example as a gate on the item does (#12453).
-        if enclosing_gate_refuses(index, path, example.item_line, defaults) {
-            continue;
-        }
-        let source = example.synthetic_source();
-        let Ok(facts) = summarize_file_with_parser(path, &source) else {
-            continue;
-        };
-        let Some(mut test) = facts
-            .tests
-            .into_iter()
-            .find(|test| test.name == SYNTHETIC_NAME)
-        else {
-            continue;
-        };
-        test.name = display_name(path, &file.data.source, &example);
-        test.file = path.to_path_buf();
-        found.generated.push((test, Arc::from(source)));
-    }
-    found
 }
 
 /// The library root `path` composes under, through resolved `mod` edges

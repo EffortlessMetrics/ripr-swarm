@@ -63,6 +63,10 @@ struct Context<'a> {
     /// The changed comparison, evaluated with its neighbor operator
     /// (`>` as `>=`) when set.
     flip: Option<TextRange>,
+    /// #20277: also decide [`TEXT_METHODS`] on a written string parameter.
+    /// Only a caller that has checked the parameter is declared `&str` sets
+    /// it, since another type may define its own method of that name.
+    text_methods: bool,
     /// The changed comparison, evaluated as its opposite when set.
     negate: Option<TextRange>,
     /// The changed comparison, when two results are being compared. A returned
@@ -81,6 +85,10 @@ pub(super) enum Replaced<'a> {
     /// It differs at the written inputs; the text names it in a label.
     By(&'a str),
 }
+
+/// The `str` methods [`condition_value_with_text_methods`] decides.
+pub(in crate::analysis) const TEXT_METHODS: &[&str] =
+    &["starts_with", "ends_with", "contains", "is_empty"];
 
 /// What the owner returns for the stub's inputs, for the label of the
 /// `expected` fill-in.
@@ -342,6 +350,7 @@ pub(super) fn expected_value(
             .collect(),
         allow_paths,
         flip: None,
+        text_methods: false,
         negate: None,
         compares: None,
     };
@@ -505,6 +514,7 @@ fn read_siblings(
             .collect(),
         allow_paths: false,
         flip: None,
+        text_methods: false,
         negate: None,
         compares: Some(own.syntax().text_range()),
     };
@@ -534,7 +544,7 @@ fn read_siblings(
 /// A path condition's value for `inputs` (`(binding, value text)`), when
 /// the evaluator decides it: comparisons of written parameters and literals
 /// combined with `&&`, `||`, `!` and parentheses.
-pub(in crate::analysis) fn condition_value(
+pub(super) fn condition_value(
     file: &SourceFile,
     condition: &ast::Expr,
     inputs: &[(String, String)],
@@ -548,6 +558,32 @@ pub(in crate::analysis) fn condition_value(
             .collect(),
         allow_paths: false,
         flip: None,
+        text_methods: false,
+        negate: None,
+        compares: None,
+    };
+    context.condition(condition)
+}
+
+/// [`condition_value`] that also decides `starts_with`, `ends_with` and
+/// `contains` with one plain char or string literal argument, and
+/// `is_empty()`, called on a parameter fed a plain string literal. The
+/// caller must have established that each such parameter is declared `&str`.
+pub(in crate::analysis) fn condition_value_with_text_methods(
+    file: &SourceFile,
+    condition: &ast::Expr,
+    inputs: &[(String, String)],
+) -> Option<bool> {
+    let context = Context {
+        file,
+        owner: None,
+        inputs: inputs
+            .iter()
+            .map(|(name, text)| (name.clone(), text.clone(), input_value(text, file)))
+            .collect(),
+        allow_paths: false,
+        flip: None,
+        text_methods: true,
         negate: None,
         compares: None,
     };
@@ -786,6 +822,7 @@ impl Context<'_> {
                 Val::Bool(value) => Some(value),
                 _ => None,
             },
+            ast::Expr::MethodCallExpr(call) if self.text_methods => self.text_method(call),
             ast::Expr::MethodCallExpr(call) if call.name_ref()?.text() == "is_empty" => {
                 self.written_length(call).map(|length| length == 0)
             }
@@ -837,6 +874,45 @@ impl Context<'_> {
                     Val::Int(value) => Some(Val::Int(-value)),
                     _ => None,
                 }
+            }
+            _ => None,
+        }
+    }
+
+    /// #20277: a [`TEXT_METHODS`] call on a parameter fed a plain string
+    /// literal, with a plain char or string literal argument.
+    fn text_method(&self, call: &ast::MethodCallExpr) -> Option<bool> {
+        if ast::HasGenericArgs::generic_arg_list(call).is_some() {
+            return None;
+        }
+        let Val::Text(receiver) = self.param_value(&call.receiver()?)? else {
+            return None;
+        };
+        let haystack = receiver.strip_prefix('"')?.strip_suffix('"')?;
+        let method = call.name_ref()?.text().to_string();
+        let arguments: Vec<ast::Expr> = call.arg_list()?.args().collect();
+        match (method.as_str(), arguments.as_slice()) {
+            ("is_empty", []) => Some(haystack.is_empty()),
+            ("starts_with" | "ends_with" | "contains", [argument]) => {
+                let Val::Text(pattern) =
+                    literal_value(&argument.syntax().text().to_string(), argument)?
+                else {
+                    return None;
+                };
+                let needle = pattern
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .or_else(|| {
+                        pattern
+                            .strip_prefix('\'')
+                            .and_then(|rest| rest.strip_suffix('\''))
+                            .filter(|ch| ch.chars().count() == 1)
+                    })?;
+                Some(match method.as_str() {
+                    "starts_with" => haystack.starts_with(needle),
+                    "ends_with" => haystack.ends_with(needle),
+                    _ => haystack.contains(needle),
+                })
             }
             _ => None,
         }

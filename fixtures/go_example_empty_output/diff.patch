@@ -1,0 +1,8 @@
+diff --git a/policy.go b/policy.go
+--- a/policy.go
++++ b/policy.go
+@@ -1,3 +1,3 @@
+ package policy
+ 
+-func Message() string { return "ready" }
++func Message() string { return "" }
