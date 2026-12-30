@@ -56,6 +56,7 @@ pub(in super::super) fn apply_imported_marks(
             test.activation_controls.push(PythonActivationControl {
                 name: format!("imported {name} from {}", import.source_module),
                 site: DeclarationSite::Function,
+                detail: None,
             });
             break;
         }

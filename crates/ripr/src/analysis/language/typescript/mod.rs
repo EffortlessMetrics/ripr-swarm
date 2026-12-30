@@ -170,6 +170,7 @@ mod react_hook_edit;
 mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
+mod skipped_calls;
 mod spy_test_file_names;
 mod strictness_edit;
 mod tap;
@@ -298,6 +299,7 @@ mod prototype_methods_tests;
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
 mod vitest_config_selection;
+mod workspace_test_loads;
 pub(crate) use package::detect_framework_for_root;
 #[cfg(test)]
 mod ambient_declaration_tests;
@@ -363,6 +365,7 @@ mod symbol_key_clone_guard;
 mod symbol_key_clone_guard_tests;
 mod table_forms;
 mod table_loop_rows;
+mod table_row_guards;
 mod table_rows;
 mod ternary_arm_guard;
 #[cfg(test)]
@@ -382,9 +385,11 @@ mod boolean_pin_guard;
 mod boolean_projection_guard;
 #[cfg(test)]
 mod boolean_projection_guard_tests;
+mod caught_throws;
 mod close_to_guard;
 mod default_parameter_witness;
 mod implementation_tables;
+mod inert_new_lines;
 #[cfg(test)]
 mod issue16244_masker_tests;
 #[cfg(test)]
@@ -597,6 +602,9 @@ struct OwnerReachLimits<'r> {
     caller_reach: &'r caller_reach::CallerReachIndex<'r>,
     untied_build_loads: &'r build_output::UntiedBuildLoads,
     math_patched_elsewhere: bool,
+    /// The workspace's test files that may skip a test, read to name a call
+    /// that sits only in a skipped one (#20706).
+    skipping_tests: &'r skipped_calls::SkippingTests<'r>,
 }
 
 /// The per-owner line context every changed-line pass (added and deleted)
@@ -617,6 +625,7 @@ fn changed_owner_line_context<'a>(
         caller_reach,
         untied_build_loads,
         math_patched_elsewhere,
+        skipping_tests,
     } = reach_limits;
     let mut context = owner_line_context(
         owner,
@@ -659,6 +668,15 @@ fn changed_owner_line_context<'a>(
     }
     context.untied_build_output =
         untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
+    if context.related_candidates.is_empty() {
+        context.skipped_call = skipped_calls::skipped_call_of(
+            owner,
+            skipping_tests,
+            reexport_index,
+            module_graph.alias_map,
+            Some(workspace_root),
+        );
+    }
     // #17574: a mock of a module off the owner's path does not limit it.
     context.mock_paths = offpath_mocks::retain_owner_path_mocks(
         owner,
@@ -1066,6 +1084,7 @@ impl TypeScriptAdapter {
             workspace_read_budget,
         );
         let source_cache = workspace_read.sources;
+        let workspace_test_loads = workspace_test_loads::WorkspaceTestLoads::build(&source_cache);
         let consumed_sources = workspace_read.consumed;
         // #17556: a file named like a test (`src/scripts/test.js`) that a
         // readable Jest config excludes is production code, so its edits are
@@ -1502,9 +1521,15 @@ impl TypeScriptAdapter {
                         .any(|import| import.source == "vitest")
                 });
                 let unselected = if loads_node_test {
-                    node_test_selection.unselected(&options.root, relative, &source_cache)
+                    node_test_selection.unselected(&options.root, relative, &workspace_test_loads)
                 } else if loads_vitest {
-                    vitest_config_selection.unselected(&options.root, relative, &source_cache, true)
+                    vitest_config_selection.unselected(
+                        &options.root,
+                        relative,
+                        &source_cache,
+                        true,
+                        &workspace_test_loads,
+                    )
                 } else if !tests.is_empty()
                     && tests.iter().all(|test| {
                         test.imports_in_file.iter().all(|import| {
@@ -1519,6 +1544,7 @@ impl TypeScriptAdapter {
                         relative,
                         &source_cache,
                         false,
+                        &workspace_test_loads,
                     )
                 } else {
                     None
@@ -1702,22 +1728,23 @@ impl TypeScriptAdapter {
         // #18359: a test that loads modules by a computed path may reach any
         // module under its directory, so an owner one of them imports reads
         // unknown instead of `no_static_path`. Sorted for a stable report.
-        let computed_load_reach = {
-            let mut sources: Vec<(&PathBuf, &str)> = source_cache
-                .iter()
-                .map(|(file, source)| (file, source.as_str()))
-                .collect();
-            sources.sort_by(|left, right| left.0.cmp(right.0));
-            computed_module_loads::ComputedLoadReach::build(
-                sources
-                    .iter()
-                    .copied()
-                    .filter(|(file, _)| is_test_file(file)),
-                // Fixture modules under a `test/` directory count as test
-                // files by path; a loader reaches them all the same.
-                sources.iter().copied(),
-            )
-        };
+        let mut sources: Vec<(&PathBuf, &str)> = source_cache
+            .iter()
+            .map(|(file, source)| (file, source.as_str()))
+            .collect();
+        sources.sort_by(|left, right| left.0.cmp(right.0));
+        let test_sources: Vec<(&PathBuf, &str)> = sources
+            .iter()
+            .copied()
+            .filter(|(file, _)| is_test_file(file))
+            .collect();
+        let computed_load_reach = computed_module_loads::ComputedLoadReach::build(
+            test_sources.iter().copied(),
+            // Fixture modules under a `test/` directory count as test
+            // files by path; a loader reaches them all the same.
+            sources.iter().copied(),
+        );
+        let skipping_tests = skipped_calls::SkippingTests::new(test_sources);
         // #21707: tests of build output ripr could not tie to its source.
         let untied_build_loads = {
             let by_module: std::collections::HashMap<String, (&Path, &str)> = source_cache
@@ -2154,6 +2181,43 @@ impl TypeScriptAdapter {
                     .get(&changed_norm)
                     .map(|source| source.as_str()),
             );
+            // #21212: added lines that replaced nothing and do nothing by
+            // themselves would repeat the finding of the line they belong to.
+            let inert_lines = source_by_normalized
+                .get(&changed_norm)
+                .map(|source| {
+                    let on_disk: Vec<&str> = source.lines().collect();
+                    // Code that the diff only moved or re-indented is old: the
+                    // line that opens a block around it is the change.
+                    let removed: std::collections::BTreeSet<&str> = changed
+                        .removed_lines
+                        .iter()
+                        .map(|removed| removed.text.trim())
+                        .filter(|text| text.contains(char::is_alphanumeric))
+                        .collect();
+                    let new_lines = changed
+                        .added_lines
+                        .iter()
+                        .filter(|added| !counterparts.contains_key(&added.line))
+                        .filter(|added| !removed.contains(added.text.trim()))
+                        // A diff that does not match the file reads no line.
+                        .filter(|added| {
+                            added
+                                .line
+                                .checked_sub(1)
+                                .and_then(|index| on_disk.get(index))
+                                .is_some_and(|text| text.trim() == added.text.trim())
+                        })
+                        .map(|added| added.line)
+                        .collect();
+                    inert_new_lines::inert_new_lines(
+                        &changed.path,
+                        source,
+                        new_lines,
+                        file_has_decorators,
+                    )
+                })
+                .unwrap_or_default();
             // #18988 evaluates one owner before and after its guard changes.
             // Other owners may change independently, but no insertion,
             // deletion or ambiguous pairing may move the owner's lines.
@@ -2281,7 +2345,9 @@ impl TypeScriptAdapter {
                 if !is_probe_candidate(added.line, commented_header.unwrap_or(&added.text)) {
                     continue;
                 }
-                if wrapped_header_lines.contains(&added.line) || renamed_lines.contains(&added.line)
+                if wrapped_header_lines.contains(&added.line)
+                    || inert_lines.contains(&added.line)
+                    || renamed_lines.contains(&added.line)
                 {
                     continue;
                 }
@@ -2425,6 +2491,7 @@ impl TypeScriptAdapter {
                                     caller_reach: &caller_reach,
                                     untied_build_loads: &untied_build_loads,
                                     math_patched_elsewhere,
+                                    skipping_tests: &skipping_tests,
                                 },
                                 &module_graph,
                             );
@@ -2848,6 +2915,7 @@ impl TypeScriptAdapter {
                                 caller_reach: &caller_reach,
                                 untied_build_loads: &untied_build_loads,
                                 math_patched_elsewhere,
+                                skipping_tests: &skipping_tests,
                             },
                             &module_graph,
                         );
