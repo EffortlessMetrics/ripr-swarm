@@ -1,0 +1,31 @@
+# Registers the wider pure forwarder rows (another file, other names, a stored result) (#21491) under RIPR-SPEC-0260.
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_forwarder_in_another_file_supplies_the_boundary_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_function_that_may_not_run_the_owner_as_called_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_test_that_may_run_a_stand_in_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_forwarder_in_another_file_enters_a_changed_arm",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_forwarder_may_name_and_pass_its_parameters_its_own_way",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_forwarder_that_swaps_the_parameters_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_stored_result_counts_when_an_exact_check_reads_it",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_stored_result_nothing_pins_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_patched_function_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_call_nothing_pins_enters_no_changed_arm",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::forwarded_calls_that_tell_no_difference_leave_the_gap",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_forwarder_its_own_file_rebinds_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_plain_forwarder_keeps_its_credit_beside_a_module_import",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_store_anywhere_in_the_test_file_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::an_unread_direct_test_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::an_expected_name_bound_again_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::an_expected_list_changed_in_place_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_keyword_that_is_no_parameter_of_the_owner_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_fixture_that_stores_in_another_form_supplies_no_input",
+  "crates/ripr/src/analysis/language/python/cross_module_forwarder_tests.rs::a_plain_forwarder_keeps_its_own_verdict",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/forwarder_rows.rs",
+  "crates/ripr/src/analysis/language/python/caller_rows.rs",
+  "crates/ripr/src/analysis/language/python/term_activation.rs",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers.rs",
+]

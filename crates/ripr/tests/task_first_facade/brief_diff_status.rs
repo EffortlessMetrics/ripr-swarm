@@ -299,7 +299,7 @@ fn brief_empty_and_ordinary_patches_keep_successful_selection() -> Result<(), St
         .as_str()
         .ok_or("a brief that names a seam states the value basis")?;
     assert!(
-        !fallback_basis.contains("changed code, so assert what it does now"),
+        !fallback_basis.contains("changed code: assert what the change is meant to do"),
         "a fallback value is not changed code: {fallback_basis}"
     );
     assert!(
@@ -326,7 +326,7 @@ fn brief_empty_and_ordinary_patches_keep_successful_selection() -> Result<(), St
         .as_str()
         .ok_or("a brief that names a seam states the value basis")?;
     assert!(
-        direct_basis.contains("changed code, so assert what it does now"),
+        direct_basis.contains("changed code: assert what the change is meant to do"),
         "a value a changed line reaches is changed code: {direct_basis}"
     );
     assert!(

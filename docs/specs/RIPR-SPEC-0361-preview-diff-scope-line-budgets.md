@@ -160,7 +160,7 @@ explainable refusal to repair from.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/pipeline.rs` tests: the
+- `crates/ripr/src/analysis/pipeline/tests.rs` tests: the
   `diff_changed_{python,typescript}_line_limit_*` env-parsing tests,
   `preview_line_limits_resolve_forced_env_without_process_mutation`,
   `changed_{python,typescript}_line_count_*` counting and admission tests,
@@ -174,13 +174,13 @@ explainable refusal to repair from.
   `lowered_python_limit_leaves_an_over_limit_py_out_beside_rust`,
   `lowered_python_limit_leaves_a_rust_only_diff_at_full_scope`,
   `raised_typescript_limit_never_runs_over_limit_files_as_full_scope`.
-- `crates/ripr/src/analysis/language/rust/mod.rs` tests:
+- `crates/ripr/src/analysis/language/rust/tests.rs` tests:
   `changed_rust_line_guard_measures_the_selected_partition`,
   `each_file_is_judged_against_its_own_language_limit`,
   `a_lowered_limit_only_clamps_diffs_that_contain_its_language`,
   `following_over_limit_advice_analyzes_the_whole_diff`,
   `partial_budgets_read_only_enabled_language_limits`.
-- `crates/ripr/src/output/limited_check.rs` tests:
+- `crates/ripr/src/output/limited_check/tests.rs` tests:
   `python_budget_refusal_names_python_diff_scope_budget`,
   `typescript_budget_refusal_names_typescript_diff_scope_budget`,
   `rust_budget_refusals_keep_the_rust_basis`.

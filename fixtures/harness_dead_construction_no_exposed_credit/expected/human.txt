@@ -3,34 +3,10 @@ mode: fast
 root: fixtures/harness_dead_construction_no_exposed_credit/input
 config: <cwd>/fixtures/harness_dead_construction_no_exposed_credit/input/ripr.toml
 
-Summary: 3 changed behaviors checked on 2 candidate lines: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 3 no test path. 3 found, 0 suppressed by your settings
+Summary: 3 changed behaviors checked on 2 candidate lines: 3 no test path
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
-
-Start here:
-  State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below and the existing tests before adding a test
-  File: ./src/lib.rs:3
-  Static exposure: no path (severity: warning, confidence 0.48)
-  Why no path: no related test was found that reaches this change
-  Gap ID (for scripts): gap:rust:src/lib.rs:parse_limit:call_deletion:call_deletion:raw.parse_.unwrap_or_1
-  Changed behavior: raw.parse().unwrap_or(1)
-  Next step: ripr found no static test path to this change — this is not a coverage assessment. A
-    test may already exercise it through macros, helper-call chains, or integration tests that
-    ripr's static model does not yet trace. If none does, add a co-located test that reaches and
-    observes the changed behavior so an assertion can notice if it is wrong
-  Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach no: No static test path found for the changed owner
-    - infection unknown: No reachable tests were found, so infection cannot be established
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/harness_dead_construction_no_exposed_credit/input --diff <cwd>/fixtures/harness_dead_construction_no_exposed_credit/diff.patch --mode fast probe:src_lib.rs:call_deletion:289dd551
-  ripr context --root <cwd>/fixtures/harness_dead_construction_no_exposed_credit/input --diff <cwd>/fixtures/harness_dead_construction_no_exposed_credit/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:289dd551
-  no repair start offered: ripr found 3 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+  Counts: 1 changed file, 4 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -44,14 +20,35 @@ Next: drill into the top finding:
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
+Start here:
+  State: a possible test gap (no test path found)
+  Next step: ripr found no static test path to this change — this is not a coverage assessment. A
+    test may already exercise it through macros, helper-call chains, or integration tests that
+    ripr's static model does not yet trace. If none does, add a co-located test that reaches and
+    observes the changed behavior so an assertion can notice if it is wrong
+  File: ./src/lib.rs:3
+  Static exposure: no path (severity: warning, confidence 0.48)
+  Why no path: no related test was found that reaches this change
+  Gap ID (for scripts): gap:rust:src/lib.rs:parse_limit:call_deletion:call_deletion:raw.parse_.unwrap_or_1
+  Changed behavior: raw.parse().unwrap_or(1)
+  Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
+    - reach no: No static test path found for the changed owner
+    - infection unknown: No reachable tests were found, so infection cannot be established
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/harness_dead_construction_no_exposed_credit/input --diff <cwd>/fixtures/harness_dead_construction_no_exposed_credit/diff.patch --mode fast probe:src_lib.rs:call_deletion:289dd551
+  ripr context --root <cwd>/fixtures/harness_dead_construction_no_exposed_credit/input --diff <cwd>/fixtures/harness_dead_construction_no_exposed_credit/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:289dd551
+  no repair start offered: ripr found 3 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+
 Hidden:
   2 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:8 (no path); kind: call_deletion; reason: No relevant oracle was detected
-    - ./src/lib.rs:8 (no path); kind: predicate; reason: No detected boundary input for the changed predicate
+    - ./src/lib.rs:8 (no path)
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Hidden classes:
     no path = no test path was found
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  More: rerun with --format human-full (full evidence) or --format json (machine data)
 
 Note: ripr found no static test path for any of the 3 changed expression(s) in this diff. Scope
   analyzed: 1 changed Rust file(s), 3 changed expression(s), and 0 statically linked related

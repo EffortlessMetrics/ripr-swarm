@@ -1068,6 +1068,43 @@ fn recording_git(bin: &Path) -> TestResult {
     )
 }
 
+/// A checkout made with `actions/checkout` `path:` is not the workspace, so
+/// both steps that touch the repository run in the `working-directory` input
+/// (#20398). The tests here run the blocks inside the clone, which is where
+/// the input puts them; the step keys themselves are pinned as text.
+#[test]
+fn the_repository_steps_run_in_the_working_directory_input() -> TestResult {
+    assert!(
+        ACTION.contains(
+            "  working-directory:\n    description: >-\n      Directory of the repository to check"
+        ),
+        "the input is declared"
+    );
+    for header in [
+        "    - name: Pick the ripr check base\n      id: base\n      if: inputs.install-only != 'true' || inputs.fetch-base == 'true'\n      shell: bash\n",
+        "    - name: Run ripr check\n      id: check\n      if: inputs.install-only != 'true'\n      shell: bash\n",
+    ] {
+        let start = ACTION.find(header).ok_or("step header")?;
+        let rest = &ACTION[start + header.len()..];
+        let run = rest.find("      run: |").ok_or("run block")?;
+        assert!(
+            rest[..run].contains("      working-directory: ${{ inputs.working-directory }}\n"),
+            "{header}"
+        );
+    }
+    let input = ACTION
+        .find("  working-directory:\n")
+        .map(|start| &ACTION[start..])
+        .ok_or("input")?;
+    let end = input.find("\n\n").ok_or("input end")?;
+    assert!(
+        input[..end].ends_with("    required: false\n    default: '.'"),
+        "the default is the workspace: {}",
+        &input[..end]
+    );
+    Ok(())
+}
+
 /// The base step alone, as `install-only` with `fetch-base` runs it.
 fn fetch_base_step(work: &Path, bin: &Path, env: &[(&str, &str)]) -> TestResult<Run> {
     let mut step_env = vec![
@@ -1326,8 +1363,7 @@ fn fetch_base_fetches_the_default_branch_on_a_manual_run() -> TestResult {
         run.text()
     );
 
-    // Alternate: without `fetch-base` the Action's own check has nothing to
-    // compare there, and the step fetches nothing, as before.
+    // Alternate: the Action's own check names the same base (#20395).
     let plain_root = scratch("fetch-base-manual-off")?;
     let plain_bin = tool_dir(&plain_root)?;
     let plain = one_commit_checkout(&plain_root, "main")?;
@@ -1339,8 +1375,9 @@ fn fetch_base_fetches_the_default_branch_on_a_manual_run() -> TestResult {
     )?;
     assert!(run.ok(), "{}", run.text());
     assert!(
-        !git_succeeds(&plain, &["rev-parse", "--verify", "--quiet", "origin/main"])?,
-        "the default route must not start fetching the default branch"
+        git_succeeds(&plain, &["merge-base", "HEAD", "origin/main"])?,
+        "{}",
+        run.text()
     );
     Ok(())
 }
@@ -1461,6 +1498,37 @@ fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
         "report file {report}"
     );
     assert!(!run.text().contains("::error"), "{}", run.text());
+    Ok(())
+}
+
+/// A report or a refusal quotes source text. A line of backticks in it does
+/// not close the summary's text block, so what follows never renders.
+#[test]
+fn quoted_text_cannot_close_the_summary_block() -> TestResult {
+    let root = scratch("summary-fence")?;
+    let bin = tool_dir(&root)?;
+    let work = single_branch_clone(&root)?;
+    for (stream, exit) in [("1", "0"), ("2", "2")] {
+        stand_in(
+            &bin,
+            "ripr",
+            &format!(
+                "printf 'one\\n````\\n  `````` \\n![x](https://example.com)\\n' >&{stream}\nexit {exit}"
+            ),
+        )?;
+        let (_run, summary, _output) = check_with_files(&work, &bin)?;
+        let block = summary
+            .rsplit("````text\n")
+            .next()
+            .and_then(|rest| rest.split_once("\n````\n"))
+            .map(|(block, _)| block)
+            .ok_or_else(|| format!("no text block:\n{summary}"))?;
+        assert_eq!(
+            block, "one\n    ````\n      `````` \n![x](https://example.com)",
+            "{summary}"
+        );
+        fs::remove_file(work.join("step-summary.md"))?;
+    }
     Ok(())
 }
 
@@ -1899,9 +1967,14 @@ fn a_push_to_another_branch_compares_with_the_fetched_default_branch() -> TestRe
 
 /// A `--depth 1` clone of `main` after a push of two commits.
 fn shallow_default_clone(root: &Path) -> TestResult<PathBuf> {
+    shallow_clone_of_default(root, "main")
+}
+
+/// The same, for a repository whose default branch is `branch`.
+fn shallow_clone_of_default(root: &Path, branch: &str) -> TestResult<PathBuf> {
     let origin = root.join("origin");
     fs::create_dir_all(&origin)?;
-    git(&origin, &["init", "-q", "-b", "main"])?;
+    git(&origin, &["init", "-q", "-b", branch])?;
     for n in 0..4 {
         fs::write(origin.join("a.txt"), format!("main {n}"))?;
         git(&origin, &["add", "."])?;
@@ -1918,7 +1991,7 @@ fn shallow_default_clone(root: &Path) -> TestResult<PathBuf> {
             "1",
             "--single-branch",
             "--branch",
-            "main",
+            branch,
             &url,
             work.to_str().ok_or("path")?,
         ],
@@ -1962,13 +2035,20 @@ fn a_push_to_the_default_branch_compares_with_the_commit_before_the_push() -> Te
     Ok(())
 }
 
+/// A force push can leave `before` naming a commit the remote no longer
+/// has. No fetch brings it back, so the step compares with the default
+/// branch itself and says so, instead of failing with fetch advice (#20404).
 #[test]
-fn a_first_push_to_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
-    let root = scratch("push-first")?;
+fn a_push_whose_before_commit_is_gone_compares_with_the_default_branch() -> TestResult {
+    let root = scratch("push-before-gone")?;
     let bin = tool_dir(&root)?;
     stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
     let work = shallow_default_clone(&root)?;
-    let zero = "0".repeat(40);
+    let before = "1111111111111111111111111111111111111111";
+    assert!(
+        !git_succeeds(&work, &["cat-file", "-e", &format!("{before}^{{commit}}")])?,
+        "fixture must not hold the commit before the push"
+    );
     let run = check_event(
         &work,
         &bin,
@@ -1977,13 +2057,73 @@ fn a_first_push_to_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
             ("GITHUB_EVENT_NAME", "push"),
             ("GITHUB_REF", "refs/heads/main"),
             ("RIPR_DEFAULT_BRANCH", "main"),
-            ("RIPR_EVENT_BEFORE", &zero),
+            ("RIPR_EVENT_BEFORE", before),
         ],
     )?;
     assert!(run.ok(), "{}", run.text());
+    assert!(
+        run.text().contains(
+            "::warning::could not fetch the commit before this push; the remote no longer has \
+             it (a force push removes it), so this run compares with origin/main and has \
+             nothing to check"
+        ),
+        "{}",
+        run.text()
+    );
     assert_eq!(
         recorded_argv(&work)?,
-        "check --root . --mode draft --format human"
+        "check --root . --mode draft --format human --base origin/main"
+    );
+    Ok(())
+}
+
+/// Control for #20404: a fetch that fails for any other reason (here an
+/// unreachable remote) must not turn into an empty comparison. The step
+/// keeps the commit as the base, so ripr reports the missing base.
+#[test]
+fn a_push_whose_before_commit_cannot_be_reached_keeps_it_as_the_base() -> TestResult {
+    let root = scratch("push-before-unreachable")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let work = shallow_default_clone(&root)?;
+    let before = origin_rev(&root, "main~2")?;
+    assert!(
+        !git_succeeds(&work, &["cat-file", "-e", &format!("{before}^{{commit}}")])?,
+        "fixture must start without the commit before the push"
+    );
+    let nowhere = root.join("no-such-remote");
+    git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            nowhere.to_str().ok_or("path")?,
+        ],
+    )?;
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", &before),
+        ],
+    )?;
+    assert!(
+        run.text().contains(
+            "::warning::could not fetch the commit before this push; ripr will report the \
+             missing base"
+        ),
+        "{}",
+        run.text()
+    );
+    assert!(!run.text().contains("nothing to check"), "{}", run.text());
+    assert_eq!(
+        recorded_argv(&work)?,
+        format!("check --root . --mode draft --format human --base {before}")
     );
     Ok(())
 }
@@ -2161,33 +2301,152 @@ fn a_merge_group_base_is_ignored_outside_a_merge_queue_run() -> TestResult {
 }
 
 #[test]
-fn a_run_with_no_push_on_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
-    // A manual or scheduled run on the default branch has no earlier commit
-    // to compare with; a stray `before` value must not become the base.
-    for event in ["workflow_dispatch", "schedule"] {
-        let root = scratch(&format!("default-{event}"))?;
+fn a_run_with_no_push_on_the_default_branch_compares_with_it_by_name() -> TestResult {
+    // #20395: with no earlier commit the base was left to ripr, which knows
+    // only `main` and `master`, so a `trunk` repository failed with exit 2.
+    // A stray `before` value must not become the base.
+    let zero = "0".repeat(40);
+    for branch in ["main", "trunk", "develop"] {
+        for event in ["workflow_dispatch", "schedule", "push"] {
+            let label = format!("{branch}-{event}");
+            let root = scratch(&label)?;
+            let bin = tool_dir(&root)?;
+            stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+            let work = shallow_clone_of_default(&root, branch)?;
+            let stray = origin_rev(&root, &format!("{branch}~2"))?;
+            let before = if event == "push" { &zero } else { &stray };
+            let git_ref = format!("refs/heads/{branch}");
+            let run = check_event(
+                &work,
+                &bin,
+                "",
+                &[
+                    ("GITHUB_EVENT_NAME", event),
+                    ("GITHUB_REF", &git_ref),
+                    ("RIPR_DEFAULT_BRANCH", branch),
+                    ("RIPR_EVENT_BEFORE", before),
+                ],
+            )?;
+            assert!(run.ok(), "{label}: {}", run.text());
+            assert_eq!(
+                recorded_argv(&work)?,
+                format!("check --root . --mode draft --format human --base origin/{branch}"),
+                "{label}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stale_main_beside_the_default_branch_is_not_the_base() -> TestResult {
+    // #20395: with full history, ripr's own detection picked a `main` left
+    // behind `trunk` and reported the commits between them.
+    let root = scratch("stale-main")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let origin = root.join("origin");
+    fs::create_dir_all(&origin)?;
+    git(&origin, &["init", "-q", "-b", "trunk"])?;
+    for n in 0..3 {
+        fs::write(origin.join("a.txt"), format!("trunk {n}"))?;
+        git(&origin, &["add", "."])?;
+        git(&origin, &["commit", "-qm", "trunk"])?;
+    }
+    git(&origin, &["branch", "main", "HEAD~2"])?;
+    let work = root.join("work");
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            origin.to_str().ok_or("path")?,
+            work.to_str().ok_or("path")?,
+        ],
+    )?;
+    assert!(
+        git_succeeds(&work, &["rev-parse", "--verify", "--quiet", "origin/main"])?,
+        "fixture must hold the stale branch"
+    );
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "schedule"),
+            ("GITHUB_REF", "refs/heads/trunk"),
+            ("RIPR_DEFAULT_BRANCH", "trunk"),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert_eq!(
+        recorded_argv(&work)?,
+        "check --root . --mode draft --format human --base origin/trunk"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_configured_base_ref_is_left_to_ripr_on_the_default_branch() -> TestResult {
+    // `analysis.base_ref` is the repository's own choice (#17771); passing
+    // `--base` would replace it. A commented-out key chooses nothing.
+    for (label, config, expected) in [
+        (
+            "table",
+            "[analysis]\nbase_ref = \"v1\"\n",
+            "check --root . --mode draft --format human",
+        ),
+        (
+            "dotted",
+            "analysis.base_ref = \"v1\"\n",
+            "check --root . --mode draft --format human",
+        ),
+        (
+            "commented",
+            "[analysis]\n# base_ref = \"v1\"\n",
+            "check --root . --mode draft --format human --base origin/trunk",
+        ),
+    ] {
+        let root = scratch(&format!("base-ref-{label}"))?;
         let bin = tool_dir(&root)?;
         stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
-        let work = shallow_default_clone(&root)?;
-        let before = origin_rev(&root, "main~2")?;
+        let work = shallow_clone_of_default(&root, "trunk")?;
+        fs::write(work.join("ripr.toml"), config)?;
         let run = check_event(
             &work,
             &bin,
             "",
             &[
-                ("GITHUB_EVENT_NAME", event),
-                ("GITHUB_REF", "refs/heads/main"),
-                ("RIPR_DEFAULT_BRANCH", "main"),
-                ("RIPR_EVENT_BEFORE", &before),
+                ("GITHUB_EVENT_NAME", "schedule"),
+                ("GITHUB_REF", "refs/heads/trunk"),
+                ("RIPR_DEFAULT_BRANCH", "trunk"),
             ],
         )?;
-        assert!(run.ok(), "{event}: {}", run.text());
-        assert_eq!(
-            recorded_argv(&work)?,
-            "check --root . --mode draft --format human",
-            "{event}"
-        );
+        assert!(run.ok(), "{label}: {}", run.text());
+        assert_eq!(recorded_argv(&work)?, expected, "{label}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_full_branch_ref_base_is_fetched_as_its_remote_branch() -> TestResult {
+    // #20408: `refs/heads/main` was fetched as `refs/heads/refs/heads/main`.
+    let root = scratch("full-ref-base")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let work = shallow_clone(&root)?;
+    let run = check_event(&work, &bin, "refs/heads/main", &[])?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(!run.text().contains("::warning::"), "{}", run.text());
+    assert!(
+        git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
+        "{}",
+        run.text()
+    );
+    assert_eq!(
+        recorded_argv(&work)?,
+        "check --root . --mode draft --format human --base origin/main"
+    );
     Ok(())
 }
 

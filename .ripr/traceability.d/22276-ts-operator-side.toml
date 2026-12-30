@@ -1,0 +1,9 @@
+# Registers the operator-only comparison edit (#22276) under RIPR-SPEC-0027.
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_operator_side.rs::a_test_is_credited_only_where_the_two_operators_differ",
+  "crates/ripr/tests/typescript_operator_side.rs::an_input_that_changes_no_result_earns_nothing_and_is_not_offered",
+  "crates/ripr/tests/typescript_operator_side.rs::an_input_that_passes_an_earlier_guard_is_credited",
+  "crates/ripr/tests/typescript_operator_side.rs::a_call_with_several_arguments_is_judged_as_written",
+]

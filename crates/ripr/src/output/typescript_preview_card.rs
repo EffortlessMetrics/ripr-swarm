@@ -314,10 +314,19 @@ fn suggested_assertion_shape(
     static_limits: &[String],
     jest_matcher_form: bool,
 ) -> String {
-    if evidence_value(finding, "actionability_category: ") == Some("private_member_reach_unknown") {
-        return evidence_value(finding, "repair_route: ")
-            .unwrap_or("Establish private-member reach before choosing an assertion shape.")
-            .to_string();
+    match evidence_value(finding, "actionability_category: ") {
+        Some("private_member_reach_unknown") => {
+            return evidence_value(finding, "repair_route: ")
+                .unwrap_or("Establish private-member reach before choosing an assertion shape.")
+                .to_string();
+        }
+        // #16962: no test was read, so no assertion shape is chosen either.
+        Some("unrecognized_test_runner") => {
+            return evidence_value(finding, "repair_route: ")
+                .unwrap_or("Inspect the suite's tests by hand before choosing an assertion shape.")
+                .to_string();
+        }
+        _ => {}
     }
     if !static_limits.is_empty() {
         return "Resolve the named static limitation before selecting an assertion shape."
@@ -328,9 +337,18 @@ fn suggested_assertion_shape(
         return format!("{reason} Add a test input that exercises the changed behavior.");
     }
 
-    if finding.recommended_next_step.as_deref() == Some(crate::domain::TERNARY_COMPARISON_NEXT_STEP)
-    {
-        return crate::domain::TERNARY_COMPARISON_NEXT_STEP.to_string();
+    if let Some(step) = finding.recommended_next_step.as_deref().filter(|step| {
+        if *step == crate::domain::RETURNED_CLAUSE_NEXT_STEP {
+            return true;
+        }
+        matches!(
+            *step,
+            crate::domain::TERNARY_COMPARISON_NEXT_STEP
+                | crate::domain::RETURNED_LITERAL_NEXT_STEP
+                | crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP
+        )
+    }) {
+        return step.to_string();
     }
 
     // A strong snapshot or exact-value check already exists, so asking for
@@ -348,7 +366,7 @@ fn suggested_assertion_shape(
             Some(OracleKind::Snapshot | OracleKind::ExactValue)
         )
     {
-        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it."
+        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Check by hand whether that test already notices this change; only if it does not, exercise the changed branch with an input that flips it."
             .to_string();
     }
 
@@ -435,12 +453,10 @@ fn suggested_assertion_shape(
 /// (`typescript_package_root`, #5439), reused as-is. `None` for a root-level
 /// package (`.`), so root-level output stays unchanged. A root that is not a
 /// plain relative path is never rooted: it yields `None`, not a `cd` outside
-/// the selected root. The rooted `(cd -- <dir> && ...)` form is POSIX shell
-/// syntax, so Windows keeps the root-relative route, as nested Python does.
+/// the selected root. The directory is the same on every host: the producer's
+/// command is package-relative on Windows too, so dropping it there left a
+/// command that names a missing file from the selected root (#20838).
 pub(crate) fn typescript_nested_verify_cwd(finding: &Finding) -> Option<String> {
-    if cfg!(windows) {
-        return None;
-    }
     let dir = evidence_value(finding, "typescript_package_root: ")?;
     let path = std::path::Path::new(dir);
     let plain = path
@@ -477,14 +493,52 @@ fn evidence_static_limit_names(finding: &Finding) -> Vec<&str> {
         .collect()
 }
 
+/// Grips read from registered cross-language edge evidence, or `None` when
+/// the finding carries no such row. A finding can arrive from JSON, so this
+/// reading is the same in every build.
+fn registered_edge_grips(
+    finding: &Finding,
+    actionability: &PreviewActionability,
+    placements: &[&str],
+) -> Option<Vec<TypeScriptBunCrossLanguageGrip>> {
+    let edges = crate::analysis::language::registered_edge_evidence_values(finding);
+    if edges.is_empty() {
+        return None;
+    }
+    let grips = edges
+        .iter()
+        .filter_map(|edge| {
+            let suggested_test_file =
+                super::bun_cross_language_registered_edge::suggested_test_file_for_registered_edge(
+                    edge,
+                );
+            let placement = suggested_test_file.as_deref().and_then(|suggested| {
+                placements.iter().copied().find(|candidate| {
+                    keyed_value(candidate, "suggested_test_file").as_deref() == Some(suggested)
+                })
+            });
+            super::bun_cross_language_registered_edge::bun_cross_language_grip_from_registered_edge(
+                edge,
+                actionability,
+                placement,
+            )
+        })
+        .collect();
+    Some(grips)
+}
+
 fn bun_cross_language_grips(
     finding: &Finding,
     actionability: &PreviewActionability,
 ) -> Vec<TypeScriptBunCrossLanguageGrip> {
+    let placements = evidence_values(finding, "typescript_bun_ub_test_placement: ");
+    if let Some(grips) = registered_edge_grips(finding, actionability, &placements) {
+        return grips;
+    }
+
     let hints = evidence_values(finding, "typescript_bun_ub_bridge_hint: ");
     let verdicts = evidence_values(finding, "typescript_bun_ub_bridge_verdict: ");
     let grips = evidence_values(finding, "typescript_bun_ub_cross_language_grip: ");
-    let placements = evidence_values(finding, "typescript_bun_ub_test_placement: ");
     if hints.len() != verdicts.len() || hints.len() != grips.len() {
         return Vec::new();
     }
@@ -873,6 +927,10 @@ fn raw_ref_json(raw_ref: &PreviewRawEvidenceRef) -> Value {
         "leg": raw_ref.leg.as_deref(),
         "sample": raw_ref.sample.as_deref(),
     })
+}
+
+pub(crate) fn bun_test_placement_from_evidence(input: &str) -> Option<TypeScriptBunTestPlacement> {
+    bun_test_placement(input)
 }
 
 fn bun_test_placement(input: &str) -> Option<TypeScriptBunTestPlacement> {

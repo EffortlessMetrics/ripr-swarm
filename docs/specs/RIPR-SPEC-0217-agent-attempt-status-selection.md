@@ -311,12 +311,12 @@ store.
 
 ## Test Mapping
 
-- `crates/ripr/src/app/agent_status.rs::tests::agent_attempt_status_selects_and_resumes_an_awaiting_attempt`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_attempt_status_types_a_missing_attempt_instead_of_erroring`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_attempt_status_uses_only_the_selected_store`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_attempt_status_never_claims_resumable_past_a_moved_head`
-- `crates/ripr/src/app/agent_status.rs::tests::agent_attempt_status_renders_byte_stable_across_repeated_reads`
-- `crates/ripr/src/cli/agent.rs::tests::agent_status_parses_exact_attempt_selection_and_rejects_empty`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_attempt_status_selects_and_resumes_an_awaiting_attempt`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_attempt_status_types_a_missing_attempt_instead_of_erroring`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_attempt_status_uses_only_the_selected_store`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_attempt_status_never_claims_resumable_past_a_moved_head`
+- `crates/ripr/src/app/agent_status/tests.rs::agent_attempt_status_renders_byte_stable_across_repeated_reads`
+- `crates/ripr/src/cli/agent/tests.rs::agent_status_parses_exact_attempt_selection_and_rejects_empty`
 - `crates/ripr/tests/cli_smoke.rs::agent_status_attempt_resumes_and_finishes_one_attempt_across_fresh_processes`
 - `crates/ripr/tests/cli_smoke.rs::agent_status_attempt_reports_historical_after_head_moves`
 - `crates/ripr/tests/cli_smoke.rs::agent_status_attempt_keeps_same_seam_attempts_distinct_by_id`
@@ -335,21 +335,21 @@ store.
 - `crates/ripr/tests/repair_infer_base.rs::refusal_on_the_default_branch_says_nothing_differs_from_the_base`
 - `crates/ripr/tests/repair_infer_base.rs::an_explicit_base_wins_over_inference`
 - `crates/ripr/tests/repair_infer_base.rs::repair_base_is_refused_with_an_item`
-- `crates/ripr/src/cli/commands/task_first.rs::tests::repair_base_is_optional_and_never_combines_with_an_item`
-- `crates/ripr/src/app/task_first.rs::unscoped_note_tests::unreadable_diff_says_no_base_could_be_found`
-- `crates/ripr/src/app/task_first.rs::unscoped_note_tests::empty_diff_says_nothing_differs_from_the_base`
-- `crates/ripr/src/app/task_first.rs::unscoped_note_tests::a_readable_nonempty_diff_adds_no_note`
+- `crates/ripr/src/cli/commands/task_first_tests.rs::repair_base_is_optional_and_never_combines_with_an_item`
+- `crates/ripr/src/app/task_first/unscoped_note_tests.rs::unreadable_diff_says_no_base_could_be_found`
+- `crates/ripr/src/app/task_first/unscoped_note_tests.rs::empty_diff_says_nothing_differs_from_the_base`
+- `crates/ripr/src/app/task_first/unscoped_note_tests.rs::a_readable_nonempty_diff_adds_no_note`
 - `crates/ripr/tests/repair_infer_base.rs::an_explicit_base_narrows_a_selection_to_the_changed_spot`
 - `crates/ripr/tests/repair_infer_base.rs::an_explicit_base_reads_the_dirty_working_tree_too`
 - `crates/ripr/tests/repair_infer_base.rs::zero_seam_refusal_leads_with_the_unscoped_note`
 - `crates/ripr/tests/repair_infer_base.rs::an_explicit_base_reaches_the_non_rust_guidance`
-- `crates/ripr/src/app/task_first.rs::unscoped_note_tests::an_explicit_base_is_named_when_its_diff_cannot_be_read`
+- `crates/ripr/src/app/task_first/unscoped_note_tests.rs::an_explicit_base_is_named_when_its_diff_cannot_be_read`
 - `crates/ripr/tests/repair_infer_base.rs::an_unscoped_menu_says_it_is_not_narrowed_and_names_the_base_rerun`
 - `crates/ripr/tests/repair_infer_base.rs::an_unscoped_single_start_says_it_is_not_narrowed_and_names_the_base_rerun`
 - `crates/ripr/tests/repair_infer_base.rs::a_start_scoped_by_the_diff_carries_no_unscoped_note`
 - `crates/ripr/tests/repair_infer_base.rs::a_menu_for_a_change_with_no_production_code_says_it_is_not_narrowed`
 - `crates/ripr/tests/repair_infer_base.rs::a_start_for_a_change_with_no_production_code_says_it_is_not_narrowed`
-- `crates/ripr/src/app/task_first.rs::unscoped_note_tests::a_diff_with_no_rust_production_line_says_it_touches_none`
+- `crates/ripr/src/app/task_first/unscoped_note_tests.rs::a_diff_with_no_rust_production_line_says_it_touches_none`
 
 ## Implementation Mapping
 

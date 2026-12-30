@@ -94,8 +94,9 @@ from the publication credential; the live controller observes its actual user
 or bot account rather than substituting the event actor or an App identifier.
 This source change configures no credential values or account permissions.
 
-Reserved-probe execution, marketplace/Open VSX continuation, actual workflow
-wiring and native reserved-event proof remain with the
+A reserved probe has no publication route and is verified by its
+[own command](#reserved-probe). Marketplace/Open VSX continuation, actual
+workflow wiring and native reserved-event proof remain with the
 [#1646 controller](https://github.com/EffortlessMetrics/ripr/issues/1646).
 The npm continuation is not an implemented v1 transaction. This command does not
 silently promote those routes into the three supported publication cases.
@@ -157,6 +158,72 @@ replaces an asset or retries a write. See
 [the live transport](RELEASE_GITHUB_TRANSACTION.md#live-transport) for the
 writes and the receipt. The crates.io leg is a separate command.
 
+## Completion record
+
+When a writer's last fresh read shows its whole transaction public and exact,
+the same process records that result on the authorization issue. The control
+token posts one `completed_exact` consumption record that names every
+authorized channel, this run, its event envelope and its tag object. The writer
+receipt is written first, so a failed recording never loses the publication
+evidence.
+
+- Only completion is recorded. A stopped, refused or uncertain publication
+  leaves the state at `execution_started`, and a rerun of the same run may
+  resume it. Closing such an authorization as `failed_terminal` ends every
+  resume, so it stays an owner decision made with
+  [`render-consumption`](RELEASE_AUTHORIZATION.md#consumption-records).
+- The admission is read again before the POST. The POST is sent at most once
+  per runner. The durable state is then read back and must be `completed_exact`,
+  with this run's start unchanged and the exact record visible once.
+- A recorded authorization is `verify_only`: no later run or rerun of it is
+  admitted as a writer.
+- `publication-completion-receipt.json` identifies the comment. The writer
+  exits nonzero when the result cannot be confirmed, although the publication
+  is complete. Read the issue first. If no completed record is there, rerun the
+  failed job: the writer finds everything public, writes nothing and records
+  the result. The packet must still be valid at that time. After it expires,
+  the owner posts the record by hand.
+- A rerun that wrote nothing still reports `publication_performed`, because an
+  earlier attempt of the run may have written.
+
+## Reserved probe
+
+A [`reserved_probe` packet](RELEASE_AUTHORIZATION.md#profiles) lets the owner
+push one disposable tag and see the real tag event reach the controller without
+publishing ([#1501](https://github.com/EffortlessMetrics/ripr/issues/1501)). Two
+read-only commands support it. Both take the arguments of `verify-workflow`.
+
+`release-authority verify-probe` runs in the triggered workflow, after the input
+bootstrap. It admits the live event exactly as a publication does, then requires
+the route and GitHub writer owners to refuse the packet. It also requires that
+no published GitHub Release uses the tag. It writes `probe-receipt.json`, with
+those refusals, and `probe-cleanup-pending-comment.md`.
+
+The closeout order is fixed, because a deleted tag with no record cannot be told
+from one that never ran:
+
+1. The owner copies the first record from the run and posts it on the
+   authorization issue, keeping the receipt with the closeout evidence. The
+   workflow's own token cannot post it: a record counts only from an authorizer
+   or a named executor.
+2. The owner deletes the exact probe tag.
+3. `release-authority render-probe-consumed` reads that the tag is absent and
+   that the first record is visible, then writes `probe-consumed-comment.md`.
+   The owner posts it. Until then the authorization stays `cleanup_pending`.
+
+Finish all three inside the packet's window, which is at most 24 hours. An
+expired packet is no longer a live authorization, so the last command refuses
+it. For a probe that failed, write the first record with
+[`render-consumption`](RELEASE_AUTHORIZATION.md#consumption-records) and the
+aggregate `failed_terminal`; the last record repeats that result.
+
+The input bundle still needs its four files. The probe reads only
+`bindings.json`; the other three may be `{"reserved_probe": true}` and are not
+evaluated. The receipt lists that, and everything else it did not look at. It
+does not show that the server, crate or VSIX builds, their attestations or the
+marketplaces work, and it is never release authority. #1501 also asks for that
+complete no-publish build graph.
+
 ## Publication workflow
 
 [`release-publication.yml`](../.github/workflows/release-publication.yml) is the
@@ -181,8 +248,9 @@ its blob, so any edit to it needs a fresh authorization.
    channel writer: `release-authority publish-github` for the two GitHub routes
    (adding `RIPR_GITHUB_RELEASE_TOKEN`) or `release-authority publish-crates-io`
    (adding `CARGO_REGISTRY_TOKEN`). Each writer takes the same arguments as the
-   start command. A writer exits 0 only on a complete publication; the GitHub
-   writer's receipt is `<out>/github-publication-receipt.json`.
+   start command. A writer exits 0 only on a complete publication whose
+   [result is recorded](#completion-record); the GitHub writer's receipt is
+   `<out>/github-publication-receipt.json`.
 
 The workflow is a **no-publication canary**: the start and writer steps carry a
 literal `if: false`. A literal condition is fixed when GitHub parses the file,
@@ -241,6 +309,9 @@ cutover:
   `push` trigger for the annotated release tags, so the GitHub routes become
   reachable, then switch the steps on in a separate reviewed change once the
   environments and secrets exist;
+- carry `publish-extension.yml` and `release-vsix.yml` together, so the public
+  extension workflow stops attaching its own VSIX and the release transaction
+  uploads the one that `release-vsix.yml` retained;
 - check that no public workflow names `release-upload-assets`,
   `gh release upload` or `--clobber` before the first real publication.
 
