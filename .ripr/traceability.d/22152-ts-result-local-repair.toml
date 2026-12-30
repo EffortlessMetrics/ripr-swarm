@@ -1,0 +1,14 @@
+[[extend]]
+id = "RIPR-SPEC-0087"
+code = [
+  "crates/ripr/src/analysis/language/typescript/observed_local_call.rs",
+  "crates/ripr/src/output/typescript_packet_projection/local_call.rs",
+]
+tests = [
+  "crates/ripr/src/output/typescript_packet_projection/tests.rs::a_result_held_in_a_local_is_judged_by_its_call",
+  "crates/ripr/src/output/typescript_packet_projection/tests.rs::a_test_without_room_for_one_more_check_gets_no_complete_packet",
+  "crates/ripr/tests/typescript_result_local_repair.rs::a_result_local_gets_the_boundary_call_or_no_repair",
+  "crates/ripr/tests/typescript_result_local_repair.rs::a_keyword_boundary_reads_the_call_behind_the_local",
+  "crates/ripr/tests/typescript_result_local_repair.rs::the_repair_fits_the_test_it_targets",
+  "crates/ripr/tests/typescript_result_local_repair.rs::a_test_without_room_for_a_second_check_gets_no_repair",
+]
