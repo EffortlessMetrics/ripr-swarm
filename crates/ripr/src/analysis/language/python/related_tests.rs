@@ -17,6 +17,10 @@ use rustpython_parser::ast::{Expr, Ranged, Stmt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+pub(super) mod rival_definition_modules;
+pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitionsForName};
 
 #[cfg(test)]
 mod bound_receiver_tests;
@@ -30,6 +34,8 @@ mod import_time_caller_tests;
 mod method_result_local_tests;
 #[cfg(test)]
 mod repair_receiver_tests;
+#[cfg(test)]
+mod rival_definition_modules_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
@@ -75,6 +81,10 @@ pub(super) enum PythonRelationKind {
     /// The test calls the route's path and verb through a request client whose
     /// application is not established (#10110). Reach evidence only.
     ApiClientRouteUnidentifiedApp,
+    /// The test requests, through Django's test client, a URL whose one route
+    /// leads to the owner (`django_routes.rs`, #22527). Reach evidence only;
+    /// the response is not compared with what the view changed.
+    DjangoViewRequest,
     ConstructCall,
     ConstructorCall,
     LocalBinding,
@@ -129,7 +139,7 @@ impl PythonRelationKind {
             Self::SyntacticCall => 5,
             Self::ImportAliasCall => 4,
             Self::ApiClientRouteCall => 4,
-            Self::ApiClientRouteUnidentifiedApp => 2,
+            Self::ApiClientRouteUnidentifiedApp | Self::DjangoViewRequest => 2,
             Self::ConstructCall => 4,
             Self::ConstructorCall => 4,
             Self::LocalBinding => 4,
@@ -176,6 +186,7 @@ impl PythonRelationKind {
             Self::ImportAliasCall => "import_alias_call",
             Self::ApiClientRouteCall => "api_client_route_call",
             Self::ApiClientRouteUnidentifiedApp => "api_client_route_unidentified_app",
+            Self::DjangoViewRequest => "django_view_request",
             Self::ConstructCall => "construct_call",
             Self::ConstructorCall => "constructor_call",
             Self::LocalBinding => "local_binding",
@@ -900,14 +911,28 @@ fn class_or_module_helper_candidates<'a>(
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
+    // A function defined inside another, and called by it, runs whenever the
+    // outer one does, so the callers of the outer one reach it too (#21240).
+    if let Some(outer) = nested_reach_root_owner(owner, owners) {
+        let mut found = class_or_module_helper_candidates(outer, owners, all_tests, by_class);
+        for helper in &mut found {
+            helper.via.push(outer.name.clone());
+            // A route handler calls the outer function, not this one.
+            if helper.candidate.relation == PythonRelationKind::RouteHelperCall {
+                helper.candidate.relation = PythonRelationKind::HelperOwnerCall;
+            }
+        }
+        return found;
+    }
     // A method owner relates through the same-class methods that call it
     // (RIPR-SPEC-0201 slice 2), after any protocol dunder that reaches it.
     let same_class = same_class_callers::same_class_method_callers(owner, owners);
+    let inherited = same_class_callers::inherited_method_callers(owner, owners);
     let dunders = dunder_entry_callers(owner, owners, by_class);
     let (callers, dunder_module_helper): (Vec<HelperCaller<'_>>, bool) =
-        if dunders.is_some() || !same_class.is_empty() {
+        if dunders.is_some() || !same_class.is_empty() || !inherited.is_empty() {
             let mut callers: Vec<&PythonOwner> = dunders.unwrap_or_default();
-            for caller in same_class {
+            for caller in same_class.into_iter().chain(&inherited) {
                 if !callers.iter().any(|seen| std::ptr::eq(*seen, caller)) {
                     callers.push(caller);
                 }
@@ -949,6 +974,7 @@ fn class_or_module_helper_candidates<'a>(
                 &candidate.caller,
                 owner,
                 owners,
+                &inherited,
             )
         });
     }
@@ -1273,11 +1299,7 @@ fn module_function_caller_chain<'o>(
             // A module whose bindings cannot be enumerated (`*`: a star
             // import, say) is no evidence that this name was replaced, so
             // its functions are followed as before.
-            let bound_once = !caller
-                .class_facts
-                .module_rebound_names
-                .iter()
-                .any(|name| name == &caller.name)
+            let bound_once = !module_shows_rebound(caller, &caller.name)
                 && by_file
                     .get(caller.file.as_path())
                     .into_iter()
@@ -1481,6 +1503,8 @@ fn route_scope_handler_candidates<'a>(
         .filter(|caller| {
             !std::ptr::eq(*caller, owner)
                 && !caller.route_paths.is_empty()
+                && module_bindings_enumerated(owner)
+                && module_bindings_enumerated(caller)
                 && caller_directly_calls_owner(caller, owner, owners)
         })
         .map(|caller| (caller, false, Vec::new()))
@@ -1550,8 +1574,10 @@ fn push_candidates_from_callers<'a>(
         // handler module's own binding of the owner. A handler further away
         // keeps the generic caller reading. The caller-side facts are
         // loop-invariant, so they are read once per caller.
-        let route_caller =
-            !caller.route_paths.is_empty() && caller_directly_calls_owner(caller, owner, owners);
+        let route_caller = !caller.route_paths.is_empty()
+            && module_bindings_enumerated(owner)
+            && module_bindings_enumerated(caller)
+            && caller_directly_calls_owner(caller, owner, owners);
         for test in reached {
             let by_route_request =
                 related_test_relation(test, caller) == Some(PythonRelationKind::ApiClientRouteCall);
@@ -1629,8 +1655,31 @@ fn top_level_function(candidate: &PythonOwner) -> bool {
         && candidate.qualified_name == candidate.name
 }
 
+/// Whether the function's module shows `name` bound again. A module whose
+/// bindings cannot be enumerated (a star import, or any spelling of `setattr`,
+/// `__dict__` or `eval`) is no evidence that it replaces this name, so only a
+/// rebinding the parse shows counts: enough for a relation that is reach only
+/// (#21238). Credit needs [`module_bindings_enumerated`] too.
+fn module_shows_rebound(function: &PythonOwner, name: &str) -> bool {
+    let facts = &function.class_facts;
+    facts
+        .module_rebound_names
+        .iter()
+        .chain(facts.opaque_module_rebound_names.iter())
+        .any(|rebound| rebound == name)
+}
+
+/// Whether every module-scope binding of the function's file is known.
+pub(super) fn module_bindings_enumerated(function: &PythonOwner) -> bool {
+    !function
+        .class_facts
+        .module_rebound_names
+        .iter()
+        .any(|name| name == "*")
+}
+
 /// The owner is a top-level function, the only one of its name in its file,
-/// and still the binding that name resolves to there.
+/// and nothing its module shows binds that name again.
 pub(super) fn helper_owner_is_unique_top_level_function(
     owner: &PythonOwner,
     owners: &[PythonOwner],
@@ -1639,11 +1688,7 @@ pub(super) fn helper_owner_is_unique_top_level_function(
         // A later module-level binding (`is_adult = lambda ...`) replaces the
         // definition, so a route that calls the name runs the replacement,
         // not this function (#14150).
-        && !owner
-            .class_facts
-            .module_rebound_names
-            .iter()
-            .any(|name| name == "*" || name == &owner.name)
+        && !module_shows_rebound(owner, &owner.name)
         && owners
             .iter()
             .filter(|other| {
@@ -1684,11 +1729,7 @@ pub(super) fn cross_module_owner_binding<'o>(
         .filter(|other| other.alias == local)
         .count()
         != 1
-        || caller
-            .class_facts
-            .module_rebound_names
-            .iter()
-            .any(|name| name == "*" || name == local)
+        || module_shows_rebound(caller, local)
         || owners.iter().any(|other| {
             other.file == caller.file
                 && other.name == local
@@ -1778,11 +1819,7 @@ pub(super) fn cross_module_attribute_binding(
             .filter(|other| other.alias == local)
             .count()
             != 1
-        || caller
-            .class_facts
-            .module_rebound_names
-            .iter()
-            .any(|name| name == "*" || name == local)
+        || module_shows_rebound(caller, local)
         || owners.iter().any(|other| {
             other.file == caller.file
                 && other.name == local
@@ -1974,7 +2011,9 @@ pub(super) fn dunder_protocol_helper_call(
     protocol_entry_in_body_with_factories(
         test,
         caller,
-        &same_package_factory_callees_for_dunder(test, caller, owners),
+        Some(&same_package_factory_callees_for_dunder(
+            test, caller, owners,
+        )),
     )
 }
 
@@ -2001,7 +2040,9 @@ pub(super) fn module_helper_dunder_test_gate(
     protocol_entry_in_body_with_factories(
         test,
         dunder,
-        &same_package_factory_callees_for_dunder(test, dunder, owners),
+        Some(&same_package_factory_callees_for_dunder(
+            test, dunder, owners,
+        )),
     )
 }
 
@@ -2419,6 +2460,8 @@ fn related_test_relation_with(
             .is_some_and(|subcommand| mentions(&subcommand.group))
         && !super::decorator_guidance::model_validator_class(owner)
             .is_some_and(|class| mentions(class_top(class)))
+        // A request names the view's URL, not the view.
+        && !requests_django_view(test, owner)
     {
         debug_assert_eq!(
             related_test_relation_scan(test, owner),
@@ -2618,6 +2661,9 @@ fn related_test_relation_by_name(
         if route.is_some() {
             return Some(PythonRelationKind::ApiClientRouteUnidentifiedApp);
         }
+        if requests_django_view(test, owner) {
+            return Some(PythonRelationKind::DjangoViewRequest);
+        }
         // A value helper resolves its own module's imports (#15350), so the
         // test's binding of the name to another module does not decide it.
         return value_helper_calls_owner(test, owner)
@@ -2668,6 +2714,9 @@ fn related_test_relation_by_name(
     if route.is_some() {
         return Some(PythonRelationKind::ApiClientRouteUnidentifiedApp);
     }
+    if requests_django_view(test, owner) {
+        return Some(PythonRelationKind::DjangoViewRequest);
+    }
     if value_helper_calls_owner(test, owner) {
         return Some(PythonRelationKind::HelperOwnerCall);
     }
@@ -2696,6 +2745,14 @@ fn related_test_relation_by_name(
         return Some(PythonRelationKind::FixtureName);
     }
     None
+}
+
+/// Whether a request of the test's Django client leads to the owner
+/// (`django_routes.rs`, #22527).
+fn requests_django_view(test: &PythonTest, owner: &PythonOwner) -> bool {
+    test.django_views
+        .iter()
+        .any(|(file, view)| *file == owner.file && *view == owner.qualified_name)
 }
 
 /// Whether a same-file value helper the test calls (`value_helpers.rs`,
@@ -2805,7 +2862,7 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
         import.imported == owner.name
             && (((owner
                 .rival_definition_modules
-                .contains(&import.source_module)
+                .contains(import.source_module.as_str())
                 || own_directory_binds_rival(owner, &import.source_module, &test.file))
                 && !may_be_owners_module(&import.source_module))
                 || project_name_binds_rival_definition(owner, &import.source_module, &test.file))
@@ -2872,12 +2929,39 @@ pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
 /// cross-file input of [`apply_rival_definition_modules`]. Repo mode reads one
 /// production file at a time, so it builds this once from the files its tests
 /// import names from (#13880 follow-up).
-#[derive(Default)]
+type RivalDefinitionFilePaths = (PathBuf, Arc<[String]>);
+type RivalDefinitionsByName = BTreeMap<String, Arc<RivalDefinitionsForName>>;
+
 pub(super) struct RivalDefinitionIndex {
-    modules_by_name: BTreeMap<String, Vec<(PathBuf, Vec<String>)>>,
+    modules_by_name: BTreeMap<String, Vec<RivalDefinitionFilePaths>>,
+    paths_by_file: BTreeMap<PathBuf, Arc<[String]>>,
+    frozen_by_name: Mutex<Option<Arc<RivalDefinitionsByName>>>,
+}
+
+impl Default for RivalDefinitionIndex {
+    fn default() -> Self {
+        Self {
+            modules_by_name: BTreeMap::new(),
+            paths_by_file: BTreeMap::new(),
+            frozen_by_name: Mutex::new(None),
+        }
+    }
 }
 
 impl RivalDefinitionIndex {
+    #[cfg(test)]
+    pub(super) fn rival_paths_for_file(
+        &self,
+        name: &str,
+        file: &Path,
+    ) -> Option<std::sync::Arc<[String]>> {
+        self.modules_by_name.get(name).and_then(|defs| {
+            defs.iter()
+                .find(|(path, _)| path.as_path() == file)
+                .map(|(_, paths)| std::sync::Arc::clone(paths))
+        })
+    }
+
     pub(super) fn from_owners<'a>(owners: impl Iterator<Item = &'a PythonOwner>) -> Self {
         let mut index = Self::default();
         index.extend(owners);
@@ -2892,26 +2976,67 @@ impl RivalDefinitionIndex {
             }
             let defs = self.modules_by_name.entry(owner.name.clone()).or_default();
             if !defs.iter().any(|(file, _)| *file == owner.file) {
-                defs.push((owner.file.clone(), owner_module_paths(&owner.file)));
+                let paths = self
+                    .paths_by_file
+                    .entry(owner.file.clone())
+                    .or_insert_with(|| {
+                        rival_definition_modules::rival_module_paths_for_file(&owner.file)
+                    })
+                    .clone();
+                defs.push((owner.file.clone(), paths));
             }
         }
+        *self
+            .frozen_by_name
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    fn frozen_by_name(&self) -> Arc<RivalDefinitionsByName> {
+        let mut guard = self
+            .frozen_by_name
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get_or_insert_with(|| {
+                Arc::new(
+                    self.modules_by_name
+                        .iter()
+                        .map(|(name, defs)| {
+                            let entries: Arc<[(PathBuf, Arc<[String]>)]> = defs
+                                .iter()
+                                .map(|(file, paths)| (file.clone(), Arc::clone(paths)))
+                                .collect::<Vec<_>>()
+                                .into();
+                            (
+                                name.clone(),
+                                Arc::new(rival_definition_modules::RivalDefinitionsForName {
+                                    entries,
+                                }),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .clone()
     }
 
     /// Records on each free-function owner the module paths of the other
     /// indexed files defining a free function of its name.
     pub(super) fn apply(&self, owners: &mut [PythonOwner]) {
+        let shared_by_name = self.frozen_by_name();
         for owner in owners.iter_mut() {
-            let Some(defs) = self.modules_by_name.get(&owner.name) else {
-                continue;
-            };
             if !is_free_function(owner) {
+                owner.rival_definition_modules.clear();
                 continue;
             }
-            owner.rival_definition_modules = defs
-                .iter()
-                .filter(|(file, _)| *file != owner.file)
-                .flat_map(|(_, paths)| paths.iter().cloned())
-                .collect();
+            let Some(shared) = shared_by_name.get(&owner.name) else {
+                owner.rival_definition_modules.clear();
+                continue;
+            };
+            owner
+                .rival_definition_modules
+                .attach(owner.file.clone(), Arc::clone(shared));
         }
     }
 }
@@ -3420,13 +3545,13 @@ fn owner_protocol_entry_calls(
 /// (`assert list(reversed(Range(0))) == []`). An unasserted entry elsewhere in
 /// the body does not relate the test.
 fn protocol_entry_in_body(test: &PythonTest, owner: &PythonOwner) -> bool {
-    protocol_entry_in_body_with_factories(test, owner, &[])
+    protocol_entry_in_body_with_factories(test, owner, None)
 }
 
 fn protocol_entry_in_body_with_factories(
     test: &PythonTest,
     owner: &PythonOwner,
-    factories: &[String],
+    factories: Option<&[String]>,
 ) -> bool {
     test.assertions.iter().any(|assertion| {
         oracle_operand_protocol_entry_with_factories(&assertion.gate_text, test, owner, factories)
@@ -3441,14 +3566,14 @@ pub(super) fn oracle_operand_protocol_entry(
     test: &PythonTest,
     owner: &PythonOwner,
 ) -> bool {
-    oracle_operand_protocol_entry_with_factories(text, test, owner, &[])
+    oracle_operand_protocol_entry_with_factories(text, test, owner, None)
 }
 
 pub(super) fn oracle_operand_protocol_entry_with_factories(
     text: &str,
     test: &PythonTest,
     owner: &PythonOwner,
-    factories: &[String],
+    factories: Option<&[String]>,
 ) -> bool {
     if operator_entry_in_text_with_factories(text, test, owner, factories) {
         return true;
@@ -3768,6 +3893,24 @@ pub(super) fn nested_reach_root(owner: &PythonOwner) -> Option<NestedReachRoot<'
         name,
         class: Some(class),
     })
+}
+
+/// The definition [`nested_reach_root`] names, when it is the only one of its
+/// qualified name in the file.
+fn nested_reach_root_owner<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> Option<&'o PythonOwner> {
+    let root = nested_reach_root(owner)?;
+    let qualified = match root.class {
+        Some(_) => format!("{}.{}", owner.class_path, root.name),
+        None => root.name.to_string(),
+    };
+    let mut matching = owners
+        .iter()
+        .filter(|other| other.file == owner.file && other.qualified_name == qualified);
+    let found = matching.next()?;
+    matching.next().is_none().then_some(found)
 }
 
 pub(super) fn body_calls_owner(body_text: &str, owner: &PythonOwner) -> bool {
@@ -5777,13 +5920,30 @@ pub(super) fn contains_call_name(body_text: &str, call_name: &str) -> bool {
 /// `def` / `class` header. The one definition both `contains_call_name`
 /// (test-to-owner calls) and `module_callees::bare_callees` (owner-to-helper
 /// edges) use, so the two cannot drift (#4568).
+/// Incremental reader for [`is_bare_call_site`] over non-decreasing `idx`.
+pub(super) struct BareCallSiteReader {
+    scan: TripleScan,
+}
+
+impl BareCallSiteReader {
+    pub(super) fn new() -> Self {
+        Self {
+            scan: TripleScan::default(),
+        }
+    }
+
+    pub(super) fn is_bare_call_site(&mut self, text: &str, idx: usize) -> bool {
+        // The full scan sees the field and its closing brace. A separate
+        // line-prefix check would hide an opening-line field, or mistake a
+        // quote used as format fill for a nested string (#9230).
+        python_callee_start_has_boundary(text, idx)
+            && !self.scan.hides(text, idx)
+            && !is_definition_name(text, idx)
+    }
+}
+
 pub(super) fn is_bare_call_site(text: &str, idx: usize) -> bool {
-    // The full scan sees the field and its closing brace. A separate
-    // line-prefix check would hide an opening-line field, or mistake a
-    // quote used as format fill for a nested string (#9230).
-    python_callee_start_has_boundary(text, idx)
-        && !TripleScan::default().hides(text, idx)
-        && !is_definition_name(text, idx)
+    BareCallSiteReader::new().is_bare_call_site(text, idx)
 }
 
 /// `def name(` / `async def name(` / `class name(` defines `name`; it does not

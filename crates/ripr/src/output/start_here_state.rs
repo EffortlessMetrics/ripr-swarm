@@ -14,6 +14,7 @@ pub const START_HERE_SERVER_UNAVAILABLE: &str = "server_unavailable";
 pub const START_HERE_UNSUPPORTED_SCHEMA: &str = "unsupported_schema";
 pub const START_HERE_UNSAFE_PATH: &str = "unsafe_path";
 pub const START_HERE_UNSAFE_COMMAND: &str = "unsafe_command";
+pub const START_HERE_MANUAL_REVIEW_NEEDED: &str = "manual_review_needed";
 
 pub const START_HERE_OUTPUT_STATES: &[&str] = &[
     START_HERE_ACTIONABLE_GAP,
@@ -32,6 +33,7 @@ pub const START_HERE_OUTPUT_STATES: &[&str] = &[
     START_HERE_UNSUPPORTED_SCHEMA,
     START_HERE_UNSAFE_PATH,
     START_HERE_UNSAFE_COMMAND,
+    START_HERE_MANUAL_REVIEW_NEEDED,
 ];
 
 pub fn normalize_start_here_output_state(state: &str) -> &'static str {
@@ -56,6 +58,7 @@ pub fn normalize_start_here_output_state(state: &str) -> &'static str {
         "unsupported_schema" => START_HERE_UNSUPPORTED_SCHEMA,
         "unsafe_path" => START_HERE_UNSAFE_PATH,
         "unsafe_command" => START_HERE_UNSAFE_COMMAND,
+        "manual_review" | "manual_review_needed" => START_HERE_MANUAL_REVIEW_NEEDED,
         _ => START_HERE_MISSING_ARTIFACTS,
     }
 }
