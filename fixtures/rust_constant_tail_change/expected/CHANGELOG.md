@@ -163,35 +163,10 @@ Updated:
 ## Pending — rust_constant_tail_change (15)
 
 Reason:
-RIPR-SPEC-0197: a constant new body earns credit only through the pin (#21004)
+RIPR-SPEC-0197: a changed tail constant names the value both versions return (#21011)
 
 Command:
 `cargo xtask goldens bless rust_constant_tail_change --reason "..."`
 
 Updated:
 - `expected/check.json`
-- `expected/human.txt`
-
-## Pending — rust_constant_tail_change (16)
-
-Reason:
-RIPR-SPEC-0197: a constant or whole true or false body earns credit only through the pin (#21004, #21084)
-
-Command:
-`cargo xtask goldens bless rust_constant_tail_change --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`
-
-## Pending — rust_constant_tail_change (17)
-
-Reason:
-RIPR-SPEC-0197: a guard in front of a constant body cannot tell whether the change is seen (#21084, #20803)
-
-Command:
-`cargo xtask goldens bless rust_constant_tail_change --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`

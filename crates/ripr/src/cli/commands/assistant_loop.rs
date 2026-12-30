@@ -106,15 +106,15 @@ fn assistant_loop_proof(args: &[String]) -> Result<(), String> {
         pr_guidance_json: options
             .pr_guidance
             .as_ref()
-            .map(|path| reads.read("--pr-guidance", "PR guidance", path)),
+            .map(|path| reads.read_checked_json("--pr-guidance", "PR guidance", path)),
         agent_packet_json: options
             .agent_packet
             .as_ref()
-            .map(|path| reads.read("--agent-packet", "agent packet", path)),
+            .map(|path| reads.read_checked_json("--agent-packet", "agent packet", path)),
         before_json: options
             .before
             .as_ref()
-            .map(|path| reads.read("--before", "before evidence", path)),
+            .map(|path| reads.read_checked_json("--before", "before evidence", path)),
         after_json: options
             .after
             .as_ref()

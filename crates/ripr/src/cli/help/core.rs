@@ -100,8 +100,11 @@ Options:
 
 Read-only inspection of the resolved workspace root, governing ripr.toml (or
 built-in defaults), active languages and whether each is `explicit` or
-`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests, oracles, severity, lsp,
-reports.max_related_tests, and suppressions.path. Exits 0 on valid
+`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests,
+analysis.base_ref, oracles, severity, lsp, reports.max_related_tests,
+suppressions.path and [typescript]. Also listed when the file sets them:
+analysis.production_like_targets, analysis.test_harnesses, the [languages.*]
+tables, [perl], [profiles.bun_ub] and [[overrides]]. Exits 0 on valid
 configuration and 2 on invalid configuration or usage errors.
 "#;
 pub(super) const PILOT_HELP: &str = r#"Find the top test gap in this repo and write a packet you can act on.
@@ -146,6 +149,8 @@ Progress:
   stream. `--quiet` turns this stream off.
 
 Environment variables:
+  RIPR_PILOT_MAX_COLD_FILES     Maximum selected Rust files on a classified cache miss.
+                                 Unset by default. An exact cache hit can serve any size.
   RIPR_PILOT_SEAM_BUDGET        Maximum gaps written to pilot artifacts (repo-exposure.json,
                                  agent-seam-packets.json). Default: 2000. Set to 0 to disable
                                  the budget and write all gaps (may produce very large files).
@@ -293,6 +298,9 @@ Options:
                            Use --diff - to read from stdin (e.g.
                            `git diff origin/main | ripr check --diff -`).
   --candidate-tree TREE    Analyze exactly this immutable Git tree object.
+                           TREE is a full object ID, or HEAD for the tree of
+                           the current commit, resolved when the check starts;
+                           outputs record the tree object ID.
                            Derives the diff from Git objects alone; the
                            worktree and index are never consulted. Mutually
                            exclusive with --diff and --base.
@@ -436,9 +444,8 @@ Options:
                            or malformed policy fails the run. Every other
                            format (json-terse, badge and repo formats)
                            refuses the flag as a usage error. Without the
-                           flag, sarif,
-                           sarif-compact, badge-json, badge-shields and the
-                           badge-plus formats read [suppressions] path from
+                           flag, sarif, sarif-compact, every badge format and
+                           repo-exposure-summary-json read [suppressions] path from
                            ripr.toml (default .ripr/suppressions.toml); the
                            flag replaces that file for sarif.
   --output-dir DIR         With a named --diff file, write native badge.json,

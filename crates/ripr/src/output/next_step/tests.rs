@@ -85,6 +85,25 @@ fn a_test_in_the_owners_file_gets_the_direct_test_route() {
 }
 
 #[test]
+fn a_step_that_names_the_test_file_is_printed_as_written() {
+    // #21363: the producer's sentence wins over the edge wording, which names
+    // no test.
+    use crate::domain::StaticLimitKind::RustTransitiveReachUnresolved;
+    let step = "No test is seen calling `double_quoted_ok` directly, but `src/bytes.rs` uses `try_quote`, and ripr matched calls from `try_quote` to `double_quoted_ok` by name only. ripr cannot tell whether that test would notice this change. Read `quotes` (line 9). If it would not fail when this line is wrong, add a test that would.";
+    for (route, rest) in [
+        (None, " This limitation does not establish a missing test."),
+        (
+            Some(DIRECT_ROUTE),
+            " `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test.",
+        ),
+    ] {
+        let mut finding = helper_path_finding(RustTransitiveReachUnresolved, route);
+        finding.recommended_next_step = Some(step.to_string());
+        assert_eq!(reconcile_next_step(&finding), format!("{step}{rest}"));
+    }
+}
+
+#[test]
 fn without_a_recorded_direct_route_the_limit_wording_stays() {
     use crate::domain::StaticLimitKind::{
         RustIntegrationPublicApiPathUnresolved, RustTransitiveReachUnresolved,
@@ -493,9 +512,21 @@ fn next_step_parity_blocked_packet_all_surfaces_disclose() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    // #20589: the action line carries the disclosure, with its reason and the
+    // commands that refuse, so the Next step no longer repeats it.
+    for disclosure in [
+        "Safe next action: this TypeScript preview finding's repair packet is not ready (",
+        "`ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it",
+    ] {
+        assert_eq!(
+            human.matches(disclosure).count(),
+            1,
+            "human surface must preserve blocked-case disclosure for incomplete packet.\nHuman output: {human}"
+        );
+    }
     assert!(
-        human.contains("no actionable repair packet is emitted"),
-        "human surface must preserve blocked-case disclosure for incomplete packet.\nHuman output: {human}"
+        !human.contains("no actionable repair packet is emitted"),
+        "{human}"
     );
 
     // JSON surface
@@ -561,4 +592,35 @@ fn reconcile_next_step_withholds_tail_without_repair_witness() {
             "{witness:?}: {step}"
         );
     }
+}
+
+/// #20570: a related test whose expected value ripr could not read may already
+/// cover the change, so the step sends the reader there before asking for an
+/// assertion. Without that limitation line the producer's step is unchanged.
+#[test]
+fn unread_expected_value_step_checks_the_existing_test_first() {
+    let mut finding = complete_ts_finding();
+    let plain = {
+        let mut plain = finding.clone();
+        plain
+            .evidence
+            .retain(|line| !line.starts_with("typescript_verify_command:"));
+        plain
+    };
+    assert_eq!(plain.class, ExposureClass::WeaklyExposed, "fixture subject");
+    assert_eq!(
+        Some(reconcile_next_step(&plain)),
+        plain.recommended_next_step
+    );
+
+    finding.evidence = plain.evidence.clone();
+    finding.evidence.push(
+        "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at tests/discount.test.ts:7"
+            .to_string(),
+    );
+    let step = reconcile_next_step(&finding);
+    assert!(
+        step.starts_with("TypeScript preview advisory: check by hand whether the test at `tests/discount.test.ts:7` already covers this change; only if it does not, add or strengthen a focused assertion for the missing check `amount == threshold`; no actionable repair packet"),
+        "{step}"
+    );
 }

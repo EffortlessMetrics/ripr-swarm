@@ -207,9 +207,11 @@ Note: `<base>...HEAD` has no analyzable changed files, so there was nothing to a
   counted, so this empty result does NOT mean no behavior changed.` (#9922).
 
   The triage "Safe next action" likewise reads `no changed files were
-  compared against `<base>`; commit a change and re-run, or add `--worktree` to
-  include uncommitted tracked edits` (#5258 qualifies the remedy: the flag
-  diffs tracked edits only) — the honest action
+  compared against `<base>`; edit a tracked source file or commit a change, then
+  re-run`, because a plain rerun reads uncommitted tracked edits (#20297). When
+  this run left such edits out (`--committed`), it reads `...; commit a change
+  and re-run, or add `--worktree` to include uncommitted tracked edits` (#5258
+  qualifies the remedy: the flag diffs tracked edits only) — the honest action
   is to change something, not to provide a scope.
 
 - No established base at all: guidance names a placeholder for an existing
@@ -400,7 +402,17 @@ classification, `AnalysisLimitation::is_non_text_only` (#15862). The
 also stays silent for any complete empty-scope outcome, such as a
 deletion-only or mode-only patch: the pipeline has already named why nothing
 was analyzed, and garbage input carries `malformed_diff` instead. An empty
-`--diff` input gets its own stderr line saying the diff is empty (#17359). A section
+`--diff` input gets its own stderr line saying the diff is empty (#17359). When
+ripr loaded the diff from a Git range itself (`ripr diff`, `ripr pr-evidence`),
+that line says the `<base>...<head>` range has no changes and never names
+`--diff`. `ripr diff` scopes its diff to the analyzed root, so its line claims
+only that root and, after a typed `--root`, says to pass `--root` naming the
+directory if the changes are outside it. `ripr pr-evidence` does not scope its
+diff to `--root`, so its line gives neither. With `--head HEAD` the line says
+uncommitted edits are not read and points at `ripr check` (keeping a typed
+`--root`) or an earlier `--base`; with another `--head` it asks for an earlier
+`--base` or a different `--head`. It names no example revision and never says
+that committing is enough (#20513). A section
 counts as a mode change only with six-digit octal `old mode`/`new mode`
 values, and as a binary change only with a `Binary files ... differ`
 sentinel or a complete `git diff --binary` patch: the `GIT binary patch`
@@ -501,6 +513,11 @@ parse label.
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_source_file_rendered_as_binary_makes_the_outcome_incomplete` (#15324: a binary-rendered `.rs` section, including a C-quoted name, makes the outcome incomplete with a typed limitation; a binary asset, a text-only diff, a binary source outside the `--path` scope or matched by an exact `--exclude` of its decoded name, and one under `target/ripr` stay complete)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_binary_rendered_copy_read_as_added_source_is_not_named_unread` (#15324: a copy destination read whole as added source is not named)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_mode_only_diff_is_not_labelled_unparseable` (#15862: real git mode-only and `--binary` patches keep the `malformed_diff` token and well-formed detail in JSON and read the binary/file-mode label in human output and stderr; an invalid-mode lookalike, a bare `GIT binary patch` marker, a size line followed by non-base85 text, a corrupt reverse block, an unfinished patch after a valid mode pair and garbage input keep the parse label)
+- `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::an_empty_git_range_names_the_range_not_a_diff_path` (#20513: `diff` and `pr-evidence` name the empty range; `check --diff` on an empty file still names `--diff`)
+- `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::an_empty_range_under_a_subdirectory_root_claims_only_what_it_read` (#20513: a change outside `--root` leaves the `diff` range empty, reported as empty under the analyzed root only; `pr-evidence` reads that change, and on an empty range claims no root scope and gives no `--root` advice; the typed root is carried, quoted, into the suggested command)
+- `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::an_empty_range_keeps_a_typed_dot_root_from_a_workspace_member` (#20513: `diff` and `pr-evidence` run from a workspace member keep a typed `--root .` in the suggested `ripr check`)
+- `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::the_empty_range_next_step_can_change_the_result` (#20513: no commit-and-rerun advice; following the named `--base` leaves the empty range, also for another `--head`)
+- `crates/ripr/src/analysis/pipeline/tests.rs::git_range_input_is_restored_when_the_run_unwinds` (#20513)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_mode_only_diff_is_a_complete_empty_scope` (#17359, #17362: a mode-only diff and a `logo.png` sentinel or `--binary` patch are complete `no_scope` with exit 0; the same patch on `src/blob.rs` keeps exit 2) and `crates/ripr/src/analysis/pipeline/tests.rs::non_text_shape_separates_binary_bytes_from_mode_only` (routed binary, unrouted assets, and fail-closed rename and ambiguous-header sections)
 - `crates/ripr/src/analysis/diff/path/tests.rs::prefixless_binary_sections_read_only_on_exact_agreement` (#15665: root-level, nested and quoted prefixless sections are read; prefixed, renamed, deleted and traversal sections are not)
 - `crates/ripr/src/analysis/diff/parse/tests.rs::binary_sections_record_their_own_decoded_path` (#15324: modified, added, quoted, renamed and mnemonic binary sections record their decoded path; deleted and text sections do not)
@@ -515,6 +532,7 @@ parse label.
 - `crates/ripr/tests/cli_smoke.rs::check_clean_base_branch_with_parent_analyzes_last_commit_in_human_only` (#13644: human-only last-commit fallback, stderr label, drill-ins on `HEAD~1`, JSON unchanged, explicit `--base` not rescoped, clone with `origin/main`, ignored source keeps the empty result)
 - `crates/ripr/tests/cli_smoke/leftover_check_honesty.rs::discarded_last_commit_retry_prints_no_deletion_note` (#15330: a discarded deletion-only retry prints no "diff deleted" note; explicit `--base HEAD~1` keeps it)
 - `crates/ripr/tests/cli_smoke/leftover_check_honesty.rs::adopted_last_commit_retry_prints_its_buffered_disclosures` (#15330: an adopted retry prints its buffered rename note before the last-commit label)
+- `crates/ripr/tests/cli_smoke/leftover_check_honesty.rs::a_last_commit_without_source_names_an_earlier_one_to_check` (#20297: the pointer skips a tests-only commit and its command shows the change; a last commit with source, JSON and a new branch print none; a new branch without a commit is told to edit and re-run)
 - `crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::a_partly_analyzed_diff_names_the_files_left_out_before_the_terminal` (#19556: `scope=partial` with the count, names and rerun precedes `done=`; `verify=` stays last and unchanged), `::an_unchanged_root_names_the_outside_files_as_the_only_changes` (`scope=outside_root_only`, three names then `+N`), `::separators_in_a_file_name_stay_inside_the_scope_record`, `::a_checkout_path_with_a_newline_or_pipe_keeps_the_rerun_on_the_record` (one record per run; the decoded rerun equals the command), and `::a_run_with_no_outside_changes_has_no_scope_line`; end to end, `crates/ripr/tests/nested_root_outside_changes.rs::agent_stdout_names_the_outside_files_with_a_scope_record` (built binary: `outside_root_only`, then `partial`, and no record from the top level)
 
 ## Implementation Mapping
@@ -563,7 +581,9 @@ parse label.
   feature-branch clone keeps the #7644 base hedge),
   `HEAD~1` exists, no tracked source edit or untracked source file is
   pending (tracked, untracked or ignored), and no scope, output directory or artifact was requested. Drill-in
-  commands then name `--base 'HEAD~1'`. Rationale (#13644): agents otherwise
+  commands then name `--base 'HEAD~1'`, and every `rerun with` format hint
+  reads `--base HEAD~1 --format ...`, because no other format rescopes
+  (#20454). Rationale (#13644): agents otherwise
   spend a dead-end call on "nothing in scope" before `--base HEAD~1`. Machine
   formats (JSON, SARIF, GitHub) keep the empty-range contract so CI runs on
   `main` are unchanged. When the retry fails or finds no changed file, the
@@ -577,6 +597,14 @@ parse label.
   replaces the output; a discarded retry prints none of them (#15330). Other
   stderr lines (the committed-history missing-path note and `--verbose`
   diagnostics) still print as the retry runs.
+  When the retry checked no changed behavior (docs, a version bump, tests
+  only), one more stderr line after the report names the newest earlier
+  first-parent commit, among the last 50, that changed a source file of an
+  enabled language outside tests, benches and examples, with the
+  `ripr check --root <root> --base HEAD~N` command that checks from it (#20297).
+  It is a pointer only: the analyzed range, the report and the exit code stay
+  as they are, and nothing is printed when there is no such commit or Git
+  cannot say.
 
 ## Metrics
 

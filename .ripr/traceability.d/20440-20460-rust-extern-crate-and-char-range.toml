@@ -1,0 +1,19 @@
+# #20440: a plain `extern crate <own crate>;` binds the crate path, so a
+# crate-qualified boundary call still pairs; a rename gains nothing.
+[[extend]]
+id = "RIPR-SPEC-0117"
+tests = [
+  "crates/ripr/tests/rust_extern_crate_and_char_range_credit.rs::extern_crate_of_the_own_library_keeps_the_boundary_pairing",
+  "crates/ripr/tests/rust_extern_crate_and_char_range_credit.rs::extern_crate_renaming_another_crate_gains_no_credit",
+]
+code = ["crates/ripr/src/analysis/syntax/name_scope.rs"]
+
+# #20460: a char range arm is selected by an exact test of a char inside it.
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/rust_extern_crate_and_char_range_credit.rs::a_char_inside_a_char_range_arm_selects_it",
+  "crates/ripr/tests/rust_extern_crate_and_char_range_credit.rs::a_char_outside_a_char_range_arm_gains_no_credit",
+  "crates/ripr/src/analysis/classify/arm_selection/tests.rs::integer_range_arms_select_by_value",
+]
+code = ["crates/ripr/src/analysis/classify/arm_selection.rs"]

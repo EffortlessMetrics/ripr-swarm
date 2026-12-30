@@ -837,3 +837,6 @@ fn test_complete_analysis_outcome() -> Result<AnalysisOutcome, String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod identity_tests;

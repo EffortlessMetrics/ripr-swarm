@@ -495,3 +495,26 @@ fn callable_aliases_and_writes_to_the_observed_dictionary_slot_are_derived() {
         }
     }
 }
+
+/// A helper that compares the function with itself passes on every version of
+/// it. The name its statements bind is only in the test as it was read
+/// (#21506).
+#[test]
+fn a_helper_that_compares_a_function_with_itself_is_demoted() {
+    let import = "from src.m import f, g, ref\n\n";
+    let demotes = [
+        "def check(n):\n    first = f(n)\n    assert f(n) == first\n",
+        "def check(n):\n    first = f(n)\n    second = f(n)\n    assert first == second\n",
+        "def check(n):\n    once = f(n)\n    assert f(once) == once\n",
+        "def check(n):\n    want = f(n)\n    assert g(n) == want, want\n",
+    ];
+    for helper in demotes {
+        let tests = format!("{import}{helper}\ndef test_a():\n    check(2)\n");
+        assert!(demoted(&tests), "{helper}");
+    }
+    let method = "class T(unittest.TestCase):\n    def check(self, n):\n        first = f(n)\n        self.assertEqual(f(n), first)\n\n    def test_a(self):\n        self.check(2)\n";
+    assert!(demoted(&format!("import unittest\n{import}{method}")));
+    let honest = "def check(n, want):\n    first = f(n)\n    assert first == want, first\n";
+    let tests = format!("{import}{honest}\ndef test_a():\n    check(2, 6)\n");
+    assert!(!demoted(&tests));
+}

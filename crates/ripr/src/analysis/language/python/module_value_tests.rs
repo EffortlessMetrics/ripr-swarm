@@ -84,6 +84,51 @@ fn limit_test(body: &str) -> String {
     format!("from hostile.settings import over_limit\n\n\ndef test_it():\n{body}\n")
 }
 
+#[test]
+fn two_argument_round_matches_python_digit_semantics() {
+    use super::module_value::{Scope, Value, evaluate};
+    use rustpython_parser::ast::Mod;
+    use rustpython_parser::{Mode, parse};
+
+    fn run(text: &str) -> Option<Value> {
+        let Mod::Expression(expression) = parse(text, Mode::Expression, "<argument>").ok()? else {
+            return None;
+        };
+        let zero = Value::Int(0);
+        evaluate(
+            expression.body.as_ref(),
+            &Scope {
+                constant: "",
+                value: &zero,
+                parameters: Some(&[]),
+                constant_spellings: &[],
+                reader_spellings: &[],
+                reader: None,
+                model: None,
+                receiver: None,
+                floats: true,
+                callee: None,
+            },
+        )
+    }
+
+    fn float_bits(value: Option<Value>) -> Option<u64> {
+        match value {
+            Some(Value::Float(value)) => Some(value.to_bits()),
+            _ => None,
+        }
+    }
+
+    assert_eq!(float_bits(run("round(2.675, 2)")), Some(2.67f64.to_bits()));
+    assert_eq!(float_bits(run("round(1.005, 2)")), Some(1.0f64.to_bits()));
+    assert_eq!(float_bits(run("round(2.5, 0)")), Some(2.0f64.to_bits()));
+    assert_eq!(run("round(2.5)"), Some(Value::Int(2)));
+    assert_eq!(float_bits(run("round(1.2, True)")), Some(1.2f64.to_bits()));
+    assert_eq!(run("round(123, 2)"), Some(Value::Int(123)));
+    assert_eq!(run("round(1.2, 2.0)"), None);
+    assert_eq!(run("round(1.2, 21)"), None);
+}
+
 fn assert_credited(finding: &Finding) {
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     assert!(
