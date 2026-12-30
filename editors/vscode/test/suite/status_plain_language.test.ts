@@ -3,6 +3,10 @@ import {
   REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
   noSnapshotWorkspaceStatusLine,
+  receiptStatusReportLines,
+  receiptStatusSummary,
+  routeQualityLine,
+  workspaceRunStatusLine,
   repairCockpitLeadsStatus,
   topLimitationHeadline,
   topLimitationNextStep,
@@ -51,6 +55,87 @@ suite('Show Status plain-language lead (#17414)', () => {
     assert.ok(line.includes('Open or save a Rust or enabled preview-language file'), line);
     assert.ok(line.includes(REFRESH), line);
     assert.ok(!line.includes('still running'), line);
+  });
+
+  test('every server run state gets a sentence and keeps its token (#20306)', () => {
+    // The tokens `AnalysisHealth::run_status` and `derive_run_status_with_outcome`
+    // can return, apart from `no_snapshot`, which has its own line.
+    const states = [
+      'full',
+      'seams_deferred',
+      'limited',
+      'limited_partial_scope',
+      'limited_incomplete_input',
+      'cache_limited',
+      'stale'
+    ];
+    const sentences = new Set<string>();
+    for (const state of states) {
+      const line = workspaceRunStatusLine(state);
+      assert.ok(line.startsWith('ripr workspace status: '), line);
+      assert.ok(line.endsWith(` (state: ${state})`), line);
+      const sentence = line.slice('ripr workspace status: '.length, -` (state: ${state})`.length);
+      assert.ok(/^[A-Z].*\.$/.test(sentence), line);
+      assert.ok(!sentence.includes('_'), line);
+      sentences.add(sentence);
+    }
+    assert.strictEqual(sentences.size, states.length, 'each state has its own sentence');
+    // Only `full` may read as a run without limits.
+    assert.strictEqual(
+      workspaceRunStatusLine('full'),
+      'ripr workspace status: The last analysis finished and recorded no limit. (state: full)'
+    );
+    for (const state of states.filter((state) => state !== 'full')) {
+      assert.ok(!workspaceRunStatusLine(state).includes('no limit'), state);
+    }
+  });
+
+  test('an unknown run state is printed as it arrived, with no invented meaning (#20306)', () => {
+    assert.strictEqual(workspaceRunStatusLine('some_new_state'), 'ripr workspace status: some_new_state');
+  });
+
+  test('receipt status replaces only the not_available placeholder (#20306)', () => {
+    const none = { receiptStatus: 'not_available', latestOutcome: 'not_available', missingReason: 'not_available' };
+    assert.deepStrictEqual(receiptStatusReportLines(none), [
+      'ripr receipt status:',
+      '  Receipt for the top gap: none recorded yet.',
+      '  Latest repair attempt: none recorded yet.'
+    ]);
+    assert.strictEqual(receiptStatusSummary(none), 'ripr receipt status: no receipt recorded yet for the top gap.');
+
+    const reported = { receiptStatus: 'improved', latestOutcome: 'pass', missingReason: 'not_available' };
+    assert.deepStrictEqual(receiptStatusReportLines(reported), [
+      'ripr receipt status:',
+      '  Receipt for the top gap: improved',
+      '  Latest repair attempt: pass'
+    ]);
+    assert.strictEqual(receiptStatusSummary(reported), 'ripr receipt status: improved');
+
+    const reason = { receiptStatus: 'not_available', latestOutcome: 'not_available', missingReason: 'workspace_ambiguous' };
+    assert.deepStrictEqual(receiptStatusReportLines(reason), [
+      'ripr receipt status:',
+      '  Receipt for the top gap: none recorded yet.',
+      '  Latest repair attempt: none recorded yet.',
+      '  Why there is no receipt: workspace_ambiguous'
+    ]);
+    assert.strictEqual(
+      receiptStatusSummary(reason),
+      'ripr receipt status: no receipt recorded yet; reason: workspace_ambiguous'
+    );
+    assert.strictEqual(
+      receiptStatusSummary({ ...none, latestOutcome: 'fail' }),
+      'ripr receipt status: no receipt recorded yet; latest repair attempt: fail'
+    );
+    for (const fields of [none, reported, reason]) {
+      for (const line of [...receiptStatusReportLines(fields), receiptStatusSummary(fields)]) {
+        assert.ok(!line.includes('not_available'), line);
+      }
+    }
+  });
+
+  test('route quality without a usable report says so in words (#20306)', () => {
+    assert.strictEqual(routeQualityLine(undefined), 'ripr route quality: no usable route quality report found yet.');
+    assert.strictEqual(routeQualityLine('passing; 2 rows'), 'ripr route quality: passing; 2 rows');
   });
 
   test('the missing-queue lead line is plain and names the report as optional', () => {

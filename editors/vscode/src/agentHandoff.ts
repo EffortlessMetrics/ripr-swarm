@@ -42,6 +42,7 @@ import {
   type BlockedRepairStart
 } from './repairStart';
 import { repairUnavailableMessage } from './repairUnavailableMessage';
+import { receiptStatusReportLines, receiptStatusSummary } from './statusPlainLanguage';
 import { contextMissMessage, nearestFindingLine, parseContextMiss, type ContextMiss } from './contextMiss';
 import { commandAtCursor, isRiprFinding, riprDiagnosticsAtCursor, type CursorActionRequest } from './cursorActions';
 
@@ -1817,19 +1818,13 @@ export class AgentHandoffController {
       ? packet['missing_receipt_reason']
       : 'not_available';
 
-    this.host.output.appendLine('ripr receipt status:');
-    this.host.output.appendLine(`  receipt_status: ${receiptStatus}`);
-    this.host.output.appendLine(`  latest_attempt_outcome: ${latestOutcome}`);
-    this.host.output.appendLine(`  missing_receipt_reason: ${missingReason}`);
+    const fields = { receiptStatus, latestOutcome, missingReason };
+    for (const line of receiptStatusReportLines(fields)) {
+      this.host.output.appendLine(line);
+    }
     this.host.output.show();
 
-    const summary = receiptStatus !== 'not_available'
-      ? `ripr receipt status: ${receiptStatus}`
-      : latestOutcome !== 'not_available'
-        ? `ripr receipt status: not_available; latest outcome: ${latestOutcome}`
-        : missingReason !== 'not_available'
-          ? `ripr receipt status: not_available; reason: ${missingReason}`
-          : 'ripr receipt status: not_available — no receipt artifact found.';
+    const summary = receiptStatusSummary(fields);
     this.host.runtime.showInformationMessage(summary);
   }
 

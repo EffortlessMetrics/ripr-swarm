@@ -7440,7 +7440,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showReceiptStatus shows not_available message when LSP returns not_available fields', async () => {
+  test('showReceiptStatus says no receipt is recorded when LSP returns not_available fields', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7454,7 +7454,10 @@ suite('Extension Smoke', () => {
       await context.controller.showReceiptStatus();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr receipt status: no receipt recorded yet for the top gap.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showReceiptStatus must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7570,7 +7573,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showRouteQuality shows not_available message when LSP returns not_available', async () => {
+  test('showRouteQuality says no usable report was found when LSP returns not_available', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7582,7 +7585,10 @@ suite('Extension Smoke', () => {
       await context.controller.showRouteQuality();
 
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: no usable route quality report found yet.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();
@@ -7604,8 +7610,10 @@ suite('Extension Smoke', () => {
       await context.controller.start();
       await context.controller.showRouteQuality();
 
-      assert.ok(context.infoMessages.at(-1)?.includes('not_available'), context.infoMessages.at(-1));
-      assert.ok(!context.infoMessages.at(-1)?.includes('attempted=0'));
+      assert.strictEqual(
+        context.infoMessages.at(-1),
+        'ripr route quality: no usable route quality report found yet.'
+      );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
       await context.dispose();

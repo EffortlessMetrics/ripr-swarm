@@ -58,6 +58,95 @@ export function noSnapshotWorkspaceStatusLine(analysisInProgress: boolean, refre
   return `ripr workspace status: No analysis yet. Open or save a Rust or enabled preview-language file, or run ${refreshCommandTitle}, to start one.`;
 }
 
+/**
+ * The Show Status line for a server run-state token (#20306 finding 7). A
+ * known token gets one sentence and keeps the token in a trailing
+ * `(state: ...)` so it can still be searched for; an unknown token is printed
+ * as it arrived instead of being given a guessed meaning. `no_snapshot` has
+ * its own line above.
+ */
+export function workspaceRunStatusLine(runStatus: string): string {
+  const sentence = workspaceRunStatusSentence(runStatus);
+  if (!sentence) {
+    return `ripr workspace status: ${runStatus}`;
+  }
+  return `ripr workspace status: ${sentence} (state: ${runStatus})`;
+}
+
+function workspaceRunStatusSentence(runStatus: string): string | undefined {
+  switch (runStatus) {
+    case 'full':
+      return 'The last analysis finished and recorded no limit.';
+    case 'seams_deferred':
+      return 'The last analysis finished for the changed lines. The full gap list was deferred to keep the editor responsive, so it is not complete yet.';
+    case 'limited':
+      return 'The last analysis finished with a limit: a finding names a static analysis limit, or one part of the analysis did not complete.';
+    case 'limited_partial_scope':
+      return 'Only part of the diff was analyzed because an analysis budget was reached.';
+    case 'limited_incomplete_input':
+      return 'The last analysis did not finish its full input, so missing findings are not a clean result.';
+    case 'cache_limited':
+      return 'A saved ripr report was rejected, so its findings are not used.';
+    case 'stale':
+      return 'The results shown are out of date for this workspace.';
+    default:
+      return undefined;
+  }
+}
+
+/** The `not_available` token the server sends for a field it has no value for. */
+const NOT_AVAILABLE = 'not_available';
+
+export interface ReceiptStatusFields {
+  receiptStatus: string;
+  latestOutcome: string;
+  missingReason: string;
+}
+
+/**
+ * The `ripr: Show Receipt Status` report body (#20306 finding 7): one labelled
+ * sentence per field. A value the server reported is printed unchanged; only
+ * the `not_available` placeholder is replaced by words, and the reason line is
+ * left out when the server gave none.
+ */
+export function receiptStatusReportLines(fields: ReceiptStatusFields): string[] {
+  const lines = ['ripr receipt status:'];
+  lines.push(fields.receiptStatus === NOT_AVAILABLE
+    ? '  Receipt for the top gap: none recorded yet.'
+    : `  Receipt for the top gap: ${fields.receiptStatus}`);
+  lines.push(fields.latestOutcome === NOT_AVAILABLE
+    ? '  Latest repair attempt: none recorded yet.'
+    : `  Latest repair attempt: ${fields.latestOutcome}`);
+  if (fields.receiptStatus === NOT_AVAILABLE && fields.missingReason !== NOT_AVAILABLE) {
+    lines.push(`  Why there is no receipt: ${fields.missingReason}`);
+  }
+  return lines;
+}
+
+/** The one-line notification for `ripr: Show Receipt Status`. */
+export function receiptStatusSummary(fields: ReceiptStatusFields): string {
+  if (fields.receiptStatus !== NOT_AVAILABLE) {
+    return `ripr receipt status: ${fields.receiptStatus}`;
+  }
+  if (fields.latestOutcome !== NOT_AVAILABLE) {
+    return `ripr receipt status: no receipt recorded yet; latest repair attempt: ${fields.latestOutcome}`;
+  }
+  if (fields.missingReason !== NOT_AVAILABLE) {
+    return `ripr receipt status: no receipt recorded yet; reason: ${fields.missingReason}`;
+  }
+  return 'ripr receipt status: no receipt recorded yet for the top gap.';
+}
+
+/**
+ * The `ripr: Show Route Quality` line. `summary` is the formatted report, or
+ * undefined when the server had no usable route quality report.
+ */
+export function routeQualityLine(summary: string | undefined): string {
+  return summary === undefined
+    ? 'ripr route quality: no usable route quality report found yet.'
+    : `ripr route quality: ${summary}`;
+}
+
 export interface TopLimitationFields {
   status?: string;
   category?: string;
