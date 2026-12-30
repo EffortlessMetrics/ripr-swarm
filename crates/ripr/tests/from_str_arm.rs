@@ -30,6 +30,10 @@ struct Row {
     below: &'static [&'static str],
     /// The sections of the diff after the one for `src/lib.rs`.
     beside: &'static str,
+    /// Production files on the new side, in addition to src/lib.rs.
+    files: &'static [(&'static str, &'static str)],
+    /// Pure renames. An edited rename carries its own hunk in `beside`.
+    moves: &'static [(&'static str, &'static str)],
     imports: &'static str,
     body: &'static str,
 }
@@ -46,6 +50,8 @@ const ROW: Row = Row {
     extra: "",
     below: &[],
     beside: "",
+    files: &[],
+    moves: &[],
     imports: "use demo::Unit;",
     body: r#"assert_eq!("byte".parse::<Unit>().unwrap(), Unit::Byte);"#,
 };
@@ -86,12 +92,17 @@ fn classes(row: &Row) -> Result<Vec<(String, ExposureClass)>, String> {
     }
     lib.push_str(row.extra);
     let side = |other: char| hunk.lines().filter(|line| !line.starts_with(other)).count();
-    let patch = format!(
+    let mut patch = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{} +1,{} @@\n{hunk}{}",
         side('+'),
         side('-'),
         row.beside
     );
+    for (old, new) in row.moves {
+        patch.push_str(&format!(
+            "diff --git a/{old} b/{new}\nsimilarity index 100%\nrename from {old}\nrename to {new}\n"
+        ));
+    }
     let test = format!(
         "{}\n#[test]\nfn parses() {{\n    {}\n}}\n",
         row.imports, row.body
@@ -104,7 +115,10 @@ fn classes(row: &Row) -> Result<Vec<(String, ExposureClass)>, String> {
         ("diff.patch", &patch),
         ("src/lib.rs", &lib),
         ("tests/t.rs", &test),
-    ] {
+    ]
+    .into_iter()
+    .chain(row.files.iter().copied())
+    {
         let path = repo.0.join(path);
         std::fs::create_dir_all(path.parent().unwrap_or(&repo.0))
             .and_then(|()| std::fs::write(&path, text))
@@ -134,9 +148,20 @@ fn classes(row: &Row) -> Result<Vec<(String, ExposureClass)>, String> {
 fn require(rows: &[Row], exposed: bool) -> Result<(), String> {
     for row in rows {
         let classes = classes(row)?;
-        if classes
-            .iter()
-            .any(|(_, class)| (*class == ExposureClass::Exposed) != exposed)
+        if !row.moves.is_empty() {
+            let mut families: Vec<_> = classes.iter().map(|(name, _)| name.as_str()).collect();
+            families.sort_unstable();
+            if families != ["MatchArm", "ReturnValue"] {
+                return Err(format!(
+                    "{}: expected both arm findings, got {classes:?}",
+                    row.name
+                ));
+            }
+        }
+        if classes.is_empty()
+            || classes
+                .iter()
+                .any(|(_, class)| (*class == ExposureClass::Exposed) != exposed)
         {
             return Err(format!("{}: {classes:?}", row.name));
         }
@@ -649,5 +674,166 @@ fn another_from_str_says_nothing() -> Result<(), String> {
             },
         ],
         false,
+    )
+}
+
+const FACADE: (&str, &str) = ("src/facade.rs", "pub use crate::Unit;\n");
+const OLD: (&str, &str) = ("src/zz_old.rs", "pub use crate::v1::Unit;\n");
+
+/// RIPR-SPEC-0229 (#22397), as in rust_from_str_renamed_facade.
+/// Before the two moves the same assertion already passes through v1::Unit.
+const SWAP: Row = Row {
+    scrutinee: "s.trim()",
+    arms: &[" \"b\" => Ok(Self::Byte),", "+\"m\" => Ok(Self::Kilo),"],
+    extra: r#"
+pub mod facade;
+pub mod v1 {
+    #[derive(Debug, PartialEq)]
+    pub enum Unit { Kilo }
+    impl std::str::FromStr for Unit {
+        type Err = String;
+        fn from_str(_: &str) -> Result<Self, Self::Err> { Ok(Self::Kilo) }
+    }
+}
+"#,
+    files: &[FACADE, OLD],
+    moves: &[
+        ("src/spare.rs", "src/facade.rs"),
+        ("src/facade/mod.rs", "src/zz_old.rs"),
+    ],
+    imports: "use demo::facade::Unit;",
+    body: r#"assert_eq!("m".parse::<Unit>().unwrap(), Unit::Kilo);"#,
+    ..ROW
+};
+
+#[test]
+fn the_old_facade_must_name_the_type_whose_arm_changed() -> Result<(), String> {
+    require(
+        &[
+            Row {
+                name: "facade/mod.rs left and facade.rs arrived",
+                ..SWAP
+            },
+            Row {
+                name: "facade.rs left and facade/mod.rs arrived",
+                files: &[("src/facade/mod.rs", FACADE.1), OLD],
+                moves: &[
+                    ("src/facade.rs", "src/zz_old.rs"),
+                    ("src/spare.rs", "src/facade/mod.rs"),
+                ],
+                ..SWAP
+            },
+            Row {
+                name: "the old path has two conditional bindings",
+                files: &[
+                    FACADE,
+                    (
+                        OLD.0,
+                        "#[cfg(any())]\npub use crate::Unit;\n#[cfg(not(any()))]\npub use crate::v1::Unit;\n",
+                    ),
+                ],
+                ..SWAP
+            },
+            Row {
+                name: "an edit on the move away changed the old binding",
+                files: &[
+                    FACADE,
+                    (
+                        OLD.0,
+                        "// the previous public binding\npub use crate::Unit;\n",
+                    ),
+                ],
+                moves: &[("src/spare.rs", "src/facade.rs")],
+                beside: "diff --git a/src/facade/mod.rs b/src/zz_old.rs
+similarity index 54%
+rename from src/facade/mod.rs
+rename to src/zz_old.rs
+--- a/src/facade/mod.rs
++++ b/src/zz_old.rs
+@@ -1,2 +1,2 @@
+ // the previous public binding
+-pub use crate::v1::Unit;
++pub use crate::Unit;
+",
+                ..SWAP
+            },
+            Row {
+                name: "a patch gives one source two different destinations",
+                moves: &[
+                    ("src/spare.rs", "src/facade.rs"),
+                    ("src/spare.rs", "src/zz_old.rs"),
+                ],
+                ..SWAP
+            },
+            Row {
+                name: "the old module moved outside the Rust index",
+                files: &[FACADE, ("notes.txt", OLD.1)],
+                moves: &[
+                    ("src/spare.rs", "src/facade.rs"),
+                    ("src/facade/mod.rs", "notes.txt"),
+                ],
+                ..SWAP
+            },
+        ],
+        false,
+    )
+}
+
+#[test]
+fn a_rename_can_leave_the_parse_on_the_changed_type() -> Result<(), String> {
+    require(
+        &[
+            Row {
+                name: "the test names the changed type directly despite the swap",
+                imports: "use demo::Unit;",
+                ..SWAP
+            },
+            Row {
+                name: "the two files export the same type",
+                files: &[FACADE, (OLD.0, "// old facade\npub use crate::Unit;\n")],
+                ..SWAP
+            },
+            Row {
+                name: "the incoming edit was on the spare, not the old facade",
+                files: &[
+                    (
+                        FACADE.0,
+                        "// the current public binding\npub use crate::Unit;\n",
+                    ),
+                    (OLD.0, FACADE.1),
+                ],
+                moves: &[("src/facade/mod.rs", "src/zz_old.rs")],
+                beside: "diff --git a/src/spare.rs b/src/facade.rs
+similarity index 54%
+rename from src/spare.rs
+rename to src/facade.rs
+--- a/src/spare.rs
++++ b/src/facade.rs
+@@ -1,2 +1,2 @@
+ // the current public binding
+-pub use crate::v1::Unit;
++pub use crate::Unit;
+",
+                ..SWAP
+            },
+            Row {
+                name: "a move between the two file names of the same module",
+                files: &[FACADE],
+                moves: &[("src/facade/mod.rs", "src/facade.rs")],
+                ..SWAP
+            },
+            Row {
+                name: "an unrelated file moved",
+                moves: &[("src/spare.rs", "src/zz_old.rs")],
+                ..SWAP
+            },
+            Row {
+                name: "an unrelated file moved outside the Rust index",
+                files: &[FACADE, ("notes.txt", OLD.1)],
+                moves: &[("src/spare.rs", "notes.txt")],
+                ..SWAP
+            },
+        ],
+        true,
     )
 }
