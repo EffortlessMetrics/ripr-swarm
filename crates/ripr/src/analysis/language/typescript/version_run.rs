@@ -7,16 +7,16 @@
 //! owner still returns the same value on both versions, so the assertion
 //! passes on both. Rule 18 (`literal_eval`) decides this for a changed
 //! `return <expression>;` alone. This reader takes a whole small function:
-//! defaults, locals, branches, and the functions and constants of the same
-//! file.
+//! defaults, destructuring, `const` locals, branches, loops, callbacks and
+//! the functions and constants of the same file.
 //!
 //! It only shows that no assertion can tell the two versions apart. Every
 //! assertion handed in must read, agree on both versions, and one of
 //! them must call the owner. The two versions must also differ on some input
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
-//! an import, a built-in function, a loop, `this`, `new`, `throw`, module
-//! state, a name the test rebinds.
+//! an import, `this`, `new`, `throw`, module state, a clock, a name the test
+//! rebinds.
 //!
 //! [`results_differ`] is the other answer for one written call: both versions
 //! read, and they return different values (#22276).
@@ -31,9 +31,11 @@ use values::{Value, text};
 
 mod assigned;
 mod budget;
+mod builtins;
 mod facts;
 mod held;
 mod interpreter;
+mod pattern;
 mod test_scope;
 #[cfg(test)]
 mod tests;
@@ -78,6 +80,9 @@ pub(super) struct Unseen {
     pub(super) called: Option<String>,
     /// A call on which the versions differ, with both results.
     pub(super) example: Option<Example>,
+    /// Built-in globals the reading used; the caller checks that no test
+    /// file replaces one.
+    pub(super) globals: BTreeSet<&'static str>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -130,25 +135,31 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         ];
         let [old_owner, new_owner, old_held, new_held] = calls;
         let name = new.name;
-        let unseen = match separating_call(&mut old, &mut new, name, (&old_owner, &new_owner)) {
-            Some(example) => Unseen {
-                called: None,
-                example,
-            },
-            None => {
-                let label = new.held_label.clone()?;
-                let example = separating_call(&mut old, &mut new, &label, (&old_held, &new_held))
-                    .or_else(|| {
-                    separating_owner_input(&mut old, &mut new, &label, &new_owner, &new_held)
-                        .map(Some)
-                })?;
-                Unseen {
-                    called: Some(label),
-                    example,
+        let (called, example) =
+            match separating_call(&mut old, &mut new, name, (&old_owner, &new_owner)) {
+                Some(example) => (None, example),
+                None => {
+                    let label = new.held_label.clone()?;
+                    let example =
+                        separating_call(&mut old, &mut new, &label, (&old_held, &new_held))
+                            .or_else(|| {
+                                separating_owner_input(
+                                    &mut old, &mut new, &label, &new_owner, &new_held,
+                                )
+                                .map(Some)
+                            })?;
+                    (Some(label), example)
                 }
-            }
-        };
-        budget::is_left().then_some(unseen)
+            };
+        if !budget::is_left() {
+            return None;
+        }
+        let globals = old.run.globals.union(&new.run.globals).copied().collect();
+        Some(Unseen {
+            called,
+            example,
+            globals,
+        })
     })
     .ok()
     .flatten()
@@ -230,6 +241,13 @@ struct VersionMatch {
 
 impl VersionMatch {
     fn read(value: &Value<'_>, expected: &Value<'_>) -> Option<Self> {
+        if let Value::Promise(settled) = value {
+            return Some(Self {
+                raw: Some(false),
+                awaited: Self::read(settled, expected)?.awaited,
+                thenable: true,
+            });
+        }
         if let Value::Obj(members) = value {
             budget::spend_names(members.len())?;
             if let Some((_, Value::Func(function))) = members.iter().find(|(key, _)| key == "then")
@@ -333,7 +351,11 @@ fn judged_results<T: Send + 'static>(
             }
             let function = version.owner.clone();
             results.push(version.run.call(&function, input)?);
-            if !version.keeps_shared() || version.run.shared_holds_more {
+            // This answer can grant credit, and no test file is at hand here
+            // that shows whether a test replaces the built-in.
+            let is_plain = version.run.globals.iter().all(|name| *name == "Boolean");
+            let is_plain = is_plain && !version.run.looped;
+            if !version.keeps_shared() || version.run.shared_holds_more || !is_plain {
                 return None;
             }
         }
@@ -397,7 +419,6 @@ struct Version<'a> {
     literals: facts::LineLiterals,
     /// Literals of the whole owner, for a line that only runs past a
     /// condition written elsewhere in it (#22779).
-    owner_literals: facts::LineLiterals,
     /// The name of [`Run::held`] as a caller reaches it.
     held_label: Option<String>,
 }
@@ -414,8 +435,10 @@ impl<'a> Version<'a> {
         let program = parsed(path, source, allocator)?;
         let name: &'a str = allocator.alloc_str(name);
         let facts = facts::FileFacts::read(program, &[]);
+        if !facts.keeps_builtins(source) {
+            return None;
+        }
         let mut names = steady_names(&program.body, &facts);
-        facts.hide_replaced_boolean(&mut names);
         let mut known_as = name;
         if !names.iter().any(|(known, _)| *known == name) {
             known_as = assigned::ASSIGNED;
@@ -434,6 +457,8 @@ impl<'a> Version<'a> {
             return None;
         }
         let held = held::held_function(binding, name, changed, &facts);
+        // The last entry of a name wins, so the file's own come after.
+        names.splice(0..0, facts.own_builtins());
         let mut run = Run::new();
         run.held = held.as_ref().map(|held| held.body);
         let module = run.frame(None, true, names);
@@ -442,8 +467,7 @@ impl<'a> Version<'a> {
             run,
             owner,
             name,
-            literals: facts::LineLiterals::read(program, line),
-            owner_literals: facts::LineLiterals::read(program, &(span.start..span.end)),
+            literals: facts::LineLiterals::read(program, line, span.start..span.end),
             held_label: held.map(|held| held.label),
             facts,
         })
@@ -457,7 +481,11 @@ impl<'a> Version<'a> {
                     // The tests' own use of an owner that is an object is
                     // judged in their files.
                     && (*name == self.name || !self.facts.exported.contains(*name))
-        })
+        }) && self
+            .run
+            .globals
+            .iter()
+            .all(|name| !self.facts.written.contains(*name))
     }
 }
 
@@ -483,39 +511,6 @@ fn steady_names<'a>(
         }
     }
     names
-}
-
-/// A call near a tested one on which the two versions return different
-/// values. The outer `None` means that no such call was found; the example is
-/// absent when it cannot be written down briefly.
-fn separating_call<'a>(
-    old: &mut Version<'a>,
-    new: &mut Version<'a>,
-    name: &str,
-    calls: (&[Call<'a>], &[Call<'a>]),
-) -> Option<Option<Example>> {
-    let mut words = old.literals.words.clone();
-    words.extend(new.literals.words.iter().cloned());
-    let mut numbers = old.literals.numbers.clone();
-    numbers.extend(&new.literals.numbers);
-    if let Some(found) = separating_call_near(old, new, name, calls, &words, &numbers) {
-        return Some(found);
-    }
-    let line = (words.len(), numbers.len());
-    for word in &new.owner_literals.words {
-        if !words.contains(word) {
-            words.push(word.clone());
-        }
-    }
-    for number in &new.owner_literals.numbers {
-        if !numbers.contains(number) {
-            numbers.push(*number);
-        }
-    }
-    if (words.len(), numbers.len()) == line {
-        return None;
-    }
-    separating_call_near(old, new, name, calls, &words, &numbers)
 }
 
 /// A call of the held function that separates the versions once the owner is
@@ -550,7 +545,7 @@ fn separating_owner_input<'a>(
                     ) else {
                         continue;
                     };
-                    if before.same(&after) || before.holds_function() || after.holds_function() {
+                    if before.same(&after) || before.is_opaque() || after.is_opaque() {
                         continue;
                     }
                     let list = |values: &[Value<'a>]| -> Option<String> {
@@ -578,14 +573,14 @@ fn separating_owner_input<'a>(
     None
 }
 
-/// [`separating_call`] with these literals beside the tested arguments.
-fn separating_call_near<'a>(
+/// A call near a tested one on which the two versions return different
+/// values. The outer `None` means that no such call was found; the example is
+/// absent when it cannot be written down briefly.
+fn separating_call<'a>(
     old: &mut Version<'a>,
     new: &mut Version<'a>,
     name: &str,
     calls: (&[Call<'a>], &[Call<'a>]),
-    words: &[String],
-    numbers: &[f64],
 ) -> Option<Option<Example>> {
     const TESTED_CALLS: usize = 6;
     const PROBES: usize = 600;
@@ -602,12 +597,24 @@ fn separating_call_near<'a>(
             tested.push((before, after, call));
         }
     }
+    let mut words: Vec<String> = Vec::new();
+    for word in old.literals.words.iter().chain(&new.literals.words) {
+        if !words.contains(word) {
+            words.push(word.clone());
+        }
+    }
+    let mut numbers: Vec<f64> = Vec::new();
+    for number in old.literals.numbers.iter().chain(&new.literals.numbers) {
+        if !numbers.contains(number) {
+            numbers.push(*number);
+        }
+    }
     let mut probes = 0;
     let mut unwritten = false;
     for (before, after, call) in tested {
         let axes: Vec<Vec<Value<'a>>> = call
             .iter()
-            .map(|value| near(value, words, numbers))
+            .map(|value| near(value, &words, &numbers))
             .collect();
         // One argument moved at a time, then two.
         let mut inputs: Vec<Vec<Value<'a>>> = Vec::new();
@@ -647,7 +654,7 @@ fn separating_call_near<'a>(
                 continue;
             };
             // Two functions never compare as the same.
-            if before.same(&after) || before.holds_function() || after.holds_function() {
+            if before.same(&after) || before.is_opaque() || after.is_opaque() {
                 continue;
             }
             let written: Option<Vec<String>> = input.iter().map(Value::written).collect();
@@ -742,6 +749,11 @@ fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'
             let mut axis = Vec::new();
             axis.extend(Value::array(items.iter().rev().cloned().collect()));
             axis.extend(Value::array(Vec::new()));
+            if items.is_empty() {
+                let numbers = vec![Value::Num(2.0), Value::Num(3.0)];
+                axis.extend(Value::array(numbers));
+                axis.extend(text("a").and_then(|word| Value::array(vec![word])));
+            }
             for (at, item) in items.iter().enumerate().take(3) {
                 for moved in near(item, words, numbers) {
                     let mut items = items.to_vec();

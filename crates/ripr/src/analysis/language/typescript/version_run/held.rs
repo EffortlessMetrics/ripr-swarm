@@ -88,7 +88,7 @@ struct Finder {
     local: Option<String>,
     /// How many functions are around the changed text.
     entered: usize,
-    /// One of them is an argument of a call.
+    /// The innermost one is an argument of a call.
     handed_on: bool,
     found: Option<(*const (), Span)>,
 }
@@ -136,11 +136,14 @@ impl<'a> Visit<'a> for Finder {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        self.handed_on |= call
-            .arguments
-            .iter()
-            .any(|argument| holds(argument.span(), &self.changed));
         walk::walk_call_expression(self, call);
+        // `wrap((x) => ..)`, but not a call that the function itself makes.
+        self.handed_on |= self.found.is_some_and(|(_, function)| {
+            call.arguments.iter().any(|argument| {
+                let span = argument.span();
+                span.start <= function.start && function.end <= span.end
+            })
+        });
     }
 }
 

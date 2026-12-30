@@ -3,6 +3,7 @@
 //! primitive gives `None`, and the reader stops there.
 
 use super::budget;
+use super::pattern::Pattern;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -13,6 +14,7 @@ pub(super) struct Func<'a> {
     pub(super) body: &'a oxc_ast::ast::FunctionBody<'a>,
     /// `(x) => x + 1`: the body is the returned expression.
     pub(super) expression: bool,
+    pub(super) is_async: bool,
     /// The frame the function was written in.
     pub(super) frame: usize,
 }
@@ -27,10 +29,50 @@ pub(super) enum Value<'a> {
     Str(Rc<str>),
     Arr(Rc<Vec<Value<'a>>>),
     Obj(Rc<Vec<(String, Value<'a>)>>),
+    Regex(Rc<Pattern>),
     Func(Rc<Func<'a>>),
-    /// An `async` function or a generator: the reader never runs it, but an
+    /// A generator: the reader never runs it, but an
     /// object may hold one beside the function a test calls.
     Closed,
+    /// A built-in named by its global path: `Math`, `Math.max`, `String`.
+    Builtin(&'static str),
+    /// What an `async` function returned; only `await` reads inside.
+    Promise(Rc<Value<'a>>),
+}
+
+/// The built-ins read by name; anything else unbound is not read.
+const BUILTINS: [&str; 27] = [
+    "Math",
+    "Math.min",
+    "Math.max",
+    "Math.abs",
+    "Math.floor",
+    "Math.ceil",
+    "Math.trunc",
+    "Math.round",
+    "Math.sign",
+    "Number",
+    "Number.isInteger",
+    "Number.isFinite",
+    "Number.isNaN",
+    "Number.parseInt",
+    "Number.MAX_SAFE_INTEGER",
+    "String",
+    "Boolean",
+    "Array",
+    "Array.isArray",
+    "Object",
+    "Object.keys",
+    "Object.values",
+    "Object.entries",
+    "Object.freeze",
+    "isNaN",
+    "isFinite",
+    "parseInt",
+];
+
+pub(super) fn builtin(path: &str) -> Option<&'static str> {
+    BUILTINS.into_iter().find(|name| *name == path)
 }
 
 /// The longest string the reader builds.
@@ -70,6 +112,7 @@ impl<'a> Value<'a> {
             Value::Obj(members) => members
                 .iter()
                 .try_for_each(|(_, member)| member.fits(depth + 1)),
+            Value::Promise(value) => value.fits(depth + 1),
             _ => Some(()),
         }
     }
@@ -103,6 +146,7 @@ impl<'a> Value<'a> {
             Value::Num(_) => "number",
             Value::Str(_) => "string",
             Value::Func(_) | Value::Closed => "function",
+            Value::Builtin(name) if *name != "Math" => "function",
             _ => "object",
         }
     }
@@ -180,6 +224,8 @@ impl<'a> Value<'a> {
                         .zip(b.iter())
                         .all(|((name, a), (other, b))| name == other && a.same(b))
             }
+            (Value::Promise(a), Value::Promise(b)) => a.same(b),
+            (Value::Builtin(a), Value::Builtin(b)) => a == b,
             _ => false,
         }
     }
@@ -222,11 +268,27 @@ impl<'a> Value<'a> {
         }
     }
 
-    /// Whether the value is, or holds, a function. [`Value::same`] calls two
-    /// functions different, which proves no difference.
+    /// Whether [`Value::same`] cannot compare it: it is, or holds, a function
+    /// or a pattern. A promise is compared by what it holds.
+    pub(super) fn is_opaque(&self) -> bool {
+        match self {
+            Value::Func(_) | Value::Closed | Value::Regex(_) => true,
+            Value::Promise(value) => value.is_opaque(),
+            Value::Arr(items) => items.iter().any(Value::is_opaque),
+            Value::Obj(members) => members.iter().any(|(_, member)| member.is_opaque()),
+            _ => false,
+        }
+    }
+
+    /// Whether the value is, or holds, a function, a pattern or a promise.
+    /// [`Value::same`] calls two of them different, which proves no difference.
     pub(super) fn holds_function(&self) -> bool {
         match self {
-            Value::Func(_) | Value::Closed => true,
+            Value::Func(_)
+            | Value::Closed
+            | Value::Builtin(_)
+            | Value::Regex(_)
+            | Value::Promise(_) => true,
             Value::Arr(items) => items.iter().any(Value::holds_function),
             Value::Obj(members) => members.iter().any(|(_, member)| member.holds_function()),
             _ => false,
@@ -281,4 +343,9 @@ fn number_text(number: f64) -> Option<String> {
     } else {
         None
     }
+}
+
+/// A place or a length: the whole number, 0 for a negative one.
+pub(super) fn whole(number: f64) -> usize {
+    usize::try_from(number as i64).unwrap_or(0)
 }

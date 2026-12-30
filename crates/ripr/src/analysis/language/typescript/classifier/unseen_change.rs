@@ -2,8 +2,9 @@
 //! another result on the old owner than on the new one?
 //!
 //! The reading only withdraws credit. It needs one replaced line inside a
-//! plain function, every assertion of every oracle-eligible related test, and
-//! no owner call in test code that ripr did not extract.
+//! plain function, every assertion of every oracle-eligible related test, no
+//! owner call in test code that ripr did not extract, and test files that
+//! leave the built-ins the reading used alone.
 //! [`ts_call_tells_versions_apart`] asks the same of one written call.
 
 use super::{
@@ -169,6 +170,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             return None;
         }
     }
+    let test_sources: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
     let mut judged = Vec::new();
     for file in &files {
         let observed = file.observed.iter().map(|o| (o.text.clone(), o.start));
@@ -187,6 +189,13 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     {
         return None;
     }
+    if unseen.globals.iter().any(|global| {
+        test_sources
+            .iter()
+            .any(|source| !source_only_reads_global(source, global))
+    }) {
+        return None;
+    }
     let example = match unseen.example {
         Some(example) => format!(
             " For example, `{}` gives `{}` before the change and `{}` after it.",
@@ -198,6 +207,47 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.{example}",
         unseen.called.as_deref().unwrap_or(&owner.name)
     ))
+}
+
+/// Whether `text` leaves the built-in `name` alone: it calls it or reads its
+/// members, and never writes, rebinds or names it in a string.
+fn source_only_reads_global(text: &str, name: &str) -> bool {
+    if ['"', '\'', '`']
+        .iter()
+        .any(|quote| text.contains(&format!("{quote}{name}{quote}")))
+    {
+        return false;
+    }
+    let masked = ts_mask_literals_and_comments(text);
+    identifier_offsets(&masked, name).into_iter().all(|start| {
+        let before = masked[..start].trim_end();
+        let rest = masked[start + name.len()..].trim_start();
+        if before.ends_with("function") {
+            return false;
+        }
+        if rest.starts_with('(') {
+            // A method head (`parseInt(s) { .. }`) binds no variable.
+            return true;
+        }
+        let Some(member) = rest.strip_prefix('.') else {
+            return false;
+        };
+        let after = member
+            .trim_start()
+            .trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .trim_start();
+        // `Math.round(..)`, or `Math.PI` in an expression; never a write.
+        after.starts_with('(')
+            || after.starts_with("==")
+            || !(before.ends_with("++")
+                || before.ends_with("--")
+                || before.ends_with("delete")
+                || after.starts_with("++")
+                || after.starts_with("--")
+                || after
+                    .trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '?'])
+                    .starts_with('='))
+    })
 }
 
 /// Whether a call of `owner` with these written arguments returns another

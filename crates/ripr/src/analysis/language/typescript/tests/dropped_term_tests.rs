@@ -62,6 +62,12 @@ fn parameter_is_stable_only_when_the_body_never_rebinds_it() {
         "  subtotal >>>= 1;\n  return subtotal + fee;",
         "  for (subtotal of rows) {}\n  return subtotal + fee;",
         "  for (subtotal in table) {}\n  return subtotal + fee;",
+        "  for (subtotal.cents of rows) {}\n  return subtotal + fee;",
+        "  for ([subtotal] of rows) {}\n  return subtotal + fee;",
+        "  for (let subtotal = 0; subtotal < 3; ) {}\n  return subtotal + fee;",
+        "  for (let i = 0; i < 3; subtotal++) {}\n  return subtotal + fee;",
+        "  for (let i = 0; i < 3; i++, subtotal = i) {}\n  return subtotal + fee;",
+        "  for (subtotal = 0; fee; ) {}\n  return subtotal + fee;",
         "  [subtotal] = pair;\n  return subtotal + fee;",
         "  ({ subtotal } = opts);\n  return subtotal + fee;",
         "  ({ cents: subtotal, fee: other } = opts);\n  return subtotal + fee;",
@@ -73,6 +79,19 @@ fn parameter_is_stable_only_when_the_body_never_rebinds_it() {
     ] {
         let source = format!("function quote(subtotal: number, fee: number) {{\n{body}\n}}");
         assert!(!ts_parameter_is_stable(&source, "subtotal"), "{body}");
+    }
+    // A loop header that only reads the parameter leaves it alone (#21365).
+    for header in [
+        "for (let i = 0; i < subtotal; i++)",
+        "for (let i = first(rows); i < subtotal; i += 2)",
+        "for (let i = subtotal; i > 0; i--)",
+        "for (const row of rows(subtotal))",
+        "for (const key in subtotal)",
+    ] {
+        let source = format!(
+            "function quote(subtotal: number, fee: number) {{\n  let sum = 0;\n  {header} sum += 1;\n  return subtotal + fee;\n}}"
+        );
+        assert!(ts_parameter_is_stable(&source, "subtotal"), "{header}");
     }
     let compared = "function quote(subtotal: number, fee: number) {\n  if (subtotal === 0 || subtotal >= 10 || subtotal != fee) { return 0; }\n  return subtotal + fee;\n}";
     assert!(ts_parameter_is_stable(compared, "subtotal"));
