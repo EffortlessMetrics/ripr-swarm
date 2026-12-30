@@ -728,7 +728,7 @@ fn python_foreign_bare_name_does_not_expose_aliased_owner() -> Result<(), String
         "from src.score import eligible as real\nfrom src.other import eligible\n\n\
 def test_a():\n    assert real(20) == True\n    assert eligible(10) == False\n",
     )?;
-    let mut output = analyze_change(&scratch, LanguageId::Python)?;
+    let output = analyze_change(&scratch, LanguageId::Python)?;
     let [finding] = output.findings.as_slice() else {
         return Err(format!(
             "expected one finding, got {}",
