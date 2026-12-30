@@ -82,9 +82,9 @@ use super::module_value::{
 use super::related_tests::import_source_module_matches_owner;
 use super::source_facts::parse_module_result;
 use super::{PythonOwner, PythonTest};
-use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::BTreeMap;
 
 /// The deepest call nesting the evaluator follows.
