@@ -348,22 +348,15 @@ fn direct_intrinsics_and_literal_only_operands_keep_their_credit() -> Result<(),
         )?;
         assert_eq!(finding["ripr"]["infect"]["state"], "yes", "{finding}");
     }
-    for shape in [OperandShape::Local, OperandShape::Direct] {
+    // `3 > 1 + 2` and `3 >= 1 + 2` differ at every call (#21446).
+    for shape in [
+        OperandShape::Local,
+        OperandShape::Direct,
+        OperandShape::Reversed,
+    ] {
         let finding = finding_with_shape("mod std;\n", "u8", "1 + 2", "200", "3", shape)?;
         assert_eq!(finding["ripr"]["infect"]["state"], "yes", "{finding}");
     }
-    let reversed = finding_with_shape(
-        "mod std;\n",
-        "u8",
-        "1 + 2",
-        "200",
-        "3",
-        OperandShape::Reversed,
-    )?;
-    assert_eq!(
-        reversed["ripr"]["infect"]["state"], "unknown",
-        "the existing literal-only reversed refusal is retained: {reversed}"
-    );
     Ok(())
 }
 

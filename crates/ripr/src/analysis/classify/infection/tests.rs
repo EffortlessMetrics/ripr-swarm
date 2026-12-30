@@ -1365,3 +1365,13 @@ fn computed_comparison_operand_is_not_its_contained_literal() {
     let evidence = infection_evidence(&probe, &[&test], &ActivationEvidence::default());
     assert_eq!(evidence.state, StageState::Unknown);
 }
+
+/// #21440: the old line of an added operand is shown as its condition.
+#[test]
+fn an_old_line_is_shown_as_its_condition() {
+    use super::condition_of_line;
+    assert_eq!(condition_of_line("    if a > 0 {"), "a > 0");
+    assert_eq!(condition_of_line("if a > 0 { 1 } else { 2 }"), "a > 0");
+    assert_eq!(condition_of_line("} else if a > 0 {"), "a > 0");
+    assert_eq!(condition_of_line("**x > 18"), "**x > 18");
+}

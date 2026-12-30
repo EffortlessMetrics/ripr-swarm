@@ -129,6 +129,72 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         && !(files.rebind_a_read_name)(reading.body_owner.is_some())
 }
 
+/// Whether `test` compares a value that holds the call of `owner` with these
+/// arguments (a call behind a path only where the `bool` allows it), reads it
+/// whole on both versions, and finds two values:
+/// `assert_eq!(f(1, 50).1, 2)` where `f` returns `(4, 1)` and `(4, 2)`.
+/// `false` when any part of the operand or of the owner is not evaluated, so
+/// `f(1, 50).0` and `fee(n)` show nothing. `rebind_a_read_name` is the one of
+/// [`OperandFiles`].
+pub(super) fn an_asserted_operand_shows_change(
+    owner: &FunctionSummary,
+    baseline: &str,
+    test: &TestSummary,
+    call: (&[String], bool),
+    rebind_a_read_name: &dyn Fn(bool) -> bool,
+) -> bool {
+    let current = owner.body.as_str();
+    let versions = OwnerVersions::read(current, baseline);
+    let body_owner = match versions {
+        Some(_) => None,
+        None => BodyOwner::read(current, baseline),
+    };
+    if versions.is_none() && body_owner.is_none() || rebind_a_read_name(body_owner.is_some()) {
+        return false;
+    }
+    Reading::of_one_owner(&owner.name, test, versions, body_owner).shows_change(test, call)
+}
+
+/// [`an_asserted_operand_shows_change`] for a function `name` that is not
+/// evaluated but whose result for the call is known: `results` spells it on
+/// the current and on the baseline version (`vec![6]`, `vec![6, 5]`).
+pub(super) fn a_known_result_shows_change(
+    name: &str,
+    results: (&str, &str),
+    test: &TestSummary,
+    call: (&[String], bool),
+    rebind_a_read_name: &dyn Fn(bool) -> bool,
+) -> bool {
+    let unread = BodyOwner::known(Operand::Unread(Version::Current), Operand::Bool(false));
+    let mut reading = Reading::of_one_owner(name, test, None, Some(unread));
+    let spelled =
+        |text: &str| reading.eval(&parse_operand(text)?, Version::Current, Scope::Test, 0);
+    let Some((new, old)) = spelled(results.0).zip(spelled(results.1)) else {
+        return false;
+    };
+    reading.body_owner = Some(BodyOwner::known(new, old));
+    reading.shows_change(test, call) && !rebind_a_read_name(true)
+}
+
+/// The operands of an assertion that one value of each decides: the sides of
+/// an equality, or a condition. `assert_ne!(f(1, 50), 7)` may hold for two
+/// different values.
+fn deciding_operands(assertion: &str) -> Vec<String> {
+    if let Some((asserts_inequality, sides)) = super::equality_assertion_shape(assertion) {
+        return if asserts_inequality {
+            Vec::new()
+        } else {
+            sides.into_iter().take(2).collect()
+        };
+    }
+    if let Some(sides) = crate::analysis::classify::equality_condition_operands(assertion) {
+        return Vec::from(sides);
+    }
+    super::boolean_assertion_call(assertion)
+        .map(|(condition, _)| vec![condition])
+        .unwrap_or_default()
+}
+
 /// Whether `source` declares or imports something under a name the evaluation
 /// reads by its spelling: a primitive type (`type u8 = u16;`), `Some`, `std`
 /// or `core` (`mod std { .. }`), or a trait's own `to_string` or `clone`. A
@@ -340,6 +406,18 @@ enum Operand {
 }
 
 impl Operand {
+    /// Whether every part of the value was computed.
+    fn is_evaluated(&self) -> bool {
+        match self {
+            Self::Int { .. } | Self::Bool(_) | Self::Text(_) | Self::Empty(_) => true,
+            Self::Maybe(value) => value.as_ref().is_none_or(|value| value.is_evaluated()),
+            Self::Outcome(Ok(value) | Err(value)) => value.is_evaluated(),
+            Self::List(values) | Self::Vector(values) => values.iter().all(Self::is_evaluated),
+            // Two constants may hold one value.
+            Self::Path(_) | Self::Constant(_) | Self::Unread(_) => false,
+        }
+    }
+
     /// Whether two results of one expression are the same value. An
     /// unsuffixed literal takes the type of the value it stands beside
     /// (`Some(5).unwrap_or(5)`), so an unknown type agrees with a known one.
@@ -417,7 +495,48 @@ struct Reading<'a> {
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
 }
 
-impl Reading<'_> {
+impl<'a> Reading<'a> {
+    /// The reading of the calls of one function in `test`.
+    fn of_one_owner(
+        name: &'a str,
+        test: &'a TestSummary,
+        owner: Option<OwnerVersions>,
+        body_owner: Option<BodyOwner>,
+    ) -> Self {
+        Self {
+            names: vec![name],
+            wrappers: Vec::new(),
+            owner,
+            body_owner,
+            test_body: test.body.as_str(),
+            assertion: "",
+            initializers: RefCell::default(),
+            helper_ignores_argument: &|_| false,
+        }
+    }
+
+    /// Whether some assertion of `test` holds `call` in one operand that has a
+    /// known value on each version, and not the same one.
+    fn shows_change(mut self, test: &'a TestSummary, call: (&[String], bool)) -> bool {
+        test.assertions.iter().any(|assertion| {
+            self.assertion = assertion.text.trim();
+            self.initializers = RefCell::default();
+            let operands = deciding_operands(self.assertion);
+            let mut holding = operands
+                .iter()
+                .filter(|operand| self.may_hold_call(operand, 0));
+            let (Some(operand), None) = (holding.next(), holding.next()) else {
+                return false;
+            };
+            parse_operand(operand).is_some_and(|operand| {
+                self.holds_call_with(&operand, call, 0)
+                    && self.on_both(&operand).is_some_and(|(new, old)| {
+                        new.is_evaluated() && old.is_evaluated() && !new.same(&old)
+                    })
+            })
+        })
+    }
+
     fn call_tokens(&self, text: &str) -> usize {
         let masked = mask_comments_and_strings(text);
         self.names
@@ -532,6 +651,43 @@ impl Reading<'_> {
                 .map_while(|around| self.on_both(&around))
                 .any(|(changed, unchanged)| changed.same(&unchanged)),
         )
+    }
+
+    /// Whether `operand`, or the local it names, holds one call of the owner
+    /// and passes it `arguments`.
+    fn holds_call_with(
+        &self,
+        operand: &ast::Expr,
+        (arguments, by_path): (&[String], bool),
+        depth: usize,
+    ) -> bool {
+        if depth >= MAX_DEPTH {
+            return false;
+        }
+        let mut calls = operand
+            .syntax()
+            .descendants()
+            .filter_map(ast::CallExpr::cast)
+            .filter(|call| {
+                // A path may name another function unless it was resolved.
+                self.callee(call) == Some(0)
+                    && (by_path
+                        || call
+                            .expr()
+                            .is_some_and(|callee| plain_name(&callee).is_some()))
+            });
+        if let Some(call) = calls.next() {
+            let plain = |text: &str| text.split_whitespace().collect::<String>();
+            return calls.next().is_none()
+                && call.arg_list().is_some_and(|list| {
+                    list.args()
+                        .map(|argument| plain(&argument.syntax().text().to_string()))
+                        .eq(arguments.iter().map(|argument| plain(argument)))
+                });
+        }
+        local_reads(operand)
+            .filter_map(|name| parse_operand(&self.initializer(&name)?))
+            .any(|value| self.holds_call_with(&value, (arguments, by_path), depth + 1))
     }
 
     fn on_both(&self, expr: &ast::Expr) -> Option<(Operand, Operand)> {
@@ -688,6 +844,14 @@ impl Reading<'_> {
                 match scope {
                     Scope::Test => {
                         if let Some(position) = self.callee(call) {
+                            // Its arguments were read where the result was.
+                            if let Some(known) = self
+                                .body_owner
+                                .as_ref()
+                                .and_then(|owner| owner.known_at(version))
+                            {
+                                return Some(known);
+                            }
                             return match arguments() {
                                 // A call that is read and has no value may
                                 // panic, which the assertion does notice.

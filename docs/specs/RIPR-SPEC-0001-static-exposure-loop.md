@@ -292,6 +292,15 @@ an assertion macro. An ignored or `should_panic` test supplies no reaching
 call. Infection credit does not confirm the predicate's reveal pairing, so an
 exact pin at a separating input stays `weakly_exposed`, not `exposed`.
 
+A boundary input earns no predicate credit when both versions answer alike at
+every call the related tests make. The comparison reads integer, `bool` and
+`char` arguments (a `char` as its code point, #21280), locals that hold one,
+and the rows of a constant table, which must all agree (#21302). When the
+owner returns something the fold does not evaluate, such as a string, an
+`Option` or an enum, the changed condition alone is compared (#21311). That
+needs a condition over unchanged integer and `char` parameters and an owner
+that does not call itself. Anything unread keeps today's reading.
+
 A removed line that is one bare literal (a number, `true`/`false`, or one
 quoted string or char, optionally followed by `,` or `;`) adds no removed-side
 `static_unknown` probe when its positional replacement in the same block
@@ -693,10 +702,57 @@ For a predicate probe, `exposed` also requires one test that both feeds a
 boundary input to the owner and holds a discriminating oracle on that call's
 result; otherwise the finding is at most `weakly_exposed` and names
 `same_test_pairing_missing` (#4828).
+When the edit touches one comparison of a condition joined by `&&` or `||`, a
+call pairs if the whole condition, evaluated at its arguments, answers
+differently on the two versions (#21351). For `a > 0 && n > 50`, was `n >= 50`,
+`f(1, 50)` pairs and `f(0, 50)` does not. A call does not pair when an outer
+`if` or an earlier `if c { return x; }` keeps it from the condition, when
+something that ripr does not evaluate may do so (a `?`, a loop, a match arm, a
+macro), or when the whole owner is evaluated and returns one value on both
+versions. A constant of the owner's file, such as `LIMIT`, is read as its
+integer value (#21321).
 For a field-construction probe whose every exact pin sits beside a pin of a
 sibling field, bound to one operand of the changed initializer, at the same
 value, the finding is at most `weakly_exposed` and names
 `field_pinned_equal_to_operand` (#7077, RIPR-SPEC-0197 rule 7).
+
+Each part is read as an integer when its operand stands for one (#21394): a
+field of a record argument (`&Point { a: 1, n: 50 }`), the variant of an enum
+argument compared with `Kind::Paid`, a `bool`, the `len()` or `is_empty()` of a
+string or list, a string compared with a literal or asked for a literal prefix,
+suffix or part (#21440), the `is_some()` or `is_none()` of an `Option`, and an
+`f64` that is only compared, by its millionths (#21321). An argument
+that does not spell the value, another method, arithmetic beside a field, and an
+enum whose `PartialEq` the workspace writes by hand are not read. When the whole
+owner is read too and returns the same value on both versions, the call does not
+separate them, whichever branch it takes. When the owner is not read, the
+branches of the changed `if` are: a call whose old branch returns the value that
+its check expects separates the versions only when the new branch is known to
+return another one, as `2` for `1` or `Err("no")` for `Ok(3)`. The check is an
+`assert_eq!`, an `assert!(a == b)` or a guard `if a != b { return Err(..) }` in
+the test itself, on the bare call or on the local that holds it. A branch that
+computes an integer from the parameters (`n - 50`) is evaluated for the call. This
+reading gives no answer, and the finding keeps the one it had, when the value of
+the old branch is not read (`fee(n)`), when no such check is on the result
+(`f(k, 50).min(1)`), or when the owner is a method and the workspace defines
+another function of its name.
+
+A condition over the elements of a list argument is judged at each element that
+the call spells (#21446), and the answers are combined as the function does. The
+function is one `iter()` chain that ends in `any`, `all`, `position` or
+`filter(..).count()`, one that filters and collects into a `Vec`, or one loop
+that adds one, pushes or returns a `bool` under that condition alone. Any other
+body is not read this way. The last expression of a function that returns a
+`bool` is judged as an `if` condition is (#21440).
+
+A list that differs between the versions may still share its first element, or
+be non-empty on both. So the function's result is worked out on both versions,
+and the asserted operand that holds the call is evaluated on each: `vec![6]` and
+`vec![6, 5]` differ for the whole list and for `.len()`, and agree for `[0]`,
+`.is_empty()` and `.len().min(1)`. The call counts only where exactly one
+operand holds it and that operand has a known value on each version, and not the
+same one. When the loop pushes something other than the element itself, only the
+length of the list is known. A sum, a further chain or a helper earns nothing.
 
 An unguarded whole wildcard pattern (`assert!(matches!(value, _))` or
 `assert_matches!(value, _)`) accepts every value. Its oracle is
