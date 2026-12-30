@@ -23,7 +23,9 @@
 //!   invocation, which sits in the same scope or a nested one;
 //! - the invocation is at item position;
 //! - every arm up to the selected one has a matcher of comma-separated
-//!   `$name:fragment` metavariables only, a one-row matcher (below), or the
+//!   `$name:fragment` metavariables only, each with an optional literal label
+//!   (`uri = $uri:literal`) and the whole with an optional trailing comma
+//!   (written, or `$(,)?`), a one-row matcher (below), or the
 //!   closure-callback shape
 //!   `$name:ident, [$input:expr,] |$param:ident| $body:block` (#6649);
 //!   the selected arm is the first whose metavariable count matches the
@@ -41,7 +43,9 @@
 //! paired with a transcriber that is exactly one separator-free
 //! `$( body )*`. The invocation must split into rows with nothing left
 //! over; the body is emitted once per row. This is itoa's
-//! `test! { name(value, expected) ... }` table (#6925).
+//! `test! { name(value, expected) ... }` table (#6925). The repetition may be
+//! followed by one optional trailing separator, `$(,)?` or `$(;)?`, and the
+//! invocation may then end in that one token (#20304).
 //!
 //! A one-row matcher (#18064) is that row without the repetition, with at
 //! least one separator that is not a comma: heck's
@@ -62,6 +66,7 @@ use super::nesting::parse_clean_source_file;
 use super::owner_pin::{OwnerPinAssertions, owner_pin_assertions, supported_item_context};
 use super::ra::{LineIndex, summarize_file_with_parser};
 use crate::analysis::facts::TestFact;
+use argument_matcher::{ArgumentMatcher, argument_matcher};
 use std::path::Path;
 
 /// One invocation of a same-file test-generating macro, expanded to Rust
@@ -164,39 +169,25 @@ fn expand_local_test_macros_uncached(source: &str) -> Vec<ExpandedLocalTestMacro
             continue;
         };
         let range = call.syntax().text_range();
-        generated.push((
-            call,
-            ExpandedLocalTestMacro {
-                macro_name: name,
-                start_line: lines.line(range.start()),
-                end_line: lines.line_for_range_end(range.end()),
-                text,
-            },
-        ));
+        generated.push(ExpandedLocalTestMacro {
+            macro_name: name,
+            start_line: lines.line(range.start()),
+            end_line: lines.line_for_range_end(range.end()),
+            text,
+        });
     }
     // The isolated expansion never sees a sibling or module-level `fn` that
-    // shadows a glob-imported callee (#9967). Reuse the pass-through
-    // shadow helper in `fn_only` mode so an import or glob of the callee,
-    // a rebound `#[test]` attribute, or another item-position macro does
-    // not refuse a healthy generator.
-    let extra: Vec<String> = generated
-        .iter()
-        .map(|(_, expansion)| expansion.text.clone())
-        .collect();
-    let extra_refs: Vec<&str> = extra.iter().map(String::as_str).collect();
-    let identity_names = super::passthrough_item_macros::passthrough_identity_names(root.syntax());
-    for (call, expansion) in generated {
-        if super::passthrough_item_macros::shadowed_by_local_fn(
-            &call,
-            &identity_names,
-            &expansion.text,
-            false,
-            &extra_refs,
-            true,
-        ) {
-            continue;
+    // shadows a glob-imported callee (#9967).
+    if !generated.is_empty() {
+        let texts = generated
+            .iter()
+            .map(|expansion: &ExpandedLocalTestMacro| expansion.text.as_str());
+        if let Some(local) =
+            super::passthrough_item_macros::LocalFnBindings::read(root.syntax(), texts)
+        {
+            generated.retain(|expansion| !local.shadow(&expansion.text));
+            expanded.append(&mut generated);
         }
-        expanded.push(expansion);
     }
     expanded.sort_by_key(|expansion| (expansion.start_line, expansion.end_line));
     expanded
@@ -712,16 +703,24 @@ fn expand(
             let [bindings] = match_rows(&single, invocation)?.try_into().ok()?;
             return expand_single_row(&transcriber, &bindings, local_macros);
         }
-        let variables = simple_matcher(&matcher)?;
+        let ArgumentMatcher {
+            labels,
+            variables,
+            trailing_comma,
+        } = argument_matcher(&matcher)?;
         // `top_level_arguments` drops a trailing comma, which a matcher
         // without one would not accept: rustc moves to the next arm.
-        if invocation_ends_with_comma(invocation) {
+        if !trailing_comma.accepts(invocation_ends_with_comma(invocation)) {
             return None;
         }
         let arguments = arguments?;
         if variables.len() != arguments.len() {
             continue;
         }
+        let Some(arguments) = argument_matcher::without_labels(&labels, arguments)? else {
+            continue;
+        };
+        let arguments = arguments.as_slice();
         let mut fits = true;
         for ((_, fragment), argument) in variables.iter().zip(arguments) {
             fits &= argument_fits(fragment, argument)?;
@@ -991,6 +990,9 @@ fn colon_joined_to_next(
 struct RepetitionMatcher {
     row: Vec<RowItem>,
     separator: Option<SyntaxKind>,
+    /// The `,` or `;` a `$(,)?` or `$(;)?` after the repetition lets the
+    /// invocation end in (#20304).
+    trailing: Option<SyntaxKind>,
     /// The matcher is one row and not a repetition (#18064): the invocation
     /// is exactly that row, and a last `expr` runs to the invocation's end.
     single_row: bool,
@@ -1001,7 +1003,8 @@ type RowBindings = BTreeMap<String, (String, Argument)>;
 
 fn repetition_matcher(matcher: &SyntaxNode) -> Option<RepetitionMatcher> {
     let elements = inner_elements(matcher);
-    let [dollar, row, rest @ ..] = elements.as_slice() else {
+    let (elements, trailing) = split_optional_trailing_separator(&elements);
+    let [dollar, row, rest @ ..] = elements else {
         return None;
     };
     if dollar.kind() != SyntaxKind::DOLLAR
@@ -1026,8 +1029,35 @@ fn repetition_matcher(matcher: &SyntaxNode) -> Option<RepetitionMatcher> {
     Some(RepetitionMatcher {
         row: items,
         separator,
+        trailing,
         single_row: false,
     })
+}
+
+/// Splits `$(,)?` or `$(;)?` off the end of a matcher's elements (#20304).
+/// Any other ending, such as `$(,)*` or `$(, $x:expr)?`, stays in place and
+/// the matcher keeps its refusal.
+fn split_optional_trailing_separator(
+    elements: &[NodeOrToken<SyntaxNode, SyntaxToken>],
+) -> (&[NodeOrToken<SyntaxNode, SyntaxToken>], Option<SyntaxKind>) {
+    let [rest @ .., dollar, group, question] = elements else {
+        return (elements, None);
+    };
+    if dollar.kind() != SyntaxKind::DOLLAR || question.kind() != SyntaxKind::QUESTION {
+        return (elements, None);
+    }
+    let Some(group) = group
+        .as_node()
+        .filter(|_| element_text(group).starts_with('('))
+    else {
+        return (elements, None);
+    };
+    match inner_elements(group).as_slice() {
+        [separator] if matches!(separator.kind(), SyntaxKind::COMMA | SyntaxKind::SEMICOLON) => {
+            (rest, Some(separator.kind()))
+        }
+        _ => (elements, None),
+    }
 }
 
 /// A whole matcher that is one row of `$name:fragment` variables with one
@@ -1052,6 +1082,7 @@ fn single_row_matcher(matcher: &SyntaxNode) -> Option<RepetitionMatcher> {
     (!expect_variable && any_other_separator).then_some(RepetitionMatcher {
         row: items,
         separator: None,
+        trailing: None,
         single_row: true,
     })
 }
@@ -1120,6 +1151,36 @@ fn match_rows(
     invocation: &ast::TokenTree,
 ) -> Option<Vec<RowBindings>> {
     let elements = inner_elements(invocation.syntax());
+    // The one optional trailing separator belongs to no row, so it is taken
+    // off before the rows are split.
+    if let Some(trailing) = matcher.trailing
+        && elements.last().map(|element| element.kind()) == Some(trailing)
+        && let Some((_, rows)) = elements.split_last()
+    {
+        let read = rows_of(matcher, rows);
+        // A row that ends in that token or in `$end:tt` may take it itself.
+        let may_end_a_row = match matcher.row.last() {
+            Some(RowItem::Separator(RowSeparator::Token(kind))) => *kind == trailing,
+            Some(RowItem::Variable { fragment, .. }) => fragment == "tt",
+            _ => false,
+        };
+        return if may_end_a_row {
+            match (read, rows_of(matcher, &elements)) {
+                (Some(rows), None) | (None, Some(rows)) => Some(rows),
+                _ => None,
+            }
+        } else {
+            read
+        };
+    }
+    rows_of(matcher, &elements)
+}
+
+/// The rows of a table whose optional trailing separator is taken off.
+fn rows_of(
+    matcher: &RepetitionMatcher,
+    elements: &[NodeOrToken<SyntaxNode, SyntaxToken>],
+) -> Option<Vec<RowBindings>> {
     let mut rows = Vec::new();
     let mut position = 0;
     while position < elements.len() {
@@ -1151,13 +1212,13 @@ fn match_rows(
                     }
                     // A `:` joined to the next `:` is rustc's one `::`
                     // token, which is not this separator.
-                    if *kind == SyntaxKind::COLON && colon_joined_to_next(&elements, position) {
+                    if *kind == SyntaxKind::COLON && colon_joined_to_next(elements, position) {
                         return None;
                     }
                     position += 1;
                 }
                 RowItem::Separator(RowSeparator::FatArrow) => {
-                    if !fat_arrow_at(&elements, position) {
+                    if !fat_arrow_at(elements, position) {
                         return None;
                     }
                     position += 2;
@@ -1169,7 +1230,7 @@ fn match_rows(
                         // puncts, but rustc binds each as one `tt`; a punct
                         // fused to the next cannot be bound as one element.
                         "tt" => {
-                            if punct_fused_to_next(&elements, position) {
+                            if punct_fused_to_next(elements, position) {
                                 return None;
                             }
                             1
@@ -1214,7 +1275,7 @@ fn match_rows(
                                 Some(end) => (position..elements.len())
                                     .find(|&at| match end {
                                         RowSeparator::Token(kind) => elements[at].kind() == kind,
-                                        RowSeparator::FatArrow => fat_arrow_at(&elements, at),
+                                        RowSeparator::FatArrow => fat_arrow_at(elements, at),
                                     })
                                     .map_or(elements.len() - position, |at| at - position),
                             }
@@ -1546,6 +1607,8 @@ fn expand_rows(
     (!text_invokes_local_macro(&text, local_macros) && !text_has_conditional_attribute(&text))
         .then_some(text)
 }
+
+mod argument_matcher;
 
 #[cfg(test)]
 mod tests;

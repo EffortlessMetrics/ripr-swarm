@@ -1,0 +1,2 @@
+crates/ripr/tests/baseline_unresolved_omissions.rs|Command::new|1|baseline-unresolved-omissions|#21190: runs git and the built ripr binary over a temp two-function crate to read baseline diff and update results; no network or credential operation.
+crates/ripr/tests/baseline_unresolved_omissions.rs|use std::process::Command|1|baseline-unresolved-omissions|#21190: imports Command only for the bounded invocations described above.
