@@ -230,16 +230,17 @@ fn decide(
         }
         let old = Module::load(&parsed_old.program)?;
         // An assertion runs only when every earlier one of its test passes.
-        let mut failed: BTreeSet<u32> = BTreeSet::new();
+        let mut failed: BTreeSet<(&Path, u32)> = BTreeSet::new();
         let written: Vec<bool> = cases
             .iter()
             .map(|case| {
-                let holds = !failed.contains(&case.test.0)
+                let test = (case.file.as_path(), case.test.0);
+                let holds = !failed.contains(&test)
                     && module
                         .call_export(&case.export, case.arguments.clone())
                         .is_some_and(|value| value.same_primitive(&case.expected));
                 if !holds {
-                    failed.insert(case.test.0);
+                    failed.insert(test);
                 }
                 holds
             })
@@ -615,6 +616,24 @@ fn rebinds_nothing(program: &oxc_ast::ast::Program<'_>) -> bool {
 /// Globals a case is registered or asserted through.
 const RUNNER_NAMES: [&str; 5] = ["describe", "it", "test", "expect", "assert"];
 
+/// Globals a literal in a test is read as.
+const LITERAL_NAMES: [&str; 3] = ["undefined", "NaN", "Infinity"];
+
+/// Whether an import from `from` may bind `local`: a name the reader reads as
+/// a literal is never imported, and a name it registers or asserts through
+/// comes only from the runner that exports it.
+fn import_keeps_meaning(local: &str, exported: Option<&str>, from: &str) -> bool {
+    match local {
+        "describe" | "it" | "test" => {
+            TEST_MODULES.contains(&from)
+                && (exported == Some(local) || (from == "node:test" && exported == Some("default")))
+        }
+        "expect" => matches!(from, "vitest" | "@jest/globals") && exported == Some(local),
+        "assert" => TEST_MODULES.contains(&from),
+        _ => !LITERAL_NAMES.contains(&local),
+    }
+}
+
 /// Test-runner and assertion modules a read test file may import.
 const TEST_MODULES: [&str; 9] = [
     "vitest",
@@ -759,6 +778,9 @@ fn test_imports(
                     (specifier.local.name.to_string(), None)
                 }
             };
+            if !import_keeps_meaning(&local, exported.as_deref(), from) {
+                return None;
+            }
             imports.bound.insert(local.clone());
             if owner {
                 if let Some(exported) = exported {
@@ -787,18 +809,9 @@ fn names_are_unshadowed(program: &oxc_ast::ast::Program<'_>, imports: &TestImpor
     }
     let mut bindings = Bindings::default();
     bindings.visit_program(program);
-    let read = [
-        "describe",
-        "it",
-        "test",
-        "expect",
-        "assert",
-        "undefined",
-        "NaN",
-        "Infinity",
-    ];
     bindings.names.iter().all(|name| {
-        let guarded = read.contains(&name.as_str())
+        let guarded = RUNNER_NAMES.contains(&name.as_str())
+            || LITERAL_NAMES.contains(&name.as_str())
             || imports.entries.contains_key(name)
             || imports.assert_objects.contains(name);
         // An import's own binding identifier is visited too.
@@ -1122,8 +1135,10 @@ impl CaseReader<'_> {
                         }
                         false
                     }
+                    // `assert.other.strictEqual` is not the imported one.
                     Expression::Identifier(id)
-                        if self.imports.assert_objects.contains(id.name.as_str()) =>
+                        if matches!(member.object, Expression::Identifier(_))
+                            && self.imports.assert_objects.contains(id.name.as_str()) =>
                     {
                         if matches!(
                             member.property.name.as_str(),

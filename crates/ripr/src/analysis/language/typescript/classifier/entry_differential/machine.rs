@@ -15,7 +15,7 @@ use oxc_ast::ast::{
     UnaryOperator, VariableDeclarationKind,
 };
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Statements and expressions one evaluation may run.
@@ -187,6 +187,8 @@ impl<'p, 'a> Callable<'p, 'a> {
 pub(super) struct Module<'p, 'a> {
     functions: HashMap<&'p str, Callable<'p, 'a>>,
     consts: HashMap<&'p str, Value>,
+    /// Every top-level `const` name, bound or not: none is a global.
+    declared: HashSet<&'p str>,
     /// Exported name to local name.
     exports: HashMap<String, String>,
     /// Steps spent by every evaluation of this module.
@@ -222,10 +224,13 @@ impl<'p, 'a> Module<'p, 'a> {
         let mut module = Module {
             functions: HashMap::new(),
             consts: HashMap::new(),
+            declared: HashSet::new(),
             exports: HashMap::new(),
             steps: Cell::new(0),
         };
         let mut consts: Vec<(&'p str, Binding<'p, 'a>)> = Vec::new();
+        // `export default name` reads `name` where it is written.
+        let mut early_default = None;
         for statement in &program.body {
             match statement {
                 Statement::TSTypeAliasDeclaration(_) | Statement::TSInterfaceDeclaration(_) => {}
@@ -271,6 +276,10 @@ impl<'p, 'a> Module<'p, 'a> {
                             .insert("default".to_string(), name.to_string());
                     }
                     ExportDefaultDeclarationKind::Identifier(identifier) => {
+                        let name = identifier.name.as_str();
+                        if !consts.iter().any(|(declared, _)| *declared == name) {
+                            early_default = Some(name);
+                        }
                         module
                             .exports
                             .insert("default".to_string(), identifier.name.to_string());
@@ -280,6 +289,12 @@ impl<'p, 'a> Module<'p, 'a> {
                 _ => return None,
             }
         }
+        // Read before its `const` (or never declared), the module does not
+        // load; only a function declaration is hoisted.
+        if early_default.is_some_and(|name| !module.functions.contains_key(name)) {
+            return None;
+        }
+        module.declared = consts.iter().map(|(name, _)| *name).collect();
         // In source order: an initializer that reads or calls a later `const`
         // throws when Node loads the module.
         for (name, binding) in consts {
@@ -378,7 +393,11 @@ pub(super) fn literal_value(expression: &Expression<'_>, depth: usize) -> Option
             Value::text(literal.value.as_str())
         }
         Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
-            Value::text(template.quasis.first()?.value.cooked.as_ref()?.as_str())
+            let quasi = template.quasis.first()?;
+            if quasi.lone_surrogates {
+                return None;
+            }
+            Value::text(quasi.value.cooked.as_ref()?.as_str())
         }
         Expression::BooleanLiteral(literal) => Some(Value::Flag(literal.value)),
         Expression::NullLiteral(_) => Some(Value::Null),
@@ -819,7 +838,7 @@ impl<'m, 'p, 'a> Machine<'m, 'p, 'a> {
                 if let Some(value) = self.module.consts.get(name) {
                     return Some(value.clone());
                 }
-                if self.module.functions.contains_key(name) {
+                if self.module.functions.contains_key(name) || self.module.declared.contains(name) {
                     return None;
                 }
                 literal_value(expression, 0)
