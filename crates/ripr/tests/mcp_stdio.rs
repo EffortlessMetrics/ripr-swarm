@@ -11015,7 +11015,6 @@ fn require_preview_reads_served(
     Ok(())
 }
 
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 fn require_preview_reads_refused(
     session: &mut SequentialStdio,
     call_id: &str,
@@ -11227,6 +11226,110 @@ fn rust_reads_without_card_custody_are_not_checked() -> Result<(), String> {
     session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
     let id = preview_refresh(&mut session, "rust-clean", "committed")?;
     require_preview_reads_served(&mut session, "rust-clean", &id, "candidate_current")
+}
+
+/// #21582: a Rust item's related test file edited after the refresh refuses
+/// the three reads and serves again once restored, for an item bound to a
+/// seam and for one that binds none.
+#[test]
+fn rust_reads_refuse_a_related_test_changed_after_the_snapshot() -> Result<(), String> {
+    let repo = &RUST_CUSTODY_REPO;
+    let root = repo.install("rust-related-test")?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    for source in ["committed", "worktree"] {
+        if source == "worktree" {
+            std::fs::write(root.join("notes.txt"), "saved edit\n")
+                .map_err(|error| error.to_string())?;
+        }
+        let id = preview_refresh(&mut session, &format!("rust-related-{source}"), source)?;
+        related_test_edit_refuses_then_serves(
+            &mut session,
+            &root,
+            source,
+            &id,
+            repo.test.0,
+            &repo.test.1.replace("label(50)", "label(10)"),
+        )?;
+        std::fs::write(root.join("notes.txt"), "unrelated\n")
+            .map_err(|error| error.to_string())?;
+    }
+
+    // Identical guard text: both items read `seam_ambiguous` and bind no seam.
+    // Two related test files: the fix site names at most one of them, so
+    // the other is read only as a related test.
+    let root = install_shared_id_fixture(">=")?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let tests = ["tests/pricing.rs", "tests/second.rs"];
+    std::fs::write(
+        root.join(tests[1]),
+        "use mcp_journey_fixture::tally;\n\n#[test]\nfn far_above() {\n    assert_eq!(tally(90, 10), 1);\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    commit_fixture(&root, "second related test file")?;
+    let mut session = SequentialStdio::spawn(&root)?;
+    shared_id_call(
+        &mut session,
+        "refresh",
+        "ripr_refresh",
+        json!({ "base": "main" }),
+    )?;
+    let list = shared_id_call(&mut session, "list", "ripr_list_gaps", json!({}))?;
+    let (_, rows) = shared_id_rows(&list)?;
+    for item in list["items"].as_array().into_iter().flatten() {
+        assert_eq!(item["repair_ineligibility"], "seam_ambiguous", "{list}");
+    }
+    let gap = shared_id_call(
+        &mut session,
+        "related",
+        "ripr_get_gap",
+        json!({ "canonical_id": rows[0].0 }),
+    )?;
+    for test in tests {
+        // Precondition: the item names this file among its related tests.
+        let related = gap["item"]["related_tests"].to_string();
+        if !related.contains(test) {
+            return Err(format!("{test} must be a related test file: {gap}"));
+        }
+        let edited = std::fs::read_to_string(root.join(test))
+            .map_err(|error| error.to_string())?
+            .replace(", 10), 1)", ", 11), 1)");
+        related_test_edit_refuses_then_serves(
+            &mut session,
+            &root,
+            "unbound",
+            &rows[0].0,
+            test,
+            &edited,
+        )?;
+    }
+    Ok(())
+}
+
+/// The reads serve `id` as current, an unrelated edit changes nothing, an
+/// edit to the related `test` file refuses all three, and the restored file
+/// serves again.
+fn related_test_edit_refuses_then_serves(
+    session: &mut SequentialStdio,
+    root: &Path,
+    call_id: &str,
+    id: &str,
+    test: &str,
+    edited: &str,
+) -> Result<(), String> {
+    let write = |file: &str, text: &[u8]| {
+        std::fs::write(root.join(file), text).map_err(|error| error.to_string())
+    };
+    let original = std::fs::read(root.join(test)).map_err(|error| error.to_string())?;
+    require_preview_reads_served(session, call_id, id, "candidate_current")?;
+    write("unrelated-notes.txt", b"an edit no item reads\n")?;
+    require_preview_reads_served(session, call_id, id, "candidate_current")?;
+    std::fs::remove_file(root.join("unrelated-notes.txt")).map_err(|error| error.to_string())?;
+    write(test, edited.as_bytes())?;
+    require_preview_reads_refused(session, &format!("{call_id}-edited"), id)?;
+    write(test, &original)?;
+    require_preview_reads_served(session, call_id, id, "candidate_current")
 }
 
 #[cfg(feature = "lang-python")]
