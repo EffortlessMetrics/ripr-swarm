@@ -372,6 +372,7 @@ fn select_and_analyze(
     let diff = TypeScriptAdapter::analyze_diff_with_read_limits_and_handwritten(
         options,
         &changed,
+        &[],
         file_read_limit,
         workspace_read_budget,
         typescript_config,

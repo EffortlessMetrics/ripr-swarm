@@ -587,10 +587,17 @@ is probed. Otherwise a whole unbroken run of removed and added lines is
 dropped only when undoing it inside the new version and making it inside the
 old version each leave the tree equal, and all such runs taken together do
 too. Every line of any other run keeps its probe, a cast beside a real change
-in the same run included. At most 32 runs of a file are tried; later ones keep
-their probes. Plain JavaScript files are never read this way, and a version
-that does not parse or a file with a decorator anywhere, a namespace included,
-keeps every probe. Enum and namespace bodies are compared as written.
+in the same run included. A run is tried only when one of its lines holds
+`!`, `<`, `>`, or the word `as` or `satisfies`, and at most 32 runs of a file
+are tried; other runs keep their probes. Nothing of a file is dropped unless
+each remaining run can carry a finding of its own (an added line inside an
+owner that the changed-line filter does not ignore, or a removed line that
+gets a deleted-line finding) or leaves both versions' trees as written equal
+when undone: a moved `}` or `)` is never probed and can regroup the line that
+lost its `!`. Plain JavaScript files are never read this way, a rename from
+one included, and a version that does not parse or a file with a decorator
+anywhere, a namespace included, keeps every probe. Enum and namespace bodies
+are compared as written.
 
 The same holds for a line inside a type that is wrapped over several lines
 (`Omit<`, the key list, `>`), when the whole line belongs to an erased type both

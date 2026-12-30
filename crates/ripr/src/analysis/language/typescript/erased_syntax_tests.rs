@@ -2,6 +2,7 @@
 //! Tests for edits of erased syntax inside an expression (#20897).
 
 use super::erased_syntax::{ErasedEdit, erased_syntax_edit};
+use super::owners::extract_owners;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
 use std::path::PathBuf;
 
@@ -24,7 +25,13 @@ fn edit(file: &str, old: &str, new: &str) -> ErasedEdit {
         added_lines: added,
         removed_lines: removed,
     };
-    erased_syntax_edit(&changed, new)
+    guard(&changed, new, &[])
+}
+
+/// The guard with the owners the new source has.
+fn guard(changed: &ChangedFile, new: &str, renames: &[(PathBuf, PathBuf)]) -> ErasedEdit {
+    let owners = extract_owners(&changed.path, new);
+    erased_syntax_edit(changed, new, renames, &owners, |_| false)
 }
 
 /// Runs the guard on a diff written as hunk rows: ` ` kept, `-` removed,
@@ -57,7 +64,7 @@ fn hunk(rows: &[&str]) -> ErasedEdit {
         added_lines: added,
         removed_lines: removed,
     };
-    erased_syntax_edit(&changed, &source)
+    guard(&changed, &source, &[])
 }
 
 fn kept_everything(result: &ErasedEdit) -> bool {
@@ -158,16 +165,86 @@ fn edits_that_reach_the_output_keep_their_probe() {
     }
 }
 
-/// The `import x = require()` line emits code, so only the `!` line goes.
+/// The `import x = require()` run emits code and can get no finding of its
+/// own, so nothing is dropped.
 #[test]
-fn an_import_equals_edit_keeps_its_line() {
-    let result = edit(
+fn an_import_equals_edit_keeps_every_line() {
+    assert!(kept_everything(&edit(
         "src/t.ts",
         "import x = require('a');\n\nexport const y = x!;\n",
         "import x = require('b');\n\nexport const y = x;\n",
-    );
+    )));
+}
+
+/// A moved `}` or `)` regroups the `!` line and is never probed itself.
+#[test]
+fn a_moved_bracket_beside_a_cast_keeps_its_probe() {
+    assert!(kept_everything(&hunk(&[
+        " export function f(a: boolean, v?: number) {",
+        "   if (a) {",
+        "     log()",
+        "-  }",
+        "   noop()",
+        "-  send(v!)",
+        "+  send(v)",
+        "   tail()",
+        "+  }",
+        " }",
+    ])));
+    assert!(kept_everything(&hunk(&[
+        " export function f(a: any, b: any, c: any, v?: number) {",
+        "   return (",
+        "     a ||",
+        "     b",
+        "-    )",
+        "     && c",
+        "-    && send(v!)",
+        "+    && send(v)",
+        "     && c",
+        "+    )",
+        " }",
+    ])));
+}
+
+#[test]
+fn a_cast_run_is_dropped_beside_a_probed_change_and_a_comment() {
+    let result = hunk(&[
+        " export function f(v?: number) {",
+        "-  // old",
+        "+  // new",
+        "   a()",
+        "-  send(v!)",
+        "+  send(v)",
+        "   b()",
+        "-  c(1)",
+        "+  c(2)",
+        " }",
+    ]);
     assert!(!result.whole_file);
-    assert_eq!(result.added_lines.into_iter().collect::<Vec<_>>(), [3]);
+    assert_eq!(result.added_lines.into_iter().collect::<Vec<_>>(), [4]);
+}
+
+#[test]
+fn a_rename_from_javascript_keeps_its_probe() {
+    let changed = ChangedFile {
+        path: PathBuf::from("src/t.ts"),
+        added_lines: vec![ChangedLine {
+            line: 2,
+            new_side_line: 2,
+            text: "  return n".to_string(),
+        }],
+        removed_lines: vec![ChangedLine {
+            line: 2,
+            new_side_line: 2,
+            text: "  return n!".to_string(),
+        }],
+    };
+    let new = "export function f(n: any) {\n  return n\n}\n";
+    let from = |old: &str| [(PathBuf::from(old), PathBuf::from("src/t.ts"))];
+    assert!(guard(&changed, new, &from("src/s.ts")).whole_file);
+    for old in ["src/t.js", "src/t.jsx"] {
+        assert!(kept_everything(&guard(&changed, new, &from(old))), "{old}");
+    }
 }
 
 /// Re-indented lines that hold `!==` or `<` are not an edit of erased syntax:
@@ -291,24 +368,20 @@ fn uneven_runs_are_read_whole() {
     let inserted = hunk(&[
         " export const m = () => new Map<",
         "   string,",
-        "+  number,",
-        "+  // the value",
+        "+  Array<number>,",
         " >()",
-        "-export const one = 1",
-        "+export const one = 2",
+        "-export const one = () => 1",
+        "+export const one = () => 2",
     ]);
-    assert!(
-        kept_everything(&inserted),
-        "two arguments on one side only is a type edit"
-    );
+    assert_eq!(inserted.added_lines.into_iter().collect::<Vec<_>>(), [3]);
     let inserted = hunk(&[
         " export const m = () => f",
         "+  <",
         "+    number>",
         "   (1)",
         " export const k = 0",
-        "-export const one = 1",
-        "+export const one = 2",
+        "-export const one = () => 1",
+        "+export const one = () => 2",
     ]);
     assert_eq!(
         inserted.added_lines.iter().copied().collect::<Vec<_>>(),
@@ -320,8 +393,8 @@ fn uneven_runs_are_read_whole() {
         "-    number>",
         "   (1)",
         " export const k = 0",
-        "-export const one = 1",
-        "+export const one = 2",
+        "-export const one = () => 1",
+        "+export const one = () => 2",
     ]);
     assert!(deleted.added_lines.is_empty());
     assert_eq!(

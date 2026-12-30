@@ -19,6 +19,7 @@ fn run(label: &str, path: &str, handwritten: &[&str]) -> Result<LanguageDiffResu
     let result = TypeScriptAdapter::analyze_diff_with_read_limits_and_handwritten(
         &ts_analysis_options(root.clone()),
         &[changed_with_lines(path, &[CHANGED_LINE])],
+        &[],
         ts_file_read_limit(),
         ts_workspace_read_budget(),
         &crate::config::TypescriptLanguageConfig {

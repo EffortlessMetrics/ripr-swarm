@@ -924,6 +924,7 @@ impl TypeScriptAdapter {
         Self::analyze_diff_with_read_limits_and_handwritten(
             options,
             changed_files,
+            &[],
             file_read_limit,
             workspace_read_budget,
             &crate::config::TypescriptLanguageConfig::default(),
@@ -936,11 +937,13 @@ impl TypeScriptAdapter {
     pub(crate) fn analyze_diff_with_handwritten_env(
         options: &AnalysisOptions,
         changed_files: &[ChangedFile],
+        renames: &[(PathBuf, PathBuf)],
         typescript_config: &crate::config::TypescriptLanguageConfig,
     ) -> Result<LanguageDiffResult, String> {
         Self::analyze_diff_with_read_limits_and_handwritten(
             options,
             changed_files,
+            renames,
             ts_file_read_limit(),
             ts_workspace_read_budget(),
             typescript_config,
@@ -955,6 +958,7 @@ impl TypeScriptAdapter {
     pub(in crate::analysis::language::typescript) fn analyze_diff_with_read_limits_and_handwritten(
         options: &AnalysisOptions,
         changed_files: &[ChangedFile],
+        renames: &[(PathBuf, PathBuf)],
         file_read_limit: u64,
         workspace_read_budget: u64,
         typescript_config: &crate::config::TypescriptLanguageConfig,
@@ -1959,7 +1963,15 @@ impl TypeScriptAdapter {
             // an edit of only these runs as before.
             let erased = source_by_normalized
                 .get(&normalized_path(&changed.path))
-                .map(|source| erased_syntax::erased_syntax_edit(changed, source))
+                .map(|source| {
+                    erased_syntax::erased_syntax_edit(
+                        changed,
+                        source,
+                        renames,
+                        &all_owners,
+                        |line| inside_private_member_boundary(&private_boundaries, line),
+                    )
+                })
                 .unwrap_or_default();
             // Owner-extraction gap detection (#4104-A): a changed line inside
             // an owner shape the extractor does not index produces NO finding

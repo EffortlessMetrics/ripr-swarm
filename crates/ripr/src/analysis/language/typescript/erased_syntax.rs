@@ -8,13 +8,16 @@
 //! both trees, and the trees are compared, so precedence and every other token
 //! that reaches the output still count.
 //!
-//! The rule fails closed. A plain JavaScript file, a version that does not
-//! parse, or a decorator anywhere (decorator metadata reads types) keeps every
+//! The rule fails closed. A plain JavaScript file on either side of a rename,
+//! a version that does not parse, or a decorator anywhere (decorator metadata reads types) keeps every
 //! line probed. Enum and namespace bodies are compared as written.
 
 use super::comment_whitespace_only::reconstruct_old_source;
+use super::deleted_lines::{added_lines_without_code, recorded_removed_lines};
 use super::parse::{nesting_over_budget, parse_on_worker, source_may_contain_jsx};
-use super::source_type_for;
+use super::probe_shape::should_ignore_typescript_changed_line;
+use super::types::TypeScriptOwner;
+use super::{normalized_path, source_type_for};
 use crate::analysis::diff::ChangedFile;
 use oxc_allocator::{Allocator, TakeIn};
 use oxc_ast::ast::{
@@ -25,7 +28,7 @@ use oxc_ast_visit::{Visit, VisitMut, walk_mut};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::ContentEq;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Most changed runs tried when the file also holds another change.
 const MAX_RUNS_TRIED: usize = 32;
@@ -61,12 +64,21 @@ impl Run {
     }
 }
 
-pub(super) fn erased_syntax_edit(changed: &ChangedFile, new_source: &str) -> ErasedEdit {
-    let typescript = changed
-        .path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| matches!(extension, "ts" | "tsx" | "mts" | "cts"));
+/// `renames` holds the diff's (old, new) paths, `owners` the workspace owners,
+/// and `is_private` says whether a new-side line is refused a finding.
+pub(super) fn erased_syntax_edit(
+    changed: &ChangedFile,
+    new_source: &str,
+    renames: &[(PathBuf, PathBuf)],
+    owners: &[TypeScriptOwner],
+    is_private: impl Fn(usize) -> bool,
+) -> ErasedEdit {
+    // A renamed file's old version is read with the new path's parser.
+    let typescript = is_typescript(&changed.path)
+        && renames
+            .iter()
+            .filter(|(_, new)| new.ends_with(&changed.path) || changed.path.ends_with(new))
+            .all(|(old, _)| is_typescript(old));
     let mut lines = changed.added_lines.iter().chain(&changed.removed_lines);
     if !typescript || !lines.any(|line| may_hold_erased_syntax(&line.text)) {
         return ErasedEdit::default();
@@ -94,24 +106,28 @@ pub(super) fn erased_syntax_edit(changed: &ChangedFile, new_source: &str) -> Era
     // the old one. One line is not enough, since another line of its run (a
     // comment delimiter, a `} else {`) can carry the change and never be
     // probed; the old version catches the same from another run.
-    let erased_only = |runs: &[Run]| {
+    // The new version with `runs` undone, and the old one with them made.
+    let swapped = |runs: &[Run]| {
         let (mut undone, mut made) = (new_lines.clone(), old_lines.clone());
         // Last first, so that earlier positions stay put.
         for run in runs.iter().rev() {
-            let (Some(removed), Some(added)) = (
-                old_lines.get(run.old_range()),
-                new_lines.get(run.new_range()),
-            ) else {
-                return false;
-            };
+            let removed = old_lines.get(run.old_range())?;
+            let added = new_lines.get(run.new_range())?;
             undone.splice(run.new_range(), removed.iter().copied());
             made.splice(run.old_range(), added.iter().copied());
         }
-        only_erased_syntax_differs(&changed.path, &joined(&undone), &new)
-            && only_erased_syntax_differs(&changed.path, &old, &joined(&made))
+        Some((joined(&undone), joined(&made)))
     };
-    let erased: Vec<Run> = changed_runs(changed, old_lines.len(), new_lines.len())
-        .into_iter()
+    let erased_only = |runs: &[Run]| {
+        swapped(runs).is_some_and(|(undone, made)| {
+            only_erased_syntax_differs(&changed.path, &undone, &new)
+                && only_erased_syntax_differs(&changed.path, &old, &made)
+        })
+    };
+    let runs = changed_runs(changed, old_lines.len(), new_lines.len());
+    let erased: Vec<Run> = runs
+        .iter()
+        .copied()
         .filter(|run| {
             old_lines
                 .get(run.old_range())
@@ -125,6 +141,37 @@ pub(super) fn erased_syntax_edit(changed: &ChangedFile, new_source: &str) -> Era
         .collect();
     // Each run alone is not enough: take them all at once.
     if erased.is_empty() || !erased_only(&erased) {
+        return ErasedEdit::default();
+    }
+    // Every other run must be able to carry a finding of its own, or else be
+    // without effect: a moved `}` or `)` is never probed, and the `!` line
+    // it regroups may be the only one that is.
+    let carrying = carrying_lines(changed, new_source, owners, is_private);
+    let silent: Vec<Run> = runs
+        .into_iter()
+        .filter(|run| {
+            !erased
+                .iter()
+                .any(|dropped| dropped.new == run.new && dropped.old == run.old)
+        })
+        .filter(|run| {
+            !run.new_range()
+                .any(|index| carrying.added.contains(&(index + 1)))
+                && !run
+                    .old_range()
+                    .any(|index| carrying.removed.contains(&(index + 1)))
+        })
+        .collect();
+    let without_effect = |runs: &[Run]| {
+        swapped(runs).is_some_and(|(undone, made)| {
+            same_as_written(&changed.path, &undone, &new)
+                && same_as_written(&changed.path, &old, &made)
+        })
+    };
+    if silent.len() > MAX_RUNS_TRIED
+        || !silent.iter().all(|run| without_effect(&[*run]))
+        || !(silent.is_empty() || without_effect(&silent))
+    {
         return ErasedEdit::default();
     }
     ErasedEdit {
@@ -174,6 +221,51 @@ fn changed_runs(changed: &ChangedFile, old_len: usize, new_len: usize) -> Vec<Ru
     runs
 }
 
+fn is_typescript(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "ts" | "tsx" | "mts" | "cts"))
+}
+
+/// The lines that can get a finding: new-side numbers and old-side numbers.
+struct CarryingLines {
+    added: BTreeSet<usize>,
+    removed: BTreeSet<usize>,
+}
+
+fn carrying_lines(
+    changed: &ChangedFile,
+    new_source: &str,
+    owners: &[TypeScriptOwner],
+    is_private: impl Fn(usize) -> bool,
+) -> CarryingLines {
+    let without_code = added_lines_without_code(changed, Some(new_source));
+    let file = normalized_path(&changed.path);
+    let file_owners: Vec<&TypeScriptOwner> = owners
+        .iter()
+        .filter(|owner| normalized_path(&owner.file) == file)
+        .collect();
+    let added = changed
+        .added_lines
+        .iter()
+        .filter(|line| {
+            !should_ignore_typescript_changed_line(&line.text)
+                && !without_code.contains(&line.line)
+                && !is_private(line.line)
+                && file_owners
+                    .iter()
+                    .any(|owner| (owner.start_line..=owner.end_line).contains(&line.line))
+        })
+        .map(|line| line.line)
+        .collect();
+    let mut counterparts = changed.aligned_counterparts();
+    let codeless = changed.added_lines_in_quiet_runs(|added| without_code.contains(&added.line));
+    counterparts.retain(|line, _| !codeless.contains(line));
+    let removed =
+        recorded_removed_lines(changed, &counterparts, Some(new_source), owners, is_private);
+    CarryingLines { added, removed }
+}
+
 fn joined(lines: &[&str]) -> String {
     lines.join("\n")
 }
@@ -206,6 +298,24 @@ fn only_erased_syntax_differs(file: &Path, old: &str, new: &str) -> bool {
             && erase(&mut old, allocator)
             && erase(&mut new, allocator)
             && old.content_eq(&new)
+    })
+    .unwrap_or(false)
+}
+
+/// Whether both versions parse to one tree, types and all.
+fn same_as_written(file: &Path, old: &str, new: &str) -> bool {
+    if nesting_over_budget(old, source_may_contain_jsx(file)).is_some() {
+        return false;
+    }
+    let old = old.to_string();
+    parse_on_worker(file, new, move |file, new, allocator| {
+        match (
+            program(file, &old, allocator),
+            program(file, new, allocator),
+        ) {
+            (Some(old), Some(new)) => old.content_eq(&new),
+            _ => false,
+        }
     })
     .unwrap_or(false)
 }
