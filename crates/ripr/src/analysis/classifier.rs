@@ -1039,7 +1039,7 @@ fn classify_with_owner(
     // #19067: a moved comparison threshold reads its boundary at an input
     // that separates the old and the new line, for a predicate and for a
     // bare returned comparison alike.
-    context.moved_threshold_probe = owner_fn
+    let moved_threshold = owner_fn
         .zip(changed_file)
         .zip(context.owner_sole_change.as_deref())
         .and_then(|((owner, changed), old_line)| {
@@ -1055,16 +1055,24 @@ fn classify_with_owner(
                 view.family = ProbeFamily::Predicate;
                 view
             });
-            let mut stand_in = super::classify::moved_threshold_boundary_probe(
+            super::classify::moved_threshold_boundary_probe(
                 returned.as_ref().unwrap_or(probe),
                 owner,
                 &tests,
                 old_line,
                 &new_line.text,
-            )?;
-            stand_in.family = probe.family.clone();
-            Some(stand_in)
+            )
         });
+    match moved_threshold {
+        Some(super::classify::MovedThreshold::ReadAt(mut stand_in)) => {
+            stand_in.family = probe.family.clone();
+            context.moved_threshold_probe = Some(*stand_in);
+        }
+        Some(super::classify::MovedThreshold::NoInputDiffers) => {
+            context.moved_threshold_agrees = true;
+        }
+        None => {}
+    }
     context.owner_file_changed_lines = changed_file.map(|changed| {
         changed
             .added_lines

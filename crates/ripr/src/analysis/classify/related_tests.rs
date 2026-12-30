@@ -3948,6 +3948,10 @@ pub(in crate::analysis) fn library_root_binds_type_name(index: &RustIndex, name:
 /// function can be spelled `{`, so it never collides with a constructor name.
 const CRATE_QUALIFIED_STRUCT_LITERAL: &str = "{";
 
+/// The factory name for a crate-qualified annotation (`let x: krate::Ty`).
+/// Like the literal's, no associated function can be spelled so.
+const CRATE_QUALIFIED_ANNOTATION: &str = ":";
+
 /// The root package's library name when `test` may spell the owner's impl type
 /// through it (`krate::Ty`): the owner is a top-level item of a file of the
 /// root package's library (`src/lib.rs` or a module composed under it) and
@@ -6336,6 +6340,25 @@ fn unqualified_annotation_type_name(ty: &str) -> Option<String> {
         return None;
     }
     compact_impl_type_name(ty)
+}
+
+/// The path of an annotation written `krate::Type`, `&krate::Type` or
+/// `krate::Type<..>` (#22588). `crate`, `self` and `super` name a module, and
+/// a longer path names one the caller does not read.
+fn crate_qualified_annotation(ty: &str) -> Option<&str> {
+    let ty = ty.trim();
+    let ty = ty.strip_prefix('&').unwrap_or(ty).trim_start();
+    let ty = ty.strip_prefix("mut ").unwrap_or(ty);
+    let path = ty.split('<').next()?.trim();
+    let (krate, name) = path.split_once("::")?;
+    let plain = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .chars()
+                .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+    };
+    (plain(krate) && plain(name) && !matches!(krate, "crate" | "self" | "super" | "Self"))
+        .then_some(path)
 }
 
 fn compact_impl_type_name(ty: &str) -> Option<String> {
@@ -8769,6 +8792,13 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                             .is_some_and(|tree| {
                                 root_type_rival::root_declares_rival_type(&tree, impl_type)
                             }))
+            } else if name == CRATE_QUALIFIED_ANNOTATION {
+                // #22588: the annotation states the type, so only the path's
+                // meaning is asked: the workspace's one type of that name,
+                // through its library, read where the test stands.
+                ty.split_once("::").is_some_and(|(krate, ty)| {
+                    super::owner_pin::factory_receiver::test_path_names_type(krate, ty, test, index)
+                })
             } else if let Some((krate, ty)) = ty.split_once("::") {
                 // A crate-qualified constructor head (`krate::Ty::new()`,
                 // #14036) or struct literal (`krate::Ty { .. }`, #14407): the
@@ -11767,10 +11797,12 @@ fn visible_receiver_binding_names_type(
                     return false;
                 }
                 if let Some(annotation) = binding.ty() {
-                    return unqualified_annotation_type_name(
-                        &annotation.syntax().text().to_string(),
-                    )
-                    .as_deref()
+                    let annotation = annotation.syntax().text().to_string();
+                    if let Some(path) = crate_qualified_annotation(&annotation) {
+                        return path.rsplit("::").next() == Some(impl_type)
+                            && factory(path, CRATE_QUALIFIED_ANNOTATION);
+                    }
+                    return unqualified_annotation_type_name(&annotation).as_deref()
                         == Some(impl_type)
                         && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
                 }
