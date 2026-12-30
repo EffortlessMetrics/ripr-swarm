@@ -1,1 +1,2 @@
 crates/ripr/tests/moved_card_commands_20561.rs|Command::new|1|cli-tests|#20561: one spawn site of CARGO_BIN_EXE_ripr runs check and review-comments in an isolated temp git repository; fixture git uses the shared bounded helper. No shell, network, or user-repository mutation.
+crates/ripr/tests/moved_card_commands_20561.rs|use std::process::Command|1|cli-tests|#20561: the import for the one spawn site above.
