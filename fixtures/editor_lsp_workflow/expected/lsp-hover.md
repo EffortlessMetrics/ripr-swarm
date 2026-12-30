@@ -26,6 +26,7 @@ Kind: `predicate_boundary`
 - name: `discounted_total_boundary_test`
 - candidate value: `discount_threshold (equality boundary)`
 - assertion shape: assert_eq!(discounted_total(100, 100), 90)
+  (drafted from the current behavior; ripr has not run or verified anything; if the change is not meant to give this value, stop and report it)
 
 ## Handoff, verify, and receipt commands
 - repair (start here): `ripr agent repair --root <root> --seam-id 67fc764ba37d77bd --phase before`
