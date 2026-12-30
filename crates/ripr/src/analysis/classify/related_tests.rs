@@ -6127,6 +6127,16 @@ pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) 
     before_ok && after_ok
 }
 
+/// Whether a UFCS site `..::Type::method` has a module path before the type
+/// leaf (`p::V::name`), so resolving from the leaf alone would over-credit
+/// (#22216). A bare `Type::method` has no such prefix.
+fn ufcs_path_has_module_before_type_leaf(text: &str, method_colon_colon_at: usize) -> bool {
+    let before_method = text[..method_colon_colon_at].trim_end();
+    before_method
+        .rsplit_once("::")
+        .is_some_and(|(prefix, _ty)| !prefix.is_empty())
+}
+
 fn ident_ending_at(text: &str, end_exclusive: usize) -> Option<&str> {
     let bytes = text.as_bytes();
     let mut end = end_exclusive.min(bytes.len());
@@ -7535,6 +7545,9 @@ fn call_site_resolves_to_type(
     if at >= 2 && bytes[at - 2] == b':' && bytes[at - 1] == b':' {
         let qualifier = ident_ending_at(text, at - 2);
         if qualifier.is_some_and(|ty| ty == impl_type) {
+            if whole_body && ufcs_path_has_module_before_type_leaf(text, at - 2) {
+                return false;
+            }
             return true;
         }
         // `<f64 as Render>::render(..)` names the impl outright;
@@ -12950,15 +12963,6 @@ fn owner_call_relation_reason_gated(
             || std_trait_rival::a_primitive_inherent_method_may_take_the_call(
                 test, owner, owner_name,
             ))
-    {
-        return RelationReason::WeakTokenSubstring;
-    }
-    if super::call_identity::every_assertion_type_path_call_names_a_rival_impl(index, owner, test)
-        || (test.assertions.iter().any(|assertion| {
-            super::call_identity::assertion_exercises_rival_function_item_binding(
-                index, owner, test, assertion,
-            )
-        }) && !test_assertion_observes_inherent_owner(index, owner, test))
     {
         return RelationReason::WeakTokenSubstring;
     }

@@ -9740,6 +9740,16 @@ fn bare_generic_type_annotations_keep_receiver_identity() {
 }
 
 #[test]
+fn module_qualified_ufcs_does_not_resolve_by_type_leaf_segment_alone() {
+    let rival = "let q = p::V { x: 1 };\nassert_eq!(p::V::name(&q), \"ab\");";
+    let summary = test("tests/t.rs", "t", rival);
+    assert!(
+        !method_call_resolves_to_impl_type(&summary, "name", "V"),
+        "p::V::name must not read as the root type V (#22216)"
+    );
+}
+
+#[test]
 fn ufcs_inside_assertion_macro_still_resolves_owner_type() {
     let body = "let v = V::default();\nassert_eq!(V::name(&v), \"ab\");";
     let summary = test("tests/t.rs", "t", body);
