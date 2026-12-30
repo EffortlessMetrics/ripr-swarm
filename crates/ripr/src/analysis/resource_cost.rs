@@ -1,6 +1,6 @@
 //! Process resource-cost observability (#5213).
 //!
-//! The opt-in latency trace family ([`LATENCY_TRACE_ENV`]) reports wall-clock
+//! The opt-in latency trace family (`RIPR_REPO_EXPOSURE_LATENCY_TRACE`) reports wall-clock
 //! time only, so `ripr` could not falsify its own efficiency claims: "fast",
 //! "bounded", "minimal working set" had no CPU or memory evidence behind
 //! them. This module adds the missing observation and nothing else. It changes
@@ -54,20 +54,24 @@
 //! [`ResourceUnavailableReason::SourceQueryFailed`] (a platform query). It
 //! never reports a capability as absent when it is present.
 //!
+//! A second line, `ripr_private_memory`, carries the memory the process owns
+//! (Linux only, from `/proc/self/smaps`), which does not move with the page
+//! cache as the peak does (#21259).
+//!
 //! ## Cost of the observation
 //!
 //! One bounded source read per metric, once per run, and one short JSON line
-//! on stderr. With [`LATENCY_TRACE_ENV`] unset nothing is read and nothing is
+//! on stderr. With `RIPR_REPO_EXPOSURE_LATENCY_TRACE` unset nothing is read and nothing is
 //! printed, so default stdout JSON and default stderr are unchanged.
 
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::time::Duration;
 
-/// The opt-in stderr trace switch this module owns. Presence enables
-/// tracing; the value is never read, so `RIPR_REPO_EXPOSURE_LATENCY_TRACE=0`
-/// still enables it - the same contract the phase trace already had.
-pub(crate) const LATENCY_TRACE_ENV: &str = "RIPR_REPO_EXPOSURE_LATENCY_TRACE";
+pub(crate) use ripr_contract::analysis::trace_env::{
+    RECEIPT_TOKEN_ENV, authenticated_receipt_prefix, latency_trace_enabled,
+    receipt_prefix_with_token,
+};
 
 /// Prefix of the single-line resource-cost receipt on stderr.
 pub(crate) const RESOURCE_COST_RECEIPT_PREFIX: &str = "ripr_resource_cost_receipt ";
@@ -75,37 +79,16 @@ pub(crate) const RESOURCE_COST_RECEIPT_PREFIX: &str = "ripr_resource_cost_receip
 /// Schema version of the emitted resource-cost receipt.
 pub(crate) const RESOURCE_COST_SCHEMA_VERSION: &str = "0.1";
 
+/// Prefix of the single-line private-memory reading on stderr. It is its own
+/// line because the receipt's readers refuse a field they do not know.
+pub(crate) const PRIVATE_MEMORY_PREFIX: &str = "ripr_private_memory ";
+
+/// Schema version of the private-memory line.
+pub(crate) const PRIVATE_MEMORY_SCHEMA_VERSION: &str = "0.1";
+
 /// Attribution string on every receipt. The numbers are read from inside the
 /// analyzed `ripr` process; no harness measures them on this process's behalf.
 pub(crate) const RESOURCE_COST_OBSERVER_SCOPE: &str = "ripr_process_self";
-
-/// Optional receipt-authentication token. A harness that scrapes receipts from
-/// stderr sets this to a fresh random value per child; the receipt lines then
-/// carry `token=<value>` after the receipt prefix, so a line that merely starts
-/// with the receipt prefix (for example one injected through a hostile file
-/// name in a diagnostic) is not trusted as machine data. Unset, or not 1-64
-/// ASCII alphanumerics, the receipt keeps its original unauthenticated shape.
-pub(crate) const RECEIPT_TOKEN_ENV: &str = "RIPR_REPO_EXPOSURE_LATENCY_RECEIPT_TOKEN";
-
-/// The receipt line prefix for `prefix` (which ends in a space), carrying the
-/// harness token when one was supplied.
-pub(crate) fn authenticated_receipt_prefix(prefix: &str) -> String {
-    receipt_prefix_with_token(prefix, std::env::var(RECEIPT_TOKEN_ENV).ok().as_deref())
-}
-
-fn receipt_prefix_with_token(prefix: &str, token: Option<&str>) -> String {
-    match token.filter(|token| {
-        (1..=64).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    }) {
-        Some(token) => format!("{prefix}token={token} "),
-        None => prefix.to_string(),
-    }
-}
-
-/// Whether the opt-in trace family is enabled for this process.
-pub(crate) fn latency_trace_enabled() -> bool {
-    std::env::var_os(LATENCY_TRACE_ENV).is_some()
-}
 
 /// Emit one wall-clock phase line. The single owner of that line shape for
 /// every analysis phase, so a new phase cannot invent a parallel spelling.
@@ -450,6 +433,66 @@ fn parse_peak_resident_source_bytes(text: &str) -> Result<u64, ResourceUnavailab
         .ok_or(ResourceUnavailableReason::SourceValueMalformed)
 }
 
+/// Sum the anonymous resident bytes of the mappings that no file backs in a
+/// `/proc/self/smaps` body: heap, stack and zero-initialized statics.
+///
+/// The resident set also counts pages of the program file, and how many of
+/// those are resident depends on the page cache, not on the process (#21259).
+/// A page of the file that the loader relocated is private too, but it grows
+/// with the program's size and is left out with the rest of the file.
+#[cfg(any(target_os = "linux", test))]
+fn parse_private_anonymous_bytes(text: &str) -> Result<u64, ResourceUnavailableReason> {
+    let mut in_file: Option<bool> = None;
+    let mut kibibytes = 0u64;
+    let mut read = false;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        if first == "Anonymous:" {
+            let backed = in_file.ok_or(ResourceUnavailableReason::SourceValueMalformed)?;
+            let (Some(amount), Some(LINUX_STATUS_VALUE_UNIT)) = (parts.next(), parts.next()) else {
+                return Err(ResourceUnavailableReason::SourceValueMalformed);
+            };
+            let amount = amount
+                .parse::<u64>()
+                .map_err(|_not_a_count| ResourceUnavailableReason::SourceValueMalformed)?;
+            read = true;
+            if !backed {
+                kibibytes = kibibytes
+                    .checked_add(amount)
+                    .ok_or(ResourceUnavailableReason::SourceValueMalformed)?;
+            }
+        } else if !first.ends_with(':') {
+            // `address perms offset device inode [path]`; inode 0 is no file.
+            let inode = parts
+                .nth(3)
+                .ok_or(ResourceUnavailableReason::SourceValueMalformed)?;
+            in_file = Some(inode != "0");
+        }
+    }
+    if !read {
+        return Err(ResourceUnavailableReason::SourceFieldMissing);
+    }
+    kibibytes
+        .checked_mul(BYTES_PER_KIBIBYTE)
+        .ok_or(ResourceUnavailableReason::SourceValueMalformed)
+}
+
+/// Memory this process owns now, in bytes.
+#[cfg(target_os = "linux")]
+fn private_anonymous_source() -> Result<u64, ResourceUnavailableReason> {
+    let text = std::fs::read_to_string("/proc/self/smaps")
+        .map_err(|_unreadable| ResourceUnavailableReason::SourceUnreadable)?;
+    parse_private_anonymous_bytes(&text)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn private_anonymous_source() -> Result<u64, ResourceUnavailableReason> {
+    Err(ResourceUnavailableReason::PlatformNotSupported)
+}
+
 /// This host's per-process CPU source: the unit, then user and kernel values
 /// in that unit.
 #[cfg(target_os = "linux")]
@@ -591,7 +634,7 @@ fn parse_resource_cost_receipt(body: &str) -> Result<ResourceCostObservation, St
 
 /// Emit this run's resource cost on stderr when the trace family is enabled.
 ///
-/// With [`LATENCY_TRACE_ENV`] unset this reads nothing and prints nothing, so
+/// With `RIPR_REPO_EXPOSURE_LATENCY_TRACE` unset this reads nothing and prints nothing, so
 /// stdout JSON and default stderr stay byte-identical.
 pub(crate) fn emit_run_resource_cost() {
     if !latency_trace_enabled() {
@@ -616,6 +659,27 @@ pub(crate) fn emit_run_resource_cost() {
             )
         ),
     }
+}
+
+/// Emit the memory this process owns at the end of the run, when the trace
+/// family is enabled. Unlike the receipt's peak it does not follow the page
+/// cache; memory given back before the end is not in it.
+pub(crate) fn emit_run_private_memory() {
+    if !latency_trace_enabled() {
+        return;
+    }
+    let reading = match private_anonymous_source() {
+        Ok(value) => ResourceMeasurement::Observed { value },
+        Err(reason) => ResourceMeasurement::Unavailable { reason },
+    };
+    eprintln!(
+        "{}{}",
+        authenticated_receipt_prefix(PRIVATE_MEMORY_PREFIX),
+        serde_json::json!({
+            "schema_version": PRIVATE_MEMORY_SCHEMA_VERSION,
+            "private_anonymous_bytes": reading,
+        })
+    );
 }
 
 /// The receipt body emitted when the observation itself cannot be serialized.

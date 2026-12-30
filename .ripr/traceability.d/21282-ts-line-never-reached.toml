@@ -1,0 +1,19 @@
+# Registers the line no exact test reaches (#21282) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_line_never_reached.rs::a_line_no_exact_test_reaches_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_line_never_reached.rs::a_line_an_exact_test_may_reach_keeps_its_credit",
+]
+code = ["crates/ripr/src/analysis/language/typescript/classifier/never_reached.rs"]
+fixtures = [
+  "fixtures/typescript_exact_test_never_reaches_line",
+  "fixtures/typescript_exact_test_reaches_line_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_exact_test_never_reaches_line",
+  "fixtures/typescript_exact_test_reaches_line_control",
+]

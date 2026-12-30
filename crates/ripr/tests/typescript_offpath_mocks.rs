@@ -249,6 +249,52 @@ fn a_package_or_unresolved_alias_mock_keeps_the_limit() -> Result<(), String> {
 }
 
 #[test]
+fn a_mock_of_a_package_that_exports_nothing_keeps_the_findings_own_reason() -> Result<(), String> {
+    // A module on the owner's path loads the marker, as Next.js server code does.
+    for marker in ["server-only", "client-only"] {
+        let labels = format!("import \"{marker}\";\n{LABELS}");
+        let overrides = [("src/labels.ts", labels.as_str())];
+        let unmocked = owner_finding_with("marker-unmocked", None, &overrides)?;
+        let mocked = owner_finding_with("marker", Some(marker), &overrides)?;
+        if mocked.static_limit.is_some()
+            || mocked.actionability != unmocked.actionability
+            || mocked.class != unmocked.class
+        {
+            return Err(format!(
+                "a mock of `{marker}` must leave the finding as without it: {unmocked:?} vs {mocked:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_marker_name_mapped_to_a_workspace_file_keeps_the_limit() -> Result<(), String> {
+    let labels = "import { trim } from \"server-only\";\nexport function trimmed(text: string): string {\n  return trim(text);\n}\n";
+    let finding = owner_finding_with(
+        "marker-mapped",
+        Some("server-only"),
+        &[
+            ("src/labels.ts", labels),
+            (
+                "src/shim.ts",
+                "export const trim = (text: string) => text.trim();\n",
+            ),
+            (
+                "tsconfig.json",
+                "{ \"compilerOptions\": { \"paths\": { \"server-only\": [\"./src/shim.ts\"] } } }\n",
+            ),
+        ],
+    )?;
+    if finding.static_limit.as_deref() != Some("mocked_module") {
+        return Err(format!(
+            "a mock of a workspace file named `server-only` must keep the limit, got {finding:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_mock_a_computed_load_on_the_owner_path_may_reach_keeps_the_limit() -> Result<(), String> {
     // `labels.ts`, on the owner's path, loads a handler through a template
     // specifier the text cannot resolve, so a mock of any handler may stand

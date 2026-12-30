@@ -17,6 +17,7 @@ import {
 } from './statusRender';
 
 export const MAIN_STATUS_BAR_COMMAND = 'ripr.showStatus';
+export const NO_PROJECT_STATUS_BAR_COMMAND = 'ripr.restartServer';
 export const ATTEMPT_STATUS_BAR_COMMAND = 'ripr.showAttemptStatus';
 
 /**
@@ -56,7 +57,9 @@ export function applyMainStatusBarItem(
 ): void {
   item.text = statusText(input.kind, input.firstUsefulAction);
   item.tooltip = input.tooltip;
-  item.command = MAIN_STATUS_BAR_COMMAND;
+  // With no project the server was never started, so the click starts it;
+  // Show Status stays available from the Command Palette.
+  item.command = input.kind === 'noProject' ? NO_PROJECT_STATUS_BAR_COMMAND : MAIN_STATUS_BAR_COMMAND;
   const colors = statusBarColors(input.kind);
   item.backgroundColor = colors?.background;
   item.color = colors?.foreground;

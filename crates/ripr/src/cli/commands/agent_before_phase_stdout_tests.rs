@@ -222,7 +222,7 @@ fn placeholder_assertion_in_summary_gets_a_fill_in_note() -> Result<(), String> 
     );
     assert!(
         summary.contains(
-            "    (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now)"
+            "    (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the change is meant to produce; if the code produces something else, report it instead of asserting it)"
         ),
         "{summary}"
     );

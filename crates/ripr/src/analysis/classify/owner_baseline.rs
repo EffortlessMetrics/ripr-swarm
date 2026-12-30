@@ -21,6 +21,10 @@
 //! equivalent rewrite, which no input separates, is not claimed, since the
 //! gap statement would send the reader after a test that cannot exist.
 
+mod removed_constant;
+
+use self::removed_constant::Constant;
+use super::activation::{UnreadItems, unread_expansion_looked_past};
 use super::unary_tail::{
     SoleReplacedLine, another_definition_may_answer_the_name, base_item_is_the_restored_owner,
     sole_replaced_line,
@@ -30,15 +34,26 @@ use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::test_grip_evidence::{
-    RangeChangeVisibility, ReceiverConstructors, owner_change_visibility_at_receiver,
-    same_wrapped_literal_count,
+    RangeChangeVisibility, ReceiverConstructors, condition_agrees_at_every_call,
+    owner_change_visibility_at_receiver, same_wrapped_literal_count,
 };
 use crate::domain::{Confidence, Probe, ProbeFamily, StageEvidence, StageState};
 use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasAttrs};
 
 pub(in crate::analysis) enum OwnerBaseline {
     AgreeingInputs(String),
+    /// #21311: the changed condition gives one answer on both versions at every
+    /// call the tests make. Carries one such call.
+    AgreeingCondition(String),
     EquivalentRangeCount,
+    /// The old owner returned this constant from the replaced line (#21011).
+    RemovedConstant(RemovedConstant),
+}
+
+/// The constant the replaced line returned, and its spelling there.
+pub(in crate::analysis) struct RemovedConstant {
+    value: Constant,
+    spelled: String,
 }
 
 /// Agreement evidence for `owner`, a free function or a method of a named
@@ -67,12 +82,19 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
         return None;
     }
     let line = probe.location.line;
+    let replaced = sole_replaced_line(owner, changed, line)?;
+    let removed_constant = (probe.family == ProbeFamily::ReturnValue)
+        .then(|| removed_constant::removed_constant(&replaced))
+        .flatten()
+        .filter(|value| {
+            removed_constant::every_use_pins(&owner.name, value, tests, false).is_some()
+        });
     let SoleReplacedLine {
         current,
         old,
         baseline,
         ..
-    } = sole_replaced_line(owner, changed, line)?;
+    } = replaced;
     let constructors = receiver_constructors(owner, index);
     let agreement = if matches!(
         owner_change_visibility_at_receiver(
@@ -91,11 +113,67 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
         && owner_keeps_count_prelude(owner, changed, index)
     {
         OwnerBaseline::EquivalentRangeCount
+    } else if probe.family == ProbeFamily::Predicate {
+        OwnerBaseline::AgreeingCondition(condition_agrees_at_every_call(
+            owner,
+            &baseline,
+            tests,
+            Some(index),
+            &|name| unchanged_constant(name, owner, changed, index),
+        )?)
     } else {
-        return None;
+        OwnerBaseline::RemovedConstant(RemovedConstant {
+            value: removed_constant?,
+            spelled: old.trim().to_string(),
+        })
     };
-    base_item_is_the_restored_owner(owner, changed, index, modules, line, &current, &old)
-        .then_some(agreement)
+    base_item_is_the_restored_owner(
+        owner,
+        changed,
+        index,
+        modules,
+        line,
+        (&current, &old),
+        unread_items(index, tests),
+    )
+    .then_some(agreement)
+}
+
+/// #21321: the integer that the constant `name` of the owner's file holds on
+/// both versions. Its declaration stands on one line that the diff did not add.
+fn unchanged_constant(
+    name: &str,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    index: &RustIndex,
+) -> Option<String> {
+    let source = &index.files().get(&owner.file)?.source;
+    let declared = |line: &str| {
+        let words = ["const", "static"];
+        line.trim_end().ends_with(';')
+            && line
+                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|pair| words.contains(&pair[0]) && pair[1] == name)
+    };
+    let mut lines = source.lines().zip(1..).filter(|(line, _)| declared(line));
+    let (_, line) = lines.next().filter(|_| lines.next().is_none())?;
+    if changed.added_lines.iter().any(|added| added.line == line) {
+        return None;
+    }
+    let value = crate::analysis::value_resolution::named_constant(source, name);
+    Some(value.value()?.to_string())
+}
+
+/// #16197: an agreement only withholds credit, so it looks past the unread
+/// `include!` the owner-value pin looks past.
+fn unread_items(index: &RustIndex, tests: &[&TestSummary]) -> UnreadItems {
+    if unread_expansion_looked_past(index, tests) {
+        UnreadItems::LookPast
+    } else {
+        UnreadItems::Refuse
+    }
 }
 
 /// A custom count without the implicit prelude can select a different range
@@ -201,6 +279,31 @@ fn receiver_constructors(
     ReceiverConstructors::beside_owner(&file.source, owner)
 }
 
+const REMOVED_CONSTANT_PREFIX: &str = "The replaced line returned ";
+
+impl OwnerBaseline {
+    /// The missing check and the next step when `infect` is the weak reading
+    /// of a [`Self::RemovedConstant`].
+    pub(in crate::analysis) fn removed_constant_guidance(
+        &self,
+        infect: &StageEvidence,
+    ) -> Option<(String, String)> {
+        let Self::RemovedConstant(RemovedConstant { spelled, .. }) = self else {
+            return None;
+        };
+        infect.summary.starts_with(REMOVED_CONSTANT_PREFIX).then(|| {
+            (
+                format!(
+                    "No test expects a result other than `{spelled}`, which the replaced line returned"
+                ),
+                format!(
+                    "Add a test whose input gives a result other than `{spelled}` and assert that result; the replaced line returned `{spelled}`, so the present tests pass on both versions."
+                ),
+            )
+        })
+    }
+}
+
 /// The weak infection that replaces a credited one when every related test
 /// asserts the owner where both versions agree, or when the changed count
 /// itself operates on an identical primitive range.
@@ -212,10 +315,23 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
     index: &RustIndex,
 ) -> Option<StageEvidence> {
     let reason = match baseline {
+        OwnerBaseline::AgreeingCondition(call) if !owner_has_other_callers => {
+            format!("Every related test calls the owner only with literal inputs at which the changed condition and its baseline give the same answer (for example `{call}`), so no test input reaches a difference")
+        }
+        OwnerBaseline::AgreeingCondition(_) => return None,
         OwnerBaseline::EquivalentRangeCount if !owner_has_other_callers => {
             "Both versions count the same primitive range after the endpoint literals are converted to their element type, so the return value is unchanged".to_owned()
         }
         OwnerBaseline::EquivalentRangeCount => return None,
+        OwnerBaseline::RemovedConstant(RemovedConstant { value, spelled }) => {
+            let pin = removed_constant::every_use_pins(
+                &owner.name,
+                value,
+                tests,
+                owner_has_other_callers,
+            )?;
+            format!("{REMOVED_CONSTANT_PREFIX}`{spelled}`, and every related test expects that same value (for example `{pin}`), so the tests pass on both versions; no test input reaches a difference")
+        }
         OwnerBaseline::AgreeingInputs(baseline) => {
             let RangeChangeVisibility::EveryAssertedInputAgrees(call) =
                 owner_change_visibility_at_receiver(
@@ -233,7 +349,7 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
         }
     };
     // Last, since it scans the index: the bare call must name this owner.
-    if another_definition_may_answer_the_name(owner, index) {
+    if another_definition_may_answer_the_name(owner, index, unread_items(index, tests)) {
         return None;
     }
     Some(StageEvidence::new(

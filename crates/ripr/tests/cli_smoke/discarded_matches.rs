@@ -262,7 +262,7 @@ fn canonical_summary(line: &str) -> String {
         let n = ints(body);
         return canonical(0, [0; 5], n[1], n[1]);
     }
-    if body.contains("changed behaviors checked") && !body.contains(" found") {
+    if body.contains(": 0 changed behaviors checked") && !body.contains(" found") {
         return canonical(0, [0; 5], 0, 0);
     }
     if body.contains("unsuppressed") {
@@ -278,18 +278,28 @@ fn canonical_summary(line: &str) -> String {
         return canonical(n[0], buckets, tail[0], tail[1]);
     }
     // Current bounded: `N changed behavior(s) checked: a ..., d no test path[, e unclear]. x found, z suppressed by your settings`
-    let head = body
-        .split("suppressed by your settings")
-        .next()
-        .unwrap_or(body);
-    let n = ints(head);
-    let has_unclear = head.contains(" unclear");
-    let (buckets, tail) = if has_unclear {
-        ([n[1], n[2], n[3], n[4], n[5]], &n[6..])
-    } else {
-        ([n[1], n[2], n[3], n[4], 0], &n[5..])
+    // Since #20589 a zero bucket is not named, and the found and suppressed
+    // counts print only when they differ from the behavior count.
+    let before = |words: &str| -> Option<u64> {
+        body.split_once(words)
+            .and_then(|(head, _)| head.trim_end().rsplit(' ').next())
+            .and_then(|count| count.parse().ok())
     };
-    canonical(n[0], buckets, tail[0], tail[0] + tail[1])
+    let bucket = |words: &str| before(words).unwrap_or(0);
+    let behaviors = ints(body)[0];
+    let reported = before(" found, ").unwrap_or(behaviors);
+    canonical(
+        behaviors,
+        [
+            bucket(" appear noticed by tests"),
+            bucket(" partly noticed"),
+            bucket(" reached but not noticed"),
+            bucket(" no test path"),
+            bucket(" unclear"),
+        ],
+        reported,
+        reported + bucket(" suppressed by your settings"),
+    )
 }
 
 /// Neutralize the human wording that #10691 moved to plain language, on BOTH

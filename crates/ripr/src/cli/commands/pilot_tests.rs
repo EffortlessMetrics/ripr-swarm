@@ -529,6 +529,7 @@ fn pilot_deadline_extension_keeps_the_running_analysis() {
                 skipped_generated: Vec::new(),
                 naming_only_skips: Vec::new(),
                 declined_rust_files: Vec::new(),
+                lexical_fallback_files: Vec::new(),
                 evidence_limitations: Vec::new(),
             })
         },
@@ -1067,6 +1068,7 @@ fn timed_out_pilot_removes_prior_run_packet_siblings() -> Result<(), String> {
             repo_exposure_byte_bound: None,
             inventory_evidence_limitations: &[],
             requested_base: None,
+            refused_starts: None,
         },
     )?;
 

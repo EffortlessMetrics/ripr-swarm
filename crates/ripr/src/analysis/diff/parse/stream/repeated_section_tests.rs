@@ -214,3 +214,67 @@ fn a_later_rename_copy_or_delete_of_an_edited_path_refuses_its_lines() -> Result
     }
     Ok(())
 }
+
+/// Each commit boundary takes only the files first edited since the one
+/// before it, so a file first edited mid-history is still refused later.
+#[test]
+fn a_file_first_edited_between_two_boundaries_is_refused_after_the_second() {
+    let section = |name: &str| {
+        format!(
+            "diff --git a/src/{name}.rs b/src/{name}.rs\n--- a/src/{name}.rs\n+++ b/src/{name}.rs\n@@ -1 +1 @@\n-a\n+b\n"
+        )
+    };
+    let commit = |digit: char| format!("commit {}\n", digit.to_string().repeat(40));
+    let parsed = parse_unbounded(&format!(
+        "{}{}{}{}{}{}{}",
+        commit('1'),
+        section("early"),
+        commit('2'),
+        section("late"),
+        commit('3'),
+        commit('4'),
+        section("late"),
+    ));
+
+    assert_eq!(paths(&parsed), vec![PathBuf::from("src/early.rs")]);
+    assert_eq!(
+        repeated_limitation_paths(&parsed),
+        vec![Some("src/late.rs".to_string())]
+    );
+}
+
+/// Sized to finish at once when a commit boundary costs what changed since the
+/// last one, and to run for many minutes when it revisits every edited file.
+#[test]
+fn many_commit_boundaries_after_many_files_do_not_revisit_every_file() {
+    let mut diff = String::new();
+    for index in 0..9_000 {
+        diff.push_str(&format!(
+            "diff --git a/s/f{index}.rs b/s/f{index}.rs\n--- a/s/f{index}.rs\n+++ b/s/f{index}.rs\n@@ -1 +1 @@\n-a\n+b\n"
+        ));
+    }
+    for index in 0..20_000 {
+        diff.push_str(&format!("commit {index:040}\n"));
+    }
+
+    assert_eq!(parse_unbounded(&diff).changed_files.len(), 9_000);
+}
+
+/// Sized to finish at once when a binary section is deduplicated by lookup,
+/// and to run for many minutes when each one searches the list before it.
+#[test]
+fn many_binary_sections_are_listed_once_each_in_diff_order() {
+    let section = |index: usize| {
+        format!(
+            "diff --git a/s/f{index}.png b/s/f{index}.png\nBinary files a/s/f{index}.png and b/s/f{index}.png differ\n"
+        )
+    };
+    let mut diff: String = (0..100_000).rev().map(section).collect();
+    diff.push_str(&section(7));
+
+    let binary = parse_unbounded(&diff).binary_paths;
+
+    assert_eq!(binary.len(), 100_000);
+    assert_eq!(binary.first(), Some(&PathBuf::from("s/f99999.png")));
+    assert_eq!(binary.last(), Some(&PathBuf::from("s/f0.png")));
+}

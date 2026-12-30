@@ -19,6 +19,7 @@ use crate::output::review_comments::digest::ReviewDigest;
 use serde_json::Value;
 
 const MAX_CELL_CHARS: usize = 160;
+const MAX_LABEL_CHARS: usize = 600;
 
 /// The block's lines, or none when there is no review-comments report.
 /// `check` is the run's diff check report, when it is readable.
@@ -36,8 +37,9 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
         lines.push(format!(
             "- {}: {}",
             code_span(&format!("{}:{}", text(&row["file"]), row["line"])),
-            code_span(&clean(
-                &crate::output::review_comments::digest::limitation_label(row)
+            code_span(&clean_within(
+                &crate::output::review_comments::digest::limitation_label(row),
+                MAX_LABEL_CHARS
             ))
         ));
         lines.push(
@@ -45,11 +47,10 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
                 .into(),
         );
     }
-    let count = digest.changed.len();
     if let Some(row) = digest.changed.first() {
-        let noun = if count == 1 { "spot" } else { "spots" };
         lines.push(format!(
-            "**{count} changed-behavior {noun} where the tests may not notice a wrong result.**"
+            "**{} where the tests may not notice a wrong result.**",
+            digest.changed_spots()
         ));
         let (file, line) = crate::output::review_comments::digest::row_location(row);
         let place = format!("{}:{line}", clean(&file));
@@ -83,6 +84,20 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
             let command = crate::output::evidence_record::displayed_repair_start(command);
             lines.push(format!("- Next step: {}", code_span(&command)));
         }
+    }
+    // Cards with no test to suggest: counted apart, never as weak spots (#20318).
+    for group in digest.no_suggestion_groups() {
+        lines.push(format!("**{}.**", group.count));
+        let (file, line) = crate::output::review_comments::digest::row_location(group.first);
+        let place = code_span(&format!("{}:{line}", clean(&file)));
+        match group.first["owner"].as_str() {
+            Some(owner) => lines.push(format!("- First: {place} in {}", code_span(&clean(owner)))),
+            None => lines.push(format!("- First: {place}")),
+        }
+        lines.push(format!(
+            "- Next step: {}",
+            group.next_step(|name| code_span(&clean(name)))
+        ));
     }
     let notes = digest.notes();
     if digest.is_clean() {
@@ -165,8 +180,12 @@ fn text(value: &Value) -> String {
 
 /// One line, bounded: the text comes from the analyzed pull request.
 fn clean(raw: &str) -> String {
+    clean_within(raw, MAX_CELL_CHARS)
+}
+
+fn clean_within(raw: &str, limit: usize) -> String {
     raw.chars()
-        .take(MAX_CELL_CHARS)
+        .take(limit)
         .filter(|ch| !matches!(ch, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .map(|ch| if ch.is_control() { ' ' } else { ch })
         .collect()

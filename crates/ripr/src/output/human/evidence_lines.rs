@@ -99,12 +99,38 @@ const STRONG_ASSERTION_ENTRY: &str = "No strong assertion was detected";
 const ERROR_VARIANT_DISCRIMINATOR_ENTRY: &str = "No exact error variant discriminator was detected";
 const ERROR_VARIANT_ASSERTION_ENTRY: &str = "No assertion of the exact error variant was detected";
 
+/// Other fixed classifier and adapter phrases that name the internal noun
+/// "discriminator" (#11619). JSON `missing` and `--format human-full` keep
+/// them byte-for-byte; the default digest and Hidden list say what a test
+/// would assert instead. A display mapping only: it decides nothing.
+const PLAIN_MISSING_PHRASES: &[(&str, &str)] = &[
+    (STRONG_DISCRIMINATOR_ENTRY, STRONG_ASSERTION_ENTRY),
+    (
+        ERROR_VARIANT_DISCRIMINATOR_ENTRY,
+        ERROR_VARIANT_ASSERTION_ENTRY,
+    ),
+    (
+        "an exact-value assertion for the changed discriminator",
+        "an exact-value assertion for the changed value",
+    ),
+    (
+        "already observes the changed discriminator",
+        "already checks the changed value",
+    ),
+    (
+        "generated cases include the changed discriminator",
+        "generated cases include the changed value",
+    ),
+];
+
 pub(crate) fn plain_default_missing(text: &str) -> String {
-    text.replace(STRONG_DISCRIMINATOR_ENTRY, STRONG_ASSERTION_ENTRY)
-        .replace(
-            ERROR_VARIANT_DISCRIMINATOR_ENTRY,
-            ERROR_VARIANT_ASSERTION_ENTRY,
-        )
+    let mut plain = text.to_string();
+    for (internal, replacement) in PLAIN_MISSING_PHRASES {
+        if plain.contains(internal) {
+            plain = plain.replace(internal, replacement);
+        }
+    }
+    plain
 }
 
 /// The next-step phrases `exact_oracle_gap_next_step` uses when a related test
@@ -113,6 +139,12 @@ const EXACT_ASSERTION_PRESENT_PHRASES: [&str; 2] = [
     "already has an exact assertion",
     "already asserts an exact value",
 ];
+
+/// The phrase of the `asserted_error_next_step` step (#15274): a related test
+/// asserts exactly the changed error, so "No assertion of the exact error
+/// variant was detected" would contradict it. The older steps above ask for
+/// another input's exact error, which that line does not contradict.
+const CHANGED_ERROR_ASSERTED_PHRASE: &str = "which this line returns, but ripr could not confirm";
 
 /// The banned snake_case state tokens (#10697). A classifier may lead a
 /// `missing` entry with one as a label (`propagation_unknown: changed value
@@ -154,11 +186,17 @@ pub(crate) fn plain_default_missing_for(finding: &crate::domain::Finding, text: 
                 .iter()
                 .any(|phrase| step.contains(phrase))
         });
-    if exact_assertion_present && text.contains(STRONG_DISCRIMINATOR_ENTRY) {
-        return text.replace(
-            STRONG_DISCRIMINATOR_ENTRY,
-            "No assertion was tied to the changed value",
-        );
+    let changed_error_asserted = finding
+        .recommended_next_step
+        .as_deref()
+        .is_some_and(|step| step.contains(CHANGED_ERROR_ASSERTED_PHRASE));
+    for (contradicted, entry) in [
+        (exact_assertion_present, STRONG_DISCRIMINATOR_ENTRY),
+        (changed_error_asserted, ERROR_VARIANT_DISCRIMINATOR_ENTRY),
+    ] {
+        if contradicted && text.contains(entry) {
+            return text.replace(entry, "No assertion was tied to the changed value");
+        }
     }
     plain_default_missing(text)
 }
@@ -204,6 +242,8 @@ pub(crate) fn plain_static_limit(token: &str) -> String {
         "property_based_test" => "test inputs generated at run time",
         "unresolved_pytest_fixture" => "a pytest fixture ripr cannot read",
         "unsupported_syntax" => "syntax ripr does not model",
+        // Not a `StaticLimitKind`: the Python caller walk names its own limit.
+        "python_transitive_reach_unresolved" => "call chain from the tests not followed",
         other => return other.replace('_', " "),
     };
     plain.to_string()
@@ -339,17 +379,27 @@ pub(super) fn evidence_path_lines(finding: &Finding, wording: JsonPointerWording
     evidence_path_lines_with_files(finding, wording, None)
 }
 
+/// The files of the source values a finding's block shows, in value order.
+/// `None` when the run recorded no unambiguous files for this finding.
+pub(crate) fn shown_value_files<'a>(
+    origins: &'a crate::value_origins::ValueOrigins,
+    finding: &Finding,
+) -> Option<Vec<Option<&'a std::path::Path>>> {
+    origins.leading_files(finding, MAX_OBSERVED_VALUES_SHOWN)
+}
+
+/// `files` holds one entry per shown source value, from [`shown_value_files`].
 pub(super) fn evidence_path_lines_with_files(
     finding: &Finding,
     wording: JsonPointerWording,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
 ) -> Vec<String> {
     evidence_path(finding, wording, files, |text, _| text)
 }
 pub(super) fn evidence_path_entries(
     finding: &Finding,
     with_keys: bool,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
 ) -> Vec<EvidenceEntry> {
     evidence_path(
         finding,
@@ -374,7 +424,7 @@ pub(super) fn evidence_path_entries(
 fn evidence_path<T>(
     finding: &Finding,
     wording: JsonPointerWording,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
     mut project: impl FnMut(String, EvidenceSource<'_>) -> T,
 ) -> Vec<T> {
     let mut lines = vec![
@@ -443,43 +493,59 @@ fn evidence_path<T>(
     // `<label>: <reason>`; later rows of the same test keep the label alone —
     // the reason is one fact about one test. Distinct reasons per row stay,
     // and `ripr explain`'s verdict block references the row instead of
-    // re-stating any of this.
+    // re-stating any of this. In `explain`, a test whose reason is the one the
+    // row directly above states points at it (#20589); `human-full` keeps the
+    // sentence per test.
     let mut stated_reasons: std::collections::BTreeMap<(String, usize, String), Vec<String>> =
         std::collections::BTreeMap::new();
-    let mut reason_already_stated =
-        |test: &crate::domain::RelatedTest, label: &str, why: &str| -> bool {
-            let key = (
-                test.file.to_string_lossy().into_owned(),
-                test.line,
-                test.name.clone(),
-            );
-            let stated = stated_reasons.entry(key).or_default();
-            let reason = format!("{label}: {why}");
-            if stated.contains(&reason) {
-                true
-            } else {
-                stated.push(reason);
-                false
-            }
-        };
-    for test in finding.related_tests.iter().take(MAX_RELATED_TESTS_SHOWN) {
-        let why =
-            crate::output::related_test_miss::related_test_miss_reason(test, &finding.probe.family);
+    let full_reason = |test: &crate::domain::RelatedTest| -> Option<String> {
+        crate::output::related_test_miss::related_test_miss_reason(test, &finding.probe.family).map(
+            |why| {
+                let label = crate::output::related_test_miss::related_test_miss_label(test);
+                format!("{label}: {why}")
+            },
+        )
+    };
+    let mut reason_text = |index: usize, test: &crate::domain::RelatedTest| -> Option<String> {
+        let reason = full_reason(test)?;
+        let key = (
+            test.file.to_string_lossy().into_owned(),
+            test.line,
+            test.name.clone(),
+        );
+        let label = crate::output::related_test_miss::related_test_miss_label(test);
+        let stated = stated_reasons.entry(key).or_default();
+        if stated.contains(&reason) {
+            return Some(label.to_string());
+        }
+        stated.push(reason.clone());
+        let row_above = index
+            .checked_sub(1)
+            .and_then(|above| finding.related_tests.get(above));
+        if wording == JsonPointerWording::ExplainNamesCheck
+            && row_above.and_then(full_reason).as_ref() == Some(&reason)
+        {
+            return Some(format!("{label}: same reason as above"));
+        }
+        Some(reason)
+    };
+    for (index, test) in finding
+        .related_tests
+        .iter()
+        .take(MAX_RELATED_TESTS_SHOWN)
+        .enumerate()
+    {
+        let why = reason_text(index, test);
         if let Some(why) = why.as_deref().filter(|_| test.is_examined_only()) {
             // #5344: an examined test with no matched oracle says why it
             // misses, then shows the assertion it was judged by, so the
             // claim can be checked in the source.
-            let label = crate::output::related_test_miss::related_test_miss_label(test);
             let mut line = format!(
-                "related test {}:{} {} {}",
+                "related test {}:{} {} {why}",
                 display_path(&test.file),
                 test.line,
                 test.name,
-                label,
             );
-            if !reason_already_stated(test, label, why) {
-                line.push_str(&format!(": {why}"));
-            }
             if let Some(oracle) = &test.oracle {
                 line.push_str(&format!(
                     "; checked `{}`",
@@ -521,14 +587,9 @@ fn evidence_path<T>(
         // A matched row keeps its oracle projection and adds the reason it
         // still misses, so the oracle kind and strength stay readable.
         if let Some(why) = why {
-            let label = crate::output::related_test_miss::related_test_miss_label(test);
             let kept = line.trim_end_matches(';').len();
             line.truncate(kept);
-            if reason_already_stated(test, label, &why) {
-                line.push_str(&format!("; {label}"));
-            } else {
-                line.push_str(&format!("; {label}: {why}"));
-            }
+            line.push_str(&format!("; {why}"));
         }
         lines.push(project(
             line,
@@ -580,18 +641,13 @@ fn evidence_path<T>(
         .collect::<Vec<_>>();
     // #8389: a bare `at line N` is only ambiguous when the shown window mixes
     // facts from more than one test file; then each line names its file.
-    let files = files.filter(|files| files.len() == observed_values_total);
+    let files = files.unwrap_or_default();
     let name_files = files
-        .map(|files| {
-            files
-                .iter()
-                .take(MAX_OBSERVED_VALUES_SHOWN)
-                .filter_map(|file| file.as_deref())
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                > 1
-        })
-        .unwrap_or(false);
+        .iter()
+        .flatten()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        > 1;
     // #15421: `ripr explain` prints the Weakness reason's `observed <name>
     // values: ...` right below, so a function-argument row it already lists is
     // the same fact twice. Skipped only in explain wording and only while the
@@ -601,6 +657,7 @@ fn evidence_path<T>(
     // A skipped row still counts as a source-value row for the literal
     // evidence fallback below, so dropping it never brings the literals back.
     let mut skipped_restated = false;
+    let mut rows: Vec<(&crate::domain::ValueFact, Option<&std::path::Path>)> = Vec::new();
     for (index, value) in shown_values.into_iter().enumerate() {
         if skip_restated
             && value_restated_by_discriminator(value, &finding.activation.missing_discriminators)
@@ -608,15 +665,24 @@ fn evidence_path<T>(
             skipped_restated = true;
             continue;
         }
-        let file = files.and_then(|files| files[index].as_deref());
-        lines.push(project(
-            if name_files {
-                crate::output::observed_values::source_value_evidence_line_with_file(value, file)
-            } else {
-                crate::output::observed_values::human_source_value_evidence_line(value)
-            },
-            EvidenceSource::Value(value),
-        ));
+        let file = files.get(index).copied().flatten().filter(|_| name_files);
+        rows.push((value, file));
+    }
+    if wording == JsonPointerWording::ExplainNamesCheck {
+        // #20589: `explain` prints one row per kind of value and test file.
+        for group in crate::output::observed_values::by_context_and_file(&rows) {
+            lines.push(project(
+                crate::output::observed_values::human_source_values_line(&group),
+                EvidenceSource::Window,
+            ));
+        }
+    } else {
+        for (value, file) in rows {
+            lines.push(project(
+                crate::output::observed_values::source_value_evidence_line_with_file(value, file),
+                EvidenceSource::Value(value),
+            ));
+        }
     }
     if observed_values_total > MAX_OBSERVED_VALUES_SHOWN {
         // #4320 review: the pointer must not promise more than the target

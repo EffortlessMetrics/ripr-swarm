@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A `[perl] producer` in `ripr.toml` no longer runs the Perl facts exporter when an explicit `[languages] enabled` list leaves `perl` out. The run stays complete instead of degrading to a partial result when the exporter is missing or fails, and `ripr check`, `ripr doctor` and `ripr config validate` warn that the key has no effect. Without an explicit list the key still opts in, as before (#20507).

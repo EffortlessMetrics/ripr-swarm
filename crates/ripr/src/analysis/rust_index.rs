@@ -33,7 +33,8 @@ pub use super::facts::{
     build_index_with_test_harnesses,
 };
 pub(crate) use super::facts::{
-    build_analysis_index_from_loaded_files, build_index_from_paths_with_cache_and_test_harnesses,
+    build_analysis_index_from_loaded_files, build_extensible_analysis_index_from_loaded_files,
+    build_index_from_paths_with_cache_and_test_harnesses,
     build_index_from_paths_with_cache_and_test_harnesses_and_consumed, reuse_cached_index_in_run,
 };
 #[cfg(test)]
@@ -122,7 +123,7 @@ pub(crate) fn declined_rust_files_at(root: &Path, files: &[PathBuf]) -> Vec<Decl
     files
         .iter()
         .filter_map(|path| {
-            let bytes = std::fs::read(root.join(path)).ok()?;
+            let bytes = crate::analysis::committed_source::read_bytes_at(&root.join(path)).ok()?;
             let source = super::facts::rust_source_text(&bytes);
             let reason = if source.not_utf8 {
                 RUST_SOURCE_NOT_UTF8_REASON.to_string()
@@ -1009,7 +1010,7 @@ pub(crate) fn path_may_hold_unindexed_rust_tests(path: &Path) -> bool {
 /// then by content. A file that cannot be read fails closed as "may hold".
 pub(crate) fn unindexed_file_may_hold_rust_tests(root: &Path, path: &Path) -> bool {
     path_may_hold_unindexed_rust_tests(path)
-        || std::fs::read_to_string(root.join(path))
+        || crate::analysis::committed_source::read_text_at(&root.join(path))
             .map_or(true, |source| source_may_hold_rust_tests(&source))
 }
 

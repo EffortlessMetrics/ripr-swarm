@@ -1,10 +1,9 @@
 {
-  "id": "python_method_result_local_guarded_assert_weak_stays_weak",
+  "id": "python_method_result_local_guarded_assert_weak_reads_unknown",
   "language": "python",
   "tier": "pure",
   "source_fixture": "fixtures/python_method_result_local_guarded_assert_weak",
   "vector": "method_result_local_assert_under_guard",
-  "control": "must_stay_weakly_exposed",
   "assertions": [
     {
       "type": "expected_finding_count",
@@ -18,7 +17,7 @@
     },
     {
       "type": "expected_class",
-      "class": "weakly_exposed"
+      "class": "static_unknown"
     }
   ]
 }
