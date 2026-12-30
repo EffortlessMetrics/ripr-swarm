@@ -1,0 +1,6 @@
+# Registers the wrapped generic call of the changed function (#22899) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::a_generic_call_over_several_lines_is_not_no_test",
+]

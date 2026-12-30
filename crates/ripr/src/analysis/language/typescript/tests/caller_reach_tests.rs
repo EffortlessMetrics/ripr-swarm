@@ -466,3 +466,34 @@ fn a_component_of_the_test_file_leads_to_the_hook() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// tRPC's `createHydrationHelpers<typeof appRouter>(` over several lines: the
+/// related-test graph refuses the call, but the test does make it (#22899).
+#[test]
+#[rustfmt::skip] // one row per line
+fn a_generic_call_over_several_lines_is_not_no_test() -> Result<(), String> {
+    let source = "export function width<T>(n: number): number {\n  return n + 1;\n}\n";
+    let test = |import: &str, body: &str| format!("import {{ expect, it }} from \"vitest\";\nimport {{ {import} }} from \"../src/width\";\n{body}\n");
+    let says = "`test/persist.test.ts` calls `width` with type arguments in a call that spans several lines";
+    for (label, body) in [
+        ("generic-arguments", "it(\"a\", () => {\n  const got = width<string>(\n    1,\n  );\n  expect(got).toBe(2);\n});"),
+        ("generic-types", "it(\"a\", () => {\n  expect(width<\n    string\n  >(1)).toBe(2);\n});"),
+        ("generic-setup", "function setup() {\n  return width<string>(\n    1,\n  );\n}\nit(\"a\", () => {\n  expect(setup()).toBe(2);\n});"),
+    ] {
+        let files = [("src/width.ts", source), ("test/persist.test.ts", &test("width", body))];
+        reached(label, "src/width.ts", &files, says)?;
+    }
+    for (label, import, body) in [
+        ("generic-comment", "width", "/* width<string>(\n  1,\n) */\nit(\"a\", () => {\n  expect(typeof width).toBe(\"function\");\n});"),
+        ("generic-other", "other", "const width = <T,>(n: number) => n;\nit(\"a\", () => {\n  expect(width<string>(\n    1,\n  )).toBe(1);\n});"),
+    ] {
+        let source = format!("{source}export const other = 1;\n");
+        let files = [("src/width.ts", source.as_str()), ("test/persist.test.ts", &test(import, body))];
+        assert_eq!(finding(label, "src/width.ts", &files)?.class, GAP, "{label}");
+    }
+    // The same call on one line relates the test.
+    let one_line = test("width", "it(\"a\", () => {\n  expect(width<string>(1)).toBe(2);\n});");
+    let files = [("src/width.ts", source), ("test/persist.test.ts", &one_line)];
+    assert_eq!(finding("generic-one-line", "src/width.ts", &files)?.related_tests.len(), 1);
+    Ok(())
+}

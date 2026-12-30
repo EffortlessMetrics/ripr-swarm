@@ -9274,6 +9274,17 @@ const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
 /// review). That reader now reads a wrapped initializer whole (#19354); the
 /// one-line rule stays as this arm's own fail-closed bound.
 pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
+    contains_generic_call(body_text, name, false)
+}
+
+/// The calls [`contains_generic_call_name`] refuses for their line breaks
+/// (`create<State>(\n  initial,\n)`). One relates no test, but it does show
+/// that the file calls `name` (#22899).
+pub(super) fn contains_wrapped_generic_call(file: &Path, source: &str, name: &str) -> bool {
+    is_typescript_syntax_file(file) && contains_generic_call(source, name, true)
+}
+
+fn contains_generic_call(body_text: &str, name: &str, wrapped: bool) -> bool {
     if name.is_empty() {
         return false;
     }
@@ -9293,14 +9304,13 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
             return false;
         };
         let end = idx + name.len() + open + close;
-        // The whole call, name through the argument list's `)`, must sit on
-        // one line (#18650 review; see the doc comment above).
-        let rest = &body_text[end..];
-        let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-        if body_text[idx..end].contains('\n')
-            || !rest[gap..].starts_with('(')
-            || !argument_list_closes_on_line(&rest[gap..])
-        {
+        // Whether the whole call, name through the argument list's `)`, sits
+        // on one line (#18650 review; see `contains_generic_call_name`).
+        let arguments = body_text[end..].trim_start();
+        let start = body_text.len() - arguments.len();
+        let on_one_line =
+            !body_text[idx..start].contains('\n') && argument_list_closes_on_line(arguments);
+        if !arguments.starts_with('(') || on_one_line == wrapped {
             return false;
         }
         let candidate = format!("{}()", &body_text[idx..end]);

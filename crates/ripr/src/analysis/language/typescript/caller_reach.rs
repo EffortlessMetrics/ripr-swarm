@@ -15,7 +15,7 @@ use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
 use super::parse::parse_on_worker;
 use super::paths::normalized_path;
-use super::related_tests::normalized_module_path;
+use super::related_tests::{contains_wrapped_generic_call, normalized_module_path};
 use super::source_type_for;
 use super::types::{TypeScriptOwner, TypeScriptTest};
 use oxc_ast::ast::*;
@@ -39,6 +39,9 @@ const MAX_WORK: usize = 200_000;
 pub(crate) struct CallerReach {
     pub(crate) caller: String,
     pub(crate) test_file: PathBuf,
+    /// The test calls the owner itself, with type arguments and over several
+    /// lines, a call the related-test graph does not read (#22899).
+    pub(crate) wrapped_call: bool,
 }
 
 /// What one module declares, imports and exports, by name only.
@@ -484,8 +487,16 @@ impl<'a> CallerReachIndex<'a> {
             for next in self.users(&place)? {
                 match next {
                     // A test that names the owner itself is the related-test
-                    // graph's to read.
-                    User::Test(_, None) if place.owner => {}
+                    // graph's to read, except for a call it refuses.
+                    User::Test(test_file, None) if place.owner => {
+                        if self.calls_over_lines(&test_file, &owner.name) {
+                            return Some(CallerReach {
+                                caller: owner.name.clone(),
+                                test_file,
+                                wrapped_call: true,
+                            });
+                        }
+                    }
                     User::Test(test_file, through) => {
                         used = true;
                         if !self.far_below_an_entry(&place, &seen)
@@ -520,6 +531,7 @@ impl<'a> CallerReachIndex<'a> {
                 return Some(CallerReach {
                     caller: through.unwrap_or_else(|| shown(&place)),
                     test_file,
+                    wrapped_call: false,
                 });
             }
         }
@@ -528,6 +540,13 @@ impl<'a> CallerReachIndex<'a> {
             self.unused.borrow_mut().extend(seen.into_keys());
         }
         None
+    }
+
+    fn calls_over_lines(&self, test_file: &Path, name: &str) -> bool {
+        self.graph
+            .sources
+            .get(&normalized_path(test_file))
+            .is_some_and(|source| contains_wrapped_generic_call(test_file, source, name))
     }
 
     /// Whether `place` is the whole default export of the package's entry

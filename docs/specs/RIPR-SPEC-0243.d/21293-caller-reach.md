@@ -60,6 +60,11 @@ not count either, in the spellings listed here:
   `rejects`, a `catch`, a `status` and the helpers above look for an error,
   except a module that merely throws.
 
+The related-test graph refuses one call of the function itself: with type
+arguments and over several lines (`create<State>(` with the arguments below).
+A TypeScript test file that imports the function and makes such a call counts
+too, and the finding names it (#22899).
+
 Code around the tests, such as a hook or a suite, counts. A test that a sibling
 `it.only` excludes, `it.skipIf(true)` and a renamed `it.skip` still count,
 although they do not run. So does a caller that never reaches the function,
