@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -9,5 +9,5 @@
+     }
+ 
+     pub fn percent(self, pct: i64) -> Money {
+-        Money::of((self.cents * pct + 50) / 100)
++        Money::of(self.cents * pct / 100)
+     }

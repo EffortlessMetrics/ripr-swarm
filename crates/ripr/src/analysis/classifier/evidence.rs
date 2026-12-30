@@ -10,28 +10,32 @@ use crate::analysis::classify::{
     assertion_observes_scope_end, assertion_out_parameter, assertion_pins_pushed_collection_count,
     body_contains_owner_call, bool_field_assertion, call_parameter_names,
     call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
-    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
-    confidence_score, constructor_starts_empty, contains_as_whole_word,
-    current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
-    error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
+    chain_forwards_owner_result, chain_forwards_to_observed_hops,
+    chain_passes_effect_target_to_observed_hops, classify, confidence_score,
+    constructor_starts_empty, contains_as_whole_word, current_path_witness_with_operators,
+    diff_flow_sinks, direct_collection_mutation_receiver, error_path_arm_probe,
+    expected_operand_value, fallible_check_receipt, fallible_literal_witness,
     function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
     has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
-    infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
+    holds_unread_items, infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
     parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
-    pushed_collection_compared_whole, pushed_literal_path, removed_exit_guard,
-    returned_array_construction_plain, returned_comparison_view, returned_tuple_holding_predicate,
-    reveal_outcome, same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
-    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
-    use_may_rebind_owner, wrapper_return_boundary_pinned,
+    pushed_collection_compared_whole, pushed_literal_path, reads_code_outside_the_index,
+    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
+    returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
+    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
+    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
+    workspace_has_uncapitalised_non_plain_drop, workspace_has_visible_non_plain_drop,
+    wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
 };
 use crate::analysis::facts::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use crate::analysis::sync_memo::SyncMemo;
+use crate::analysis::test_grip_evidence::TestCases;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 use std::cell::RefCell;
@@ -45,6 +49,284 @@ use std::sync::Arc;
 const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a file or name token with this function, and a production caller that tests call leads to it; their missing assertion does not show the change goes unnoticed";
 
 mod reach_only_chain;
+
+/// The owner's whole old text, when the diff shows it.
+fn old_owner_text(context: &ProbeContext<'_>) -> Option<String> {
+    let owner = context.owner_fn?;
+    let Some(old_line) = &context.owner_sole_change else {
+        return context
+            .owner_old_body
+            .clone()
+            .filter(|_| context.owner_suffix_unchanged);
+    };
+    let at = context.probe.location.line.checked_sub(owner.start_line)?;
+    let mut lines: Vec<&str> = owner.body.lines().collect();
+    *lines.get_mut(at)? = old_line;
+    Some(lines.join("\n"))
+}
+
+/// The changed text of the owner on both versions.
+fn probe_change<'a>(
+    context: &'a ProbeContext<'_>,
+    old_owner: Option<&'a str>,
+    tests_agree: bool,
+) -> Option<(&'a str, &'a str)> {
+    // #20956: a probe may hold part of the changed line (an arm, a write), so
+    // the question about the tests is asked of the whole owner on both versions.
+    if tests_agree
+        && let Some(whole) = old_owner.zip(context.owner_fn.map(|owner| owner.body.as_str()))
+    {
+        return Some(whole);
+    }
+    let before = context.probe.before.as_deref()?;
+    Some((before, context.probe.expression.as_str()))
+}
+
+/// #20831: whether the related tests have one value on both versions of a
+/// change that another input tells apart, so that none of them observes it.
+/// A `CallDeletion` probe asks whether a test notices the call gone, which two
+/// versions that both hold it say nothing about, so it is asked only about a
+/// call the diff did take away (#21474) or add (#21675), itself and not in the
+/// arguments of the one the probe names.
+/// #21006: a changed condition is asked about too. Its finding is credited only
+/// where a test reaches the input that separates it, and without one the
+/// infection reading already says what is missing.
+pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bool {
+    let Some(owner) = context.owner_fn.filter(|_| {
+        matches!(
+            context.probe.family,
+            ProbeFamily::ReturnValue
+                | ProbeFamily::ErrorPath
+                | ProbeFamily::FieldConstruction
+                | ProbeFamily::MatchArm
+                | ProbeFamily::SideEffect
+                | ProbeFamily::Predicate
+                | ProbeFamily::CallDeletion
+        )
+    }) else {
+        return false;
+    };
+    let old_owner = old_owner_text(context);
+    if context.probe.family == ProbeFamily::CallDeletion
+        && !old_owner.as_deref().is_some_and(|old| {
+            let (call, new) = (&context.probe.expression, owner.body.as_str());
+            crate::analysis::classify::loses_a_call(call, old, new)
+                || crate::analysis::classify::adds_a_call(call, old, new)
+        })
+    {
+        return false;
+    }
+    // A type the owner's body declares may hide one of the file.
+    if [Some(owner.body.as_str()), old_owner.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(holds_unread_items)
+    {
+        return false;
+    }
+    ask_the_related_tests(context, owner, old_owner.as_deref(), |question| {
+        let change = probe_change(context, old_owner.as_deref(), true);
+        crate::analysis::test_grip_evidence::tests_agree_on_the_change(change, question)
+    }) && !owner_value_runs_drop_code(owner, old_owner.as_deref(), context.index)
+        && !some_code_is_not_indexed(context.index)
+        && !another_file_may_run(owner, context)
+}
+
+/// #21263: whether the deleted call only sets a limit, and no related test may
+/// give another value without it.
+pub(in crate::analysis) fn limit_call_unseen(context: &ProbeContext<'_>) -> bool {
+    let Some(owner) = context.owner_fn else {
+        return false;
+    };
+    let Some(call) = crate::analysis::classify::limit_call(context.probe, owner) else {
+        return false;
+    };
+    if call.room_only {
+        return no_file_reads_a_capacity(context, owner);
+    }
+    !ask_the_related_tests(context, owner, Some(&call.without), |question| {
+        crate::analysis::test_grip_evidence::a_test_may_tell_apart(&call.without, question)
+    }) && !some_code_is_not_indexed(context.index)
+        && !another_file_may_run(owner, context)
+}
+
+/// #21272: whether the change only moves the capacity of a collection, and
+/// neither the owner's file nor a related test's reads one.
+pub(in crate::analysis) fn capacity_change_unseen(context: &ProbeContext<'_>) -> bool {
+    let Some((owner, before)) = context.owner_fn.zip(old_owner_text(context)) else {
+        return false;
+    };
+    crate::analysis::classify::only_a_capacity_changes(&before, &owner.body)
+        && no_file_reads_a_capacity(context, owner)
+}
+
+/// Whether neither the owner's file nor a related test's reads a capacity or
+/// declares a type under a collection's name. With `use ring::*;` in one of
+/// them, no file of the workspace may declare such a type.
+fn no_file_reads_a_capacity(context: &ProbeContext<'_>, owner: &FunctionSummary) -> bool {
+    let mut takes_every_name = false;
+    context
+        .related_tests
+        .iter()
+        .map(|(test, _)| &test.file)
+        .chain([&owner.file])
+        .all(|file| {
+            context.index.files().get(file).is_some_and(|facts| {
+                let source = mask_comments_and_strings(facts.data().source.as_ref());
+                takes_every_name |= crate::analysis::classify::imports_every_name(&source);
+                !source.contains("capacity()")
+                    && !crate::analysis::classify::declares_a_collection(&source)
+            })
+        })
+        && (!takes_every_name
+            || !context.index.files().values().any(|facts| {
+                crate::analysis::classify::spells_a_collection_type(&mask_comments_and_strings(
+                    facts.data().source.as_ref(),
+                ))
+            }))
+        // A caller elsewhere may have its capacity read by a test of its own.
+        && (!context.index.files().values().any(|facts| {
+            mask_comments_and_strings(facts.data().source.as_ref()).contains("capacity()")
+        }) || !another_file_may_run(owner, context))
+}
+
+/// `test` with each call of its checks and each row of its tables written out
+/// (#21474).
+fn cases_of(context: &ProbeContext<'_>, test: &TestSummary) -> Option<TestCases> {
+    let facts = context.index.files().get(&test.file)?;
+    TestCases::of(test, facts.functions)
+}
+
+/// Put a question to the assertions of the tests related to `owner`.
+fn ask_the_related_tests(
+    context: &ProbeContext<'_>,
+    owner: &FunctionSummary,
+    old_owner: Option<&str>,
+    ask: impl FnOnce(&crate::analysis::test_grip_evidence::RelatedTests<'_>) -> bool,
+) -> bool {
+    let forwarders: Vec<&FunctionSummary> = context
+        .helper_chain
+        .as_ref()
+        .filter(|chain| chain_forwards_owner_result(&owner.name, chain))
+        .map(|chain| chain.hops.iter().map(|hop| &hop.caller).collect())
+        .unwrap_or_default();
+    let written_out: Vec<(&TestSummary, Option<TestCases>)> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| (*test, cases_of(context, test)))
+        .collect();
+    let tests: Vec<&TestSummary> = written_out
+        .iter()
+        .flat_map(|(test, cases)| match cases {
+            Some(cases) => cases.tests.iter().collect(),
+            None => vec![*test],
+        })
+        .collect();
+    let checks: Vec<(&str, &str)> = written_out
+        .iter()
+        .flat_map(|(test, cases)| {
+            let checks = cases.iter().flat_map(|cases| &cases.checks);
+            checks.map(|check| (test.name.as_str(), check.as_str()))
+        })
+        .collect();
+    let files: BTreeSet<&PathBuf> = tests
+        .iter()
+        .map(|test| &test.file)
+        .chain([&owner.file])
+        .collect();
+    let sources: Vec<&str> = files
+        .into_iter()
+        .filter_map(|file| Some(context.index.files().get(file)?.data().source.as_ref()))
+        .collect();
+    ask(&crate::analysis::test_grip_evidence::RelatedTests {
+        owner,
+        forwarders: &forwarders,
+        tests: &tests,
+        checks: &checks,
+        sources: &sources,
+        files: crate::analysis::test_grip_evidence::OperandFiles {
+            helper_ignores_argument: &|_| false,
+            rebind_a_read_name: &|_| false,
+            returned_value_change: true,
+            old_owner,
+            owner_source: owner_source(context, owner, old_owner),
+            owner_file_changed_lines: context.owner_file_changed_lines.as_deref(),
+        },
+    })
+}
+
+/// The owner's file, with the items of other files that the owner names on
+/// either version (#21792).
+fn owner_source<'a>(
+    context: &'a ProbeContext<'_>,
+    owner: &FunctionSummary,
+    old_owner: Option<&str>,
+) -> Option<&'a str> {
+    let files = context.index.files();
+    let source: &'a str = files.get(&owner.file)?.data().source.as_ref();
+    let with_items = context.owner_source_with_items.get_or_init(|| {
+        let diff = context.changed_files?;
+        let lost: Vec<&str> = context
+            .owner_file_diff?
+            .removed_lines
+            .iter()
+            .filter(|line| !(owner.start_line..=owner.end_line).contains(&line.new_side_line))
+            .map(|line| line.text.as_str())
+            .collect();
+        crate::analysis::test_grip_evidence::CrateFiles {
+            file: &owner.file,
+            source,
+            changed: context.owner_file_changed_lines.as_deref()?,
+            lost: &lost,
+            untouched: &|path| {
+                (!diff.may_change_file(path))
+                    .then(|| Some(files.get(path)?.data().source.as_ref()))?
+            },
+        }
+        .with_carried_items(&[owner.body.as_str(), old_owner.unwrap_or_default()])
+    });
+    Some(with_items.as_deref().unwrap_or(source))
+}
+
+/// Whether the workspace holds code the index does not, where another test may
+/// tell the versions apart.
+fn some_code_is_not_indexed(index: &RustIndex) -> bool {
+    index
+        .files()
+        .iter()
+        .any(|(path, file)| reads_code_outside_the_index(path, &file.data().source, index))
+}
+
+/// Whether a test that is not among the related ones may run `owner` through a
+/// function that calls it, or an example of the documentation may.
+fn another_file_may_run(owner: &FunctionSummary, context: &ProbeContext<'_>) -> bool {
+    let read: BTreeSet<&PathBuf> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| &test.file)
+        .chain([&owner.file])
+        .collect();
+    let tests: Vec<&TestSummary> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| *test)
+        .collect();
+    crate::analysis::test_grip_evidence::an_unread_example_runs(owner, &tests, context.index)
+        || crate::analysis::test_grip_evidence::runs_from_another_file(owner, &read, context.index)
+}
+
+/// Whether a value either version builds may run a destructor of the workspace,
+/// which can panic on one version while the asserted part is equal.
+fn owner_value_runs_drop_code(
+    owner: &FunctionSummary,
+    old_owner: Option<&str>,
+    index: &RustIndex,
+) -> bool {
+    let texts = format!("{}\n{}", owner.body, old_owner.unwrap_or_default());
+    workspace_has_visible_non_plain_drop(index)
+        && (workspace_has_uncapitalised_non_plain_drop(index)
+            || crate::analysis::test_grip_evidence::names_non_plain_drop_type(owner, &texts, index))
+}
 mod side_flip;
 mod tuple_match;
 mod wrapper_operand;
@@ -95,7 +377,8 @@ pub(in crate::analysis) struct ClassifiedProbeEvidence {
     /// too (`assigned_field_weak_read_start`), or reads only other fields of
     /// the receiver (RIPR-SPEC-0228 examples 3, 4 and 6;
     /// `assigned_field_gap_is_placed`). Only then does a weakly exposed field
-    /// assignment keep its class instead of abstaining.
+    /// assignment keep its class instead of abstaining. Also set when the
+    /// assertion reads the field and finds one value on both versions (#20986).
     pub(in crate::analysis) assigned_field_weakly_read: bool,
     /// When the reveal is not fully established: where a refused related
     /// assertion is, why it was refused, and whether its text calls the
@@ -1956,6 +2239,10 @@ impl ClassifiedProbeEvidence {
         // (#6778). Keep this owner walk local to the probe; unused proximity
         // gates still do not build the graph.
         let owner_reach = std::cell::OnceCell::new();
+        // Whether a file rebinds a read name, asked again for every assertion.
+        let rebinding_files = RefCell::new(BTreeMap::<(PathBuf, bool), bool>::new());
+        // The cases of the test asked about last, by its address.
+        let read_cases = RefCell::new(None::<(*const TestSummary, Option<TestCases>)>);
         let pushed_path = std::cell::OnceCell::<Option<String>>::new();
         let assigned_path = std::cell::OnceCell::<Option<String>>::new();
         let written_field = std::cell::OnceCell::new();
@@ -2615,6 +2902,7 @@ impl ClassifiedProbeEvidence {
             .and_then(|(owner, old_line)| {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });
+        let old_owner = old_owner_text(context);
         // Another changed line of the owner may be the one a test notices.
         let returned_parts = context
             .owner_fn
@@ -2828,6 +3116,9 @@ impl ClassifiedProbeEvidence {
                 arm_result_variants_shared: &arm_result_variants_shared,
                 owner_value_helper_ignores_argument: &helper_ignores_argument,
                 asserted_operand_collapses_change: &|test, assertion| {
+                    if context.change_unseen {
+                        return true;
+                    }
                     let Some(owner) = context.owner_fn else {
                         return false;
                     };
@@ -2839,68 +3130,100 @@ impl ClassifiedProbeEvidence {
                     ) {
                         return true;
                     }
-                    if !matches!(context.probe.family, ProbeFamily::Predicate) {
+                    if !context.tests_agree && context.probe.family != ProbeFamily::Predicate {
                         return false;
                     }
-                    let change = context
-                        .probe
-                        .before
-                        .as_deref()
-                        .map(|before| (before, context.probe.expression.as_str()));
-                    // The test's file, the owner's and each wrapper's hold the
-                    // text the reading evaluates.
-                    let rebind_a_read_name = |returned_values: bool| {
-                        context
-                            .helper_chain
-                            .iter()
-                            .flat_map(|chain| chain.hops.iter().map(|hop| &hop.caller.file))
-                            .chain([&test.file, &owner.file])
-                            .any(|file| {
-                                context.index.files().get(file).is_none_or(|facts| {
-                                    crate::analysis::test_grip_evidence::rebinds_a_read_name(
-                                        facts.data().source.as_ref(),
-                                        returned_values,
-                                    )
+                    let collapses = |test: &TestSummary| {
+                        let change =
+                            probe_change(context, old_owner.as_deref(), context.tests_agree);
+                        // The test's file, the owner's and each wrapper's hold the
+                        // text the reading evaluates.
+                        let rebind_a_read_name = |returned_values: bool| {
+                            context
+                                .helper_chain
+                                .iter()
+                                .flat_map(|chain| chain.hops.iter().map(|hop| &hop.caller.file))
+                                .chain([&test.file, &owner.file])
+                                .any(|file| {
+                                    *rebinding_files
+                                        .borrow_mut()
+                                        .entry((file.clone(), returned_values))
+                                        .or_insert_with(|| {
+                                            context.index.files().get(file).is_none_or(|facts| {
+                                                crate::analysis::test_grip_evidence::rebinds_a_read_name(
+                                                    facts.data().source.as_ref(),
+                                                    returned_values,
+                                                )
+                                            })
+                                        })
                                 })
-                            })
-                    };
-                    change.is_some_and(|(before, after)| {
-                        crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
-                            owner,
-                            before,
-                            after,
-                            test,
-                            &assertion.text,
-                            &rebind_a_read_name,
-                        )
-                    }) || context.helper_chain.as_ref().is_some_and(|chain| {
-                        wrapper_operand::wrapper_result_is_masked(
-                            owner,
-                            chain,
-                            change,
-                            (test, assertion),
-                            crate::analysis::test_grip_evidence::OperandFiles {
-                                helper_ignores_argument: &|name| {
-                                    helper_ignores_argument(test, name)
+                        };
+                        let files = crate::analysis::test_grip_evidence::OperandFiles {
+                            helper_ignores_argument: &|_| false,
+                            rebind_a_read_name: &rebind_a_read_name,
+                            returned_value_change: context.tests_agree,
+                            old_owner: old_owner.as_deref(),
+                            owner_source: owner_source(context, owner, old_owner.as_deref()),
+                            owner_file_changed_lines: context.owner_file_changed_lines.as_deref(),
+                        };
+                        change.is_some_and(|(before, after)| {
+                            crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
+                                owner,
+                                before,
+                                after,
+                                test,
+                                &assertion.text,
+                                files,
+                            )
+                        }) || context.helper_chain.as_ref().is_some_and(|chain| {
+                            wrapper_operand::wrapper_result_is_masked(
+                                owner,
+                                chain,
+                                change,
+                                (test, assertion),
+                                crate::analysis::test_grip_evidence::OperandFiles {
+                                    helper_ignores_argument: &|name| {
+                                        helper_ignores_argument(test, name)
+                                    },
+                                    ..files
                                 },
-                                rebind_a_read_name: &rebind_a_read_name,
-                            },
-                        )
-                    }) || context.index.files().get(&test.file).is_some_and(|facts| {
-                        // #20329: the assertion reads only the shape of what
-                        // the file's own helper builds around the value.
-                        crate::analysis::classify::owner_value_masked_by_wrapping_helper(
-                            test,
-                            assertion,
-                            &owner.name,
-                            &|name| {
-                                crate::analysis::classify::helper_answer(
-                                    facts.data().source.as_ref(),
-                                    name,
-                                )
-                            },
-                        )
-                    })
+                            )
+                        })
+                    };
+                    // #21474: a check or a table hides the change when each of
+                    // its cases does.
+                    collapses(test)
+                        || {
+                            let mut read = read_cases.borrow_mut();
+                            if !read.as_ref().is_some_and(|(of, _)| std::ptr::eq(*of, test)) {
+                                *read = Some((std::ptr::from_ref(test), cases_of(context, test)));
+                            }
+                            read.as_ref()
+                                .and_then(|(_, cases)| cases.as_ref())
+                                .is_some_and(|cases| {
+                                    let mut holding = cases
+                                        .tests
+                                        .iter()
+                                        .filter(|case| case.assertions.contains(assertion))
+                                        .peekable();
+                                    holding.peek().is_some() && holding.all(collapses)
+                                })
+                        }
+                        || context.index.files().get(&test.file).is_some_and(|facts| {
+                            // #20329: the assertion reads only the shape of what
+                            // the file's own helper builds around the value.
+                            crate::analysis::classify::owner_value_masked_by_wrapping_helper(
+                                test,
+                                assertion,
+                                &owner.name,
+                                &|name| {
+                                    crate::analysis::classify::helper_answer(
+                                        facts.data().source.as_ref(),
+                                        name,
+                                    )
+                                },
+                            )
+                        })
                 },
                 asserted_operand_separates_change: &|test, assertion| {
                     context
@@ -4418,6 +4741,8 @@ impl ClassifiedProbeEvidence {
             pin_syntax,
             &mut related_tests,
         );
+        let one_value_on_both_versions =
+            discriminate.summary == crate::analysis::classify::OWNER_VALUE_MASKED;
         Self {
             ripr,
             evidence,
@@ -4437,7 +4762,7 @@ impl ClassifiedProbeEvidence {
             discriminate,
             reach_ruled_out,
             proximity_reach_of_named_owner,
-            assigned_field_weakly_read,
+            assigned_field_weakly_read: assigned_field_weakly_read || one_value_on_both_versions,
             assertion_refusal,
             refusals_are_analyzer_limits,
             mixed_refusal_is_analyzer_limit,

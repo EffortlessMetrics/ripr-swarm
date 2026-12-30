@@ -1,0 +1,14 @@
+# Lists of letters, `mem::swap` and infinities on both versions (#22140).
+[[extend]]
+id = "RIPR-SPEC-0197"
+fixtures = [
+  "fixtures/split_by_letter_list_agreeing",
+  "fixtures/split_by_letter_list_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/split_by_letter_list_agreeing",
+  "fixtures/split_by_letter_list_separating",
+]

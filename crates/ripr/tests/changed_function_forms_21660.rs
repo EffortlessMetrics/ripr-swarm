@@ -1,0 +1,804 @@
+//! #21660, #21662, #21671, #21788, #21789, #21819, #21900: an exact check kept `exposed` where both
+//! versions return one value as soon as the changed function took an enum, an
+//! array, a `Box` or a type parameter, looped, asserted, or declared a constant
+//! or a function of its own.
+//!
+//! Each row is one changed line (`«old|new»`) with two tests. `cargo test` ran
+//! both on both versions when the table was written: the first test passes on
+//! both, and the second fails on the old one and has to keep its credit.
+
+use serde_json::Value;
+use std::path::Path;
+use std::process::Command;
+
+const KIND: &str = "#[derive(Debug, Clone, Copy, PartialEq)]\npub enum Kind {\n    Low,\n    High,\n    Set(i32),\n    Wide { by: i32 },\n}\n";
+const PAIR: &str = "#[derive(Debug, Clone, PartialEq, Default)]\npub struct Pair {\n    pub a: i32,\n    pub b: i32,\n}\n";
+
+/// The items before the owner `F`, its text, the test that sees no
+/// change and the one that does.
+type Row = (&'static str, &'static str, &'static str, &'static str);
+
+const ROWS: &[Row] = &[
+    // Enums.
+    (
+        KIND,
+        "pub fn F(kind: Kind, n: i32) -> i32 {
+    let start = match kind {
+        Kind::Low => n,
+        Kind::Set(by) if by > n => by,
+        Kind::Wide { by } => by - n,
+        _ => 1,
+    };
+    start «*|+» 2
+}",
+        "assert_eq!(F(Kind::Low, 2), 4);",
+        "assert_eq!(F(Kind::Set(3), 1), 5);",
+    ),
+    (
+        KIND,
+        "pub fn F(kind: Kind) -> i32 {
+    let by = if let Kind::Set(by) = kind { by } else { 1 };
+    by «*|+» 2
+}",
+        "assert_eq!(F(Kind::Set(2)), 4);",
+        "assert_eq!(F(Kind::Set(3)), 5);",
+    ),
+    (
+        KIND,
+        "pub fn F(kind: Kind, n: i32) -> i32 {
+    let by = if kind == Kind::High { 3 } else { 2 };
+    n «*|+» by
+}",
+        "assert_eq!(F(Kind::Low, 2), 4);",
+        "assert_eq!(F(Kind::Low, 3), 5);",
+    ),
+    (
+        KIND,
+        "pub fn F(n: i32) -> Kind {
+    Kind::Set(n «*|+» 2)
+}",
+        "assert!(matches!(F(2), Kind::Set(4)));",
+        "assert!(matches!(F(3), Kind::Set(5)));",
+    ),
+    (
+        KIND,
+        "pub fn F(n: i32) -> Kind {
+    if n «>|>=» 5 { Kind::High } else { Kind::Low }
+}",
+        "assert_eq!(F(9), Kind::High);",
+        "assert_eq!(F(5), Kind::High);",
+    ),
+    (
+        KIND,
+        "impl Kind {
+    pub fn F(self, n: i32) -> i32 {
+        match self {
+            Self::Low | Self::High => n «*|+» 2,
+            _ => 0,
+        }
+    }
+}",
+        "assert_eq!(Kind::Low.F(2), 4);",
+        "assert_eq!(Kind::Low.F(3), 5);",
+    ),
+    (
+        "#[derive(Clone, Copy)]\npub enum Step {\n    One = 1,\n    Two,\n}\n",
+        "pub fn F(step: Step) -> i32 {
+    step as i32 «*|+» 2
+}",
+        "assert_eq!(F(Step::Two), 4);",
+        "assert_eq!(F(Step::One), 3);",
+    ),
+    // Arrays, slices and tuples.
+    (
+        "",
+        "pub fn F(all: [i32; 3]) -> i32 {
+    all[«0|2»]
+}",
+        "assert_eq!(F([1, 2, 1]), 1);",
+        "assert_eq!(F([1, 1, 2]), 2);",
+    ),
+    (
+        "",
+        "pub fn F<const N: usize>(all: [i32; N]) -> usize {
+    all.len() «*|+» N
+}",
+        "assert_eq!(F([7, 7]), 4);",
+        "assert_eq!(F([7]), 2);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[i32]) -> i32 {
+    let start = match all {
+        [] => 0,
+        [only] => *only,
+        [first, .., last] => first - last,
+    };
+    start «*|+» 2
+}",
+        "assert_eq!(F(&[2]), 4);",
+        "assert_eq!(F(&[4, 9, 1]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(pair: (i32, i32)) -> i32 {
+    let (a, b) = pair;
+    a «*|+» b
+}",
+        "assert_eq!(F((2, 2)), 4);",
+        "assert_eq!(F((2, 3)), 5);",
+    ),
+    // Boxes, references and type parameters.
+    (
+        "",
+        "pub fn F(held: Box<i32>) -> i32 {
+    *held «*|+» 2
+}",
+        "assert_eq!(F(Box::new(2)), 4);",
+        "assert_eq!(F(Box::new(3)), 5);",
+    ),
+    (
+        "",
+        "pub fn F(held: &i32) -> i32 {
+    *held «*|+» 2
+}",
+        "assert_eq!(F(&2), 4);",
+        "assert_eq!(F(&3), 5);",
+    ),
+    (
+        "",
+        "pub fn F<T: Clone>(all: &[T]) -> usize {
+    all.len() «*|+» 2
+}",
+        "assert_eq!(F(&[1, 2]), 4);",
+        "assert_eq!(F(&[1, 2, 3]), 5);",
+    ),
+    (
+        "",
+        "pub fn F<S>(text: S) -> usize
+where
+    S: AsRef<str>,
+{
+    text.as_ref().len() «*|+» 2
+}",
+        "assert_eq!(F(\"ab\"), 4);",
+        "assert_eq!(F(\"abc\"), 5);",
+    ),
+    (
+        "pub struct Name<'a> {\n    pub text: &'a str,\n}\n",
+        "impl<'a> Name<'a> {
+    pub fn F(&self) -> &'a str {
+        self.text.«trim|trim_start»()
+    }
+}",
+        "assert_eq!(Name { text: \"a\" }.F(), \"a\");",
+        "assert_eq!(Name { text: \"a \" }.F(), \"a \");",
+    ),
+    // Structs over a base.
+    (
+        PAIR,
+        "pub fn F(n: i32) -> Pair {
+    Pair { a: n «*|+» 2, ..Default::default() }
+}",
+        "assert_eq!(F(2), Pair { a: 4, b: 0 });",
+        "assert_eq!(F(3), Pair { a: 5, b: 0 });",
+    ),
+    (
+        PAIR,
+        "impl Pair {
+    pub fn F(self, n: i32) -> Self {
+        Pair { a: n «*|+» 2, ..self }
+    }
+}",
+        "assert_eq!(Pair { a: 1, b: 1 }.F(2), Pair { a: 4, b: 1 });",
+        "assert_eq!(Pair { a: 1, b: 1 }.F(3), Pair { a: 5, b: 1 });",
+    ),
+    // Statements.
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    assert!(n > 0, \"n is {n}\");
+    println!(\"{n}\");
+    n «*|+» 2
+}",
+        "assert_eq!(F(2), 4);",
+        "assert_eq!(F(3), 5);",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    const STEP: i32 = 2;
+    n «*|+» STEP
+}",
+        "assert_eq!(F(2), 4);",
+        "assert_eq!(F(3), 5);",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    fn next(n: i32) -> i32 {
+        n + 1
+    }
+    next(n) «*|+» 2
+}",
+        "assert_eq!(F(1), 4);",
+        "assert_eq!(F(2), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[Option<i32>]) -> i32 {
+    let mut total = 0;
+    for given in all {
+        let Some(n) = given else {
+            break;
+        };
+        total += n;
+    }
+    total «*|+» 2
+}",
+        "assert_eq!(F(&[Some(2), None, Some(1)]), 4);",
+        "assert_eq!(F(&[Some(3)]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[i32]) -> i32 {
+    let mut total = 0;
+    for n in all {
+        if *n > 5 {
+            continue;
+        }
+        total += n;
+    }
+    total «*|+» 2
+}",
+        "assert_eq!(F(&[2, 9]), 4);",
+        "assert_eq!(F(&[3, 9]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    let mut total = 1;
+    for step in 0..n {
+        total += step;
+    }
+    total «*|+» 2
+}",
+        "assert_eq!(F(2), 4);",
+        "assert_eq!(F(3), 6);",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    let mut left = n;
+    let mut turns = 0;
+    while left > 3 {
+        left -= 3;
+        turns += 1;
+    }
+    turns «*|+» 2
+}",
+        "assert_eq!(F(9), 4);",
+        "assert_eq!(F(4), 3);",
+    ),
+    // #21900: `Err` here is the name of an associated type only.
+    (
+        "pub struct Count(pub i32);
+impl std::str::FromStr for Count {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self).map_err(|_| text.to_string())
+    }
+}
+",
+        "pub fn F(n: i32) -> Result<i32, String> {
+    if n > 90 {
+        return Err(String::new());
+    }
+    Ok(n «*|+» 2)
+}",
+        "assert_eq!(F(2), Ok(4));",
+        "assert_eq!(F(3), Ok(5));",
+    ),
+    // #21819: `f` is also the name of a parameter of `fmt`.
+    (
+        "pub struct Shown;\nimpl std::fmt::Display for Shown {\n    fn fmt(&self, F: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        write!(F, \"-\")\n    }\n}\n",
+        "pub fn F(n: i32) -> i32 {
+    n «*|+» 2
+}",
+        "assert_eq!(F(2), 4);",
+        "assert_eq!(F(3), 5);",
+    ),
+    // Values of the standard library.
+    (
+        "",
+        "pub fn F(n: u32) -> u32 {
+    n.«count_ones|leading_zeros»()
+}",
+        "assert_eq!(F(0xffff), 16);",
+        "assert_eq!(F(1), 31);",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> Option<u8> {
+    «u8::try_from(n).ok()|Some(n as u8)»
+}",
+        "assert_eq!(F(3), Some(3));",
+        "assert_eq!(F(256), Some(0));",
+    ),
+    (
+        "",
+        "pub fn F(text: &str) -> Option<u32> {
+    u32::from_str_radix(text, «8|16»).ok()
+}",
+        "assert_eq!(F(\"7\"), Some(7));",
+        "assert_eq!(F(\"10\"), Some(16));",
+    ),
+    (
+        "use std::time::Duration;",
+        "pub fn F(n: u64) -> Duration {
+    Duration::«from_secs|from_millis»(n)
+}",
+        "assert_eq!(F(0), Duration::ZERO);",
+        "assert_eq!(F(1), Duration::from_millis(1));",
+    ),
+    (
+        "",
+        "pub fn F(all: &[Option<i32>]) -> i32 {
+    all.iter().flatten().sum::<i32>() «*|+» 2
+}",
+        "assert_eq!(F(&[Some(1), None, Some(1)]), 4);",
+        "assert_eq!(F(&[Some(3), None]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[i32]) -> i32 {
+    let (left, right) = all.split_at(1);
+    left[0] «*|+» right[0]
+}",
+        "assert_eq!(F(&[2, 2]), 4);",
+        "assert_eq!(F(&[3, 2]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(text: &str) -> String {
+    text.chars()«.rev()|.skip(0)».collect()
+}",
+        "assert_eq!(F(\"aba\"), \"aba\");",
+        "assert_eq!(F(\"ab\"), \"ab\");",
+    ),
+    (
+        "",
+        "pub fn F(text: &str) -> Vec<&str> {
+    text.«splitn|rsplitn»(2, ',').collect()
+}",
+        "assert_eq!(F(\"a\"), [\"a\"]);",
+        "assert_eq!(F(\"a,b\"), [\"b\", \"a\"]);",
+    ),
+    (
+        "",
+        "pub fn F(a: f64) -> f64 {
+    a.«powi(3)|powi(2)»
+}",
+        "assert_eq!(F(1.0), 1.0);",
+        "assert_eq!(F(2.0), 4.0);",
+    ),
+    (
+        "",
+        "pub fn F(a: f64) -> f64 {
+    a.sqrt() «*|+» 2.0
+}",
+        "assert_eq!(F(4.0), 4.0);",
+        "assert_eq!(F(9.0), 5.0);",
+    ),
+    (
+        "",
+        "pub fn F(a: u32, b: u32) -> u32 {
+    let apart = a.abs_diff(b);
+    apart «*|+» 2
+}",
+        "assert_eq!(F(3, 5), 4);",
+        "assert_eq!(F(3, 6), 5);",
+    ),
+    (
+        "use std::cmp::Ordering;",
+        "pub fn F(a: i32, b: i32) -> i32 {
+    let by = match a.cmp(&b) {
+        Ordering::Less => 2,
+        Ordering::Equal => 3,
+        Ordering::Greater => 1,
+    };
+    a «*|+» by
+}",
+        "assert_eq!(F(2, 3), 4);",
+        "assert_eq!(F(3, 4), 5);",
+    ),
+    (
+        "",
+        "pub fn F(text: &str) -> i32 {
+    let n = text.parse::<i32>().unwrap_or(0);
+    n «*|+» 2
+}",
+        "assert_eq!(F(\"2\"), 4);",
+        "assert_eq!(F(\"3\"), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[i32]) -> i32 {
+    let sum = all.iter().fold(0, |sum, n| sum + n);
+    sum «*|+» 2
+}",
+        "assert_eq!(F(&[1, 1]), 4);",
+        "assert_eq!(F(&[1, 2]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[i32]) -> usize {
+    let later: Vec<i32> = all
+        .iter()
+        .enumerate()
+        .filter_map(|(at, n)| (at > 0).then(|| n + 1))
+        .collect();
+    later.len() «*|+» 2
+}",
+        "assert_eq!(F(&[7, 1, 1]), 4);",
+        "assert_eq!(F(&[7, 1, 1, 1]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[i32]) -> i32 {
+    let mut all = all.to_vec();
+    all.sort();
+    all[0] «*|+» 2
+}",
+        "assert_eq!(F(&[3, 2]), 4);",
+        "assert_eq!(F(&[4, 3]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[(i32, i32)]) -> i32 {
+    let mut all = all.to_vec();
+    all.sort_by_key(|pair| pair.1);
+    all[0].0 «*|+» 2
+}",
+        "assert_eq!(F(&[(9, 3), (2, 1)]), 4);",
+        "assert_eq!(F(&[(9, 3), (3, 1)]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    let next = |by: i32| by + 1;
+    next(n) «*|+» 2
+}",
+        "assert_eq!(F(1), 4);",
+        "assert_eq!(F(2), 5);",
+    ),
+    (
+        "",
+        "pub fn F(letter: char) -> i32 {
+    let size = if letter.is_ascii_digit() { 2 } else { 3 };
+    size «*|+» 2
+}",
+        "assert_eq!(F('1'), 4);",
+        "assert_eq!(F('a'), 5);",
+    ),
+    (
+        "",
+        "pub fn F(a: f64) -> f64 {
+    a.«cbrt|sqrt»()
+}",
+        "assert_eq!(F(1.0), 1.0);",
+        "assert_eq!(F(4.0), 2.0);",
+    ),
+    (
+        PAIR,
+        "impl Pair {
+    pub fn F(mut self, n: i32) -> Self {
+        self.a = «n|n.max(0)»;
+        self
+    }
+}",
+        "assert_eq!(Pair { a: 1, b: 1 }.F(5), Pair { a: 5, b: 1 });",
+        "assert_eq!(Pair { a: 1, b: 1 }.F(-5), Pair { a: 0, b: 1 });",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> String {
+    format!(\"{:08b}\", n «*|+» 2)
+}",
+        "assert_eq!(F(2), \"00000100\");",
+        "assert_eq!(F(3), \"00000101\");",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> String {
+    format!(\"{:+}\", n «*|+» 2)
+}",
+        "assert_eq!(F(2), \"+4\");",
+        "assert_eq!(F(3), \"+5\");",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> String {
+    format!(\"{:#x}\", n «*|+» 2)
+}",
+        "assert_eq!(F(2), \"0x4\");",
+        "assert_eq!(F(3), \"0x5\");",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> String {
+    format!(\"{value:?} {0:>1$}\", n, 3, value = Some(n «*|+» 2))
+}",
+        "assert_eq!(F(2), \"Some(4)   2\");",
+        "assert_eq!(F(3), \"Some(5)   3\");",
+    ),
+    (
+        PAIR,
+        "impl Pair {
+    pub fn both(n: i32) -> Self {
+        Self { a: n, b: n }
+    }
+    pub fn F(&self, n: i32) -> Pair {
+        Pair::both(self.a «*|+» n)
+    }
+}",
+        "assert_eq!(Pair { a: 2, b: 0 }.F(2), Pair { a: 4, b: 4 });",
+        "assert_eq!(Pair { a: 2, b: 0 }.F(3), Pair { a: 5, b: 5 });",
+    ),
+    // #22140, #22102, #22669.
+    (
+        "",
+        "pub fn F(text: &str) -> Vec<&str> {
+    text.split(«'-'|['-', '_']»).collect()
+}",
+        "assert_eq!(F(\"a-b\"), [\"a\", \"b\"]);",
+        "assert_eq!(F(\"a_b\"), [\"a\", \"b\"]);",
+    ),
+    (
+        "",
+        "pub fn F(text: &str) -> &str {
+    text.trim_end_matches(«'.'|['.', '!']»)
+}",
+        "assert_eq!(F(\"hi.\"), \"hi\");",
+        "assert_eq!(F(\"hi!\"), \"hi\");",
+    ),
+    (
+        "",
+        "pub fn F(a: i32, b: i32) -> u32 {
+    a.abs_diff(«0|b»)
+}",
+        "assert_eq!(F(5, 0), 5);",
+        "assert_eq!(F(5, 2), 3);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[f64]) -> f64 {
+    all.iter().copied().fold(«0.0|f64::NEG_INFINITY», f64::max)
+}",
+        "assert_eq!(F(&[2.0, 1.0]), 2.0);",
+        "assert_eq!(F(&[-2.0, -1.0]), -1.0);",
+    ),
+    (
+        "",
+        "pub fn F(mut a: i32, mut b: i32) -> i32 {
+    std::mem::swap(&mut a, &mut b);
+    (a - b) «*|+» 2
+}",
+        "assert_eq!(F(0, 2), 4);",
+        "assert_eq!(F(0, 1), 3);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[i32], wanted: i32) -> usize {
+    let at = all.binary_search(&wanted).unwrap_or_else(|at| at + 1);
+    at «*|+» 2
+}",
+        "assert_eq!(F(&[1, 2, 5], 5), 4);",
+        "assert_eq!(F(&[1, 2, 5], 4), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[Option<i32>]) -> i32 {
+    let most = all.iter().copied().max().flatten().unwrap_or(0);
+    most «*|+» 2
+}",
+        "assert_eq!(F(&[None, Some(2)]), 4);",
+        "assert_eq!(F(&[None, Some(3)]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(all: &[(i32, i32)]) -> i32 {
+    let most = all.iter().copied().max().unwrap_or((0, 0)).1;
+    most «*|+» 2
+}",
+        "assert_eq!(F(&[(1, 2), (1, 1)]), 4);",
+        "assert_eq!(F(&[(1, 3), (1, 1)]), 5);",
+    ),
+    (
+        "",
+        "pub fn F(a: f64) -> f64 {
+    a «*|+» std::f64::consts::PI
+}",
+        "assert_eq!(F(0.0).max(4.0), 4.0);",
+        "assert_eq!(F(0.0), std::f64::consts::PI);",
+    ),
+    (
+        "",
+        "pub fn F(a: i32, b: i32) -> i32 {
+    let _ = b;
+    «return a - b;|return a;»
+}",
+        "assert_eq!(F(4, 0), 4);",
+        "assert_eq!(F(4, 1), 4);",
+    ),
+    (
+        "",
+        "pub fn F(a: i32, b: i32) -> i32 {
+    let _ = b;
+    «return a;|return a - b;»
+}",
+        "assert_eq!(F(4, 0), 4);",
+        "assert_eq!(F(4, 1), 3);",
+    ),
+    (
+        "",
+        "pub fn F(a: i32, b: i32) -> i32 {
+    let _ = b;
+    «a - b|return a;»
+}",
+        "assert_eq!(F(4, 0), 4);",
+        "assert_eq!(F(4, 1), 4);",
+    ),
+    (
+        "",
+        "pub fn F(a: i32, b: i32) -> i32 {
+    let _ = b;
+    «return a - b;|a»
+}",
+        "assert_eq!(F(4, 0), 4);",
+        "assert_eq!(F(4, 1), 4);",
+    ),
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    if n «>|>=» 50 { 3 } else { -3 }
+}",
+        "let r = F(50); assert_eq!(r * r, 9);",
+        "let r = F(50); assert_eq!(r * 3, 9);",
+    ),
+    // A text captures the local that holds the result.
+    (
+        "",
+        "pub fn F(n: i32) -> i32 {
+    n «*|+» 2
+}",
+        "let end = F(2);\n    assert_eq!(format!(\"{end:?}\"), \"4\");",
+        "assert_eq!(F(2), 4);\n    let end = F(3);\n    assert_eq!(format!(\"{end:?}\"), \"5\");",
+    ),
+];
+
+/// `text` with one side of its `«old|new»`.
+fn version(text: &str, at: usize) -> Option<String> {
+    let (before, rest) = text.split_once('«')?;
+    let (change, after) = rest.split_once('»')?;
+    let (old, new) = change.split_once('|')?;
+    Some(format!("{before}{}{after}", [old, new][at]))
+}
+
+/// `text` with `name` for each word `F`.
+fn named(text: &str, name: &str) -> String {
+    let mut named = String::new();
+    for part in text.split_inclusive(|letter: char| !letter.is_alphanumeric() && letter != '_') {
+        match part.strip_prefix('F') {
+            Some(after)
+                if after.chars().count() <= 1 && !after.starts_with(char::is_alphanumeric) =>
+            {
+                named.push_str(name);
+                named.push_str(after);
+            }
+            _ => named.push_str(part),
+        }
+    }
+    named
+}
+
+/// The files of one version: two for each row, `alike` and `apart`.
+fn files(at: usize) -> Option<Vec<(String, String)>> {
+    let mut library = String::new();
+    let mut files = Vec::new();
+    for (index, (items, owner, alike, apart)) in ROWS.iter().enumerate() {
+        for (name, test) in [("alike", alike), ("apart", apart)] {
+            library.push_str(&format!("pub mod {name}_{index};\n"));
+            let text = format!(
+                "{items}\n{}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn row() {{\n        {test}\n    }}\n}}\n",
+                version(owner, at)?
+            );
+            files.push((
+                format!("src/{name}_{index}.rs"),
+                named(&text, &format!("{name}_owner_{index}")),
+            ));
+        }
+    }
+    files.push(("src/lib.rs".to_string(), library));
+    Some(files)
+}
+
+fn write(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("create {}: {error}", parent.display()))?;
+    }
+    std::fs::write(path, text).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// A unified diff of the one changed line of `path`, without context.
+fn patch(path: &str, before: &str, after: &str) -> String {
+    before
+        .lines()
+        .zip(after.lines())
+        .enumerate()
+        .filter(|(_, (old, new))| old != new)
+        .map(|(at, (old, new))| {
+            let line = at + 1;
+            format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{line} +{line} @@\n-{old}\n+{new}\n")
+        })
+        .collect()
+}
+
+#[test]
+fn a_changed_function_of_these_forms_is_run_on_both_versions() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("ripr-function-forms-{}", std::process::id()));
+    let (before, after) = files(0).zip(files(1)).ok_or("each row marks one change")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )?;
+    let mut change = String::new();
+    for ((path, old), (_, new)) in before.iter().zip(&after) {
+        write(&root.join(path), new)?;
+        change.push_str(&patch(path, old, new));
+    }
+    write(&root.join("change.patch"), &change)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--root"])
+        .arg(&root)
+        .arg("--diff")
+        .arg(root.join("change.patch"))
+        .args(["--format", "json"])
+        .env("RIPR_CHECK_FINDINGS_BYTES", "0")
+        .output()
+        .map_err(|error| format!("run ripr: {error}"));
+    let _ = std::fs::remove_dir_all(&root);
+    let output = output?;
+    let report: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "parse check report: {error}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })?;
+    let findings = report
+        .get("findings")
+        .and_then(Value::as_array)
+        .ok_or("report has no findings")?;
+    let mut wrong = Vec::new();
+    for (index, (_, owner, alike, apart)) in ROWS.iter().enumerate() {
+        for (name, test, is_credited) in [("alike", alike, false), ("apart", apart, true)] {
+            let file = format!("src/{name}_{index}.rs");
+            let classes: Vec<&str> = findings
+                .iter()
+                .filter(|finding| {
+                    finding
+                        .pointer("/probe/file")
+                        .and_then(Value::as_str)
+                        .is_some_and(|path| path.ends_with(&file))
+                })
+                .filter_map(|finding| finding.get("classification").and_then(Value::as_str))
+                .collect();
+            if classes.is_empty() || classes.contains(&"exposed") != is_credited {
+                wrong.push(format!("{file} {owner}\n{test}: {classes:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    Ok(())
+}

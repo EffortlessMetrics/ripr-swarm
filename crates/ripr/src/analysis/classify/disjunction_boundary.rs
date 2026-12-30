@@ -520,7 +520,7 @@ fn let_bound_arguments(
 /// Code outside ASCII counts too: Rust reads two spellings of an accented
 /// letter as one name, and some of its blanks are not ASCII, so a comparison of
 /// the text can miss a later `let` of the same name.
-fn holds_other_names(function: &str) -> bool {
+pub(in crate::analysis) fn holds_other_names(function: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(function);
     let Some((_signature, body)) = masked.split_once('{') else {
         return true;
@@ -532,6 +532,20 @@ fn holds_other_names(function: &str) -> bool {
                 "fn" | "mod" | "impl" | "trait" | "const" | "static" | "use"
             )
         })
+}
+
+/// Whether a function's body holds what the run of both versions does not read:
+/// an item other than a constant, a function or an import, or code outside
+/// ASCII ([`holds_other_names`]).
+pub(in crate::analysis) fn holds_unread_items(function: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(function);
+    let Some((_signature, body)) = masked.split_once('{') else {
+        return true;
+    };
+    !body.is_ascii()
+        || body
+            .split(|ch: char| !is_word(ch))
+            .any(|word| matches!(word, "mod" | "impl" | "trait" | "static"))
 }
 
 /// One whole `use` statement on its line (`use app::{cut, other};`), with
@@ -554,7 +568,11 @@ fn is_plain_import(line: &str) -> bool {
 /// `mod` that is neither inline nor a `mod name;` whose file, looked up
 /// beside the declaring file, is indexed (the workspace walk skips some
 /// directories).
-fn reads_code_outside_the_index(path: &std::path::Path, source: &str, index: &RustIndex) -> bool {
+pub(in crate::analysis) fn reads_code_outside_the_index(
+    path: &std::path::Path,
+    source: &str,
+    index: &RustIndex,
+) -> bool {
     let word_before = |at: usize| source[..at].chars().next_back().is_some_and(is_word);
     let includes = source
         .match_indices("include")
