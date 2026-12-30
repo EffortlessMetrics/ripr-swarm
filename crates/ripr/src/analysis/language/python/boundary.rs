@@ -540,8 +540,7 @@ fn list_run_evidence(
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     let constants = unrebound_constants(owner, related_candidates);
-    let rows =
-        strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false).rows;
+    let (rows, _) = strong_owner_call_rows_as_written(owner, &constants, related_candidates, focus);
     // Without a list there is nothing to run, and the owner's file need not be
     // parsed for it.
     if rows.iter().all(|row| row.lengths.is_empty()) {
