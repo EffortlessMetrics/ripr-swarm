@@ -4,7 +4,7 @@ use super::*;
 use oxc_ast_visit::{Visit, walk};
 
 /// Methods that change their receiver.
-const WRITING_METHODS: [&str; 14] = [
+pub(super) const WRITING_METHODS: [&str; 14] = [
     "push",
     "pop",
     "shift",
@@ -40,6 +40,8 @@ pub(super) struct FileFacts {
     /// Names assigned, updated, deleted from, or changed through a method;
     /// the root object of a written member counts.
     pub(super) written: BTreeSet<String>,
+    /// The part of `written` that is more than `name = value`.
+    pub(super) mutated: BTreeSet<String>,
     /// `var` names, visible beyond their block.
     pub(super) hoisted: BTreeSet<String>,
     pub(super) exported: BTreeSet<String>,
@@ -50,8 +52,12 @@ pub(super) struct FileFacts {
     /// References, and the ones that can only read.
     references: BTreeMap<String, usize>,
     reads: BTreeMap<String, usize>,
+    /// `const b = a`: the second names by the first.
+    second_names: BTreeMap<String, Vec<String>>,
     /// Functions known not to change or keep an argument.
     readers: Vec<String>,
+    /// Names a statement calls a method of and drops the result.
+    commanded: BTreeSet<String>,
     in_target: usize,
     /// See [`FileFacts::keeps_builtins`].
     hands_on_a_builtin: bool,
@@ -69,9 +75,36 @@ impl FileFacts {
 
     /// Whether the file only reads members or items of `name`.
     pub(super) fn only_reads(&self, name: &str) -> bool {
-        !self.written.contains(name)
+        self.only_reads_through(name, 0)
+    }
+
+    fn only_reads_through(&self, name: &str, depth: usize) -> bool {
+        depth < 4
+            && !self.mutated.contains(name)
             && self.references.get(name).copied().unwrap_or(0)
                 == self.reads.get(name).copied().unwrap_or(0)
+            && self
+                .second_names
+                .get(name)
+                .into_iter()
+                .flatten()
+                .all(|second| self.only_reads_through(second, depth + 1))
+    }
+
+    /// Whether no statement only calls a method of `name` (`order.close();`).
+    pub(super) fn only_asks(&self, name: &str) -> bool {
+        !self.commanded.contains(name)
+            && self
+                .second_names
+                .get(name)
+                .into_iter()
+                .flatten()
+                .all(|second| !self.commanded.contains(second))
+    }
+
+    /// Whether the file declares `name` in any scope.
+    pub(super) fn declares(&self, name: &str) -> bool {
+        self.declared.contains_key(name)
     }
 
     /// Whether `name` has one declaration in the whole file.
@@ -109,12 +142,42 @@ impl FileFacts {
         }
     }
 
+    /// Reads the names a literal is built of (`[first, { second }]`), which
+    /// `holder` then holds as well.
+    fn reads_parts(&mut self, expression: &Expression<'_>, holder: Option<&str>) {
+        match unwrapped_any(expression) {
+            Expression::Identifier(name) => {
+                self.reads(expression);
+                if let Some(holder) = holder {
+                    let seconds = self.second_names.entry(name.name.to_string());
+                    seconds.or_default().push(holder.to_string());
+                }
+            }
+            Expression::ArrayExpression(list) => {
+                for element in &list.elements {
+                    if let Some(element) = element.as_expression() {
+                        self.reads_parts(element, holder);
+                    }
+                }
+            }
+            Expression::ObjectExpression(object) => {
+                for property in &object.properties {
+                    if let ObjectPropertyKind::ObjectProperty(property) = property {
+                        self.reads_parts(&property.value, holder);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn writes_root(&mut self, mut expression: &Expression<'_>) {
         loop {
             expression = unwrapped_any(expression);
             match expression {
                 Expression::Identifier(name) => {
                     self.written.insert(name.name.to_string());
+                    self.mutated.insert(name.name.to_string());
                     return;
                 }
                 other => match other.as_member_expression() {
@@ -149,11 +212,77 @@ fn dotted(expression: &Expression<'_>) -> Option<String> {
     }
 }
 
+/// How often `statements` give the variable `name` another value.
+pub(super) fn assignments(statements: &[Statement<'_>], name: &str) -> usize {
+    struct Assignments<'n> {
+        name: &'n str,
+        found: usize,
+        in_target: usize,
+    }
+    impl<'a> Visit<'a> for Assignments<'_> {
+        fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+            self.found += usize::from(self.in_target > 0 && name.name == self.name);
+        }
+        fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
+            self.in_target += 1;
+            walk::walk_assignment_target(self, target);
+            self.in_target -= 1;
+        }
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            self.in_target += 1;
+            walk::walk_simple_assignment_target(self, target);
+            self.in_target -= 1;
+        }
+    }
+    let mut assignments = Assignments {
+        name,
+        found: 0,
+        in_target: 0,
+    };
+    for statement in statements {
+        assignments.visit_statement(statement);
+    }
+    assignments.found
+}
+
+/// Whether a statement of `program` takes up exactly `span`.
+pub(super) fn is_statement(program: &Program<'_>, span: oxc_span::Span) -> bool {
+    struct Statements {
+        span: oxc_span::Span,
+        found: bool,
+    }
+    impl<'a> Visit<'a> for Statements {
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            self.found |= statement.span() == self.span;
+            walk::walk_statement(self, statement);
+        }
+    }
+    let mut statements = Statements { span, found: false };
+    statements.visit_program(program);
+    statements.found
+}
+
+/// Whether `expression` ends a chain that starts with `expect(..)`.
+pub(super) fn is_matcher(mut expression: &Expression<'_>) -> bool {
+    loop {
+        match expression {
+            Expression::CallExpression(call) => {
+                return matches!(&call.callee, Expression::Identifier(name) if name.name == "expect");
+            }
+            other => match other.as_member_expression() {
+                Some(member) => expression = member.object(),
+                None => return false,
+            },
+        }
+    }
+}
+
 impl<'a> Visit<'a> for FileFacts {
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         *self.references.entry(name.name.to_string()).or_default() += 1;
         if self.in_target > 0 {
             self.written.insert(name.name.to_string());
+            self.mutated.insert(name.name.to_string());
         }
     }
 
@@ -177,6 +306,10 @@ impl<'a> Visit<'a> for FileFacts {
     }
 
     fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(name) = target {
+            self.written.insert(name.name.to_string());
+            return;
+        }
         self.in_target += 1;
         walk::walk_assignment_target(self, target);
         self.in_target -= 1;
@@ -205,6 +338,11 @@ impl<'a> Visit<'a> for FileFacts {
         walk::walk_spread_element(self, spread);
     }
 
+    fn visit_for_in_statement(&mut self, each: &ForInStatement<'a>) {
+        self.reads(&each.right);
+        walk::walk_for_in_statement(self, each);
+    }
+
     fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
         self.reads(&each.right);
         walk::walk_for_of_statement(self, each);
@@ -215,6 +353,38 @@ impl<'a> Visit<'a> for FileFacts {
             self.reads(&binary.right);
         }
         walk::walk_binary_expression(self, binary);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        let mut expression = unwrapped_any(&statement.expression);
+        if !is_matcher(expression) {
+            loop {
+                expression = unwrapped_any(match expression {
+                    Expression::AwaitExpression(awaited) => &awaited.argument,
+                    Expression::CallExpression(call) => &call.callee,
+                    Expression::Identifier(name) => {
+                        self.commanded.insert(name.name.to_string());
+                        break;
+                    }
+                    other => match other.as_member_expression() {
+                        Some(member) => member.object(),
+                        None => break,
+                    },
+                });
+            }
+        }
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        if dotted(&new.callee).is_some_and(|class| self.readers.contains(&class)) {
+            for argument in &new.arguments {
+                if let Some(argument) = argument.as_expression() {
+                    self.reads_parts(argument, None);
+                }
+            }
+        }
+        walk::walk_new_expression(self, new);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
@@ -240,17 +410,22 @@ impl<'a> Visit<'a> for FileFacts {
                     | "Object.freeze"
                     | "Array.isArray"
             ) || self.readers.contains(&callee)
-        });
+                // A test runner reads its table.
+                || ["it", "test", "describe"]
+                    .iter()
+                    .any(|runner| callee.strip_prefix(runner) == Some(".each"))
+        }) || call.callee.is_member_expression() && is_matcher(&call.callee);
         if reader {
             for argument in &call.arguments {
                 if let Some(argument) = argument.as_expression() {
-                    self.reads(argument);
+                    self.reads_parts(argument, None);
                 }
             }
         } else if let Some(Argument::Identifier(changed)) = call.arguments.first()
             && dotted(&call.callee).as_deref() == Some("Object.assign")
         {
             self.written.insert(changed.name.to_string());
+            self.mutated.insert(changed.name.to_string());
         }
         walk::walk_call_expression(self, call);
     }
@@ -261,6 +436,15 @@ impl<'a> Visit<'a> for FileFacts {
                 for name in declarator.id.get_binding_identifiers() {
                     self.hoisted.insert(name.name.to_string());
                 }
+            }
+        }
+        for declarator in &declaration.declarations {
+            if let (true, BindingPattern::BindingIdentifier(second), Some(first)) = (
+                declaration.kind.is_const(),
+                &declarator.id,
+                &declarator.init,
+            ) {
+                self.reads_parts(first, Some(second.name.as_str()));
             }
         }
         walk::walk_variable_declaration(self, declaration);
@@ -294,26 +478,54 @@ impl<'a> Visit<'a> for FileFacts {
 pub(super) struct LineLiterals {
     pub(super) words: Vec<String>,
     pub(super) numbers: Vec<f64>,
-    /// The line reads a missing value: `??`, `undefined` or `null`.
+    /// Member names of the object literals the code writes.
+    pub(super) names: Vec<String>,
+    /// The line or the owner reads a missing value: `??`, `undefined` or `null`.
     pub(super) fallback: bool,
     line: Range<u32>,
+    /// How many words and numbers may be held so far.
+    limits: (usize, usize),
 }
 
 impl LineLiterals {
-    pub(super) fn read(program: &Program<'_>, line: &Range<u32>, owner: Range<u32>) -> Self {
-        let on = |line: Range<u32>| {
-            let mut literals = Self {
-                line,
-                ..Self::default()
-            };
+    /// The literals of the changed line, then of the owner, then of the
+    /// file: a loop bound or a named limit often stands on another line.
+    pub(super) fn read(program: &Program<'_>, line: &Range<u32>, owner: oxc_span::Span) -> Self {
+        let mut literals = Self::default();
+        for (range, words, numbers) in [
+            (line.clone(), 6, 4),
+            (owner.start..owner.end, 8, 7),
+            (0..u32::MAX, 8, 10),
+        ] {
+            literals.line = range;
+            literals.limits = (words, numbers);
+            let fallback = literals.fallback;
             literals.visit_program(program);
-            literals
-        };
-        let mut literals = on(line.clone());
-        let others = on(owner);
-        literals.words.extend(others.words);
-        literals.numbers.extend(others.numbers);
+            if literals.line.end == u32::MAX {
+                // A missing value read elsewhere in the file says nothing here.
+                literals.fallback = fallback;
+            }
+        }
         literals
+    }
+
+    /// The literals of both versions.
+    pub(super) fn joined(&self, other: &Self) -> Self {
+        fn merged<T: Clone + PartialEq>(first: &[T], second: &[T]) -> Vec<T> {
+            let mut all = first.to_vec();
+            for item in second {
+                if !all.contains(item) {
+                    all.push(item.clone());
+                }
+            }
+            all
+        }
+        Self {
+            words: merged(&self.words, &other.words),
+            numbers: merged(&self.numbers, &other.numbers),
+            names: merged(&self.names, &other.names),
+            ..Self::default()
+        }
     }
 
     fn holds(&self, span: oxc_span::Span) -> bool {
@@ -321,7 +533,9 @@ impl LineLiterals {
     }
 
     fn word(&mut self, word: &str) {
-        if !word.is_empty() && self.words.len() < 6 && !self.words.iter().any(|known| known == word)
+        if !word.is_empty()
+            && self.words.len() < self.limits.0
+            && !self.words.iter().any(|known| known == word)
         {
             self.words.push(word.to_string());
         }
@@ -329,6 +543,17 @@ impl LineLiterals {
 }
 
 impl<'a> Visit<'a> for LineLiterals {
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        if let PropertyKey::StaticIdentifier(name) = &property.key
+            && self.holds(name.span)
+            && self.names.len() < self.limits.0
+            && !self.names.iter().any(|known| known == name.name.as_str())
+        {
+            self.names.push(name.name.to_string());
+        }
+        walk::walk_object_property(self, property);
+    }
+
     fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
         self.fallback |= logical.operator == LogicalOperator::Coalesce && self.holds(logical.span);
         walk::walk_logical_expression(self, logical);
@@ -349,11 +574,13 @@ impl<'a> Visit<'a> for LineLiterals {
     }
 
     fn visit_numeric_literal(&mut self, literal: &NumericLiteral<'a>) {
-        let known = self
-            .numbers
-            .iter()
-            .any(|known| known.total_cmp(&literal.value).is_eq());
-        if self.holds(literal.span) && !known && self.numbers.len() < 6 {
+        if self.holds(literal.span)
+            && self.numbers.len() < self.limits.1
+            && !self
+                .numbers
+                .iter()
+                .any(|known| known.total_cmp(&literal.value).is_eq())
+        {
             self.numbers.push(literal.value);
         }
     }

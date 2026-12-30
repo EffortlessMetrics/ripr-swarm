@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+index 0000000..1111111 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -2,6 +2,6 @@
+   constructor(private readonly quantity: number) {}
+ 
+   fee(): number {
+-    return this.quantity * 2;
++    return this.quantity * 3;
+   }
+ }

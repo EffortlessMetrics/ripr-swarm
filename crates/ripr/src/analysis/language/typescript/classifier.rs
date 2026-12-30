@@ -12963,6 +12963,7 @@ fn classify_resolved_owner_once(
         number: line,
         text: line_text,
         old_text: old_line_text,
+        left_out: None,
     };
     let calls_run = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let returns_expected = |arguments: &[String], expected: &str| {
@@ -14232,18 +14233,38 @@ fn classify_resolved_owner_once(
     // strong assertions write; the same value everywhere is a change none
     // sees.
     let unseen_by_tested_inputs = || {
-        (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
-            .then(|| {
-                unseen_change::ts_change_unseen_by_tested_inputs(
-                    &replaced_line,
-                    owner,
-                    related_candidates,
-                    sources,
-                    alias_map,
-                    workspace_root,
-                )
-            })
-            .flatten()
+        if !pin_facts.is_empty() || lookup_change.is_some() {
+            return None;
+        }
+        let unseen = |old_text: Option<&str>, left_out: Option<(&str, &str)>| {
+            unseen_change::ts_change_unseen_by_tested_inputs(
+                &unseen_change::ReplacedLine {
+                    number: line,
+                    text: line_text,
+                    old_text,
+                    left_out,
+                },
+                owner,
+                related_candidates,
+                sources,
+                alias_map,
+                workspace_root,
+                &context.changed_paths,
+            )
+        };
+        // An added line is judged against the owner without it, one replaced
+        // line of a larger edit against the owner with that line put back.
+        unseen(old_line_text, None).or_else(|| {
+            // Neither says whether a new `return helper(result)` of a larger
+            // edit is needed; the owner without the call does (#21242).
+            if context.single_line_replacement
+                || old_line_text.is_some_and(|old| unseen_change::still_runs(old, owner))
+            {
+                return None;
+            }
+            let (text, call, argument) = unseen_change::without_returned_call(line_text)?;
+            unseen(Some(&text), Some((call, argument)))
+        })
     };
 
     let spread_limitation = if !boundary_witnessed

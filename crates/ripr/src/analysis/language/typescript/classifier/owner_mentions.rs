@@ -227,16 +227,19 @@ pub(super) fn another_test_may_run_owner(
         .map(|(path, reads)| (normalized_path(path), reads.as_slice()))
         .collect();
     sources.iter().any(|(path, text)| {
-        if !super::super::discovery::is_test_file(path) || *path == owner.file {
+        let is_types_only = [".spec-d.", ".test-d."]
+            .iter()
+            .any(|kind| path.to_string_lossy().contains(kind));
+        if is_types_only || !super::super::discovery::is_test_file(path) || *path == owner.file {
             return false;
         }
         let text = without_skipped_tests(text);
         let has_skipped = matches!(text, Cow::Owned(_));
         let text = &*text;
-        if super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
-            || loads_a_worked_out_path(text)
-            || loads_a_component(text)
-        {
+        let loads_unread =
+            super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
+                || loads_a_worked_out_path(text);
+        if loads_unread && handed.may_name_a_user(path, text) || loads_a_component(text) {
             return true;
         }
         let given = handed.given_to(path, text);

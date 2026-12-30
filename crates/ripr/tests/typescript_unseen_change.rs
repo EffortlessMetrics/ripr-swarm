@@ -1,6 +1,6 @@
 //! An exact assertion on an input for which the old and the changed function
-//! return the same value (#18936, #20427, #20428, #20429,
-//! #21000).
+//! return the same value (#18936, #20427, #20428, #20429, #21000, #21212), or
+//! in a test that returns before the changed line (#21282).
 //!
 //! `expect(f("abc")).toBe(false)` runs the changed `["a", "b", "c"].includes(s)`
 //! and still gets the value the old code gave. Such an assertion passes on both
@@ -37,6 +37,18 @@ struct Edit {
     new: &'static str,
 }
 
+/// The module beside `src/m.ts` that some edits import from.
+const NAMES: &str = r#"export const PREFIX = "x-";
+export function initial(s: string): string {
+  return s.charAt(0).toLowerCase();
+}
+export let state = "x-";
+export function change(to: string) {
+  state = to;
+}
+export const second = (_first: number, value: number) => value;
+"#;
+
 /// The class of the one finding on the edited line when `src/m.test.ts` is
 /// `test`.
 fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
@@ -63,6 +75,7 @@ fn class_beside(edit: &Edit, test: &str, files: &[(&str, &str)]) -> Result<Strin
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/m.ts", &edit.source.replace("@@", edit.new))?;
     write_file(root, "src/m.test.ts", test)?;
+    write_file(root, "src/names.ts", NAMES)?;
     for (path, text) in files {
         write_file(root, path, text)?;
     }
@@ -397,7 +410,185 @@ const FILTER: Edit = Edit {
     new: ">",
 };
 
+/// A `slice` bound.
+const SLICE_BOUND: Edit = Edit {
+    source: r#"export function f(xs: any[]) {
+  return @@;
+}
+"#,
+    old: "xs.slice(0, 3)",
+    new: "xs.slice(0, 2)",
+};
+
+/// The last item replaced by the first.
+const LAST_ITEM: Edit = Edit {
+    source: r#"export function f(xs: any[]) {
+  return @@;
+}
+"#,
+    old: "xs[xs.length - 1]",
+    new: "xs[0]",
+};
+
+/// A `split` gains a limit.
+const SPLIT_LIMIT: Edit = Edit {
+    source: r#"export function f(s: string) {
+  return @@;
+}
+"#,
+    old: "s.split(',')",
+    new: "s.split(',', 2)",
+};
+
+/// Another `parseInt` radix.
+const RADIX: Edit = Edit {
+    source: r#"export function f(s: string) {
+  return @@;
+}
+"#,
+    old: "parseInt(s, 10)",
+    new: "parseInt(s, 16)",
+};
+
+/// A `flat` depth.
+const DEPTH: Edit = Edit {
+    source: r#"export function f(xs: any[]) {
+  return @@;
+}
+"#,
+    old: "xs.flat(2)",
+    new: "xs.flat(1)",
+};
+
+/// A dropped `sort` of the keys.
+const KEY_ORDER: Edit = Edit {
+    source: r#"export function f(o: any) {
+  return @@;
+}
+"#,
+    old: "Object.keys(o).sort()",
+    new: "Object.keys(o)",
+};
+
+/// Two spreads trade places.
+const SPREADS: Edit = Edit {
+    source: r#"export function f(a: any, b: any) {
+  return @@;
+}
+"#,
+    old: "{ ...a, ...b }",
+    new: "{ ...b, ...a }",
+};
+
+/// A loop body behind a bound on another line.
+const LOOP_BODY: Edit = Edit {
+    source: r#"export function f(n: number): number {
+  let r = 0;
+  while (n > 10) {
+    n -= 10;
+    r += @@;
+  }
+  return r;
+}
+"#,
+    old: "1",
+    new: "2",
+};
+
+/// A cut at a limit the file names.
+const NAMED_LIMIT: Edit = Edit {
+    source: r#"const N = 100;
+export function f(s: string): string {
+  return @@;
+}
+"#,
+    old: "s",
+    new: "s.slice(0, N)",
+};
+
+/// Two numbers joined another way.
+const SUM: Edit = Edit {
+    source: r#"export function f(a: number, b: number) {
+  return @@;
+}
+"#,
+    old: "a + b",
+    new: "a - b",
+};
+
+/// A constant of another module decides.
+const IMPORTED_CONSTANT: Edit = Edit {
+    source: r#"import { PREFIX } from "./names";
+export function f(s: string): boolean {
+  return @@;
+}
+"#,
+    old: "s.startsWith(PREFIX)",
+    new: "s.includes(PREFIX)",
+};
+
+/// A function of another module decides.
+const IMPORTED_FUNCTION: Edit = Edit {
+    source: r#"import * as names from "./names";
+export function f(s: string): boolean {
+  return names.initial(s) @@;
+}
+"#,
+    old: r#"=== "a""#,
+    new: r#"<= "a""#,
+};
+
+/// A binding that the other module writes to.
+const IMPORTED_STATE: Edit = Edit {
+    source: r#"import { state } from "./names";
+export function f(s: string): boolean {
+  return @@;
+}
+"#,
+    old: "s.startsWith(state)",
+    new: "s.includes(state)",
+};
+
+/// A pattern takes one dash instead of all.
+const DASHES: Edit = Edit {
+    source: r#"export function f(s: string): string {
+  return s.replace(@@, "");
+}
+"#,
+    old: "/-+$/",
+    new: "/-$/",
+};
+
+/// A captured part, read by its place.
+const CAPTURED: Edit = Edit {
+    source: r#"export function f(s: string): string {
+  const [, name = "", value = ""] = s.match(@@) || [];
+  return name + ":" + value;
+}
+"#,
+    old: r"/^(\w+)=(\w*)/",
+    new: r"/^(\w+)=?(\w*)/",
+};
+
 /// A Vitest file with `rest` below its imports.
+const DEDUPED: Edit = Edit {
+    source: r#"export function f(list: number[]): number[] {
+  return @@;
+}
+"#,
+    old: "[...new Set(list)]",
+    new: "list.slice()",
+};
+
+const CLASS_NAME: Edit = Edit {
+    source: r#"export function f(value: unknown): boolean {
+  return @@;
+}
+"#,
+    old: "Object.prototype.toString.call(value) === \"[object Date]\" && value instanceof Date",
+    new: "value instanceof Date",
+};
+
 fn file(rest: &str) -> String {
     format!("import {{ expect, it }} from \"vitest\";\n{rest}")
 }
@@ -1047,6 +1238,296 @@ it("t", () => { expect(f("1a")).toBe("1A") });
             ),
         )],
         "exposed",
+    )
+}
+
+/// #20844, #20923, #20887, #20812: a longer, deeper or larger input would tell.
+#[test]
+fn a_short_or_plain_input_that_hides_the_edit_earns_no_exact_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "a list below both bounds",
+                &SLICE_BOUND,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([1])).toEqual([1]); });
+"#,
+                ),
+            ),
+            (
+                "a list of one item",
+                &LAST_ITEM,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([4])).toBe(4); });
+"#,
+                ),
+            ),
+            (
+                "fewer parts than the limit",
+                &SPLIT_LIMIT,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f('a,b')).toEqual(['a', 'b']); });
+"#,
+                ),
+            ),
+            (
+                "a digit alike in both radixes",
+                &RADIX,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f('7')).toBe(7); });
+"#,
+                ),
+            ),
+            (
+                "one level of nesting",
+                &DEPTH,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([1, [2]])).toEqual([1, 2]); });
+"#,
+                ),
+            ),
+            (
+                "keys in order",
+                &KEY_ORDER,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f({ a: 1, b: 2 })).toEqual(['a', 'b']); });
+"#,
+                ),
+            ),
+            (
+                "no shared key",
+                &SPREADS,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f({ x: 1 }, { y: 2 })).toEqual({ x: 1, y: 2 }); });
+"#,
+                ),
+            ),
+            (
+                "a loop not entered",
+                &LOOP_BODY,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f(3)).toBe(0); });
+"#,
+                ),
+            ),
+            (
+                "a text below the limit",
+                &NAMED_LIMIT,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f('foo')).toBe('foo'); });
+"#,
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// Controls of the same edits.
+#[test]
+fn an_input_that_shows_the_edit_keeps_its_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "a shared key",
+                &SPREADS,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f({ x: 1 }, { x: 2 })).toEqual({ x: 2 }); });
+"#,
+                ),
+            ),
+            (
+                "a loop entered once",
+                &LOOP_BODY,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f(13)).toBe(1); });
+"#,
+                ),
+            ),
+            (
+                "a list past the bound",
+                &SLICE_BOUND,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([1, 2, 3])).toEqual([1, 2, 3]); });
+"#,
+                ),
+            ),
+            (
+                "two items",
+                &LAST_ITEM,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([3, 4])).toBe(4); });
+"#,
+                ),
+            ),
+            (
+                "two levels of nesting",
+                &DEPTH,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([1, [[2]]])).toEqual([1, 2]); });
+"#,
+                ),
+            ),
+        ],
+        "exposed",
+    )
+}
+
+/// #18936: the function reads another module, or the test runs over a table.
+#[test]
+fn inputs_that_hide_an_edit_in_modules_and_tables_earn_no_exact_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            ("a prefix both read", &IMPORTED_CONSTANT, file(PREFIXED)),
+            ("a letter both accept", &IMPORTED_FUNCTION, file(LETTER)),
+            ("no row ends in two dashes", &DASHES, file(&rows("b-"))),
+            ("no `it.each` row does", &DASHES, file(&each("b-"))),
+            (
+                "a list without a repeated value",
+                &DEDUPED,
+                file(
+                    "import { f } from \"./m\";\nit(\"t\", () => {\n  const list = [2, 1];\n  expect(f(list)).toEqual(list);\n});\n",
+                ),
+            ),
+            (
+                "a class the test also names",
+                &CLASS_NAME,
+                file(
+                    "import { f } from \"./m\";\nit(\"t\", () => { expect(f(new Date())).toBe(true); });\nit(\"Date\", () => { expect(typeof Date).toBe(\"function\"); expect(f(\"Date\")).toBe(false); });\n",
+                ),
+            ),
+            (
+                "a text with the sign",
+                &CAPTURED,
+                file(&captured("a=1", "a:1")),
+            ),
+            (
+                "an assertion no result reaches",
+                &SUM,
+                file(&body("if (r === 99) expect(r).toBe(3);")),
+            ),
+            (
+                "an assertion below a return",
+                &SUM,
+                file(&body("if (r) return;\n  expect(r).toBe(3);")),
+            ),
+            (
+                "a helper that ignores the result",
+                &SUM,
+                file(&body("expect(second(r, 3)).toBe(3);")),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// The same edits on an input that tells, and those the reading must leave.
+#[test]
+fn inputs_that_show_an_edit_in_modules_and_tables_keep_their_credit() -> Result<(), String> {
+    let mocked = format!("vi.mock(\"./names\", () => ({{ PREFIX: \"id\" }}));\n{PREFIXED}")
+        .replace(
+            "import { f }",
+            "import { vi } from \"vitest\";\nimport { f }",
+        );
+    assert_class(
+        &[
+            (
+                "a list with a repeated value",
+                &DEDUPED,
+                file(
+                    "import { f } from \"./m\";\nit(\"t\", () => {\n  const list = [2, 1];\n  expect(f([2, 1, 2])).toEqual(list);\n});\n",
+                ),
+            ),
+            (
+                "an expected list the owner may write to",
+                &DEDUPED,
+                file(
+                    "import { f } from \"./m\";\nit(\"t\", () => {\n  const list = [2, 1, 2];\n  expect(f(list)).toEqual([...new Set(list)]);\n});\n",
+                ),
+            ),
+            (
+                "a prefix in the middle",
+                &IMPORTED_CONSTANT,
+                file(&PREFIXED.replace("x-id", "id-x-").replace("true", "false")),
+            ),
+            ("a mocked module", &IMPORTED_CONSTANT, file(&mocked)),
+            ("a binding that changes", &IMPORTED_STATE, file(PREFIXED)),
+            (
+                "a text before the letter",
+                &IMPORTED_FUNCTION,
+                file(&LETTER.replace("Abc", "").replace("true", "false")),
+            ),
+            ("a row ends in two dashes", &DASHES, file(&rows("b--"))),
+            ("an `it.each` row does", &DASHES, file(&each("b--"))),
+            (
+                "a text without the sign",
+                &CAPTURED,
+                file(&captured("ab", ":")),
+            ),
+            (
+                "an assertion the result reaches",
+                &SUM,
+                file(&body("if (r === 3) expect(r).toBe(3);")),
+            ),
+            (
+                "an assertion below a return not taken",
+                &SUM,
+                file(&body("if (!r) return;\n  expect(r).toBe(3);")),
+            ),
+            (
+                "a helper that hands the result on",
+                &SUM,
+                file(&body("expect(second(3, r)).toBe(3);")),
+            ),
+        ],
+        "exposed",
+    )
+}
+
+const PREFIXED: &str = r#"import { f } from "./m";
+it("t", () => { expect(f("x-id")).toBe(true); });
+"#;
+
+const LETTER: &str = r#"import { f } from "./m";
+it("t", () => { expect(f("Abc")).toBe(true); });
+"#;
+
+fn rows(last: &str) -> String {
+    format!(
+        "import {{ f }} from \"./m\";\nfor (const text of [\"a\", \"{last}\"]) {{\n  it(text, () => {{ expect(f(text)).toBe(text[0]); }});\n}}\n"
+    )
+}
+
+fn each(last: &str) -> String {
+    format!(
+        "import {{ f }} from \"./m\";\nit.each([[\"a\", \"a\"], [\"{last}\", \"b\"]])(\"%s\", (text, want) => {{ expect(f(text)).toBe(want); }});\n"
+    )
+}
+
+/// A test that calls `f(1, 2)` and goes on with `rest`.
+fn body(rest: &str) -> String {
+    format!(
+        "import {{ f }} from \"./m\";\nimport {{ second }} from \"./names\";\nit(\"t\", () => {{\n  const r = f(1, 2);\n  {rest}\n}});\n"
+    )
+}
+
+fn captured(text: &str, want: &str) -> String {
+    format!(
+        "import {{ f }} from \"./m\";\nit(\"t\", () => {{ expect(f(\"{text}\")).toBe(\"{want}\"); }});\n"
     )
 }
 
@@ -2231,4 +2712,24 @@ fn a_wide_space_reads_as_a_space() -> Result<(), String> {
         ],
         "weakly_exposed",
     )
+}
+
+/// #21474: a small check helper stands for the assertions it makes.
+#[test]
+fn a_check_helper_is_read_with_the_inputs_it_passes() -> Result<(), String> {
+    let edit = Edit {
+        source: "export function fields(s: string): number {\n  return s.split(@@).length;\n}\n",
+        old: "\",\"",
+        new: "\";\"",
+    };
+    let test = |input: &str, want: &str| {
+        file(&format!(
+            "import {{ fields }} from \"./m\";\n\nfunction check(s: any, want: any) {{\n  expect(fields(s)).toEqual(want);\n}}\n\nit(\"c\", () => {{\n  check({input}, {want});\n}});\n"
+        ))
+    };
+    assert_class(
+        &[("no separator", &edit, test("'a'", "1"))],
+        "weakly_exposed",
+    )?;
+    assert_class(&[("the new one", &edit, test("'a;b'", "2"))], "exposed")
 }

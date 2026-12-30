@@ -1,5 +1,5 @@
-//! The work one reading may do, over both versions, every assertion and every
-//! probe input together.
+//! The work one reading may do: one amount for both versions and every
+//! assertion together, and one for every probe input.
 //!
 //! Everything that costs time or memory in proportion to its input spends
 //! from here: a step of the code, an item copied, a character built, a step of
@@ -12,6 +12,8 @@ use std::cell::Cell;
 
 /// One step, one item or [`LETTERS`] characters each cost 1.
 const WORK: usize = 1_000_000;
+/// For the probe inputs, up to 1,500 calls of each version.
+const PROBE_WORK: usize = 4_000_000;
 const LETTERS: usize = 16;
 /// Arrays and objects inside one another. Dropping, comparing and printing a
 /// value recurse this deep.
@@ -25,6 +27,13 @@ thread_local! {
 /// Gives the reading that starts on this thread its whole budget.
 pub(super) fn start() {
     LEFT.set(Some(WORK));
+}
+
+/// What is left for the probe inputs; nothing when the tests spent it all.
+pub(super) fn start_probes() {
+    if is_left() {
+        LEFT.set(Some(PROBE_WORK));
+    }
 }
 
 /// `None` once the reading has done more than it may.

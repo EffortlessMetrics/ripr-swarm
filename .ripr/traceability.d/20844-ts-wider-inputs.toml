@@ -1,0 +1,22 @@
+# Registers the wider inputs of the two-version reading (#20844, #20887) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_unseen_change.rs::a_short_or_plain_input_that_hides_the_edit_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::an_input_that_shows_the_edit_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/typescript_slice_bound_short_list",
+  "fixtures/typescript_slice_bound_long_list_control",
+  "fixtures/typescript_loop_body_not_entered",
+  "fixtures/typescript_loop_body_entered_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_slice_bound_short_list",
+  "fixtures/typescript_slice_bound_long_list_control",
+  "fixtures/typescript_loop_body_not_entered",
+  "fixtures/typescript_loop_body_entered_control",
+]
