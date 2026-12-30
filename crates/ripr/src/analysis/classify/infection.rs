@@ -1,6 +1,6 @@
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary, extract_literals};
 use super::activation::{
-    OperatorEditRows, boundary_constant_operand_name, comparison_operands,
+    MovedConstantRows, OperatorEditRows, boundary_constant_operand_name, comparison_operands,
     definite_unread_argument_reason, has_observed_boundary_equality, is_computed_value_expression,
     list_or_unknown, operator_edit_rows_at_equality, owner_input_values, returned_comparison_view,
 };
@@ -709,6 +709,7 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
             receiver_discriminants: None,
             receiver_constructors: None,
             fold_helpers: None,
+            moved_constant: None,
             index: &crate::analysis::RustIndex::default(),
         },
         true,
@@ -757,6 +758,9 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// the owner reads a receiver field and they are established.
     pub(in crate::analysis) receiver_constructors:
         Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
+    /// #20541/#20914: a constant the comparison names whose declaration the
+    /// same diff moves, read with each version's own value per test row.
+    pub(in crate::analysis) moved_constant: Option<&'a super::MovedConstant>,
     pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
 }
 
@@ -1047,6 +1051,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         owner_file_source,
         receiver_discriminants,
         receiver_constructors,
+        moved_constant,
         index,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
@@ -1200,6 +1205,26 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     owner_has_other_callers,
                     assertion_rebinding.possible,
                     index,
+                )
+            } else if changed_operands.is_none()
+                && !owner_has_other_callers
+                && !assertion_rebinding.possible
+                && let Some(owner) = owner
+                && moved_constant.is_some_and(|moved| {
+                    matches!(
+                        moved.row_reading(probe, owner, related_tests),
+                        MovedConstantRows::Separates
+                    )
+                })
+            {
+                StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    format!(
+                        "A related test input evaluates `{}` with the old constant value and `{}` with the new constant value differently",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim(),
+                    ),
                 )
             } else if !assertion_rebinding.possible
                 && let Some(call) = owner.and_then(|owner| {
@@ -3017,13 +3042,15 @@ fn balanced(text: &str) -> bool {
 fn unresolved_boundary_summary(reason: &str) -> String {
     // An operand that is a local or computed value comes from somewhere ripr
     // cannot trace (a test input it cannot fold, the runtime, a random draw).
-    // Name what it can read, so the unknown ends in a next step.
+    // Name what it can read, so the unknown ends in a next step. ripr follows
+    // some computed values from a literal input (`let half = n / 2`) and not
+    // others, so the step for a computed operand is not a promise (#20570).
     let next = if reason.contains(super::activation::loop_operand::LOOP_BOUND_MARK) {
         // #20297: the tests may already pass literal inputs; what ripr
         // lacks is the loop's passes, and only a test run shows those.
         "; reading the code cannot settle this, so run the related tests on the old and the new code to see whether they notice"
     } else if reason.starts_with("boundary operand") {
-        "; a related test that passes literal inputs on each side of the boundary would let ripr decide"
+        "; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs"
     } else {
         ""
     };
