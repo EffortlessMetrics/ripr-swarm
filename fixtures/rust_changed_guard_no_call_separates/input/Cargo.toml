@@ -1,0 +1,8 @@
+[package]
+name = "changed_guard_no_call_separates_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "changed_guard_no_call_separates_fixture"
+path = "src/lib.rs"

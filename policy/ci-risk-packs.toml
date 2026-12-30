@@ -18,7 +18,7 @@ owner = "repo-maintainers"
 reason = "Documentation and review-template changes should pay for docs and static-language proof, not release proof."
 
 [risk_pack.rust_product]
-paths = ["crates/ripr/src/**", "crates/ripr/Cargo.toml"]
+paths = ["crates/ripr/src/**", "crates/ripr/Cargo.toml", "crates/ripr-contract/src/**", "crates/ripr-contract/Cargo.toml"]
 required = ["rust", "msrv", "static-language", "policy", "output-contracts", "traceability"]
 advisory = ["coverage", "ripr-self-dogfood", "agent-loop-artifacts", "windows-advisory", "printed-command-paste"]
 on_demand = []

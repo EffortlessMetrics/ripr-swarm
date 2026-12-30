@@ -419,12 +419,18 @@ fn check_schemas(rendered: &Rendered) -> Result<(), String> {
     let bytes =
         std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
     let check_schema = exact_schema_json::parse(&bytes)?;
-    let pins = exact_schema_json::parse(FINDING_SHAPE_PINS.as_bytes())?;
+    let full_pins = finding_shape_pins(false)?;
+    let terse_pins = finding_shape_pins(true)?;
     for format in ["json", "json_terse"] {
         let text = rendered_text(rendered, format)?;
         validate(text, &check_schema)
             .map_err(|error| format!("{format} does not match check.schema.json:\n{error}"))?;
-        validate(text, &pins).map_err(|error| {
+        let pins = if format == "json_terse" {
+            &terse_pins
+        } else {
+            &full_pins
+        };
+        validate(text, pins).map_err(|error| {
             format!("{format} drifted from the pinned finding sub-object shapes:\n{error}")
         })?;
     }
@@ -454,7 +460,7 @@ fn check_schemas(rendered: &Rendered) -> Result<(), String> {
 /// mirror `related_test_json`, `canonical_gap_json` and `flow_sink_json` in
 /// `crates/ripr/src/output/json/report.rs`. `canonical_gap.owner` may be
 /// empty: the Perl preview projection emits `""` for an unnamed owner.
-const FINDING_SHAPE_PINS: &str = r##"{
+const FINDING_SHAPE_PINS_TEMPLATE: &str = r##"{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
@@ -473,6 +479,14 @@ const FINDING_SHAPE_PINS: &str = r##"{
           "oracle_strength": { "type": "string", "minLength": 1 }
         }
       }
+    },
+    "observed_value_table": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/value_fact" }
+    },
+    "flow_sink_table": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/flow_sink" }
     }
   },
   "$defs": {
@@ -481,7 +495,8 @@ const FINDING_SHAPE_PINS: &str = r##"{
       "properties": {
         "related_tests": { "type": "array", "items": { "$ref": "#/$defs/related_test" } },
         "canonical_gap": { "$ref": "#/$defs/canonical_gap" },
-        "flow_sinks": { "type": "array", "items": { "$ref": "#/$defs/flow_sink" } },
+        "flow_sinks": { "type": "array", "items": @FLOW_SINK_ITEMS@ },
+        "observed_values": { "type": "array", "items": @OBSERVED_VALUE_ITEMS@ },
         "assertion_texts": { "type": "object", "additionalProperties": { "type": "string" } },
         "missing_discriminators": {
           "type": "array",
@@ -493,7 +508,8 @@ const FINDING_SHAPE_PINS: &str = r##"{
             "missing_discriminators": {
               "type": "array",
               "items": { "$ref": "#/$defs/missing_discriminator" }
-            }
+            },
+            "observed_values": { "type": "array", "items": @OBSERVED_VALUE_ITEMS@ }
           }
         }
       }
@@ -502,6 +518,15 @@ const FINDING_SHAPE_PINS: &str = r##"{
       "type": "object",
       "properties": {
         "flow_sink": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/flow_sink" }] }
+      }
+    },
+    "value_fact": {
+      "type": "object",
+      "required": ["line", "value", "context"],
+      "properties": {
+        "line": { "type": "integer", "minimum": 1 },
+        "value": { "type": "string", "minLength": 1 },
+        "context": { "type": "string", "minLength": 1 }
       }
     },
     "related_test": {
@@ -552,11 +577,33 @@ const FINDING_SHAPE_PINS: &str = r##"{
   }
 }"##;
 
+const STRICT_FLOW_SINK_ITEMS: &str = "{ \"$ref\": \"#/$defs/flow_sink\" }";
+const TERSE_FLOW_SINK_ITEMS: &str = "{ \"anyOf\": [{ \"$ref\": \"#/$defs/flow_sink\" }, { \"type\": \"integer\", \"minimum\": 0 }] }";
+const STRICT_OBSERVED_VALUE_ITEMS: &str = "{ \"$ref\": \"#/$defs/value_fact\" }";
+const TERSE_OBSERVED_VALUE_ITEMS: &str = "{ \"anyOf\": [{ \"$ref\": \"#/$defs/value_fact\" }, { \"type\": \"integer\", \"minimum\": 0 }] }";
+
+/// The strict pins keep full JSON rows as objects; the terse variant admits
+/// only the documented integer table references in the two indexed surfaces.
+fn finding_shape_pins(terse_references: bool) -> Result<exact_schema_json::Value, String> {
+    let (flow_sinks, observed_values) = if terse_references {
+        (TERSE_FLOW_SINK_ITEMS, TERSE_OBSERVED_VALUE_ITEMS)
+    } else {
+        (STRICT_FLOW_SINK_ITEMS, STRICT_OBSERVED_VALUE_ITEMS)
+    };
+    let text = FINDING_SHAPE_PINS_TEMPLATE
+        .replace("@FLOW_SINK_ITEMS@", flow_sinks)
+        .replace("@OBSERVED_VALUE_ITEMS@", observed_values);
+    if text.contains('@') {
+        return Err("finding shape pin template has an unsubstituted surface".to_string());
+    }
+    exact_schema_json::parse(text.as_bytes())
+}
+
 /// Every committed `ripr check` JSON golden must also meet the finding shape
 /// pins, so a golden re-bless cannot carry a renamed finding field past them.
 #[test]
 fn committed_check_goldens_meet_the_finding_shape_pins() -> Result<(), String> {
-    let pins = exact_schema_json::parse(FINDING_SHAPE_PINS.as_bytes())?;
+    let pins = finding_shape_pins(false)?;
     let fixtures = repo_path("fixtures");
     let entries = std::fs::read_dir(&fixtures)
         .map_err(|error| format!("read {}: {error}", fixtures.display()))?;
@@ -674,6 +721,33 @@ fn terse_multibyte_legend_round_trips_and_validates_check_schema() -> Result<(),
     let terse = render_check(&rendered.output, &OutputFormat::JsonTerse)?;
     let full: Value = serde_json::from_str(&full_text).map_err(|error| error.to_string())?;
     let terse_value: Value = serde_json::from_str(&terse).map_err(|error| error.to_string())?;
+    let observed_table = terse_value
+        .get("observed_value_table")
+        .and_then(Value::as_array);
+    let restore_observed_rows = |rows: &Value| -> Result<Value, String> {
+        let Some(items) = rows.as_array() else {
+            return Ok(rows.clone());
+        };
+        let mut restored = Vec::with_capacity(items.len());
+        for row in items {
+            if row.is_object() {
+                restored.push(row.clone());
+                continue;
+            }
+            let index = row
+                .as_u64()
+                .ok_or_else(|| format!("observed row is not an object or table index: {row}"))?;
+            let replacement = observed_table
+                .and_then(|table| {
+                    usize::try_from(index)
+                        .ok()
+                        .and_then(|index| table.get(index))
+                })
+                .ok_or_else(|| format!("observed row index has no table entry: {row}"))?;
+            restored.push(replacement.clone());
+        }
+        Ok(Value::Array(restored))
+    };
     let legend = terse_value["evidence_legend"]
         .as_object()
         .ok_or("expected a legend")?;
@@ -761,9 +835,19 @@ fn terse_multibyte_legend_round_trips_and_validates_check_schema() -> Result<(),
             if droppable {
                 any_dropped = true;
                 assert!(terse_finding.get(alias).is_none(), "{alias} kept");
-                assert_eq!(terse_finding["activation"][alias], *value, "{alias}");
+                let owner = if alias == "observed_values" {
+                    restore_observed_rows(&terse_finding["activation"][alias])?
+                } else {
+                    terse_finding["activation"][alias].clone()
+                };
+                assert_eq!(&owner, value, "{alias}");
             } else {
-                assert_eq!(terse_finding.get(alias), Some(value), "{alias} dropped");
+                let actual = match terse_finding.get(alias) {
+                    Some(rows) if alias == "observed_values" => Some(restore_observed_rows(rows)?),
+                    Some(rows) => Some(rows.clone()),
+                    None => None,
+                };
+                assert_eq!(actual.as_ref(), Some(value), "{alias} dropped");
             }
         }
         assert_eq!(
@@ -1210,7 +1294,7 @@ mod negative {
         let bytes =
             std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
         let published = exact_schema_json::parse(&bytes)?;
-        let pins = exact_schema_json::parse(FINDING_SHAPE_PINS.as_bytes())?;
+        let pins = finding_shape_pins(false)?;
         let rename =
             |value: &mut Value, pointer: &str, from: &str, to: &str| -> Result<(), String> {
                 let object = value

@@ -3531,32 +3531,16 @@ fn owner_call_arguments(operand: &str, owner_name: &str) -> Option<Vec<String>> 
     if !before.is_empty() {
         return None;
     }
-    let inside = super::delimited_contents_at(trimmed, open)?;
+    let masked = crate::analysis::extract::mask_comments_and_strings(trimmed);
+    let inside = super::delimited_range(&masked, open)?;
     // The call must consume the whole operand: `owner(1).abs()` or
     // `owner(1) + 1` asserts a value the fold of `owner(1)` never computed,
     // so a trailing expression leaves the pair not evaluable instead of
     // contradicting against a transformed result.
-    let bytes = trimmed.as_bytes();
-    let mut depth = 0i32;
-    let mut close = None;
-    for (offset, byte) in bytes[open..].iter().enumerate() {
-        match byte {
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    close = Some(open + offset);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let close = close?;
-    if !trimmed[close + 1..].trim().is_empty() {
+    if inside.end + 1 != trimmed.len() {
         return None;
     }
-    Some(super::split_top_level_commas(&inside))
+    Some(super::split_top_level_commas(&trimmed[inside]))
 }
 
 /// The arguments of the one owner call `operand` spells, bare, wrapped or
@@ -4007,6 +3991,7 @@ pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 pub(in crate::analysis) use evaluated_std_call::std_call_change_is_invisible;
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
+pub(in crate::analysis) use let_bound_argument::with_let_bound_values;
 mod literal_range_input;
 pub(in crate::analysis) use literal_range_input::{
     literal_range_call_may_pin, literal_range_operands_vary,

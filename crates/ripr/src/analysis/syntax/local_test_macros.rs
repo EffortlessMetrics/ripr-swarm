@@ -23,7 +23,9 @@
 //!   invocation, which sits in the same scope or a nested one;
 //! - the invocation is at item position;
 //! - every arm up to the selected one has a matcher of comma-separated
-//!   `$name:fragment` metavariables only, a one-row matcher (below), or the
+//!   `$name:fragment` metavariables only, each with an optional literal label
+//!   (`uri = $uri:literal`) and the whole with an optional trailing comma
+//!   (written, or `$(,)?`), a one-row matcher (below), or the
 //!   closure-callback shape
 //!   `$name:ident, [$input:expr,] |$param:ident| $body:block` (#6649);
 //!   the selected arm is the first whose metavariable count matches the
@@ -64,6 +66,7 @@ use super::nesting::parse_clean_source_file;
 use super::owner_pin::{OwnerPinAssertions, owner_pin_assertions, supported_item_context};
 use super::ra::{LineIndex, summarize_file_with_parser};
 use crate::analysis::facts::TestFact;
+use argument_matcher::{ArgumentMatcher, argument_matcher};
 use std::path::Path;
 
 /// One invocation of a same-file test-generating macro, expanded to Rust
@@ -166,39 +169,25 @@ fn expand_local_test_macros_uncached(source: &str) -> Vec<ExpandedLocalTestMacro
             continue;
         };
         let range = call.syntax().text_range();
-        generated.push((
-            call,
-            ExpandedLocalTestMacro {
-                macro_name: name,
-                start_line: lines.line(range.start()),
-                end_line: lines.line_for_range_end(range.end()),
-                text,
-            },
-        ));
+        generated.push(ExpandedLocalTestMacro {
+            macro_name: name,
+            start_line: lines.line(range.start()),
+            end_line: lines.line_for_range_end(range.end()),
+            text,
+        });
     }
     // The isolated expansion never sees a sibling or module-level `fn` that
-    // shadows a glob-imported callee (#9967). Reuse the pass-through
-    // shadow helper in `fn_only` mode so an import or glob of the callee,
-    // a rebound `#[test]` attribute, or another item-position macro does
-    // not refuse a healthy generator.
-    let extra: Vec<String> = generated
-        .iter()
-        .map(|(_, expansion)| expansion.text.clone())
-        .collect();
-    let extra_refs: Vec<&str> = extra.iter().map(String::as_str).collect();
-    let identity_names = super::passthrough_item_macros::passthrough_identity_names(root.syntax());
-    for (call, expansion) in generated {
-        if super::passthrough_item_macros::shadowed_by_local_fn(
-            &call,
-            &identity_names,
-            &expansion.text,
-            false,
-            &extra_refs,
-            true,
-        ) {
-            continue;
+    // shadows a glob-imported callee (#9967).
+    if !generated.is_empty() {
+        let texts = generated
+            .iter()
+            .map(|expansion: &ExpandedLocalTestMacro| expansion.text.as_str());
+        if let Some(local) =
+            super::passthrough_item_macros::LocalFnBindings::read(root.syntax(), texts)
+        {
+            generated.retain(|expansion| !local.shadow(&expansion.text));
+            expanded.append(&mut generated);
         }
-        expanded.push(expansion);
     }
     expanded.sort_by_key(|expansion| (expansion.start_line, expansion.end_line));
     expanded
@@ -714,16 +703,24 @@ fn expand(
             let [bindings] = match_rows(&single, invocation)?.try_into().ok()?;
             return expand_single_row(&transcriber, &bindings, local_macros);
         }
-        let variables = simple_matcher(&matcher)?;
+        let ArgumentMatcher {
+            labels,
+            variables,
+            trailing_comma,
+        } = argument_matcher(&matcher)?;
         // `top_level_arguments` drops a trailing comma, which a matcher
         // without one would not accept: rustc moves to the next arm.
-        if invocation_ends_with_comma(invocation) {
+        if !trailing_comma.accepts(invocation_ends_with_comma(invocation)) {
             return None;
         }
         let arguments = arguments?;
         if variables.len() != arguments.len() {
             continue;
         }
+        let Some(arguments) = argument_matcher::without_labels(&labels, arguments)? else {
+            continue;
+        };
+        let arguments = arguments.as_slice();
         let mut fits = true;
         for ((_, fragment), argument) in variables.iter().zip(arguments) {
             fits &= argument_fits(fragment, argument)?;
@@ -1610,6 +1607,8 @@ fn expand_rows(
     (!text_invokes_local_macro(&text, local_macros) && !text_has_conditional_attribute(&text))
         .then_some(text)
 }
+
+mod argument_matcher;
 
 #[cfg(test)]
 mod tests;
