@@ -6697,7 +6697,13 @@ fn shallow_clone_without_merge_base_recovers_by_fetching_history() -> Result<(),
     // The whole spaced root arrives quoted as one `-C` argument.
     // On Windows the command spells the root as every printed command does:
     // forward slashes and no verbatim prefix (#15601).
-    let clone_text = clone.display().to_string();
+    // The server prints the canonical root, not a short name like `RUNNER~1`.
+    let clone_text = clone
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .display()
+        .to_string();
+    let clone_text = clone_text.trim_start_matches(r"\\?\").to_string();
     let quoted_root = if cfg!(windows) {
         format!("\"{}\"", clone_text.replace('\\', "/"))
     } else {

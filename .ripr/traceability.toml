@@ -4768,6 +4768,7 @@ tests = [
   "crates/ripr/src/output/first_pr/tests.rs::python_preview_gap_ledger_is_selected_for_start_here",
   "crates/ripr/src/output/first_pr/tests.rs::python_check_output_materializes_gap_ledger_for_start_here",
   "crates/ripr/src/output/first_pr/tests.rs::python_top_gap_names_the_static_recheck_after_verify",
+  "crates/ripr/tests/first_pr_run_chain.rs::run_chain_accepts_the_same_root_under_another_name",
   "crates/ripr/tests/first_pr_run_chain.rs::run_chain_in_a_python_repo_runs_the_check_output_route",
   "crates/ripr/tests/first_pr_run_chain.rs::run_chain_in_a_typescript_repo_runs_the_check_output_route",
   "crates/ripr/tests/first_pr_nested_preview_project.rs::the_supplied_check_output_selects_the_nested_python_gap",
