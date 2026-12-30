@@ -845,7 +845,7 @@ fn a_bare_return_ends_its_statement_at_the_line_break() {
         "if (!opts) return /*\n  */ 0",
         "if (!opts) return\n  `t`.trim()",
         "if (!opts) return\n  [a].pop()",
-        "if (!opts) return\n  ;(a)",
+        "if (!opts) return\n  ;[a].pop()",
         "if (!opts) {\n    log(a)\n    return\n  }",
         "log(a.return)\n  if (!opts) return",
     ] {
