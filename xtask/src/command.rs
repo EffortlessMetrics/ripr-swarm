@@ -802,6 +802,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "merge-queue capture [--repo <owner/name>] [--out <dir>] [--input <path>] [--prior <path>]",
         "merge-queue conflicts <new-output-directory> [--input <saved-queue-pages.json>]",
         "merge-queue conflict-notice <new-output-directory> <pr> <main> <head> [--post]",
+        "merge-queue health [--hours <n>] [--out <dir>] [--input <saved.json>]",
         "release-authority render-packet --input <packet-draft.json> [--out <dir>]",
         "release-authority render-revocation --input <revocation-draft.json> [--out <dir>]",
         "release-authority render-consumption --input <consumption-draft.json> [--out <dir>]",
@@ -1231,6 +1232,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             true,
             false,
             "Rechecks one observed main/head conflict and previews its advisory. Explicit --post may add one PR comment.",
+        ),
+        command_entry(
+            "merge-queue health [--hours <n>] [--out <dir>] [--input <saved.json>]",
+            "external_state_read",
+            "<out>/queue-health{-pages.json,.json,.md} (default target/ripr/reports/merge-queue)",
+            false,
+            false,
+            "Reports merge-queue merges, additions, removals by reason, queue length, rebuilt groups and run times over a recent window from read-only GitHub queries or saved pages; an incomplete section is null with a reason, and a refused or malformed read exits nonzero.",
         ),
         command_entry(
             "release-authority render-packet --input <packet-draft.json> [--out <dir>]",
