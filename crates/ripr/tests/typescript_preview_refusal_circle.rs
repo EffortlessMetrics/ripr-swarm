@@ -80,7 +80,10 @@ fn repo_in(ext: &str) -> Result<Repo, String> {
     write(
         root,
         &format!("src/f.test.{ext}"),
-        "import { test, expect } from 'vitest';\nimport { f } from './f';\ntest('pins', () => { expect(f(0)).toBe(0); });\n",
+        "import { test, expect } from 'vitest';
+import { f } from './f';
+test('pins', () => { expect(f(0)).toBe(0); });
+",
     )?;
     git(root, &["add", "-A"])?;
     git(root, &["commit", "-q", "-m", "base"])?;
@@ -187,9 +190,10 @@ fn check_and_agent_repair_stop_pointing_at_output_the_other_never_prints() -> Re
     Ok(())
 }
 
-/// #17731: the withheld-start line quotes the shared adapter's reason. For a
-/// JavaScript finding it names JavaScript throughout; the same project in
-/// TypeScript keeps the TypeScript wording.
+/// #17731: the reason a repair start is withheld names the finding's own
+/// language wherever the screen gives it. The `Safe next action` line gives
+/// it, so the withheld-start line only points there. While the two lines
+/// named different languages, a JavaScript finding printed both reasons.
 #[test]
 fn withheld_start_reason_names_the_findings_own_language() -> Result<(), String> {
     for (ext, own, other) in [
@@ -198,15 +202,20 @@ fn withheld_start_reason_names_the_findings_own_language() -> Result<(), String>
     ] {
         let repo = repo_in(ext)?;
         let (_, check) = ripr(&repo.0, &["check", "--base", "HEAD~1"])?;
-        let line = check
-            .lines()
-            .find(|line| line.contains("no repair start offered"))
-            .ok_or_else(|| format!("precondition: {ext} check withholds the start:\n{check}"))?;
         assert!(
-            line.contains(&format!("for this {own} finding ({own} preview ")),
-            "{ext}: {line}"
+            check.contains(&format!(
+                "this {own} preview finding's repair packet is not ready ({own} preview "
+            )),
+            "precondition: {ext} check gives the reason in the action line:\n{check}"
         );
-        assert!(!line.contains(other), "{ext}: {line}");
+        assert!(
+            check.contains("no repair start offered: see the Safe next action above"),
+            "{ext}: the withheld start points at that reason:\n{check}"
+        );
+        assert!(
+            !check.contains(&format!("{other} preview")),
+            "{ext}: no line names the other language:\n{check}"
+        );
     }
     Ok(())
 }
