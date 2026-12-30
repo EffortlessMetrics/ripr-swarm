@@ -591,7 +591,7 @@ fn opens_format_template(before: &str) -> bool {
 /// `\t`, `\r`, `\0`, `\\`, `\"`, `\'`) decoded. `None` for any other
 /// escape (`\u{..}`, `\x..`, a line continuation), so text that is not
 /// decoded is never compared.
-fn unescape(contents: &str) -> Option<String> {
+pub(super) fn unescape(contents: &str) -> Option<String> {
     let mut value = String::with_capacity(contents.len());
     let mut chars = contents.chars();
     while let Some(ch) = chars.next() {
@@ -952,7 +952,8 @@ pub(in crate::analysis) const CALL_BUDGET_SATURATED: &str =
     "gap_admission: a related test line is at the call-fact budget";
 
 /// Absence lines `missing_evidence` derives from a test's calls and inputs.
-const BUDGET_ABSENCE_LINES: [&str; 4] = [
+const BUDGET_ABSENCE_LINES: [&str; 5] = [
+    super::reveal::HELPER_VALUE_REACH_ONLY_MISSING,
     "No relevant oracle was detected",
     "No strong discriminator was detected",
     "No exact error variant discriminator was detected",
