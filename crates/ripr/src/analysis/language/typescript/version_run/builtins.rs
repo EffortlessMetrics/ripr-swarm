@@ -862,16 +862,6 @@ fn json(value: &Value<'_>, out: &mut String) -> Option<()> {
 
 /// `value instanceof Class` for a built-in class.
 pub(super) fn instance_of(value: &Value<'_>, class: &Value<'_>) -> Option<bool> {
-    if let (Value::Class(class, _), true) = (class, value.has_identity()) {
-        return match value {
-            Value::Instance(instance) => Some(std::ptr::eq(instance.class, *class)),
-            Value::Arr(_) | Value::Obj(_) | Value::Keyed(_) => Some(false),
-            _ => None,
-        };
-    }
-    if let Value::Class(..) = class {
-        return Some(false);
-    }
     let Value::Builtin(class) = class else {
         return None;
     };

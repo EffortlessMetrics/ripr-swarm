@@ -595,12 +595,11 @@ fn a_pattern_finds_what_javascript_finds() {
 
 /// The reading of one edit: `@@` in `source` stands for `old`, then `new`.
 fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> Option<Unseen> {
-    versions(None, (source, old, new), test, observed, |_, _| None)
+    versions((source, old, new), test, observed, |_, _| None)
 }
 
-/// `class` names the class and the member that is the owner, instead of `f`.
-pub(super) fn versions(
-    class: Option<(&str, &str)>,
+/// [`unseen`] with a way to load the files `m.ts` and its test import.
+fn versions(
     (source, old, new): (&str, &str, &str),
     test: &str,
     observed: &[&str],
@@ -629,8 +628,7 @@ pub(super) fn versions(
     change_is_unseen(
         OwnerVersions {
             file: PathBuf::from("m.ts"),
-            name: class.map_or("f", |(_, member)| member).to_string(),
-            class: class.map(|(class, _)| class.to_string()),
+            name: "f".to_string(),
             old_source: source.replace("@@", old),
             new_source: source.replace("@@", new),
             old_line: span(old)?,

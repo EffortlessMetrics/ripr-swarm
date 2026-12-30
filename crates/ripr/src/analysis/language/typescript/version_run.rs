@@ -30,8 +30,6 @@ use values::{Value, text, whole};
 
 mod budget;
 mod builtins;
-#[cfg(test)]
-mod class_tests;
 mod collections;
 mod facts;
 mod interpreter;
@@ -46,8 +44,6 @@ mod values;
 pub(super) struct OwnerVersions {
     pub(super) file: PathBuf,
     pub(super) name: String,
-    /// The class the owner is a member of.
-    pub(super) class: Option<String>,
     pub(super) old_source: String,
     pub(super) new_source: String,
     /// The byte range of the changed line in each source.
@@ -168,7 +164,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         let old = Version::read(
             path,
             &owner.old_source,
-            (owner.class.as_deref(), &owner.name),
+            &owner.name,
             &owner.old_line,
             &owner.load,
             allocator,
@@ -176,15 +172,14 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         let new = Version::read(
             path,
             &owner.new_source,
-            (owner.class.as_deref(), &owner.name),
+            &owner.name,
             &owner.new_line,
             &owner.load,
             allocator,
         )?;
         let (mut old, mut new) = (old, new);
         for file in &files {
-            let named = owner.class.as_ref().unwrap_or(&owner.name);
-            let test = test_scope::TestFile::read(file, named, allocator)?;
+            let test = test_scope::TestFile::read(file, &owner.name, allocator)?;
             test.link(&mut old, &owner.load, allocator)?;
             test.link(&mut new, &owner.load, allocator)?;
             let from = new.run.next_frame();
@@ -405,14 +400,8 @@ fn judged_results<T: Send + 'static>(
             (&owner.old_source, &owner.old_line),
             (&owner.new_source, &owner.new_line),
         ] {
-            let mut version = Version::read(
-                path,
-                source,
-                (owner.class.as_deref(), &owner.name),
-                line,
-                &owner.load,
-                allocator,
-            )?;
+            let mut version =
+                Version::read(path, source, &owner.name, line, &owner.load, allocator)?;
             let nameless = version.run.frame(None, true, Vec::new());
             let mut input = Vec::new();
             for text in &written {
@@ -460,11 +449,8 @@ pub(super) fn keeps_builtin_boolean(path: &Path, source: &str) -> bool {
 /// One version of the owner's file, ready to run.
 struct Version<'a> {
     run: Run<'a>,
-    /// The owner, or the class it is a member of.
     owner: Value<'a>,
     name: &'a str,
-    /// The owner's name inside that class.
-    member: Option<&'a str>,
     facts: facts::FileFacts,
     /// The owner's file: its path, its frame and its text.
     path: PathBuf,
@@ -484,14 +470,13 @@ impl<'a> Version<'a> {
     fn read(
         path: &Path,
         source: &str,
-        (class, name): (Option<&str>, &str),
+        name: &str,
         line: &Range<u32>,
         load: &Load,
         allocator: &'a Allocator,
     ) -> Option<Self> {
         let program = parsed(path, source, allocator)?;
-        let member: Option<&'a str> = class.map(|_| &*allocator.alloc_str(name));
-        let name: &'a str = allocator.alloc_str(class.unwrap_or(name));
+        let name: &'a str = allocator.alloc_str(name);
         let facts = facts::FileFacts::read(program, &[]);
         if !facts.keeps_builtins() {
             return None;
@@ -500,14 +485,9 @@ impl<'a> Version<'a> {
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
         // The changed line must be the owner's own.
-        let span = match (binding, member) {
-            (Binding::Function(function), None) => function.span,
-            (Binding::Pending(initializer), None) => unwrapped(initializer).span(),
-            (Binding::Class(class), Some(member)) => {
-                interpreter::classes::member_of(class, member, false)
-                    .or_else(|| interpreter::classes::member_of(class, member, true))?
-                    .span
-            }
+        let span = match binding {
+            Binding::Function(function) => function.span,
+            Binding::Pending(initializer) => unwrapped(initializer).span(),
             _ => return None,
         };
         // A one-line owner starts in the middle of its changed line.
@@ -522,12 +502,11 @@ impl<'a> Version<'a> {
         run.changed = statement_of(source, line)
             .map(|(start, end)| oxc_span::Span::new(start, end))
             .filter(|span| facts::is_statement(program, *span));
-        let owner = run.follow_owner(name, member, module)?;
+        let owner = run.follow_owner(name, module)?;
         Some(Self {
             run,
             owner,
             name,
-            member,
             literals: facts::LineLiterals::read(program, line, span),
             line_is_empty: statement_of(source, line).is_none(),
             facts,
@@ -545,39 +524,15 @@ impl<'a> Version<'a> {
     }
 
     /// What the owner gives for `input`, or throws.
-    fn outcome(&mut self, split: usize, input: Input<'a>) -> Option<Value<'a>> {
-        match self.member {
-            Some(member) => self.run.member_outcome(&self.owner, member, split, input),
-            None => {
-                let owner = self.owner.clone();
-                self.run.outcome(&owner, input)
-            }
-        }
+    fn outcome(&mut self, input: Input<'a>) -> Option<Value<'a>> {
+        let owner = self.owner.clone();
+        self.run.outcome(&owner, input)
     }
 
     /// The call with `input` as a test writes it.
-    fn written_call(&self, split: usize, input: &[Value<'a>]) -> Option<String> {
-        let list = |values: &[Value<'a>]| -> Option<String> {
-            let written: Option<Vec<String>> = values.iter().map(Value::written).collect();
-            Some(written?.join(", "))
-        };
-        let (name, all) = (self.name, list(input)?);
-        let (Some(member), Value::Class(class, _)) = (self.member, &self.owner) else {
-            return Some(format!("{name}({all})"));
-        };
-        if member == "constructor" {
-            return Some(format!("new {name}({all})"));
-        }
-        let Some(own) = interpreter::classes::member_of(class, member, false) else {
-            return Some(format!("{name}.{member}({all})"));
-        };
-        let (made, args) = input.split_at(split.min(input.len()));
-        let made = format!("new {name}({}).{member}", list(made)?);
-        Some(if own.kind == MethodDefinitionKind::Get {
-            made
-        } else {
-            format!("{made}({})", list(args)?)
-        })
+    fn written_call(&self, input: &[Value<'a>]) -> Option<String> {
+        let written: Option<Vec<String>> = input.iter().map(Value::written).collect();
+        Some(format!("{}({})", self.name, written?.join(", ")))
     }
 
     /// Whether every array or object constant the run read is private to its
@@ -587,9 +542,7 @@ impl<'a> Version<'a> {
             .chain(self.imported.iter().map(|(frame, facts)| (*frame, facts)))
             .all(|(frame, facts)| {
                 let mut shared = self.run.shared.iter().filter(|(file, _)| *file == frame);
-                let mut instances = self.run.instances.iter().filter(|(file, _)| *file == frame);
                 shared.all(|(_, name)| facts.only_reads(name) && !facts.exported.contains(*name))
-                    && instances.all(|(_, name)| facts.only_asks(name))
                     && self
                         .run
                         .globals
@@ -643,34 +596,27 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
     if old.run.owner_calls.len() != new.run.owner_calls.len() {
         return None;
     }
-    let mut tested: Vec<(usize, &[Value<'a>], &[Value<'a>])> = Vec::new();
-    let receivers = old.run.owner_receivers.iter().zip(&new.run.owner_receivers);
-    for ((before, after), (split, other)) in
-        (old.run.owner_calls.iter().zip(&new.run.owner_calls)).zip(receivers)
-    {
-        if split != other {
-            return None;
-        }
-        let known = tested.iter().any(|(_, _, known)| {
+    let mut tested: Vec<(&[Value<'a>], &[Value<'a>])> = Vec::new();
+    for (before, after) in old.run.owner_calls.iter().zip(&new.run.owner_calls) {
+        let known = tested.iter().any(|(_, known)| {
             known.len() == after.len() && known.iter().zip(after).all(|(a, b)| a.same(b))
         });
         let alike =
             before.len() == after.len() && before.iter().zip(after).all(|(a, b)| a.same_input(b));
         if alike && !known && tested.len() < TESTED_CALLS {
-            tested.push((*split, before, after));
+            tested.push((before, after));
         }
     }
     let hints = old.literals.joined(&new.literals);
     let missing = old.literals.fallback || new.literals.fallback;
     let mut single = Vec::new();
     let mut double = Vec::new();
-    for (split, before, after) in tested {
+    for (before, after) in tested {
         let (one, two) = inputs_near(before, &hints, &new.owner, missing, PROBES)?;
         let (other_one, other_two) = inputs_near(after, &hints, &new.owner, missing, PROBES)?;
-        let split = move |(before, after)| (split, before, after);
-        single.push(one.into_iter().zip(other_one).map(split));
+        single.push(one.into_iter().zip(other_one));
         if double.len() < PROBES {
-            double.extend(two.into_iter().zip(other_two).map(split));
+            double.extend(two.into_iter().zip(other_two));
         }
     }
     let single = in_turns(single);
@@ -678,21 +624,17 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
     old.run.start_probes();
     new.run.start_probes();
     let mut unwritten = false;
-    for (split, old_input, input) in single.into_iter().chain(double).take(PROBES) {
-        let (Some(before), Some(after)) = (
-            old.outcome(split, old_input),
-            new.outcome(split, input.clone()),
-        ) else {
+    for (old_input, input) in single.into_iter().chain(double).take(PROBES) {
+        let (Some(before), Some(after)) = (old.outcome(old_input), new.outcome(input.clone()))
+        else {
             continue;
         };
         if before.same_content(&after) {
             continue;
         }
-        if let (Some(call), Some(before), Some(after)) = (
-            new.written_call(split, &input),
-            before.written(),
-            after.written(),
-        ) {
+        if let (Some(call), Some(before), Some(after)) =
+            (new.written_call(&input), before.written(), after.written())
+        {
             // `0` and `-0`: no example a reader could act on.
             if before == after {
                 continue;
