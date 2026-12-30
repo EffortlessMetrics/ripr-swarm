@@ -7262,8 +7262,9 @@ whichever branch the changed comparison picks. The finding reads
 branches and keep `exposed`.
 
 When the owner does not return one integer or `bool`, the evaluation above runs
-its body on the call's arguments, once per version. It reads immutable `let`s,
-`if` statements that return, and a tail expression. The parameters have to be
+its body on the call's arguments, once per version. It reads `let`s, `if`
+statements, writes to a local (`out = 2`, `out += 5`, `out.push(n)`,
+`out.push_str("b")`), and a tail expression. The parameters have to be
 integers, `bool`, `&str` or `String`. The values it holds are string and
 character literals, `vec![..]`, `Some`, `None`, `Ok`, `Err`, and a constant or
 unit variant spelled with a path.

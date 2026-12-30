@@ -1705,3 +1705,47 @@ fn a_clamped_local_is_not_cleared_at_the_limit() -> Result<(), String> {
     assert_ne!(class, "exposed");
     Ok(())
 }
+
+/// #21472: `vec![1]` and `vec![1, 5]` share a part, and so do 10 and 15. A test
+/// that reads only that part passes on both versions.
+#[test]
+fn a_part_of_the_returned_local_is_not_credited() -> Result<(), String> {
+    let push = "pub fn cut(n: i32) -> Vec<i32> {\n    let mut out = vec![1];\n    if COND {\n        out.push(n);\n    }\n    out\n}\n";
+    let text = "pub fn cut(n: i32) -> String {\n    let mut out = String::from(\"ab\");\n    if COND {\n        out.push_str(\"cd\");\n    }\n    out\n}\n";
+    let add = "pub fn cut(n: i32) -> i32 {\n    let mut out = n * 2;\n    if COND {\n        out += 5;\n    }\n    out\n}\n";
+    let sign =
+        "pub fn cut(n: i32) -> i32 {\n    let out = if COND { 3 } else { -3 };\n    out\n}\n";
+    for (owner, body, exposed) in [
+        (push, "assert_eq!(app::cut(5).len(), 1);", true),
+        (push, "assert_eq!(app::cut(5).last(), Some(&1));", true),
+        (push, "assert_eq!(app::cut(5)[0], 1);", false),
+        (push, "assert_eq!(app::cut(5).is_empty(), false);", false),
+        (
+            push,
+            "let r = app::cut(5);\n    let want = r.clone();\n    assert_eq!(r, want);",
+            false,
+        ),
+        (text, "assert_eq!(app::cut(5), \"ab\");", true),
+        (text, "assert_eq!(&app::cut(5)[..2], \"ab\");", false),
+        (
+            text,
+            "assert_eq!(app::cut(5).starts_with(\"a\"), true);",
+            false,
+        ),
+        (add, "assert_eq!(app::cut(5) + 1, 11);", true),
+        (add, "assert_eq!(app::cut(5) / 10, 1);", false),
+        (add, "assert_eq!(app::cut(5).min(10), 10);", false),
+        (sign, "assert_eq!(app::cut(5), -3);", true),
+        (sign, "assert_eq!(app::cut(5).abs(), 3);", false),
+        // What a closure of the test makes of the result is not read.
+        (
+            add,
+            "let half = |x: i32| x / 10;\n    assert_eq!(half(app::cut(5)), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, "n >= 5", "n > 5", body)?;
+        assert_eq!(class == "exposed", exposed, "{body}: {class}");
+    }
+    Ok(())
+}

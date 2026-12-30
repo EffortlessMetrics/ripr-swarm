@@ -6,15 +6,21 @@
 //! comparison picks another branch, and both branches have two elements. To
 //! see that, both returned values have to be read, so the body is run on the
 //! call's arguments: `let NAME = EXPR;` statements, `if` statements that
-//! return, and a tail whose taken branch is a value the evaluation reads.
-//! Any other statement, and any name the body does not bind, leaves the
-//! owner's value unread.
+//! return, writes to a local (`out = 2;`, `out += 5;`, `out.push(n);`), and a
+//! tail whose taken branch is a value the evaluation reads. Any other
+//! statement, and any name the body does not bind, leaves the owner's value
+//! unread.
 
+use super::binary_value;
 use super::{
     BTreeMap, Operand, Reading, Scalar, Scope, Version, integer, literal_value,
     parse_clean_source_file_memoized, parse_operand, shared_type,
 };
-use ra_ap_syntax::{AstNode, ast, ast::HasGenericArgs, ast::HasName};
+use ra_ap_syntax::{
+    AstNode, ast,
+    ast::{BinaryOp, HasArgList, HasGenericArgs, HasName},
+};
+use std::collections::BTreeSet;
 
 /// The owner on each version.
 pub(super) enum BodyOwner {
@@ -95,7 +101,7 @@ impl BodyOwner {
             }
             names.insert(name.clone(), declared.hold(argument)?);
         }
-        match run(reading, version, &body.block, names)? {
+        match run(reading, version, &body.block, &mut names)? {
             Exit::Returned(value) | Exit::Tail(value) => body.returned.hold(value),
             Exit::Through => None,
         }
@@ -124,6 +130,9 @@ impl Body {
                 let Some(ast::Pat::IdentPat(pattern)) = param.pat() else {
                     return None;
                 };
+                if pattern.mut_token().is_some() {
+                    return None;
+                }
                 let name = plain_binding(&pattern)?;
                 Some((name, Declared::read(&param.ty()?)))
             })
@@ -136,9 +145,9 @@ impl Body {
     }
 }
 
-/// The name an immutable plain pattern binds.
+/// The name a plain pattern binds, `mut` or not.
 fn plain_binding(pattern: &ast::IdentPat) -> Option<String> {
-    if pattern.ref_token().is_some() || pattern.mut_token().is_some() || pattern.pat().is_some() {
+    if pattern.ref_token().is_some() || pattern.pat().is_some() {
         return None;
     }
     Some(pattern.name()?.text().to_string())
@@ -221,12 +230,42 @@ impl Declared {
     }
 }
 
+/// Run a block inside the one that holds `outer`: what it writes to a local of
+/// that block stays, and what it binds itself does not.
+fn run_inside(
+    reading: &Reading<'_>,
+    version: Version,
+    block: &ast::BlockExpr,
+    outer: &mut BTreeMap<String, Operand>,
+) -> Option<Exit> {
+    let bound = block
+        .stmt_list()?
+        .statements()
+        .filter_map(|statement| match statement {
+            ast::Stmt::LetStmt(binding) => match binding.pat()? {
+                ast::Pat::IdentPat(pattern) => plain_binding(&pattern),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    // A write before the name is bound again would be lost here.
+    if bound.iter().any(|name| outer.contains_key(name)) {
+        return None;
+    }
+    let mut names = outer.clone();
+    let exit = run(reading, version, block, &mut names)?;
+    names.retain(|name, _| outer.contains_key(name));
+    *outer = names;
+    Some(exit)
+}
+
 /// Run a block on the values in `names`.
 fn run(
     reading: &Reading<'_>,
     version: Version,
     block: &ast::BlockExpr,
-    mut names: BTreeMap<String, Operand>,
+    names: &mut BTreeMap<String, Operand>,
 ) -> Option<Exit> {
     if block.modifier().is_some() {
         return None;
@@ -242,7 +281,7 @@ fn run(
                     return None;
                 }
                 let value =
-                    reading.eval(&binding.initializer()?, version, Scope::Owner(&names), 0)?;
+                    reading.eval(&binding.initializer()?, version, Scope::Owner(names), 0)?;
                 let value = match binding.ty() {
                     Some(ty) => Declared::read(&ty).hold(value)?,
                     None => value,
@@ -250,7 +289,7 @@ fn run(
                 names.insert(plain_binding(&pattern)?, value);
             }
             ast::Stmt::ExprStmt(statement) => {
-                match end(reading, version, &statement.expr()?, &names)? {
+                match end(reading, version, &statement.expr()?, names)? {
                     exit @ Exit::Returned(_) => return Some(exit),
                     Exit::Tail(_) | Exit::Through => {}
                 }
@@ -259,7 +298,7 @@ fn run(
         }
     }
     match statements.tail_expr() {
-        Some(tail) => end(reading, version, &tail, &names),
+        Some(tail) => end(reading, version, &tail, names),
         None => Some(Exit::Through),
     }
 }
@@ -269,28 +308,95 @@ fn end(
     reading: &Reading<'_>,
     version: Version,
     expr: &ast::Expr,
-    names: &BTreeMap<String, Operand>,
+    names: &mut BTreeMap<String, Operand>,
 ) -> Option<Exit> {
+    if let Some((name, value)) = written(reading, version, expr, names) {
+        names.insert(name, value?);
+        return Some(Exit::Through);
+    }
     let eval = |expr: &ast::Expr| reading.eval(expr, version, Scope::Owner(names), 0);
     match expr {
         ast::Expr::ReturnExpr(returned) => Some(Exit::Returned(eval(&returned.expr()?)?)),
-        ast::Expr::BlockExpr(block) => run(reading, version, block, names.clone()),
+        ast::Expr::BlockExpr(block) => run_inside(reading, version, block, names),
         ast::Expr::IfExpr(branch) => {
             let Operand::Bool(taken) = eval(&branch.condition()?)? else {
                 return None;
             };
             if taken {
-                return run(reading, version, &branch.then_branch()?, names.clone());
+                return run_inside(reading, version, &branch.then_branch()?, names);
             }
             match branch.else_branch() {
                 None => Some(Exit::Through),
-                Some(ast::ElseBranch::Block(block)) => run(reading, version, &block, names.clone()),
+                Some(ast::ElseBranch::Block(block)) => run_inside(reading, version, &block, names),
                 Some(ast::ElseBranch::IfExpr(nested)) => {
                     end(reading, version, &ast::Expr::IfExpr(nested), names)
                 }
             }
         }
         other => eval(other).map(Exit::Tail),
+    }
+}
+
+/// The local that the statement `expr` writes, with its value afterwards:
+/// `out = 2`, `out += 5`, `out.push(n)`, `out.push_str("b")`. The inner `None`
+/// when that value is not read; the outer when `expr` is no such write.
+fn written(
+    reading: &Reading<'_>,
+    version: Version,
+    expr: &ast::Expr,
+    names: &BTreeMap<String, Operand>,
+) -> Option<(String, Option<Operand>)> {
+    let eval = |expr: Option<ast::Expr>| reading.eval(&expr?, version, Scope::Owner(names), 0);
+    let local = |expr: Option<ast::Expr>| {
+        let ast::Expr::PathExpr(path) = expr? else {
+            return None;
+        };
+        let name = path.path()?.as_single_name_ref()?.text().to_string();
+        let held = names.get(&name)?.clone();
+        Some((name, held))
+    };
+    match expr {
+        ast::Expr::BinExpr(assignment) => {
+            let BinaryOp::Assignment { op } = assignment.op_kind()? else {
+                return None;
+            };
+            let (name, held) = local(assignment.lhs())?;
+            let value = eval(assignment.rhs()).and_then(|value| match (op, held, value) {
+                (None, Operand::Int { ty, .. }, Operand::Int { value, ty: given }) => {
+                    integer(value, shared_type(ty, given)?)
+                }
+                (None, _, value) => Some(value),
+                (Some(ast::ArithOp::Add), Operand::Text(text), Operand::Text(more)) => {
+                    Some(Operand::Text(text + &more))
+                }
+                (Some(op), held, value) => binary_value(BinaryOp::ArithOp(op), held, value),
+            });
+            Some((name, value))
+        }
+        ast::Expr::MethodCallExpr(call) => {
+            let method = call.name_ref()?.text().to_string();
+            if !matches!(method.as_str(), "push" | "push_str") {
+                return None;
+            }
+            let (name, held) = local(call.receiver())?;
+            let mut arguments = call.arg_list()?.args();
+            let value = match (arguments.next(), arguments.next()) {
+                (Some(argument), None) => eval(Some(argument)),
+                _ => None,
+            };
+            let value = match (method.as_str(), held, value) {
+                ("push", Operand::Vector(mut values), Some(value)) => {
+                    values.push(value);
+                    Some(Operand::Vector(values))
+                }
+                (_, Operand::Text(text), Some(Operand::Text(more))) => {
+                    Some(Operand::Text(text + &more))
+                }
+                _ => None,
+            };
+            Some((name, value))
+        }
+        _ => None,
     }
 }
 

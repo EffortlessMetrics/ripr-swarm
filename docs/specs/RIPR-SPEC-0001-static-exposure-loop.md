@@ -320,6 +320,11 @@ the tail. `let out = if c { 2 } else { 1 }; out` reads alike. A branch that may
 leave the value as it was, such as the clamp `if n > 50 { out = 50; }`, is not
 read this way.
 
+A test can still read a part that both versions share: `f(5).len() > 0`, or
+`f(5).min(10)`. So where a call takes the changed input, the propagation is
+credited only when an assertion compares a value that is known to differ
+between the versions. Otherwise the finding stays `propagation_unknown`.
+
 ### Base-owner cfg gates (#15003, #14952)
 
 A claim that compares a changed function's old and new body reads the

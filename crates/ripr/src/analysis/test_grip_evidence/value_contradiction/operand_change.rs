@@ -102,6 +102,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         body_owner: None,
         test_body: test.body.as_str(),
         assertion: oracle_text.trim(),
+        row: None,
         initializers: RefCell::default(),
         helper_ignores_argument: files.helper_ignores_argument,
     };
@@ -144,15 +145,16 @@ pub(super) fn an_asserted_operand_shows_change(
     rebind_a_read_name: &dyn Fn(bool) -> bool,
 ) -> bool {
     let current = owner.body.as_str();
-    let versions = OwnerVersions::read(current, baseline);
-    let body_owner = match versions {
-        Some(_) => None,
-        None => BodyOwner::read(current, baseline),
+    let shows = |versions: Option<OwnerVersions>, body_owner: Option<BodyOwner>| {
+        let runs_body = body_owner.is_some();
+        (versions.is_some() || runs_body)
+            && Reading::of_one_owner(&owner.name, test, versions, body_owner)
+                .shows_change(test, call)
+            && !rebind_a_read_name(runs_body)
     };
-    if versions.is_none() && body_owner.is_none() || rebind_a_read_name(body_owner.is_some()) {
-        return false;
-    }
-    Reading::of_one_owner(&owner.name, test, versions, body_owner).shows_change(test, call)
+    // The fold reads no write to a local (`out += 5;`), which the body does.
+    shows(OwnerVersions::read(current, baseline), None)
+        || shows(None, BodyOwner::read(current, baseline))
 }
 
 /// [`an_asserted_operand_shows_change`] for a function `name` that is not
@@ -490,6 +492,8 @@ struct Reading<'a> {
     test_body: &'a str,
     /// The assertion's text, read where it occurs once in the body.
     assertion: &'a str,
+    /// The row of a constant table that a name bound by its loop stands for.
+    row: Option<usize>,
     /// Each local's initializer, read once.
     initializers: RefCell<BTreeMap<String, Option<String>>>,
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
@@ -510,6 +514,7 @@ impl<'a> Reading<'a> {
             body_owner,
             test_body: test.body.as_str(),
             assertion: "",
+            row: None,
             initializers: RefCell::default(),
             helper_ignores_argument: &|_| false,
         }
@@ -520,21 +525,43 @@ impl<'a> Reading<'a> {
     fn shows_change(mut self, test: &'a TestSummary, call: (&[String], bool)) -> bool {
         test.assertions.iter().any(|assertion| {
             self.assertion = assertion.text.trim();
-            self.initializers = RefCell::default();
-            let operands = deciding_operands(self.assertion);
-            let mut holding = operands
+            let rows = call
+                .0
                 .iter()
-                .filter(|operand| self.may_hold_call(operand, 0));
-            let (Some(operand), None) = (holding.next(), holding.next()) else {
-                return false;
-            };
-            parse_operand(operand).is_some_and(|operand| {
-                self.holds_call_with(&operand, call, 0)
-                    && self.on_both(&operand).is_some_and(|(new, old)| {
-                        new.is_evaluated() && old.is_evaluated() && !new.same(&old)
-                    })
+                .find_map(|argument| Some(self.column(argument)?.len()));
+            (0..rows.unwrap_or(1)).any(|row| {
+                self.row = rows.map(|_| row);
+                self.initializers = RefCell::default();
+                self.assertion_shows_change(call)
             })
         })
+    }
+
+    fn assertion_shows_change(&self, call: (&[String], bool)) -> bool {
+        let operands = deciding_operands(self.assertion);
+        let mut holding = operands
+            .iter()
+            .filter(|operand| self.may_hold_call(operand, 0));
+        let (Some(operand), None) = (holding.next(), holding.next()) else {
+            return false;
+        };
+        parse_operand(operand).is_some_and(|operand| {
+            self.holds_call_with(&operand, call, 0)
+                && self.on_both(&operand).is_some_and(|(new, old)| {
+                    new.is_evaluated() && old.is_evaluated() && !new.same(&old)
+                })
+        })
+    }
+
+    /// The cells of the constant table whose loop holds the assertion and
+    /// binds `name`.
+    fn column(&self, name: &str) -> Option<Vec<String>> {
+        let at = single_occurrence(self.test_body, self.assertion)?;
+        crate::analysis::syntax::constant_table_column_around(
+            self.test_body,
+            crate::analysis::syntax::dereferenced_identifier(name),
+            at,
+        )
     }
 
     fn call_tokens(&self, text: &str) -> usize {
@@ -571,7 +598,8 @@ impl<'a> Reading<'a> {
                 && test_has_one_immutable_let_before(self.test_body, name, at))
             .then(|| let_initializer_at(self.test_body, name, Some(at)))?
         };
-        let initializer = read();
+        let cell = || self.column(name)?.get(self.row?).cloned();
+        let initializer = read().or_else(cell);
         self.initializers
             .borrow_mut()
             .insert(name.to_string(), initializer.clone());

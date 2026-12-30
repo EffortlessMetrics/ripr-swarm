@@ -9,11 +9,22 @@
 //! list or string that the function builds. `if n > 50 { out = 50; }` is not
 //! read, since the value may be 50 already.
 
+use crate::analysis::facts::FunctionSummary;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
+use crate::domain::Probe;
 use ra_ap_syntax::{
     AstNode, SyntaxNode, ast,
     ast::{ArithOp, BinaryOp, HasArgList, HasName},
 };
+
+/// Whether the changed condition of `probe` decides a branch that always
+/// changes the local which `owner` returns.
+pub(in crate::analysis) fn changes_the_returned_local(
+    owner: &FunctionSummary,
+    probe: &Probe,
+) -> bool {
+    local_changed_under(&owner.body, &probe.expression).is_some()
+}
 
 /// The returned local that the branch under `condition` changes in `function`.
 pub(super) fn local_changed_under(function: &str, condition: &str) -> Option<String> {
