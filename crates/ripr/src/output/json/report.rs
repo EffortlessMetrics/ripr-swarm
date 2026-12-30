@@ -150,8 +150,8 @@ impl FindingsBoundInfo {
         format!(
             "rendered {} of {} findings within the findings-array byte budget ({setting}); \
              kept the highest-priority findings (candidate-current first, then \
-             reachable_unrevealed, weakly_exposed, no_static_path, the unknown classes, \
-             exposed last, then a recommended next step) in sort order; {}",
+             no_static_path without a named limit, reachable_unrevealed, weakly_exposed, \
+             other no_static_path, the unknown classes, exposed last, then a recommended next step) in sort order; {}",
             self.rendered, self.total, self.omitted
         )
     }
