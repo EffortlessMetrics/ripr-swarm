@@ -138,6 +138,7 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
 /// apart and still miss a wrong operator ([`no_limit_to_check`]).
 pub(in crate::analysis) fn related_test_notices(
     context: &ProbeContext<'_>,
+    syntax: &OwnerPinSyntax,
 ) -> Option<crate::analysis::test_grip_evidence::Noticed> {
     let owner = context.owner_fn?;
     let old_line = context.owner_sole_change.as_deref()?;
@@ -169,17 +170,58 @@ pub(in crate::analysis) fn related_test_notices(
         crate::analysis::test_grip_evidence::a_test_notices_the_change(
             probe_change(context, Some(&old_owner), true),
             question,
-            |test| {
+            |test, assertion| {
                 context.related_tests.iter().any(|(related, reason)| {
                     related.name == test.name
                         && related.file == test.file
+                        && related.assertions.contains(assertion)
                         && matches!(
                             reason,
                             RelationReason::DirectOwnerCall | RelationReason::HelperOwnerCall
                         )
+                        && syntax.admits_tier_return_assertion(related, assertion, context.index)
+                        && !another_owner_may_run(owner, related, context.index, syntax)
                 })
             },
         )
+    })
+}
+
+/// Whether the test's call may run another function under the owner's name:
+/// a twin for another platform, the same method of the same type in another
+/// file, or a free function the test does not tell apart by its path.
+fn another_owner_may_run(
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    use crate::analysis::facts::FunctionImplContext;
+    let is_conditional = |attributes: &[String]| {
+        attributes
+            .iter()
+            .any(|attribute| attribute.contains("cfg") || attribute.contains("::"))
+    };
+    if is_conditional(&owner.attrs) || is_conditional(&owner.impl_attrs) {
+        return true;
+    }
+    index.functions().iter().any(|other| {
+        other.name == owner.name
+            && (&other.file, other.start_line) != (&owner.file, owner.start_line)
+            && match (&owner.impl_context, &other.impl_context) {
+                (
+                    FunctionImplContext::Impl { self_type },
+                    FunctionImplContext::Impl { self_type: rival },
+                ) => self_type == rival,
+                (FunctionImplContext::Impl { .. }, FunctionImplContext::Free) => false,
+                (FunctionImplContext::Free, FunctionImplContext::Impl { .. }) => false,
+                (FunctionImplContext::Free, FunctionImplContext::Free) => {
+                    !crate::analysis::classify::targeted_free_call_reaches_owner(
+                        test, owner, None, index, syntax,
+                    )
+                }
+                _ => true,
+            }
     })
 }
 

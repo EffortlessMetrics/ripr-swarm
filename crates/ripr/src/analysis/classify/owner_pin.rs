@@ -1431,7 +1431,7 @@ impl OwnerPinSyntax {
 
     /// The execution and macro-binding admission for a plain returned-value
     /// equality. A caller must separately establish the value-flow relation.
-    pub(super) fn admits_tier_return_assertion(
+    pub(in crate::analysis) fn admits_tier_return_assertion(
         &self,
         test: &TestSummary,
         assertion: &OracleFact,

@@ -1265,17 +1265,19 @@ fn classify_with_owner(
             | ExposureClass::PropagationUnknown
             | ExposureClass::ReachableUnrevealed
             | ExposureClass::StaticUnknown
-    ) && !context.change_unseen
+    ) && workspace_complete
+        && !context.change_unseen
         && !context.tests_agree
         && let Some(owner) = owner_fn
-        && let Some(noticed) = related_test_notices(&context).filter(|noticed| {
-            evidence.can_cite_row(
-                &noticed.test,
-                &noticed.file,
-                noticed.line,
-                &noticed.assertion,
-            )
-        }) {
+        && let Some(noticed) = related_test_notices(&context, candidate_index.owner_pin_syntax())
+            .filter(|noticed| {
+                evidence.can_cite_row(
+                    &noticed.test,
+                    &noticed.file,
+                    noticed.line,
+                    &noticed.assertion,
+                )
+            }) {
         evidence.apply_noticed_change(&owner.name, &noticed)
     } else {
         class

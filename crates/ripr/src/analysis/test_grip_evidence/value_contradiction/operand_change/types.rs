@@ -286,6 +286,57 @@ impl Types {
             .unwrap_or(false)
     }
 
+    /// `value` with each type under its plain name, when `==` tells it from
+    /// every other value: no constant that stands for a value it does not
+    /// spell, and no type whose `==` is written by hand. `None` otherwise.
+    pub(super) fn settled(&self, value: &Operand) -> Option<Operand> {
+        let all = |held: &[Operand]| -> Option<Vec<Operand>> {
+            held.iter().map(|value| self.settled(value)).collect()
+        };
+        let held = |value: &Operand| Some(Box::new(self.settled(value)?));
+        Some(match value {
+            Operand::Int { .. } | Operand::Bool(_) | Operand::Text(_) => value.clone(),
+            Operand::Float(number) if !number.is_rough() => value.clone(),
+            Operand::Empty(_) | Operand::Maybe(None) => Operand::Maybe(None),
+            Operand::Maybe(Some(value)) => Operand::Maybe(Some(held(value)?)),
+            Operand::Outcome(Ok(value)) => Operand::Outcome(Ok(held(value)?)),
+            Operand::Outcome(Err(value)) => Operand::Outcome(Err(held(value)?)),
+            Operand::List(values) => Operand::List(all(values)?),
+            Operand::Vector(values) => Operand::Vector(all(values)?),
+            Operand::Record(path, fields) => {
+                let fields = fields
+                    .iter()
+                    .map(|(name, value)| Some((name.clone(), self.settled(value)?)))
+                    .collect::<Option<_>>()?;
+                Operand::Record(self.plain_name(path)?, fields)
+            }
+            Operand::Path(path) => Operand::Path(self.plain_name(path)?),
+            Operand::Keyed(entries)
+                if entries
+                    .operands()
+                    .all(|value| self.settled(value).as_ref() == Some(value)) =>
+            {
+                value.clone()
+            }
+            _ => return None,
+        })
+    }
+
+    /// `State::Idle` or `Point` for a path to it, when its type derives `==`.
+    fn plain_name(&self, path: &str) -> Option<String> {
+        if let Some(("Ordering", name @ ("Less" | "Equal" | "Greater"))) = variant_path(path)
+            && self.shape("Ordering").is_none()
+            && !self.source.contains("enum Ordering")
+        {
+            return Some(format!("Ordering::{name}"));
+        }
+        let shape = self.of_value(path).filter(|shape| shape.has_equality)?;
+        Some(match variant_path(path) {
+            Some((_, name)) if shape.variant(name).is_some() => format!("{}::{name}", shape.name),
+            _ => shape.name.clone(),
+        })
+    }
+
     /// What `Kind::High as i32` starts from.
     pub(super) fn number(&self, path: &str) -> Option<i128> {
         let (of, name) = variant_path(path)?;

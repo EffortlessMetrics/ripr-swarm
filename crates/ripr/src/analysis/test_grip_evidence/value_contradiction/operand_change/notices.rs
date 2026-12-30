@@ -11,7 +11,7 @@ use super::{
     Operand, Reading, ast, baseline_text, compared_operands, names_a_cfg,
     parse_clean_source_file_memoized, parse_operand, single_occurrence,
 };
-use crate::analysis::facts::TestFact as TestSummary;
+use crate::analysis::facts::{OracleFact, TestFact as TestSummary};
 use ra_ap_syntax::{AstNode, SyntaxKind, ast::HasModuleItem};
 
 /// A test and the assertion in it that notices a change.
@@ -29,7 +29,7 @@ pub(in crate::analysis) struct Noticed {
 pub(in crate::analysis) fn a_test_notices_the_change(
     change: Option<(&str, &str)>,
     related: &RelatedTests<'_>,
-    is_one: impl Fn(&TestSummary) -> bool,
+    is_one: impl Fn(&TestSummary, &OracleFact) -> bool,
 ) -> Option<Noticed> {
     let baseline = baseline_text(related.owner.body.as_str(), change, related.files.old_owner)?;
     let both = related.versions(&baseline)?;
@@ -45,7 +45,7 @@ pub(in crate::analysis) fn a_test_notices_the_change(
                 || asserts_a_truth(&assertion.text);
             if is_plain
                 && seen.apart
-                && is_one(test)
+                && is_one(test, assertion)
                 && !test.attrs.iter().any(|attribute| {
                     ["should_panic", "ignore", "cfg"]
                         .iter()
@@ -106,10 +106,10 @@ impl Reading<'_> {
                 })
                 .collect()
         })?;
-        let settled = |value: &Operand| value.is_read() && !value.is_rough();
-        if !values.iter().all(|(new, old)| settled(new) && settled(old)) {
-            return None;
-        }
+        let values = values
+            .iter()
+            .map(|(new, old)| Some((self.types().settled(new)?, self.types().settled(old)?)))
+            .collect::<Option<Vec<_>>>()?;
         let (now, before) = match values.as_slice() {
             [left, right] if left.0.same(&left.1) || right.0.same(&right.1) => {
                 (left.0.same(&right.0), left.1.same(&right.1))
