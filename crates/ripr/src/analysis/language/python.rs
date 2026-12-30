@@ -2601,11 +2601,8 @@ impl PythonAdapter {
         let pytest_import_unshadowed = import_path_admission.admitted()
             && import_identity::external_module_unshadowed(
                 &options.root,
-                import_identity::ImportShadowRoots {
-                    probe: &mut compiled_package_shadow_probe.borrow_mut(),
-                    import_roots: &import_roots,
-                    extension_names: extension_names.as_ref(),
-                },
+                &import_roots,
+                extension_names.as_ref(),
                 Path::new("pytest.py"),
             );
         let import_shadow_for = |file: &Path| {
@@ -2816,7 +2813,7 @@ impl PythonAdapter {
             && ["runpy.py", "io.py", "contextlib.py", "unittest.py"]
                 .iter()
                 .all(|module| {
-                    import_identity::external_module_unshadowed(
+                    import_identity::external_module_unshadowed_with(
                         &options.root,
                         import_identity::ImportShadowRoots {
                             probe: &mut compiled_package_shadow_probe.borrow_mut(),

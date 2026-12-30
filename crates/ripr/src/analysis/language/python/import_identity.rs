@@ -245,6 +245,23 @@ pub(super) fn module_import_unshadowed(
 /// the external module, including sources excluded from the workspace facts.
 pub(super) fn external_module_unshadowed(
     root: &Path,
+    import_roots: &BTreeSet<&Path>,
+    extension_names: Option<&BTreeSet<String>>,
+    module: &Path,
+) -> bool {
+    let mut probe = module_value::CompiledPackageShadowProbe::default();
+    let shadow_roots = ImportShadowRoots {
+        probe: &mut probe,
+        import_roots,
+        extension_names,
+    };
+    external_module_unshadowed_with(root, shadow_roots, module)
+}
+
+/// [`external_module_unshadowed`] with the run's own probe, for a caller that
+/// asks about several modules.
+pub(super) fn external_module_unshadowed_with(
+    root: &Path,
     shadow_roots: ImportShadowRoots<'_, '_>,
     module: &Path,
 ) -> bool {
