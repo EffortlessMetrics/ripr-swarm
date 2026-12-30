@@ -11872,6 +11872,17 @@ pub(crate) fn strongest_family_matching_oracle(
                     };
                     (kind, OracleStrength::Weak)
                 }
+                // #22675: `app.close()` rejecting says nothing about an error
+                // in `app.setLimit`, which this test never names.
+                _ if matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
+                    && !error_facts.handed_out.is_empty()
+                    && !super::enclosing_member::names_all(
+                        candidate.test,
+                        &error_facts.handed_out,
+                    ) =>
+                {
+                    (OracleKind::BroadError, OracleStrength::Weak)
+                }
                 // #18988: the edited predicate can be on a different line
                 // from the throw. A verified boundary call pins whether
                 // that class is thrown, even when no payload was edited.
@@ -13477,6 +13488,18 @@ fn classify_resolved_owner_once(
             .as_ref()
             .map(|_| owner.source_start_line()),
     );
+    let checks_an_error = related_candidates.iter().any(|candidate| {
+        candidate
+            .test
+            .assertions
+            .iter()
+            .any(|assertion| assertion.oracle_kind == OracleKind::ExactErrorVariant)
+    });
+    let mut error_facts = error_facts;
+    if checks_an_error {
+        error_facts.handed_out =
+            super::enclosing_member::handed_out_functions(owner, line, workspace_root);
+    }
     // #20319: only a `rejects.toMatchObject` payload asks which properties of
     // the thrown error the edit moves.
     let matches_rejected_object = context.single_line_replacement

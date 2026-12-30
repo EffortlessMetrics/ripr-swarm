@@ -1333,6 +1333,15 @@ uses is an import or a built-in global: a helper declared in the test or its
 file (`const run = () => parse('')`) may still run the owner (amended
 2026-12-22, #19535).
 
+An exact error check also reads `broad_error` / weak when the changed line is
+in a function that the owner only hands out (`return { setLimit, close }`) and
+the test names that function nowhere (#22675). An app object can hand out many
+functions, and a test of an error in `app.close()` saw nothing of one in
+`app.setLimit`. The rule needs one declaration of the name, `function` or
+`const`, and no other use in the owner than as a property of the same name. A
+function the owner also calls, passes on or lists under another name can run
+unnamed and keeps the reading above.
+
 **Rule 9. Self-comparing matchers are not exact.** A `toBe`, `toEqual`
 or `toStrictEqual` whose `expect` argument and matcher argument are the
 same token sequence, ignoring whitespace outside string literals
@@ -4414,6 +4423,12 @@ so only module-level `arguments` (and arrows there) refuses; a file that names
 `arguments.callee.caller.arguments` walks back to the wrapper. `module.exports`
 passed whole as a call argument (`populate(module.exports, codes)`) hands the
 callee the exported value, which it can decorate but not replace.
+A body that declares the exported name itself holds another variable, so no
+write there reaches the export (#22675): fastify's `function fastify (options)
+{ const fastify = { ... } }` stays the whole export. This covers a parameter, a
+declaration directly in a function body, and a `let`, `const` or class directly
+in a block. A `var` or a function in a block also binds outside it, and every
+other form keeps the refusal.
 The gate must hold on two masks, the regex-aware one and a division-only one,
 so a `/` the regex heuristic misreads (`t! / 2`, `a = {} / 2`) cannot hide a
 write. A named import or member of a function export (`const { triple } =

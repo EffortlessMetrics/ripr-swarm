@@ -3,6 +3,7 @@
 mod assigned_names;
 mod default_object;
 mod gate_exempt;
+mod inner_names;
 
 use super::*;
 use oxc_ast::ast::{
@@ -1119,6 +1120,11 @@ fn mark_commonjs_default_binding(
     let Some(name) = declared else {
         return;
     };
+    // In a body that declares the name itself, the name is another variable:
+    // no write there reaches the export (#22675).
+    let inner = inner_names::inner_name_ranges(program, name);
+    let code = super::tests_extract::blank_ranges(&code, &inner);
+    let division_code = super::tests_extract::blank_ranges(&division_code, &inner);
     // Annex B: a block-level `function name` re-binds the top-level function.
     let spellings = |text: &str| {
         super::tests_extract::function_declaration_names(text)

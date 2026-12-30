@@ -553,6 +553,9 @@ pub(crate) struct ErrorChangeFacts {
     /// The properties of the thrown error the edit can move; `None` when
     /// ripr does not follow them (#20319).
     moved_error_keys: Option<match_object_keys::MovedErrorKeys>,
+    /// Functions around the changed line that the owner only hands out. An
+    /// error in one is seen only by a test that names it (#22675).
+    pub(crate) handed_out: Vec<String>,
 }
 
 impl ErrorChangeFacts {
@@ -678,6 +681,7 @@ impl ErrorChangeFacts {
             }),
             other_throw_sites: None,
             moved_error_keys: None,
+            handed_out: Vec::new(),
         }
     }
 

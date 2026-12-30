@@ -16,6 +16,10 @@
 //! and moves the tests that call the nearest one ahead of equally related,
 //! equally strong tests. It only breaks ties: no test is added, dropped or
 //! given a different oracle.
+//!
+//! [`handed_out_functions`] finds the ones among those functions that only a
+//! caller outside the owner can run. An error check in a test that never names
+//! such a function saw another error (#22675).
 
 use super::classifier::owner_source_lines;
 use super::related_tests::{candidate_rank, is_javascript_identifier_char};
@@ -51,6 +55,98 @@ pub(super) fn callers_first<'a>(
         return Some(ranked.into_iter().map(|(candidate, _)| candidate).collect());
     }
     None
+}
+
+/// The functions around the changed line that the owner declares and only
+/// hands out: every use of the name in the owner lists it as a property of the
+/// same name (`{ setLimit }`, `setLimit: setLimit`, `app.setLimit = setLimit`).
+/// A name the owner also calls, passes on or lists under another name is left
+/// out, because it can run without a test naming it.
+pub(super) fn handed_out_functions(
+    owner: &TypeScriptOwner,
+    line: usize,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let mut names = enclosing_function_names(owner, line, workspace_root);
+    if names.is_empty() {
+        return names;
+    }
+    let Some(lines) = owner_source_lines(owner, workspace_root) else {
+        return Vec::new();
+    };
+    let code = mask_comments_and_strings_text(&lines.join("\n"));
+    names.retain(|name| only_handed_out(&code, name));
+    names
+}
+
+/// Whether the test's text holds every name, in code or in a string
+/// (`app['setLimit']`).
+pub(super) fn names_all(test: &TypeScriptTest, names: &[String]) -> bool {
+    let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
+    names
+        .iter()
+        .all(|name| body.contains(name.as_str()) || test.body_text.contains(name.as_str()))
+}
+
+fn only_handed_out(code: &str, name: &str) -> bool {
+    let mut declared = 0usize;
+    let mut listed = 0usize;
+    for (at, _) in code.match_indices(name) {
+        let (before, after) = (&code[..at], &code[at + name.len()..]);
+        if before.ends_with(is_javascript_identifier_char)
+            || after.starts_with(is_javascript_identifier_char)
+        {
+            continue;
+        }
+        let (before, after) = (before.trim_end(), after.trim_start());
+        let word = split_word(before.trim_end_matches('*')).1;
+        let own_key = before.strip_suffix(':').is_some_and(|key| {
+            let (ahead, key) = split_word(key);
+            key == name && in_braces(ahead)
+        });
+        let own_member = before.strip_suffix('=').is_some_and(|target| {
+            let (ahead, member) = split_word(target);
+            member == name && ahead.trim_end().ends_with('.')
+        });
+        if matches!(word, "function" | "const") {
+            declared += 1;
+        } else if own_key
+            || own_member
+            || (after.starts_with([',', '}']) && in_braces(before) && !before.ends_with("={"))
+        {
+            listed += 1;
+        } else if !(after.starts_with(':') && in_braces(before)
+            || before.ends_with('.') && is_plain_assignment(after))
+        {
+            return false;
+        }
+    }
+    declared == 1 && listed > 0
+}
+
+/// `= value`, not `==` or `=>`.
+fn is_plain_assignment(after: &str) -> bool {
+    after
+        .strip_prefix('=')
+        .is_some_and(|rest| !rest.starts_with(['=', '>']))
+}
+
+/// Whether `before` ends where a property of an open `{` can start.
+fn in_braces(before: &str) -> bool {
+    let before = before.trim_end();
+    if !before.ends_with(['{', ',']) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for ch in before.chars().rev() {
+        match ch {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' if depth == 0 => return ch == '{',
+            '(' | '[' | '{' => depth -= 1,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether the test's code calls `name`, on any receiver or bare.

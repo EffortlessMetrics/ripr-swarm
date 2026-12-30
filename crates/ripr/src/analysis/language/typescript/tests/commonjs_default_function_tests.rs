@@ -685,3 +685,131 @@ fn wrapper_arguments_and_other_module_reads_still_refuse() -> Result<(), String>
     }
     Ok(())
 }
+
+/// A name that a body declares itself is another variable (#22675): fastify's
+/// `function fastify (options) { const fastify = { ... } }` is still the whole
+/// export.
+#[test]
+fn an_inner_variable_with_the_name_keeps_the_whole_export() -> Result<(), String> {
+    for (label, inner) in [
+        (
+            "const",
+            "function other() {\n  const triple = {};\n  return triple;\n}",
+        ),
+        (
+            "let",
+            "function other() {\n  let triple = 1;\n  triple += 2;\n  return triple;\n}",
+        ),
+        (
+            "var",
+            "const other = () => {\n  var triple;\n  triple = 1;\n};",
+        ),
+        (
+            "function",
+            "function other() {\n  function triple() {}\n  return triple;\n}",
+        ),
+        (
+            "parameter",
+            "function other(triple) {\n  triple = triple || 1;\n}",
+        ),
+        ("rest", "const other = (...triple) => { triple = []; };"),
+        ("pattern", "function other({ triple }) {\n  triple = 1;\n}"),
+        ("block", "if (typeof window) {\n  const triple = 1;\n}"),
+        (
+            "method",
+            "const other = { run() {\n  const triple = 1;\n} };",
+        ),
+    ] {
+        let source = format!("{DECLARED}\n{inner}\n");
+        assert_eq!(
+            marks(&source).into_iter().find(|mark| mark.0 == "triple"),
+            Some(("triple".to_string(), true, true)),
+            "{label}"
+        );
+    }
+    let inside = DECLARED.replace("  // triple", "  const triple = 3;");
+    assert_ne!(
+        inside, DECLARED,
+        "premise: the inner constant is in the source"
+    );
+    assert_eq!(
+        class_for("cjs-inner-name", &inside, &test_with("k", "k(2)"))?,
+        class_for("cjs-inner-none", DECLARED, &test_with("k", "k(2)"))?,
+    );
+    Ok(())
+}
+
+/// A write that can reach the export still refuses the file.
+#[test]
+fn a_write_outside_the_inner_variable_keeps_the_refusal() {
+    for (label, write) in [
+        ("plain", "function other() {\n  triple = 1;\n}"),
+        (
+            "beside",
+            "function other() {\n  const triple = 1;\n}\nfunction next() {\n  triple = 1;\n}",
+        ),
+        (
+            "after the block",
+            "function other() {\n  if (next) {\n    const triple = 1;\n  }\n  triple = 2;\n}",
+        ),
+        (
+            "after an arrow",
+            "const other = triple => triple.value\ntriple = 1",
+        ),
+        (
+            "after an arrow body",
+            "const other = () => { const triple = 1 }\ntriple = 1",
+        ),
+        (
+            "parameter default",
+            "function other(a = (triple = 1)) {\n  const triple = 2;\n}",
+        ),
+        (
+            "var in a block",
+            "if (typeof window) {\n  var triple = 1;\n}",
+        ),
+        (
+            "function in a block",
+            "if (typeof window) {\n  function triple() {}\n}",
+        ),
+        (
+            "inside the function",
+            "function other() {\n  const next = () => {\n    triple = 1;\n  };\n}",
+        ),
+    ] {
+        let source = format!("{DECLARED}\n{write}\n");
+        assert_eq!(
+            marks(&source).into_iter().find(|mark| mark.0 == "triple"),
+            Some(("triple".to_string(), false, false)),
+            "{label}"
+        );
+    }
+}
+
+/// #22675: an app object hands out many functions. A check of another
+/// function's error is no check of this one.
+#[test]
+fn an_error_of_another_handed_out_function_earns_no_credit() -> Result<(), String> {
+    let owner = "function build() {\n  function setLimit(value) {\n    throw new ERR_LIMIT('limit', typeof value);\n  }\n  async function close() {}\n  return { setLimit, close };\n}\n\nmodule.exports = build;\n";
+    let class = |label: &str, call: &str| {
+        class_for_changed(
+            label,
+            owner,
+            3,
+            "    throw new ERR_LIMIT('limit', typeof value);",
+            &format!(
+                "const assert = require('node:assert');\nconst Build = require('../src/k.js');\n\ntest('t', async () => {{\n  const app = Build();\n  await assert.rejects({call}, {{ message: 'must be a number' }});\n}});\n"
+            ),
+        )
+    };
+    assert_eq!(
+        class("cjs-named-inner", "async () => app.setLimit('x')")?,
+        ExposureClass::Exposed,
+        "premise: a test that calls the function keeps its credit"
+    );
+    assert_eq!(
+        class("cjs-other-inner", "app.close()")?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}

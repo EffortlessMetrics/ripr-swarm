@@ -1,6 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 
-use super::function_names_at;
+use super::{function_names_at, only_handed_out};
 
 #[test]
 fn the_changed_line_is_named_by_the_functions_that_hold_it() {
@@ -45,5 +45,37 @@ fn the_changed_line_is_named_by_the_functions_that_hold_it() {
     ];
     for (text, expected) in cases {
         assert_eq!(function_names_at(text), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_function_the_owner_only_hands_out_needs_a_test_that_names_it() {
+    for code in [
+        "function f() { const app = { size, add }; return app; function add(a) { go(a) } }",
+        "function f() { function add() {} return { add } }",
+        "function f() { async function add() {} return { size: size, add: add, } }",
+        "function f() { function* add() {} return { add } }",
+        "function f(app) { function add() {} app.add = add }",
+        "function f() { const add = (a) => { go(a) }; return { add, addAll: 1 } }",
+    ] {
+        assert!(only_handed_out(code, "add"), "{code}");
+    }
+    for code in [
+        // Called, passed on, renamed, or used some other way in the owner.
+        "function f() { function add() {} add(); return { add } }",
+        "function f() { const app = { add }; app.add(1); function add() {} return app }",
+        "function f() { function add() {} return { put: add, add } }",
+        "function f() { function add() {} on(size, add, 1); return { add } }",
+        "function f() { function add() {} return [size, add, 1] }",
+        "function f() { function add() {} return add }",
+        "function f() { function add() {} return <a run={add} /> }",
+        "function f() { function add() {} return { add } && add == 1 }",
+        // Never handed out, or declared twice.
+        "function f() { function add() {} }",
+        "function f() { function add() {} { function add() {} } return { add } }",
+        // Another name.
+        "function f() { function addAll() {} return { addAll } }",
+    ] {
+        assert!(!only_handed_out(code, "add"), "{code}");
     }
 }
