@@ -564,9 +564,9 @@ pub(crate) fn python_src_layout_needs_install(root: &Path) -> bool {
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{
-        TsPackageConfidence, WorkspaceVitest, file_has_direct_vitest,
-        file_has_node_test_registration, file_names_node_test, is_test_file,
-        resolve_package_discovery, verify_command_for_test_file,
+        PnpmRootVitest, TestRunnerImport, TsPackageConfidence, WorkspaceVitest,
+        file_has_direct_vitest, file_has_node_test_registration, file_names_node_test,
+        is_test_file, resolve_package_discovery, verify_command_for_test_file,
     };
 
     let files = workspace_preview_language_files(root)
@@ -594,6 +594,7 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
     let mut package_manager_missing = 0usize;
     let mut discovery_cache = HashMap::new();
     let workspace_vitest = WorkspaceVitest::discover(root);
+    let pnpm_root_vitest = PnpmRootVitest::discover(root);
 
     for file in &files {
         let file_is_test = is_test_file(file);
@@ -619,6 +620,14 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
                         file_has_direct_vitest(root, &root.join(file))
                     })
                 });
+        let workspace_route = workspace_route.or_else(|| {
+            pnpm_root_vitest
+                .as_ref()
+                .filter(|_| file_is_test)?
+                .route(discovery, file, root, || {
+                    TestRunnerImport::of_file(root, &root.join(file))
+                })
+        });
         let discovery = workspace_route.unwrap_or(discovery);
         best_confidence = max_ts_package_confidence(best_confidence, discovery.confidence);
         if file_is_test {
