@@ -30,13 +30,51 @@ fn unchanged(canonical: &str, seam_id: &str, expression: &str, line: u64) -> Gat
     candidate_from_guidance_item("summary_only", &card, false)
 }
 
-fn entry(canonical: Option<&str>, seam_id: Option<&str>, fallback: Option<&str>) -> Value {
-    json!({"identity": {
-        "canonical_gap_id": canonical,
+fn entry(
+    canonical: Option<&str>,
+    seam_id: Option<&str>,
+    fallback: Option<&str>,
+) -> Value {
+    entry_at(canonical, seam_id, fallback, None, None)
+}
+
+fn entry_at(
+    canonical: Option<&str>,
+    seam_id: Option<&str>,
+    fallback: Option<&str>,
+    path: Option<&str>,
+    owner: Option<&str>,
+) -> Value {
+    json!({
+        "identity": {
+            "canonical_gap_id": canonical,
+            "seam_id": seam_id,
+            "source_id": seam_id.map(|seam_id| format!("ripr-review-{seam_id}")),
+            "fallback": fallback,
+        },
+        "path": path,
+        "review": {"owner": owner},
+    })
+}
+
+fn rust_card(
+    file: &str,
+    owner: &str,
+    canonical: Option<&str>,
+    seam_id: &str,
+    expression: &str,
+    line: u64,
+) -> Value {
+    json!({
+        "id": format!("ripr-review-{seam_id}"),
         "seam_id": seam_id,
-        "source_id": seam_id.map(|seam_id| format!("ripr-review-{seam_id}")),
-        "fallback": fallback,
-    }})
+        "canonical_gap_id": canonical,
+        "kind": "predicate_boundary",
+        "owner": owner,
+        "grip_class": "weakly_gripped",
+        "seam": {"file": file, "line": line, "expression": expression},
+        "placement": {"path": file, "line": line},
+    })
 }
 
 fn matches(candidates: &[GateCandidate], entries: &[Value]) -> Vec<BaselineMatch> {
@@ -210,4 +248,95 @@ fn a_card_for_another_language_has_no_check_gap_id() {
     python["seam"]["file"] = json!("src/lib.py");
     let python = candidate_from_guidance_item("comments", &python, false);
     assert_eq!(python.check_gap_id, None);
+}
+
+#[test]
+fn a_moved_rust_check_gap_keeps_its_baseline_entry_without_rehashing_canonical_ids() {
+    // #20369: canonical ids still carry the file-qualified owner; relocation
+    // joins on the file-agnostic `gap:rust:` key only after the owner leaves
+    // the recorded path.
+    use crate::analysis::language::rust_gap_id_for_seam_shape;
+    use crate::analysis::seams::SeamKind;
+
+    const EXPRESSION: &str = "distance > 10";
+    let old_check = rust_gap_id_for_seam_shape(
+        "src/lib.rs",
+        "src/lib.rs::clip_distance",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .expect("rust gap id");
+    let new_check = rust_gap_id_for_seam_shape(
+        "src/metrics.rs",
+        "src/metrics.rs::clip_distance",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .expect("rust gap id");
+    assert_ne!(old_check, new_check);
+
+    let baseline = [entry_at(
+        Some(old_check.as_str()),
+        None,
+        Some("src/lib.rs:5:weakly_exposed"),
+        Some("src/lib.rs"),
+        Some("src/lib.rs::clip_distance"),
+    )];
+    let moved = candidate_from_guidance_item(
+        "comments",
+        &rust_card(
+            "src/metrics.rs",
+            "src/metrics.rs::clip_distance",
+            Some("gap:new-hash"),
+            "seam-moved",
+            EXPRESSION,
+            9,
+        ),
+        false,
+    );
+    assert_eq!(moved.check_gap_id.as_deref(), Some(new_check.as_str()));
+    assert_eq!(matches(&[moved], &baseline), [BaselineMatch::Identity]);
+}
+
+#[test]
+fn a_second_rust_gap_with_the_same_short_owner_blocks_while_the_first_remains() {
+    use crate::analysis::language::rust_gap_id_for_seam_shape;
+    use crate::analysis::seams::SeamKind;
+
+    const EXPRESSION: &str = "amount == threshold";
+    let check_a = rust_gap_id_for_seam_shape(
+        "src/a.rs",
+        "src/a.rs::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .expect("rust gap id");
+    let check_b = rust_gap_id_for_seam_shape(
+        "src/b.rs",
+        "src/b.rs::fee",
+        SeamKind::PredicateBoundary,
+        EXPRESSION,
+    )
+    .expect("rust gap id");
+
+    let baseline = [entry_at(
+        Some(check_a.as_str()),
+        None,
+        Some("src/a.rs:3:weakly_exposed"),
+        Some("src/a.rs"),
+        Some("src/a.rs::fee"),
+    )];
+    let at_a = candidate_from_guidance_item(
+        "comments",
+        &rust_card("src/a.rs", "src/a.rs::fee", Some("gap:a"), "seam-a", EXPRESSION, 3),
+        false,
+    );
+    let at_b = candidate_from_guidance_item(
+        "comments",
+        &rust_card("src/b.rs", "src/b.rs::fee", Some("gap:b"), "seam-b", EXPRESSION, 8),
+        false,
+    );
+    assert_eq!(at_a.check_gap_id.as_deref(), Some(check_a.as_str()));
+    assert_eq!(at_b.check_gap_id.as_deref(), Some(check_b.as_str()));
+    assert_eq!(new_gaps(&[at_a, at_b], &baseline), [false, true]);
 }

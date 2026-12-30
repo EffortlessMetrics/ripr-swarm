@@ -428,6 +428,21 @@ fn finding_and_seam_paths_agree_after_stable_path_text() -> Result<(), String> {
 }
 
 #[test]
+fn check_gap_file_agnostic_key_strips_only_the_file_segment() {
+    let id = rust_gap_id_for_seam_shape(
+        "src/lib.rs",
+        "src/lib.rs::fee",
+        SeamKind::PredicateBoundary,
+        "amount == threshold",
+    )
+    .expect("rust gap id");
+    assert_eq!(
+        super::rust_check_gap_file_agnostic_key(&id).as_deref(),
+        Some("gap:rust:fee:predicate_boundary:predicate:amount==threshold")
+    );
+}
+
+#[test]
 fn producer_gap_id_rejects_other_languages_and_hash_ids() {
     for id in [
         "gap:python:src/pricing.py:score:predicate_boundary:predicate:a==b",

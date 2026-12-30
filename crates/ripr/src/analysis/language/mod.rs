@@ -39,7 +39,8 @@ mod rust;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
 pub(crate) use rust::{
-    RUST_LEXICAL_TEST_INDEX_PARTIAL, producer_gap_names_seam_shape, rust_gap_id_for_seam_shape,
+    RUST_LEXICAL_TEST_INDEX_PARTIAL, producer_gap_names_seam_shape,
+    rust_check_gap_file_agnostic_key, rust_gap_id_for_seam_shape,
 };
 #[cfg(feature = "lang-typescript")]
 mod typescript;

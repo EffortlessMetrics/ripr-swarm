@@ -112,6 +112,15 @@ fn probe_family_for_seam_kind(seam_kind: SeamKind) -> Option<ProbeFamily> {
 /// expression, using the producer's minting and normalization. `None` when the
 /// seam kind names no probe family. A seam and the finding that names it
 /// therefore carry the same id (#8638).
+/// The `gap:rust:` identity with the workspace-relative file segment removed.
+/// Two ids that differ only by file agree here; used when relocating a
+/// baselined gap without changing `canonical_gap_id` hashing (#20369).
+pub(crate) fn rust_check_gap_file_agnostic_key(gap_id: &str) -> Option<String> {
+    let tail = gap_id.strip_prefix("gap:rust:")?;
+    let (_, rest) = tail.split_once(':')?;
+    Some(format!("gap:rust:{rest}"))
+}
+
 pub(crate) fn rust_gap_id_for_seam_shape(
     seam_file: &str,
     seam_owner: &str,
