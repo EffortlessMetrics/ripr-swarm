@@ -152,6 +152,8 @@ mod typescript_prototype_replacement;
 mod typescript_push_argument_observation;
 #[path = "typescript_query_string_guard.rs"]
 mod typescript_query_string_guard;
+#[path = "typescript_react_class_component.rs"]
+mod typescript_react_class_component;
 #[path = "typescript_read_budget.rs"]
 mod typescript_read_budget;
 #[path = "typescript_ref_write_later_read.rs"]
