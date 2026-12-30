@@ -1999,6 +1999,16 @@ line: the body lines carry its behavior. A header with a default value, a
 changed header, a one-line `def f(x): return x`, and a multi-line header keep
 their probe.
 
+A changed default value on a one-line method header (`def dump(self, n=1):`
+to `n=2`) reads no `exposed` when every strong related test calls the method
+through a receiver (`Box().dump(7)`, `b.dump(n=7)`, `Box.dump(7)` on a
+`@staticmethod` or `@classmethod`) and binds the parameter in each call,
+counting `self` or `cls` as filled by the receiver (#21821). The rule that a
+free function already follows then applies. A constructor or other dunder, a
+decorator other than those two, a multi-line header, an instance method called
+through its class (`Box.dump(b, 7)`), a bare call of the name, and an unpacked
+argument keep the earlier reading.
+
 In a diff, a fully added wrapped statement or compound header can produce
 one finding (#21522). Its lexical boundary includes nested brackets and
 explicit joins and stops before the suite. All physical lines must be new.
