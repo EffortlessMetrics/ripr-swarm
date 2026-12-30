@@ -43,6 +43,7 @@ mod pattern;
 mod test_scope;
 #[cfg(test)]
 mod tests;
+mod unread_checks;
 mod values;
 
 /// The owner before and after the change of one line.
@@ -253,6 +254,10 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         {
             return None;
         }
+        let member = match &owner.class {
+            Some(class) if owner.name == "constructor" => class,
+            _ => &owner.name,
+        };
         for file in &files {
             let named = owner.class.as_ref().unwrap_or(&owner.name);
             let test = test_scope::TestFile::read(file, named, allocator)?;
@@ -279,7 +284,11 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
                 }
             }
             let parts = std::mem::take(&mut new.run.order.ran).into_iter();
-            ran.push(parts.map(|(start, end)| start..end).collect());
+            let parts: Vec<Range<u32>> = parts.map(|(start, end)| start..end).collect();
+            if new.run.order.stateful && test.may_miss_a_check(&parts, member) {
+                return None;
+            }
+            ran.push(parts);
             test.leaves_alone(&new.run, from)?;
             if !new.imported.is_empty() && !test.mocks_nothing() {
                 return None;

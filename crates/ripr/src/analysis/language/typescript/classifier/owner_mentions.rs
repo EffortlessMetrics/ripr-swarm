@@ -239,7 +239,7 @@ pub(super) fn another_test_may_run_owner(
         .iter()
         .map(|(path, reads)| (normalized_path(path), reads.as_slice()))
         .collect();
-    let by_name = runs_only_by_name(owner);
+    let by_name = runs_only_by_name(owner, sources);
     sources.iter().any(|(path, text)| {
         let is_types_only = [".spec-d.", ".test-d."]
             .iter()
@@ -284,9 +284,13 @@ pub(super) fn another_test_may_run_owner(
     })
 }
 
-/// Whether code that runs the owner names it: a test that only makes an object
-/// of the class runs no other member. The language calls a few by itself.
-pub(super) fn runs_only_by_name(owner: &TypeScriptOwner) -> bool {
+/// Whether a test that runs the owner names it: a test that only makes an
+/// object of the class runs no other member. The language calls a few by
+/// itself, and a helper beside the tests may call it for them.
+pub(super) fn runs_only_by_name(
+    owner: &TypeScriptOwner,
+    sources: &HashMap<PathBuf, String>,
+) -> bool {
     const CALLED_BY_THE_LANGUAGE: [&str; 6] = [
         "constructor",
         "toString",
@@ -295,7 +299,18 @@ pub(super) fn runs_only_by_name(owner: &TypeScriptOwner) -> bool {
         "then",
         "next",
     ];
-    owner.class_name.is_some() && !CALLED_BY_THE_LANGUAGE.contains(&owner.name.as_str())
+    let is_helper = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        super::super::discovery::is_test_file(path)
+            && ![".test.", ".spec."].iter().any(|kind| name.contains(kind))
+    };
+    owner.class_name.is_some()
+        && !CALLED_BY_THE_LANGUAGE.contains(&owner.name.as_str())
+        && !sources.iter().any(|(path, text)| {
+            text.contains(&owner.name)
+                && is_helper(path)
+                && !identifier_offsets(&code_with_ascii_spaces(text), &owner.name).is_empty()
+        })
 }
 
 /// Where `code` names a member `name` of an array, a `Map` or a `Set` that a

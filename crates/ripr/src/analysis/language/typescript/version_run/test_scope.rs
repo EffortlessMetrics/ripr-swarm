@@ -103,6 +103,11 @@ impl<'a> TestFile<'a> {
         })
     }
 
+    /// Whether a check outside `ran` may see what `member` did.
+    pub(super) fn may_miss_a_check(&self, ran: &[Range<u32>], member: &str) -> bool {
+        unread_checks::may_miss_a_check(self.program, ran, member)
+    }
+
     /// The values the assertion observes when `version` is under test: one,
     /// or one for each row of the tables it runs under.
     pub(super) fn values(
@@ -538,7 +543,7 @@ fn assigned_name<'a>(statement: &'a Statement<'a>) -> Option<&'a str> {
 }
 
 /// Whether `callee` runs a test: `it`, `test.only`, `it.each(table)`.
-fn is_test(callee: &Expression<'_>) -> bool {
+pub(super) fn is_test(callee: &Expression<'_>) -> bool {
     match callee {
         Expression::Identifier(name) => matches!(name.name.as_str(), "it" | "test" | "specify"),
         Expression::CallExpression(call) => is_test(&call.callee),

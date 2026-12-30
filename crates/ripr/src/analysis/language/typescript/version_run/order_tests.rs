@@ -317,3 +317,48 @@ fn a_class_may_name_its_own_push() {
     assert!(unseen("s.push(1);"));
     assert!(!unseen("s.push(1);\ns.push(2);\ns.push(3);\ns.push(4);"));
 }
+
+#[test]
+fn a_check_that_is_not_read_keeps_the_credit() {
+    let made = "let box: Box;\nbeforeEach(() => { box = new Box(); });\n";
+    let read = |around: &str, before: &str, after: &str| {
+        let body = format!("{before}\nbox.add(1);\nexpect(box.size).toBe(1);\n{after}");
+        unseen(&format!("{made}{around}\n{}", it(&body)), &["box.size"])
+    };
+    assert!(read("", "", ""));
+    for (around, before, after) in [
+        (
+            "afterEach(() => { expect(box.items).toEqual([1]); });",
+            "",
+            "",
+        ),
+        ("afterEach(() => { verify(box); });", "", ""),
+        (
+            "const check = () => { expect(box.items).toEqual([1]); };",
+            "",
+            "check();",
+        ),
+        (
+            "",
+            "const check = () => { expect(box.items).toEqual([1]); };",
+            "check();",
+        ),
+        ("", "", "verify(box);"),
+        ("", "", "if (box.size) { expect(box.items).toEqual([1]); }"),
+    ] {
+        assert!(!read(around, before, after), "{around}{before}{after}");
+    }
+    // Neither sees what the call left behind.
+    for around in [
+        "afterEach(() => { cleanup(); vi.restoreAllMocks(); });",
+        "it(\"is empty\", () => { expect(new Box().items).toEqual([]); });",
+    ] {
+        assert!(read(around, "", "box.empty();"), "{around}");
+    }
+    // The setup runs the member for every test.
+    let setup = "let box: Box;\nbeforeEach(() => { box = new Box(); box.add(1); });\n";
+    let other = "it(\"b\", () => { expect(box.items).toEqual([1]); });";
+    let test = format!("{setup}{}\n{other}", it("expect(box.size).toBe(1);"));
+    assert!(!unseen(&test, &["box.size"]));
+    assert!(unseen(&test, &["box.size", "box.items"]));
+}

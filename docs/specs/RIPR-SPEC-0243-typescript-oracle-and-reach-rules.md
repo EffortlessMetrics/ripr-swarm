@@ -5045,7 +5045,12 @@ when:
 - the assertion stands in a block, a loop or a callback inside the test;
 - an array of the object also has another name when it is written to, or the
   object holds another object that changes;
-- a test calls the member after its last assertion, or without one.
+- a test calls the member after its last assertion, or without one;
+- a check that may see the object is not read: one in an `afterEach`, in a local
+  function or after the last assertion read, or a call there that may hold one
+  (`verify(box)`);
+- a file without tests of its own under a test folder names the member and
+  another test makes the object.
 
 The fixtures are `typescript_object_state_block_not_entered` and
 `typescript_object_state_block_entered_control`.

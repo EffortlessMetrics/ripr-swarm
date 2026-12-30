@@ -305,7 +305,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     }
     // A member is named by no other name, and a class that is only made does
     // not run it.
-    let other_names = if runs_only_by_name(owner) {
+    let other_names = if sources.is_some_and(|sources| runs_only_by_name(owner, sources)) {
         Vec::new()
     } else {
         other_names_of_owner(owner, &versions.new_source)
