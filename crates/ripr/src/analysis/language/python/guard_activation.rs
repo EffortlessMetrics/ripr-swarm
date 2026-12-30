@@ -313,6 +313,15 @@ pub(super) fn python_old_side_guarded_arm_gap(
     )
 }
 
+/// What a caller of [`guarded_arm_gap`] already settled about the reading.
+#[derive(Default)]
+struct ArmReading<'a> {
+    /// The parameters a condition may name, when the line is an old one.
+    old_side_parameters: Option<&'a [String]>,
+    /// Call rows read by the caller, in place of the strong candidates' ones.
+    read_rows: Option<Vec<CallRow>>,
+}
+
 /// The part of an enclosing guard an old-side read may evaluate: the whole
 /// condition when it names only `parameters`, else its parameter-only `and`
 /// conjuncts, else nothing.
@@ -343,15 +352,6 @@ pub(super) fn parameter_only_guard(condition: &str, parameters: &[String]) -> Op
         .filter(|conjunct| guard_names_only_parameters(conjunct, parameters))
         .collect();
     (!kept.is_empty()).then(|| kept.join(" and "))
-}
-
-/// What a caller of [`guarded_arm_gap`] already settled about the reading.
-#[derive(Default)]
-struct ArmReading<'a> {
-    /// The parameters a condition may name, when the line is an old one.
-    old_side_parameters: Option<&'a [String]>,
-    /// Call rows read by the caller, in place of the strong candidates' ones.
-    read_rows: Option<Vec<CallRow>>,
 }
 
 fn guarded_arm_gap(
