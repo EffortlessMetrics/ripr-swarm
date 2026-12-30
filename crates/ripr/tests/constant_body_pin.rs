@@ -274,7 +274,7 @@ fn a_pin_that_separates_the_constant_reads_exposed() -> Result<(), String> {
     Ok(())
 }
 
-/// `n` counted the `a`s of its input and returns 0 now. `test_lines` are the
+/// `n` counted the `b`s of its input and returns 0 now. `test_lines` are the
 /// lines of `src/lib.rs` or of a file under `tests/` that the same diff edits.
 fn edited_test_reads_exposed(
     name: &str,
@@ -301,7 +301,7 @@ fn edited_test_reads_exposed(
     };
     let head = |path: &str| format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n");
     let mut diff =
-        head("src/lib.rs") + &hunk(2, "    s.chars().filter(|c| *c == 'a').count()", "    0");
+        head("src/lib.rs") + &hunk(2, "    s.chars().filter(|c| *c == 'b').count()", "    0");
     if let Some((path, old, new)) = test_edit {
         let line = files
             .iter()
