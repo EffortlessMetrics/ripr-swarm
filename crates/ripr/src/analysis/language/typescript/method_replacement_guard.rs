@@ -24,7 +24,7 @@ use super::tests_extract::second_argument_literal;
 use super::types::TypeScriptTest;
 
 mod harmless_spies;
-pub(crate) use harmless_spies::harmless_spy_members;
+pub(crate) use harmless_spies::{harmless_spy_members, spy_may_replace_unnamed_member};
 
 /// Calls whose second argument names the member they replace or wrap:
 /// `spyOn(obj, 'm')`, sinon `stub` / `replace` / `replaceGetter` /
@@ -56,6 +56,9 @@ pub(super) const REPLACEMENT_CALLS: [&str; 7] = [
 /// A member whose every spy is harmless (`harmless_spies_in_file`) is not
 /// refused for those spies.
 pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool {
+    if test.spy_may_replace_unnamed_member_in_file {
+        return true;
+    }
     let spies_are_harmless = test
         .harmless_spies_in_file
         .iter()
