@@ -102,7 +102,7 @@ fn runs_from(source: &str, call: &str, test_source: &str, imports: &[TypeScriptI
         class: "TypeError",
         old_class: "RangeError",
     }
-    .runs_in(call, &test, test_source, None, None)
+    .runs_in(call, &test, test_source)
 }
 
 /// `area(w, h)` that throws under `condition`.
@@ -321,8 +321,6 @@ fn an_import_alias_of_the_owner_is_the_callable_name() {
             "() => compute(-1)",
             &shadowed,
             "import { area as compute } from './area';\n",
-            None,
-            None,
         )
     );
 }

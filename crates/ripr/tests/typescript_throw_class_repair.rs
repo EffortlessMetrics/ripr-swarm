@@ -585,6 +585,50 @@ fn no_start_when_the_call_may_not_run_the_changed_throw() -> Result<(), String> 
     Ok(())
 }
 
+/// A one-line guard that no test enters reads as in braces: the test cannot
+/// run the changed throw, so asking it for an error payload would not help.
+#[test]
+fn a_one_line_guard_no_test_enters_reads_as_in_braces() -> Result<(), String> {
+    let one_line = |statement: &str| {
+        format!(
+            "export function area(w: number, h: number): number {{\n  if (w < 0) {statement}\n  return w * h;\n}}\n"
+        )
+    };
+    let import =
+        "import { expect, test } from \"vitest\";\nimport { area } from \"../src/area\";\n\n";
+    for check in [
+        "expect(area(1, 2)).toBe(2);",
+        "expect(() => area(1, 2)).not.toThrow(\"negative\");",
+    ] {
+        let tests = format!("{import}test(\"area\", () => {{\n  {check}\n}});\n");
+        for (spelling, base, head) in [
+            ("one line", one_line(OLD), one_line(NEW)),
+            ("braces", guarded(OLD), guarded(NEW)),
+        ] {
+            let label = format!("{spelling}, {check}");
+            let guard = repository(&Case {
+                base,
+                head,
+                tests: tests.clone(),
+                ..Case::default()
+            })?;
+            let json = text(&ripr(
+                guard.0.as_path(),
+                &[
+                    "check", "--root", ".", "--base", "HEAD~1", "--format", "json",
+                ],
+            )?);
+            if !json.contains("\"reachable_unrevealed\"")
+                || !json.contains("No related test call enters `w < 0`")
+                || json.contains("typescript_error_class_pin")
+            {
+                return Err(format!("{label}:\n{json}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The named class would pass on both versions, or the tests check it already.
 #[test]
 fn no_start_when_the_class_does_not_tell_the_versions_apart() -> Result<(), String> {

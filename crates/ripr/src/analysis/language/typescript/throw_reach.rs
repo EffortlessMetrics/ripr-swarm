@@ -87,26 +87,12 @@ impl ChangedThrow<'_> {
     /// `true` when `observed`, the argument of `expect(...)` in `test_source`,
     /// calls the owner so that this `throw` runs, and `class` is the built-in
     /// one in both files.
-    pub(super) fn runs_in(
-        &self,
-        observed: &str,
-        test: &TypeScriptTest,
-        test_source: &str,
-        alias_map: Option<&super::TsAliasMap>,
-        workspace_root: Option<&Path>,
-    ) -> bool {
-        self.first_run(observed, test, test_source, alias_map, workspace_root) == Some(self.line)
+    pub(super) fn runs_in(&self, observed: &str, test: &TypeScriptTest, test_source: &str) -> bool {
+        self.first_run(observed, test, test_source) == Some(self.line)
     }
 
     /// The line of the `throw` that the observed call runs.
-    fn first_run(
-        &self,
-        observed: &str,
-        test: &TypeScriptTest,
-        test_source: &str,
-        alias_map: Option<&super::TsAliasMap>,
-        workspace_root: Option<&Path>,
-    ) -> Option<usize> {
+    fn first_run(&self, observed: &str, test: &TypeScriptTest, test_source: &str) -> Option<usize> {
         let arguments = call_arguments(self.owner, observed, &test.imports_in_file, test)?;
         if binds_any(&test.file, test_source, &[self.class])? {
             return None;
@@ -321,6 +307,8 @@ fn declares_its_own(declaration: &Declaration<'_>) -> bool {
 }
 
 /// Whether `local` names the owner in a call, including `import { area as compute }`.
+/// The caller has already tied the test to the owner's module. When the file
+/// imports the name from two modules, the alias may be the other one's.
 fn callee_names_owner(
     local: &str,
     owner: &TypeScriptOwner,
@@ -330,14 +318,13 @@ fn callee_names_owner(
     if local == owner.name {
         return true;
     }
-    let Some(import) = imports.iter().find(|import| {
-        !import.namespace
-            && import.local == local
-            && import.imported.as_deref() == Some(owner.name.as_str())
-    }) else {
+    let mut named = imports.iter().filter(|import| {
+        !import.namespace && import.imported.as_deref() == Some(owner.name.as_str())
+    });
+    let (Some(import), None) = (named.next(), named.next()) else {
         return false;
     };
-    !super::related_tests::enclosing_scope_shadows(test, &import.local)
+    import.local == local && !super::related_tests::enclosing_scope_shadows(test, &import.local)
 }
 
 /// The arguments of the one `owner(...)` call that `observed` makes, alone or

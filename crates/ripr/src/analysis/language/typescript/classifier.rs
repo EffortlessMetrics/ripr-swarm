@@ -12643,13 +12643,6 @@ pub(crate) fn classify_resolved_owner(
         super::probe_shape::inline_guard_condition(line_text).is_some_and(|condition| {
             old_line_text.and_then(super::probe_shape::inline_guard_condition) == Some(condition)
         });
-    if guard_unchanged
-        && ErrorChangeFacts::read(Some(&view.old_statement), &view.statement)
-            .swapped_builtin_class()
-            .is_some()
-    {
-        return classify(line_text, old_line_text, owner, ast_shape);
-    }
     // The AST shape of the one line is the guard's; the statement's own text
     // names its shape.
     let finding = classify(
@@ -12658,6 +12651,19 @@ pub(crate) fn classify_resolved_owner(
         &view.owner,
         None,
     );
+    // Only the braced reading knows that no test enters the guard. There the
+    // class cannot be checked yet, so its answer stands.
+    let entered = finding
+        .as_ref()
+        .is_none_or(|finding| finding.ripr.infection.state != StageState::No);
+    if guard_unchanged
+        && entered
+        && ErrorChangeFacts::read(Some(&view.old_statement), &view.statement)
+            .swapped_builtin_class()
+            .is_some()
+    {
+        return classify(line_text, old_line_text, owner, ast_shape);
+    }
     let unproven_credit = finding
         .as_ref()
         .is_some_and(|finding| finding.class == ExposureClass::Exposed)
@@ -16457,8 +16463,6 @@ fn classify_resolved_owner_once(
                 class,
                 old_class,
             },
-            alias_map,
-            workspace_root,
         )
     {
         evidence.push(format!("typescript_error_class_pin: {class}"));
@@ -21958,8 +21962,6 @@ fn message_checks_run_throw(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     sources: &std::collections::HashMap<PathBuf, String>,
     throw: &super::throw_reach::ChangedThrow<'_>,
-    alias_map: Option<&super::TsAliasMap>,
-    workspace_root: Option<&Path>,
 ) -> bool {
     let mut checks = candidates
         .iter()
@@ -21988,7 +21990,7 @@ fn message_checks_run_throw(
                 .zip(sources.get(&test.file))
                 .is_some_and(|(call, source)| {
                     super::throw_reach::takes_a_second_check(test, check, source)
-                        && throw.runs_in(call, test, source, alias_map, workspace_root)
+                        && throw.runs_in(call, test, source)
                 })
         })
 }
