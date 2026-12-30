@@ -3649,7 +3649,9 @@ The evidence-first fields are additive in schema `0.2`:
     Command forms (RIPR-SPEC-0085 PR 3):
     `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `<launch> vp test run <file>`, `bun test <file>`,
     `<launch> ava <file>`, `<launch> mocha <file>`, `node --test <file>`, `npm test -- <file>`,
-    `pnpm test -- <file>`, `yarn test <file>`. `<launch>` is the package
+    `pnpm test -- <file>`, `yarn test <file>`. The Jest and Vitest forms carry
+    `--config <path>` directly after `jest` or `vitest run` when `scripts.test`
+    names a config inside the package (#17346). `<launch>` is the package
     runner's local-binary launcher (`npx --no-install` for npm or an
     unresolved runner, `pnpm exec`, `yarn`, `bun run`), because devDependency
     binaries live in `node_modules/.bin`, which is not on `PATH`. No launcher
@@ -21391,7 +21393,8 @@ GapRecords accept the local-only launcher forms (`npx --no-install`,
 `bun test`, `node --test`, `npm|pnpm test --` and `yarn test`). After the
 runner, a verify command may name only package-relative test paths and node
 ids: an option token (`--config`, `-p`), an absolute or home path (`/`, `C:`,
-`~`) or a `..` path is refused. Both expose
+`~`) or a `..` path is refused, apart from the options the TypeScript producer
+itself writes (RIPR-SPEC-0085). Both expose
 verify and receipt copy actions when those commands are safe, expose `Agent handoff: copy Python
 packet` to copy the same GapRecord-backed agent packet as `ripr agent packet
 --gap-ledger ... --gap-id ...`, expose `Copy Python repair instructions for an AI agent` to copy a
