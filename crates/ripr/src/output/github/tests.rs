@@ -61,6 +61,7 @@ fn render_reports_empty_findings_as_notice() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -789,6 +790,7 @@ fn render_uses_notice_for_exposed_and_default_message_without_stop_reason() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -875,6 +877,7 @@ fn weak_signal_output() -> CheckOutput {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     }
@@ -1905,6 +1908,7 @@ fn output_with_unknown_finding() -> CheckOutput {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     }
@@ -2278,6 +2282,7 @@ fn render_normalizes_backslash_location_path_to_forward_slash() {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };

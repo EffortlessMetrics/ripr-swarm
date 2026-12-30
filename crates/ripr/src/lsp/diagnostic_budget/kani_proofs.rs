@@ -66,7 +66,7 @@ fn budget_item_limits_hold_over_walk() {
                 reason: OmittedDiagnosticReason::WorkspaceItemLimit,
                 overflow: DiagnosticOverflowReason::WorkspaceItemLimit,
             }
-        } else if cursor.selected_len > 0 && next_exact > budget.max_serialized_bytes as u128 {
+        } else if next_exact > budget.max_serialized_bytes as u128 {
             saw_byte_omission = true;
             BudgetDecision::Omit {
                 reason: OmittedDiagnosticReason::SerializedByteLimit,
@@ -74,7 +74,6 @@ fn budget_item_limits_hold_over_walk() {
             }
         } else {
             BudgetDecision::Select {
-                byte_overflow: next_exact > budget.max_serialized_bytes as u128,
                 inline_detail_omitted: detail > budget.max_inline_detail_bytes,
             }
         };
@@ -93,9 +92,9 @@ fn budget_item_limits_hold_over_walk() {
         assert!(cursor.selected_len <= budget.max_items_per_workspace_response);
         assert!(cursor.selected_len == per_doc[0] + per_doc[1]);
         assert!(cursor.selected_bytes as u128 == exact);
-        if cursor.selected_len > 1 {
-            assert!(exact <= budget.max_serialized_bytes as u128);
-        }
+        // No selected item, including a lone first one, may exceed the
+        // serialized-byte budget.
+        assert!(exact <= budget.max_serialized_bytes as u128);
     }
     assert!(cursor.selected_len + omitted == STEPS);
     kani::cover!(omitted > 0 && cursor.selected_len > 1);
@@ -104,9 +103,10 @@ fn budget_item_limits_hold_over_walk() {
     kani::cover!(budget.max_serialized_bytes == usize::MAX && saw_byte_omission);
 }
 
-/// The serialized-byte budget is never exceeded except by a lone first item
-/// (which is flagged as an overflow), and the running byte total never wraps:
-/// it is always exactly the sum of selected payloads (computed in u128).
+/// The serialized-byte budget is never exceeded — not even by a lone first
+/// item, which is omitted instead of selected — and the running byte total
+/// never wraps: it is always exactly the sum of selected payloads (computed in
+/// u128).
 #[kani::proof]
 #[kani::unwind(6)]
 fn budget_bytes_never_exceed_limit_or_wrap() {
@@ -114,39 +114,38 @@ fn budget_bytes_never_exceed_limit_or_wrap() {
     let mut cursor = BudgetCursor::default();
     let mut exact: u128 = 0;
     let mut saw_byte_omission = false;
+    let mut saw_lone_oversize_omission = false;
     for _ in 0..STEPS {
         let payload: usize = kani::any();
         let decision = cursor.decide(&budget, 0, payload, 0);
+        let next_exact = exact + payload as u128;
         match decision {
-            BudgetDecision::Select { byte_overflow, .. } => {
-                if byte_overflow {
-                    // Only the very first selected item may overshoot.
-                    assert!(cursor.selected_len == 0);
-                    assert!(payload > budget.max_serialized_bytes);
-                }
+            BudgetDecision::Select { .. } => {
+                assert!(next_exact <= budget.max_serialized_bytes as u128);
                 cursor.commit(payload);
-                exact += payload as u128;
+                exact = next_exact;
             }
             BudgetDecision::Omit { reason, overflow } => {
                 if reason == OmittedDiagnosticReason::SerializedByteLimit {
                     saw_byte_omission = true;
                     assert!(overflow == DiagnosticOverflowReason::SerializedByteLimit);
-                    assert!(cursor.selected_len > 0);
-                    assert!(exact + payload as u128 > budget.max_serialized_bytes as u128);
+                    assert!(next_exact > budget.max_serialized_bytes as u128);
+                    if cursor.selected_len == 0 {
+                        saw_lone_oversize_omission = true;
+                        assert!(payload > budget.max_serialized_bytes);
+                    }
                 }
             }
         }
         // No wrap: reported bytes equal the exact sum while it fits.
         assert!(cursor.selected_bytes as u128 == exact.min(usize::MAX as u128));
-        // Budget respected unless a lone first item overshot.
-        if cursor.selected_len > 1 {
-            assert!(exact <= budget.max_serialized_bytes as u128);
-        }
+        // The byte budget bounds every selected item, including the first.
+        assert!(exact <= budget.max_serialized_bytes as u128);
     }
     kani::cover!(cursor.selected_len >= 2);
     kani::cover!(saw_byte_omission);
+    kani::cover!(saw_lone_oversize_omission);
     kani::cover!(budget.max_serialized_bytes == usize::MAX && saw_byte_omission);
-    kani::cover!(cursor.selected_len == 1 && exact > budget.max_serialized_bytes as u128);
 }
 
 /// Inline detail is flagged omitted exactly when it exceeds its limit.
