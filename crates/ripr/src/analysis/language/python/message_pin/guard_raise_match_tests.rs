@@ -158,9 +158,9 @@ fn a_known_return_on_the_other_arm_is_not_downgraded_by_shared_match() -> Result
 #[test]
 fn boundary_raises_match_stays_exposed_when_other_arm_does_not_raise() -> Result<(), String> {
     let source = "def validate(n):\n    if n > 11:\n        raise ValueError('too big')\n    return {}.get(n)\n";
-    let tests = "import pytest\nfrom src.validation import validate\n\ndef test_low():\n    assert validate(1) is None\n\ndef test_limit():\n    with pytest.raises(ValueError, match='too big'):\n        validate(11)\n";
+    let tests_source = "import pytest\nfrom src.validation import validate\n\ndef test_low():\n    assert validate(1) is None\n\ndef test_limit():\n    with pytest.raises(ValueError, match='too big'):\n        validate(11)\n";
     let owners = extract_owners(Path::new("src/validation.py"), source);
-    let tests = extract_tests(Path::new("tests/test_validation.py"), tests);
+    let tests = extract_tests(Path::new("tests/test_validation.py"), tests_source);
     let finding = classify_change_with_source(
         Path::new("src/validation.py"),
         2,
@@ -176,6 +176,37 @@ fn boundary_raises_match_stays_exposed_when_other_arm_does_not_raise() -> Result
         !finding_has_guard_shared_match_downgrade(&finding),
         "{finding:?}"
     );
+
+    let mirrored = "def validate(n):\n    if n <= 11:\n        return {}.get(n)\n    raise ValueError('too big')\n";
+    let mirrored_tests =
+        extract_tests(Path::new("tests/test_validation.py"), tests_source);
+    let mirrored_finding = classify_change_with_source(
+        Path::new("src/validation.py"),
+        2,
+        "    if n <= 10:",
+        Some("    if n <= 11:"),
+        &extract_owners(Path::new("src/validation.py"), mirrored),
+        &mirrored_tests,
+        Some(mirrored),
+    )
+    .ok_or_else(|| "mirrored non-raise arm must classify".to_string())?;
+    assert_eq!(
+        mirrored_finding.class,
+        ExposureClass::Exposed,
+        "{mirrored_finding:?}"
+    );
+
+    let reverse = classify_change_with_source(
+        Path::new("src/validation.py"),
+        2,
+        "    if n > 11:",
+        Some("    if n > 10:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "reverse guard tighten must classify".to_string())?;
+    assert_eq!(reverse.class, ExposureClass::Exposed, "{reverse:?}");
     Ok(())
 }
 
@@ -214,6 +245,26 @@ fn distinguishing_helper_match_stays_exposed_while_shared_helper_prefix_stays_we
     )
     .ok_or_else(|| "shared helper-prefix boundary match must classify".to_string())?;
     assert_eq!(shared.class, ExposureClass::WeaklyExposed, "{shared:?}");
+    Ok(())
+}
+
+#[test]
+fn mirrored_helper_shared_prefix_fails_closed_on_boundary() -> Result<(), String> {
+    let source = "def check(n):\n    raise ValueError('value too big')\n\n\ndef fee(n):\n    if n <= 10:\n        return check(n)\n    raise ValueError('value too small')\n";
+    let tests = "import pytest\nfrom fee import fee\n\ndef test_ten():\n    with pytest.raises(ValueError, match='value too'):\n        fee(10)\n";
+    let owners = extract_owners(Path::new("fee.py"), source);
+    let tests = extract_tests(Path::new("tests/test_fee.py"), tests);
+    let finding = classify_change_with_source(
+        Path::new("fee.py"),
+        6,
+        "    if n <= 10:",
+        Some("    if n < 10:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "mirrored helper shared match must classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
 

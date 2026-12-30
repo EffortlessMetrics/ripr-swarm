@@ -121,7 +121,7 @@ pub(in crate::analysis::language::python) fn python_guard_raise_match_gap(
         .iter()
         .find(|(_, verdict)| matches!(verdict, PatternVerdict::FailClosed))
     {
-        if arms.false_message.is_none() && arms.false_arm_literal_return {
+        if non_raise_arm_is_literal_return(&arms) {
             return None;
         }
         return fail_closed(&arms, pattern, boundary_discriminator);
@@ -344,19 +344,7 @@ fn classify_pattern(arms: &GuardArms, pattern: &str) -> PatternVerdict {
     let (Some(true_message), Some(false_message)) =
         (arms.true_message.as_ref(), arms.false_message.as_ref())
     else {
-        if arms.true_message.is_none() {
-            return PatternVerdict::FailClosed;
-        }
-        let Some(true_message) = arms.true_message.as_ref() else {
-            return PatternVerdict::FailClosed;
-        };
-        if arms.false_arm_unresolved_helper_return {
-            if !pattern_matches(pattern, true_message) {
-                return PatternVerdict::Distinguishing;
-            }
-            return PatternVerdict::FailClosed;
-        }
-        return PatternVerdict::Distinguishing;
+        return classify_one_raise_arm_pattern(arms, pattern);
     };
     let matches_true = pattern_matches(pattern, true_message);
     let matches_false = pattern_matches(pattern, false_message);
@@ -365,6 +353,51 @@ fn classify_pattern(arms: &GuardArms, pattern: &str) -> PatternVerdict {
         (false, false) => PatternVerdict::MatchesNeither,
         _ => PatternVerdict::Distinguishing,
     }
+}
+
+fn classify_one_raise_arm_pattern(arms: &GuardArms, pattern: &str) -> PatternVerdict {
+    let Some((raise_message, unresolved_helper_on_non_raise_arm)) =
+        one_raise_arm_messages(arms)
+    else {
+        return PatternVerdict::FailClosed;
+    };
+    if unresolved_helper_on_non_raise_arm {
+        if !pattern_matches(pattern, raise_message) {
+            return PatternVerdict::Distinguishing;
+        }
+        return PatternVerdict::FailClosed;
+    }
+    PatternVerdict::Distinguishing
+}
+
+fn one_raise_arm_messages(arms: &GuardArms) -> Option<(&str, bool)> {
+    if let Some(true_message) = arms.true_message.as_ref()
+        && arms.false_message.is_none()
+    {
+        return Some((
+            true_message.as_str(),
+            arms.other_non_raise_unresolved_helper_return,
+        ));
+    }
+    if let Some(false_message) = arms.false_message.as_ref()
+        && arms.true_message.is_none()
+    {
+        return Some((
+            false_message.as_str(),
+            arms.body_non_raise_unresolved_helper_return,
+        ));
+    }
+    None
+}
+
+fn non_raise_arm_is_literal_return(arms: &GuardArms) -> bool {
+    if arms.true_message.is_some() && arms.false_message.is_none() {
+        return arms.other_non_raise_literal_return;
+    }
+    if arms.false_message.is_some() && arms.true_message.is_none() {
+        return arms.body_non_raise_literal_return;
+    }
+    false
 }
 
 fn fail_closed(
@@ -392,12 +425,14 @@ fn fail_closed(
 
 struct GuardArms {
     exception: String,
+    /// Static raise message on the `if` body arm, when that arm raises.
     true_message: Option<String>,
+    /// Static raise message on the else/follow arm, when that arm raises.
     false_message: Option<String>,
-    false_arm_literal_return: bool,
-    /// The false arm returns a same-module helper call whose raise message is
-    /// not established on this path (for example `return check(n)`).
-    false_arm_unresolved_helper_return: bool,
+    body_non_raise_literal_return: bool,
+    body_non_raise_unresolved_helper_return: bool,
+    other_non_raise_literal_return: bool,
+    other_non_raise_unresolved_helper_return: bool,
 }
 
 /// The static literal messages each side of the changed `if` may raise.
@@ -414,28 +449,50 @@ fn read_guard_arm_messages(owner: &PythonOwner, source: &str, line: usize) -> Op
             if let Stmt::If(guard) = stmt
                 && line_for_range_start(&text, guard.range) == line
             {
-                let (exception, true_message) = arm_terminal_raise(&guard.body)?;
+                let body_raise = arm_terminal_raise(&guard.body);
                 let false_block = if !guard.orelse.is_empty() {
                     guard.orelse.as_slice()
                 } else {
                     block.get(index + 1..)?
                 };
-                let false_side = arm_terminal_raise(false_block);
-                let false_message = match false_side {
-                    Some((exc2, false_message)) if exc2 == exception => Some(false_message),
-                    Some(_) => return None,
-                    None => None,
+                let other_raise = arm_terminal_raise(false_block);
+                let (exception, true_message, false_message) = match (&body_raise, &other_raise) {
+                    (Some((exc1, msg1)), Some((exc2, msg2))) if exc1 == exc2 => {
+                        (exc1.clone(), Some(msg1.clone()), Some(msg2.clone()))
+                    }
+                    (Some((exc, msg)), None) => (exc.clone(), Some(msg.clone()), None),
+                    (None, Some((exc, msg))) => (exc.clone(), None, Some(msg.clone())),
+                    _ => return None,
                 };
-                let false_arm_literal_return =
-                    false_message.is_none() && block_is_literal_return(false_block);
-                let false_arm_unresolved_helper_return = false_message.is_none()
-                    && block_is_unresolved_module_helper_return(false_block, &module.body);
+                let (
+                    body_non_raise_literal_return,
+                    body_non_raise_unresolved_helper_return,
+                    other_non_raise_literal_return,
+                    other_non_raise_unresolved_helper_return,
+                ) = match (true_message.is_some(), false_message.is_some()) {
+                    (true, false) => (
+                        false,
+                        false,
+                        block_is_literal_return(false_block),
+                        block_is_unresolved_module_helper_return(false_block, &module.body),
+                    ),
+                    (false, true) => (
+                        block_is_literal_return(&guard.body),
+                        block_is_unresolved_module_helper_return(&guard.body, &module.body),
+                        false,
+                        false,
+                    ),
+                    (true, true) => (false, false, false, false),
+                    (false, false) => return None,
+                };
                 return Some(GuardArms {
                     exception,
-                    true_message: Some(true_message),
+                    true_message,
                     false_message,
-                    false_arm_literal_return,
-                    false_arm_unresolved_helper_return,
+                    body_non_raise_literal_return,
+                    body_non_raise_unresolved_helper_return,
+                    other_non_raise_literal_return,
+                    other_non_raise_unresolved_helper_return,
                 });
             }
             match stmt {
