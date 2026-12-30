@@ -39,8 +39,8 @@ use super::{
     PythonOwner, PythonRelatedCandidate, literal_value, python_string_literal_value,
     strong_owner_call_rows_with_gaps, unrebound_constants,
 };
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
-use rustpython_parser::{Mode, Tok, lexer::lex};
 
 type Token = (Tok, String);
 

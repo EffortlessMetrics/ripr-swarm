@@ -607,7 +607,7 @@ pub(super) fn compound_loop_owners(
 }
 
 fn starts_loop_header(line: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let mut tokens = lex(line.trim_start(), Mode::Module)
         .filter_map(Result::ok)
         .map(|(token, _)| token);
@@ -668,8 +668,11 @@ fn owner_loop_headers(owner: &PythonOwner, source: &str) -> OwnerLoopHeaders {
     let Some(text) = owner_source_slice(owner, source) else {
         return OwnerLoopHeaders::NoLoop;
     };
-    if !rustpython_parser::lexer::lex(&text, rustpython_parser::Mode::Module)
-        .any(|token| matches!(token, Err(_) | Ok((rustpython_parser::Tok::For, _))))
+    if !crate::analysis::language::python::rustpython_substrate::lexer::lex(
+        &text,
+        rustpython_parser::Mode::Module,
+    )
+    .any(|token| matches!(token, Err(_) | Ok((rustpython_parser::Tok::For, _))))
     {
         return OwnerLoopHeaders::NoLoop;
     }

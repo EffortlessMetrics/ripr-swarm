@@ -16,12 +16,26 @@ pub(in crate::analysis::language::python) const MAX_PYTHON_DECIMAL_INTEGER_DIGIT
 pub(in crate::analysis::language::python) fn decimal_integer_budget_reason(
     source: &str,
 ) -> Option<String> {
-    if scan_decimal_digits(source.as_bytes()) > MAX_PYTHON_DECIMAL_INTEGER_DIGITS {
+    if may_hold_a_long_literal(source.as_bytes())
+        && scan_decimal_digits(source.as_bytes()) > MAX_PYTHON_DECIMAL_INTEGER_DIGITS
+    {
         return Some(format!(
             "parse_budget: decimal integer literal exceeded {MAX_PYTHON_DECIMAL_INTEGER_DIGITS} digits"
         ));
     }
     None
+}
+
+/// Whether two bytes in a row, sampled at a distance that no over-long literal
+/// can hide between, can belong to a number. Every lex asks first, so the full
+/// scan runs only on a source that holds such a run.
+fn may_hold_a_long_literal(bytes: &[u8]) -> bool {
+    const STEP: usize = MAX_PYTHON_DECIMAL_INTEGER_DIGITS / 2;
+    let mut previous = false;
+    bytes.iter().step_by(STEP).any(|byte| {
+        let digit = byte.is_ascii_digit() || *byte == b'_';
+        std::mem::replace(&mut previous, digit) && digit
+    })
 }
 
 #[derive(Clone, Copy)]

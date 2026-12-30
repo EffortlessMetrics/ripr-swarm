@@ -222,7 +222,7 @@ struct ExplicitStatement {
 /// Physical lines that continue an outermost bracket or an explicitly joined
 /// expression. A lexer error withholds all evidence for that side.
 fn continuation_line_ranges(source: &str) -> Option<ContinuationRanges> {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let indexed = super::source_utils::SourceText::new(source);
     let mut ranges = ContinuationRanges::default();
     let (mut depth, mut open_line) = (0usize, 0usize);
@@ -505,7 +505,7 @@ pub(super) fn is_literal_keyword_argument_line(line_text: &str) -> bool {
 /// it is no statement, so it takes the enclosing statement's probe shape, the
 /// same shape the call has when written on one line.
 fn is_literal_keyword_argument(text: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let Some(tokens) = lex(text.trim(), Mode::Module)
         .map(|result| result.ok().map(|(token, _)| token))
         .collect::<Option<Vec<_>>>()
@@ -536,7 +536,7 @@ fn is_literal_keyword_argument(text: &str) -> bool {
 /// stays. The statement is lexed whole, because a single line may open a
 /// bracket another line closes. `None` when the statement does not lex.
 pub(super) fn statement_lines_without_comments<'a>(lines: &[&'a str]) -> Option<Vec<&'a str>> {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let text = lines.join("\n");
     let mut starts = Vec::with_capacity(lines.len());
     let mut offset = 0;
@@ -582,7 +582,7 @@ pub(super) fn statement_lines_without_comments<'a>(lines: &[&'a str]) -> Option<
 /// code token so a `#` inside a string stays. `None` when the line does not
 /// lex on its own.
 fn without_trailing_comment(line_text: &str) -> Option<&str> {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let trimmed = line_text.trim();
     let mut code_end = 0;
     for result in lex(trimmed, Mode::Module) {
@@ -603,7 +603,7 @@ fn without_trailing_comment(line_text: &str) -> Option<&str> {
 /// differing indentation (the statement moved under or out of a block), and on
 /// textually identical lines.
 pub(super) fn is_comment_or_whitespace_only_change(old: &str, new: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let indent = |text: &str| text.len() - text.trim_start().len();
     if old == new || old.get(..indent(old)) != new.get(..indent(new)) {
         return false;
@@ -636,7 +636,7 @@ pub(super) fn is_comment_or_whitespace_only_change(old: &str, new: &str) -> bool
 pub(super) fn multi_line_string_line_ranges(
     source: &str,
 ) -> Option<Vec<std::ops::RangeInclusive<usize>>> {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     // One running count of line breaks, so a file with many strings is read
     // once.
     let (mut line, mut scanned) = (1usize, 0usize);
@@ -962,7 +962,7 @@ fn folded_into(removed: &str, code: &[&ChangedLine]) -> bool {
 /// The name and number tokens of one line, as spelled; None when the trimmed
 /// line does not lex on its own.
 fn names_and_numbers(line: &str) -> Option<std::collections::BTreeSet<String>> {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let text = line.trim();
     let mut words = std::collections::BTreeSet::new();
     for result in lex(text, Mode::Module) {

@@ -28,9 +28,9 @@ use super::boundary::{
 use super::discriminators::python_string_literal_value;
 use super::related_tests::PythonRelatedCandidate;
 use super::term_activation::code_mention_count;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex, parse};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{Expr, Mod, Ranged};
-use rustpython_parser::{Mode, Tok, lexer::lex, parse};
 
 /// The changed call, and the input that would tell its versions apart.
 #[derive(Debug, Clone, PartialEq, Eq)]

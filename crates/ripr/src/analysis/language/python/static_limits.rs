@@ -2462,7 +2462,7 @@ fn owner_called_inside_lambda(body_text: &str, owner: &PythonOwner) -> bool {
 /// oracle observes the owner (it then reads `weakly_exposed`); otherwise the
 /// limit stands.
 pub(super) fn integer_literal_swap(old: &str, new: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let indent = |text: &str| text.len() - text.trim_start().len();
     // Re-indenting moves the statement under or out of a block, which changes
     // which inputs reach it.

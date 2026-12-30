@@ -34,9 +34,9 @@ use super::related_tests::{
 use super::static_limits::test_has_mocked_module;
 use super::test_activation::activation_control;
 use super::{PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::domain::OracleStrength;
 use rustpython_parser::ast::{self, CmpOp, Expr, Mod, Stmt};
-use rustpython_parser::{Mode, parse};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The function a test calls in the changed function's place.

@@ -103,7 +103,7 @@ struct PythonIdentityContext<'a> {
 
 impl<'a> PythonIdentityContext<'a> {
     fn new(source: &'a str) -> Option<Self> {
-        use rustpython_parser::{Mode, Tok, lexer::lex};
+        use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
         let mut literals = Vec::new();
         for token in lex(source, Mode::Module) {
             if let (
@@ -1894,7 +1894,7 @@ fn pep758_except_clause(line: &str) -> bool {
     // rewrite the recovery suggests parses; otherwise keep the ordinary
     // parse-failure recovery.
     let rewrite = format!("try:\n    pass\nexcept ({types}):\n    pass\n");
-    rustpython_parser::parse(
+    crate::analysis::language::python::rustpython_substrate::parse(
         &rewrite,
         rustpython_parser::Mode::Module,
         "<pep758-rewrite>",

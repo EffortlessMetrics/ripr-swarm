@@ -1015,7 +1015,7 @@ fn element_line(line: &str) -> Option<Vec<String>> {
 /// or surrounding statement. Parse just that display, with only this line
 /// restored. A delimiter change or ambiguous shape takes the full path.
 fn restored_display(new: &Site, source: &str, line: usize, old: &str) -> Option<Site> {
-    use rustpython_parser::Parse;
+    use crate::analysis::language::python::rustpython_substrate::Parse;
 
     let (first, last) = new.display_lines;
     if !(first < line && line < last) || element_line(old).is_none() {

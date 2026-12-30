@@ -249,3 +249,85 @@ fn check_workspace_reports_the_decimal_integer_parse_budget() -> Check {
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+/// The shared entry points answer an over-long number with an error and never
+/// start the library's lexer on it (#20754).
+#[test]
+fn the_shared_lexer_and_parser_refuse_an_oversized_literal() -> Check {
+    use crate::analysis::language::python::rustpython_substrate::{
+        Mode, Parse, ast, lexer::lex, parse,
+    };
+    let long = format!("total = 1 + {}\n", "9".repeat(200_000));
+    let tokens: Vec<_> = lex(&long, Mode::Module).collect();
+    if !matches!(tokens.as_slice(), [Err(_)]) {
+        return Err(format!("expected one error, got {} items", tokens.len()));
+    }
+    let digits = "9".repeat(200_000);
+    if parse(&long, Mode::Module, "<test>").is_ok()
+        || <ast::Expr as Parse>::parse(&digits, "<test>").is_ok()
+        || <ast::Suite as Parse>::parse(&long, "<test>").is_ok()
+    {
+        return Err("an oversized literal reached the parser".to_string());
+    }
+    let short = "total = 1 + 2\n";
+    let same = lex(short, Mode::Module).eq(rustpython_parser::lexer::lex(short, Mode::Module));
+    if !same || parse(short, Mode::Module, "<test>").is_err() {
+        return Err("an ordinary source must read as before".to_string());
+    }
+    Ok(())
+}
+
+/// Every reader of the adapter goes through `rustpython_substrate`, so a new
+/// one cannot bring the stall back.
+#[test]
+fn no_python_reader_calls_the_library_lexer_or_parser_directly() -> Check {
+    fn visit(directory: &Path, direct: &mut Vec<String>) -> Check {
+        let entries = std::fs::read_dir(directory)
+            .map_err(|error| format!("{}: {error}", directory.display()))?;
+        for entry in entries {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            if path.is_dir() {
+                visit(&path, direct)?;
+                continue;
+            }
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if !name.ends_with(".rs")
+                || name.ends_with("tests.rs")
+                || path.components().any(|part| part.as_os_str() == "tests")
+                || ["rustpython_substrate.rs", "module_parse.rs"].contains(&name.as_ref())
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+            let code: String = text
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let uses = code.split("rustpython_parser::").skip(1).any(|rest| {
+                let named = rest.split(';').next().unwrap_or_default();
+                let named = if rest.starts_with('{') {
+                    named
+                } else {
+                    named.split('(').next().unwrap_or_default()
+                };
+                named
+                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .any(|word| ["lexer", "lex", "parse", "Parse"].contains(&word))
+            });
+            if uses {
+                direct.push(path.display().to_string());
+            }
+        }
+        Ok(())
+    }
+    let language = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/analysis/language");
+    let mut direct = Vec::new();
+    visit(&language.join("python"), &mut direct)?;
+    if !direct.is_empty() {
+        return Err(format!(
+            "use rustpython_substrate::{{lexer::lex, parse, Parse}} instead of rustpython_parser in: {direct:?}"
+        ));
+    }
+    Ok(())
+}

@@ -3570,7 +3570,11 @@ digits; f-string replacement fields are scanned as code; strings, comments,
 floats (including a trailing `.` or `.e` exponent without a fraction),
 imaginary `j`/`J` suffixes, and radix literals are not mistaken for decimal
 integers. Foreign-index lexes and other substrate consumers honor the same
-refusal before RustPython's lexer runs. Covered by
+refusal before RustPython's lexer runs: every reader of the adapter reaches the
+lexer and the parser through `rustpython_substrate.rs`, which answers such a
+source with a lexical error, and the CLI test
+`crates/ripr/tests/python_read_budget.rs::a_very_long_number_in_the_changed_file_is_a_named_limitation`
+runs the check on a literal of a million digits. Covered by
 `crates/ripr/src/analysis/language/python/decimal_integer_budget/tests.rs`
 and `module_parse_tests.rs::an_oversized_decimal_integer_refusal_never_reaches_the_parser`.
 

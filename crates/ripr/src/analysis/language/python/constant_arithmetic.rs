@@ -48,10 +48,10 @@ use super::related_tests::{
 };
 use super::source_utils::SourceText;
 use super::{PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex, parse};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
-use rustpython_parser::{Mode, Tok, lexer::lex, parse};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
