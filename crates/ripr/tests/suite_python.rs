@@ -12,6 +12,8 @@
 mod python_argument_raise_first;
 #[path = "python_bom_source.rs"]
 mod python_bom_source;
+#[path = "python_caller_reach.rs"]
+mod python_caller_reach;
 #[path = "python_case_variant_sibling.rs"]
 mod python_case_variant_sibling;
 #[path = "python_closure_argument.rs"]

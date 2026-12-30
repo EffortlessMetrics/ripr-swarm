@@ -102,6 +102,7 @@ use super::reveal::{
 };
 use super::tolerance_macro::ToleranceReading;
 use super::{ChangedLineCounts, ChangedRustFiles};
+use crate::analysis::committed_source::{current_overlay, with_overlay};
 use crate::analysis::extract::{
     err_return_guard_twin, fact_body_defines_callee_fn, fact_body_let_shadow_line,
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
@@ -6169,7 +6170,8 @@ fn resolved_module_edges(index: &RustIndex) -> BTreeSet<(PathBuf, usize, String)
 ///    the recursion limit). A macro whose arguments may hold the test itself
 ///    has no such exception, and neither reading clears it;
 /// 2. the test file is another file, compiled through an ordinary module path
-///    from a library root whose unit tests `cargo test` runs. That copy is
+///    from a library root whose unit tests `cargo test` runs, or from an
+///    integration-test root Cargo discovers (#22563). That copy is
 ///    compiled outside every expansion, so it keeps the standard macro and
 ///    stays a running discriminator, whatever else the site mounts.
 ///
@@ -6191,7 +6193,8 @@ pub(super) fn expansion_site_reaches(
 
 /// #16197: whether `file` is compiled through established module edges from a
 /// library root whose unit tests `cargo test` runs
-/// (`MemberCrates::library_root_runs_unit_tests`), and composition did not
+/// (`MemberCrates::library_root_runs_unit_tests`) or an integration-test root
+/// Cargo discovers and runs (#22563), and composition did not
 /// withhold it as compiled only into skipped targets.
 fn ordinarily_tested(file: &Path, index: &RustIndex) -> bool {
     if index.cargo_test_skipped_files.contains(file) {
@@ -6206,12 +6209,23 @@ fn ordinarily_tested(file: &Path, index: &RustIndex) -> bool {
         roots
             .iter()
             .any(|root| index.member_crates.library_root_runs_unit_tests(root))
-    });
+    }) || compiled_from_a_discovered_test_root(file, index);
     memos
         .ordinarily_tested
         .borrow_mut()
         .insert(file.to_path_buf(), tested);
     tested
+}
+
+/// Whether established module edges compile `file` from an integration-test
+/// root Cargo discovers and runs (#22563). That target is its own crate, so
+/// the file is compiled there outside every expansion.
+fn compiled_from_a_discovered_test_root(file: &Path, index: &RustIndex) -> bool {
+    index.execution_context(file).is_some_and(|context| {
+        context.roots.iter().any(|root| {
+            crate::analysis::facts::discovered_test_root_directory(index, root).is_some()
+        })
+    })
 }
 
 /// Every indexed `<package>/src` directory.
@@ -6314,7 +6328,13 @@ fn map_scans<T: Sync, R: Send>(items: &[T], scan: impl Fn(&T) -> R + Sync + Send
     if scan_fans_out() {
         #[cfg(test)]
         LAST_SCAN_FAN_OUT.with(|last| last.set(Some(true)));
-        items.par_iter().map(scan).collect()
+        // A scan may ask whether a file or a dependency is audited, and that
+        // answer is kept for the run: it must come from the run's snapshot.
+        let overlay = current_overlay();
+        items
+            .par_iter()
+            .map(|item| with_overlay(overlay.clone(), || scan(item)))
+            .collect()
     } else {
         #[cfg(test)]
         LAST_SCAN_FAN_OUT.with(|last| last.set(Some(false)));

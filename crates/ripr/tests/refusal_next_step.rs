@@ -36,7 +36,7 @@ const FRAGMENT_DIR: &str = "policy/refusal-next-step.d";
 // floor. Keep the real owner in each key; a same-named facade literal is distinct.
 const LOWERED_SOURCE_OWNERS: &[&str] = &[
     "crates/ripr-contract/src/analysis/command_words.rs",
-    "crates/ripr-contract/src/analysis/disk_spelling.rs",
+    "crates/ripr/src/analysis/disk_spelling.rs",
     "crates/ripr-contract/src/analysis/input_boundary.rs",
     "crates/ripr-contract/src/analysis/path_glob.rs",
     "crates/ripr-contract/src/analysis/read_limit_disclosure.rs",

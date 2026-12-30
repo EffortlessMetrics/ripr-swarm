@@ -267,22 +267,22 @@ pub(super) fn module_object_bindings(source: &SourceText<'_>, statements: &[Stmt
 /// when the module's bindings cannot be enumerated (a star import, a
 /// module-scope `match`, or a dynamic namespace writer), so no imported
 /// name is trusted (#14150).
-pub(super) fn module_rebound_names(source: &str, statements: &[Stmt]) -> Vec<String> {
+///
+/// The second list is empty unless the first is `*`: then it holds the names
+/// the walk still sees bound again, so a reader that only needs to know that
+/// some test may reach a function can tell `helper = other` from a file that
+/// merely spells `object.__setattr__` (#21238).
+pub(super) fn module_rebound_names(
+    source: &str,
+    statements: &[Stmt],
+) -> (Vec<String>, Vec<String>) {
     let facts = ModuleBindingFacts::of(source, statements);
+    let seen = facts.names_bound_again();
     if facts.opaque {
-        return vec!["*".to_string()];
+        (vec!["*".to_string()], seen)
+    } else {
+        (seen, Vec::new())
     }
-    let mut names: Vec<String> = facts
-        .counts
-        .iter()
-        .filter(|(_, count)| **count != 1)
-        .map(|(name, _)| name.clone())
-        .collect();
-    names.extend(facts.rebound.iter().cloned());
-    names.extend(facts.attributes.iter().cloned());
-    names.sort();
-    names.dedup();
-    names
 }
 
 /// Callback names in `setattr(obj, "field", callback)` that still have one
@@ -384,6 +384,15 @@ pub(super) fn module_stable_names<'a>(
                 [Expr::Name(name)] => Some(PythonModuleValue {
                     name: name.id.as_str(),
                     value: assign.value.as_ref(),
+                    offset: usize::from(assign.range.start()),
+                }),
+                _ => None,
+            },
+            // `CASES: list[tuple[int, int]] = [...]` binds as the bare form does.
+            Stmt::AnnAssign(assign) => match (assign.target.as_ref(), assign.value.as_deref()) {
+                (Expr::Name(name), Some(value)) => Some(PythonModuleValue {
+                    name: name.id.as_str(),
+                    value,
                     offset: usize::from(assign.range.start()),
                 }),
                 _ => None,
@@ -688,6 +697,22 @@ impl ModuleBindingFacts {
         }
     }
 
+    /// Every name bound other than once at module scope, by a walrus or a
+    /// `global` declaration, or written as a module attribute. Sorted, unique.
+    fn names_bound_again(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .counts
+            .iter()
+            .filter(|(_, count)| **count != 1)
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.extend(self.rebound.iter().cloned());
+        names.extend(self.attributes.iter().cloned());
+        names.sort();
+        names.dedup();
+        names
+    }
+
     /// Whether `name` is bound exactly once at module scope and nothing in
     /// the module can rebind it.
     pub(super) fn bound_once(&self, name: &str) -> bool {
@@ -917,6 +942,19 @@ pub(super) struct PythonTestRebinding {
     /// name the module or attribute (#11424). Empty until the workspace pass.
     #[serde(default)]
     pub(super) foreign_attributes: Arc<Vec<String>>,
+    /// Changed files that print, and whose output code of this test's file may
+    /// read (`print_readers::mark_output_reads`).
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) reads_output_of: Arc<Vec<PathBuf>>,
+    /// Test helpers this test's file imports, and `conftest.py` files above it,
+    /// that capture what other code prints (same pass).
+    #[serde(skip)]
+    pub(super) capturing_helpers: Arc<Vec<PathBuf>>,
+    /// Names this test's file imports whose workspace file is read and
+    /// captures no output (same pass).
+    #[serde(skip)]
+    pub(super) quiet_imports: Arc<Vec<String>>,
     /// Every name the test's file spells outside its test functions and
     /// import statements: module scope, class bodies, `setUp`, helpers
     /// (#16973 review). `None` when not read, which reads as unknown. Shared
@@ -1065,6 +1103,9 @@ pub(super) fn python_test_rebinding(
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),
+        reads_output_of: Arc::default(),
+        capturing_helpers: Arc::default(),
+        quiet_imports: Arc::default(),
         outside_test_names: None,
         names_outside_read_helpers: None,
         import_parts: Arc::default(),

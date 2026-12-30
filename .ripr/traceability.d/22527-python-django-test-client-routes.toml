@@ -1,0 +1,14 @@
+# Registers the tests that link a Django test client request to its view
+# (#22527) under the Python preview static-facts spec.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/django_routes_tests.rs::a_literal_path_leads_to_its_view",
+  "crates/ripr/src/analysis/language/python/django_routes_tests.rs::a_formatted_path_leads_to_its_view",
+  "crates/ripr/src/analysis/language/python/django_routes_tests.rs::a_reversed_name_leads_to_its_view",
+  "crates/ripr/src/analysis/language/python/django_routes_tests.rs::a_url_from_set_up_leads_to_its_view",
+  "crates/ripr/src/analysis/language/python/django_routes_tests.rs::only_a_django_client_sends_requests",
+  "crates/ripr/src/analysis/language/python/django_routes_tests.rs::an_unread_entry_in_front_leaves_the_request_unlinked",
+  "crates/ripr/src/analysis/language/python/django_routes_tests.rs::lists_and_wrapped_views_are_read",
+  "crates/ripr/src/analysis/language/python/django_routes_tests.rs::no_url_table_or_another_one_links_nothing",
+]
