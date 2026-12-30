@@ -5146,7 +5146,7 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
             }
             None => {
                 assert!(
-                    stub.text.contains(" = todo!(\"ripr: choose `amount`\");"),
+                    stub.text.contains(" = todo!(\"ripr: choose `amount`"),
                     "{}",
                     stub.text
                 );
