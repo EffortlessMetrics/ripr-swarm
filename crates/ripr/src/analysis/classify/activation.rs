@@ -7410,7 +7410,10 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
             {
                 continue;
             }
-            inputs.extend(guard.unentered_inputs(test)?);
+            // #22622: a call spelled through the package's own library path
+            // is read as the bare call.
+            let spelled = package_path_call::spelled_bare(index, owner, test);
+            inputs.extend(guard.unentered_inputs(spelled.as_ref().unwrap_or(test))?);
             read_any = true;
         }
         (read_any && !inputs.is_empty()).then_some(inputs)
@@ -15569,6 +15572,7 @@ fn looks_like_builder_method(line: &str) -> bool {
 
 mod earlier_exit;
 pub(in crate::analysis::classify) mod loop_operand;
+mod package_path_call;
 mod unread_argument;
 pub(in crate::analysis) use unread_argument::definite_unread_argument_reason;
 
