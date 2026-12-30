@@ -125,6 +125,12 @@ pub(crate) struct PilotLanguageRoutes {
     /// so their seams are under-credited and the run is not a complete
     /// result. Empty renders nothing anywhere.
     pub(crate) declined_rust_files: Vec<crate::analysis::DeclinedRustFile>,
+    /// Production Rust files whose source does not parse (#20773). No gap in
+    /// them can be found, so the run is not a complete result.
+    pub(crate) unparsed_rust_files: Vec<PathBuf>,
+    /// The recovery for Rust files skipped only for their file name (#20773).
+    /// `None` when every skip has a stronger signal, or none happened.
+    pub(crate) naming_skip_recovery: Option<String>,
     rust_seams_present: bool,
     /// True only when `with_unanalyzed` was told the repository has no Rust
     /// source and pilot found no Rust seam. Default false keeps Rust wording.
@@ -160,20 +166,23 @@ impl RustNotAnalyzed {
     /// `None` when Rust is off or the inventory analyzed something.
     pub(crate) fn from_inventory(
         root: &Path,
-        rust_enabled: bool,
+        config: &crate::config::RiprConfig,
         analyzed_production_files: usize,
         classified_seams: usize,
         rust_file_count: usize,
         skipped_generated: &[PathBuf],
         skipped_by_name: &[PathBuf],
     ) -> Option<Self> {
+        let rust_enabled = config.languages().enabled().contains(&LanguageId::Rust);
         if !rust_enabled || analyzed_production_files > 0 || classified_seams > 0 {
             return None;
         }
         // Only a file the seam inventory would have ranked explains the empty
-        // ranking, so ask the inventory's own rule.
-        let context = crate::analysis::context_for_files(
+        // ranking, so ask the inventory's own rule with the configured roles:
+        // an opted-in test target is ranked too (#21095).
+        let context = crate::analysis::layout_role_context(
             root,
+            config,
             skipped_generated.iter().map(PathBuf::as_path),
         );
         let generated: Vec<&PathBuf> = skipped_generated
@@ -309,6 +318,8 @@ impl PilotLanguageRoutes {
             unanalyzed: Vec::new(),
             rust_excluded_file_count: None,
             declined_rust_files: Vec::new(),
+            unparsed_rust_files: Vec::new(),
+            naming_skip_recovery: None,
             rust_seams_present,
             no_rust_source: false,
             rust_not_analyzed: None,
@@ -417,6 +428,18 @@ impl PilotLanguageRoutes {
         declined: Vec<crate::analysis::DeclinedRustFile>,
     ) -> Self {
         self.declined_rust_files = declined;
+        self
+    }
+
+    /// Record production Rust files that do not parse, and the recovery for
+    /// files skipped only for their name (#20773).
+    pub(crate) fn with_unchecked_rust_files(
+        mut self,
+        unparsed: Vec<PathBuf>,
+        naming_skip_recovery: Option<String>,
+    ) -> Self {
+        self.unparsed_rust_files = unparsed;
+        self.naming_skip_recovery = naming_skip_recovery;
         self
     }
 
@@ -588,8 +611,19 @@ pub(crate) enum CheckBlocker {
 }
 
 impl CheckBlocker {
+    /// What stops `ripr check` at `root` now; `None` when nothing known does.
+    pub(crate) fn probe(root: &Path) -> Option<Self> {
+        use crate::output::doctor::{WorkTreeProbe, work_tree_probe};
+        match work_tree_probe(root)? {
+            WorkTreeProbe::Outside => Some(Self::NotWorkTree),
+            WorkTreeProbe::Bare => Some(Self::BareRepository),
+            WorkTreeProbe::GitMissing => Some(Self::GitMissing),
+            WorkTreeProbe::Inside | WorkTreeProbe::Refused(_) => None,
+        }
+    }
+
     /// The route that works at this root, in place of the refused check.
-    fn route_text(self, root: &Path) -> String {
+    pub(crate) fn route_text(self, root: &Path) -> String {
         let shown = shell_arg(&root_path_display(&bound_root_path(root)));
         match self {
             CheckBlocker::NotWorkTree => format!(

@@ -65,8 +65,10 @@ fn snapshot_for_outcome(
         owner_opt_out_findings: 0,
         unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     }
 }
 

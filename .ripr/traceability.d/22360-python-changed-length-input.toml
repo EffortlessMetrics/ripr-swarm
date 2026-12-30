@@ -1,0 +1,46 @@
+# A changed producer gives the same call different lengths at the two guards.
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = [
+  "crates/ripr/src/analysis/language/python.rs",
+  "crates/ripr/src/analysis/language/python/boundary.rs",
+  "crates/ripr/src/analysis/language/python/boundary/length_boundary.rs",
+  "crates/ripr/src/analysis/language/python/boundary/length_boundary/added_flag.rs",
+  "crates/ripr/src/analysis/language/python/boundary/length_boundary/changed_input.rs",
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit.rs",
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit/equality_order.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+  "crates/ripr/src/analysis/language/python/module_constants.rs",
+  "crates/ripr/src/analysis/language/python/owners_tests.rs",
+  "crates/ripr/src/analysis/language/python/test_activation.rs",
+  "crates/ripr/src/analysis/language/python/uncredited_bool_boundary.rs",
+]
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_changed_copy_compares_the_length_at_each_condition",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_changed_fill_places_none_separately_from_an_empty_list",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_changed_length_needs_a_check_that_can_see_the_result",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_unknown_old_or_new_length_cannot_use_the_other_versions_input",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_failing_setup_is_not_a_length_witness",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_computed_decorator_can_replace_the_length_reader",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_replaced_test_cannot_pin_a_changed_length_input",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_changed_setup_must_bind_names_before_using_them",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_changed_length_after_sorting_needs_comparable_items",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_class_decorator_can_replace_the_method_with_the_length_check",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_later_method_write_can_replace_a_length_assertion",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_unknown_earlier_comparison_does_not_mean_fallthrough",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_owner_and_both_copy_functions_must_keep_their_bindings",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_changed_setup_that_keeps_the_length_preserves_the_boundary",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::changed_length_inputs_match_the_non_promotion_corpus",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_changed_fill_must_belong_to_the_function_the_test_calls",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_removed_override_cannot_invent_an_old_length",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_unrelated_edit_does_not_make_a_preexisting_slice_readable",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_unpaired_comparison_in_a_wider_rewrite_is_not_an_inserted_guard",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_header_left_as_context_in_another_function_is_not_the_old_site",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/evidence-promotion-honesty-corpus/cases/python_changed_length_input.json",
+  "fixtures/evidence-promotion-honesty-corpus/reports/python-changed-length-input.json",
+]

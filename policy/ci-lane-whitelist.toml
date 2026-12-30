@@ -91,11 +91,11 @@ description = "Documentation structure, links, and doc-index safety."
 id = "rust"
 posture = "required"
 workflow = ".github/workflows/rust-gates.yml"
-jobs = ["rust-gates"]
+jobs = ["rust-gates", "pr-evidence"]
 commands = ["cargo fmt --check", "cargo xtask ci-policy", "cargo clippy -p ripr --all-targets --all-features -- -D warnings", "cargo clippy --workspace --all-targets -- -D warnings", "cargo nextest run --workspace --profile ci", "cargo test --workspace --doc"]
 estimated_lem = 12
 artifact_families = []
-description = "Reusable required Rust compile, lint, nextest, and doctest contract invoked by the routed lane."
+description = "Reusable required Rust compile, lint, nextest, doctest and diff-scoped PR evidence contract invoked by the routed lane. PR evidence runs in its own job (#20606)."
 
 [[lane]]
 id = "routed-rust-small"
@@ -212,7 +212,7 @@ id = "fuzz"
 posture = "advisory"
 workflow = ".github/workflows/fuzz.yml"
 jobs = ["fuzz"]
-commands = ["cargo test --locked -p ripr --test fuzz_panic_freedom --test fuzz_protocol_frames --test stage_metamorphic --test diff_scope_properties --test output_profile_properties --test fuzz_inprocess", "cargo test --locked -p ripr --lib differential_tests", "mkdir -p target/ripr/fuzz-findings; cp -r /tmp/ripr-fuzz-* target/ripr/fuzz-findings/ || true"]
+commands = ["cargo test --locked -p ripr --test fuzz_panic_freedom --test fuzz_protocol_frames --test stage_metamorphic --test diff_scope_properties --test output_profile_properties --test fuzz_inprocess", "cargo test --locked -p ripr --lib differential_tests", "mkdir -p target/ripr/fuzz-findings; cp -r target/ripr-fuzz-* target/ripr/fuzz-findings/ || true; cp -r target/ripr-diff-oracle-* target/ripr/fuzz-findings/ || true"]
 estimated_lem = 40
 artifact_families = ["fuzz-findings"]
 description = "Weekly and manual panic and hang fuzzing: mutated source, diff, config and MCP/LSP stdio frames through the built binary, and the same source, diff and config mutation through the CLI adapter in-process, with a raised proptest case count; fails on a panic, a signal or a missed deadline and uploads leftover case workspaces."
@@ -460,8 +460,8 @@ description = "crates.io publish dry-run proof."
 [[lane]]
 id = "vsix-package"
 posture = "on_demand_release"
-workflow = ".github/workflows/publish-extension.yml"
-jobs = ["package"]
+workflow = ".github/workflows/release-vsix.yml"
+jobs = ["build-vsix"]
 commands = ["cargo xtask release-bind-server-descriptor", "npm run package", "cargo xtask vscode-verify-vsix"]
 estimated_lem = 12
 artifact_families = ["release-readiness"]
@@ -471,11 +471,11 @@ description = "VSIX package artifact proof."
 id = "extension-marketplace-publish"
 posture = "on_demand_release"
 workflow = ".github/workflows/publish-extension.yml"
-jobs = ["verify-server-assets", "publish-vs-marketplace", "publish-open-vsx", "attach-release-asset"]
-commands = ["vsce publish", "ovsx publish", "gh release upload"]
+jobs = ["admit-dispatch", "verify-server-assets", "package", "publish-vs-marketplace", "publish-open-vsx"]
+commands = ["vsce publish", "ovsx publish"]
 estimated_lem = 20
 artifact_families = ["release-readiness"]
-description = "Marketplace and release-asset publish proof."
+description = "Marketplace publish proof for the VSIX already on the GitHub Release."
 
 [[lane]]
 id = "server-archive"

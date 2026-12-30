@@ -67,6 +67,16 @@ fn kill_group(pgid: u32) -> Result<bool> {
 }
 
 fn tool_with_deadline(args: &[String], deadline_after: Duration) -> Result<Value> {
+    tool_with_deadline_from(args, deadline_after, || true)
+}
+
+/// Run a tool whose deadline clock starts when `started` first holds. Production
+/// starts it at once; a test starts it when its fixture is ready to be expired.
+fn tool_with_deadline_from(
+    args: &[String],
+    deadline_after: Duration,
+    started: impl Fn() -> bool,
+) -> Result<Value> {
     let (program, arguments) = args.split_first().ok_or("empty tool argv")?;
     let mut command = Command::new(program);
     command
@@ -91,7 +101,7 @@ fn tool_with_deadline(args: &[String], deadline_after: Duration) -> Result<Value
     let err_thread = std::thread::spawn(move || {
         let _ = tx.send((false, drain(stderr)));
     });
-    let deadline = Instant::now() + deadline_after;
+    let mut deadline = None;
     let mut kill_deadline = None;
     let mut status: Option<ExitStatus> = None;
     let mut stdout = None;
@@ -125,7 +135,10 @@ fn tool_with_deadline(args: &[String], deadline_after: Duration) -> Result<Value
             }
         }
         let now = Instant::now();
-        if now >= deadline && !timed_out {
+        if deadline.is_none() && started() {
+            deadline = Some(now + deadline_after);
+        }
+        if deadline.is_some_and(|deadline| now >= deadline) && !timed_out {
             timed_out = true;
             match kill_group(pgid) {
                 Ok(terminated) => group_killed |= terminated,
@@ -145,10 +158,10 @@ fn tool_with_deadline(args: &[String], deadline_after: Duration) -> Result<Value
         if status.is_some() && stdout.is_some() && stderr.is_some() {
             break;
         }
-        let wake_at = kill_deadline.unwrap_or(deadline);
-        let wait = wake_at
-            .saturating_duration_since(now)
-            .min(Duration::from_millis(10));
+        let poll = Duration::from_millis(10);
+        let wait = kill_deadline.or(deadline).map_or(poll, |wake_at| {
+            wake_at.saturating_duration_since(now).min(poll)
+        });
         if let Ok((is_stdout, result)) = rx.recv_timeout(wait) {
             if is_stdout {
                 stdout = Some(result);
@@ -1704,9 +1717,13 @@ mod tests {
         }
     }
 
+    /// Limit on a wait that only a real defect or a hang can exhaust. It is not a
+    /// speed limit: every healthy wait below ends on its own event (#11602).
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
     #[cfg(target_os = "linux")]
     fn assert_process_stopped(pid: u32) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + HANG_GUARD;
         while process_is_running(pid)? {
             if Instant::now() >= deadline {
                 return Err(format!("owned descendant {pid} remained live"));
@@ -1731,12 +1748,16 @@ mod tests {
             } else {
                 ""
             };
-            let parent_statement = if parent_sleep { "; time.sleep(60)" } else { "" };
+            let parent_statement = if parent_sleep {
+                "; time.sleep(300)"
+            } else {
+                ""
+            };
             let script = [
                 "import subprocess,sys,time; p=subprocess.",
-                "Popen(['sleep','60']",
+                "Popen(['sleep','300']",
                 redirect_statement,
-                "); open(sys.argv[1],'w').write(str(p.pid))",
+                "); open(sys.argv[1],'w').write(str(p.pid)+'\\n')",
                 parent_statement,
             ]
             .concat();
@@ -1746,17 +1767,26 @@ mod tests {
                 script,
                 marker.to_string_lossy().into_owned(),
             ];
-            // The deadline only has to separate a parent that exits on its own
-            // from one that sleeps 60 s. A 250 ms deadline also raced Python
-            // startup on a loaded runner (#7551): the early-exit rows timed
-            // out, and the sleeping row could be terminated before writing its
-            // marker. `timed_out` below carries the separation: waiting out the
-            // 60 s sleep would flip it, so no elapsed ceiling is needed.
-            let report = tool_with_deadline(&args, Duration::from_secs(2))?;
+            // A deadline that starts with the tool races Python startup on a
+            // loaded runner (#7551, #11602). The early-exit rows must return
+            // because their parent exited, so their deadline is only a hang
+            // guard: waiting out the 300 s descendant would reach it and flip
+            // `timed_out`. The sleeping row must expire, so its clock starts
+            // once the marker is complete, or at the guard if it never is.
+            let begun = Instant::now();
+            let report = if parent_sleep {
+                tool_with_deadline_from(&args, Duration::from_millis(100), || {
+                    fs::read_to_string(&marker).is_ok_and(|pid| pid.ends_with('\n'))
+                        || begun.elapsed() >= HANG_GUARD
+                })?
+            } else {
+                tool_with_deadline(&args, HANG_GUARD)?
+            };
             assert_eq!(report["timed_out"], expect_timeout);
             assert_eq!(report["descendants_terminated"], true);
             let pid = fs::read_to_string(marker)
                 .map_err(|error| error.to_string())?
+                .trim_end()
                 .parse::<u32>()
                 .map_err(|error| error.to_string())?;
             assert_process_stopped(pid)?;

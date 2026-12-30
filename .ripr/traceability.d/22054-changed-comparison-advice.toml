@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/agent_stub_compiles.rs::check_offers_only_the_comparison_with_an_old_condition",
+]
+fixtures = ["fixtures/guard_operand_added_deciding_row"]

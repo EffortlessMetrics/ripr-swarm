@@ -1,16 +1,24 @@
-//! Drive accepted LSP refresh attempts through queueing, completion and cancellation.
+//! Own LSP refresh admission, execution, publication and cancellation.
 
 mod execution;
+mod submission;
 mod transaction;
+
+#[cfg(test)]
+pub(super) use submission::INTERACTIVE_REFRESH_DEBOUNCE;
 
 pub(in crate::lsp) use transaction::RefreshTransaction;
 
+#[cfg(test)]
+use super::LspAnalysisConfig;
 use super::{
     AnalysisProgressEnd, Backend, RefreshAttemptOutcome, RefreshDecision, RefreshRequest,
     RefreshScheduler,
 };
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// A single session supplies both the scheduling authority and the state to publish.
@@ -30,6 +38,15 @@ pub(super) struct RefreshOrchestrator {
     pub(super) scheduler: Arc<RefreshScheduler>,
     /// At most one interactive trigger sleeps before sampling its workspace revision.
     debounce_window_open: AtomicBool,
+    workspace_revision: Mutex<u64>,
+    /// Highest workspace revision a published snapshot analyzed.
+    last_published_workspace_revision: AtomicU64,
+    #[cfg(test)]
+    last_requested_workspace_revision: AtomicU64,
+    #[cfg(test)]
+    last_requested_config: Mutex<Option<LspAnalysisConfig>>,
+    #[cfg(test)]
+    last_requested_root: Mutex<Option<(PathBuf, u64)>>,
 }
 
 impl RefreshOrchestrator {
@@ -42,21 +59,32 @@ impl RefreshOrchestrator {
         self.debounce_window_open.store(open, Ordering::Release);
     }
 
-    pub(super) fn claim_debounce(&self) -> Option<InteractiveDebounceClaim<'_>> {
+    fn claim_debounce(&self) -> Option<InteractiveDebounceClaim<'_>> {
         InteractiveDebounceClaim::try_acquire(&self.debounce_window_open)
     }
 
     pub(super) async fn drive(&self, backend: &Backend, decision: RefreshDecision) {
+        // Armed before the first wait: a client that cancels the request while
+        // the status is being sent drops this future, and the scheduler's
+        // active request must end then too. Otherwise every later refresh
+        // queues behind an attempt that never runs.
+        let guard = match &decision {
+            RefreshDecision::Start(request) => Some(RefreshCancellationGuard::new(
+                backend,
+                request.as_ref().clone(),
+            )),
+            _ => None,
+        };
         // Dropping the handle detaches announcement from refresh completion.
         drop(backend.emit_progress_for_decision(&decision).await);
-        let mut request = match decision {
-            RefreshDecision::Start(request) => {
+        let (mut request, mut cancellation_guard) = match (decision, guard) {
+            (RefreshDecision::Start(request), Some(guard)) => {
                 let request = *request;
                 backend.mark_attempt_queued(&request);
                 backend.publish_analysis_status().await;
-                request
+                (request, guard)
             }
-            RefreshDecision::Queued { generation, .. } => {
+            (RefreshDecision::Queued { generation, .. }, _) => {
                 if let Some(request) = self.scheduler.pending_request(generation) {
                     backend.mark_pending_attempt(&request);
                     backend.publish_analysis_status().await;
@@ -78,9 +106,9 @@ impl RefreshOrchestrator {
                 // finishes; nothing downstream depended on this wait.
                 return;
             }
-            RefreshDecision::Deduplicated | RefreshDecision::Stopped => return,
+            (RefreshDecision::Start(_), None)
+            | (RefreshDecision::Deduplicated | RefreshDecision::Stopped, _) => return,
         };
-        let mut cancellation_guard = RefreshCancellationGuard::new(backend, request.clone());
         // #14447: re-serve the marker only once the cancellation guard is
         // armed, so a handler dropped while the pull client answers the
         // refresh request still finishes the scheduler's active request. The
@@ -120,6 +148,7 @@ impl RefreshOrchestrator {
                 // starts analysis again. A follow-up keeps "in progress", so
                 // the start route never flashes between handed-off attempts.
                 backend.refresh_pending_marker_surfaces().await;
+                backend.mark_retained_lenses_stale().await;
                 return;
             };
             request = next;

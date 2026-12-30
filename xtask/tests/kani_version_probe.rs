@@ -7,7 +7,7 @@
 use ripr::process_owner::OwnedProcess;
 use rustix::process::{WaitId, WaitIdOptions, waitid};
 use std::fs::{self, File};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -21,6 +21,31 @@ mod proc_stat;
 
 const CHILD: &str = "RIPR_KANI_PROBE_WATCHDOG_CHILD";
 const LANE_FAILURE_CODE: i32 = 1;
+/// Stops a wedged run. It is not a speed limit for the lane. It is shorter than
+/// the `timeout` probe in FAKE_CARGO, which therefore cannot end by itself.
+const HANG_GUARD: Duration = Duration::from_secs(120);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Driver polls, each at least POLL_INTERVAL, allowed between seeing the live
+/// probe and seeing the product's stop request. The one-second deadline needs
+/// about 100 and a ten-second one about 900. Counting polls instead of elapsed
+/// time means a stall of the whole machine does not consume the allowance.
+const DEADLINE_POLLS: u32 = 500;
+/// The product stops an expired probe through `kill` from PATH. This stand-in
+/// holds that request until the driver has recorded both probe processes, so a
+/// slow start cannot make the deadline win before the fixture exists. The loop
+/// ends by itself if the driver is gone.
+const GATED_KILL: &str = r#"#!/bin/sh
+if [ "$1" = -KILL ]; then
+  echo requested > "$KANI_PROBE_ROOT/kill-requested"
+  i=0
+  until [ -e "$KANI_PROBE_ROOT/descendants-observed" ]; do
+    i=$((i+1))
+    [ "$i" -lt 30000 ] || exit 1
+    /bin/sleep 0.01
+  done
+fi
+exec /bin/kill "$@"
+"#;
 const FAKE_CARGO: &str = r#"#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$KANI_PROBE_ROOT/calls"
@@ -33,7 +58,7 @@ if [ "$#" -eq 2 ] && [ "$1" = kani ] && [ "$2" = --version ]; then
     misleading-missing-kani) printf 'note: error: no such command: `kani`\n' >&2; exit 101 ;;
     signal) kill -TERM $$ ;;
     timeout)
-      /bin/sleep 30 &
+      /bin/sleep 300 &
       printf '%s %s\n' $$ $! > "$KANI_PROBE_ROOT/probe-pids"
       wait
       exit 0 ;;
@@ -51,6 +76,15 @@ exit 0
 
 struct Fixture(PathBuf);
 
+/// What makes the driver stop the run instead of the product.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DriverStop {
+    /// Only the hang guard; the product is expected to finish by itself.
+    HangGuard,
+    /// As soon as the hung probe and its descendant are both seen live.
+    ProbeLive,
+}
+
 struct Observation {
     output: Output,
     report: String,
@@ -60,6 +94,7 @@ struct Observation {
     elapsed: Duration,
     watchdog_timed_out: bool,
     owned_descendants_observed: usize,
+    polls_until_kill_requested: Option<u32>,
     live_descendants_before_driver_cleanup: usize,
 }
 
@@ -86,13 +121,14 @@ impl Fixture {
         if has_harness {
             fixture.add_harness("ripr", "proof")?;
         }
-        let cargo = fixture.0.join("bin/cargo");
-        fs::write(&cargo, FAKE_CARGO).map_err(|error| error.to_string())?;
-        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755))
-            .map_err(|error| error.to_string())?;
         // The product's Unix process owner uses kill. Keep it available while
         // excluding all real cargo executables from this fixture's PATH.
-        symlink("/bin/kill", fixture.0.join("bin/kill")).map_err(|error| error.to_string())?;
+        for (name, script) in [("cargo", FAKE_CARGO), ("kill", GATED_KILL)] {
+            let path = fixture.0.join("bin").join(name);
+            fs::write(&path, script).map_err(|error| error.to_string())?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                .map_err(|error| error.to_string())?;
+        }
         Ok(fixture)
     }
 
@@ -105,7 +141,10 @@ impl Fixture {
     }
 
     fn observe(&self, mode: &str, allow_empty: bool) -> Result<Observation, String> {
-        let observed = self.drive(mode, allow_empty, 1, Duration::from_secs(6))?;
+        // Only the deadline control needs a short budget. Every other mode gets
+        // the product's own ten-second ceiling.
+        let budget = if mode == "timeout" { 1 } else { 600 };
+        let observed = self.drive(mode, allow_empty, budget, DriverStop::HangGuard)?;
         if observed.watchdog_timed_out {
             return Err(format!(
                 "independent watchdog stopped xtask and its descendants after {:?}",
@@ -128,7 +167,7 @@ impl Fixture {
         mode: &str,
         allow_empty: bool,
         probe_budget_secs: u64,
-        watchdog: Duration,
+        stop: DriverStop,
     ) -> Result<Observation, String> {
         if mode == "permission" {
             fs::set_permissions(self.0.join("bin/cargo"), fs::Permissions::from_mode(0o644))
@@ -165,10 +204,13 @@ impl Fixture {
         let mut session = custody::TestSession::new(child.id());
         let primary = custody::pid(child.id())?;
         let mut descendants = Vec::new();
+        let mut polls_while_live = 0;
+        let mut polls_until_kill_requested = None;
         let watchdog_timed_out = loop {
             if descendants.is_empty() {
                 match fs::read_to_string(self.0.join("probe-pids")) {
-                    Ok(text) => {
+                    // The fixture ends its record with a newline.
+                    Ok(text) if text.ends_with('\n') => {
                         for value in text.split_whitespace() {
                             let pid = value.parse::<u32>().map_err(|e| e.to_string())?;
                             if let Some(member) = custody::read_member(pid)? {
@@ -180,10 +222,22 @@ impl Fixture {
                                 descendants.push(member);
                             }
                         }
+                        // ProbeLive leaves the gate shut: the driver, not the
+                        // product deadline, must end that run.
+                        if stop == DriverStop::HangGuard {
+                            File::create_new(self.0.join("descendants-observed"))
+                                .map_err(|error| error.to_string())?;
+                        }
                     }
+                    Ok(_) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error.to_string()),
                 }
+            } else if polls_until_kill_requested.is_none() {
+                polls_while_live += 1;
+            }
+            if polls_until_kill_requested.is_none() && self.0.join("kill-requested").exists() {
+                polls_until_kill_requested = Some(polls_while_live);
             }
             // Independent clock and observation loop: do not call the
             // product's capture/wait function to bound its own regression.
@@ -193,10 +247,11 @@ impl Fixture {
             )
             .map_err(|error| error.to_string())?
             .is_some();
-            if exited || started.elapsed() >= watchdog {
+            let probe_live = stop == DriverStop::ProbeLive && !descendants.is_empty();
+            if exited || probe_live || started.elapsed() >= HANG_GUARD {
                 break !exited;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(POLL_INTERVAL);
         };
         let mut live_descendants_before_driver_cleanup = 0;
         for before in &descendants {
@@ -251,6 +306,7 @@ impl Fixture {
             elapsed: started.elapsed(),
             watchdog_timed_out,
             owned_descendants_observed: descendants.len(),
+            polls_until_kill_requested,
             live_descendants_before_driver_cleanup,
         })
     }
@@ -306,10 +362,14 @@ fn kani_availability_probe_deadline_prevents_a_verification_launch() -> Result<(
     for allow_empty in [false, true] {
         let fixture = Fixture::new(true)?;
         let observed = fixture.observe("timeout", allow_empty)?;
+        // The stop request came near the one-second budget rather than the
+        // ten-second ceiling.
         assert!(
-            observed.elapsed < Duration::from_secs(5),
-            "{:?}",
-            observed.elapsed
+            observed
+                .polls_until_kill_requested
+                .is_some_and(|polls| polls < DEADLINE_POLLS),
+            "stop request seen after {:?} polls of the live probe",
+            observed.polls_until_kill_requested
         );
         assert_eq!(observed.owned_descendants_observed, 2);
         assert_eq!(observed.output.status.code(), Some(LANE_FAILURE_CODE));
@@ -405,7 +465,7 @@ fn kani_availability_probe_refuses_nonzero_signal_and_missing_tool() -> Result<(
             );
             assert_no_verified_row(&observed.report);
             let probe = sole_preflight(&observed)?;
-            assert_eq!(probe["timeout_ms"], 1000, "{mode}");
+            assert_eq!(probe["timeout_ms"], 10_000, "{mode}");
             assert_eq!(probe["timed_out"], false, "{mode}");
             match mode {
                 "missing" | "permission" => {
@@ -477,17 +537,13 @@ fn kani_availability_probe_preserves_success_and_the_empty_opt_out() -> Result<(
 #[test]
 fn kani_probe_watchdog_stops_a_hung_probe_and_pipe_inheriting_descendant() -> Result<(), String> {
     let fixture = Fixture::new(true)?;
-    // This probe may run for ten seconds. The independent two-second driver
-    // must stop it and the inherited-pipe child before the product's deadline.
-    let observed = fixture.drive("timeout", false, 600, Duration::from_secs(2))?;
+    // The driver acts once it has seen the hung probe and its inherited-pipe
+    // child live. The kill gate stays shut, so the product's ten-second
+    // deadline cannot end them first however slow the start is.
+    let observed = fixture.drive("timeout", false, 600, DriverStop::ProbeLive)?;
     assert!(observed.watchdog_timed_out);
     assert_eq!(observed.owned_descendants_observed, 2);
     assert_eq!(observed.live_descendants_before_driver_cleanup, 2);
-    assert!(
-        observed.elapsed < Duration::from_secs(7),
-        "{:?}",
-        observed.elapsed
-    );
     assert!(!observed.output.status.success());
     assert_eq!(observed.calls, ["kani --version"]);
     // The lane publishes a non-success marker before discovery, so a terminated
@@ -507,19 +563,13 @@ fn kani_probe_watchdog_stops_a_hung_probe_and_pipe_inheriting_descendant() -> Re
 }
 
 /// The probe budget stops at ten seconds however large the lane budget is.
-/// Every other test here drives a one-second lane budget, and the watchdog
-/// test stops its 600-second run before the product deadline, so neither
-/// reads the ceiling (review comment 7662276431).
+/// The deadline test reads the other side, a one-second lane budget kept as
+/// given (review comment 7662276431).
 #[test]
 fn kani_availability_probe_budget_stops_at_ten_seconds() -> Result<(), String> {
     for mode in ["missing", "nonzero"] {
         let fixture = Fixture::new(true)?;
-        let observed = fixture.drive(mode, false, 600, Duration::from_secs(6))?;
-        assert!(
-            !observed.watchdog_timed_out,
-            "{mode}: {:?}",
-            observed.elapsed
-        );
+        let observed = fixture.observe(mode, false)?;
         assert_eq!(
             observed.output.status.code(),
             Some(LANE_FAILURE_CODE),

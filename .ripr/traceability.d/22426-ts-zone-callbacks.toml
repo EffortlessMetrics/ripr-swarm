@@ -1,0 +1,10 @@
+# Registers the Angular zone-wrapper proofs (#22426) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_zone_callbacks.rs::a_test_inside_an_angular_zone_wrapper_earns_the_credit_of_a_plain_test",
+  "crates/ripr/tests/typescript_zone_callbacks.rs::another_wrapper_is_not_read_as_the_test",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/zone_callbacks.rs::unwrapped_callbacks",
+]

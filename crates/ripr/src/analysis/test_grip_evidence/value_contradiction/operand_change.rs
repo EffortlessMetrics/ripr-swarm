@@ -10,7 +10,8 @@
 //!
 //! This module evaluates the operand's syntax tree instead, once per version,
 //! with every integer held to its own type. The call it starts from is one
-//! bare call of the owner or of a function that forwards the owner's result.
+//! call of the owner or of a function that forwards the owner's result, by its
+//! name or by a path (#20208).
 //! When some expression around that call has one value on both versions while
 //! the call itself has two, nothing outside that expression can tell the
 //! versions apart. A call whose value is not evaluated still counts as two
@@ -25,8 +26,9 @@ use super::{
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
-use crate::analysis::syntax::parse_clean_source_file_memoized;
+use crate::analysis::syntax::{parse_clean_source_file_memoized, rust_nesting_refusal};
 use crate::analysis::value_resolution::test_has_one_immutable_let_before;
+use ra_ap_syntax::ast::RangeItem;
 use ra_ap_syntax::{
     AstNode, ast,
     ast::{ArithOp, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasName, LogicOp, Ordering},
@@ -35,6 +37,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 mod body_owner;
+mod part_read;
 
 use body_owner::BodyOwner;
 
@@ -64,8 +67,12 @@ pub(in crate::analysis) struct OperandFiles<'a> {
 /// functions. `change` is the baseline and the current text of the changed
 /// expression. `false` when the operand keeps the versions apart, when it is
 /// not read, when several operands or several calls are involved, and when the
-/// call itself has one value on both versions (its input reaches no
-/// difference, which is another reading's to say).
+/// call itself has one integer or `bool` value on both versions (its input
+/// reaches no difference, which is another reading's to say). No other reading
+/// evaluates a returned string, list, `Option` or `Result`, so one such value
+/// is `true` here where the changed condition answers differently at the
+/// call's arguments (#22524). Where it answers the same, the input is far from
+/// the change, and the finding should name the input that is missing.
 pub(in crate::analysis) fn asserted_operand_hides_change(
     owner: &FunctionSummary,
     forwarders: &[&FunctionSummary],
@@ -98,7 +105,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         owner: None,
         body_owner: None,
         test_body: test.body.as_str(),
-        assertion_at: single_occurrence(test.body.as_str(), oracle_text.trim()),
+        assertion: oracle_text.trim(),
         initializers: RefCell::default(),
         helper_ignores_argument: files.helper_ignores_argument,
     };
@@ -116,10 +123,10 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     let baseline = change
         .filter(|(before, after)| before != after && current.matches(after).count() == 1)
         .map(|(before, after)| current.replacen(after, before, 1));
-    if let Some(baseline) = baseline {
+    if let Some((baseline, (before, after))) = baseline.zip(change) {
         reading.owner = OwnerVersions::read(current, &baseline);
         if reading.owner.is_none() {
-            reading.body_owner = BodyOwner::read(current, &baseline);
+            reading.body_owner = BodyOwner::read(current, &baseline, (before, after));
         }
     }
     parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0)) == Some(true)
@@ -407,8 +414,8 @@ struct Reading<'a> {
     /// The owner's body, when `owner` does not hold what it returns.
     body_owner: Option<BodyOwner>,
     test_body: &'a str,
-    /// Where the assertion starts, when its text occurs once in the body.
-    assertion_at: Option<usize>,
+    /// The assertion's text, read where it occurs once in the body.
+    assertion: &'a str,
     /// Each local's initializer, read once.
     initializers: RefCell<BTreeMap<String, Option<String>>>,
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
@@ -444,7 +451,7 @@ impl Reading<'_> {
             return known.clone();
         }
         let read = || {
-            let at = self.assertion_at?;
+            let at = single_occurrence(self.test_body, self.assertion)?;
             (!self.test_body.contains("#[cfg")
                 && test_has_one_immutable_let_before(self.test_body, name, at))
             .then(|| let_initializer_at(self.test_body, name, Some(at)))?
@@ -457,8 +464,11 @@ impl Reading<'_> {
     }
 
     /// Whether some expression from the call out to `operand` has one value
-    /// on both versions while the call has two. `None` when `operand` does not
-    /// hold exactly one readable call whose value differs.
+    /// on both versions while the call has two. A changed condition can also
+    /// pick another branch that returns the same value: see
+    /// [`asserted_operand_hides_change`]. `None` when `operand` does not hold
+    /// exactly one readable call, or one local that holds it and is read any
+    /// number of times.
     fn collapses(&self, operand: &ast::Expr, depth: usize) -> Option<bool> {
         if depth >= MAX_DEPTH {
             return None;
@@ -471,8 +481,17 @@ impl Reading<'_> {
             .map(ast::Expr::CallExpr)
             .collect();
         // A name outside a parsed call (a macro's tokens, a path, a function
-        // passed by value) may be another call.
-        if calls.len() != self.call_tokens(&operand.syntax().text().to_string()) {
+        // passed by value) may be another call. A module may share the
+        // function's name (`discount::discount(100)`).
+        let read: usize = calls
+            .iter()
+            .filter_map(|call| match call {
+                ast::Expr::CallExpr(call) => call.expr(),
+                _ => None,
+            })
+            .map(|callee| self.call_tokens(&callee.syntax().text().to_string()))
+            .sum();
+        if read != self.call_tokens(&operand.syntax().text().to_string()) {
             return None;
         }
         let mut sources = calls;
@@ -501,11 +520,20 @@ impl Reading<'_> {
         let source = match sources.as_slice() {
             [] if holds_masked_local => return Some(true),
             [source] => source,
+            // `r * r` reads one value twice. Two calls stay two sources.
+            [source, others @ ..]
+                if plain_name(source).is_some()
+                    && others
+                        .iter()
+                        .all(|other| plain_name(other) == plain_name(source)) =>
+            {
+                source
+            }
             _ => return None,
         };
         let (changed, unchanged) = self.on_both(source)?;
         if changed.same(&unchanged) {
-            return None;
+            return self.reaches_the_edit(source, 0).then_some(true);
         }
         let whole = operand.syntax().text_range();
         // Every expression on the way out has to be read: one that is not may
@@ -517,9 +545,46 @@ impl Reading<'_> {
                 .skip(1)
                 .take_while(|node| whole.contains_range(node.text_range()))
                 .filter_map(ast::Expr::cast)
-                .map_while(|around| self.on_both(&around))
-                .any(|(changed, unchanged)| changed.same(&unchanged)),
+                .map_while(|around| Some((self.on_both(&around)?, around)))
+                .any(|((changed, unchanged), around)| {
+                    // Beside `r.min(1)`, another read of `r` may still show
+                    // the change.
+                    let range = around.syntax().text_range();
+                    changed.same(&unchanged)
+                        && sources
+                            .iter()
+                            .all(|read| range.contains_range(read.syntax().text_range()))
+                }),
         )
+    }
+
+    /// Whether the changed condition answers differently on the two versions
+    /// at the arguments of the owner's own call in `source`.
+    fn reaches_the_edit(&self, source: &ast::Expr, depth: usize) -> bool {
+        if depth >= MAX_DEPTH {
+            return false;
+        }
+        match source {
+            ast::Expr::CallExpr(call) if self.callee(call) == Some(0) => {
+                self.body_owner.as_ref().is_some_and(|owner| {
+                    call.arg_list()
+                        .and_then(|list| {
+                            list.args()
+                                .map(|argument| {
+                                    self.eval(&argument, Version::Current, Scope::Test, 0)
+                                })
+                                .collect::<Option<Vec<_>>>()
+                        })
+                        .is_some_and(|arguments| owner.condition_differs(self, arguments))
+                })
+            }
+            // A local: the one call that its initializer holds.
+            ast::Expr::PathExpr(_) => plain_name(source)
+                .and_then(|name| self.initializer(&name))
+                .and_then(|text| parse_operand(&text))
+                .is_some_and(|value| self.reaches_the_edit(&value, depth + 1)),
+            _ => false,
+        }
     }
 
     fn on_both(&self, expr: &ast::Expr) -> Option<(Operand, Operand)> {
@@ -527,9 +592,12 @@ impl Reading<'_> {
             .zip(self.eval(expr, Version::Baseline, Scope::Test, 0))
     }
 
-    /// The position in `names` of a bare call's callee.
+    /// The position in `names` of the callee of a bare or a path call.
+    ///
+    /// The path (`app::owner(100)`, #20208) is not resolved: it is read as
+    /// this function because the reading can only withhold credit.
     fn callee(&self, call: &ast::CallExpr) -> Option<usize> {
-        let name = plain_name(&call.expr()?)?;
+        let name = plain_path_segment(&call.expr()?)?;
         self.names.iter().position(|known| *known == name)
     }
 
@@ -626,6 +694,21 @@ impl Reading<'_> {
                 element(eval(field.expr())?, position)
             }
             ast::Expr::IndexExpr(index) => {
+                if let Some(ast::Expr::RangeExpr(range)) = index.index() {
+                    let position = |at: Option<ast::Expr>| match at {
+                        None => Some(None),
+                        Some(at) => match eval(Some(at))? {
+                            Operand::Int { value, .. } => usize::try_from(value).ok().map(Some),
+                            _ => None,
+                        },
+                    };
+                    let start = position(range.start())?;
+                    let end = match (position(range.end())?, range.op_kind()?) {
+                        (Some(end), ast::RangeOp::Inclusive) => Some(end.checked_add(1)?),
+                        (end, _) => end,
+                    };
+                    return part_read::slice(eval(index.base())?, start, end);
+                }
                 let Operand::Int { value, .. } = eval(index.index())? else {
                     return None;
                 };
@@ -645,6 +728,7 @@ impl Reading<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let name = call.name_ref()?;
                 body_owner::container_method(name.text(), &receiver, &arguments)
+                    .or_else(|| part_read::part_method(call, name.text(), &receiver, &arguments))
                     .or_else(|| method_value(name.text(), receiver, &arguments))
             }
             ast::Expr::CallExpr(call) => {
@@ -749,11 +833,18 @@ impl Reading<'_> {
     }
 }
 
+/// `text` as one whole expression. Text left after the first expression is no
+/// syntax error to the parser, and `Parse::ok` panics on it, so the root is
+/// cast here instead.
 fn parse_operand(text: &str) -> Option<ast::Expr> {
-    let expr = ast::Expr::parse(text.trim(), ra_ap_syntax::Edition::CURRENT)
-        .ok()
-        .ok()?;
-    strip_parens(expr)
+    if rust_nesting_refusal(text).is_some() {
+        return None;
+    }
+    let parse = ast::Expr::parse(text.trim(), ra_ap_syntax::Edition::CURRENT);
+    if !parse.errors().is_empty() {
+        return None;
+    }
+    strip_parens(ast::Expr::cast(parse.syntax_node())?)
 }
 
 /// The bare names `expr` reads.
@@ -788,6 +879,22 @@ fn declared_return(function_text: &str) -> Option<Scalar> {
     (!matches!(returned, Scalar::Int("usize" | "isize"))).then_some(returned)
 }
 
+/// The last name of a path of plain segments (`owner`, `app::fees::owner`).
+/// A generic argument or a qualified type (`<Price as Discount>::owner`) names
+/// something this module does not evaluate.
+fn plain_path_segment(callee: &ast::Expr) -> Option<String> {
+    let ast::Expr::PathExpr(path) = callee else {
+        return None;
+    };
+    std::iter::successors(path.path(), ast::Path::qualifier)
+        .all(|path| {
+            path.segment().is_some_and(|segment| {
+                segment.name_ref().is_some() && segment.generic_arg_list().is_none()
+            })
+        })
+        .then(|| last_segment(callee))?
+}
+
 fn last_segment(callee: &ast::Expr) -> Option<String> {
     let ast::Expr::PathExpr(path) = callee else {
         return None;
@@ -816,7 +923,9 @@ fn literal_value(literal: &ast::Literal) -> Option<Operand> {
 /// The element at `position` of a tuple or an array.
 fn element(of: Operand, position: usize) -> Option<Operand> {
     match of {
-        Operand::List(mut elements) if position < elements.len() => {
+        Operand::List(mut elements) | Operand::Vector(mut elements)
+            if position < elements.len() =>
+        {
             Some(elements.swap_remove(position))
         }
         _ => None,

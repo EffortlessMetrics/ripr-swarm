@@ -67,6 +67,10 @@ The default contract is:
   job artifacts. Blocking gates remain opt-in through the
   `RIPR_GATE_MODE` repository variable on GitHub only. Config-only and dry-run output must
   not imply that a workflow was adopted.
+- The generated `.gitlab-ci.yml` passes `ripr review-comments --check-output`
+  only when it installs the generating version (#20374). When it pins an earlier
+  release it omits the flag, which ripr 0.10.0 rejects, and the `init --ci
+  gitlab` note, including under `--dry-run`, names the omission.
 - Successful `ripr init` follow-up commands for `doctor` and `check` bind
   the selected root, including a relative or implicit root, so copying them
   from another directory still inspects the repository that was configured.
@@ -112,6 +116,11 @@ The default contract is:
   `scripts/`. Perl is never added, and the walk stops after 50,000
   directory entries. A repository with Rust is unaffected, and `["rust"]`
   stays when nothing is detected or found. No-config detection is unchanged.
+- When the only Rust is in nested crates and the root has no Rust, TypeScript or
+  JavaScript project of its own, `init` also lists Python for nested packages,
+  such as `packages/billing/pyproject.toml` beside `crates/core/Cargo.toml`
+  (#21031). `doctor` detects both languages there. No-config detection is
+  unchanged.
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and
@@ -903,7 +912,12 @@ no seam pilot analyzed is on a changed line, and `withheld_seams_in_change` coun
 Given a branch whose only Rust change is in a Cargo build script,
 when a user runs ripr pilot,
 then pilot names the build script and says its repo-wide ranking leaves it
-out, rather than that no seam pilot analyzed is on a changed line.
+out, rather than that no seam pilot analyzed is on a changed line. With no gap
+ranked, the close names the `ripr check` command that covers that file, beside
+any limit, declined-file or other-language step, and does not say there is no
+test to add, nothing to act on or no command that applies. An unreadable path
+keeps only its own recovery, and so does an incomplete change scope unless
+pilot withheld spots (#20892).
 
 Given a repository past the inventory seam limit whose changed lines hold
 seams the limit cut,
@@ -1225,8 +1239,9 @@ Current implementation pieces:
 - `editors/vscode/package.json` exposes `ripr.check.mode` with an `inherit`
   default that forwards nothing, so `ripr.toml` or the CLI and LSP
   missing-config default (`draft`) applies (#15930).
-- `.github/workflows/publish-extension.yml` packages the version-normalized VSIX
-  and waits for matching server assets before marketplace publishing.
+- `.github/workflows/release-vsix.yml` packages the version-normalized VSIX, and
+  `.github/workflows/publish-extension.yml` waits for matching server assets
+  before publishing that released VSIX to a marketplace.
 - `xtask/src/main.rs` currently owns repo-local mutation calibration, LSP
   cockpit, SARIF policy, badge artifact, and report-index automation.
 - `xtask/src/reports/operator.rs` joins those report artifacts into
