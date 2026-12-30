@@ -13,7 +13,6 @@ import {
 } from './cockpitRequest';
 import {
   hasUnsafeShellMetacharacter,
-  redirectTargetMatches,
   serverShellArg,
   isWindowsHost,
   rootedTestRunnerVerifyCommandIsSafe
@@ -26,6 +25,7 @@ import type {
   RiprContextTarget,
   RiprSuggestedAssertionTarget,
   RiprTargetedTestBriefTarget,
+  RiprRelatedTestTarget,
   RiprAgentLoopCommandTarget,
   RiprLanguageClient,
   RiprSetupStatus,
@@ -33,7 +33,14 @@ import type {
   RiprReceiptArtifactStatus
 } from './client';
 import type { RiprActionableGapQueueState, RiprActionableGapQueueStatus } from './gapQueue';
-import { blockedRepairStart, REPAIR_START_ACTION_NAME, type BlockedRepairStart } from './repairStart';
+import {
+  blockedRepairStart,
+  fixSiteTestName,
+  REPAIR_START_ACTION_NAME,
+  REPAIR_START_NEEDS_SETTINGS_REASON,
+  settingsFallbackStartMessage,
+  type BlockedRepairStart
+} from './repairStart';
 import { repairUnavailableMessage } from './repairUnavailableMessage';
 import { contextMissMessage, nearestFindingLine, parseContextMiss, type ContextMiss } from './contextMiss';
 import { commandAtCursor, isRiprFinding, riprDiagnosticsAtCursor, type CursorActionRequest } from './cursorActions';
@@ -317,10 +324,13 @@ interface AgentLoopCommandContract {
   // spelling (#4001).
   rootedPrefix?: string;
   includes?: string[];
-  // The command ends in `> <targetArtifact>`. Since #3938 the server anchors
-  // that redirect at the resolved `--root`, so the tail is checked by
-  // the exact selected-root tail for fixed LSP actions.
-  redirectsToTargetArtifact?: boolean;
+  // The body an older server renders, where it differs from `expectedBody`.
+  legacyBody?: (target: RiprAgentLoopCommandTarget, commandRoot: string) => string | undefined;
+  // How the command reaches `targetArtifact`. `redirect`: it ends in
+  // `> <targetArtifact>`, anchored at the resolved `--root` since #3938.
+  // `out`: it ends in `--out <targetArtifact>`, relative to `--root`, so the
+  // directory is created (#20525); an older server's redirect is accepted too.
+  delivery?: 'redirect' | 'out';
 }
 
 const AGENT_LOOP_COMMAND_CONTRACTS: Record<string, AgentLoopCommandContract> = {
@@ -335,22 +345,23 @@ const AGENT_LOOP_COMMAND_CONTRACTS: Record<string, AgentLoopCommandContract> = {
   agent_packet: {
     targetArtifact: 'target/ripr/agent/agent-packet.json',
     expectedBody: withSeamId((seamId, commandRoot) => `ripr agent packet --root ${commandRoot} --seam-id ${seamId} --json`),
-    redirectsToTargetArtifact: true
+    delivery: 'out'
   },
   agent_brief: {
     targetArtifact: 'target/ripr/agent/agent-brief.json',
     expectedBody: withSeamId((seamId, commandRoot) => `ripr agent brief --root ${commandRoot} --seam-id ${seamId} --json`),
-    redirectsToTargetArtifact: true
+    delivery: 'out'
   },
   after_snapshot: {
     targetArtifact: 'target/ripr/pilot/after.repo-exposure.json',
     expectedBody: afterSnapshotBody,
-    redirectsToTargetArtifact: true
+    legacyBody: legacyAfterSnapshotBody,
+    delivery: 'redirect'
   },
   agent_verify: {
     targetArtifact: 'target/ripr/agent/agent-verify.json',
     expectedBody: (_target, commandRoot) => `ripr agent verify --root ${commandRoot} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json`,
-    redirectsToTargetArtifact: true
+    delivery: 'out'
   },
   agent_receipt: {
     targetArtifact: 'target/ripr/agent/agent-receipt.json',
@@ -375,19 +386,28 @@ function withSeamId(
     boundedPayloadString(target.seam_id) ? render(serverShellArg(target.seam_id), commandRoot) : undefined;
 }
 
-// `check_repo_exposure_command_with_base`: `--base` appears exactly when the
-// payload names one.
+// `editor_agent_commands`: the snapshot names no `--base`, because the before
+// snapshot it is compared with records none (#20524).
 function afterSnapshotBody(target: RiprAgentLoopCommandTarget, commandRoot: string): string | undefined {
+  return afterSnapshotBodyWithBase(target, commandRoot, '');
+}
+
+// A server older than #20524 adds `--base` when the payload names one.
+function legacyAfterSnapshotBody(target: RiprAgentLoopCommandTarget, commandRoot: string): string | undefined {
+  if (!boundedPayloadString(target.base)) {
+    return undefined;
+  }
+  return afterSnapshotBodyWithBase(target, commandRoot, ` --base ${serverShellArg(target.base)}`);
+}
+
+function afterSnapshotBodyWithBase(
+  target: RiprAgentLoopCommandTarget,
+  commandRoot: string,
+  base: string
+): string | undefined {
   const mode = target.mode;
   if (typeof mode !== 'string' || !['instant', 'draft', 'fast', 'deep', 'ready'].includes(mode)) {
     return undefined;
-  }
-  let base = '';
-  if (target.base !== undefined && target.base !== null) {
-    if (!boundedPayloadString(target.base)) {
-      return undefined;
-    }
-    base = ` --base ${serverShellArg(target.base)}`;
   }
   return `ripr check --root ${commandRoot}${base} --mode ${mode} --format repo-exposure-json`;
 }
@@ -418,22 +438,28 @@ export function validatedAgentLoopCommand(
   if (contract.expectedBody) {
     // LSP copy actions bind the selected absolute root in the command, even
     // though the payload keeps its portable root role (`"."`). Compare the
-    // entire server-rendered body and, when present, its redirect against the
-    // SAME selected spelling. An absolute command with a relative or other-root
-    // redirect is never equivalent (#4396).
+    // entire server-rendered body and, when present, its `--out` or redirect
+    // against the SAME selected spelling. An absolute command with a relative
+    // or other-root redirect is never equivalent (#4396).
     for (const { displayRoot, commandRoot } of selectedCommandRoots(redirectRoots)) {
       let body = command;
-      if (contract.redirectsToTargetArtifact && contract.targetArtifact !== undefined) {
-        const expectedTail = serverShellArg(
+      if (contract.delivery !== undefined && contract.targetArtifact !== undefined) {
+        const outTail = ` --out ${contract.targetArtifact}`;
+        const redirectTail = ` > ${serverShellArg(
           `${displayRoot.replace(/\/$/, '')}/${contract.targetArtifact}`
-        );
-        if (!command.endsWith(` > ${expectedTail}`)) {
+        )}`;
+        const tail = contract.delivery === 'out' && command.endsWith(outTail) ? outTail : redirectTail;
+        if (!command.endsWith(tail)) {
           continue;
         }
-        body = command.slice(0, -` > ${expectedTail}`.length);
+        body = command.slice(0, -tail.length);
       }
+      const bodies = [
+        contract.expectedBody(target, commandRoot),
+        contract.legacyBody?.(target, commandRoot)
+      ];
       if (
-        body === contract.expectedBody(target, commandRoot) &&
+        bodies.includes(body) &&
         !hasUnsafeShellMetacharacter(body.replace(`--root ${commandRoot}`, '--root .'), isWindowsHost())
       ) {
         return command;
@@ -442,22 +468,6 @@ export function validatedAgentLoopCommand(
     return undefined;
   }
   // Gap commands retain their separate, legacy prefix contract.
-  let body = command;
-  if (contract.redirectsToTargetArtifact && contract.targetArtifact !== undefined) {
-    const redirectAt = command.lastIndexOf(' > ');
-    if (
-      redirectAt < 0 ||
-      !redirectTargetMatches(
-        command.slice(redirectAt + ' > '.length),
-        contract.targetArtifact,
-        redirectRoots,
-        isWindowsHost()
-      )
-    ) {
-      return undefined;
-    }
-    body = command.slice(0, redirectAt);
-  }
   // Since #4001 the server binds the gap route's `--root .` to the selected
   // workspace; the legacy portable form is still accepted. The root token is
   // replaced by `.` before the metacharacter check, as for exact bodies, so a
@@ -465,7 +475,7 @@ export function validatedAgentLoopCommand(
   const rootArgs = ['.', ...selectedCommandRoots(redirectRoots).map(({ commandRoot }) => commandRoot)];
   const rootArg = rootArgs.find((candidate) => {
     const prefix = `${contract.rootedPrefix ?? ''} --root ${candidate}`;
-    return body === prefix || body.startsWith(`${prefix} `);
+    return command === prefix || command.startsWith(`${prefix} `);
   });
   if (rootArg === undefined) {
     if (label === 'gap_verify' && rootedTestRunnerVerifyCommandIsSafe(command, redirectRoots)) {
@@ -473,7 +483,7 @@ export function validatedAgentLoopCommand(
     }
     return undefined;
   }
-  const portableBody = body.replace(`--root ${rootArg}`, '--root .');
+  const portableBody = command.replace(`--root ${rootArg}`, '--root .');
   if (hasUnsafeShellMetacharacter(portableBody, isWindowsHost())) {
     return undefined;
   }
@@ -574,6 +584,25 @@ function nearestDiagnostic(
  */
 function nearestFindingDiagnostic(editor: vscode.TextEditor): vscode.Diagnostic | undefined {
   return nearestDiagnostic(editor, isRiprFindingDiagnostic);
+}
+
+/**
+ * The related test a finding diagnostic names as its fix site: the server's
+ * related-information row "Fix site: related test `name` ...". `undefined`
+ * when the diagnostic has no such row.
+ */
+function fixSiteTestTarget(diagnostic: vscode.Diagnostic): RiprRelatedTestTarget | undefined {
+  for (const row of diagnostic.relatedInformation ?? []) {
+    const name = fixSiteTestName(row.message);
+    if (name !== undefined) {
+      return {
+        uri: row.location.uri.toString(),
+        line: row.location.range.start.line + 1,
+        test_name: name,
+      };
+    }
+  }
+  return undefined;
 }
 
 /** Finding codes the server's repair start exists for (`is_actionable_gap_class`). */
@@ -700,6 +729,12 @@ function startRepairActionPriority(title: string, command: vscode.Command): numb
   if (
     command.command === 'ripr.copyContext' &&
     (title === 'Inspect gap: copy repair packet' || firstArgumentLabelIs(command, 'gap_repair_packet'))
+  ) {
+    return 2;
+  }
+  if (
+    command.command === 'ripr.copyContext' &&
+    firstArgumentLabelIs(command, 'typescript_repair_packet')
   ) {
     return 2;
   }
@@ -880,7 +915,9 @@ export class AgentHandoffController {
         ? 'gap repair packet'
         : target?.label === 'repair_card'
           ? 'repair card'
-          : undefined;
+          : target?.label === 'typescript_repair_packet'
+            ? 'repair instructions'
+            : undefined;
     if (directPacketLabel && target && typeof target.packet === 'string') {
       const packet = target.packet.trim();
       if (!packet) {
@@ -1194,6 +1231,37 @@ export class AgentHandoffController {
       });
   }
 
+  /**
+   * Run the TypeScript repair-instructions action the server offers on the
+   * finding at `range`. `false` when it offers none or cannot be asked, so
+   * the caller goes on to say why there is no repair to start.
+   */
+  private async tryCopyFindingRepairInstructions(uri: vscode.Uri, range: vscode.Range): Promise<boolean> {
+    let actions: Array<vscode.CodeAction | vscode.Command> | undefined;
+    try {
+      actions = await vscode.commands.executeCommand<Array<vscode.CodeAction | vscode.Command>>(
+        'vscode.executeCodeActionProvider',
+        uri,
+        range
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.host.output.appendLine(`ripr start current repair failed to collect code actions: ${message}`);
+      return false;
+    }
+    const instructions = startRepairActions(actions ?? []).find((candidate) =>
+      firstArgumentLabelIs(candidate.command, 'typescript_repair_packet')
+    );
+    if (!instructions) {
+      return false;
+    }
+    await vscode.commands.executeCommand(
+      instructions.command.command,
+      ...(instructions.command.arguments ?? [])
+    );
+    return true;
+  }
+
   async startCurrentRepair(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     if (!editor || !this.host.isRiprFileDocument(editor.document)) {
@@ -1216,6 +1284,11 @@ export class AgentHandoffController {
       // the server withholds (for example after a save that ran the quick
       // analysis, which skips repair spots). Ask before saying there is nothing here.
       const finding = nearestFindingDiagnostic(editor);
+      // A TypeScript finding with a ready packet has no gap or seam record;
+      // its start is the instructions action the server offers on it.
+      if (finding && await this.tryCopyFindingRepairInstructions(editor.document.uri, finding.range)) {
+        return;
+      }
       if (finding) {
         const generation = this.host.getStartGeneration();
         // Send only this finding: the server answers for the first finding
@@ -1230,6 +1303,20 @@ export class AgentHandoffController {
           return;
         }
         if (blocked?.actionName === REPAIR_START_ACTION_NAME) {
+          // #21633: under settings that never offer a guided start, the
+          // shown finding still has a related test and a context packet.
+          // Use those instead of only asking for two setting changes.
+          // Only for a finding on the cursor line: the nearest finding can
+          // be far away, and a jump to its test would come as a surprise.
+          const cursorLine = editor.selection.active.line;
+          if (
+            blocked.reasonCode === REPAIR_START_NEEDS_SETTINGS_REASON
+            && finding.range.start.line <= cursorLine
+            && cursorLine <= finding.range.end.line
+            && await this.tryOpenFindingRelatedTest(editor.document.uri, finding)
+          ) {
+            return;
+          }
           this.host.runtime.showInformationMessage(`ripr cannot start this repair yet. ${blocked.reason}`);
           return;
         }
@@ -1313,6 +1400,59 @@ export class AgentHandoffController {
       // refused open has already said why, so it gets no note.
       this.host.runtime.showInformationMessage(relatedTestFallbackMessage(selected.command));
     }
+  }
+
+  /**
+   * The settings fallback of Start Current Repair (#21633): open the test
+   * the finding's own diagnostic names as its fix site, then run that
+   * finding's copy-context action. Both are bound to this finding: the test
+   * comes from the diagnostic's related information, and the copy action
+   * must carry the diagnostic's `finding_id`. Code lenses are not used,
+   * because one lens can stand for several findings and sit on another row.
+   * `false` when the diagnostic names no fix site or the open is refused,
+   * so the caller says why there is no start; nothing is copied then. Runs
+   * no repair command and edits nothing.
+   */
+  private async tryOpenFindingRelatedTest(uri: vscode.Uri, finding: vscode.Diagnostic): Promise<boolean> {
+    const target = fixSiteTestTarget(finding);
+    if (!target) {
+      return false;
+    }
+    const findingId = diagnosticFindingId(finding);
+    let copy: vscode.Command | undefined;
+    if (findingId) {
+      try {
+        const actions = await vscode.commands.executeCommand<Array<vscode.CodeAction | vscode.Command>>(
+          'vscode.executeCodeActionProvider',
+          uri,
+          finding.range
+        );
+        copy = (actions ?? [])
+          .map(commandForAction)
+          .find((command) =>
+            command?.command === 'ripr.copyContext'
+            && (command.arguments?.[0] as { finding_id?: unknown } | undefined)?.finding_id === findingId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.host.output.appendLine(`ripr start current repair could not read the finding's actions: ${message}`);
+      }
+    }
+    const opened = await vscode.commands.executeCommand<unknown>('ripr.openRelatedTest', target);
+    if (opened !== true) {
+      return false;
+    }
+    // After the open, so a refused open leaves the clipboard alone. The
+    // copy names the finding by id and reports its own result.
+    if (copy) {
+      try {
+        await vscode.commands.executeCommand(copy.command, ...(copy.arguments ?? []));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.host.output.appendLine(`ripr start current repair could not copy the finding context: ${message}`);
+      }
+    }
+    this.host.runtime.showInformationMessage(settingsFallbackStartMessage(target.test_name));
+    return true;
   }
 
   /**

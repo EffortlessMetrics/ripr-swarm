@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_counter.py:4 test_bump uses strong exact value oracle: assert Counter.parse("1").bump() == 1; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `bump`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `bump`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_bump` (tests/test_counter.py:4); if it still passes, check that a test runs `bump`, and add an assertion that fails when the line is wrong
 
 Repair placement
   suggested file: tests/test_counter.py
@@ -61,4 +61,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_method_result_dead_local_no_exposed_credit/input --diff <cwd>/fixtures/python_method_result_dead_local_no_exposed_credit/diff.patch --mode fast probe:src_counter.py:python_preview:869429ae
   ripr context --root <cwd>/fixtures/python_method_result_dead_local_no_exposed_credit/input --diff <cwd>/fixtures/python_method_result_dead_local_no_exposed_credit/diff.patch --mode fast --at probe:src_counter.py:python_preview:869429ae
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

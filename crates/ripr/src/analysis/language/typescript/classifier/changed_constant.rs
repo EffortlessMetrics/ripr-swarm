@@ -29,6 +29,10 @@ pub(crate) enum TsChangedConstant {
         /// boundary input, and a fact naming one would read a test at
         /// another discriminating input as off the boundary.
         fact_value: Option<i64>,
+        /// The edit only makes the equality strict or loose (#20481), so the
+        /// written constant is no witness and `witness_literals` are plain
+        /// inputs that are.
+        strictness: bool,
     },
     /// The constant changed but no discriminating input can be named (a
     /// non-numeric ordering constant, a signed or computed literal form the
@@ -55,6 +59,58 @@ impl TsChangedConstant {
         }
     }
 
+    /// The compared name of the discriminating comparison.
+    pub(crate) fn subject(&self) -> Option<&str> {
+        self.boundary_text()
+            .split_once(" == ")
+            .map(|(subject, _)| subject)
+    }
+
+    /// The inputs that tell a strictness edit apart, `None` for any other edit.
+    pub(crate) fn strictness_inputs(&self) -> Option<&[String]> {
+        match self {
+            Self::Discriminated {
+                witness_literals,
+                strictness: true,
+                ..
+            } => Some(witness_literals),
+            _ => None,
+        }
+    }
+
+    /// A strictness edit whose inputs are only `inputs`, the ones the owner
+    /// lets through; the boundary is withheld when none is left.
+    pub(crate) fn with_strictness_inputs(self, inputs: &[String]) -> Self {
+        let Self::Discriminated {
+            boundary_text,
+            fact_value,
+            ..
+        } = self
+        else {
+            return self;
+        };
+        match (boundary_text.split_once(" == "), inputs.first()) {
+            (Some((subject, _)), Some(first)) => Self::Discriminated {
+                boundary_text: format!("{subject} == {first}"),
+                witness_literals: inputs.to_vec(),
+                fact_value,
+                strictness: true,
+            },
+            _ => Self::Underived,
+        }
+    }
+
+    /// The evidence line that names the inputs looked for. The repair-packet
+    /// projection repeats no call for such an edit.
+    pub(crate) fn strictness_evidence(&self) -> Option<String> {
+        self.strictness_inputs().map(|inputs| {
+            format!(
+                "typescript_boundary_strictness: inputs={}",
+                inputs.join(" ")
+            )
+        })
+    }
+
     /// The module boundary-input fact for this edit: the fact re-pointed at
     /// the single discriminating integer, or dropped.
     pub(crate) fn adjust_fact(
@@ -63,7 +119,6 @@ impl TsChangedConstant {
     ) -> Option<TypeScriptBoundaryFact> {
         let Self::Discriminated {
             fact_value: Some(value),
-            witness_literals,
             ..
         } = self
         else {
@@ -71,7 +126,7 @@ impl TsChangedConstant {
         };
         match fact {
             TypeScriptBoundaryFact::Input(mut input) => {
-                input.operand = witness_literals.first()?.clone();
+                input.operand = value.to_string();
                 input.value = *value;
                 Some(TypeScriptBoundaryFact::Input(input))
             }
@@ -109,8 +164,19 @@ pub(crate) fn typescript_changed_constant(
         // edit to the boundary.
         let new = comparison_operands(new_line)?;
         let old = comparison_operands(old_line)?;
+        if strictness_change(&old, &new).is_some() {
+            return Some(TsChangedConstant::Underived);
+        }
         return changed_constant_between(old, new).map(|_| TsChangedConstant::Underived);
     };
+    if let Some(change) = strictness_change(&old, &new) {
+        // The operator must be the only edit of the line, as for a constant.
+        return Some(if only_constant_differs(old_line, new_line, old.1, new.1) {
+            change
+        } else {
+            TsChangedConstant::Underived
+        });
+    }
     let (change, old_constant, new_constant) = changed_constant_between(old, new)?;
     // The rest of the line must be unchanged: `if (x > 5) return true;` to
     // `if (x > 4) return false;` also changes the arm, so the input between
@@ -120,6 +186,160 @@ pub(crate) fn typescript_changed_constant(
     } else {
         Some(TsChangedConstant::Underived)
     }
+}
+
+/// An edit of only the operator of one comparison, where both versions agree
+/// at the compared value (`x === 10` to `x >= 10`, #22276). The inputs that
+/// tell them apart lie beside it: above for this edit, below for `<=`, on both
+/// sides for `<` to `>`. `None` when the two disagree at the value itself, which
+/// is then the input to name, or when anything else on the line changed.
+///
+/// `differs` runs both versions with the compared value at an input. An earlier
+/// guard can keep the comparison from deciding (`if (x > 10) return 2;`), so an
+/// input shown to change nothing is not named, and only one shown to change the
+/// result is offered as a finished repair.
+pub(crate) fn typescript_changed_operator(
+    old_line: Option<&str>,
+    new_line: &str,
+    new_text: &str,
+    differs: &dyn Fn(&str, i64) -> Option<bool>,
+) -> Option<TsChangedConstant> {
+    let old_line = old_line?;
+    let (left, new_operator, right) = comparison_operands(new_text)?;
+    let old_operator = ["===", "!==", "==", "!=", "<=", ">=", "<", ">"]
+        .into_iter()
+        .find(|old| only_constant_differs(old_line, new_line, old, new_operator))?;
+    let (old, new) = (answers(old_operator)?, answers(new_operator)?);
+    // `==` and `===` differ by coercion, not by side.
+    if old == new || old[1] != new[1] {
+        return None;
+    }
+    let (subject, constant, constant_on_left) =
+        match (is_constant_literal(&left), is_constant_literal(&right)) {
+            (false, true) => (left, right, false),
+            (true, false) => (right, left, true),
+            _ => return Some(TsChangedConstant::Underived),
+        };
+    let Some(value) = plain_integer(&constant).filter(|value| is_safe_number_integer(*value))
+    else {
+        return Some(TsChangedConstant::Underived);
+    };
+    // `10 < x` answers at 9 what `x < 10` answers at 11.
+    let (below, above) = if constant_on_left { (2, 0) } else { (0, 2) };
+    let mut inputs = Vec::new();
+    if old[above] != new[above] && is_safe_number_integer(value + 1) {
+        inputs.push(value + 1);
+    }
+    // The call reader takes no negative number, and no length is below zero.
+    if old[below] != new[below] && value > 0 {
+        inputs.push(value - 1);
+    }
+    let shown = |input: &i64| differs(&subject, *input);
+    let finished = inputs
+        .iter()
+        .copied()
+        .find(|input| shown(input) == Some(true));
+    let named = finished.or_else(|| {
+        inputs
+            .iter()
+            .copied()
+            .find(|input| shown(input) != Some(false))
+    });
+    Some(match named {
+        Some(named) => TsChangedConstant::Discriminated {
+            boundary_text: format!("{subject} == {named}"),
+            witness_literals: Vec::new(),
+            fact_value: finished,
+            strictness: false,
+        },
+        None => TsChangedConstant::Underived,
+    })
+}
+
+/// What `x <operator> c` answers for `x` below, at and above `c`.
+fn answers(operator: &str) -> Option<[bool; 3]> {
+    Some(match operator {
+        "===" | "==" => [false, true, false],
+        "!==" | "!=" => [true, false, true],
+        "<" => [true, false, false],
+        "<=" => [true, true, false],
+        ">" => [false, false, true],
+        ">=" => [false, true, true],
+        _ => return None,
+    })
+}
+
+/// An edit that only makes an equality strict or loose (`x == null` to
+/// `x === null`, #20481). Both versions agree at the written constant: only a
+/// value that is loosely but not strictly equal to it tells them apart.
+/// `None` when the operators or operands differ in any other way.
+fn strictness_change(
+    old: &(String, &'static str, String),
+    new: &(String, &'static str, String),
+) -> Option<TsChangedConstant> {
+    let strictness_only = matches!(
+        (old.1, new.1),
+        ("==", "===") | ("===", "==") | ("!=", "!==") | ("!==", "!=")
+    );
+    if !strictness_only || old.0 != new.0 || old.2 != new.2 {
+        return None;
+    }
+    let (subject, constant) = match (is_constant_literal(&new.0), is_constant_literal(&new.2)) {
+        (false, true) => (&new.0, &new.2),
+        (true, false) => (&new.2, &new.0),
+        // Two values the test supplies, or two constants: no single input.
+        _ => return Some(TsChangedConstant::Underived),
+    };
+    let witness_literals = loosely_equal_values(constant);
+    // An array or string length is always a number.
+    if subject.ends_with(".length") {
+        return Some(TsChangedConstant::Underived);
+    }
+    Some(match witness_literals.first() {
+        Some(first) => TsChangedConstant::Discriminated {
+            boundary_text: format!("{subject} == {first}"),
+            witness_literals,
+            fact_value: None,
+            strictness: true,
+        },
+        None => TsChangedConstant::Underived,
+    })
+}
+
+/// The plain literals that `==` but not `===` equates with `constant`, the
+/// clearest one first. Empty when only an object would do (`"a"`), or for a
+/// spelling this reader does not convert.
+fn loosely_equal_values(constant: &str) -> Vec<String> {
+    let constant = constant.trim();
+    let values: &[&str] = match constant {
+        "null" => &["undefined"],
+        "undefined" => &["null"],
+        "true" => &["1", "\"1\""],
+        "false" => &["0", "\"\"", "\"0\""],
+        "0" => &["\"0\"", "\"\"", "false"],
+        "1" => &["\"1\"", "true"],
+        "\"\"" | "''" => &["0", "false"],
+        "\"0\"" | "'0'" => &["0", "false"],
+        "\"1\"" | "'1'" => &["1", "true"],
+        _ => {
+            let quoted = ['"', '\''].iter().find_map(|quote| {
+                constant
+                    .strip_prefix(*quote)
+                    .and_then(|rest| rest.strip_suffix(*quote))
+            });
+            // `7` and `"7"`; `07`, `7.0` and `7_0` convert in ways not read here.
+            let digits = quoted.unwrap_or(constant);
+            let canonical = plain_integer(digits)
+                .filter(|value| is_safe_number_integer(*value))
+                .is_some_and(|value| value.to_string() == digits);
+            return match (canonical, quoted) {
+                (true, Some(digits)) => vec![digits.to_string()],
+                (true, None) => vec![format!("\"{digits}\"")],
+                (false, _) => Vec::new(),
+            };
+        }
+    };
+    values.iter().map(|value| value.to_string()).collect()
 }
 
 /// In a larger condition (`x > 4 && enabled`) another clause can keep both
@@ -137,6 +357,7 @@ fn without_clause_witnesses(change: TsChangedConstant, line: &str) -> TsChangedC
                 boundary_text,
                 witness_literals: Vec::new(),
                 fact_value: None,
+                strictness: false,
             }
         }
         change => change,
@@ -232,6 +453,7 @@ fn changed_constant_kind(
             boundary_text: format!("{subject} == {new_constant}"),
             witness_literals: vec![new_constant, old_constant],
             fact_value: None,
+            strictness: false,
         });
     }
     let (Some(old_value), Some(new_value)) =
@@ -287,6 +509,7 @@ fn changed_constant_kind(
         boundary_text: format!("{subject} == {end}"),
         witness_literals: vec![end],
         fact_value,
+        strictness: false,
     })
 }
 
