@@ -10,6 +10,7 @@ tests = [
   "crates/ripr/tests/typescript_wait_for.rs::only_the_librarys_own_wait_for_is_known_to_reject",
   "crates/ripr/tests/typescript_wait_for.rs::a_fresh_call_of_the_changed_function_is_credited",
   "crates/ripr/tests/typescript_wait_for.rs::a_value_the_test_already_holds_is_not_collected",
+  "crates/ripr/tests/typescript_wait_for.rs::an_input_that_hides_the_edit_is_not_credited",
 ]
 fixtures = [
   "fixtures/typescript_wait_for_awaited_payload",
