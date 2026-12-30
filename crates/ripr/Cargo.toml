@@ -387,6 +387,7 @@ test = [
   { name = "new_test_proposal_attempt", path = "tests/new_test_proposal_attempt.rs", test = false },
   { name = "next_action_conformance", path = "tests/next_action_conformance.rs", test = false },
   { name = "no_rust_diff_reads_no_rust", path = "tests/no_rust_diff_reads_no_rust.rs", test = false },
+  { name = "no_tests_message_gating_21966", path = "tests/no_tests_message_gating_21966.rs", test = false },
   { name = "non_ascii_called_path_check", path = "tests/non_ascii_called_path_check.rs", test = false },
   { name = "non_ascii_identifier_check", path = "tests/non_ascii_identifier_check.rs", test = false },
   { name = "non_git_root_routes", path = "tests/non_git_root_routes.rs", test = false },
