@@ -1762,6 +1762,13 @@ general combinator, callback or mutation adequacy.
    `use pricing::score;` in a sibling member that depends on `pricing` by
    path pins `score`, and the same line under a `pricing` key that names
    another package does not.
+   A type that a second workspace library hands on (#22730) is not foreign
+   either: with one plain `pub use base::Plan;` (or `base::plans::Plan`) in
+   the root of `facade`, `use facade::Plan;` in a test names the type of
+   `base`, and its methods pin. The manifest of `facade` must give the name
+   `base` to that crate, the import may carry no alias and no `cfg`, the root may
+   hold no glob import, `facade` may hand on no other outside item of the
+   name, and the workspace may declare one type named `Plan` only.
 6. Clone field pins (#6692). A `field_construction` probe on field `f` of
    a hand-written `impl Clone for T` is confirmed by
    `assert_eq!(recv.clone(), recv)` (either operand order). The owner is

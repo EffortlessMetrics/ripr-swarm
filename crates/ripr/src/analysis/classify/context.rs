@@ -519,7 +519,8 @@ impl<'a> ProbeContext<'a> {
 /// Crate names whose imports bind the owner for a test in `file`: the
 /// root manifest's `package_names`, plus the names under which the
 /// test's crate imports the owner's workspace-member library, read from
-/// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5).
+/// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5), and those of a
+/// second workspace library that re-exports the type `callee`.
 pub(in crate::analysis) fn owner_import_crate_names<'i>(
     index: &'i RustIndex,
     owner_fn: Option<&FunctionSummary>,
@@ -537,7 +538,13 @@ pub(in crate::analysis) fn owner_import_crate_names<'i>(
             std::borrow::Cow::Borrowed(&index.package_names)
         };
     };
-    let member = index.member_crates.import_names(file, &owner_root);
+    let mut member = index.member_crates.import_names(file, &owner_root);
+    member.extend(super::call_identity::libraries_handing_on_type(
+        index,
+        &owner_root,
+        file,
+        callee,
+    ));
     // A `pub use` of a foreign item under the callee's name means the
     // import may bind that item instead of the owner.
     if member.iter().all(|name| index.package_names.contains(name))
