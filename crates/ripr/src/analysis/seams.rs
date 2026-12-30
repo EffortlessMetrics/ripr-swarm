@@ -436,6 +436,11 @@ pub(crate) struct RepoSeam {
     /// seams without the attribute are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner_opt_out: Option<crate::analysis::owner_opt_out::OwnerOptOutReason>,
+    /// Set only by [`Self::read_at_boundary`]: this review read the boundary
+    /// against its diff, not from the head source (#20561). Never serialized,
+    /// so no cache or artifact holds a diff-dependent reading.
+    #[serde(skip)]
+    boundary_read_against_diff: bool,
 }
 
 /// How a test can call a seam's owner function, read from the parser's item
@@ -649,6 +654,7 @@ impl RepoSeam {
             expected_sink,
             span: None,
             source_lines: None,
+            boundary_read_against_diff: false,
             owner_call: OwnerCallShape::Unknown,
             owner_borrows_receiver: None,
             owner_opt_out: None,
@@ -674,17 +680,15 @@ impl RepoSeam {
             description.clone_from(&comparison);
         }
         read.expression = comparison;
+        read.boundary_read_against_diff = true;
         read
     }
 
-    /// Whether this boundary seam is read at another comparison than the one
-    /// its source spells ([`Self::read_at_boundary`]). A seam read from the
-    /// head source alone never is: its required boundary is its expression.
-    pub(crate) fn boundary_read_differs_from_source(&self) -> bool {
-        matches!(
-            &self.required_discriminator,
-            RequiredDiscriminator::BoundaryValue { description } if *description != self.expression
-        )
+    /// Whether a review read this boundary against its diff
+    /// ([`Self::read_at_boundary`]). The required boundary's text does not
+    /// say so: an ordinary seam may word it apart from its expression.
+    pub(crate) fn boundary_read_against_diff(&self) -> bool {
+        self.boundary_read_against_diff
     }
 
     /// This seam spelled as `source` spells it: after

@@ -1168,7 +1168,7 @@ pub(crate) fn repair_start_command_for(entry: &ClassifiedSeam, root: &str) -> Op
     // #20561: a review read this boundary against its diff. The repair
     // transaction reads the seam from the head source alone and would name
     // another value, so its start is not offered for this reading.
-    if entry.seam.boundary_read_differs_from_source() {
+    if entry.seam.boundary_read_against_diff() {
         return None;
     }
     Some(format!(
