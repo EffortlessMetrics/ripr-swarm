@@ -2844,6 +2844,20 @@ pub(crate) fn classify_seams_in_files_at_with_config(
 /// module tree reaches (#4435) is not named. The module-graph pass, which
 /// can read the whole corpus, runs only for files that could still be
 /// diff-only.
+/// Untracked routed Rust paths that are build scripts or repository
+/// automation (#21746): neither the default diff nor pilot's ranking sees
+/// them until `git add -N`, but `ripr check --worktree` names them.
+pub(crate) fn untracked_diff_only_rust_files(
+    root: &Path,
+    config: &RiprConfig,
+    git_timeout: Option<std::time::Duration>,
+) -> Result<Vec<(PathBuf, workspace::DiffOnlySource)>, crate::core_error::CoreError> {
+    let (untracked, _) =
+        super::committed_source::untracked_and_ignored_routed_paths(root, git_timeout)?;
+    let paths = untracked.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+    Ok(diff_only_rust_files(root, config, &paths))
+}
+
 pub(crate) fn diff_only_rust_files(
     root: &Path,
     config: &RiprConfig,
@@ -4432,7 +4446,7 @@ fn production_role_context<'a>(
 }
 
 /// Manifest and configured roles, available without walking module declarations.
-fn layout_role_context<'a>(
+pub(crate) fn layout_role_context<'a>(
     workspace_root: &Path,
     config: &RiprConfig,
     files: impl IntoIterator<Item = &'a Path>,
