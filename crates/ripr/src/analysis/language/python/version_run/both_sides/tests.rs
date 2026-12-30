@@ -241,8 +241,13 @@ fn a_check_inside_the_tests_own_helper_is_followed() -> Check {
             true,
         ),
         // unittest's own checks.
-        (unittest("self.assertFalse(first_is_low([0]))"), true),
-        (unittest("self.assertFalse(first_is_low([7]))"), false),
+        (unittest("self.assertEqual(first_is_low([0]), False)"), true),
+        (
+            unittest("self.assertEqual(first_is_low([7]), False)"),
+            false,
+        ),
+        // It fails after the edit too, but names no value.
+        (unittest("self.assertFalse(first_is_low([0]))"), false),
         (unittest("self.assertIs(first_is_low([0]), False)"), true),
         (
             unittest("with self.assertRaises(IndexError):\n            first_is_low([])"),
@@ -281,10 +286,10 @@ fn a_helper_that_may_run_as_something_else_is_not_followed() -> Check {
         // Another class of that name replaces this one.
         format!("{METHOD}\n\nclass TestLow:\n    def test_other(self):\n        pass\n"),
         format!("{silent}\n\n{}", METHOD.replace("self.check(", "check(")),
-        // The class answers `assertFalse` itself.
-        unittest("self.assertFalse(first_is_low([0]))").replace(
+        // The class answers `assertEqual` itself.
+        unittest("self.assertEqual(first_is_low([0]), False)").replace(
             "    def test_low",
-            "    assertFalse = print\n\n    def test_low",
+            "    assertEqual = print\n\n    def test_low",
         ),
     ] {
         let class = low(&test, &[])?;
