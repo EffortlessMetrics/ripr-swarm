@@ -739,6 +739,7 @@ fn extract_source_facts_with(
         &module.body,
     ));
     let imports = collect_imports_from_statements(file, &module.body);
+    let file_imports = super::shared_list::SharedList::from(imports.as_slice());
     snapshot.module_attribute_writes =
         super::module_constants::module_attribute_writes(&module.body, &imports);
     // A plain test's calls to a same-file assertion helper read as the
@@ -844,7 +845,7 @@ fn extract_source_facts_with(
         &module.body,
         None,
         None,
-        &imports,
+        &file_imports,
         &module_constants,
         &mut snapshot.owners,
     );
@@ -989,7 +990,8 @@ fn extract_source_facts_with(
     );
     snapshot
         .owners
-        .push(module_owner(file, source, module_range, &imports));
+        .push(module_owner(file, source, module_range, &file_imports));
+    super::shared_list::reshare_owner_imports(&mut snapshot.owners);
     let module_values = super::module_constants::module_stable_names(source, &module.body);
     let admission = PythonAdmissionContext::of_module(&module.body, &imports, &dotted_dir(file))
         .with_swallowing_wrappers(source, &module.body, &imports);
