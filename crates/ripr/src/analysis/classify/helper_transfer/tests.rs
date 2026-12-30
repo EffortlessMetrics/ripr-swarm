@@ -1227,6 +1227,134 @@ fn a_body_scoped_name_joins_the_scan_only_when_invoked_bare() -> Result<(), Stri
     Ok(())
 }
 
+/// #11613: the rebinding scan reads its plain per-file scans through the
+/// stored scans. Its answer is the one it gives without a store, on the run
+/// that fills the store and on the run that replays it, for a workspace
+/// that binds a requested name and for files it scans that bind none; a
+/// replay of a scan with no wider context parses nothing.
+#[test]
+fn the_rebinding_scan_reads_stored_scans_and_keeps_its_answer() -> Result<(), String> {
+    use crate::analysis::seam_cache::RepoMacroSiteScanCache;
+    use crate::analysis::syntax::take_binding_free_index_count;
+    let corpora: [(&str, Vec<(&str, &str)>); 4] = [
+        (
+            "binds",
+            vec![
+                (
+                    "src/lib.rs",
+                    "macro_rules! format { ($($t:tt)*) => { 0 }; }\npub fn a() {}\n",
+                ),
+                (
+                    "src/other.rs",
+                    "pub fn w(qty: u32) -> u32 { println!(\"{qty}\"); qty }\n",
+                ),
+            ],
+        ),
+        (
+            // A requested name inside another macro's token tree: the file
+            // is a candidate and is scanned.
+            "spells-in-a-token-tree",
+            vec![(
+                "src/lib.rs",
+                "macro_rules! mine { () => { format!(\"x\") }; }\npub fn b() -> String { mine!() }\n",
+            )],
+        ),
+        (
+            "imports-a-namesake",
+            vec![(
+                "src/lib.rs",
+                "use other_crate::format;\npub fn c() -> u8 { 1 }\n",
+            )],
+        ),
+        (
+            "wider-context",
+            vec![(
+                "src/lib.rs",
+                "use anyhow::anyhow;\npub fn d(n: u32) -> anyhow::Error { anyhow!(format!(\"{n}\")) }\n",
+            )],
+        ),
+    ];
+    // Every transparent name requested: no wider context, so every read is
+    // a stored question. And the narrower list a caller without body-scoped
+    // names asks, which adds the wider-context reads.
+    let every: Vec<&str> = TRANSPARENT_STD_MACROS.to_vec();
+    let narrower: Vec<&str> = TRANSPARENT_STD_MACROS
+        .iter()
+        .copied()
+        .filter(|name| !BODY_SCOPED_TRANSPARENT_MACROS.contains(name))
+        .collect();
+    let mut answers = std::collections::BTreeSet::new();
+    let mut scanned_and_unbound = false;
+    let mut replayed_a_scan = false;
+    for (label, files) in corpora {
+        let mut owned = crate::analysis::facts::OwnedRustIndex::default();
+        for (path, source) in &files {
+            let path = PathBuf::from(path);
+            let facts = crate::analysis::syntax::ra::summarize_file_with_parser(&path, source)?;
+            owned.functions.extend(facts.functions.clone());
+            owned.files.insert(path, facts);
+        }
+        let index = RustIndex::from_owned(owned);
+        for (list, names) in [("every", &every), ("narrower", &narrower)] {
+            let _ = take_binding_free_index_count();
+            let direct = transparent_macro_name_rebound_scan(names, &index, &|_| true, None);
+            let direct_scans = take_binding_free_index_count();
+            answers.insert(direct);
+            scanned_and_unbound |= !direct && direct_scans > 0;
+            let dir = std::env::temp_dir().join(format!(
+                "ripr-rebound-stored-{label}-{list}-{}",
+                crate::testing::unique_temp_suffix()
+            ));
+            std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+            let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
+            let filling =
+                transparent_macro_name_rebound_scan(names, &index, &|_| true, Some(&cache));
+            let filled_with = take_binding_free_index_count();
+            let replayed =
+                transparent_macro_name_rebound_scan(names, &index, &|_| true, Some(&cache));
+            let replayed_with = take_binding_free_index_count();
+            // A file outside the scope is not read, with or without a store.
+            for stored in [None, Some(&cache)] {
+                assert!(!transparent_macro_name_rebound_scan(
+                    names,
+                    &index,
+                    &|_| false,
+                    stored
+                ));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(
+                filling, direct,
+                "{label}/{list}: the run that fills the store"
+            );
+            assert_eq!(replayed, direct, "{label}/{list}: the run that replays it");
+            if list == "every" {
+                assert_eq!(
+                    replayed_with, 0,
+                    "{label}: a replay with no wider context scans nothing"
+                );
+                replayed_a_scan |= filled_with > 0;
+            } else {
+                assert!(replayed_with <= filled_with, "{label}/{list}");
+            }
+        }
+    }
+    assert_eq!(
+        answers.len(),
+        2,
+        "fixture premise: the corpora differ in their answer"
+    );
+    assert!(
+        scanned_and_unbound,
+        "fixture premise: a scanned file binds nothing"
+    );
+    assert!(
+        replayed_a_scan,
+        "fixture premise: a replay stood in for a real scan"
+    );
+    Ok(())
+}
+
 // #6694 / #6672: an exact oracle on the wrapper's result stands for the
 // helper's result only when the wrapper hands that result to its return.
 #[test]

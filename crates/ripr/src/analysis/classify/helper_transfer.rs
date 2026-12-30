@@ -5496,10 +5496,37 @@ fn transparent_macro_name_rebound_uncached(
     index: &RustIndex,
     in_scope: &dyn Fn(&std::path::Path) -> bool,
 ) -> bool {
+    let stored = super::owner_pin::stored_macro_scans(index);
+    transparent_macro_name_rebound_scan(names, index, in_scope, stored.as_deref())
+}
+
+/// The scan itself, reading the plain per-file binding scans through
+/// `stored` when there is one.
+fn transparent_macro_name_rebound_scan(
+    names: &[&str],
+    index: &RustIndex,
+    in_scope: &dyn Fn(&std::path::Path) -> bool,
+    stored: Option<&crate::analysis::seam_cache::RepoMacroSiteScanCache>,
+) -> bool {
+    // #11613: this scan reads every candidate file of the crate. With no
+    // context beyond the requested names it is the plain trusted binding
+    // scan, which the stored per-file scans replay exactly, so an unchanged
+    // file is not parsed again in a repeat check or an editor save. A wider
+    // context is not a stored question and is read from the source.
     let sites = |file: &crate::analysis::facts::FileData,
                  path: &std::path::Path,
                  requested: &[&str],
                  context: &[&str]| {
+        if context.iter().all(|name| requested.contains(name)) {
+            return super::owner_pin::stored_macro_binding_sites(
+                stored,
+                &file.source,
+                index.macro_scope_crates(),
+                requested,
+                &|_, _| false,
+                &|krate| index.drop_in_manifests.verified_root(path, krate),
+            );
+        }
         crate::analysis::syntax::trusted_macro_binding_sites_in_context(
             &file.source,
             index.macro_scope_crates(),
