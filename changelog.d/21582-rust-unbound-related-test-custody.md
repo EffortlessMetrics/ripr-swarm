@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- MCP `ripr_get_gap`, `ripr_get_top_limitation` and `ripr_prepare_repair` now refuse a Rust item that is bound to no seam as `stale_snapshot` when one of its related test files changed after `ripr_refresh`; before, only the item's own file and its fix-site file were compared for such an item, so an edited related test was served as `candidate_current`. A related test file with nothing to compare with reads `not_checked`. (#21582)

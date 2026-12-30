@@ -486,7 +486,10 @@ official SDK transport:
     the gap document; the limitation and prepare documents name the file in
     `limitations` instead, because their schemas are closed. A related test
     in another language than Rust is looked at for an item in a Rust file too
-    (a cross-language item).
+    (a cross-language item). A Rust item with no bound seam compares its
+    Rust related test files with the bytes the seam inventory read, refuses on
+    a difference, and reads `not_checked` where the inventory holds none
+    (#21582).
   - Residuals under #7357 / #1765 / #1602, worktree mode: a Rust file
     that only the inventory read and the findings producer did not (a new file
     or one the findings scope did not select) is bound into the commitment but
