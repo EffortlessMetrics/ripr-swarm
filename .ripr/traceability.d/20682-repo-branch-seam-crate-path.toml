@@ -1,0 +1,10 @@
+# The repo view's branch gate reads a call spelled through the package's own
+# library path, and `true`/`false` arguments (#20682, #15278).
+[[extend]]
+id = "RIPR-SPEC-0443"
+tests = [
+  "crates/ripr/tests/branch_seam_crate_qualified_20682.rs::a_returned_value_is_gripped_only_by_a_call_that_takes_its_branch",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/branch_index.rs",
+]
