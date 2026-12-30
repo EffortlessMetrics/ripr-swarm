@@ -1,0 +1,24 @@
+{
+  "id": "python_argparse_error_text_pinned_stays_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_argparse_error_text_pinned",
+  "vector": "a_capsys_assertion_pins_the_changed_error_text",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

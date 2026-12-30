@@ -13,6 +13,8 @@ import {
 } from './cockpitRequest';
 import {
   hasUnsafeShellMetacharacter,
+  redirectTargetIsRiprArtifact,
+  splitStdoutRedirect,
   serverShellArg,
   isWindowsHost,
   rootedTestRunnerVerifyCommandIsSafe
@@ -331,6 +333,8 @@ interface AgentLoopCommandContract {
   // `> <targetArtifact>`, anchored at the resolved `--root` since #3938.
   // `out`: it ends in `--out <targetArtifact>`, relative to `--root`, so the
   // directory is created (#20525); an older server's redirect is accepted too.
+  // Gap commands set none of these: their record chooses the file, and the
+  // gap branch checks it.
   delivery?: 'redirect' | 'out';
 }
 
@@ -468,30 +472,46 @@ export function validatedAgentLoopCommand(
     }
     return undefined;
   }
-  // Gap commands retain their separate, legacy prefix contract.
-  // Since #4001 the server binds the gap route's `--root .` to the selected
-  // workspace; the legacy portable form is still accepted. The root token is
-  // replaced by `.` before the metacharacter check, as for exact bodies, so a
-  // workspace path's quoted `&` or `;` is not read as an operator.
-  const rootArgs = ['.', ...selectedCommandRoots(redirectRoots).map(({ commandRoot }) => commandRoot)];
-  const rootArg = rootArgs.find((candidate) => {
-    const prefix = `${contract.rootedPrefix ?? ''} --root ${candidate}`;
+  // Gap commands retain their separate, legacy prefix contract. Since #4001
+  // the server binds the gap route's `--root .` to the selected workspace; the
+  // legacy portable form is still accepted, without a redirect.
+  const roots = [{ displayRoot: undefined, commandRoot: '.' }, ...selectedCommandRoots(redirectRoots)];
+  const named = roots.find(({ commandRoot }) => {
+    const prefix = `${contract.rootedPrefix ?? ''} --root ${commandRoot}`;
     return command === prefix || command.startsWith(`${prefix} `);
   });
-  if (rootArg === undefined) {
+  if (named === undefined) {
     if (label === 'gap_verify' && rootedTestRunnerVerifyCommandIsSafe(command, redirectRoots)) {
       return command;
     }
     return undefined;
   }
-  const portableBody = command.replace(`--root ${rootArg}`, '--root .');
-  if (hasUnsafeShellMetacharacter(portableBody, isWindowsHost())) {
+  // The root token is replaced by `.` before the redirect scan and the
+  // metacharacter check, as for exact bodies, so a workspace path's quoted
+  // `&`, `;` or `>` is not read as an operator.
+  const split = splitStdoutRedirect(
+    command.replace(`--root ${named.commandRoot}`, () => '--root .'),
+    isWindowsHost()
+  );
+  if (split === undefined || hasUnsafeShellMetacharacter(split.body, isWindowsHost())) {
     return undefined;
   }
-  // One redirect only: a `>` here would truncate some other file.
+  // The one redirect the server anchors must write under the `target/ripr/`
+  // of the same root the command names, so the command may name only one.
   if (
-    portableBody.includes('>') ||
-    !(contract.includes ?? []).every((expected) => portableBody.includes(expected))
+    split.tail !== undefined &&
+    (named.displayRoot === undefined ||
+      split.body.split('--root').length !== 2 ||
+      !redirectTargetIsRiprArtifact(split.tail, named.displayRoot, isWindowsHost()))
+  ) {
+    return undefined;
+  }
+  // The scan left only quoted `>` in the body, such as a gap id that names
+  // `amount>=threshold`. cmd.exe does not read a single quote as one, so on
+  // Windows any `>` is still refused.
+  if (
+    (isWindowsHost() && split.body.includes('>')) ||
+    !(contract.includes ?? []).every((expected) => split.body.includes(expected))
   ) {
     return undefined;
   }

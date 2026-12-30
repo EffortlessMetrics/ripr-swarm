@@ -638,7 +638,7 @@ fn owner_bound_to_local(owner: &PythonOwner, body_text: &str) -> bool {
             && !target.is_empty()
             && target
                 .chars()
-                .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+                .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
     })
 }
 
@@ -928,7 +928,7 @@ fn test_side_may_translate(
 /// (`run(x)`, `run (x)`). Strings and comments are not skipped, so a stray
 /// match only fails open.
 fn calls_bare_name(text: &str, name: &str) -> bool {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices(name).any(|(index, _)| {
         let before = text.get(..index).unwrap_or("");
         let boundary = before
@@ -946,7 +946,7 @@ fn calls_bare_name(text: &str, name: &str) -> bool {
 /// `assert*` / `fail*` methods, whitespace allowed around the dot and before
 /// the parenthesis (`self . run (x)`).
 fn self_method_call(text: &str) -> bool {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices("self").any(|(index, _)| {
         let before_ok = text
             .get(..index)
@@ -1612,7 +1612,7 @@ fn multiline_raise_opening(line: &str) -> Option<String> {
 
 /// How many times `text` mentions `name` as a whole identifier.
 fn mentions(text: &str, name: &str) -> usize {
-    let is_identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_identifier = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name)
         .filter(|(index, _)| {
             let before = text[..*index].chars().next_back();
