@@ -224,6 +224,8 @@ pub(crate) const PYTHON_NEW_FUNCTION: &str = "new_function_without_test: ";
 /// Alternate cwd for the Windows Python project route. The legacy command
 /// continues to use the workspace root.
 pub(crate) const WINDOWS_PYTEST_PROJECT_CWD: &str = "suggested_pytest_project_cwd: ";
+#[cfg(feature = "lang-python")]
+pub(crate) use ripr_contract::domain::python_pytest_verify_display_for_unittest_label;
 pub(crate) use ripr_contract::domain::python_unittest_verify_display;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::row_exact_discriminator_fact;
