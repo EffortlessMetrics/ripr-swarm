@@ -24329,6 +24329,19 @@ fn names_are_read_after_a_wide_character() {
     )));
 }
 
+/// #21281: a message outside ASCII does not hide a one-line guarded throw.
+#[test]
+fn a_guarded_throw_is_read_with_a_message_outside_ascii() {
+    use super::throw_boundary_guard::guarded_throw_operand;
+    for message in ["too big", "größer", "日本"] {
+        let line = format!("  if (n > 5) throw new RangeError(\"{message}\");");
+        assert_eq!(
+            guarded_throw_operand(&line),
+            Some(format!("new RangeError(\"{message}\")")),
+        );
+    }
+}
+
 /// #17514: a source line is cut to its length limit between two characters.
 #[test]
 fn a_long_source_line_is_cut_between_characters() {
