@@ -3457,20 +3457,20 @@ exit /b 2
                             return;
                         }
                     };
-                    if !output.status.success() {
-                        if let Ok(mut lock) = failures.lock() {
-                            lock.push(format!(
-                                "stub failed: status {:?}, stderr {:?}",
-                                output.status,
-                                String::from_utf8_lossy(&output.stderr)
-                            ));
-                        }
+                    if !output.status.success()
+                        && let Ok(mut lock) = failures.lock()
+                    {
+                        lock.push(format!(
+                            "stub failed: status {:?}, stderr {:?}",
+                            output.status,
+                            String::from_utf8_lossy(&output.stderr)
+                        ));
                     }
                     let stderr = String::from_utf8_lossy(&output.stderr);
-                    if stderr.contains("Text file busy") || stderr.contains("os error 26") {
-                        if let Ok(mut lock) = failures.lock() {
-                            lock.push(format!("ETXTBSY on /bin/sh spawn: {stderr}"));
-                        }
+                    if (stderr.contains("Text file busy") || stderr.contains("os error 26"))
+                        && let Ok(mut lock) = failures.lock()
+                    {
+                        lock.push(format!("ETXTBSY on /bin/sh spawn: {stderr}"));
                     }
                     let _ = fs::remove_dir_all(&root);
                 }
