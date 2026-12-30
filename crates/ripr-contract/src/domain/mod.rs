@@ -74,6 +74,7 @@ pub use command_spec::{
 pub use command_spec::{
     command_tokens, python_pytest_verify_display, python_pytest_verify_display_for,
     python_unittest_verify_display, shell_quote_file_arg_for_host,
+    verify_config_path_is_package_local,
 };
 pub use confidence_basis::ConfidenceCap;
 pub use confidence_basis::{
@@ -119,7 +120,7 @@ pub use language::perl_fact_packet_guidance;
 pub use language::{LanguageId, LanguageStatus, OwnerKind, StaticLimitKind};
 pub use language::{
     PERL_FACT_EXPORTER, enablement_tip_keeps_rust, enablement_tip_languages,
-    format_languages_enabled_toml, rust_markers_at,
+    enablement_tip_nested_cargo, format_languages_enabled_toml, rust_markers_at,
 };
 pub use language::{
     PYTEST_VERIFY_INTERPRETERS, PYTEST_VERIFY_PROGRAM, is_pytest_verify_command,
