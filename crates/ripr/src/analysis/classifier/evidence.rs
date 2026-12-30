@@ -917,6 +917,13 @@ impl ClassifiedProbeEvidence {
                 .missing_discriminators
                 .retain(|fact| fact.value != context.probe.expression);
         }
+        // #20308 review: a moved threshold whose branches agree at every
+        // input the comparison now decides differently has no input that
+        // tells the versions apart, so a missing boundary input would be
+        // advice no test can follow.
+        if context.moved_threshold_agrees {
+            activation.missing_discriminators.clear();
+        }
         // #3731 review (F11, G1): the changed owner's package scope, computed
         // once — the cross-package same-name defeats compare each related
         // test's package against it.
@@ -1070,7 +1077,13 @@ impl ClassifiedProbeEvidence {
             owner_has_other_callers,
             assertion_rebinding,
         );
-        let infect = if byte_peek_asserted {
+        let infect = if context.moved_threshold_agrees {
+            StageEvidence::new(
+                StageState::No,
+                Confidence::Medium,
+                "The threshold moved, but both branches return the same value at every input the comparison now decides differently, so no input tells the two versions apart",
+            )
+        } else if byte_peek_asserted {
             StageEvidence::new(
                 StageState::Yes,
                 Confidence::Medium,
@@ -1199,6 +1212,13 @@ impl ClassifiedProbeEvidence {
         // assert the owner only where it and its base side return the same
         // value. Withholding only.
         let infect = match (context.owner_fn, context.owner_baseline.as_ref()) {
+            // A pin of the removed constant is matched by the owner's name
+            // alone, so a test must be seen calling the owner first.
+            (Some(_), Some(crate::analysis::classify::OwnerBaseline::RemovedConstant(_)))
+                if reach.state != StageState::Yes =>
+            {
+                infect
+            }
             (Some(owner), Some(baseline))
                 if (matches!(infect.state, StageState::Yes)
                     && (!assertion_rebinding.after_module_resolution
@@ -2159,6 +2179,7 @@ impl ClassifiedProbeEvidence {
             crate::analysis::classify::early_err_may_share_its_value(
                 context.probe,
                 owner,
+                &context.related_tests,
                 context.index,
                 context.owner_file_changed_lines.as_deref(),
             )
@@ -2579,6 +2600,13 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
+        // #5334: tests that only a helper-built value connects to the change.
+        let is_helper_value_only = |test: &TestSummary| {
+            context
+                .helper_value_only
+                .iter()
+                .any(|only| std::ptr::eq(*only, test))
+        };
         // #20124: read only where the probe's line is the owner's sole change.
         let arm_float_change = context
             .owner_fn
@@ -2946,6 +2974,7 @@ impl ClassifiedProbeEvidence {
                         observation
                     }
                 },
+                reach_only: &is_helper_value_only,
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
                 },
@@ -3783,6 +3812,19 @@ impl ClassifiedProbeEvidence {
             && let Some(agreement) = context.deleted_guard_agreement.as_ref()
         {
             StageEvidence::new(StageState::Weak, Confidence::Medium, agreement.summary())
+        } else {
+            discriminate
+        };
+        // #21007: an assertion on the returned value passes with any panic
+        // text, so it does not discriminate an edit of that text alone.
+        let discriminate = if context.unread_panic_text
+            && matches!(discriminate.state, StageState::Yes | StageState::Weak)
+        {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                crate::analysis::classify::PanicTextChange::summary(),
+            )
         } else {
             discriminate
         };

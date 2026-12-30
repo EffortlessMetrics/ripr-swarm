@@ -65,10 +65,21 @@ class, related-test count or reach:
   exact assertion on `history` sees the pushed value also sees the push
   disappear.
 
-Some disagreement is correct. In `split_test_boundary_oracle` the predicate
-`input >= 10` reads `weakly_exposed` (no same-test boundary pairing,
-RIPR-SPEC-0186) while the `return_value` finding reads `exposed`. Those are
-different mutants with different evidence. This spec separates facts that
+Some disagreement is correct. In acceptance example 2's control, a test that
+pushes `5` before `record(5)` and then asserts only
+`assert!(l.history.contains(&5))` may confirm the `side_effect` finding on its
+own evidence while the `call_deletion` finding on the same call is not
+confirmed. Those are different mutants with different evidence.
+
+Correction (2026-12-25, #19481): this paragraph used to cite
+`split_test_boundary_oracle`, with the predicate `input >= 10` reading
+`weakly_exposed` and the `return_value` finding reading `exposed`. That
+`exposed` was a false credit, not a correct disagreement. The only exact pin,
+`assert_eq!(gate(100), true)`, returns `true` under both `input > 10` and
+`input >= 10`, so no test in the fixture tells the two versions apart (the
+fixture's own SPEC says so, and runtime mutant truth agrees: the `input > 10`
+mutant survives). #19147 withholds that pin, and both findings now read
+`weakly_exposed`. This spec separates facts that
 belong to the line or the call, which must agree, from evidence that belongs
 to the family, which may differ.
 
@@ -150,8 +161,9 @@ rejected alternative. Any can be reversed later without touching the rest.
 - A side-effect and call-deletion case on one `push` call with an exact
   assertion on the pushed collection reads the same confirmation for both
   findings.
-- `split_test_boundary_oracle` still reads `weakly_exposed` for the predicate
-  and `exposed` for the return value (rule 5).
+- `split_test_boundary_oracle` reads `weakly_exposed` for both the predicate
+  and the return value: its far pin returns the same value under the old and
+  the new comparison (corrected 2026-12-25, #19481).
 
 ## Non-Goals
 
@@ -164,9 +176,12 @@ rejected alternative. Any can be reversed later without touching the rest.
 
 1. `pub fn gate(input: u32) -> bool { input >= 10 }`, changed from `input > 10`,
    tests `boundary()` calling `gate(10)` and `gate(9)` without asserting and
-   `far()` asserting `assert_eq!(gate(100), true)`: predicate
-   `weakly_exposed`, return value `exposed`, both with related tests
-   {`boundary`, `far`}.
+   `far()` asserting `assert_eq!(gate(100), true)`: predicate and return
+   value both `weakly_exposed`, both with related tests {`boundary`, `far`}.
+   `gate(100)` is `true` under both comparisons, so the far pin confirms
+   neither finding, whichever way the comparison is spelled (`10 <= input`
+   reads the same). This example used to expect the return value `exposed`;
+   see the correction under Problem (#19481).
 2. `fn record(&mut self, amount: u64) { self.history.push(amount); }`, the
    argument changed, test `l.record(5); assert_eq!(l.history, vec![5])`:
    `side_effect` and `call_deletion` both confirmed.
