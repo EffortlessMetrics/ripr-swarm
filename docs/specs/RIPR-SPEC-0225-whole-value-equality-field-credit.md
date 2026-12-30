@@ -158,6 +158,30 @@ A single-field read of the changed field (`assert_eq!(c.retries, 4)`) keeps
 crediting as today. A read of a sibling field (`assert_eq!(c.name, "x")`)
 keeps the `FieldValue` missing discriminator.
 
+A repo-wide field seam (`ripr check --format repo-exposure-json`) has no diff,
+so the current owner is the one version it reads. Two assertions that name the
+field give it no strong grip (#7894):
+
+- the owner call is compared with a record whose field value the current owner
+  provably does not compute for the call's literal arguments
+  (`assert_eq!(build(3).expect("config"), e)` with `retries: 99` where the
+  owner computes 4). The call may stand in the assertion, bare or behind
+  `.unwrap()` / `.expect(..)`, or be bound first; the record may be bound or
+  inline. Such a test fails on the code as it stands. A value the closed
+  integer subset cannot compute keeps its reading.
+- the field is read on the result of another indexed function that has no call
+  path to the owner (`let _ = build(3); assert_eq!(alternative(3).retries, 4);`).
+  This applies only where the owner returns the record that holds the field: a
+  record the owner stores can be read back through another function, so it
+  keeps its reading. A result passed on through locals keeps it too
+  (`let c = build(3); let d = wrap(c); assert_eq!(d.retries, 4);`): the
+  assertion loses credit only when no value it reads may derive from a call
+  that can run the owner.
+
+Limit: a wrong literal compared with the field itself
+(`assert_eq!(build(3).retries, 99)`) still reads strong. That test fails on
+the code as it stands too, so a passing suite does not contain it.
+
 ### Decisions
 
 Steven delegated these choices on 2026-10-04 ("make reasonable documented
@@ -292,8 +316,10 @@ rejected alternative. Any can be reversed later without touching the rest.
    executable test bodies and enum declarations, so the pattern cannot
    observe a value a helper (test-module helpers included), a `From` impl,
    a `const` or `static`, a `macro_rules!` body or a same-named variant of
-   another enum built. A production match
-   arm or `if let` spelling the head also counts and refuses (fail-closed);
+   another enum built. A whole match-arm pattern (`Name { .. } =>`, or
+   `Err(Name { .. }) =>`) builds nothing and does not count (#20616); an
+   `if let`, a guarded arm or an alternative spelling the head still counts
+   and refuses (fail-closed);
    so does each rename of the variant name in the indexed source
    (`use E::Name as Other;`, #17873), because `Other { .. }` then builds
    the variant with no `Name {` head and a test that never reaches the
@@ -548,7 +574,12 @@ rejected alternative. Any can be reversed later without touching the rest.
       `assert_eq!`/`assert_ne!` operands and pattern assertions, and the
       owner's literal is the only production `Name {` head (decision 8's
       count, which now skips `struct Name {` declarations as it skips enum
-      bodies).
+      bodies). The owner may return the variant from other places too
+      (#20616, rust-hex `val`): each such literal must itself be a returned
+      literal that spells `f`, and its `f` must evaluate at the call's literal
+      arguments to a value other than the pinned one, so the compared value
+      can only come from the changed literal. One that gives the pinned value,
+      or whose value is not settled, keeps the gap.
     `assert_ne!`, `assert!(a == b)`, an expected value from the owner or a
     helper, `..` without `f`, a different variant or a same-named variant of
     another enum, a mismatched wrapper and a hand-written `PartialEq` give no
