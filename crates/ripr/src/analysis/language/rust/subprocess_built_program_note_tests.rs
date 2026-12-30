@@ -224,61 +224,6 @@ fn changed_const_in_library_source_gets_subprocess_limit_when_binary_spawns() ->
 }
 
 #[test]
-fn inherent_method_call_on_another_type_does_not_count_as_related() -> Result<(), String> {
-    let root = temp_root("wrong-type-record")?;
-    write(
-        &root.join("Cargo.toml"),
-        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    )?;
-    write(
-        &root.join("src/lib.rs"),
-        r#"pub struct HttpMetrics;
-impl HttpMetrics {
-    pub fn record(&self) {}
-}
-pub struct Other;
-impl Other {
-    pub fn record(&self) {}
-}
-"#,
-    )?;
-    write(
-        &root.join("src/tui/tests.rs"),
-        r#"use crate::Other;
-#[test]
-fn updates_panel() {
-    let o = Other;
-    o.record();
-}
-"#,
-    )?;
-    let index = build_index(
-        &root,
-        &[
-            PathBuf::from("src/lib.rs"),
-            PathBuf::from("src/tui/tests.rs"),
-        ],
-    )?;
-    let owner = index
-        .functions()
-        .iter()
-        .find(|function| function.name == "record" && function.id.0.contains("HttpMetrics"))
-        .ok_or("fixture did not index HttpMetrics::record")?;
-    let probe = probe_at(
-        owner.file.to_string_lossy().as_ref(),
-        owner.start_line,
-        Some(owner.id.clone()),
-    );
-    let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
-    assert!(
-        related.iter().all(|(test, _)| test.name != "updates_panel"),
-        "Other::record must not relate HttpMetrics::record: {related:?}"
-    );
-    let _ = std::fs::remove_dir_all(root);
-    Ok(())
-}
-
-#[test]
 fn direct_same_type_test_call_still_relates() -> Result<(), String> {
     let root = temp_root("direct-record")?;
     write(
@@ -866,63 +811,6 @@ mod rival_field_tests {
                 )
         }),
         "field receiver on M must relate despite rival bare binding: {related:?}"
-    );
-    let _ = std::fs::remove_dir_all(root);
-    Ok(())
-}
-
-#[test]
-fn rival_only_bare_call_omits_related_test_row() -> Result<(), String> {
-    let root = temp_root("rival-only")?;
-    write(
-        &root.join("Cargo.toml"),
-        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    )?;
-    write(
-        &root.join("src/lib.rs"),
-        r#"pub struct Other;
-impl Other {
-    pub fn record(&self) -> i32 {
-        1
-    }
-}
-pub struct M {
-    n: i32,
-}
-impl M {
-    pub fn record(&mut self, k: i32) -> i32 {
-        self.n += k * 2;
-        self.n
-    }
-}
-#[cfg(test)]
-mod rival_only {
-    use super::Other;
-
-    #[test]
-    fn other_only() {
-        let q = Other;
-        assert_eq!(q.record(), 1);
-    }
-}
-"#,
-    )?;
-    let mut index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
-    wire_workspace(&mut index, &root);
-    let owner = index
-        .functions()
-        .iter()
-        .find(|function| function.name == "record" && function.id.0.contains("M"))
-        .ok_or("missing M::record")?;
-    let probe = probe_at(
-        owner.file.to_string_lossy().as_ref(),
-        owner.start_line,
-        Some(owner.id.clone()),
-    );
-    let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
-    assert!(
-        !related.iter().any(|(test, _)| test.name == "other_only"),
-        "rival-only bare calls must not relate to M::record: {related:?}"
     );
     let _ = std::fs::remove_dir_all(root);
     Ok(())

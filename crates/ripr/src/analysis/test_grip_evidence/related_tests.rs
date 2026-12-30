@@ -284,18 +284,11 @@ pub(super) fn related_tests_in<'context, 'index>(
     // same-named module-level rival relates through no signal of its own:
     // the same rule diff-mode related tests apply.
     if let Some(identity) = owner.identity.as_ref() {
-        // #4760 / #21526: `CallTarget::Other` refuses a credited direct owner
-        // call only; proximity rows (same file/module/name token) stay.
         candidates.retain(|test_index, reason| {
-            if *reason == RelationReason::HelperOwnerCall {
-                return true;
-            }
-            if *reason != RelationReason::DirectOwnerCall {
-                return true;
-            }
-            context.tests.get(*test_index).is_none_or(|indexed| {
-                identity.resolve_test(indexed.test, context.index) != CallTarget::Other
-            })
+            *reason == RelationReason::HelperOwnerCall
+                || context.tests.get(*test_index).is_none_or(|indexed| {
+                    identity.resolve_test(indexed.test, context.index) != CallTarget::Other
+                })
         });
     } else if owner.free_function
         && owner.same_name_count > 1
@@ -627,16 +620,6 @@ fn match_direct_owner_name_calls(
             if !owner.inherent_owner.is_some_and(|function| {
                 inherent_owner_call_resolves(indexed.test, function, context.index)
             }) {
-                // #15359 / #4760: a same-named call on a sibling impl (for
-                // example `Window<Silver>` beside `Window<Gold>`) still
-                // relates weakly when the receiver does not establish this owner.
-                insert_related_candidate(
-                    candidates,
-                    context,
-                    prefix,
-                    *test_index,
-                    RelationReason::WeakTokenSubstring,
-                );
                 continue;
             }
         } else if owner.same_name_count > 1
@@ -648,14 +631,6 @@ fn match_direct_owner_name_calls(
                 owner.impl_trait.as_deref(),
             )
         {
-            // #4760: same-named call on another impl still relates weakly.
-            insert_related_candidate(
-                candidates,
-                context,
-                prefix,
-                *test_index,
-                RelationReason::WeakTokenSubstring,
-            );
             continue;
         }
         // `ByteSize::kb(1)` or `size.kb()` never calls a free `kb` (#6713).
