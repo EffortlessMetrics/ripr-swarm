@@ -8,6 +8,9 @@ fn static_length_reads_dict_literal_keys_values_and_items() -> Result<(), String
         assert_eq!(static_length(&text), Some(2), "{text}");
     }
     assert_eq!(static_length("{**base}.keys()"), None);
+    assert_eq!(static_length(r#"{"a": 1, 'a': 2}.keys()"#), Some(1));
+    assert_eq!(static_length("{1: 1, 1.0: 2}.keys()"), Some(1));
+    assert_eq!(static_length("{1: 1, True: 2}.values()"), Some(1));
     Ok(())
 }
 
@@ -27,6 +30,7 @@ fn static_length_reads_set_and_range_iterables() -> Result<(), String> {
     assert_eq!(static_length("{1, 2, 3}"), Some(3));
     assert_eq!(static_length("{1, 1, 2}"), Some(2));
     assert_eq!(static_length("{a, b}"), None);
+    assert_eq!(static_length(r#"{"a", "\x61"}"#), None);
     assert_eq!(static_length("range(5)"), Some(5));
     assert_eq!(static_length("range(2, 5)"), Some(3));
     Ok(())

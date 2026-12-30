@@ -124,8 +124,7 @@ fn dict_view_length(text: &str) -> Option<usize> {
             continue;
         };
         let keys = super::super::call_variant::literal_dict_keys(dict.trim())?;
-        let unique: std::collections::BTreeSet<String> = keys.into_iter().collect();
-        return Some(unique.len());
+        return distinct_literal_count(&keys);
     }
     None
 }
@@ -160,23 +159,39 @@ fn generator_length(text: &str) -> Option<usize> {
     static_length(expr_source(text, &comprehension.iter)?)
 }
 
-/// Distinct scalar literals in a set display; None when any element is unread.
+/// Distinct scalar literals under Python equality; None when any element is unread.
 fn distinct_literal_elements(source: &str, elements: &[Expr]) -> Option<usize> {
-    let mut distinct: Vec<String> = Vec::new();
+    let mut values: Vec<String> = Vec::new();
     for element in elements {
         if matches!(element, Expr::Starred(_)) {
             return None;
         }
-        let value = super::literal_value(expr_source(source, element)?)?;
-        if distinct
-            .iter()
-            .any(|existing| super::literals_equal(existing, &value) == Some(true))
-        {
-            continue;
+        values.push(super::literal_value(expr_source(source, element)?)?);
+    }
+    distinct_literal_count(&values)
+}
+
+/// Count distinct literal values; `None` when equality is unknown between two strings.
+fn distinct_literal_count(values: &[String]) -> Option<usize> {
+    let mut distinct: Vec<String> = Vec::new();
+    'next_value: for value in values {
+        for existing in &distinct {
+            match super::literals_equal(existing, value) {
+                Some(true) => continue 'next_value,
+                None if literals_collide_unknown_strings(existing, value) => return None,
+                Some(false) | None => {}
+            }
         }
-        distinct.push(value);
+        distinct.push(value.clone());
     }
     Some(distinct.len())
+}
+
+fn literals_collide_unknown_strings(left: &str, right: &str) -> bool {
+    use super::super::discriminators::python_string_literal_value;
+    python_string_literal_value(left).is_some()
+        && python_string_literal_value(right).is_some()
+        && super::literals_equal(left, right).is_none()
 }
 
 fn expr_source<'a>(source: &'a str, expr: &Expr) -> Option<&'a str> {
