@@ -3671,6 +3671,9 @@ pub(super) fn own_crate_qualified_entry_path(
     caller: &FunctionSummary,
     call_line: usize,
 ) -> Option<String> {
+    if test.file == caller.file {
+        return same_file_qualified_entry_path(index, test, caller, call_line);
+    }
     if !super::call_identity::under_tests_dir(&test.file)
         || path_is_absolute_form(&test.file)
         || path_is_absolute_form(&caller.file)
@@ -3722,6 +3725,47 @@ pub(super) fn own_crate_qualified_entry_path(
     (is_qualified_owner_call(code_line, &spelled_path)
         && own_crate_name_unshadowed_in_test(index, test, crate_name))
     .then_some(spelled_path)
+}
+
+/// The path a test in the entry's own file calls it by with no `use`:
+/// `super::entry(..)` from `mod tests`, or `crate::entry(..)` in a crate root
+/// file (with the entry's inline modules between). The same-file call resolver
+/// decides that the path names the entry; it settles no `crate::` path in any
+/// other file, whose own module path a same-file reading cannot establish.
+fn same_file_qualified_entry_path(
+    index: &RustIndex,
+    test: &TestSummary,
+    entry: &FunctionSummary,
+    call_line: usize,
+) -> Option<String> {
+    if entry.item.container != FunctionContainer::Free {
+        return None;
+    }
+    let facts = index.files().get(&test.file)?;
+    let masked = mask_comments_and_strings(&facts.source);
+    let code_line = call_line
+        .checked_sub(1)
+        .and_then(|line| masked.lines().nth(line))?;
+    let module = super::call_identity::definition_module_path(entry).unwrap_or_default();
+    let crate_path = std::iter::once("crate")
+        .chain(module.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join("::");
+    ["super", crate_path.as_str()]
+        .into_iter()
+        .find_map(|qualifier| {
+            let path = format!("{qualifier}::{}", entry.name);
+            (is_qualified_owner_call(code_line, &path)
+                && !line_call_in_async_block(&masked, call_line, &path)
+                && super::owner_pin::same_file_free_helper_call_reaches_owner(
+                    test,
+                    entry,
+                    Some(qualifier),
+                    index,
+                    &index.call_identity_memos.receiver_pin_syntax,
+                ))
+            .then_some(path)
+        })
 }
 
 /// The path an integration test spells `owner` through when it calls it by
@@ -7368,6 +7412,37 @@ pub(in crate::analysis) fn call_site_in_dropped_future(masked: &str, at: usize) 
         return passed_to_drop && masked[close + 1..].trim_start().starts_with(')');
     }
     false
+}
+
+/// Whether an `async { .. }` block holds a call spelled `path` on the 1-based
+/// `line` of `masked`. Building the future runs nothing, and whether something
+/// polls it is not read here.
+fn line_call_in_async_block(masked: &str, line: usize, path: &str) -> bool {
+    let is_ident = |ch: char| ch == '_' || unicode_ident::is_xid_continue(ch);
+    let start: usize = masked
+        .split_inclusive('\n')
+        .take(line.saturating_sub(1))
+        .map(str::len)
+        .sum();
+    let text = masked[start..].lines().next().unwrap_or_default();
+    let calls: Vec<usize> = text.match_indices(path).map(|(at, _)| start + at).collect();
+    let end = start + text.len();
+    masked[..end].match_indices("async").any(|(at, keyword)| {
+        let rest = &masked[at + keyword.len()..];
+        if masked[..at].chars().next_back().is_some_and(is_ident)
+            || rest.chars().next().is_some_and(is_ident)
+        {
+            return false;
+        }
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("move").unwrap_or(rest).trim_start();
+        if !rest.starts_with('{') {
+            return false;
+        }
+        let open = masked.len() - rest.len();
+        let close = matching_close_brace(masked, open).unwrap_or(masked.len());
+        calls.iter().any(|call| (open..close).contains(call))
+    })
 }
 
 /// The byte index of the `}` matching the `{` at `open` in masked text.
