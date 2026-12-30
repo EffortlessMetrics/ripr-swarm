@@ -285,8 +285,9 @@ const CONSTRUCTOR: &str = "constructor";
 /// The reading for one run. Nothing is read before the first owner asks.
 pub(crate) struct CallerReachIndex<'a> {
     graph: ModuleGraph<'a>,
-    /// Test files with a test that asserts something, and the modules each
-    /// one mocks.
+    /// Test files with a test that asserts something, or that may do so
+    /// through a helper ([`may_check_through_a_helper`]), and the modules
+    /// each one mocks.
     asserting: HashMap<String, Vec<String>>,
     /// Module path to the files that name it in a specifier.
     importers: OnceCell<HashMap<String, Vec<&'a PathBuf>>>,
@@ -299,19 +300,31 @@ pub(crate) struct CallerReachIndex<'a> {
 
 impl<'a> CallerReachIndex<'a> {
     pub(crate) fn for_tests(inputs: &'a ModuleGraphInputs<'a>, tests: &[TypeScriptTest]) -> Self {
+        let graph = ModuleGraph::new(inputs);
         let mut asserting: HashMap<String, Vec<String>> = HashMap::new();
+        let mocks = |test: &TypeScriptTest| {
+            let mocks = test.mocks_in_file.iter();
+            mocks.map(|mock| mock.specifier().to_string()).collect()
+        };
         for test in tests.iter().filter(|test| !test.assertions.is_empty()) {
             asserting
                 .entry(normalized_path(&test.file))
-                .or_insert_with(|| {
-                    test.mocks_in_file
-                        .iter()
-                        .map(|mock| mock.specifier().to_string())
-                        .collect()
-                });
+                .or_insert_with(|| mocks(test));
+        }
+        let mut silent = BTreeSet::new();
+        for test in tests {
+            let file = normalized_path(&test.file);
+            if asserting.contains_key(&file) || silent.contains(&file) {
+                continue;
+            }
+            if may_check_through_a_helper(&graph, &test.file) {
+                asserting.insert(file, mocks(test));
+            } else {
+                silent.insert(file);
+            }
         }
         Self {
-            graph: ModuleGraph::new(inputs),
+            graph,
             asserting,
             importers: OnceCell::new(),
             modules: RefCell::default(),
@@ -870,6 +883,26 @@ impl<'a> CallerReachIndex<'a> {
                 .map(|(name, _)| exported(name, &member)),
         );
     }
+}
+
+/// Whether a test file whose tests hold no assertion ripr reads has one all
+/// the same (#23070): in a function of its own, `function check(..) {
+/// expect(..) }`, or in a project module it imports. Which test runs it is
+/// decided for each use ([`ModuleNames::tests_use`]).
+fn may_check_through_a_helper(graph: &ModuleGraph<'_>, file: &Path) -> bool {
+    let Some(source) = graph.sources.get(&normalized_path(file)) else {
+        return false;
+    };
+    let asserts = |source: &str| source.contains("expect(") || source.contains("assert");
+    asserts(source)
+        || import_specifiers(source).iter().any(|specifier| {
+            let Edge::Module(module) = graph.resolve(file, specifier) else {
+                return false;
+            };
+            let helper = graph.files.get(&module);
+            let helper = helper.and_then(|file| graph.sources.get(&normalized_path(file)));
+            helper.is_some_and(|source| source.contains("expect("))
+        })
 }
 
 fn file_stem(file: &Path) -> String {

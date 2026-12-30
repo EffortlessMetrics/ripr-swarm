@@ -23007,6 +23007,7 @@ mod gap_reach_config_tests;
 mod generator_yield_forward_issue20485_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod helper_checks_tests;
 mod hook_import_tests;
 mod hook_require_tests;
 mod implementation_table_tests;

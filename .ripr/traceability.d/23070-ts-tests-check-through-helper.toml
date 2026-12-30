@@ -1,0 +1,11 @@
+# Names a test file whose tests check only through a helper (#23070).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/helper_checks_tests.rs::a_file_that_checks_only_through_its_own_helper_is_named",
+  "crates/ripr/src/analysis/language/typescript/tests/helper_checks_tests.rs::a_file_that_hands_the_result_to_a_shared_check_is_named",
+  "crates/ripr/src/analysis/language/typescript/tests/helper_checks_tests.rs::a_file_whose_tests_check_nothing_of_the_function_keeps_the_gap",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/caller_reach.rs::may_check_through_a_helper",
+]
