@@ -62,6 +62,8 @@ mod standard_wrapper_disclosure;
 mod starter_examples;
 #[path = "string_continuation_text_probe_family.rs"]
 mod string_continuation_text_probe_family;
+#[path = "struct_argument_same_value_21261.rs"]
+mod struct_argument_same_value_21261;
 #[path = "struct_field_same_value_20934.rs"]
 mod struct_field_same_value_20934;
 #[path = "subdirectory_root_repair_route.rs"]
