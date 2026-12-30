@@ -533,3 +533,82 @@ fn credit_goes_only_when_no_other_use_may_notice_the_edit() -> Result<(), String
         Err(misses.join("\n"))
     }
 }
+
+/// Ten lines whose values hold a billion literals once every name in them is
+/// followed, and thousands of names that each hold the one before. The reader
+/// stops at its limit, and the finding keeps the reading it has without this
+/// rule.
+#[test]
+fn names_that_grow_with_every_line_end_the_reading() -> Result<(), String> {
+    let grown = |first: &str, line: &dyn Fn(usize) -> String| -> String {
+        (1..10).fold(format!("{first}\n"), |text, at| text + &line(at) + "\n")
+    };
+    let ten = |item: String| vec![item; 10].join(", ");
+    let arrays = grown("const a0 = 1;", &|at| {
+        format!("const a{at} = [{}];", ten(format!("a{}", at - 1)))
+    });
+    let helpers = grown("const h0 = () => 1;", &|at| {
+        format!("const h{at} = () => [{}];", ten(format!("h{}()", at - 1)))
+    });
+    let same_call =
+        "it(\"s\", () => { const first = fee(1); fee(2); expect(fee(1)).toBe(first); });\n";
+    let cases = [
+        (
+            "arrays of arrays",
+            format!("{arrays}it(\"l\", () => {{ expect(fee(1)).toEqual(a9); }});\n{same_call}"),
+        ),
+        (
+            "helpers that call helpers",
+            format!("{helpers}it(\"l\", () => {{ expect(fee(1)).toEqual(h9()); }});\n{same_call}"),
+        ),
+        (
+            "an argument",
+            format!("{arrays}it(\"l\", () => {{ fee(a9 as any); }});\n{same_call}"),
+        ),
+        (
+            "a helper that holds the call",
+            format!(
+                "{helpers}const held = () => [fee(3), h9()];\nit(\"l\", () => {{ held(); }});\n{same_call}"
+            ),
+        ),
+        (
+            "a nearer declaration",
+            format!(
+                "{arrays}it(\"l\", () => {{ const v = fee(1); {{ const v = a9; expect(v).toEqual(a9); }} }});\n"
+            ),
+        ),
+        (
+            "a long chain of names",
+            format!(
+                "it(\"s\", () => {{ const c0 = fee(1);\n{}expect(fee(1)).toBe(c0); }});\n",
+                (1..30_000)
+                    .map(|at| format!("const c{at} = c{};\n", at - 1))
+                    .collect::<String>()
+            ),
+        ),
+    ];
+    let (send, receive) = std::sync::mpsc::channel();
+    let expected = cases.len();
+    for (name, rest) in cases {
+        let send = send.clone();
+        std::thread::spawn(move || {
+            let _ = send.send((name, class_of(&FEE, &file(&rest))));
+        });
+    }
+    let mut classes = std::collections::BTreeMap::new();
+    while classes.len() < expected {
+        let (name, class) = receive
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .map_err(|_| format!("only {classes:?} ended"))?;
+        classes.insert(name, class?);
+    }
+    // Without the first test, the comparison of two equal calls is read weak.
+    classes.insert("the comparison alone", class_of(&FEE, &file(same_call))?);
+    let weak: Vec<&str> = classes
+        .iter()
+        .filter(|(_, class)| *class != "exposed")
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(weak, ["the comparison alone"]);
+    Ok(())
+}

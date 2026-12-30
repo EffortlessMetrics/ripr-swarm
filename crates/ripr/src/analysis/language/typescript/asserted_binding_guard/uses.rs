@@ -137,11 +137,20 @@ impl JudgedFile {
             .filter(move |at| place.contains(&(*at as usize)))
     }
 
-    pub(super) fn follow(&mut self, followed: Followed, by_content: bool) {
+    pub(super) fn follow(&mut self, followed: Followed, by_content: bool, work: &Work) {
         self.calls.extend(followed.calls);
         for arguments in followed.arguments {
             if arguments.iter().any(|text| text.contains(ROW_MARK)) {
+                let marks: usize = arguments
+                    .iter()
+                    .map(|text| text.matches(ROW_MARK).count())
+                    .sum();
+                let length: usize = arguments.iter().map(String::len).sum();
                 for row in &followed.rows {
+                    // Spent work ends `owner_uses`.
+                    if work.spend(length + marks * row.len()).is_none() {
+                        return;
+                    }
                     let written = arguments.iter().map(|text| text.replace(ROW_MARK, row));
                     self.arguments.insert((written.collect(), !by_content));
                 }
@@ -179,9 +188,10 @@ impl JudgedFile {
     pub(super) fn owner_uses(
         &self,
         result: &dyn Fn(&[String]) -> Option<ResultsAlike>,
+        work: &Work,
     ) -> Option<Vec<(String, usize)>> {
         let uses = &self.bindings.uses;
-        let canonical = self.canonical();
+        let canonical = self.canonical(work);
         let mut arguments = self.arguments.clone();
         let mut known = self.calls.clone();
         for call in &uses.calls {
@@ -200,13 +210,15 @@ impl JudgedFile {
             known.insert(*at);
             arguments.insert((texts, false));
         }
+        // A name is read once: one unaccounted use anywhere ends the reading.
+        let mut open = HashSet::new();
         let mut owner_uses = Vec::new();
         for (name, scope, at) in &uses.places {
             let read = Read::Name(name.clone(), *scope);
             if !canonical.is_owner(&read, &Vec::new()) && !self.names.receivers.contains(name) {
                 continue;
             }
-            if !known.contains(at) || !self.is_accounted(*at, true, &mut Vec::new()) {
+            if !known.contains(at) || !self.is_accounted(*at, true, &mut open, work) {
                 return None;
             }
             let text = self.source.get(*at as usize..)?;
@@ -219,27 +231,34 @@ impl JudgedFile {
                 return None;
             }
         }
-        Some(owner_uses)
+        work.is_left().then_some(owner_uses)
     }
 
-    fn canonical(&self) -> Canonical<'_> {
+    fn canonical<'f>(&'f self, work: &'f Work) -> Canonical<'f> {
         Canonical {
             file: &self.bindings,
             owner: &self.names,
             followed: RefCell::default(),
+            work,
         }
     }
 
     /// Whether the use at `at` is accounted for; `open` are the holders whose
     /// uses are being read.
-    fn is_accounted(&self, at: u32, calls_owner: bool, open: &mut Vec<(String, usize)>) -> bool {
+    fn is_accounted(
+        &self,
+        at: u32,
+        calls_owner: bool,
+        open: &mut HashSet<(String, usize)>,
+        work: &Work,
+    ) -> bool {
         let uses = &self.bindings.uses;
         if uses.targets.contains(&at) {
             return true;
         }
         let holders = || uses.holders.iter().filter(|holder| holder.at.contains(&at));
         // A helper that does more than return a value may be a check.
-        if holders().any(|holder| holder.function && !self.only_computes(&holder.value, 0)) {
+        if holders().any(|holder| holder.function && !self.only_computes(&holder.value, work, 0)) {
             return false;
         }
         if self.read.iter().any(|place| place.contains(&at))
@@ -250,16 +269,19 @@ impl JudgedFile {
         let Some(holder) = holders().min_by_key(|holder| holder.at.end - holder.at.start) else {
             return false;
         };
-        self.only_computes(&holder.value, 0)
+        self.only_computes(&holder.value, work, 0)
             && holder.names.iter().all(|held| {
                 let Some((declared_in, binding)) = self.bindings.resolve(held, holder.scope) else {
                     return false;
                 };
                 let key = (held.clone(), declared_in);
-                if open.contains(&key) {
+                if !open.insert(key) {
                     return true;
                 }
-                open.push(key);
+                // Names that hold names (`const b = a; const c = b;`) nest.
+                if work.spend(Work::NAME).is_none() {
+                    return false;
+                }
                 !binding.repeated
                     && uses.places.iter().all(|(used, scope, at)| {
                         used != held
@@ -267,37 +289,41 @@ impl JudgedFile {
                                 .bindings
                                 .resolve(used, *scope)
                                 .is_none_or(|(found, _)| found != declared_in)
-                            || self.is_accounted(*at, false, open)
+                            || self.is_accounted(*at, false, open, work)
                     })
             })
     }
 
     /// Whether running `read` can do nothing but call the owner and return.
-    fn only_computes(&self, read: &Read, depth: usize) -> bool {
-        if depth > DEPTH_LIMIT {
+    fn only_computes(&self, read: &Read, work: &Work, depth: usize) -> bool {
+        if depth > DEPTH_LIMIT || work.spend(1).is_none() {
             return false;
         }
-        let all = |items: &[Read]| items.iter().all(|item| self.only_computes(item, depth + 1));
+        let all = |items: &[Read]| {
+            items
+                .iter()
+                .all(|item| self.only_computes(item, work, depth + 1))
+        };
         match read {
             Read::Literal(_) | Read::Name(..) => true,
             Read::Built(_, operands) => all(operands),
             Read::Array(items) => all(items),
             Read::Object(properties) => properties
                 .iter()
-                .all(|(_, value)| self.only_computes(value, depth + 1)),
+                .all(|(_, value)| self.only_computes(value, work, depth + 1)),
             Read::Member(object, _) | Read::Function(_, object) => {
-                self.only_computes(object, depth + 1)
+                self.only_computes(object, work, depth + 1)
             }
             Read::Call(callee, arguments, _) => {
-                let canonical = self.canonical();
+                let canonical = self.canonical(work);
                 let is_helper = |callee: Option<Read>| {
                     callee.is_some_and(|callee| {
                         matches!(callee, Read::Function(..))
-                            && self.only_computes(&callee, depth + 1)
+                            && self.only_computes(&callee, work, depth + 1)
                     })
                 };
                 let is_map = matches!(callee.as_ref(), Read::Member(list, method)
-                    if method == "map" && self.only_computes(list, depth + 1));
+                    if method == "map" && self.only_computes(list, work, depth + 1));
                 (is_map
                     || canonical.is_owner(callee, &Vec::new())
                     || is_helper(canonical.resolved(callee, &Vec::new())))

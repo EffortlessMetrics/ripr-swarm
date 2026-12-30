@@ -177,11 +177,40 @@ struct OwnerNames {
     receivers: Vec<String>,
 }
 
+/// The work one finding may do here: a step costs 1, and so does each
+/// character of a text. Names that hold names many times over
+/// (`const a2 = [a1, a1]`), or helpers that call helpers, grow with every
+/// line of a test file. Spent work stays spent, so the finding then keeps the
+/// reading it had.
+struct Work(Cell<usize>);
+
+impl Work {
+    const LIMIT: usize = 200_000;
+    /// One call run on both versions.
+    const RUN: usize = 1_000;
+    /// One name whose uses are looked up in the file.
+    const NAME: usize = 100;
+
+    fn new() -> Self {
+        Self(Cell::new(Self::LIMIT))
+    }
+
+    fn spend(&self, work: usize) -> Option<()> {
+        self.0.set(self.0.get().saturating_sub(work));
+        self.is_left().then_some(())
+    }
+
+    fn is_left(&self) -> bool {
+        self.0.get() > 0
+    }
+}
+
 struct Canonical<'f> {
     file: &'f FileBindings,
     owner: &'f OwnerNames,
     /// The owner calls the last texts were made of.
     followed: RefCell<uses::Followed>,
+    work: &'f Work,
 }
 
 type Bound = Vec<(String, String)>;
@@ -190,6 +219,13 @@ impl Canonical<'_> {
     /// Text that is equal for two expressions only when both read the same
     /// values; `None` for anything this reader does not follow.
     fn text(&self, read: &Read, bound: &Bound, depth: usize) -> Option<String> {
+        self.work.spend(1)?;
+        let text = self.text_of(read, bound, depth)?;
+        self.work.spend(text.len())?;
+        Some(text)
+    }
+
+    fn text_of(&self, read: &Read, bound: &Bound, depth: usize) -> Option<String> {
         if depth > DEPTH_LIMIT {
             return None;
         }
@@ -371,14 +407,14 @@ impl Canonical<'_> {
 impl FileBindings {
     /// Whether `read` is a value the test file wrote with literals alone, so
     /// no version of the changed function moves it.
-    fn is_written_by_test(&self, read: &Read, depth: usize) -> bool {
-        if depth > DEPTH_LIMIT {
+    fn is_written_by_test(&self, read: &Read, work: &Work, depth: usize) -> bool {
+        if depth > DEPTH_LIMIT || work.spend(1).is_none() {
             return false;
         }
         let all = |items: &[Read]| {
             items
                 .iter()
-                .all(|item| self.is_written_by_test(item, depth + 1))
+                .all(|item| self.is_written_by_test(item, work, depth + 1))
         };
         match read {
             Read::Literal(_) => true,
@@ -392,18 +428,18 @@ impl FileBindings {
                 !binding.repeated
                     && !self.unknown_writes
                     && !self.is_touched(name, declared_in)
-                    && self.is_written_by_test(value, depth + 1)
+                    && self.is_written_by_test(value, work, depth + 1)
                     && self
                         .writes_of(name, declared_in)
                         .iter()
-                        .all(|(_, _, value, _)| self.is_written_by_test(value, depth + 1))
+                        .all(|(_, _, value, _)| self.is_written_by_test(value, work, depth + 1))
             }
             Read::Built(_, operands) => all(operands),
             Read::Array(items) => all(items),
             Read::Object(properties) => properties
                 .iter()
-                .all(|(_, value)| self.is_written_by_test(value, depth + 1)),
-            Read::Member(object, _) => self.is_written_by_test(object, depth + 1),
+                .all(|(_, value)| self.is_written_by_test(value, work, depth + 1)),
+            Read::Member(object, _) => self.is_written_by_test(object, work, depth + 1),
             Read::Call(..) | Read::Function(..) | Read::Opaque => false,
         }
     }
@@ -1359,6 +1395,7 @@ pub(crate) fn asserted_binding_demotions(
             .and_then(leading_identifier)
             .is_some_and(|name| declared_more_than_once(&test.body_text, name))
     };
+    let work = Work::new();
     let mut steady = None;
     let mut judged: Vec<uses::JudgedFile> = Vec::new();
     let mut demoted: Vec<(usize, Vec<Option<Reason>>)> = Vec::new();
@@ -1405,10 +1442,10 @@ pub(crate) fn asserted_binding_demotions(
                 .and_then(|start| file.comparisons.get(&start));
             let reason = compared.and_then(|compared| {
                 if redeclared(test, assertion)
-                    && file.is_written_by_test(&compared.observed, 0)
+                    && file.is_written_by_test(&compared.observed, &work, 0)
                     // `const total = 5; { const total = 7;
                     // assert.equal(total, fee(2)) }` reads the owner.
-                    && file.is_written_by_test(&compared.expected, 0)
+                    && file.is_written_by_test(&compared.expected, &work, 0)
                 {
                     return Some(Reason::WrittenValue);
                 }
@@ -1419,6 +1456,7 @@ pub(crate) fn asserted_binding_demotions(
                     file: &file,
                     owner: &judged.names,
                     followed: RefCell::default(),
+                    work: &work,
                 };
                 let observed = canonical.text(&compared.observed, &Vec::new(), 0)?;
                 let expected = canonical.text(&compared.expected, &Vec::new(), 0)?;
@@ -1432,7 +1470,7 @@ pub(crate) fn asserted_binding_demotions(
                     });
                 let followed = canonical.followed.into_inner();
                 is_same.then(|| {
-                    judged.follow(followed, by_content);
+                    judged.follow(followed, by_content, &work);
                     judged.read.push(compared.expected_at.clone());
                     Reason::SameCall
                 })
@@ -1448,12 +1486,13 @@ pub(crate) fn asserted_binding_demotions(
     }
     // Credit goes only when nothing else in the tests may notice the edit.
     let result = |arguments: &[String]| {
+        work.spend(Work::RUN)?;
         ts_results_alike((line, line_text, old), owner, arguments, workspace_root)
     };
     let mut accounted = Vec::new();
     for file in &mut judged {
         file.add_judged_assertions(candidates);
-        let Some(uses) = file.owner_uses(&result) else {
+        let Some(uses) = file.owner_uses(&result, &work) else {
             return demotions;
         };
         accounted.push((file.path.clone(), uses));
