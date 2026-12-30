@@ -2286,7 +2286,8 @@ fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<S
     if !root.join(&crate_root).is_file() {
         return None;
     }
-    let source = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let raw = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let source = crate::analysis::rust_source_text(raw.as_bytes()).text;
     let mut files = crate::analysis::governed_cfg_test_modules(&source)?
         .into_iter()
         .filter(|module| {
@@ -4566,7 +4567,12 @@ fn repair_route_lookup(
     if let Some(refusal) = seam_commit_step_refusal(output, &uncommitted_files) {
         return CheckRepairRoute::Refused(refusal);
     }
-    if let Some(refusal) = subdirectory_refusal() {
+    // A commit step already checks for a nested root in `path_commit_refusal`
+    // before the edit cage verifies the root independently. Only a start
+    // without a commit step needs a separate root check here (#21209).
+    if uncommitted_files.is_empty()
+        && let Some(refusal) = subdirectory_refusal()
+    {
         return refusal;
     }
     // #16518: the commit step must record the files as the user has them.
