@@ -393,9 +393,10 @@ fn the_component_is_named_when_no_own_test_loads_the_file() -> Result<(), String
         )?;
         assert_unknown_through(&report, "packages/vue/Badge.vue");
         let finding = &report["findings"][0];
-        assert_eq!(
-            finding["missing"].as_array().map(Vec::len),
-            Some(1),
+        assert!(
+            finding["missing"][0]
+                .to_string()
+                .contains("`packages/vue/Badge.test.ts` loads `packages/vue/Badge.vue`"),
             "{finding}"
         );
         assert!(!finding.to_string().contains(path), "{finding}");
