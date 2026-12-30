@@ -608,9 +608,6 @@ fn unknown_crate_message(name: &str, known: &[&str]) -> String {
     }
 }
 
-/// Package names and directories from `Cargo.toml` workspace members.
-/// Malformed or missing manifests yield an empty list; crate-name overrides
-/// then fail closed in [`RiprConfig::bind_workspace_crates`].
 /// Repo-relative workspace member directories with glob `members` expanded and
 /// `exclude` applied (literal members are kept even when excluded).
 pub(crate) fn workspace_member_package_dirs(root: &Path) -> Vec<String> {
@@ -645,6 +642,9 @@ pub(crate) fn workspace_member_package_dirs(root: &Path) -> Vec<String> {
     dirs.into_iter().collect()
 }
 
+/// Package names and directories from `Cargo.toml` workspace members.
+/// Malformed or missing manifests yield an empty list; crate-name overrides
+/// then fail closed in [`RiprConfig::bind_workspace_crates`].
 pub(crate) fn discover_workspace_crates(root: &Path) -> Vec<WorkspaceCrate> {
     let manifest = root.join("Cargo.toml");
     let Ok(text) = crate::bounded_input::read_metadata_toml(&manifest) else {

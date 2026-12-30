@@ -950,6 +950,15 @@ fn porcelain_parser_pairs_rename_sources_and_rejects_malformed_records() -> Resu
         vec!["apps/jest.config.js"],
         "outside-root valid UTF-8 ignored routed files are still recorded"
     );
+    let outside_directory = parse_porcelain_z(
+        b"!! apps/\xff-build/\0!! apps/nested/dist/\0",
+        "apps/nested",
+    )?;
+    assert_eq!(
+        outside_directory.ignored_directories,
+        vec!["apps/nested/dist"],
+        "an ignored folder outside the root whose name is not UTF-8 hides none inside it"
+    );
     Ok(())
 }
 
