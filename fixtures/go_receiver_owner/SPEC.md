@@ -4,7 +4,9 @@ Spec: RIPR-SPEC-0414
 
 ## Given
 
-Two concrete receivers declare Score. Only the value receiver changes. Test calls it directly, Test2 calls the pointer receiver, and TestIndirect calls through an interface with the same method spelling. Redirecting either concrete call to the other receiver must invalidate its answer. The bound method value also has no admitted concrete edge. Testlower is an ordinary helper because its suffix begins with a lowercase letter. Promoting either indirect call or admitting Testlower must fail.
+Two concrete receivers declare Score. Only the value receiver changes. Test calls it directly, Test2 calls the pointer receiver, and TestIndirect calls through an interface with the same method spelling. Redirecting either concrete call to the other receiver must invalidate its answer. The bound method value also has no admitted concrete edge. Testlower is an ordinary helper because its suffix begins with a lowercase letter. Promoting either indirect call or admitting Testlower must fail. A plain
+`go test` fails vet on the name `Testlower` on both the old and new sides; with
+`-vet=off` the sides behave as the answer key says.
 
 To challenge the direct edge, redirect the call inside `Test2` to
 `(Retail{}).Score()` and update its byte range and test-file digest. The
