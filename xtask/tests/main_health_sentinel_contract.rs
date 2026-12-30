@@ -76,7 +76,7 @@ fn sentinel_is_bounded_and_repository_scoped() -> Result<(), String> {
     let lines = executable_lines(&source);
     require(
         &lines,
-        "if: github.repository == 'EffortlessMetrics/ripr-swarm' && github.ref == 'refs/heads/main'",
+        "if: github.repository == 'EffortlessMetrics/ripr-swarm' && (github.ref == 'refs/heads/main')",
         "a fork running the workflow must not open issues on the upstream tracker, \
          and a dispatch from a non-main ref must not judge that ref as main health",
     )?;
@@ -186,8 +186,10 @@ fn reader_and_actual_tracker_execute_native_fact_controls() -> Result<(), Box<dy
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or("repository root")?;
+    // A hang guard for the whole suite, not a speed limit (#11602). It stays
+    // under nextest's local ten-minute limit so a hang still reports its output.
     let output = Command::new("/usr/bin/timeout")
-        .args(["--kill-after=2s", "60s", "python3", "-I"])
+        .args(["--kill-after=2s", "540s", "python3", "-I"])
         .arg(root.join("tools/ci/test_main_qualification.py"))
         .arg("-v")
         .current_dir(root)

@@ -57,6 +57,88 @@ pub(crate) const WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY: &str = "worktree_
 
 pub(crate) const WORKTREE_HEAD_UNVERIFIED_NON_CLAIM: &str = "the working tree was not verified to be head_sha; the guidance is not bound to head_sha and no reusable identity is claimed";
 
+/// Why a run receipt's `head_sha` does not identify the files the run read
+/// (#19107). Every reader that would otherwise present guidance as describing
+/// the head commit asks this one question instead of reading `head_sha` alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HeadUnbound {
+    /// The tracked files differed from the `head_sha` commit.
+    Differs,
+    /// The comparison with `head_sha` was not made, or the receipt offers no
+    /// reusable identity without saying why.
+    Unverified,
+}
+
+impl HeadUnbound {
+    /// Read a `run_receipt` object. A named limitation decides. A receipt
+    /// whose `reusable_cache_identity` is present and `null` with neither
+    /// limitation reads as `Unverified`, because that field is `null` exactly
+    /// when the run did not establish that it read the head commit (#19023).
+    /// A receipt without the field (written before #19023) is left as bound.
+    pub(crate) fn of_receipt(receipt: &Value) -> Option<Self> {
+        let has = |category: &str| {
+            receipt
+                .get("limitations")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|limitation| {
+                    limitation.get("category").and_then(Value::as_str) == Some(category)
+                })
+        };
+        if has(WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY) {
+            Some(Self::Differs)
+        } else if has(WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY)
+            || receipt
+                .get("reusable_cache_identity")
+                .is_some_and(Value::is_null)
+        {
+            Some(Self::Unverified)
+        } else {
+            None
+        }
+    }
+
+    /// Read the `run_receipt` of a `review-comments` guidance document.
+    pub(crate) fn of_guidance(guidance: &Value) -> Option<Self> {
+        guidance.get("run_receipt").and_then(Self::of_receipt)
+    }
+
+    /// Read a category name another report copied from a receipt.
+    pub(crate) fn of_category(category: &str) -> Option<Self> {
+        match category {
+            WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY => Some(Self::Differs),
+            WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY => Some(Self::Unverified),
+            _ => None,
+        }
+    }
+
+    /// The receipt limitation category this state is recorded under.
+    pub(crate) fn category(self) -> &'static str {
+        match self {
+            Self::Differs => WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
+            Self::Unverified => WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY,
+        }
+    }
+
+    /// Plain words for "a working tree that ... `<sha>`".
+    pub(crate) fn relation(self) -> &'static str {
+        match self {
+            Self::Differs => "differs from",
+            Self::Unverified => "was not confirmed to match",
+        }
+    }
+
+    /// One warning sentence for a report that still records `head`.
+    pub(crate) fn warning(self, head: &str) -> String {
+        format!(
+            "{}: the PR guidance was made from a working tree that {} head `{head}`; the evidence was read from those files, so it does not describe that commit. Check out that commit with no uncommitted changes to tracked files and rerun review-comments.",
+            self.category(),
+            self.relation()
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReviewCommentsReceiptLimitation {

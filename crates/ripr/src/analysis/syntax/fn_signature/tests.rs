@@ -617,3 +617,20 @@ fn owner_call_shape_reads_crlf_and_bom_like_the_lf_checkout() -> Result<(), Stri
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+/// #21393: every index and every printed test skeleton asks for the names a
+/// file binds, so one run reads the file for them once.
+#[test]
+fn a_run_collects_the_type_names_of_a_file_once() {
+    let source = "use other::String;\nstruct Vec;\nfn f(n: u32) -> u32 { n }\n";
+    let count = || TYPE_NAME_COLLECTIONS.with(std::cell::Cell::get);
+    let _scope = crate::analysis::syntax::run_memo::enter();
+    let before = count();
+    assert!(shadows_type_name(source, "Vec"));
+    assert!(shadows_type_name(source, "String"));
+    assert!(!shadows_type_name(source, "u32"));
+    assert_eq!(count() - before, 1);
+    // Another text is read on its own.
+    assert!(!shadows_type_name("fn f() {}\n", "Vec"));
+    assert_eq!(count() - before, 2);
+}

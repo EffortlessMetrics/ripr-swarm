@@ -46,6 +46,47 @@ pub(crate) fn is_trailing_comment_or_whitespace_only_change(
     super::infection_shape::same_executable_text(old, new)
 }
 
+/// The added lines of `changed` that differ from the line they replace only
+/// in a trailing comment or trailing whitespace. Empty when none does, or when
+/// either side of the file does not parse.
+pub(crate) fn trailing_comment_only_lines(
+    changed: &crate::analysis::diff::ChangedFile,
+    source: &str,
+) -> std::collections::BTreeSet<usize> {
+    let counterparts = changed.aligned_counterparts();
+    let candidates: Vec<_> = changed
+        .added_lines
+        .iter()
+        .filter_map(|added| Some((added, *counterparts.get(&added.line)?)))
+        .filter(|(added, removed)| {
+            added.text != removed.text
+                && infection_shape::same_executable_text(&removed.text, &added.text)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return std::collections::BTreeSet::new();
+    }
+    let ranges = multiline_construct_lines(&changed.path, source).zip(
+        reconstruct_old_source(source, &changed.added_lines, &changed.removed_lines)
+            .and_then(|old| multiline_construct_lines(&changed.path, &old)),
+    );
+    let Some((new_ranges, old_ranges)) = ranges else {
+        return std::collections::BTreeSet::new();
+    };
+    candidates
+        .into_iter()
+        .filter(|(added, removed)| {
+            is_trailing_comment_or_whitespace_only_change(
+                &removed.text,
+                &added.text,
+                (added.line, &new_ranges),
+                (removed.line, &old_ranges),
+            )
+        })
+        .map(|(added, _)| added.line)
+        .collect()
+}
+
 /// The pre-change source, rebuilt from the post-change `new_source` and the
 /// diff: removed lines sit at their old-side line numbers and the unchanged
 /// lines fill the other slots in order. `None` (fail closed) when the diff and
@@ -110,6 +151,28 @@ pub(crate) fn multiline_construct_lines(file: &Path, source: &str) -> Option<Vec
         collector.visit_program(&ret.program);
         spans.extend(collector.spans);
         Some(lines_of_spans(source, &spans))
+    })
+    .ok()
+    .flatten()
+}
+
+/// `source` with every comment the parser reports cut to one space. `None`
+/// when the file does not parse or the worker refuses it.
+pub(crate) fn without_comments(file: &Path, source: &str) -> Option<String> {
+    parse_on_worker(file, source, |file, source, allocator| {
+        let ret = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
+        if !ret.errors.is_empty() || ret.panicked {
+            return None;
+        }
+        let mut code = String::with_capacity(source.len());
+        let mut at = 0usize;
+        for comment in &ret.program.comments {
+            code.push_str(source.get(at..comment.span.start as usize)?);
+            code.push(' ');
+            at = comment.span.end as usize;
+        }
+        code.push_str(source.get(at..)?);
+        Some(code)
     })
     .ok()
     .flatten()

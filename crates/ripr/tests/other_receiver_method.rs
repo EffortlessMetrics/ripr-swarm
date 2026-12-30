@@ -229,3 +229,62 @@ fn a_number_receiver_that_may_carry_the_owner_keeps_its_reading() -> Result<(), 
     );
     Ok(())
 }
+
+const FLAG: &str = "\npub struct Flag {\n    k: u32,\n}\n\n\
+impl Flag {\n    pub fn new(k: u32) -> Self {\n        Flag { k }\n    }\n\n    \
+pub fn wrapping_add(&self, x: u32) -> u32 {\n        x + 5 + self.k\n    }\n}\n";
+
+/// Assertions that run `Flag`'s or `u32`'s method, never `Buffer`'s.
+const OTHER_RECEIVER_ASSERTIONS: [&str; 3] = [
+    "    let f = Flag::new(0);\n    assert_eq!(f.wrapping_add(5), 10);\n",
+    "    assert_eq!(5u32.wrapping_add(5), 10);\n",
+    "    let f = Flag::new(0);\n    assert_eq!(f.wrapping_add(5), 10);\n    assert_eq!(5u32.wrapping_add(5), 10);\n",
+];
+
+/// #20176: the refused assertion leaves the `unwrap` on the owner's result
+/// the reading it has without that assertion, not a lower one.
+#[test]
+fn an_assertion_on_another_receiver_does_not_lower_the_owners_unwrap() -> Result<(), String> {
+    for observer in [
+        "    let real = Buffer::new();\n    15u32.checked_sub(real.wrapping_add(5)).unwrap();\n",
+        "    let real = Buffer::new();\n    let got = real.wrapping_add(5);\n    15u32.checked_sub(got).unwrap();\n",
+    ] {
+        assert_eq!(
+            number_class_with(FLAG, observer)?,
+            ExposureClass::WeaklyExposed,
+            "the observer alone:\n{observer}"
+        );
+        for other in OTHER_RECEIVER_ASSERTIONS {
+            let body = format!("{observer}{other}");
+            assert_eq!(
+                number_class_with(FLAG, &body)?,
+                ExposureClass::WeaklyExposed,
+                "beside another receiver's assertion:\n{body}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #20176: only an observer of the owner's result gets the count without the
+/// refused assertion. A dropped result, or a `.unwrap()` that reads something
+/// else, gains nothing from it.
+#[test]
+fn an_assertion_on_another_receiver_raises_nothing_without_an_owner_observer() -> Result<(), String>
+{
+    for setup in [
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(5);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(5);\n    \"1\".parse::<u32>().unwrap();\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(5);\n    let f = Flag::new(0);\n    Some(f.wrapping_add(5)).unwrap();\n",
+    ] {
+        for other in OTHER_RECEIVER_ASSERTIONS {
+            let body = format!("{setup}{other}");
+            assert_eq!(
+                number_class_with(FLAG, &body)?,
+                ExposureClass::ReachableUnrevealed,
+                "nothing observes the owner's result:\n{body}"
+            );
+        }
+    }
+    Ok(())
+}
