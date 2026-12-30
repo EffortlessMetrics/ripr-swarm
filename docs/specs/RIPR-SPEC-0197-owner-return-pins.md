@@ -7230,6 +7230,9 @@ empty `String` or list, or one of these inside `Some`, `Ok` or `Err`.
 read as a constant keeps its earlier reading, except a local that the test
 binds once to one.
 
+A function that the diff adds has no old body, so a test of it keeps its
+credit.
+
 This holds an existing test to have passed before the change. A test that the
 same diff adds or edits may well have failed before, so it keeps its credit. So
 does a test that calls a test helper the diff edits: a function of a test
