@@ -49,7 +49,7 @@
       "flow_sinks": [
         {"kind":"return_value","text":"return xs.slice(0, 2);","line":2}
       ],
-      "evidence": ["owner: f", "missing_discriminator: return value == xs.slice(0, 2)", "typescript_oracle_observed: f([1])", "typescript_oracle_expected: [1]", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: src/m.test.ts:5", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == xs.slice(0, 2)` in the related test, shaped like `expect(f([1])).toBe(expected)`", "raw_evidence_ref: file=src/m.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:3cb480ac;owner=f", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run src/m.test.ts"],
+      "evidence": ["owner: f", "missing_discriminator: return value == xs.slice(0, 2)", "typescript_oracle_observed: f([1])", "typescript_oracle_expected: [1]", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: src/m.test.ts:5", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == xs.slice(0, 2)` in the related test, shaped like `expect(f([1])).toEqual(expected)`", "raw_evidence_ref: file=src/m.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:3cb480ac;owner=f", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run src/m.test.ts"],
       "missing": ["Every related assertion calls `f` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ. For example, `f([1, 0, 1])` gives `[1, 0, 1]` before the change and `[1, 0]` after it."],
       "assertion_texts": {
       },
@@ -110,7 +110,7 @@
           "name": "returns the expected value"
         },
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == xs.slice(0, 2)` in the related test, shaped like `expect(f([1])).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == xs.slice(0, 2)` in the related test, shaped like `expect(f([1])).toEqual(expected)`",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
@@ -123,7 +123,7 @@
         "allowed_edit_surface": [
           "src/m.test.ts"
         ],
-        "assertion_shape": "expect(f([1])).toBe(expected)",
+        "assertion_shape": "expect(f([1])).toEqual(expected)",
         "authority_boundary": "preview_advisory_only",
         "canonical_gap_id": "gap:typescript:typescript_preview:3cb480ac",
         "file": "src/m.ts",
@@ -170,7 +170,7 @@
           }
         ],
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == xs.slice(0, 2)` in the related test, shaped like `expect(f([1])).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == xs.slice(0, 2)` in the related test, shaped like `expect(f([1])).toEqual(expected)`",
         "unlock_condition": null,
         "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
       },
