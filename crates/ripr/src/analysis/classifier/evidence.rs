@@ -917,6 +917,13 @@ impl ClassifiedProbeEvidence {
                 .missing_discriminators
                 .retain(|fact| fact.value != context.probe.expression);
         }
+        // #20308 review: a moved threshold whose branches agree at every
+        // input the comparison now decides differently has no input that
+        // tells the versions apart, so a missing boundary input would be
+        // advice no test can follow.
+        if context.moved_threshold_agrees {
+            activation.missing_discriminators.clear();
+        }
         // #3731 review (F11, G1): the changed owner's package scope, computed
         // once — the cross-package same-name defeats compare each related
         // test's package against it.
@@ -1070,7 +1077,13 @@ impl ClassifiedProbeEvidence {
             owner_has_other_callers,
             assertion_rebinding,
         );
-        let infect = if byte_peek_asserted {
+        let infect = if context.moved_threshold_agrees {
+            StageEvidence::new(
+                StageState::No,
+                Confidence::Medium,
+                "The threshold moved, but both branches return the same value at every input the comparison now decides differently, so no input tells the two versions apart",
+            )
+        } else if byte_peek_asserted {
             StageEvidence::new(
                 StageState::Yes,
                 Confidence::Medium,
@@ -2166,6 +2179,7 @@ impl ClassifiedProbeEvidence {
             crate::analysis::classify::early_err_may_share_its_value(
                 context.probe,
                 owner,
+                &context.related_tests,
                 context.index,
                 context.owner_file_changed_lines.as_deref(),
             )
@@ -2586,6 +2600,13 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
+        // #5334: tests that only a helper-built value connects to the change.
+        let is_helper_value_only = |test: &TestSummary| {
+            context
+                .helper_value_only
+                .iter()
+                .any(|only| std::ptr::eq(*only, test))
+        };
         // #20124: read only where the probe's line is the owner's sole change.
         let arm_float_change = context
             .owner_fn
@@ -2953,6 +2974,7 @@ impl ClassifiedProbeEvidence {
                         observation
                     }
                 },
+                reach_only: &is_helper_value_only,
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
                 },

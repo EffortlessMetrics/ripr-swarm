@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_new_method_exact_return_assert_exposed (2)
+
+Reason:
+RIPR-SPEC-0158: the unresolved-boundary step no longer promises that literal inputs settle it (#20570)
+
+Command:
+`cargo xtask goldens bless rust_new_method_exact_return_assert_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

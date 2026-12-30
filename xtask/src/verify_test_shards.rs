@@ -25,6 +25,11 @@
 //! so a shard accepted from an earlier attempt is still exactly this run's
 //! work on this checkout. The combined receipt discloses the attempts used.
 //!
+//! With `--by-target-kind` the shards divide the workspace by kind of test target
+//! instead of by hash (`target_kind`), so no shard holds a full workspace list.
+//! The cover is then proved by program: the programs the shards built must be
+//! exactly the test targets of the retained `cargo metadata`.
+//!
 //! It then writes one combined `junit.xml` and `run-context.txt`, the files the
 //! unpartitioned step retained, so consumers of the `<artifact>-nextest-<attempt>`
 //! evidence read the same shape, plus `shards-summary.txt`. Any problem is a
@@ -47,6 +52,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+mod target_kind;
+
 // Whole-receipt budgets for the verifier. See docs/CI.md for the measured
 // workspace reports. A shell exit status has at most three digits plus LF.
 const STATUS_BYTES: usize = 4;
@@ -66,6 +73,7 @@ struct Options {
     out: PathBuf,
     all_features: bool,
     require_native_list_supervision: bool,
+    by_target_kind: bool,
     producer_id: Option<String>,
     plan_digest: Option<String>,
 }
@@ -110,6 +118,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut all_features = false;
     let mut require_native_list_supervision = false;
     let mut packed = false;
+    let mut by_target_kind = false;
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
         if flag == "--all-features" {
@@ -121,6 +130,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 return Err("duplicate --packed".into());
             }
             packed = true;
+            continue;
+        }
+        if flag == "--by-target-kind" {
+            by_target_kind = true;
             continue;
         }
         if flag == "--require-native-list-supervision" {
@@ -179,6 +192,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     if require_native_list_supervision && (all_features || shards != 2) {
         return Err("native listing supervision requires the default two-shard caller".to_string());
     }
+    if by_target_kind && (packed || !require_native_list_supervision) {
+        return Err("shards by target kind require the supervised two-job caller".to_string());
+    }
     let attempt = take("attempt")?;
     if attempt.parse::<u32>().is_err() {
         return Err(format!(
@@ -196,6 +212,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         out: PathBuf::from(take("out")?),
         all_features,
         require_native_list_supervision,
+        by_target_kind,
         producer_id,
         plan_digest,
     })
@@ -226,6 +243,7 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
     let mut first_dir = None;
     let mut used_attempts = BTreeSet::new();
     let singleton = singleton_shard(options);
+    let mut cover = target_kind::Cover::default();
 
     for shard in 1..=options.shards {
         let tag = format!("shard {shard}");
@@ -281,6 +299,12 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
             union.extend(lines_of(text));
         }
 
+        let selection = if options.by_target_kind {
+            cover.read_shard(&dir, shard, &tag, &list_lines, &mut problems)
+        } else {
+            None
+        };
+
         let status = read_named(
             &dir,
             &format!("shard-{shard}.status"),
@@ -314,6 +338,7 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
                     shard,
                     &tag,
                     options.producer_id.is_some(),
+                    options.by_target_kind.then_some(selection.as_deref()),
                     &mut problems,
                 ),
                 Ok(false) => {}
@@ -351,6 +376,17 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
     // Only a selected first shard owns this list. Never turn a caller's
     // artifact prefix into a fallback path after discovery has failed.
     let full_list = match first_dir {
+        // By target kind the programs prove the cover, so the shards' own lists
+        // are the workspace list; a test in both is still reported below.
+        _ if options.by_target_kind => Some(
+            union
+                .iter()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
         Some(dir) => read_named(
             &dir,
             "list-all.txt",
@@ -417,6 +453,9 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
         ));
     }
 
+    if options.by_target_kind {
+        summary.push_str(&cover.summary());
+    }
     if !problems.is_empty() {
         summary.push_str(&format!(
             "Shard verification rejected at attempt {}. Problems: {}.\n",
@@ -725,7 +764,7 @@ fn find_files(dir: &Path, name: &str, found: &mut Vec<PathBuf>) -> Result<(), St
     Ok(())
 }
 
-const PARTITION_KEYS: [&str; 8] = [
+const PARTITION_KEYS: [&str; 9] = [
     "repository=",
     "checkout_sha=",
     "run_id=",
@@ -733,6 +772,7 @@ const PARTITION_KEYS: [&str; 8] = [
     "profile=",
     "shard=",
     "command=",
+    "test_targets=",
     "nextest_exit=",
 ];
 
@@ -907,7 +947,9 @@ fn check_context(
     {
         problems.push(format!("{tag}: missing or foreign producer_sha256"));
     }
-    let command = if options.all_features {
+    let command = if options.by_target_kind {
+        "cargo nextest run --workspace --profile ci".to_string()
+    } else if options.all_features {
         format!(
             "cargo nextest run --workspace --all-features --profile ci --partition hash:{shard}/{}",
             options.shards
@@ -918,7 +960,7 @@ fn check_context(
             options.shards
         )
     };
-    let expected = [
+    let mut expected = vec![
         ("repository", options.repository.clone()),
         ("checkout_sha", options.sha.clone()),
         ("run_id", options.run_id.clone()),
@@ -928,6 +970,13 @@ fn check_context(
         ("command", command),
         ("nextest_exit", "0".to_string()),
     ];
+    if options.by_target_kind {
+        expected.push(("test_targets", target_kind::name(shard).to_string()));
+    } else if values.contains_key("test_targets") {
+        problems.push(format!(
+            "{tag}: run-context names test_targets in a hash partition"
+        ));
+    }
     for (key, want) in expected {
         match values.get(key).copied() {
             Some(got) if got == want => {}
@@ -1179,6 +1228,7 @@ fn native_argv(
     phase: &str,
     shard: u32,
     packed: bool,
+    targets: Option<&[String]>,
 ) -> Result<(Vec<String>, String), String> {
     if text.len() > NATIVE_ARGV_BYTES || !text.ends_with('\0') {
         return Err("native argv is oversized or lacks its terminal NUL".to_string());
@@ -1209,9 +1259,10 @@ fn native_argv(
         );
     } else {
         expected.push("--workspace".to_string());
+        expected.extend_from_slice(targets.unwrap_or_default());
     }
     expected.extend(["--profile", "ci"].map(str::to_string));
-    if phase != "full" {
+    if phase != "full" && targets.is_none() {
         expected.extend(["--partition".to_string(), format!("hash:{shard}/2")]);
     }
     if packed {
@@ -1221,7 +1272,16 @@ fn native_argv(
         ]);
     }
     if phase != "run" {
-        expected.extend(["--color", "never", "--message-format", "oneline"].map(str::to_string));
+        expected.extend(["--color", "never"].map(str::to_string));
+        expected.extend(
+            if phase == "binaries" {
+                &["--list-type", "binaries-only", "--message-format", "json"][..]
+            } else {
+                &["--message-format", "oneline"][..]
+            }
+            .iter()
+            .map(|argument| argument.to_string()),
+        );
     }
     if actual != expected {
         return Err(format!(
@@ -1237,6 +1297,9 @@ fn check_native_list_evidence(
     shard: u32,
     tag: &str,
     packed: bool,
+    // By target kind: the arguments recomputed from the retained metadata, or
+    // `Some(None)` when that metadata was refused and nothing can match.
+    by_kind: Option<Option<&[String]>>,
     problems: &mut Vec<String>,
 ) {
     if let Some(config) = read_named(
@@ -1252,7 +1315,13 @@ fn check_native_list_evidence(
         ));
     }
     let mut config_path = None;
-    for phase in ["partition", "full", "run"] {
+    let targets = by_kind.map(Option::unwrap_or_default);
+    let phases = if by_kind.is_some() {
+        ["binaries", "tests", "run"]
+    } else {
+        ["partition", "full", "run"]
+    };
+    for phase in phases {
         if phase == "full" && shard != 1 {
             continue;
         }
@@ -1260,7 +1329,7 @@ fn check_native_list_evidence(
         let Some(text) = read_named(dir, &name, NATIVE_ARGV_BYTES, tag, problems) else {
             continue;
         };
-        match native_argv(&text, phase, shard, packed) {
+        match native_argv(&text, phase, shard, packed, targets) {
             Ok((_, path)) => {
                 if config_path
                     .as_ref()
@@ -1470,14 +1539,19 @@ fn combined_context(first: &str, options: &Options, used_attempts: &BTreeSet<u32
     let mut out = format!(
         "repository={}\ncheckout_sha={}\nrun_id={}\nrun_attempt={}\nprofile=ci\n\
          shards={}/{} verified\ncommand=cargo nextest run --workspace{features} --profile ci \
-         (as {} partitions)\n",
+         (as {} {})\n",
         options.repository,
         options.sha,
         options.run_id,
         options.attempt,
         options.shards,
         options.shards,
-        options.shards
+        options.shards,
+        if options.by_target_kind {
+            "target kinds"
+        } else {
+            "partitions"
+        }
     );
     if used_attempts.len() > 1
         || used_attempts
@@ -1525,6 +1599,7 @@ mod tests {
             out: dir.join("out"),
             all_features: false,
             require_native_list_supervision: false,
+            by_target_kind: false,
             producer_id: None,
             plan_digest: None,
         }
