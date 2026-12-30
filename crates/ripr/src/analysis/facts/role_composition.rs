@@ -1112,6 +1112,7 @@ fn files_outside_module_tree(
     let conditional_targets = conditional_module_targets(index);
     let mut invisible_declaration_scans: BTreeMap<PathBuf, PackageInvisibleDeclarationScan> =
         BTreeMap::new();
+    let mut package_direct_src_stems: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
     let poison_only_in_unlinked = index
         .files
         .iter()
@@ -1120,6 +1121,27 @@ fn files_outside_module_tree(
     let mut outside = BTreeSet::new();
     let mut stray_candidates = Vec::new();
     let mut manifest_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+    for file in &unlinked {
+        let Some(package_dir) = crate_roots.package_manifest_dir(workspace_root, file) else {
+            continue;
+        };
+        let Ok(relative) = file.strip_prefix(&package_dir) else {
+            continue;
+        };
+        if matches!(
+            relative.components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(dir), Component::Normal(name)]
+                if dir.to_str() == Some("src")
+                    && name.to_str().is_some_and(|name| name.ends_with(".rs"))
+        ) {
+            if let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) {
+                package_direct_src_stems
+                    .entry(normalized_package_dir(&package_dir))
+                    .or_default()
+                    .insert(stem.to_owned());
+            }
+        }
+    }
     for file in unlinked {
         let Some(package_dir) = crate_roots.package_manifest_dir(workspace_root, file) else {
             continue;
@@ -1146,6 +1168,7 @@ fn files_outside_module_tree(
                 .as_ref()
                 .is_some_and(|targets| !targets.contains(file))
             {
+                let stems = stems_for_package(&package_direct_src_stems, &package_dir);
                 let scan = invisible_declaration_scans
                     .entry(package_dir.clone())
                     .or_insert_with(|| {
@@ -1153,6 +1176,7 @@ fn files_outside_module_tree(
                             index,
                             workspace_root,
                             &package_dir,
+                            &stems,
                         )
                     });
                 if !scan.may_hide_declaration(file) {
@@ -1213,7 +1237,7 @@ fn conditional_module_targets(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
 #[cfg(test)]
 thread_local! {
     static INVISIBLE_DECLARATION_SOURCE_READS: Cell<usize> = const { Cell::new(0) };
-    static INVISIBLE_DECLARATION_TEXT_PASSES: Cell<usize> = const { Cell::new(0) };
+    static INVISIBLE_DECLARATION_STEM_SEARCHES: Cell<usize> = const { Cell::new(0) };
 }
 
 /// One pass over a package's indexed sources and `build.rs` for invisible
@@ -1221,7 +1245,7 @@ thread_local! {
 struct PackageInvisibleDeclarationScan {
     macro_rules_or_cfg_if: bool,
     unreadable_source_doubt: bool,
-    declared_mod_stems: BTreeSet<String>,
+    mentioned_candidate_stems: BTreeSet<String>,
 }
 
 impl PackageInvisibleDeclarationScan {
@@ -1237,8 +1261,30 @@ impl PackageInvisibleDeclarationScan {
         if self.unreadable_source_doubt || self.macro_rules_or_cfg_if {
             return true;
         }
-        self.declared_mod_stems.contains(stem)
+        self.mentioned_candidate_stems.contains(stem)
     }
+}
+
+fn normalized_package_dir(package_dir: &Path) -> PathBuf {
+    if package_dir.as_os_str().is_empty() || package_dir == Path::new(".") {
+        PathBuf::new()
+    } else {
+        package_dir.to_path_buf()
+    }
+}
+
+fn stems_for_package(
+    stems_by_package: &BTreeMap<PathBuf, BTreeSet<String>>,
+    package_dir: &Path,
+) -> BTreeSet<String> {
+    let normalized = normalized_package_dir(package_dir);
+    if let Some(stems) = stems_by_package.get(&normalized) {
+        return stems.clone();
+    }
+    if let Some(stems) = stems_by_package.get(package_dir) {
+        return stems.clone();
+    }
+    BTreeSet::new()
 }
 
 fn mod_declaration_boundary_ok(text: &str, declaration_end: usize) -> bool {
@@ -1248,52 +1294,29 @@ fn mod_declaration_boundary_ok(text: &str, declaration_end: usize) -> bool {
         .is_some_and(|next| next.is_alphanumeric() || next == '_')
 }
 
-fn invisible_mod_keyword_boundary_ok(text: &str, at: usize) -> bool {
-    if at > 0 {
-        if let Some(before) = text[..at].chars().next_back() {
-            if before.is_alphanumeric() || before == '_' {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// Every `mod <stem>` mention accepted by
-/// [`module_may_be_declared_invisibly_reference`]'s `match_indices` check.
-fn invisible_mod_stem_char(ch: char) -> bool {
-    ch == '_' || ch.is_alphanumeric() || unicode_ident::is_xid_continue(ch)
-}
-
-fn collect_invisible_mod_stems_from_text(text: &str, out: &mut BTreeSet<String>) {
-    #[cfg(test)]
-    INVISIBLE_DECLARATION_TEXT_PASSES.with(|count| count.set(count.get() + 1));
-    let mut candidate_stems = BTreeSet::new();
-    for (at, _) in text.match_indices("mod ") {
-        if !invisible_mod_keyword_boundary_ok(text, at) {
-            continue;
-        }
-        let stem_start = at + 4;
-        if stem_start >= text.len() {
-            continue;
-        }
-        let rest = &text[stem_start..];
-        let mut stem = String::new();
-        for ch in rest.chars() {
-            if !invisible_mod_stem_char(ch) {
-                break;
-            }
-            stem.push(ch);
-            candidate_stems.insert(stem.clone());
-        }
-    }
+/// Mentioned direct `src/*.rs` candidate stems in one source text, using the
+/// reference `match_indices("mod {stem}")` advance rule per stem.
+fn mentioned_candidate_stems_in_text(
+    text: &str,
+    candidate_stems: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
     for stem in candidate_stems {
+        #[cfg(test)]
+        INVISIBLE_DECLARATION_STEM_SEARCHES.with(|count| count.set(count.get() + 1));
         let declaration = format!("mod {stem}");
-        if text
-            .match_indices(&declaration)
-            .any(|(at, _)| mod_declaration_boundary_ok(text, at + declaration.len()))
-        {
-            out.insert(stem);
+        let mut search_from = 0;
+        while search_from < text.len() {
+            let slice = &text[search_from..];
+            let Some((rel, _)) = slice.match_indices(&declaration).next() else {
+                break;
+            };
+            let at = search_from + rel;
+            let declaration_end = at + declaration.len();
+            if mod_declaration_boundary_ok(text, declaration_end) {
+                out.insert(stem.clone());
+            }
+            search_from = declaration_end;
         }
     }
 }
@@ -1322,24 +1345,56 @@ pub(super) fn invisible_declaration_source_reads_take() -> usize {
 }
 
 #[cfg(test)]
-pub(super) fn invisible_declaration_text_passes_reset() {
-    INVISIBLE_DECLARATION_TEXT_PASSES.with(|count| count.set(0));
+pub(super) fn invisible_declaration_stem_searches_reset() {
+    INVISIBLE_DECLARATION_STEM_SEARCHES.with(|count| count.set(0));
 }
 
 #[cfg(test)]
-pub(super) fn invisible_declaration_text_passes_take() -> usize {
-    INVISIBLE_DECLARATION_TEXT_PASSES.with(|count| {
+pub(super) fn invisible_declaration_stem_searches_take() -> usize {
+    INVISIBLE_DECLARATION_STEM_SEARCHES.with(|count| {
         let value = count.get();
         count.set(0);
         value
     })
 }
 
+fn direct_src_module_stems_under_package(
+    index: &RustIndex,
+    package_dir: &Path,
+) -> BTreeSet<String> {
+    let mut stems = BTreeSet::new();
+    let package_dir = normalized_package_dir(package_dir);
+    for path in index.files.keys() {
+        if !path.starts_with(&package_dir) {
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(&package_dir) else {
+            continue;
+        };
+        if matches!(
+            relative.components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(dir), Component::Normal(name)]
+                if dir.to_str() == Some("src")
+                    && name.to_str().is_some_and(|name| name.ends_with(".rs"))
+        ) && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+        {
+            stems.insert(stem.to_owned());
+        }
+    }
+    stems
+}
+
 fn build_package_invisible_declaration_scan(
     index: &RustIndex,
     workspace_root: &Path,
     package_dir: &Path,
+    candidate_stems: &BTreeSet<String>,
 ) -> PackageInvisibleDeclarationScan {
+    let candidate_stems = if candidate_stems.is_empty() {
+        direct_src_module_stems_under_package(index, package_dir)
+    } else {
+        candidate_stems.clone()
+    };
     let build_rs = package_dir.join("build.rs");
     let mut sources: Vec<PathBuf> = index
         .files
@@ -1353,7 +1408,7 @@ fn build_package_invisible_declaration_scan(
     let mut scan = PackageInvisibleDeclarationScan {
         macro_rules_or_cfg_if: false,
         unreadable_source_doubt: false,
-        declared_mod_stems: BTreeSet::new(),
+        mentioned_candidate_stems: BTreeSet::new(),
     };
     for source in sources {
         match read_source_for_invisible_declaration_scan(workspace_root, &source) {
@@ -1361,7 +1416,11 @@ fn build_package_invisible_declaration_scan(
                 if text.contains("macro_rules!") || text.contains("cfg_if") {
                     scan.macro_rules_or_cfg_if = true;
                 }
-                collect_invisible_mod_stems_from_text(&text, &mut scan.declared_mod_stems);
+                mentioned_candidate_stems_in_text(
+                    &text,
+                    &candidate_stems,
+                    &mut scan.mentioned_candidate_stems,
+                );
             }
             Err(_) => {
                 if source != build_rs {

@@ -2,12 +2,14 @@
 use super::{
     build_package_invisible_declaration_scan, compose_index_source_roles,
     invisible_declaration_source_reads_reset, invisible_declaration_source_reads_take,
-    invisible_declaration_text_passes_reset, invisible_declaration_text_passes_take,
+    invisible_declaration_stem_searches_reset, invisible_declaration_stem_searches_take,
     module_may_be_declared_invisibly_reference,
 };
 use crate::analysis::facts::build_index;
 use crate::analysis::facts::model::RustIndex;
+use std::collections::BTreeSet;
 use std::fs;
+use std::path::Component;
 use std::path::{Path, PathBuf};
 
 fn temp_dir(name: &str) -> Result<PathBuf, String> {
@@ -40,6 +42,32 @@ fn package_dir() -> PathBuf {
     PathBuf::from("")
 }
 
+fn package_direct_src_stems(index: &RustIndex, package_dir: &Path) -> BTreeSet<String> {
+    let mut stems = BTreeSet::new();
+    for path in index
+        .files
+        .keys()
+        .filter(|path| path.starts_with(package_dir))
+    {
+        let Ok(relative) = path.strip_prefix(package_dir) else {
+            continue;
+        };
+        let direct = matches!(
+            relative.components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(dir), Component::Normal(name)]
+                if dir.to_str() == Some("src")
+                    && name.to_str().is_some_and(|name| name.ends_with(".rs"))
+        );
+        if !direct {
+            continue;
+        }
+        if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+            stems.insert(stem.to_owned());
+        }
+    }
+    stems
+}
+
 fn assert_scan_matches_reference(
     index: &RustIndex,
     workspace_root: &Path,
@@ -48,7 +76,8 @@ fn assert_scan_matches_reference(
 ) -> Result<(), String> {
     let reference =
         module_may_be_declared_invisibly_reference(index, workspace_root, package, candidate);
-    let scan = build_package_invisible_declaration_scan(index, workspace_root, package);
+    let stems = package_direct_src_stems(index, package);
+    let scan = build_package_invisible_declaration_scan(index, workspace_root, package, &stems);
     let optimized = scan.may_hide_declaration(candidate);
     if reference != optimized {
         return Err(format!(
@@ -69,7 +98,8 @@ fn undeclared_src_module_with_no_markers_is_not_hidden() -> Result<(), String> {
     ];
     let index = build_index(&root, &files).map_err(|error| error.to_string())?;
     assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/orphan.rs"))?;
-    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    let stems = package_direct_src_stems(&index, &package_dir());
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir(), &stems);
     assert!(
         !scan.may_hide_declaration(Path::new("src/orphan.rs")),
         "orphan must not be treated as invisibly declared"
@@ -90,7 +120,8 @@ fn another_file_mentioning_mod_stem_hides_only_that_stem() -> Result<(), String>
     let index = build_index(&root, &files).map_err(|error| error.to_string())?;
     assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/linked.rs"))?;
     assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/orphan.rs"))?;
-    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    let stems = package_direct_src_stems(&index, &package_dir());
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir(), &stems);
     assert!(scan.may_hide_declaration(Path::new("src/linked.rs")));
     assert!(!scan.may_hide_declaration(Path::new("src/orphan.rs")));
     let _ = fs::remove_dir_all(&root);
@@ -111,7 +142,8 @@ fn candidate_own_mod_mention_hides_itself() -> Result<(), String> {
     ];
     let index = build_index(&root, &files).map_err(|error| error.to_string())?;
     assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/self_mod.rs"))?;
-    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    let stems = package_direct_src_stems(&index, &package_dir());
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir(), &stems);
     assert!(scan.may_hide_declaration(Path::new("src/self_mod.rs")));
     let _ = fs::remove_dir_all(&root);
     Ok(())
@@ -134,7 +166,8 @@ fn macro_rules_in_candidate_own_file_hides_itself() -> Result<(), String> {
     for candidate in ["src/macro_owner.rs", "src/other.rs"] {
         assert_scan_matches_reference(&index, &root, &package_dir(), Path::new(candidate))?;
     }
-    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    let stems = package_direct_src_stems(&index, &package_dir());
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir(), &stems);
     assert!(scan.may_hide_declaration(Path::new("src/macro_owner.rs")));
     assert!(scan.may_hide_declaration(Path::new("src/other.rs")));
     let _ = fs::remove_dir_all(&root);
@@ -185,7 +218,8 @@ fn unicode_path_mapped_x_rs_matches_reference() -> Result<(), String> {
     let index = build_index(&root, &files).map_err(|error| error.to_string())?;
     assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/x.rs"))?;
     assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/stray.rs"))?;
-    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    let stems = package_direct_src_stems(&index, &package_dir());
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir(), &stems);
     assert!(
         scan.may_hide_declaration(Path::new("src/x.rs")),
         "mod {stem} must still hide the path-mapped x.rs stem via literal mod x"
@@ -230,9 +264,46 @@ fn combining_mark_mod_mentions_short_and_full_stems() -> Result<(), String> {
     for candidate in ["src/x.rs", &format!("src/{stem}.rs")] {
         assert_scan_matches_reference(&index, &root, &package_dir(), Path::new(candidate))?;
     }
-    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    let stems = package_direct_src_stems(&index, &package_dir());
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir(), &stems);
     assert!(scan.may_hide_declaration(Path::new("src/x.rs")));
     assert!(scan.may_hide_declaration(Path::new(&format!("src/{stem}.rs"))));
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn path_mapped_semicolon_filename_matches_reference() -> Result<(), String> {
+    let root = temp_dir("path-leaf-semicolon")?;
+    write_manifest(&root)?;
+    let files = vec![
+        write(
+            &root,
+            "src/lib.rs",
+            "#[cfg(test)]\nmod outer {\n    #[path = \"leaf;.rs\"]\n    mod leaf;\n}\n",
+        )?,
+        write(
+            &root,
+            "src/leaf;.rs",
+            "#[test]\nfn nested() { assert!(true); }\n",
+        )?,
+    ];
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/leaf;.rs"))?;
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn testmod_prefix_mentions_mod_x_matches_reference() -> Result<(), String> {
+    let root = temp_dir("testmod-prefix")?;
+    write_manifest(&root)?;
+    let files = vec![
+        write(&root, "src/lib.rs", "testmod x;\n")?,
+        write(&root, "src/x.rs", "pub fn orphan() -> i32 { 1 }\n")?,
+    ];
+    let index = build_index(&root, &files).map_err(|error| error.to_string())?;
+    assert_scan_matches_reference(&index, &root, &package_dir(), Path::new("src/x.rs"))?;
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
@@ -254,7 +325,8 @@ fn mod_stem_boundary_matches_reference() -> Result<(), String> {
         &package_dir(),
         Path::new("src/foobar_extra.rs"),
     )?;
-    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+    let stems = package_direct_src_stems(&index, &package_dir());
+    let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir(), &stems);
     assert!(
         !scan.may_hide_declaration(Path::new("src/foobar.rs")),
         "mod foobar_extra must not hide foobar stem"
@@ -282,19 +354,19 @@ fn many_undeclared_src_files_scan_once_with_matching_results() -> Result<(), Str
     }
     let mut index = build_index(&root, &files).map_err(|error| error.to_string())?;
     invisible_declaration_source_reads_reset();
-    invisible_declaration_text_passes_reset();
+    invisible_declaration_stem_searches_reset();
     compose_index_source_roles(&mut index, &root);
     let source_reads = invisible_declaration_source_reads_take();
-    let text_passes = invisible_declaration_text_passes_take();
+    let stem_searches = invisible_declaration_stem_searches_take();
     assert_eq!(
         source_reads,
         FILE_COUNT + 2,
         "one invisible-declaration read per indexed package source and build.rs, without double-reading indexed build.rs ({source_reads} reads)"
     );
     assert_eq!(
-        text_passes,
-        FILE_COUNT + 2,
-        "each read source is scanned for mod mentions at most once ({text_passes} passes)"
+        stem_searches,
+        FILE_COUNT * (FILE_COUNT + 2),
+        "one stem search per unlinked candidate stem per source read ({stem_searches} searches)"
     );
     for file_index in 0..FILE_COUNT {
         let candidate = PathBuf::from(format!("src/m{file_index}.rs"));
@@ -311,7 +383,8 @@ fn many_undeclared_src_files_scan_once_with_matching_results() -> Result<(), Str
     for file_index in [0, 1, FILE_COUNT / 2, FILE_COUNT - 1] {
         let candidate = PathBuf::from(format!("src/m{file_index}.rs"));
         assert_scan_matches_reference(&index, &root, &package_dir(), &candidate)?;
-        let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir());
+        let stems = package_direct_src_stems(&index, &package_dir());
+        let scan = build_package_invisible_declaration_scan(&index, &root, &package_dir(), &stems);
         assert!(
             !scan.may_hide_declaration(&candidate),
             "{} should stay outside invisible declaration doubt",
