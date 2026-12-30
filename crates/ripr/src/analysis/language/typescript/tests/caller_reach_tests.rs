@@ -580,6 +580,10 @@ fn a_call_in_a_suite_or_a_hook_before_the_tests_is_named() -> Result<(), String>
     };
     for (label, code) in [
         ("hook-block", "beforeEach(() => { setLevel(1); });\nREADS"),
+        (
+            "hook-value",
+            "beforeEach(() => { const at = setLevel(1); });\nREADS",
+        ),
         ("hook-expression", "beforeEach(() => setLevel(1));\nREADS"),
         (
             "hook-async",
@@ -615,6 +619,11 @@ fn a_call_in_a_suite_or_a_hook_before_the_tests_is_named() -> Result<(), String>
         );
     }
     for (label, code) in [
+        // The related-test graph reads a value the code around the test keeps.
+        (
+            "suite-value",
+            "describe(\"level\", () => {\n  const at = setLevel(1);\n  READS\n});",
+        ),
         ("hook-after", "afterEach(() => { setLevel(1); });\nREADS"),
         (
             "hook-own-name",

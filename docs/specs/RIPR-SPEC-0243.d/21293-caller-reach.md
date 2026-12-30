@@ -83,11 +83,12 @@ tests is named too, with the words "outside any test": in a top-level statement
 of its own, as immer's suites do with `enableMapSet()` (#21371), in the body of
 a suite, or in a `beforeEach`, `beforeAll` or `before` hook (#21923). The call
 may stand in an argument (`app.use(tag("x"))`), and the hook may be the function
-itself (`beforeEach(reset)`). A call in a function that something else has to run
-does not count, and neither does one in an `afterEach` or `afterAll` hook, in a
-suite that never runs, or of a name that the code around it binds. Passing the
-changed function as a value to any other call is no call of it. Which tests lie
-under the hook is not read.
+itself (`beforeEach(reset)`). A call in a function that something else has to
+run does not count, and neither does one in an `afterEach` or `afterAll` hook,
+in a suite that never runs, or of a name that the code around it binds. A value
+that a suite keeps in a declaration (`const r = width(1)`) is left to the
+related-test graph, as at top level. Passing the changed function as a value to
+any other call is no call of it. Which tests lie under the hook is not read.
 
 Some code is not followed, and its function keeps `no_static_path`: a member
 picked by a computed name (`formatters[kind]`), one taken from a parameter

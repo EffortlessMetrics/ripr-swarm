@@ -168,6 +168,8 @@ struct Uses {
     idle: bool,
     /// The function read next is one the runner calls before the tests.
     starts: bool,
+    /// Reading a hook, not only a suite.
+    hook: bool,
 }
 
 /// `root.member`, `root.a.b(via).member` or `root.member(given)`.
@@ -1831,6 +1833,7 @@ impl Uses {
             in_throw: self.in_throw,
             handed: self.handed,
             idle: self.idle,
+            hook: self.hook,
             ..Self::default()
         };
         read(&mut inner);
@@ -2444,7 +2447,10 @@ impl<'a> Visit<'a> for Uses {
         }
         if starts_functions(&names) {
             self.visit_expression(&call.callee);
+            let around = self.hook;
+            self.hook |= names[0].starts_with("before");
             self.started_arguments(&call.arguments);
+            self.hook = around;
             return;
         }
         walk::walk_call_expression(self, call);
@@ -2527,7 +2533,12 @@ impl<'a> Visit<'a> for Uses {
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         if let Some(value) = &declarator.init {
+            // `const r = width(1)` in a suite is the related-test graph's to
+            // read, as at top level.
+            let around = self.idle;
+            self.idle |= !self.hook;
             self.visit_expression(value);
+            self.idle = around;
             let names = declarator.id.get_binding_identifiers();
             self.makes(names.iter().map(|name| name.name.to_string()), value);
             self.source = Some(root_of(value));

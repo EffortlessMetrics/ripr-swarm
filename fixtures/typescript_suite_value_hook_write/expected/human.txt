@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/typescript_suite_value_hook_write/input
 config: <cwd>/fixtures/typescript_suite_value_hook_write/input/ripr.toml
 
-Summary: 1 changed behavior checked: 1 unclear
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 1 no test path. 1 found, 0 suppressed by your settings
 
 Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file, 2 changed lines
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -24,19 +24,21 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (related-test link is heuristic-only and cannot safely borrow extracted assertions as proof); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  Safe next action: this TypeScript preview finding's repair packet is not ready (no trusted related test or observer is available for a bounded TypeScript repair route); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: src/total.ts:2
   Language: typescript
   Language status: preview
-  Static exposure: unknown (severity: note, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
-  Why unknown: the analysis could not determine a static exposure state
+  Static exposure: no path (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+  Why no path: no related test was found that reaches this change
   Changed behavior: return prices.reduce((sum, price) => sum + price, 0) - shipping
-  Analyzer limit: `test/total.test.ts` calls `total` outside any test. ripr cannot tell whether one of its tests would notice this change
-  Next step — TypeScript preview advisory: a test file calls the changed owner outside any test;
-    check by hand whether one of its tests observes the change. No repair packet is emitted
-  Evidence: reach unknown · infection unknown · propagation unknown · observation unknown · assertion unknown
-    - reach unknown: 0 related test(s) found for owner `total`
+  Missing check: No statically linked test call to `total(` was established; inspect existing test calls and their import/export paths
+  Next step — TypeScript preview advisory: no statically linked test calls `total(`; inspect
+    existing test calls and their import/export paths; if no suitable test exists, add a test that
+    calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the
+    project's native test command and rerun `ripr check` to refresh the finding
+  Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
+    - reach no: 0 related test(s) found for owner `total`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full
 
@@ -44,14 +46,16 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_suite_value_hook_write/input --diff <cwd>/fixtures/typescript_suite_value_hook_write/diff.patch --mode fast probe:src_total.ts:typescript_preview:59624d46
   ripr context --root <cwd>/fixtures/typescript_suite_value_hook_write/input --diff <cwd>/fixtures/typescript_suite_value_hook_write/diff.patch --mode fast --at probe:src_total.ts:typescript_preview:59624d46
-  no repair start offered: see the Safe next action above for why and what to do
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`
 
-More: rerun with --format human-full (full evidence) or --format json (machine data)
+More:
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
 
-Note: ripr could not classify any of the 1 changed expression(s) in this diff well enough to
-  establish a static test path. Scope analyzed: 1 changed expression(s) and 0 statically linked
-  related test(s). This is not a coverage assessment. A test may already exercise these changes
-  through macros, helper-call chains, or integration tests that ripr's static model does not yet
-  trace; if none does, add co-located tests that observe the changed behavior.
+Note: ripr found no static test path for any of the 1 changed expression(s) in this diff. Scope
+  analyzed: 1 changed expression(s) and 0 statically linked related test(s). This is not a coverage
+  assessment. A test may already exercise these changes through macros, helper-call chains, or
+  integration tests that ripr's static model does not yet trace; if none does, add co-located tests
+  that observe the changed behavior.
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
