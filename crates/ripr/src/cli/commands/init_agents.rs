@@ -1,6 +1,6 @@
 //! `ripr init --agents`: the user-facing agent instruction block.
 //!
-//! The block is a short find-gap, write-test, verify loop with an explicit
+//! The block is a short look-once, break, write-test procedure with an explicit
 //! done rule and stop rule. It is written into the instruction file each agent
 //! already reads, inside a marked section, so a rerun is idempotent and the
 //! user's own content outside the markers is never touched.
@@ -21,53 +21,43 @@ const BEGIN_PREFIX: &str = "<!-- ripr:agents:begin";
 const BEGIN_LINE: &str = "<!-- ripr:agents:begin (written by `ripr init --agents`; `--force` refreshes this section, keep your own notes outside the markers) -->";
 const END_LINE: &str = "<!-- ripr:agents:end -->";
 
-/// The instruction block. `docs/AGENT_QUICKSTART.md` carries the identical
-/// text; a unit test keeps the two equal.
-pub(super) const AGENT_BLOCK: &str = r#"## ripr: static test-gap finder (Rust). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test appears to check. It never runs
-tests or mutants; "exposed" is static evidence only. It does not edit files.
+/// The loop every language variant shares, before [`AgentLanguages`] fills in
+/// the language label, the test command and the assertion advice.
+///
+/// It asks for one `ripr check` and never for a second: in the #21275 runs a
+/// re-check loop cost time, every one of 60 loops ended `verify=refused`, and
+/// the tests were no better. The break step is what found the missing tests.
+const LOOP_TEXT: &str = r#"## ripr: static test-gap finder ({label}). Run it once after you change behavior.
+ripr reads your diff and names changed lines whose tests it could not confirm. It never edits files and never
+runs tests or mutants, so its report is a list of places to look, not a result.{preview}
+Only edit tests; never change production code to clear a line.
 
-Before you start: save the source change; steps 1-5 read it uncommitted. Commit it only for guided repair.
-Only edit tests; never change production code to make a gap go away. Resolve the intended base
-to a commit once (`git rev-parse <branch>`) and pass `--worktree` with that fixed `--base <sha>`
-to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore. Run `cargo test` on the change first: a test that fails already notices it, so STOP and report that instead of writing one.
+1. LOOK   Save the change and run the existing tests on it first: a test that fails already notices it, so STOP and report that.
+          Then run `ripr check --quiet --format agent --worktree --base <sha>` once. `<sha>` is the commit
+          your change starts from (`git merge-base HEAD <default-branch>`); run `git add -N PATH` first for a new source file,
+          never for ignored generated files. `verify=refused` is normal here, and `verify=complete` does not mean the tests are enough.
+          Do not run it again to clear its lines. No lines, a `stop=` line, or exit 2 or 3 (read stderr): go on without it and say so.
+2. LIST   From the diff and those lines, list what the change is meant to do: each new branch, boundary, early exit, removed guard, error and return value.
+3. BREAK  In a throwaway copy, make one small plausible mistake at a time in the changed code (shift a boundary, drop a condition,
+          a call or an early exit, swap a value) and run the nearest tests with {run}. Undo it before the next one.
+4. WRITE  When every test still passes and the behavior really changed, that break is a gap. Write one focused test next to the related test,
+          with exact expected values worked out from what the change is meant to do, not copied from a run. {advice}
+          It must fail on the break and pass on the real code. Write nothing for a break that a test already notices.
+          If the real code returns a value the change does not intend, or another test fails, STOP and report it; do not pin it.
+5. DONE   Stop when each behavior on the list has a break that a test notices, and run the whole suite once. Report the tests you added,
+          any break you left alone with the reason, and that ripr's part is static evidence that does not establish runtime bug detection.
 
-Write the tests for your change first, then use this loop (2 `ripr check` runs in total is normal, 3 is the limit):
-1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
-           Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
-           `unconfirmed_gaps=` rows are gaps too (advisory). `unanalyzed=`: `git add -N` a file only if your change needs it. Never force-add ignored generated files.
-2. DETAIL  Optional, most gaps do not need it. Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
-           Otherwise follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
-           only if no `--format` is present; for `--from` plus `--suppression-policy`, keep it as printed.
-           Under `open=`, follow a printed `next=ripr context ...` as-is (JSON); skip it after `done=` or `stop=`. Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
-3. WRITE   One focused test next to the related test, pinning what the change is meant to do (from the task or the diff's purpose,
-           not copied from a run): assert_eq! on exact values for every changed field, branch and boundary (below, equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
-4. VERIFY  `cargo test <your_test_name>` must pass; run the full `cargo test` once too. If the code returns a value the change
-           does not intend, or another test fails, STOP and report it (the change may be unintended; do not pin it).
-           Then run `ripr check --quiet --format agent` once more with the same root, `--base` and `--worktree` on the saved source
-           (new files need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
-5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
-           `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND; if inputs change, repeat VERIFY before DONE.
-           `verify=refused` with no gap row, a missing `verify=` line, or a cut-off report means STOP; `done=` or an empty gap list alone is never enough.
-           Report tests and static result; this does not establish runtime bug detection.
-
-STOP and report instead of looping when:
-- the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused with no gap row: only `limits=` remain (analyzer limits; rows without `missing=` are limits, not gaps); report them and any `stop=` advice as unproven;
-- the same gap remains after one more exact-assert test, or after your third `ripr check` (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
-
-Optional guided repair (Rust seams ripr can bind to one test file; commit the production change first, as above — tests stay editable):
-  `ripr repair <seam-id-or-probe-id> --root .` -> edit only the named test file -> `ripr continue`
-  If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
-
+{repair}
 Do not read target/ripr/pilot/*.json (2-4 MB).
 MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
 "#;
 
-/// Languages the written instructions cover. A Rust-only (or undetected) root
-/// keeps the Rust text byte for byte; Python and TypeScript/JavaScript get the
-/// verify command and assertion advice that fit them.
+const RUST_REPAIR: &str = "Optional guided repair of one Rust gap: commit the production change, `ripr repair <seam-id-or-probe-id> --root .` with an id the report prints, edit only the named test file, then `ripr continue`. If it refuses, go on by hand.";
+const PREVIEW_REPAIR: &str = "`ripr repair` is Rust only. If the report prints a `ripr agent repair --gap-id ...` start, you may run that exact command; otherwise work by hand.";
+
+/// Languages the written instructions cover. Every root gets the same loop; only
+/// the label, the test command, the assertion advice and the repair line follow
+/// the languages. An undetected root gets the Rust text.
 ///
 /// A preview language counts only when it is both detected and enabled for
 /// `ripr check`; a detected language that is not enabled is named in a note
@@ -163,30 +153,40 @@ impl AgentLanguages {
         }
     }
 
-    fn verify_command(self) -> &'static str {
-        match (self.python, self.typescript) {
-            (true, true) => {
-                "your test runner on the new test (Python: `pytest -k <name>` or `python -m unittest <module.Class.test_name>`; TypeScript: `npx jest -t \"<name>\"` or `npx vitest run -t \"<name>\"`)"
-            }
-            (true, false) => {
-                "`pytest -k <your_test_name>` (or `python -m unittest <module.Class.test_name>`)"
-            }
-            _ => "`npx jest -t \"<name>\"` (or `npx vitest run -t \"<name>\"`)",
-        }
+    fn test_command(self) -> String {
+        [
+            (self.rust, "`cargo test <name>`"),
+            (
+                self.python,
+                "`pytest -k <name>` (or `python -m unittest <module.Class.test_name>`)",
+            ),
+            (
+                self.typescript,
+                "`npx jest -t \"<name>\"` (or `npx vitest run -t \"<name>\"`)",
+            ),
+        ]
+        .iter()
+        .filter_map(|&(used, text)| used.then_some(text))
+        .collect::<Vec<_>>()
+        .join(" or ")
     }
 
-    fn assertion_advice(self) -> &'static str {
-        match (self.python, self.typescript) {
-            (true, true) => {
-                "Python: `assert result == expected` or `self.assertEqual`, not bare\n           `assert result`, `is not None` or `len(x) > 0`. TypeScript: `toBe` / `toEqual` on\n           exact values, not `toBeTruthy()` or `toBeDefined()`."
-            }
-            (true, false) => {
-                "Use `assert result == expected` (or `self.assertEqual`)\n           on exact values, not bare `assert result`, `is not None` or `len(x) > 0`."
-            }
-            _ => {
-                "Use `toBe` / `toEqual` on exact values, not `toBeTruthy()`,\n           `toBeDefined()` or `not.toThrow()` alone."
-            }
-        }
+    fn assertion_advice(self) -> String {
+        [
+            (self.rust, "Rust: `assert_eq!`, not `.is_some()` or `.is_empty()`."),
+            (
+                self.python,
+                "Python: `assert result == expected` or `self.assertEqual`, not bare `assert result` or `is not None`.",
+            ),
+            (
+                self.typescript,
+                "TypeScript: `toBe` or `toEqual`, not `toBeTruthy()` or `toBeDefined()`.",
+            ),
+        ]
+        .iter()
+        .filter_map(|&(used, text)| used.then_some(text))
+        .collect::<Vec<_>>()
+        .join(" ")
     }
 
     /// The instruction text written between the markers.
@@ -213,71 +213,30 @@ impl AgentLanguages {
 
     fn language_block(self) -> String {
         let preview = self.python || self.typescript;
-        if !preview {
-            return AGENT_BLOCK.to_string();
-        }
-        if self.rust {
-            return format!(
-                "{AGENT_BLOCK}\nPython/TypeScript files here are a preview and their results are advisory: steps 1, 2\nand 5 are the same, but `ripr repair` and `ripr agent stub` are Rust only. Before\nthe loop, run the Python/TypeScript tests on the change too: a test that fails already\nnotices it, so STOP and report that instead of writing one. Write the test by hand next\nto the related test with exact values, and verify it with {}.\n",
-                self.verify_command()
-            );
-        }
-        format!(
-            r#"## ripr: static test-gap finder ({label}, preview). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test appears to check. It never runs
-tests; "exposed" is static evidence only. It does not edit files. {label} support is a
-preview, so results are advisory.
-
-Before you start: save the source change in the worktree; steps 1-5 read it uncommitted.
-Only edit tests. Never change production code to make a gap go away.
-Keep the same --base and source options for every check below: resolve the intended base to a
-commit once (`git rev-parse <branch>`), then pass `--worktree` with that fixed `--base <sha>` to
-every check, so each run reads the same saved source against the same base. Untracked files are
-invisible to the analysis until `git add -N PATH` records intent-to-add for them.
-Run the project's tests on the change first: a test that fails already notices it, so STOP and
-report that instead of writing one.
-
-Write the tests for your change first, then use this loop (2 `ripr check` runs in total is normal, 3 is the limit):
-1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
-           Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
-           An `open=`, `stop=` or `done=` line saying preview evidence is advisory is expected.
-           `unconfirmed_gaps=` rows are gaps too (advisory). `unanalyzed=`: `git add -N` a file only if your change needs it. Never force-add ignored generated files.
-2. DETAIL  Optional, most gaps do not need it. Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
-           Otherwise follow the printed `ripr explain ...` command as printed, then the
-           `ripr context ...` it names, if any (JSON).
-3. WRITE   One focused test next to the related test. Pin what the change is meant to do: the new
-           value, worked out from the task or the diff's purpose, not copied from a run (an input
-           whose behavior did not change keeps its value). Assert exact values: every
-           changed field, branch and boundary (below, equal, above). {advice}
-4. VERIFY  Run {verify}; it must pass. Run the whole suite once too. If the code
-           returns a value the change does not intend, or another test now fails,
-           the change may be unintended: STOP and report it, do not pin it.
-           Then run `ripr check --quiet --format agent` once with the same root, `--base` and `--worktree` on the saved source (new files need `git add -N PATH`). The new test must
-           be in the analyzed source, which the saved `--worktree` source is. Check that
-           run's exit status before reading it; do not change inputs before DONE.
-5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
-           `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND; if inputs change, repeat VERIFY before DONE.
-           `verify=refused` with no gap row, a missing `verify=` line, or a cut-off report means STOP.
-           `done=` or an empty gap list alone is never enough.
-           Report tests and static result; this does not establish runtime bug detection.
-
-STOP and report instead of looping when:
-- the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused with no gap row: only `limits=` remain (analyzer limits; rows without `missing=` are limits, not gaps); report them and any `stop=` advice as unproven;
-- the same gap remains after one more exact-assert test, or after your third `ripr check` (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
-
-`ripr repair` and `--seam-id` are Rust only. If `ripr check` prints a
-`ripr agent repair --gap-id ...` start, run that exact command; otherwise use the manual loop
-(advice that a repair can start once the change is committed does not change this).
-
-Do not read target/ripr/pilot/*.json (2-4 MB).
-MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
-"#,
-            label = self.preview_label(),
-            advice = self.assertion_advice(),
-            verify = self.verify_command(),
-        )
+        let label = match (self.rust, preview) {
+            (true, true) => format!("Rust; {} preview", self.preview_label()),
+            (true, false) => "Rust".to_string(),
+            _ => format!("{}, preview", self.preview_label()),
+        };
+        let note = if preview {
+            format!(
+                "\n{} support is a preview, so its results are advisory.",
+                self.preview_label()
+            )
+        } else {
+            String::new()
+        };
+        let repair = if self.rust {
+            RUST_REPAIR
+        } else {
+            PREVIEW_REPAIR
+        };
+        LOOP_TEXT
+            .replace("{label}", &label)
+            .replace("{preview}", &note)
+            .replace("{run}", &self.test_command())
+            .replace("{advice}", &self.assertion_advice())
+            .replace("{repair}", repair)
     }
 
     /// Cursor rule front matter: globs and description follow the languages.

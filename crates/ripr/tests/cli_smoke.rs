@@ -19926,8 +19926,8 @@ fn init_agents_writes_language_appropriate_instructions() -> Result<(), String> 
         .collect::<Vec<_>>()
         .join(" ");
     for route in [
-        "If it prints a `ripr agent repair --gap-id ...` start, run that exact command",
-        "If the start is absent or refused, use the manual loop",
+        "If the report prints a `ripr agent repair --gap-id ...` start, you may run that exact command",
+        "otherwise work by hand",
     ] {
         assert!(summary.contains(route), "preview summary lost {route:?}");
     }
