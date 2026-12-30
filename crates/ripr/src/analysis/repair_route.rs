@@ -610,7 +610,6 @@ fn value_route_readiness(seam: &RepoSeam, evidence: &TestGripEvidence) -> Repair
         SAFE_TEST_TARGET_EVIDENCE.to_string(),
     ];
     let has_discriminator = has_exact_discriminator(seam, evidence);
-    let limit_open = returned_comparison_leaves_its_limit_open(seam, evidence);
     let selected_test_target = existing_test_target(evidence, false);
     let admission = evidence.new_test_target.as_ref();
     let target_selection = value_target_selection(
@@ -619,6 +618,11 @@ fn value_route_readiness(seam: &RepoSeam, evidence: &TestGripEvidence) -> Repair
         &evidence.related_tests,
     );
     let has_safe_target = !matches!(target_selection, RepairTargetSelection::Missing);
+    // Asked only of a route that is ready otherwise: one that already misses
+    // something keeps the reason it had.
+    let limit_open = has_discriminator
+        && has_safe_target
+        && returned_comparison_leaves_its_limit_open(seam, evidence);
     let state = if has_discriminator && has_safe_target && !limit_open {
         RepairRouteState::Ready
     } else {
