@@ -282,7 +282,12 @@ impl FreeOwnerBinding<'_> {
     ) -> bool {
         use crate::analysis::classify::call_identity::{package_key_in, under_tests_dir};
 
-        if !under_tests_dir(&test.file) {
+        if !under_tests_dir(&test.file)
+            || syntax
+                .edited_files
+                .as_ref()
+                .is_none_or(|edits| edits.manifest_edits_beyond_version)
+        {
             return false;
         }
         let Some(source) = index.source_syntax.get(index, &test.file) else {
@@ -350,8 +355,7 @@ impl FreeOwnerBinding<'_> {
         {
             return false;
         }
-        // The old manifest may have selected a different edition or
-        // library root. Check the route on both sides of this change.
+        // The library must hand out this name on both sides of the diff.
         let following = self.following();
         following.note_name(head);
         syntax.target_roots(index).root(&test.file, index).as_ref() == Some(&test.file)

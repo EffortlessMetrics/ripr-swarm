@@ -940,7 +940,9 @@ wrong credits.
      edition override or a diff that might redirect the import leaves
      the ordinary checks in force. In Rust 2015 the path starts at the
      crate root. Changing the edition can therefore change the binding
-     of an unchanged import.
+     of an unchanged import, even by adding `edition.workspace = true`.
+     The additional reading accepts unchanged manifests and simple
+     one-line version bumps.
      For this additional diff reading, a direct `assert_eq!` comparison
      must pin an integer literal that exactly one version returns at that
      call. Both versions must evaluate there. A body import, a discarded

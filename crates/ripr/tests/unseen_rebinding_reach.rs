@@ -188,9 +188,19 @@ fn an_absolute_import_needs_a_live_library_binding() -> Result<(), String> {
     let test = format!("{local}use ::fx::scale;\n{TEST}");
     // Before an edition change the integration test can call the local
     // static. Both calls then return 10. A version bump keeps the binding.
-    for (old, exposed) in [
-        (CARGO_TOML.replace("2021", "2015"), false),
-        (CARGO_TOML.replace("0.1.0", "0.0.9"), true),
+    let inherited = CARGO_TOML.replace(
+        "edition = \"2021\"",
+        "edition.workspace = true\n\n[workspace]\n[workspace.package]\nedition = \"2021\"",
+    );
+    for (old, new, exposed) in [
+        (CARGO_TOML.replace("2021", "2015"), CARGO_TOML, false),
+        (CARGO_TOML.replace("0.1.0", "0.0.9"), CARGO_TOML, true),
+        (
+            inherited.replace("edition.workspace = true\n", ""),
+            inherited.as_str(),
+            false,
+        ),
+        (inherited.clone(), inherited.as_str(), true),
     ] {
         let repo = Repo::create(
             &[
@@ -200,7 +210,7 @@ fn an_absolute_import_needs_a_live_library_binding() -> Result<(), String> {
             ],
             "src/lib.rs",
         )?;
-        repo.write("Cargo.toml", CARGO_TOML)?;
+        repo.write("Cargo.toml", new)?;
         confirm(&old, exposed, repo.exposed("src/lib.rs")?)?;
     }
     let legacy = format!("{CARGO_TOML}\n[[test]]\nname = \"t\"\nedition = \"2015\"\n");

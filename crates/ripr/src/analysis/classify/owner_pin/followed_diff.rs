@@ -36,6 +36,9 @@ pub(in crate::analysis) struct EditedFiles {
     /// Whether a manifest edit may give a crate name or a crate root to
     /// another file.
     manifest_moves_names: bool,
+    /// #22022: even adding a dotted or escaped key for an inherited
+    /// edition can change where a leading `::` starts.
+    pub(super) manifest_edits_beyond_version: bool,
     /// Dependencies a manifest edit adds. One may stand in a `[patch]` table
     /// and give a crate of its name to another folder.
     added_dependencies: Arc<BTreeSet<String>>,
@@ -59,11 +62,15 @@ impl EditedFiles {
         renames: &[(PathBuf, PathBuf)],
     ) -> Self {
         let mut manifest_moves_names = false;
+        let mut manifest_edits_beyond_version = renames
+            .iter()
+            .any(|(old, new)| old.ends_with("Cargo.toml") || new.ends_with("Cargo.toml"));
         let mut added_dependencies = BTreeSet::new();
         let mut by_path = BTreeMap::new();
         for file in files {
             if file.path.ends_with("Cargo.toml") {
                 manifest_moves_names |= manifest_edit_moves_names(file);
+                manifest_edits_beyond_version |= !replaces_only_version(file);
                 added_dependencies.extend(
                     file.added_lines
                         .iter()
@@ -88,6 +95,7 @@ impl EditedFiles {
         Self {
             complete,
             manifest_moves_names,
+            manifest_edits_beyond_version,
             added_dependencies: Arc::new(added_dependencies),
             by_path: Arc::new(by_path),
             moved_in: new_paths(moved_in),
@@ -103,6 +111,21 @@ fn module_path(file: &Path) -> PathBuf {
     } else {
         file.with_extension("")
     }
+}
+
+/// A one-line version bump keeps the edition, crate name and library
+/// root. Other manifest edits need facts about the old manifest that
+/// the additional absolute-import reading does not have.
+fn replaces_only_version(file: &ChangedFile) -> bool {
+    let ([old], [new]) = (file.removed_lines.as_slice(), file.added_lines.as_slice()) else {
+        return false;
+    };
+    old.line == new.line
+        && [old, new].iter().all(|line| {
+            line.text.parse::<toml::Table>().is_ok_and(|table| {
+                table.len() == 1 && table.get("version").is_some_and(toml::Value::is_str)
+            })
+        })
 }
 
 /// Whether the edit sets or drops a key that names a crate or its root, or
