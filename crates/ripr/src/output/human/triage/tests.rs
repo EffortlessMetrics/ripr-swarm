@@ -201,7 +201,10 @@ fn hidden_rows_keep_findings_with_a_test_stub_apart() {
     second.id = "finding:second".to_string();
     second.probe.location = SourceLocation::new("src/sample.rs", 9, 1);
     assert!(offers_test_stub(&first) && offers_test_stub(&second));
-    assert_eq!(hidden_rows(&[&first, &second], None), vec![vec![0], vec![1]]);
+    assert_eq!(
+        hidden_rows(&[&first, &second], None),
+        vec![vec![0], vec![1]]
+    );
 }
 
 #[test]
