@@ -487,6 +487,9 @@ pub(crate) fn build_gate_decision_report_for(
             .into_iter()
             .map(str::to_string),
     );
+    // #21179: a change that only takes assertions out of tests has no changed
+    // behavior to judge. It never blocks, and it never reads as `pass`.
+    warnings.extend(weakened_tests_warnings(&pr_guidance).map(str::to_string));
     let policy = GatePolicy {
         mode: input.mode,
         threshold: DEFAULT_THRESHOLD.to_string(),
@@ -2081,6 +2084,19 @@ fn has_advisory_evidence(summary: &GateSummary, warnings: &[String]) -> bool {
         || summary.suppressed > 0
         || summary.unknown_confidence > 0
         || !warnings.is_empty()
+}
+
+/// The guidance document's warning about tests that lost assertions.
+fn weakened_tests_warnings(pr_guidance: &Value) -> impl Iterator<Item = &str> {
+    pr_guidance
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|warning| warning["message"].as_str())
+        .filter(|message| {
+            super::review_comments::weakened_tests::is_weakened_tests_warning(message)
+        })
 }
 
 /// Whether a report reads `advisory` only because visible-only mode never

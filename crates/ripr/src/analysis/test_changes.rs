@@ -13,6 +13,9 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+mod weakened;
+pub(crate) use weakened::WeakenedTest;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DiffTestChanges {
     pub(crate) files: Vec<PathBuf>,
@@ -30,6 +33,9 @@ pub(crate) struct DiffTestChanges {
     /// match alone cannot identify which of them changed, so matching such a
     /// name requires the head start line too (#13893).
     pub(crate) ambiguous_names: BTreeSet<(PathBuf, String)>,
+    /// Tests that lost assertions, when no production Rust code changed
+    /// (#21179). Empty also when that could not be established.
+    pub(crate) weakened_tests: Vec<WeakenedTest>,
 }
 
 #[cfg(test)]
@@ -75,7 +81,7 @@ pub(crate) fn diff_test_changes(
     // so the extra attribution can never turn a resolved source file into an
     // unresolved one.
     let mut test_files = Vec::new();
-    for file in parsed.changed_files {
+    for file in parsed.changed_files.iter().cloned() {
         if super::cancellation::checkpoint().is_err() {
             changes.unresolved = true;
             break;
@@ -118,6 +124,12 @@ pub(crate) fn diff_test_changes(
     }
     changes.files.sort();
     changes.files.dedup();
+    // Every changed Rust file touched a test so far; only then is it worth
+    // asking whether the change is test code alone.
+    if !changes.unresolved && !changes.files.is_empty() {
+        changes.weakened_tests =
+            weakened::weakened_tests(root, head, &parsed.changed_files, &mut budget);
+    }
     changes
 }
 

@@ -117,7 +117,7 @@ pub(crate) mod verus;
 /// Process-wide real-parse counts behind the same opt-in trace (#17484), so a
 /// per-change test can budget parse work without judging wall time.
 pub(crate) use ripr_contract::analysis::work_counts;
-pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
+pub(crate) use test_changes::{DiffTestChanges, WeakenedTest, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;
 mod value_resolution;
