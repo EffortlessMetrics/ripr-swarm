@@ -141,8 +141,8 @@ fn an_unread_check_is_named_and_leaves_the_finding_unknown() -> Result<(), Strin
 fn a_callback_the_component_calls_is_an_unread_check() -> Result<(), String> {
     let finding = edit(
         "src/Pick.tsx",
-        "export function Pick({ id, onPick }: { id: number; onPick: (id: number) => void }) {\n  return <button onClick={() => onPick(id + 1)}>Pick</button>;\n}\n",
-        "@@ -2 +2 @@\n-  return <button onClick={() => onPick(id)}>Pick</button>;\n+  return <button onClick={() => onPick(id + 1)}>Pick</button>;\n",
+        "export function Pick({ id, onPick }: { id: number; onPick: (id: number) => void }) {\n  return <button key={crypto.randomUUID()} onClick={() => onPick(id + 1)}>Pick</button>;\n}\n",
+        "@@ -2 +2 @@\n-  return <button key={crypto.randomUUID()} onClick={() => onPick(id)}>Pick</button>;\n+  return <button key={crypto.randomUUID()} onClick={() => onPick(id + 1)}>Pick</button>;\n",
         (
             "src/Pick.test.tsx",
             "import { fireEvent, render, screen } from '@testing-library/react';\nimport { expect, it, vi } from 'vitest';\nimport { Pick } from './Pick';\nit('picks', () => {\n  const onPick = vi.fn();\n  render(<Pick id={4} onPick={onPick} />);\n  fireEvent.click(screen.getByRole('button'));\n  expect(onPick).toHaveBeenCalledWith(4);\n});\n",
