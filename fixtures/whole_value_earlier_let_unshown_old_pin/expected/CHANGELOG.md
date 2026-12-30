@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — whole_value_earlier_let_unshown_old_pin (3)
+
+Reason:
+RIPR-SPEC-0225 #7894: the repo reading no longer credits a field the pinned record contradicts, so the repair line names the missing field assertion; verdicts unchanged
+
+Command:
+`cargo xtask goldens bless whole_value_earlier_let_unshown_old_pin --reason "..."`
+
+Updated:
+- `expected/human.txt`
