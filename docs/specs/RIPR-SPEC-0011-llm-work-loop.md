@@ -1106,6 +1106,9 @@ line is display only. The receipt, its movement, the `--json` document and the
 exit code are unchanged; with `--json` the line is on stderr with the other
 summary lines.
 
+The repair brief of a repair that can start, and has no assertion to suggest,
+asks for an input whose result would be different if the changed code were wrong.
+
 ## Amendment (#16311): a reported run says whether it covered the edited test
 
 The focused-run gate credits any executed test defined in the selected file,

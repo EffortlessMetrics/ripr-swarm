@@ -157,3 +157,18 @@ fn a_finish_adds_nothing_when_check_reads_the_change_as_covered() -> Result<(), 
     }
     Ok(())
 }
+
+/// Without an assertion to suggest, the brief says which input to look for.
+#[test]
+fn the_brief_asks_for_an_input_that_can_show_the_change() -> Result<(), String> {
+    let repo = Repo::create(OLD, NEW, WEAK)?;
+    let (started, brief) = repo.ripr(&["repair", "--root", "."])?;
+    assert!(started, "{brief}");
+    assert!(
+        brief.contains(
+            "Suggested assertion: none; ripr has no exact assertion to suggest for this gap. Choose an input whose result would be different if the changed code were wrong."
+        ),
+        "{brief}"
+    );
+    Ok(())
+}

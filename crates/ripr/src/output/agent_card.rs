@@ -145,7 +145,7 @@ pub(crate) fn agent_card_plain_lines(
                 // A repair that can start or has started has a route, so the
                 // "no bounded repair route" wording would contradict it.
                 _ if ready || started => {
-                    "none; ripr has no exact assertion to suggest for this gap.".to_string()
+                    "none; ripr has no exact assertion to suggest for this gap. Choose an input whose result would be different if the changed code were wrong.".to_string()
                 }
                 _ => instruction_plain_words(card.instruction.state).to_string(),
             }
