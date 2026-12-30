@@ -34,7 +34,19 @@ const FRAGMENT_DIR: &str = "policy/refusal-next-step.d";
 
 // These production owners moved out of the facade without losing their source
 // floor. Keep the real owner in each key; a same-named facade literal is distinct.
-const LOWERED_SOURCE_OWNERS: &[&str] = &["crates/ripr-contract/src/cache_integrity.rs"];
+const LOWERED_SOURCE_OWNERS: &[&str] = &[
+    "crates/ripr-contract/src/analysis/command_words.rs",
+    "crates/ripr/src/analysis/disk_spelling.rs",
+    "crates/ripr-contract/src/analysis/input_boundary.rs",
+    "crates/ripr-contract/src/analysis/path_glob.rs",
+    "crates/ripr-contract/src/analysis/read_limit_disclosure.rs",
+    "crates/ripr-contract/src/analysis/router.rs",
+    "crates/ripr-contract/src/analysis/source_text.rs",
+    "crates/ripr-contract/src/analysis/trace_env.rs",
+    "crates/ripr-contract/src/analysis/work_counts.rs",
+    "crates/ripr-contract/src/bounded_input.rs",
+    "crates/ripr-contract/src/cache_integrity.rs",
+];
 
 /// Words that mark a literal as describing a failure or refusal.
 const REASON_CUES: &[&str] = &[
@@ -1148,6 +1160,19 @@ const LIVE_CASES: &[Case] = &[
     },
 ];
 
+/// Drop inherited `GIT_*` selectors (for example a hook's `GIT_INDEX_FILE` or
+/// `GIT_DIR`), so the scratch setup and the binary answer for the scratch
+/// directory and cannot touch the caller's repository. `cargo xtask precommit`
+/// runs this test and can itself run from a Git hook (#19956).
+fn without_inherited_git_selectors(command: &mut Command) -> &mut Command {
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    command
+}
+
 fn scratch_repo(tag: &str) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join(format!(
         "ripr-refusal-next-step-{tag}-{}",
@@ -1170,11 +1195,20 @@ fn scratch_repo(tag: &str) -> Result<PathBuf, String> {
         vec!["config", "user.email", "t@example.com"],
         vec!["config", "user.name", "t"],
         vec!["add", "-A"],
-        vec!["commit", "-q", "-m", "init"],
+        vec![
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
     ] {
-        let status = Command::new("git")
-            .args(&args)
-            .current_dir(&dir)
+        let mut git = Command::new("git");
+        git.args(&args).current_dir(&dir);
+        let status = without_inherited_git_selectors(&mut git)
             .status()
             .map_err(|error| format!("git {args:?}: {error}"))?;
         if !status.success() {
@@ -1189,9 +1223,9 @@ fn live_refusals_name_a_next_step() -> Result<(), String> {
     let repo = scratch_repo("live")?;
     let mut failures = Vec::new();
     for case in LIVE_CASES {
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(case.args)
-            .current_dir(&repo)
+        let mut ripr = Command::new(env!("CARGO_BIN_EXE_ripr"));
+        ripr.args(case.args).current_dir(&repo);
+        let output = without_inherited_git_selectors(&mut ripr)
             .output()
             .map_err(|error| format!("run ripr {:?}: {error}", case.args))?;
         let label = format!("ripr {}", case.args.join(" "));
@@ -1357,6 +1391,14 @@ fn scan_keeps_lowered_cache_refusals_under_their_actual_owner()
         facade.join("lib.rs"),
         r#"fn f() { Err("shared widget is missing"); }"#,
     )?;
+    // Every lowered owner is read; only the cache owner holds messages here.
+    for relative in LOWERED_SOURCE_OWNERS {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, "")?;
+    }
     let owner = contract.join("cache_integrity.rs");
     std::fs::write(
         &owner,
@@ -1918,9 +1960,9 @@ fn json_refusals_carry_a_grounded_structured_remedy() -> Result<(), String> {
     let mut failures = Vec::new();
     for case in JSON_CASES {
         let label = format!("ripr {}", case.args.join(" "));
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(case.args)
-            .current_dir(&repo)
+        let mut ripr = Command::new(env!("CARGO_BIN_EXE_ripr"));
+        ripr.args(case.args).current_dir(&repo);
+        let output = without_inherited_git_selectors(&mut ripr)
             .output()
             .map_err(|error| format!("run {label}: {error}"))?;
         if output.status.code() != Some(case.exit) {

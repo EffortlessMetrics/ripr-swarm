@@ -472,3 +472,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — field_match_macro_option_shadow (39)
+
+Reason:
+RIPR-SPEC-0240: a macro ripr does not expand is an analyzer limit, not a gap, when neither the call nor a definition in the file spells an exit (#20465)
+
+Command:
+`cargo xtask goldens bless field_match_macro_option_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -45,7 +45,7 @@ pub(crate) fn render_agent_seam_packets_json_for_root_with_limitations(
     declined: &[crate::analysis::DeclinedRustFile],
     bound: Option<PacketBound>,
     evidence_limitations: &[AnalysisLimitation],
-    repair_start_config: Option<&crate::config::RiprConfig>,
+    repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
 ) -> String {
     render_agent_seam_packets_json_with_root(
         classified,
@@ -57,6 +57,6 @@ pub(crate) fn render_agent_seam_packets_json_for_root_with_limitations(
         declined,
         bound,
         evidence_limitations,
-        repair_start_config,
+        repair_start_gate,
     )
 }

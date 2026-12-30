@@ -15,7 +15,9 @@
 //! - that one declaration is a module-level item (never inside a body);
 //! - the test's module is the declaring module with no `use` binding the
 //!   name, or a direct inline child of it that takes the name through a
-//!   `use super::*;` glob or one plain `use super::T;`;
+//!   `use super::*;` glob or one plain `use super::T;`, or the file root
+//!   of a child module whose top-level import is verified by
+//!   [`parent_declared_type::ancestor_supplying_type`];
 //! - no module-level macro invocation or definition in the test's module
 //!   mentions the name (it may emit a declaration ripr does not read).
 //! - the declaring module has no `use` binding the name, the test's module
@@ -49,25 +51,41 @@ impl OwnerReturnPin {
         {
             return false;
         }
-        let Some(declaring) = declaring_module(type_name, test_source, index, &test.file) else {
-            return false;
-        };
         let Some(scopes) = syntax.file_scopes(index, &test.file) else {
             return false;
         };
-        // The declaring module itself must not also import the name: under
-        // another cfg that import could be what a child's glob delivers.
-        let declaring_binds = scopes
-            .scopes
-            .iter()
-            .filter(|scope| scope.stack == declaring)
-            .any(|scope| !partition_name_uses(&scope.uses, type_name).0.is_empty());
-        !declaring_binds
-            && !scopes.test_sits_in_another_fn(test_source, test)
+        let (declaring, ancestor_supplied) =
+            match declaring_module(type_name, test_source, index, &test.file) {
+                // The declaring module itself must not also import the name: under
+                // another cfg that import could be what a child's glob delivers.
+                Some(declaring) => {
+                    let declaring_binds = scopes
+                        .scopes
+                        .iter()
+                        .filter(|scope| scope.stack == declaring)
+                        .any(|scope| !partition_name_uses(&scope.uses, type_name).0.is_empty());
+                    if declaring_binds {
+                        return false;
+                    }
+                    (declaring, false)
+                }
+                // #21297: the file's root takes the name from the ancestor module
+                // that declares it, so a child of the root reads the same type
+                // through its glob as it would beside the declaration.
+                None => {
+                    let Some(_) =
+                        parent_declared_type::ancestor_supplying_type(index, &test.file, type_name)
+                    else {
+                        return false;
+                    };
+                    (Vec::new(), true)
+                }
+            };
+        !scopes.test_sits_in_another_fn(test_source, test)
             && scopes
                 .scope_of_test(test_source, test)
                 .is_some_and(|scope| {
-                    scope_takes_type(scope, type_name, &declaring)
+                    scope_takes_type(scope, type_name, &declaring, ancestor_supplied)
                         && !conditional_use_may_bind(scope, type_name, index, &test.file)
                 })
     }
@@ -154,8 +172,14 @@ fn declaring_module(
 }
 
 /// Whether a test in `scope` reads the bare `type_name` as the type that
-/// the module `declaring` declares.
-fn scope_takes_type(scope: &ModuleScope, type_name: &str, declaring: &[String]) -> bool {
+/// the module `declaring` declares, or the ancestor verified by
+/// [`parent_declared_type::ancestor_supplying_type`] when `ancestor_supplied`.
+fn scope_takes_type(
+    scope: &ModuleScope,
+    type_name: &str,
+    declaring: &[String],
+    ancestor_supplied: bool,
+) -> bool {
     let mentions =
         |text: &String| contains_as_whole_word(&mask_comments_and_strings(text), type_name);
     if scope.macro_args.iter().any(|(_, text)| mentions(text))
@@ -165,6 +189,12 @@ fn scope_takes_type(scope: &ModuleScope, type_name: &str, declaring: &[String]) 
     }
     let (bindings, globs) = partition_name_uses(&scope.uses, type_name);
     if scope.stack == declaring {
+        // #22255: a test at the file root of a child module reads the owner's
+        // type through the verified ancestor import `ancestor_supplying_type`
+        // already checked at file scope.
+        if declaring.is_empty() && ancestor_supplied {
+            return true;
+        }
         return bindings.is_empty();
     }
     let Some((_, parent)) = scope.stack.split_last() else {

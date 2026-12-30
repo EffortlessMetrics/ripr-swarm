@@ -92,6 +92,10 @@ exit "$TEE_FIXTURE_STATUS"
         }
 
         fn run(&self, name: &str, cargo: i32, tee: i32) -> Result<Output, String> {
+            self.run_for(name, cargo, tee, "clippy")
+        }
+
+        fn run_for(&self, name: &str, cargo: i32, tee: i32, check: &str) -> Result<Output, String> {
             let script = self.0.join("step.sh");
             fs::write(&script, step(name)?).map_err(|e| e.to_string())?;
             let mut paths = vec![self.0.join("bin")];
@@ -117,6 +121,8 @@ exit "$TEE_FIXTURE_STATUS"
                 .env("RUNNER_TEMP", &self.0)
                 .env("GITHUB_WORKSPACE", self.0.join("workspace"))
                 .env("GITHUB_STEP_SUMMARY", self.0.join("summary.md"))
+                .env("GITHUB_ENV", self.0.join("github-env"))
+                .env("CHECK", check)
                 .env("CARGO_FIXTURE_STATUS", cargo.to_string())
                 .env("TEE_FIXTURE_STATUS", tee.to_string())
                 .env_remove("BASH_ENV")
@@ -200,6 +206,81 @@ exit "$TEE_FIXTURE_STATUS"
             "status write failure must fail the step: {output:?}"
         );
         assert!(String::from_utf8_lossy(&output.stderr).contains("evidence status write failed"));
+        Ok(())
+    }
+
+    const SELECT: &str = "Select this part's library test areas";
+
+    /// The areas a library build part selects from a source tree whose gated
+    /// test modules carry `areas`. Each file also holds a NUL byte, as some
+    /// real ones do, which makes `grep` read it as binary.
+    fn selected(check: &str, areas: &[&str]) -> Result<Vec<String>, String> {
+        let fixture = Fixture::new()?;
+        let src = fixture.0.join("workspace/crates/ripr/src");
+        fs::create_dir_all(&src).map_err(|e| e.to_string())?;
+        for (index, area) in areas.iter().enumerate() {
+            let gate = format!("#![cfg(not(ripr_lib_test_skip = \"{area}\"))]\n// \0\n");
+            fs::write(src.join(format!("area_{index}.rs")), gate).map_err(|e| e.to_string())?;
+        }
+        let output = fixture.run_for(SELECT, 0, 0, check)?;
+        if output.status.code() != Some(0) {
+            return Err(format!("{check}: {output:?}"));
+        }
+        let env = fs::read_to_string(fixture.0.join("github-env")).map_err(|e| e.to_string())?;
+        let value = env
+            .strip_prefix("RIPR_LIB_TEST_AREAS=")
+            .ok_or_else(|| format!("unexpected environment file: {env}"))?;
+        Ok(value.trim().split(',').map(str::to_string).collect())
+    }
+
+    /// Every gated area belongs to exactly one part, by the same nesting rule
+    /// `crates/ripr/build.rs` applies: an area the workflow does not name,
+    /// including one that only shares a prefix with a named one, is in part 3.
+    #[test]
+    fn library_build_parts_cover_every_gated_area_once() -> Result<(), String> {
+        let areas = [
+            "output",
+            "app",
+            "application",
+            "cli",
+            "lsp",
+            "analysis::language",
+            "analysis::language::python",
+            "analysis::language_outcome",
+            "analysis::diff",
+            "a_new_area",
+        ];
+        let mut parts = Vec::new();
+        for check in ["lib-build-1", "lib-build-2", "lib-build-3"] {
+            parts.push(selected(check, &areas)?);
+        }
+        for area in areas {
+            let owners = parts
+                .iter()
+                .filter(|part| {
+                    part.iter().any(|value| {
+                        area == value
+                            || area
+                                .strip_prefix(value.as_str())
+                                .is_some_and(|rest| rest.starts_with("::"))
+                    })
+                })
+                .count();
+            assert_eq!(owners, 1, "{area} in {parts:?}");
+        }
+        Ok(())
+    }
+
+    /// An empty selection would compile every area at once, which is the
+    /// build that does not fit, so the step refuses instead.
+    #[test]
+    fn library_build_part_without_areas_refuses() -> Result<(), String> {
+        for (check, areas) in [("lib-build-3", ["output"]), ("lib-build-4", ["domain"])] {
+            match selected(check, &areas) {
+                Err(error) if error.contains("no library test areas for") => {}
+                other => return Err(format!("{check} was not refused: {other:?}")),
+            }
+        }
         Ok(())
     }
 

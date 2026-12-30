@@ -1,0 +1,1 @@
+crates/ripr/tests/python_length_repair_loop.rs|Command::new|1|python-length-repair-loop-21998|Integration test spawns the built ripr binary (check, agent repair, continue) against a temp git fixture; no shell or network.
