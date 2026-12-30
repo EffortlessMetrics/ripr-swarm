@@ -22,8 +22,12 @@ mod range_bound_edit;
 mod raw_error_next_step;
 #[path = "readiness_agree.rs"]
 mod readiness_agree;
+#[path = "real_pull_request_gaps.rs"]
+mod real_pull_request_gaps;
 #[path = "rebound_assertion_root.rs"]
 mod rebound_assertion_root;
+#[path = "rebound_local_boundary_pairing.rs"]
+mod rebound_local_boundary_pairing;
 #[path = "receipt_cross_ref_advice.rs"]
 mod receipt_cross_ref_advice;
 #[path = "receipt_ledger_round_trip.rs"]
@@ -50,10 +54,14 @@ mod related_test_miss_conformance;
 mod related_window_near_owner;
 #[path = "relative_root_custom_lib_path.rs"]
 mod relative_root_custom_lib_path;
+#[path = "removed_branch_whole_tail.rs"]
+mod removed_branch_whole_tail;
 #[path = "removed_field_declaration.rs"]
 mod removed_field_declaration;
 #[path = "removed_function_line_affinity.rs"]
 mod removed_function_line_affinity;
+#[path = "removed_line_above_tail_21972.rs"]
+mod removed_line_above_tail_21972;
 #[path = "renamed_library_import_root.rs"]
 mod renamed_library_import_root;
 #[path = "renamed_type_import_call.rs"]
@@ -110,10 +118,16 @@ mod returned_comparison_boundary;
 mod returned_element_field_pin;
 #[path = "returned_render_buffer.rs"]
 mod returned_render_buffer;
+#[path = "review_comments_pinned_revisions_18667.rs"]
+mod review_comments_pinned_revisions_18667;
 #[path = "review_test_changes.rs"]
 mod review_test_changes;
+#[path = "rewrapped_statement.rs"]
+mod rewrapped_statement;
 #[path = "ripr_check_action.rs"]
 mod ripr_check_action;
+#[path = "rival_method_chain.rs"]
+mod rival_method_chain;
 #[path = "rival_name_boundary_input.rs"]
 mod rival_name_boundary_input;
 #[path = "root_glob_entry_reach.rs"]
@@ -140,6 +154,8 @@ mod rust_moved_item;
 mod rust_named_scope_literal_mount;
 #[path = "rust_only_pipeline_outcome.rs"]
 mod rust_only_pipeline_outcome;
+#[path = "rust_reindented_lines.rs"]
+mod rust_reindented_lines;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
 #[path = "rust_trait_default_override_receivers.rs"]

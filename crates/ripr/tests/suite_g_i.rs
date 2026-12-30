@@ -12,6 +12,12 @@
 mod gap_decision_ledger_json_schema;
 #[path = "gap_ledger_summary_buckets.rs"]
 mod gap_ledger_summary_buckets;
+#[path = "gate_history_shapes.rs"]
+mod gate_history_shapes;
+#[path = "gate_names_config_withheld.rs"]
+mod gate_names_config_withheld;
+#[path = "gate_repeated_input_flags.rs"]
+mod gate_repeated_input_flags;
 #[path = "gate_visible_only_warning.rs"]
 mod gate_visible_only_warning;
 #[path = "gated_doctest_unread.rs"]
@@ -22,6 +28,8 @@ mod generator_header_skip;
 mod generic_trait_dispatch_reach;
 #[path = "glob_call_identity.rs"]
 mod glob_call_identity;
+#[path = "go_preview_identity.rs"]
+mod go_preview_identity;
 #[path = "guard_return_closed_pin.rs"]
 mod guard_return_closed_pin;
 #[path = "guard_side_flip.rs"]
@@ -38,6 +46,8 @@ mod guarded_disjunction_boundary;
 mod guarded_error_return_unentered;
 #[path = "guarded_side_effect_unentered.rs"]
 mod guarded_side_effect_unentered;
+#[path = "guarded_tail_same_value_pin.rs"]
+mod guarded_tail_same_value_pin;
 #[path = "help_json_schema.rs"]
 mod help_json_schema;
 #[path = "help_workspace_cleanup.rs"]
@@ -52,6 +62,8 @@ mod helper_call_fold;
 mod helper_chain_closure_shadow_19913;
 #[path = "helper_computed_expected_owner_pin.rs"]
 mod helper_computed_expected_owner_pin;
+#[path = "helper_expected_view_20422.rs"]
+mod helper_expected_view_20422;
 #[path = "helper_name_clash_test_target.rs"]
 mod helper_name_clash_test_target;
 #[path = "helper_oracle_confirmation.rs"]
@@ -82,6 +94,10 @@ mod inherent_receiver_parsing_cost;
 mod inherited_config_reduced_build;
 #[path = "init_agents_block_smoke.rs"]
 mod init_agents_block_smoke;
+#[path = "init_preview_only_languages.rs"]
+mod init_preview_only_languages;
+#[path = "init_template_examples_parse.rs"]
+mod init_template_examples_parse;
 #[path = "inline_const_assertion_probe_family.rs"]
 mod inline_const_assertion_probe_family;
 #[path = "inline_receiver_bool_pin.rs"]
@@ -92,6 +108,8 @@ mod inline_tail_if_qualified_pin_16968;
 mod inline_tail_if_repeated_name_17463;
 #[path = "inner_local_boundary_pairing_scope.rs"]
 mod inner_local_boundary_pairing_scope;
+#[path = "inserted_text_guard.rs"]
+mod inserted_text_guard;
 #[path = "installed_python_typescript_journeys.rs"]
 mod installed_python_typescript_journeys;
 #[path = "invisible_change.rs"]
