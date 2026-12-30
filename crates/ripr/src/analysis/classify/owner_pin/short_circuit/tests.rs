@@ -611,9 +611,9 @@ fn whitespace_inside_a_raw_string_with_an_inner_quote_is_content() {
     );
 }
 
-/// #21403: only the refusing reader takes a comparison in parentheses.
+/// #21403 / #22257: parenthesized comparison operands on the unpaired reader.
 #[test]
-fn a_grouped_comparison_is_read_by_the_grouped_reader_alone() -> Result<(), String> {
+fn unpaired_return_reads_grouped_comparison_operands() -> Result<(), String> {
     let run = |x: &str, flag: &str| [x, flag].map(|value| Some(value.to_string())).to_vec();
     for (tail, at_100) in [
         ("(x >= 100) && flag", true),
@@ -625,7 +625,7 @@ fn a_grouped_comparison_is_read_by_the_grouped_reader_alone() -> Result<(), Stri
     ] {
         let owner = format!("fn own(x: i64, flag: bool) -> bool {{\n    {tail}\n}}");
         assert_eq!(ShortCircuitTail::parse(&owner, tail), None, "{tail}");
-        let chain = ShortCircuitTail::parse_grouped(&owner, tail).ok_or(tail)?;
+        let chain = ShortCircuitTail::parse_unpaired_return(&owner, tail, true).ok_or(tail)?;
         assert_eq!(
             chain.operands[0].evaluate(&run("100", "true")),
             Some(at_100)
@@ -642,7 +642,7 @@ fn a_grouped_comparison_is_read_by_the_grouped_reader_alone() -> Result<(), Stri
     ] {
         let owner = format!("fn own(x: i64, flag: bool) -> bool {{\n    {tail}\n}}");
         assert_eq!(
-            ShortCircuitTail::parse_grouped(&owner, tail),
+            ShortCircuitTail::parse_unpaired_return(&owner, tail, true),
             None,
             "{tail}"
         );

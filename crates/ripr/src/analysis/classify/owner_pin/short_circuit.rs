@@ -111,25 +111,6 @@ impl ShortCircuitTail {
         })
     }
 
-    /// [`Self::parse`] that also reads a comparison written in parentheses,
-    /// `(x > 100) && flag` and `!(x > 100) || flag`. Only the refusal in
-    /// `unpaired_return_gate` asks for it (#21380); every reader that credits
-    /// keeps the plain form.
-    pub(in crate::analysis::classify) fn parse_grouped(
-        function: &str,
-        changed: &str,
-    ) -> Option<Self> {
-        Self::parse_chain_by(function, changed, |parameters| {
-            Self::grouped_chain(parameters, changed)
-        })
-    }
-
-    /// The chain with its comments removed, so none hides a parenthesis.
-    fn grouped_chain(parameters: Vec<String>, changed: &str) -> Option<Self> {
-        let plain = super::super::arm_selection::without_comments(changed)?;
-        Self::from_operands(parameters, &plain, parse_grouped_operand)
-    }
-
     fn parse_chain_by(
         function: &str,
         changed: &str,
@@ -193,9 +174,8 @@ impl ShortCircuitTail {
     }
 
     /// The chain when `unpaired_return_gate` refuses false `exposed` credit
-    /// (#22257): `return`, outer parentheses, `&`/`|`, nested bool groups and
-    /// `s.is_empty()` on a parameter are read in addition to
-    /// [`Self::parse_grouped`].
+    /// (#22257): `return`, outer parentheses, `&`/`|`, nested bool groups,
+    /// parenthesized comparison operands, and `s.is_empty()` on a parameter.
     pub(in crate::analysis::classify) fn parse_unpaired_return(
         function: &str,
         changed: &str,
@@ -316,11 +296,6 @@ impl ShortCircuitTail {
         Self::from_chain(self.parameters.clone(), chain)
     }
 
-    /// [`Self::with_chain`] for [`Self::parse_grouped`].
-    pub(in crate::analysis::classify) fn with_grouped_chain(&self, chain: &str) -> Option<Self> {
-        Self::grouped_chain(self.parameters.clone(), chain)
-    }
-
     /// The chain `changed` over the named `parameters`, with no claim about
     /// where the chain sits in an owner's body.
     pub(in crate::analysis::classify) fn from_chain(
@@ -366,13 +341,15 @@ impl ShortCircuitTail {
         changed: &str,
         grouped: bool,
     ) -> Option<Self> {
-        let masked = mask_comments_and_strings(changed);
-        if masked.len() != changed.len() || masked.contains("//") || masked.contains("/*") {
+        let plain = super::super::arm_selection::without_comments(changed)
+            .unwrap_or_else(|| changed.to_string());
+        let masked = mask_comments_and_strings(&plain);
+        if masked.len() != plain.len() || masked.contains("//") || masked.contains("/*") {
             return None;
         }
         let operator = detect_unpaired_operator(&masked)?;
         let _ = grouped;
-        let slices = split_unpaired_operands(changed, &masked, operator)?;
+        let slices = split_unpaired_operands(&plain, &masked, operator)?;
         let operands = slices
             .iter()
             .map(|slice| parse_unpaired_operand(slice, &parameters))

@@ -125,6 +125,11 @@ const MASKED: &[Row<'_>] = &[
         "assert_eq!(own(100, false), false);",
     ),
     row(
+        "grouped_cmp",
+        "pub fn own(x: i64, f: bool) -> bool {\n    (x [[>|>=]] 100) && f\n}",
+        "assert_eq!(own(100, false), false);",
+    ),
+    row(
         "return_prefix",
         "pub fn own(x: i64, f: bool) -> bool {\n    return x [[>|>=]] 100 && f;\n}",
         "assert_eq!(own(100, false), false);",
@@ -165,6 +170,11 @@ const POSITIVE: &[Row<'_>] = &[
     row(
         "wrapped",
         "pub fn own(x: i64, f: bool) -> bool {\n    (x [[>|>=]] 100 && f)\n}",
+        "assert_eq!(own(100, true), true);",
+    ),
+    row(
+        "grouped_cmp",
+        "pub fn own(x: i64, f: bool) -> bool {\n    (x [[>|>=]] 100) && f\n}",
         "assert_eq!(own(100, true), true);",
     ),
     row(
