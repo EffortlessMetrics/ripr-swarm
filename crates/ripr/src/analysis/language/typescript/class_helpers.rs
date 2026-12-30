@@ -49,6 +49,8 @@ enum Product {
 struct Helper {
     asynchronous: bool,
     product: Product,
+    /// Offsets of the names that belong to the helper alone.
+    own_names: Vec<usize>,
 }
 
 /// The helpers of one test file, by name.
@@ -153,6 +155,16 @@ impl ClassHelpers {
             .collect()
     }
 
+    /// Where the helpers write names of their own: the `const` that holds the
+    /// instance, and that name or its key in what they return. A test's
+    /// variable of the same name is another one, so these rebind nothing. Any
+    /// other use in a helper, such as `users.save = fake`, is not listed.
+    pub(super) fn own_names(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0
+            .values()
+            .flat_map(|helper| helper.own_names.iter().copied())
+    }
+
     fn product(&self, expression: &Expression<'_>) -> Option<&Product> {
         if self.0.is_empty() {
             return None;
@@ -176,18 +188,20 @@ fn value_helper(value: &Expression<'_>) -> Option<Helper> {
     match value.without_parentheses() {
         Expression::FunctionExpression(function) => function_helper(function),
         Expression::ArrowFunctionExpression(arrow) => {
+            let mut own_names = Vec::new();
             let product = if arrow.expression {
                 let [Statement::ExpressionStatement(only)] = arrow.body.statements.as_slice()
                 else {
                     return None;
                 };
-                product_of(&only.expression, &HashMap::new())
+                product_of(&only.expression, &HashMap::new(), &mut own_names)
             } else {
-                body_product(&arrow.body)
+                body_product(&arrow.body, &mut own_names)
             };
             product.map(|product| Helper {
                 asynchronous: arrow.r#async,
                 product,
+                own_names,
             })
         }
         _ => None,
@@ -198,13 +212,15 @@ fn function_helper(function: &Function<'_>) -> Option<Helper> {
     if function.generator || function.declare {
         return None;
     }
+    let mut own_names = Vec::new();
     Some(Helper {
         asynchronous: function.r#async,
-        product: body_product(function.body.as_ref()?)?,
+        product: body_product(function.body.as_ref()?, &mut own_names)?,
+        own_names,
     })
 }
 
-fn body_product(body: &FunctionBody<'_>) -> Option<Product> {
+fn body_product(body: &FunctionBody<'_>, own_names: &mut Vec<usize>) -> Option<Product> {
     let (last, before) = body.statements.split_last()?;
     let Statement::ReturnStatement(returned) = last else {
         return None;
@@ -221,6 +237,7 @@ fn body_product(body: &FunctionBody<'_>) -> Option<Product> {
                     && let Some(class) = declarator.init.as_ref().and_then(constructed_class)
                 {
                     built.insert(id.name.as_str(), class);
+                    own_names.push(id.span.start as usize);
                 }
             }
         }
@@ -228,16 +245,22 @@ fn body_product(body: &FunctionBody<'_>) -> Option<Product> {
     if returns.0 {
         return None;
     }
-    product_of(returned.argument.as_ref()?, &built)
+    product_of(returned.argument.as_ref()?, &built, own_names)
 }
 
-fn product_of(value: &Expression<'_>, built: &HashMap<&str, String>) -> Option<Product> {
+fn product_of(
+    value: &Expression<'_>,
+    built: &HashMap<&str, String>,
+    own_names: &mut Vec<usize>,
+) -> Option<Product> {
     let value = value.without_parentheses();
     if let Expression::ObjectExpression(object) = value {
-        let keys = object_keys(object, built);
+        let keys = object_keys(object, built, own_names);
         return (!keys.is_empty()).then_some(Product::Object(keys));
     }
-    instance_class(value, built).map(Product::Class)
+    let class = instance_class(value, built)?;
+    own_names.push(value.span().start as usize);
+    Some(Product::Class(class))
 }
 
 fn instance_class(value: &Expression<'_>, built: &HashMap<&str, String>) -> Option<String> {
@@ -250,6 +273,7 @@ fn instance_class(value: &Expression<'_>, built: &HashMap<&str, String>) -> Opti
 fn object_keys(
     object: &ObjectExpression<'_>,
     built: &HashMap<&str, String>,
+    own_names: &mut Vec<usize>,
 ) -> Vec<(String, String)> {
     let mut keys: Vec<(String, String)> = Vec::new();
     for property in &object.properties {
@@ -268,6 +292,8 @@ fn object_keys(
             && let Some(class) = instance_class(&property.value, built)
         {
             keys.push((key.to_string(), class));
+            own_names.push(property.key.span().start as usize);
+            own_names.push(property.value.span().start as usize);
         }
     }
     keys

@@ -529,6 +529,7 @@ fn extract_tests_expanding_suite_factories(
             &scope,
             &mut tests,
         );
+        scope.sites.extend(scope.module_setups.helpers.own_names());
         // Comments, module specifiers and call-statement name literals are
         // the only text the rebinding check skips, each at its exact AST
         // span; every other string, template and regex stays visible, so no

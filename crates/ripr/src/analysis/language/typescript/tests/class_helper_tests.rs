@@ -67,7 +67,12 @@ fn a_class_built_by_a_function_of_the_test_file_relates_its_methods() -> Result<
             case("const { users } = await setup();"),
         ),
         ("helper-hook", make, hook),
-        ("helper-suite", SETUP, suite),
+        ("helper-suite", SETUP, suite.clone()),
+        (
+            "helper-suite-key",
+            "const setup = () => ({ users: new Users(repo) });",
+            suite,
+        ),
     ] {
         let finding = save_finding(label, helper, &body)?;
         assert_eq!(finding.related_tests.len(), 1, "{label}: {finding:?}");
@@ -120,6 +125,11 @@ fn a_helper_that_may_give_something_else_relates_nothing() -> Result<(), String>
             "helper-replaced",
             "function setup() {\n  const users = new Users(repo);\n  users.save = () => 8;\n  return { users };\n}",
             taken.clone(),
+        ),
+        (
+            "helper-replaced-suite",
+            "function setup() {\n  const users = new Users(repo);\n  users.save = () => 8;\n  return { users };\n}",
+            format!("  const {{ users }} = setup();\n{}", case("")),
         ),
         (
             "helper-async-unawaited",
