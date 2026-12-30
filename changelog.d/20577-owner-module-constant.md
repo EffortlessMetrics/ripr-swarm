@@ -5,6 +5,7 @@
   limits::LIMIT;`, a multi-line `use`, or a glob), ripr read the wrong value
   and reported a test at that value as `exposed` although it passed before
   and after the change. A constant is now read only when it is declared in
-  the changed function's own module or body, or imported by name from a
-  module beside it in the same file; otherwise the boundary stays
+  the changed function's own module or body, imported by name from a module
+  beside or around it in the same file, or read as `Self::LIMIT` from its own
+  type; otherwise the boundary stays
   unresolved (#20577).

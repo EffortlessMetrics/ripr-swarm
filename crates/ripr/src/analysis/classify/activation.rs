@@ -3087,6 +3087,7 @@ pub(super) fn initializer_constants(
                 &facts.source,
                 &name,
                 owner.start_line,
+                crate::analysis::value_resolution::ConstantSpelling::of(&name, initializer),
             );
             if !constant.is_declared_once() {
                 return None;
@@ -14031,6 +14032,7 @@ fn boundary_constant(
                 &facts.source,
                 name,
                 owner.start_line,
+                crate::analysis::value_resolution::ConstantSpelling::of(name, operand),
             )
         },
     );

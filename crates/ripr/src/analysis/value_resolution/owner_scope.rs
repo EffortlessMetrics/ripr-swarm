@@ -15,11 +15,17 @@
 //! - an item of the owner's own body block;
 //! - an item of an inline module `m` beside the owner, when the owner's
 //!   module holds exactly one named import of the name and it is spelled
-//!   `use m::NAME;` (or `self::m::NAME`, also inside a `{..}` group).
+//!   `use m::NAME;` (or `self::m::NAME`, also inside a `{..}` group), or an
+//!   item of the module around the owner's, imported as `use super::NAME;`.
+//!
+//! `Self::NAME` is a name of its own: only an associated constant answers to
+//! it, in the owner's own `impl` or in an inherent `impl` of the same type in
+//! the same module. A `trait` item is a default that an `impl` may replace, so
+//! it is not read.
 //!
 //! An owner whose body holds a `use` of its own may rebind the name, so it
 //! reads nothing. Everything else (another module, another function's body,
-//! an `impl` or trait item, a file that does not parse) answers
+//! an `impl` item under its bare name, a file that does not parse) answers
 //! [`NamedConstant::OtherModule`], which every consumer treats like an
 //! unreadable constant.
 
@@ -30,6 +36,35 @@ use ra_ap_syntax::{
     ast::{self, HasName},
 };
 
+/// How the owner spells the constant it reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConstantSpelling {
+    /// `LIMIT`: an item in scope.
+    Bare,
+    /// `Self::LIMIT`: an associated constant of the owner's own type.
+    ThroughSelf,
+}
+
+impl ConstantSpelling {
+    /// The spelling of `name` in `text`. Text that holds the bare name too is
+    /// [`Self::Bare`], which no associated constant answers to.
+    pub(crate) fn of(name: &str, text: &str) -> Self {
+        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let mut spellings = text
+            .match_indices(name)
+            .filter(|(at, _)| {
+                !text[..*at].ends_with(is_word) && !text[at + name.len()..].starts_with(is_word)
+            })
+            .map(|(at, _)| text[..at].trim_end().ends_with("Self::"))
+            .peekable();
+        if spellings.peek().is_some() && spellings.all(|through_self| through_self) {
+            Self::ThroughSelf
+        } else {
+            Self::Bare
+        }
+    }
+}
+
 /// [`named_constant`] for the owner that starts on `owner_start_line`
 /// (1-based) of `file_source`: the file's single declaration of `name`
 /// counts only where that owner sees it.
@@ -37,12 +72,13 @@ pub(crate) fn owner_scoped_constant(
     file_source: &str,
     name: &str,
     owner_start_line: usize,
+    spelling: ConstantSpelling,
 ) -> NamedConstant {
     let lookup = named_constant(file_source, name);
     if !lookup.is_declared_once() {
         return lookup;
     }
-    if declaration_is_in_owner_scope(file_source, name, owner_start_line) == Some(true) {
+    if declaration_is_in_owner_scope(file_source, name, owner_start_line, spelling) == Some(true) {
         lookup
     } else {
         NamedConstant::OtherModule
@@ -54,6 +90,7 @@ fn declaration_is_in_owner_scope(
     file_source: &str,
     name: &str,
     owner_start_line: usize,
+    spelling: ConstantSpelling,
 ) -> Option<bool> {
     let parse = parse_clean_source_file(file_source)?;
     let root = parse.tree().syntax().clone();
@@ -67,6 +104,9 @@ fn declaration_is_in_owner_scope(
     let declaration = declarations.next()?;
     if declarations.next().is_some() {
         return None;
+    }
+    if spelling == ConstantSpelling::ThroughSelf {
+        return Some(is_associated_with_owner(&declaration, &owner));
     }
     // A `use` inside the owner may rebind the name for the body.
     if owner
@@ -100,11 +140,31 @@ fn declaration_is_in_owner_scope(
     if declaring_module == owner_module {
         return Some(true);
     }
-    Some(imported_from_child_module(
-        &owner_module,
-        &declaring_module,
-        name,
-    ))
+    let imported_from_parent = enclosing_module(&owner_module).as_ref() == Some(&declaring_module)
+        && imported_by_path(&owner_module, name, &[&["super", name]]);
+    Some(imported_from_parent || imported_from_child_module(&owner_module, &declaring_module, name))
+}
+
+/// Whether `Self::NAME` in `owner` is `declaration`: an item of the owner's
+/// own `impl`, or of an inherent `impl` of the same type in the same module.
+fn is_associated_with_owner(declaration: &SyntaxNode, owner: &SyntaxNode) -> bool {
+    let impl_of = |node: &SyntaxNode| {
+        node.parent()
+            .filter(|parent| parent.kind() == SyntaxKind::ASSOC_ITEM_LIST)
+            .and_then(|list| list.parent())
+            .and_then(ast::Impl::cast)
+    };
+    let (Some(declaring), Some(owning)) = (impl_of(declaration), impl_of(owner)) else {
+        return false;
+    };
+    if declaring.syntax() == owning.syntax() {
+        return true;
+    }
+    let self_type = |item: &ast::Impl| item.self_ty().map(|ty| ty.syntax().text().to_string());
+    declaring.trait_().is_none()
+        && self_type(&declaring).is_some()
+        && self_type(&declaring) == self_type(&owning)
+        && enclosing_module(declaring.syntax()) == enclosing_module(owning.syntax())
 }
 
 /// Whether `owner_module` binds `name` by exactly one named import, spelled
@@ -135,16 +195,26 @@ fn imported_from_child_module(
     {
         return false;
     }
+    imported_by_path(
+        owner_module,
+        name,
+        &[&[&child_name, name], &["self", &child_name, name]],
+    )
+}
+
+/// Whether `module` binds `name` by exactly one named import, spelled as one
+/// of `paths`.
+fn imported_by_path(module: &SyntaxNode, name: &str, paths: &[&[&str]]) -> bool {
     let mut bindings = Vec::new();
-    for item in &items {
-        if let Some(tree) = ast::Use::cast(item.clone()).and_then(|item| item.use_tree()) {
+    for item in module_items(module) {
+        if let Some(tree) = ast::Use::cast(item).and_then(|item| item.use_tree()) {
             named_imports(&tree, &mut Vec::new(), name, &mut bindings);
         }
     }
     match bindings.as_slice() {
         [Some(path)] => {
             let path = path.iter().map(String::as_str).collect::<Vec<_>>();
-            path == [child_name.as_str(), name] || path == ["self", child_name.as_str(), name]
+            paths.contains(&path.as_slice())
         }
         _ => false,
     }

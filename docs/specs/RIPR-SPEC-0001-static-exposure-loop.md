@@ -1124,6 +1124,13 @@ owner's own source file through the shared named-constant lookup in
 - a constant declared exactly once as an integer literal resolves to that
   value, so a related test input equal to it (`discounted_total(10_000)`)
   observes the equality boundary;
+- the declaration counts only where the changed function reads it (#20577):
+  an item of its own module or of its body, an item of a module beside it
+  imported as `use m::NAME;`, or one of the module around it imported as
+  `use super::NAME;`. `Self::NAME` is read from the function's own `impl` or
+  from an inherent `impl` of the same type. Any other declaration of the name
+  (another module, a trait's default) leaves the boundary unresolved, because
+  the function may import a different constant of that name;
 - a test argument that names the constant itself
   (`discounted_total(DISCOUNT_THRESHOLD)`, `pricing::DISCOUNT_THRESHOLD`)
   observes the boundary by identity when the owner's file declares that

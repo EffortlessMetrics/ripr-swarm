@@ -2739,7 +2739,7 @@ fn strip_comments_and_strings(source: &str) -> String {
 }
 
 mod owner_scope;
-pub(crate) use owner_scope::owner_scoped_constant;
+pub(crate) use owner_scope::{ConstantSpelling, owner_scoped_constant};
 
 #[cfg(test)]
 mod tests;

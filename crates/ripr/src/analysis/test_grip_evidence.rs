@@ -5530,7 +5530,12 @@ fn boundary_constant_operand(
     let lookup = index.files().get(&owner_fn.file).map_or(
         super::value_resolution::NamedConstant::Undeclared,
         |facts| {
-            super::value_resolution::owner_scoped_constant(&facts.source, name, owner_fn.start_line)
+            super::value_resolution::owner_scoped_constant(
+                &facts.source,
+                name,
+                owner_fn.start_line,
+                super::value_resolution::ConstantSpelling::of(name, bound),
+            )
         },
     );
     Some(BoundaryConstantOperand {

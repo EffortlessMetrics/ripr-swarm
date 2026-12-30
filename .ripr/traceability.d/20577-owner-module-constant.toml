@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/owner_module_constant.rs::a_constant_in_another_module_lends_no_boundary_to_a_direct_operand",
+  "crates/ripr/tests/owner_module_constant.rs::a_constant_in_another_module_lends_no_boundary_through_a_local",
+  "crates/ripr/tests/owner_module_constant.rs::a_constant_in_the_owners_module_keeps_its_boundary",
+  "crates/ripr/tests/owner_module_constant.rs::an_associated_constant_is_a_known_boundary_through_self",
+]
+code = [
+  "crates/ripr/src/analysis/value_resolution/owner_scope.rs",
+]

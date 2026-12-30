@@ -137,3 +137,19 @@ fn a_constant_in_the_owners_module_keeps_its_boundary() -> Result<(), String> {
     assert_eq!(classes(declared_after, BOUNDARY_TEST)?.0, "exposed");
     Ok(())
 }
+
+/// A method's own constant is read, so its boundary is known. (An associated
+/// function gets no credit for a named boundary yet, though a literal does: #22672.)
+#[test]
+fn an_associated_constant_is_a_known_boundary_through_self() -> Result<(), String> {
+    let test = BOUNDARY_TEST.replace("k::over", "k::S::over");
+    let class = |body: &str| -> Result<String, String> {
+        let lib = format!(
+            "pub struct S;\nimpl S {{\n    const LIMIT: u32 = 10;\n    pub fn over(x: u32) -> bool {{\n        {body}\n    }}\n}}\n"
+        );
+        Ok(classes(&lib, &test)?.0)
+    };
+    assert_eq!(class("x >= Self::LIMIT")?, "weakly_exposed");
+    assert_eq!(class("x >= LIMIT")?, "infection_unknown");
+    Ok(())
+}
