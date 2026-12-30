@@ -1,0 +1,6 @@
+# The help-text refusal applies only where the file uses clap (#22540).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/agent_stub_at_disclosure.rs::a_help_text_outside_a_command_line_keeps_its_stub",
+]

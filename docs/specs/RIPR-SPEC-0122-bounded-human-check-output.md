@@ -812,7 +812,8 @@ The `no_gap_at_line` refusal offers `--nearest` only when that rerun yields a
 stub; otherwise it names the weak test or the refusal and `ripr check`.
 A line that holds only the text of a command-line help setter (clap's `help`,
 `long_help`, `about` and the like) refuses as `help_text` (#22540): the text
-appears in the printed help, not in a value worth comparing.
+appears in the printed help, not in a value worth comparing. The file's code
+has to name `clap`; the same method name on another builder keeps its stub.
 A changed constant routed through a consuming function follows the
 same rule for the consumer's seam line (#8444). Side-effect, call-deletion,
 field-construction, and static-unknown families never get the block, because
