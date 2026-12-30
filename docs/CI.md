@@ -2211,6 +2211,52 @@ census cannot produce a complete report. The operator can inspect the evidence
 and coordinate with the PR owner. The command has no GitHub write operation
 and the scheduled watchdog does not invoke it (#14705).
 
+#### Read the queue health report
+
+Run `cargo xtask merge-queue health` to see how the queue behaved over the last
+24 hours. `--hours <n>` accepts 1 to 168. It sends only GraphQL queries and REST
+`GET` requests through an authenticated `gh`, changes nothing on GitHub, and no
+workflow runs it. It writes three files under `--out` (default
+`target/ripr/reports/merge-queue`):
+
+- `queue-health.md` and `queue-health.json`: the report.
+- `queue-health-pages.json`: the answers it was built from. Pass this file to
+  `--input` to rebuild the report without GitHub. A replay keeps the saved
+  clock and can narrow the window but not widen it.
+
+How to read the numbers:
+
+- **Not established (`null`)** means the section is incomplete, and
+  `completeness.reasons` says why. It never means zero. A refused or malformed
+  read also makes the command exit nonzero after it writes the report. Reaching
+  a page or inspection limit does not. An unhealthy queue does not either.
+- **Merges** come from each pull request's merge time. A successful merge also
+  produces a removal event, so **removals without a merge** (`ejections`)
+  exclude those. The JSON lists pull requests where the two sources disagree.
+- **Manual removals** are split into the queue bot, other bots and people. The
+  event does not say why the bot removed an entry, so the report does not call
+  it a failure.
+- **Failed, then cancelled** is a group whose own checks failed before the
+  workflow cancelled the rest of it. **Superseded** is a group stopped by the
+  native queue guard, or one with no failed job that was followed by a group on
+  another base during the same stay in the queue. The guard also stops a group
+  when one ahead of it has already failed. Any other cancelled group is
+  **cause unknown**. At most 100 failed or cancelled runs are inspected, the
+  cancelled ones first; if some are left, these counts and **Failed** are null.
+  When the queue events are missing and a cancelled group needs them to be
+  sorted, only **superseded** and **cause unknown** are null.
+- **Rebuilt groups** counts the extra bases each pull request was tested on
+  during one stay, starting from the first group in the window. Leaving and
+  re-entering the queue starts a new stay. Repeated attempts of one run are
+  counted separately in the JSON.
+- **Run seconds** go from the run's start to its last update. Cancelled groups
+  never count as passing runs.
+- **Queue length** is the length when the command ran, not a history.
+
+The [health tests](../xtask/src/reports/merge_queue/health/tests.rs) cover the
+counting and refusal rules with inline answers. They do not check GitHub's live
+schema.
+
 ### Preview or post one queued conflict notice
 
 From a conflict row in `queue-conflicts.json`, copy the PR number, the observed
