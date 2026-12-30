@@ -261,7 +261,14 @@ pub(super) fn crate_path_names_type(
         if index.doctest_source(test).is_some() || !krate.is_ascii() {
             return None;
         }
-        let around = syntax.item_nesting(index, &test.file, &test.name, test.start_line)?;
+        let around = syntax.item_nesting(
+            index,
+            &test.file,
+            &test.name,
+            test.start_line,
+            Some(&test.file),
+            false,
+        )?;
         let walk = NameWalk {
             declaration,
             from: Place {
@@ -311,9 +318,22 @@ fn call_target_visibility(
     if index.doctest_source(test).is_some() {
         return None;
     }
-    let around = syntax.item_nesting(index, &test.file, &test.name, test.start_line)?;
-    let nesting =
-        syntax.item_nesting(index, &function.file, &function.name, function.start_line)?;
+    let around = syntax.item_nesting(
+        index,
+        &test.file,
+        &test.name,
+        test.start_line,
+        Some(&test.file),
+        false,
+    )?;
+    let nesting = syntax.item_nesting(
+        index,
+        &function.file,
+        &function.name,
+        function.start_line,
+        Some(&test.file),
+        false,
+    )?;
     let mut declaration = Declaration {
         kind: Kind::Function,
         name: strip_raw(&function.name).to_string(),

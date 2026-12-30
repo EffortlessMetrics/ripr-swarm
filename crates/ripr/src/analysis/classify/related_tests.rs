@@ -3675,8 +3675,20 @@ pub(super) fn own_crate_qualified_entry_path(
     if !super::call_identity::under_tests_dir(&test.file)
         || path_is_absolute_form(&test.file)
         || path_is_absolute_form(&caller.file)
-        || package_prefix(&test.file) != package_prefix(&caller.file)
     {
+        return None;
+    }
+    let test_package = package_prefix(&test.file);
+    let caller_package = package_prefix(&caller.file);
+    let library_root = super::call_identity::library_root_path(caller_package.as_deref());
+    let cross_member_qualified = test_package != caller_package
+        && caller_package.is_some()
+        && index
+            .member_crates
+            .import_names(&test.file, &library_root)
+            .len()
+            == 1;
+    if test_package != caller_package && !cross_member_qualified {
         return None;
     }
     // The entry is an item of its package's library: at the crate root,
@@ -3684,8 +3696,6 @@ pub(super) fn own_crate_qualified_entry_path(
     // from the layout with no `#[path]` remap in the package and no binary
     // sharing the module. #20001: the package may be a workspace member, so
     // the library root is that member's own `src/lib.rs`.
-    let caller_package = package_prefix(&caller.file);
-    let library_root = super::call_identity::library_root_path(caller_package.as_deref());
     let composes_under_library_root =
         super::owner_pin::target_root(&caller.file, index, &BTreeSet::new())
             .is_some_and(|root| root == library_root);
