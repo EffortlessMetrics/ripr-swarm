@@ -215,13 +215,10 @@ fn a_call_that_enters_the_guard_keeps_the_exposed_reading() -> Result<(), String
     {
         return Err(format!("an entering call keeps `exposed`: {found:?}"));
     }
-    // #20277 review control: without the `discount(-1, 1)` pin, which
-    // leaves at the first guard, no assertion names the new `Negative`
-    // variant, so the reveal stage reads `observation_unverified` and the
-    // finding reads `weakly_exposed`. That reading comes before and apart
-    // from the earlier-exit withholding (it is the same with withholding
-    // turned off), so this control pins that the repair above, not a lost
-    // pin, is what keeps `exposed` when both tests are present.
+    // #20277 review control: without the `discount(-1, 1)` pin, which leaves
+    // at the first guard, no assertion names the new `Negative` variant. The
+    // run on both versions still credits the entering call (#23021): it
+    // returned another error before the change.
     let alone = tests.replace(
         "#[test]\nfn negative() {\n    assert_eq!(discount(-1, 1), Err(PriceError::Negative));\n}\n",
         "",
@@ -233,10 +230,10 @@ fn a_call_that_enters_the_guard_keeps_the_exposed_reading() -> Result<(), String
     if found.is_empty()
         || found
             .iter()
-            .any(|(class, named)| *named || *class != ExposureClass::WeaklyExposed)
+            .any(|(class, named)| *named || *class != ExposureClass::Exposed)
     {
         return Err(format!(
-            "the entering call alone reads `weakly_exposed`: {found:?}"
+            "the entering call alone reads `exposed`: {found:?}"
         ));
     }
     Ok(())
