@@ -7021,7 +7021,8 @@ suite('Extension Smoke', () => {
   });
 
   test('a rooted test-runner verify command is accepted only as the server writes it', () => {
-    const root = process.platform === 'win32' ? 'C:/work/repo' : '/work/repo';
+    const drive = process.platform === 'win32' ? 'C:' : '';
+    const root = `${drive}/work/repo`;
     const spaced = `${root} & co`;
     const wrap = (dir: string, inner: string) => `(cd -P -- ${dir} && ${inner})`;
     const accepts = (command: string) => rootedTestRunnerVerifyCommandIsSafe(command, [root, spaced]);
@@ -7084,7 +7085,8 @@ suite('Extension Smoke', () => {
 
     // The server's console double-quoted tail on Windows (#9659), only when
     // the caller says the server quotes for Windows.
-    const consoleRoot = 'C:/work/my repo';
+    const drive = 'C:';
+    const consoleRoot = `${drive}/work/my repo`;
     const consoleTail = `"${consoleRoot}/${artifact}"`;
     assert.ok(redirectTargetIsRiprArtifact(consoleTail, consoleRoot, true));
     assert.ok(!redirectTargetIsRiprArtifact(consoleTail, consoleRoot));
