@@ -1081,6 +1081,7 @@ fn build_behavior_item(
             self_returned_fields: &[],
             fields_apart: None,
             unread_store: false,
+            owner_source: Some(ctx.owner_source),
         },
     );
     // The same credited test the finding classifier sees, so a live reader

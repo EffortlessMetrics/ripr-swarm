@@ -1457,6 +1457,7 @@ fn classify_change_for_owner_inner<'a>(
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
             unread_store: unread_store.is_some(),
+            owner_source,
         },
         SinkAlignmentChange {
             line_text,
@@ -3972,6 +3973,7 @@ fn classify_change_for_owner_inner<'a>(
                 self_returned_fields,
                 fields_apart: fields_apart.as_ref(),
                 unread_store: unread_store.is_some(),
+                owner_source,
             },
             SinkAlignmentChange {
                 line_text,
@@ -5085,6 +5087,7 @@ fn classify_change_for_owner_inner<'a>(
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
             unread_store: unread_store.is_some(),
+            owner_source,
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,
