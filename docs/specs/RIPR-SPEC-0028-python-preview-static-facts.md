@@ -2099,6 +2099,27 @@ line: the body lines carry its behavior. A header with a default value, a
 changed header, a one-line `def f(x): return x`, and a multi-line header keep
 their probe.
 
+A changed default value on a one-line method header (`def dump(self, n=1):`
+to `n=2`) reads no `exposed` when every strong related test calls the method
+through a receiver (`Box().dump(7)`, `b.dump(n=7)`, `Box.dump(7)` on a
+`@staticmethod` or `@classmethod`) and binds the parameter in each call,
+counting `self` or `cls` as filled by the receiver (#21821). The rule that a
+free function already follows then applies. A constructor or other dunder, a
+decorator other than those two, a multi-line header, an instance method called
+through its class or a class receiver (`Box.dump(b, 7)`, `Sub.dump(b)`,
+`type(b).dump(b)`), a bare call of the name, and an unpacked argument keep the
+earlier reading. So does a default the tests can reach another way: the name
+in a test body other than as a read call (`g = b.dump`, `getattr(b, "dump")`,
+`Box.dump.__defaults__`), the name in a related test file outside its test
+functions (a fixture, `setUp`, a helper, a subclass), and a use of the name in
+the owner's own file at module scope, inside the method, or inside a function
+whose name a test spells (`def save(self): return self.dump()` with
+`b.save()` in a test), or inside a dunder Python runs without its name
+(`__str__`, `__eq__`). Any other workspace file that spells the name, except
+as a method call (`.dump(`) in a test file, keeps the earlier reading too
+(`def main(): return Box().dump()` in another module, `f = b.dump` in another
+test file).
+
 In a diff, a fully added wrapped statement or compound header can produce
 one finding (#21522). Its lexical boundary includes nested brackets and
 explicit joins and stops before the suite. All physical lines must be new.
