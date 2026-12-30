@@ -1982,10 +1982,20 @@ fn find_related_tests_with_candidates<'a>(
                 })
             })
         });
+        // #21526: rival bare `Other.record()` must not refuse the test before
+        // a same-body field, index, helper or unresolved receiver is judged.
+        let exempt_rival_call_identity_refusal = owner_fn.is_some_and(|owner| {
+            requires_inherent_receiver_identity(owner)
+                && inherent_bare_calls_established_on_rival_type(index, owner, test)
+                && (!inherent_calls_established_on_rival_type(index, owner, test)
+                    || inherent_non_bare_call_establishes_owner(test, owner, owner_name, index)
+                    || test_body_spells_inherent_owner_method(test, owner_name, owner))
+        });
 
         if calls_owner
             && !equality_asserts_owner
             && !calls_helper_entry
+            && !exempt_rival_call_identity_refusal
             && call_identity.as_ref().is_some_and(|identity| {
                 identity.resolve_test(test, index) == super::CallTarget::Other
             })
@@ -2378,8 +2388,7 @@ fn find_related_tests_with_candidates<'a>(
                     ) == RelationReason::WeakTokenSubstring
                     && inherent_bare_calls_established_on_rival_type(index, owner, test)
             });
-        let helper_chain_reaches = (!calls_owner || suppress_inherent_name_only_rival)
-            && !assertions_reference_owner
+        let helper_owner_reach_signals = !assertions_reference_owner
             && (calls_helper_entry
                 || calls_method_entry
                 || calls_trait_method_entry
@@ -2389,6 +2398,8 @@ fn find_related_tests_with_candidates<'a>(
                 || calls_module_helper_entry
                 || hands_owner_path_to_helper
                 || reaches_owner_through_blanket_impl);
+        let helper_chain_reaches =
+            (!calls_owner || suppress_inherent_name_only_rival) && helper_owner_reach_signals;
 
         if !calls_owner
             && !equality_asserts_owner
@@ -2462,8 +2473,14 @@ fn find_related_tests_with_candidates<'a>(
                             .any(|at| !method_call_uses_bare_name_receiver(&test.body, at)))
                 }) {
                     Some(RelationReason::DirectOwnerCall)
-                } else {
+                } else if owner_fn.is_some_and(|owner| {
+                    inherent_calls_established_on_rival_type(index, owner, test)
+                        && !test_body_spells_inherent_owner_method(test, owner_name, owner)
+                        && !helper_owner_reach_signals
+                }) {
                     None
+                } else {
+                    Some(by_name)
                 }
             } else {
                 Some(
@@ -8459,6 +8476,20 @@ pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
 
 /// Whether the method call at `method_at` uses a bare local name as its
 /// receiver (`o.record()`), not a field path (`w.m.record()`).
+/// Whether the test body spells the owner's inherent method (`M::record`), not
+/// only a rival receiver call site (#21526).
+fn test_body_spells_inherent_owner_method(
+    test: &TestSummary,
+    owner_name: &str,
+    owner: &FunctionSummary,
+) -> bool {
+    let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
+        return false;
+    };
+    let qualified = format!("{}::{}", self_ty, owner_name);
+    is_qualified_owner_call(&test.body, &qualified)
+}
+
 /// At least one non-bare receiver call of `owner_name` in `test` resolves to
 /// the owner's inherent `impl` type (#21526).
 fn inherent_non_bare_call_establishes_owner(
@@ -8497,6 +8528,45 @@ fn method_call_uses_bare_name_receiver(body: &str, method_at: usize) -> bool {
     let ident_start = dot.saturating_sub(recv_ident.len());
     let prefix = body.get(..ident_start).map(|s| s.trim_end()).unwrap_or("");
     !prefix.ends_with('.')
+}
+
+/// Whether every inherent call of `owner`'s method in `test` is established on
+/// another indexed type with the same method name, not on the owner (#21526).
+/// Unresolved receivers (`v[0].record`, a `Mutex` guard) return false.
+pub(in crate::analysis) fn inherent_calls_established_on_rival_type(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
+        return false;
+    };
+    let rivals = index
+        .functions()
+        .iter()
+        .filter(|other| {
+            other.id != owner.id
+                && other.name == owner.name
+                && other.item.has_self_param
+                && matches!(&other.impl_context, FunctionImplContext::Impl { self_type } if self_type != self_ty)
+        })
+        .map(|other| match &other.impl_context {
+            FunctionImplContext::Impl { self_type } => self_type.as_str(),
+            _ => "",
+        })
+        .filter(|self_type| !self_type.is_empty())
+        .collect::<BTreeSet<_>>();
+    let body = &test.body;
+    let mut sites = method_call_sites(body, &owner.name).peekable();
+    if sites.peek().is_none() || rivals.is_empty() {
+        return false;
+    }
+    sites.all(|at| {
+        !call_site_resolves_to_type(body, at, &owner.name, self_ty, None, body, body, true)
+            && rivals.iter().any(|rival| {
+                call_site_resolves_to_type(body, at, &owner.name, rival, None, body, body, true)
+            })
+    })
 }
 
 /// Every bare-named inherent call of `owner`'s method in `test` is established

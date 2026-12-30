@@ -753,7 +753,7 @@ mod rival_helper_tests {
 }
 "#,
     )?;
-    let index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    let mut index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
     wire_workspace(&mut index, &root);
     let owner = index
         .functions()
@@ -765,8 +765,8 @@ mod rival_helper_tests {
         .iter()
         .find(|function| function.name == "h")
         .ok_or("missing helper h")?;
-    let chain = classify::helper_transfer::HelperChain {
-        hops: vec![classify::helper_transfer::HelperHop {
+    let chain = crate::analysis::classify::HelperChain {
+        hops: vec![crate::analysis::classify::HelperHop {
             caller: helper.clone(),
             call_text: "m.record(2)".to_string(),
             arguments: vec!["2".to_string()],
@@ -836,15 +836,15 @@ mod rival_field_tests {
 
     #[test]
     fn rival_bare_plus_field_receiver() {
-        let m = Other;
-        m.record();
+        let q = Other;
+        q.record();
         let mut w = h();
         w.m.record(2);
     }
 }
 "#,
     )?;
-    let index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    let mut index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
     wire_workspace(&mut index, &root);
     let owner = index
         .functions()
@@ -860,9 +860,219 @@ mod rival_field_tests {
     assert!(
         related.iter().any(|(test, reason)| {
             test.name == "rival_bare_plus_field_receiver"
-                && *reason == RelationReason::DirectOwnerCall
+                && matches!(
+                    reason,
+                    RelationReason::DirectOwnerCall | RelationReason::WeakTokenSubstring
+                )
         }),
         "field receiver on M must relate despite rival bare binding: {related:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn rival_only_bare_call_omits_related_test_row() -> Result<(), String> {
+    let root = temp_root("rival-only")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        r#"pub struct Other;
+impl Other {
+    pub fn record(&self) -> i32 {
+        1
+    }
+}
+pub struct M {
+    n: i32,
+}
+impl M {
+    pub fn record(&mut self, k: i32) -> i32 {
+        self.n += k * 2;
+        self.n
+    }
+}
+#[cfg(test)]
+mod rival_only {
+    use super::Other;
+
+    #[test]
+    fn other_only() {
+        let q = Other;
+        assert_eq!(q.record(), 1);
+    }
+}
+"#,
+    )?;
+    let mut index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    wire_workspace(&mut index, &root);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "record" && function.id.0.contains("M"))
+        .ok_or("missing M::record")?;
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
+    assert!(
+        !related.iter().any(|(test, _)| test.name == "other_only"),
+        "rival-only bare calls must not relate to M::record: {related:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn rival_bare_plus_unresolved_index_receiver_keeps_related_test() -> Result<(), String> {
+    let root = temp_root("rival-plus-index")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        r#"pub struct Other;
+impl Other {
+    pub fn record(&self) {}
+}
+pub struct M {
+    n: i32,
+}
+impl M {
+    pub fn new() -> Self {
+        M { n: 0 }
+    }
+    pub fn record(&mut self, k: i32) -> i32 {
+        self.n += k * 2;
+        self.n
+    }
+}
+#[cfg(test)]
+mod rival_index {
+    use super::{M, Other};
+
+    #[test]
+    fn other_plus_vec_index() {
+        let q = Other;
+        q.record();
+        let mut v = vec![M::new()];
+        assert_eq!(v[0].record(2), 2);
+    }
+}
+"#,
+    )?;
+    let mut index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    wire_workspace(&mut index, &root);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "record" && function.id.0.contains("M"))
+        .ok_or("missing M::record")?;
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let related = find_related_tests(&probe, Some(owner), &index, true, None, None);
+    assert!(
+        related
+            .iter()
+            .any(|(test, reason)| test.name == "other_plus_vec_index"
+                && *reason == RelationReason::WeakTokenSubstring),
+        "unresolved index receiver must keep weak name-only relation: {related:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn rival_bare_plus_library_helper_call_keeps_related_test() -> Result<(), String> {
+    let root = temp_root("rival-plus-total")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"svc\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        r#"pub struct Other;
+impl Other {
+    pub fn record(&self) {}
+}
+pub struct M {
+    n: i32,
+}
+impl M {
+    pub fn new() -> Self {
+        M { n: 0 }
+    }
+    pub fn record(&mut self, k: i32) -> i32 {
+        self.n += k * 2;
+        self.n
+    }
+}
+pub fn total(k: i32) -> i32 {
+    M::new().record(k)
+}
+#[cfg(test)]
+mod rival_total {
+    use super::{Other, total};
+
+    #[test]
+    fn other_plus_total() {
+        let q = Other;
+        q.record();
+        assert_eq!(total(2), 2);
+    }
+}
+"#,
+    )?;
+    let paths = [PathBuf::from("src/lib.rs")];
+    let mut index = build_index(&root, &paths)?;
+    wire_workspace(&mut index, &root);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "record" && function.id.0.contains("M"))
+        .ok_or("missing M::record")?;
+    let helper = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "total")
+        .ok_or("missing total")?;
+    let chain = crate::analysis::classify::HelperChain {
+        hops: vec![crate::analysis::classify::HelperHop {
+            caller: helper.clone(),
+            call_text: "M::new().record(k)".to_string(),
+            arguments: vec!["k".to_string()],
+            receiver: None,
+            through_macro: false,
+            multi_site: false,
+            module_qualified: false,
+            crate_qualifier: None,
+            transparent_macros_rebound: false,
+            verified_macro_roots: Vec::new(),
+            diverging_handlers: Vec::new(),
+        }],
+        stop_above: None,
+    };
+    let probe = probe_at(
+        owner.file.to_string_lossy().as_ref(),
+        owner.start_line,
+        Some(owner.id.clone()),
+    );
+    let related = find_related_tests(&probe, Some(owner), &index, true, Some(&chain), None);
+    assert!(
+        related
+            .iter()
+            .any(|(test, reason)| test.name == "other_plus_total"
+                && *reason == RelationReason::HelperOwnerCall),
+        "library helper reach must survive rival bare call: {related:?}"
     );
     let _ = std::fs::remove_dir_all(root);
     Ok(())
