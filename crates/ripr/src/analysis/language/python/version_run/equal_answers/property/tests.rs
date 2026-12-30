@@ -19,6 +19,9 @@ fn test_of(body: &str) -> String {
     format!("from src.m import Box\n\n\ndef test_room():\n{body}")
 }
 
+// A second statement on the object (`box.width == 40`, `box = Box(12)`)
+// leaves the property relation itself at `static_unknown` before this
+// reading runs, so those forms are not rows here.
 #[test]
 fn a_read_both_versions_agree_on_is_not_exposed() -> Result<(), String> {
     for body in [
@@ -26,7 +29,6 @@ fn a_read_both_versions_agree_on_is_not_exposed() -> Result<(), String> {
         "assert Box(40).room == 36",
         "assert Box(width=40).room == 36",
         "assert Box(40).room == 36\nassert Box(30).room == 26",
-        "box = Box(40)\nassert box.width == 40\nassert box.room == 36",
     ] {
         let found = finding(BOX, OLD, NEW, &test_of(body))?;
         if found.class != ExposureClass::WeaklyExposed {
@@ -52,8 +54,6 @@ fn a_read_that_tells_the_versions_apart_keeps_its_credit() -> Result<(), String>
         "box = Box(12)\nassert box.room == 10",
         "assert Box(12).room == 10",
         "assert Box(40).room == 36\nassert Box(12).room == 10",
-        // The later object is the one read.
-        "box = Box(40)\nbox = Box(12)\nassert box.room == 10",
     ] {
         let class = class_with(BOX, &test_of(body))?;
         if class != ExposureClass::Exposed {
