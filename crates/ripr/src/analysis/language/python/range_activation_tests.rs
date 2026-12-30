@@ -214,11 +214,11 @@ fn a_loop_that_only_moved_out_leaves_the_edited_line_its_credit() -> Result<(), 
     Ok(())
 }
 
-/// A function the diff adds has no old result a sibling edit could cancel, so
-/// a gap in it is as good as credit (#21869). The header keeps its own limit.
+/// A function the diff adds keeps the credit of a strong test. A gap in it
+/// stays undecided, with a reason that is true for new code (#21869).
 #[test]
-fn a_loop_in_an_added_function_limits_only_its_header() -> Result<(), String> {
-    use ExposureClass::{Exposed, NoStaticPath, StaticUnknown, WeaklyExposed};
+fn a_loop_in_an_added_function_leaves_credit_and_no_gap() -> Result<(), String> {
+    use ExposureClass::{Exposed, StaticUnknown};
     let total = "def total(items):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc\n";
     let exact =
         "from src.subject import total\n\ndef test_total():\n    assert total([1, 2]) == 3\n";
@@ -248,21 +248,21 @@ fn a_loop_in_an_added_function_limits_only_its_header() -> Result<(), String> {
             total,
             weak,
             added(total),
-            vec![(2, WeaklyExposed), (4, WeaklyExposed), (5, WeaklyExposed)],
+            vec![(2, StaticUnknown), (4, StaticUnknown), (5, StaticUnknown)],
         ),
         (
             "weak test, new function in an old file",
             kept.as_str(),
             weak,
             beside,
-            vec![(3, WeaklyExposed), (5, WeaklyExposed), (6, WeaklyExposed)],
+            vec![(3, StaticUnknown), (5, StaticUnknown), (6, StaticUnknown)],
         ),
         (
             "no test at all",
             total,
             "def test_other():\n    assert 1 + 1 == 2\n",
             added(total),
-            vec![(2, NoStaticPath), (4, NoStaticPath), (5, NoStaticPath)],
+            vec![(2, StaticUnknown), (4, StaticUnknown), (5, StaticUnknown)],
         ),
         // The body never runs here, and a wrapped header hides that.
         (
@@ -270,17 +270,15 @@ fn a_loop_in_an_added_function_limits_only_its_header() -> Result<(), String> {
             wrapped,
             "from src.subject import total\n\ndef test_total():\n    assert total([]) == 0\n",
             added(wrapped),
-            (2..=7)
-                .filter(|line| *line != 3)
-                .map(|line| (line, StaticUnknown))
-                .collect(),
+            vec![(2, StaticUnknown), (6, StaticUnknown), (7, StaticUnknown)],
         ),
+        // The body lines only lost their indentation, so they have no finding.
         (
             "an old definition in an `if` block",
             total,
             weak,
             was_nested.to_string(),
-            vec![(2, StaticUnknown), (4, StaticUnknown), (5, StaticUnknown)],
+            vec![(2, StaticUnknown)],
         ),
     ];
     for (name, source, test, patch, mut wanted) in rows {
@@ -311,7 +309,7 @@ fn a_loop_in_an_added_function_limits_only_its_header() -> Result<(), String> {
             .map(|finding| finding.missing.join(" "))
             .unwrap_or_default();
         assert_eq!(
-            reason.contains("newly added code") || reason.contains("this new function"),
+            reason.contains("this new function"),
             name != "an old definition in an `if` block",
             "{name}: {reason}"
         );
@@ -384,7 +382,7 @@ fn a_method_of_a_nested_class_is_not_taken_for_new() -> Result<(), String> {
         assert!(
             findings
                 .iter()
-                .all(|finding| !finding.missing.join(" ").contains("newly added")),
+                .all(|finding| !finding.missing.join(" ").contains("this new function")),
             "{head}: {findings:?}"
         );
     }
@@ -417,7 +415,7 @@ fn a_class_inside_a_function_is_not_taken_for_new() -> Result<(), String> {
         for finding in &findings {
             assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
             assert!(
-                !finding.missing.join(" ").contains("newly added"),
+                !finding.missing.join(" ").contains("this new function"),
                 "{finding:?}"
             );
         }

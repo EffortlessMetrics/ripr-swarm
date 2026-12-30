@@ -474,6 +474,13 @@ pub(super) fn loop_context_limit(
             missing: "Static limit `unsupported_syntax`: a loop header in this new function spans several lines. The preview adapter does not read whether a test enters such a loop, so it cannot tell whether a test would notice a wrong line here.".to_string(),
         });
     }
+    if loop_edit == LoopEdit::NewOwner {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: "static_limit unsupported_syntax: line of a newly added function with a loop".to_string(),
+            missing: "Static limit `unsupported_syntax`: this new function contains a loop. The preview adapter does not work out which items the loop visits, so it cannot tell whether a test would notice a wrong line here.".to_string(),
+        });
+    }
     if matches!(loop_edit, LoopEdit::AddedOrMoved | LoopEdit::Replaced) {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::UnsupportedSyntax,
@@ -496,13 +503,6 @@ pub(super) fn loop_context_limit(
     {
         return None;
     }
-    if loop_edit == LoopEdit::NewOwner {
-        return Some(PythonStaticLimit {
-            kind: StaticLimitKind::UnsupportedSyntax,
-            evidence: "static_limit unsupported_syntax: loop header in newly added code".to_string(),
-            missing: "Static limit `unsupported_syntax`: this loop header is in newly added code. The preview adapter does not work out which items the loop visits, so it cannot tell whether a test would notice a wrong header. The other new lines are read as usual.".to_string(),
-        });
-    }
     Some(PythonStaticLimit {
         kind: StaticLimitKind::UnsupportedSyntax,
         evidence: "static_limit unsupported_syntax: changed loop header lacks a supported isolated range replacement".to_string(),
@@ -516,8 +516,9 @@ pub(super) enum LoopEdit {
     /// No changed header shares the owner with other changed lines.
     #[default]
     None,
-    /// The diff adds the whole owner. It has no old result that a sibling
-    /// edit could cancel, so only the header lines keep a limit (#21869).
+    /// The diff adds the whole owner, so there is no old iteration to name
+    /// (#21869). Strong oracle credit stands. A claimed gap does not: on real
+    /// commits, breaking such a line made the tests fail for 72 of 79 gaps.
     NewOwner,
     /// The diff adds the whole owner and a loop header in it spans several
     /// lines. The guard walk does not read such a header, so a test that

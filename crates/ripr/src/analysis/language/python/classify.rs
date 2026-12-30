@@ -616,9 +616,13 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
     mut value_origins: Option<&mut crate::value_origins::ValueOrigins>,
     mut related: Option<&mut RelatedCandidateMemo<'a>>,
 ) -> Option<Finding> {
-    // Beside an added or moved loop, a strong oracle still observes the line,
+    // Beside an added or moved loop, or in a new function with one, a strong oracle still observes the line,
     // but the changed iteration leaves a gap undecided (#21212).
-    if no_behavior.loop_edit == super::range_activation::LoopEdit::AddedOrMoved {
+    if matches!(
+        no_behavior.loop_edit,
+        super::range_activation::LoopEdit::AddedOrMoved
+            | super::range_activation::LoopEdit::NewOwner
+    ) {
         let mut recorded = crate::value_origins::ValueOrigins::default();
         let ordinary = classify_change_for_owner_with_value_origins(
             site.clone(),
