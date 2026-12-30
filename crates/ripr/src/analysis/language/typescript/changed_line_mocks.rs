@@ -67,6 +67,7 @@ fn read_file(file: &Path, source: &str, carriers: &[String]) -> Option<Reader> {
         tree.visit_program(&parsed.program);
         Some(Reader::new(tree, &carriers))
     })
+    .ok()
     .flatten()
 }
 
@@ -440,14 +441,15 @@ impl Reader {
     /// passed to a call hands over no value until its own statements run.
     fn hands_over_carried(&self, span: Span) -> bool {
         self.within(span).any(|node| {
-            match &node.shape {
+            let carried = match &node.shape {
                 Shape::Name(name) => self.carried.contains(name),
                 Shape::Loader => true,
                 _ => false,
-            }
-            &&!self
-                .ancestors(node)
-                .any(|above| holds(span, above.span) && matches!(above.shape, Shape::Function(..)))
+            };
+            carried
+                && !self.ancestors(node).any(|above| {
+                    holds(span, above.span) && matches!(above.shape, Shape::Function(..))
+                })
         })
     }
 
