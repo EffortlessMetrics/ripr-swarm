@@ -190,6 +190,11 @@ fn source_subject_keeps_whitespace_paths_and_stales_only_the_changed_identity() 
         stamp["files"][2]["digest"].as_str(),
         source_file_digest(&root, plain)?.as_deref()
     );
+    #[cfg(unix)]
+    {
+        let made = std::os::unix::fs::symlink("/etc/passwd", root.join("outside.py"));
+        assert!(made.is_ok() && source_file_digest(&root, "outside.py").is_err());
+    }
     assert_eq!(
         check_source_subject(&root, Some(&stamp), &paths),
         SourceSubjectCheck::Current

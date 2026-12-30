@@ -24,6 +24,7 @@
 //! - the test calls the helper's name as a bare direct call that no local
 //!   binding or import shadows.
 
+use crate::analysis::facts::CallFact;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
     AstNode,
@@ -49,6 +50,35 @@ pub(super) fn test_calls_module_helper(
                 &helper.name,
             )
             && !helper_transfer::test_call_is_shadowed_for_entry(index, test, helper, call.line)
+    })
+}
+
+/// The test's bare direct calls of the helper's name (#5334).
+pub(super) fn direct_calls<'t>(
+    test: &'t TestSummary,
+    helper: &'t FunctionSummary,
+) -> impl Iterator<Item = &'t CallFact> {
+    use crate::analysis::classify::helper_transfer;
+    test.calls.iter().filter(|call| {
+        call.name == helper.name
+            && (test.start_line..=test.end_line).contains(&call.line)
+            && helper_transfer::is_direct_call_site(
+                &crate::analysis::language::mask_rust_comments_and_strings(&call.text),
+                &helper.name,
+            )
+    })
+}
+
+/// Every file-level link between a test and a helper of its sibling module:
+/// all of [`test_calls_module_helper`] except the reading of the calls and of
+/// local bindings, which the caller still owes (#5334).
+pub(super) fn module_helper_is_in_scope(
+    test: &TestSummary,
+    helper: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    module_function_is_bound(test, helper, index, &|source, module| {
+        the_glob_binds(source, module, &test.name, &helper.name)
     })
 }
 
