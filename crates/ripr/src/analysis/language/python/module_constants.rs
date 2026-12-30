@@ -2639,7 +2639,7 @@ pub(super) fn visit_statements<F: FnMut(&Stmt)>(statements: &[Stmt], out: &mut F
 }
 
 /// Returning false visits a scope's definition without entering its suite.
-fn visit_statements_while<F: FnMut(&Stmt) -> bool>(statements: &[Stmt], out: &mut F) {
+pub(super) fn visit_statements_while<F: FnMut(&Stmt) -> bool>(statements: &[Stmt], out: &mut F) {
     for stmt in statements {
         if !out(stmt) {
             continue;

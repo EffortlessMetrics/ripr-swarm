@@ -262,7 +262,8 @@ fn dispatch_with_fallbacks(body: &[Stmt], name: &str, receiver: &str, slots: &[N
 fn name_slots(body: &[Stmt], receiver: &str, parameter_names: &[&str]) -> Vec<NameSlot> {
     use rustpython_parser::ast::Ranged;
     let mut slots = Vec::new();
-    super::module_constants::visit_statements(body, &mut |stmt| {
+    // A nested function or class binds its own names: not this scope's.
+    super::module_constants::visit_statements_while(body, &mut |stmt| {
         if let Stmt::Assign(assign) = stmt
             && let [Expr::Name(target)] = assign.targets.as_slice()
             && let Some(pattern) = dispatch_pattern(&assign.value)
@@ -273,15 +274,46 @@ fn name_slots(body: &[Stmt], receiver: &str, parameter_names: &[&str]) -> Vec<Na
                 usize::from(assign.value.range().end()),
             ));
         }
+        !matches!(
+            stmt,
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+        )
     });
     let walrus_targets = walrus_targets(body);
+    let comprehension_targets = comprehension_targets(body);
     slots.retain(|(name, _, _)| {
         name != receiver
             && !parameter_names.contains(&name.as_str())
             && !walrus_targets.contains(name)
+            && !comprehension_targets.contains(name)
             && super::module_constants::scope_binds_once(body, name)
     });
     slots
+}
+
+/// Every name a comprehension anywhere in `body` binds as a target: inside
+/// that comprehension the name is the target, not the method's local.
+fn comprehension_targets(body: &[Stmt]) -> Vec<String> {
+    let mut targets = Vec::new();
+    super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
+        super::module_constants::walk_expr(expr, &mut |inner| {
+            let generators = match inner {
+                Expr::ListComp(comp) => &comp.generators,
+                Expr::SetComp(comp) => &comp.generators,
+                Expr::DictComp(comp) => &comp.generators,
+                Expr::GeneratorExp(comp) => &comp.generators,
+                _ => return,
+            };
+            for generator in generators {
+                super::module_constants::walk_expr(&generator.target, &mut |target| {
+                    if let Expr::Name(name) = target {
+                        targets.push(name.id.to_string());
+                    }
+                });
+            }
+        });
+    });
+    targets
 }
 
 /// Every name a walrus binds anywhere in `body`. `scope_binds_once` counts a
@@ -559,18 +591,35 @@ fn push_alias(
 ) {
     use rustpython_parser::ast::Ranged;
     let bound_at = usize::from(value.range().end());
-    // `getattr(self, .., None) or self.generic`: either operand may be bound.
-    let operands: Vec<&Expr> = match value {
-        Expr::BoolOp(boolop) if matches!(boolop.op, ast::BoolOp::Or) => {
-            boolop.values.iter().collect()
-        }
-        _ => vec![value],
+    let read = |operand: &Expr| {
+        getattr_dispatch(operand, receiver, slots)
+            .or_else(|| receiver_attribute_name(operand, receiver).map(Callee::Method))
     };
-    for operand in operands {
-        let bound = getattr_dispatch(operand, receiver, slots)
-            .or_else(|| receiver_attribute_name(operand, receiver).map(Callee::Method));
-        aliases.extend(bound.map(|callee| (name.to_string(), callee, bound_at)));
+    let Expr::BoolOp(boolop) = value else {
+        aliases.extend(read(value).map(|callee| (name.to_string(), callee, bound_at)));
+        return;
+    };
+    if !matches!(boolop.op, ast::BoolOp::Or) {
+        return;
     }
+    // `getattr(self, .., None) or self.generic`: Python evaluates the operands
+    // in order and stops at the first truthy one. A bound method is truthy and
+    // a lookup with no default returns a method or raises, so nothing written
+    // after either is ever bound; an operand this cannot read may be truthy
+    // too, so one anywhere leaves the whole value unread.
+    let mut bound = Vec::new();
+    for operand in &boolop.values {
+        let Some(callee) = read(operand) else {
+            return;
+        };
+        let is_last = matches!(callee, Callee::Method(_))
+            || matches!(operand, Expr::Call(call) if call.args.len() < 3);
+        bound.push((name.to_string(), callee, bound_at));
+        if is_last {
+            break;
+        }
+    }
+    aliases.extend(bound);
 }
 
 /// The aliases a comprehension's element can still see: a comprehension

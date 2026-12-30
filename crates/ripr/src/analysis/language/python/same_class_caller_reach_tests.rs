@@ -996,6 +996,22 @@ fn given_name_local_or_fallback_outside_the_read_shapes_then_unrelated() -> Resu
         "        try:\n            led = getattr(self, '_led_' + text)\n        except AttributeError:\n            led = self.generic\n        finally:\n            led = str.upper\n        return led(text)\n",
         // The `or` operand is never called.
         "        led = getattr(self, '_led_' + text, None) or self.generic\n        return led\n",
+        "        led = self.generic or getattr(self, '_led_' + text)\n        return led(text)\n",
+        "        led = str.upper or getattr(self, '_led_' + text, None)\n        return led(text)\n",
+        "        led = getattr(self, 'gen' + text) or getattr(self, '_led_' + text)\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None) and self.generic\n        return led(text)\n",
+        // The one-slot name belongs to a nested scope or a comprehension target
+        // shadows the local.
+        "        def label():\n            name = '_led_' + text\n            return name\n        name = 'generic'\n        return getattr(self, name)(text)\n",
+        "        class Meta:\n            name = '_led_' + text\n        name = 'generic'\n        return getattr(self, name)(text)\n",
+        "        name = '_led_' + text\n        return [getattr(self, name)(text) for name in ('generic',)][0]\n",
+        // Two lookups bind the local, or the fallback is not at the top level.
+        "        led = getattr(self, '_led_' + text, None)\n        led = getattr(self, 'gen' + text, None)\n        if led is None:\n            led = self.generic\n        return led(text)\n",
+        "        try:\n            led = getattr(self, 'gen' + text)\n            led = getattr(self, '_led_' + text)\n        except AttributeError:\n            led = self.generic\n        return led(text)\n",
+        "        led = getattr(self, 'gen' + text, None)\n        try:\n            led = getattr(self, '_led_' + text)\n        except AttributeError:\n            led = self.generic\n        return led(text)\n",
+        "        if led is None:\n            led = self.generic\n        led = getattr(self, '_led_' + text, None)\n        return led(text)\n",
+        // A `match` may bind the local: its bindings are not counted.
+        "        led = getattr(self, '_led_' + text, None)\n        if led is None:\n            led = self.generic\n        match text:\n            case led:\n                pass\n        return led(text)\n",
         // One literal character is still too little.
         "        return getattr(self, '_l' + text)(text)\n",
     ] {

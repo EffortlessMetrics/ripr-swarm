@@ -299,7 +299,8 @@ every method of its class that the name can spell. All of these hold:
   suffix together (`do_`, `on_`; #21643). `<name>` may also be a local the
   method binds exactly once, by a plain assignment written above the lookup,
   to such an expression (`name = "visit_" + kind`); a parameter, a walrus
-  target, or a name bound a second time anywhere in the method is not read;
+  target, a comprehension target, a name bound a second time anywhere in the
+  method, or an assignment inside a nested function or class is not read;
 - the result is called, directly or through a local of the method body; a
   lookup that only tests for the method, returns it or passes it on is no edge.
   The local is the one binding of its name in the method, with three written
@@ -307,8 +308,11 @@ every method of its class that the name can spell. All of these hold:
   lookup at the top level of the method followed by `if led is None:` or
   `if not led:` whose body assigns `led = self.method`; the lookup as a
   statement of a top-level `try` whose handlers assign `led = self.method`;
-  and `led = getattr(self, .., None) or self.method`. Any other binding of
-  the local, anywhere in the method, keeps the lookup unread;
+  and `led = getattr(self, .., None) or self.method`, read in written order
+  up to the first operand that always binds (a bound method, or a lookup
+  with no default), and not at all when another kind of operand is present.
+  Any other binding of the local, anywhere in the method, keeps the lookup
+  unread;
 - `getattr` is the builtin: the module does not bind or assign the name and
   writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
   of the module-binding reading), and the method has no parameter or local of
