@@ -123,6 +123,9 @@ mod test_file_type;
 pub(in crate::analysis) use loaded_test_file::loaded_test_helper_call_resolves;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
 pub(in crate::analysis) use test_file_type::qualified_calls_bind_test_file_type;
+pub(in crate::analysis::classify) use test_file_type::{
+    test_names_type_beside, type_declared_beside,
+};
 
 /// `(bare name, enum name, test file)`.
 type EnumVariantValueKey = (String, String, std::path::PathBuf, String);

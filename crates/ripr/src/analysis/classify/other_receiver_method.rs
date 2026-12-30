@@ -19,6 +19,9 @@
 //! #20159 adds one more receiver: a number the test wrote (`5u32`, or a local
 //! bound once to a number literal) whose primitive defines the method itself,
 //! in an assertion made only of such numbers.
+//!
+//! [`same_named_type`] adds a value of another file's type that has the
+//! same name as the owner's.
 
 use super::super::rust_index::{RustIndex, TestSummary};
 use super::helper_transfer::{impl_self_type, receiver_expression};
@@ -28,6 +31,8 @@ use ra_ap_syntax::{
     AstNode,
     ast::{self, HasAttrs, HasName},
 };
+
+mod same_named_type;
 
 /// Whether `assertion_text` reads only other types' same-named methods.
 /// `reaches_owner` answers whether a function name has a name path to the
@@ -56,6 +61,16 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         return false;
     };
     if assertion_calls_bind_other_type(index, test, owner, &owner_type, assertion, reaches_owner) {
+        return true;
+    }
+    if same_named_type::assertion_reads_it(
+        index,
+        test,
+        owner,
+        &owner_type,
+        assertion,
+        reaches_owner,
+    ) {
         return true;
     }
     let masked = mask_comments_and_strings(assertion_text);
