@@ -1545,8 +1545,8 @@ fn related_test_paths(
 }
 
 /// Record, for each item, the first file an evidence read holds no digest to
-/// compare with (#20432): the item file, the fix-site file and, for an item
-/// outside Rust, its related test files. A committed refresh drops the digest
+/// compare with (#20432): the item file, the fix-site file and the files of
+/// the related tests it lists (#21582). A committed refresh drops the digest
 /// of a file that differs on disk, and a Rust item of a snapshot with no card
 /// producers has none. A proposed new test file has nothing to compare yet.
 /// Such an item reads `not_checked`; no read is refused for it.
@@ -1571,15 +1571,9 @@ pub(super) fn record_uncompared_sources(root: &Path, snapshot: &mut super::works
             {
                 paths.truncate(1);
             }
-            // A Rust item's Rust related tests are not looked at here. Its
-            // related tests in another language are: a cross-language item
-            // sits on a Rust line and is pinned by tests an adapter read.
-            let rust_item = is_rust_path(&paths[0]);
-            paths.extend(
-                related_test_paths(root, snapshot, item)
-                    .into_iter()
-                    .filter(|path| !(rust_item && is_rust_path(path))),
-            );
+            // Related tests in every language (#21582): a Rust item with no
+            // bound seam is compared over these files and nothing else.
+            paths.extend(related_test_paths(root, snapshot, item));
             let path = paths.into_iter().find(|path| !compared(path))?;
             Some((item.canonical_id.clone(), path))
         })
@@ -1587,15 +1581,11 @@ pub(super) fn record_uncompared_sources(root: &Path, snapshot: &mut super::works
     snapshot.uncompared_sources = uncompared;
 }
 
-fn is_rust_path(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "rs")
-}
-
 /// The drift half of [`prepare_custody`], shared by the evidence reads
 /// (`ripr_get_gap`, `ripr_get_top_limitation` and their resources): the item
-/// file, its fix-site file and, for a bound seam, the seam's evidence files
-/// (related tests included) must still hash to the bytes the snapshot
-/// captured. A changed file fails with the same typed `stale_snapshot` as the
+/// file, its fix-site file, the files of the related tests the item lists
+/// (#21582) and, for a bound seam, the seam's evidence files must still hash
+/// to the bytes the snapshot captured. A changed file fails with the same typed `stale_snapshot` as the
 /// card and prepare, so an agent that edited a test and skipped
 /// `ripr_refresh` is not served the old "missing discriminator" evidence as
 /// current (#17439). A Python or TypeScript item compares its own file, its
@@ -1639,12 +1629,14 @@ pub(super) fn verify_item_sources_unchanged(
             surface,
         )?;
     }
+    // The related test files too (#21582): an item with no bound seam has
+    // no seam evidence files, so nothing above compared them.
     super::repair_card::verify_consumed_paths(
         root,
         snapshot,
         item,
         &producers.consumed_sources,
-        &paths,
+        &preview_paths,
         surface,
     )
 }
@@ -1667,7 +1659,8 @@ pub(super) fn uncompared_source_note(path: &Path) -> String {
 /// `stale_snapshot` refusal; the server does not watch the worktree.
 /// The refusal precedes the ineligible (negative) documents too. An
 /// item with no bound seam (admission can ready an unbound item) is
-/// checked over its own file and fix-site file instead of skipped.
+/// checked over its own file, its fix-site file and its listed related test
+/// files instead of skipped.
 /// Returns the facts the custody check could not establish, disclosed in
 /// the ready packet's limitations instead of implied current. `root` is
 /// `None` when the server has no workspace root: a snapshot that carries
