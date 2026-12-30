@@ -1,0 +1,2 @@
+crates/ripr/tests/cache_dir_is_a_file.rs|Command::new|2|cli-tests|Runs `git init` in a scratch temp dir, then the built ripr binary (CARGO_BIN_EXE_ripr) as `check` and `doctor` there with RIPR_CACHE_DIR naming a regular file, to pin the cache-location note. No shell or network; only the scratch dir is written; bounded by `.output()`.
+crates/ripr/tests/cache_dir_is_a_file.rs|use std::process::Command|1|cli-tests|Import for the spawn sites described above.

@@ -1,0 +1,11 @@
+# Registers the added whole-body field read (#21971) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/added_field_read_owner.rs::an_added_field_read_is_exposed_by_a_test_that_pins_its_result",
+  "crates/ripr/tests/added_field_read_owner.rs::a_test_that_does_not_pin_the_whole_result_is_not_credited",
+  "crates/ripr/tests/added_field_read_owner.rs::a_name_that_answered_before_the_diff_is_not_credited",
+]
+code = [
+  "crates/ripr/src/analysis/classify/field_read_tail.rs",
+]

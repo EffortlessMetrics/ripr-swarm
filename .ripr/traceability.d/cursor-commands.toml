@@ -1,0 +1,30 @@
+# Palette commands that act at the cursor give a true answer: a line with no finding, a line with a repair start but no packet, and targeted-test commands run without a target.
+[[extend]]
+id = "RIPR-SPEC-0003"
+tests = [
+  "crates/ripr/tests/selector_miss_editor_fixture.rs::selector_miss_clauses_match_the_editor_fixture",
+  "editors/vscode/test/suite/context_miss.test.ts::reads the finding lines from every clause the CLI writes",
+  "editors/vscode/test/suite/context_miss.test.ts::names the line with a finding and the button target",
+  "editors/vscode/test/suite/context_miss.test.ts::does not borrow the lines of a longer path that ends with the asked file",
+  "editors/vscode/test/suite/context_miss.test.ts::an incomplete run is not read as an all-clear",
+  "editors/vscode/test/suite/context_miss.test.ts::other failures and other selectors are not a miss",
+  "editors/vscode/test/suite/extension.test.ts::copyContext says which line has a finding when the cursor line has none",
+]
+code = [
+  "editors/vscode/src/contextMiss.ts",
+  "editors/vscode/src/agentHandoff.ts",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0049"
+tests = [
+  "editors/vscode/test/suite/extension.test.ts::palette targeted-test commands run what the cursor line offers",
+  "editors/vscode/test/suite/extension.test.ts::palette Open Best Related Test opens the test the CodeLens names",
+  "editors/vscode/test/suite/extension.test.ts::a cursor line that does not offer an action says so instead of pointing at Quick Fix entries",
+  "editors/vscode/test/suite/extension.test.ts::copyRepairPacketAtCursor names the repair start the cursor line offers",
+]
+code = [
+  "editors/vscode/src/cursorActions.ts",
+  "editors/vscode/src/agentHandoff.ts",
+  "editors/vscode/src/client.ts",
+]

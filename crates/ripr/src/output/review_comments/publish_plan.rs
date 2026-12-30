@@ -2,7 +2,6 @@ use crate::agent::loop_commands::display_path;
 use crate::analysis::ClassifiedSeam;
 use crate::app::agent_brief::{
     AgentBriefResolvedWorkingSet, AgentBriefSelectedSeam, AgentBriefWithheldChangedGap,
-    WITHHELD_CHANGED_GAP_REASON,
 };
 use crate::output::agent_seam_packets;
 use crate::output::agent_seam_packets::missing_discriminator_records_for as missing_records_for;
@@ -74,7 +73,7 @@ pub(super) fn suppressed_json(
 }
 
 /// A changed-scope gap seam the brief withheld as a static limitation
-/// (#13892), in the diff-scoped seam variant of the `suppressed` schema.
+/// (#13892) or as switched off (#21216), in the diff-scoped seam variant of the `suppressed` schema.
 pub(super) fn withheld_changed_gap_json(gap: &AgentBriefWithheldChangedGap) -> Value {
     json!({
         "seam_id": gap.seam_id,
@@ -83,7 +82,7 @@ pub(super) fn withheld_changed_gap_json(gap: &AgentBriefWithheldChangedGap) -> V
         "file": display_path(&gap.file),
         "line": gap.line,
         "class": gap.class,
-        "reason": WITHHELD_CHANGED_GAP_REASON,
+        "reason": gap.reason,
         "message": gap.message,
     })
 }
