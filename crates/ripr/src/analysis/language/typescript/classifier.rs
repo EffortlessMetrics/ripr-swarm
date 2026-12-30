@@ -14837,8 +14837,8 @@ fn classify_resolved_owner_once(
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
     // #20858: a post-ladder rule lowers the finding because the assertions
     // pass on both versions, so an assertion shape copied from an observed
-    // call would pass on both too. The one exception asks for an independent
-    // expected value on the same call, which does notice the change.
+    // call would pass on both too. The exceptions ask for an independent
+    // expected value, or the body, on the same call; that notices the change.
     if ladder_exposed
         && matches!(verdict.class, ExposureClass::WeaklyExposed)
         && !verdict.observed_call_suffices
@@ -16931,6 +16931,7 @@ fn ts_apply_post_ladder_rules(
     // RIPR-SPEC-0243 rule 24a (#21917): a changed response body and tests that
     // compare only its status.
     if let Some(members) = context.body_free_members {
+        verdict.observed_call_suffices = true;
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
