@@ -11,7 +11,7 @@ fn replaced_function_member_names(source: &str) -> Vec<String> {
 
 #[test]
 fn replacement_names_record_the_documented_entry_forms() {
-    let names = |source: &str| replaced_function_member_names(source);
+    let names = replaced_function_member_names;
     assert_eq!(names("sinon.stub(ns, 'run');"), ["ns.run"]);
     assert_eq!(names("sinon.stub(ns.default, 'run');"), ["ns.run"]);
     assert_eq!(names("sinon.stub(load(), 'run');"), ["run"]);
@@ -104,9 +104,47 @@ fn replacement_names_record_the_documented_entry_forms() {
 }
 
 #[test]
+fn module_table_entries_carry_the_readable_key() {
+    // #21706.
+    let names = replaced_function_member_names;
+    assert_eq!(
+        names("require.cache['unrelated-fake-key'] = stub;"),
+        ["!table:unrelated-fake-key"]
+    );
+    assert_eq!(
+        names("require.cache['../lib/calc.js'] = stub;"),
+        ["!table:calc"]
+    );
+    assert_eq!(
+        names("require.cache['./a.test'] = stub;"),
+        ["!table:a,test"]
+    );
+    assert_eq!(
+        names("const fake = 'plugin-name'; require.cache[fake] = stub;"),
+        ["!table:plugin-name"]
+    );
+    assert_eq!(names("require.cache['./Calc.JS'] = stub;"), ["!table:Calc"]);
+    for source in [
+        "require.cache[other] = stub;",
+        "require.cache['/abs/x.js'] = stub;",
+        concat!("require.cache['C:", "/x.js'] = stub;"),
+        "require.cache['a' + b] = stub;",
+        "require.cache[`${a}`] = stub;",
+        "require.cache[keys[0]] = stub;",
+        "Module._findPath = f; require.cache['x'] = stub;",
+        "Module.registerHooks(h); require.cache['x'] = stub;",
+        r"require.cache['lib\\calc'] = stub;",
+        r"require.cache['\\\\server\\share\\calc'] = stub;",
+        "require.cache['x'] = stub; require.cache[require.resolve('../lib/calc')] = stub;",
+    ] {
+        assert!(names(source).contains(&"!table:*".to_string()), "{source}");
+    }
+}
+
+#[test]
 fn a_replace_over_an_array_literal_is_not_a_stubbing_call() {
     // #20570: radash calls its own `_.replace(list, item, match)`.
-    let names = |source: &str| replaced_function_member_names(source);
+    let names = replaced_function_member_names;
     let nothing: [&str; 0] = [];
     assert_eq!(names("_.replace(['a'], undefined, () => true);"), nothing);
     assert_eq!(names("replace([], item, match);"), nothing);
@@ -133,7 +171,7 @@ fn a_replace_over_an_array_literal_is_not_a_stubbing_call() {
 #[test]
 fn object_assign_and_module_table_writes_are_replacements() {
     // #17990.
-    let names = |source: &str| replaced_function_member_names(source);
+    let names = replaced_function_member_names;
     assert_eq!(names("Object.assign(ns, { run: () => 6 });"), ["ns.run"]);
     assert_eq!(
         names("Object.assign(ns, { run() { return 6; }, 'walk': fake, skip });"),
@@ -148,7 +186,7 @@ fn object_assign_and_module_table_writes_are_replacements() {
     assert_eq!(names("Object.assign(ns, { [key]: fake });"), ["ns.*"]);
     assert_eq!(
         names("require.cache[require.resolve('../lib/calc')] = { exports: {} };"),
-        ["*"]
+        ["!table:*"]
     );
     // The member assignment itself is recorded as well.
     assert_eq!(
@@ -175,7 +213,7 @@ fn object_assign_and_module_table_writes_are_replacements() {
 #[test]
 fn a_fresh_object_target_replaces_nothing() {
     // #21857.
-    let names = |source: &str| replaced_function_member_names(source);
+    let names = replaced_function_member_names;
     let nothing: [&str; 0] = [];
     for call in [
         "Object.defineProperty({}, k, { value: 1 });",
@@ -210,7 +248,7 @@ fn a_fresh_object_target_replaces_nothing() {
 #[test]
 fn writes_through_an_index_or_another_name_reach_the_import() {
     // #21857.
-    let names = |source: &str| replaced_function_member_names(source);
+    let names = replaced_function_member_names;
     let nothing: [&str; 0] = [];
     for source in [
         "ns[k] = fake;",

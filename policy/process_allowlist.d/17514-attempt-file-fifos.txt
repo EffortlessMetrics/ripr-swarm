@@ -1,0 +1,1 @@
+crates/ripr/tests/attempt_file_fifos.rs|Command::new|2|cli-tests|#17514: integration test plants FIFOs with `mkfifo` (Unix-only, cfg-gated) at repair-attempt files and agent reports in an isolated temporary repository, then runs the worktree-built ripr binary's agent commands under a deadline; no shell, network, or user-repository mutation.
