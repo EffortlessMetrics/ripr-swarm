@@ -2279,6 +2279,103 @@ fn package_outside_default_members_names_only_an_excluded_root_package() -> Resu
     Ok(())
 }
 
+#[test]
+fn suggested_new_test_run_command_selects_the_owning_package() -> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    let root_path = root.path();
+    std::fs::write(
+        root_path.join("Cargo.toml"),
+        "[package]\nname = \"rootpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [workspace]\nmembers = [\"crates/a\", \"crates/b\"]\ndefault-members = [\"crates/b\"]\n",
+    )
+    .map_err(|err| format!("root manifest: {err}"))?;
+    for rel in [
+        "crates/a/Cargo.toml",
+        "crates/b/Cargo.toml",
+        "backend/only/Cargo.toml",
+    ] {
+        let path = root_path.join(rel);
+        std::fs::create_dir_all(path.parent().ok_or("manifest parent")?)
+            .map_err(|err| format!("create parent: {err}"))?;
+        let name = rel.replace(['/', '.'], "_");
+        std::fs::write(
+            &path,
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .map_err(|err| format!("write {rel}: {err}"))?;
+    }
+
+    for (test_file, expected) in [
+        (
+            "tests/t.rs",
+            "cargo test --manifest-path Cargo.toml -p rootpkg wrap_boundary_test",
+        ),
+        (
+            "./tests/t.rs",
+            "cargo test --manifest-path Cargo.toml -p rootpkg wrap_boundary_test",
+        ),
+        (
+            "././tests/t.rs",
+            "cargo test --manifest-path Cargo.toml -p rootpkg wrap_boundary_test",
+        ),
+        (
+            "crates/a/tests/t.rs",
+            "cargo test --manifest-path crates/a/Cargo.toml wrap_boundary_test",
+        ),
+        (
+            "backend/only/tests/t.rs",
+            "cargo test --manifest-path backend/only/Cargo.toml wrap_boundary_test",
+        ),
+        (
+            "backend/only/src/lib.rs",
+            "cargo test --manifest-path backend/only/Cargo.toml wrap_boundary_test",
+        ),
+        // A non-standard root subdirectory still belongs to the root package.
+        (
+            "orphan/tests/t.rs",
+            "cargo test --manifest-path Cargo.toml -p rootpkg wrap_boundary_test",
+        ),
+        // Parent escape is never turned into a shell manifest path.
+        ("../outside/tests/t.rs", "cargo test wrap_boundary_test"),
+    ] {
+        assert_eq!(
+            suggested_new_test_run_command(root_path, test_file, "wrap_boundary_test"),
+            expected,
+            "{test_file}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn suggested_new_test_run_command_omits_p_when_defaults_name_root_or_none_exist()
+-> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    let root_path = root.path();
+    std::fs::write(
+        root_path.join("Cargo.toml"),
+        "[package]\nname = \"rootpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [workspace]\nmembers = [\".\"]\ndefault-members = [\".\"]\n",
+    )
+    .map_err(|err| format!("root manifest: {err}"))?;
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "tests/t.rs", "t_one"),
+        "cargo test --manifest-path Cargo.toml t_one"
+    );
+
+    // A virtual workspace manifest at root is not a package: fallback.
+    std::fs::write(
+        root_path.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/a\"]\n",
+    )
+    .map_err(|err| format!("virtual manifest: {err}"))?;
+    assert_eq!(
+        suggested_new_test_run_command(root_path, "tests/t.rs", "t_one"),
+        "cargo test t_one"
+    );
+    Ok(())
+}
+
 /// #21814: a condition written over two lines keeps its own refusal; the
 /// unchanged condition above it is not stubbed instead.
 #[test]

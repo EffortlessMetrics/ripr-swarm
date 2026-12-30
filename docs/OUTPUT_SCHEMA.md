@@ -19967,9 +19967,15 @@ Field contract:
   attempt terminally") naming the allowed paths. The same warning appears in
   the before phase's TTY narration, so a piped agent and a human both learn
   the cage before violating it terminally.
-- `packets[].suggested_test_command` — an advisory Cargo test-name filter for
-  the recommended test. It is emitted only for `write_targeted_test` packets
-  and is not expected to select a test until the agent writes the named test.
+- `packets[].suggested_test_command` — an advisory Cargo test command for the
+  recommended test. In root-bound packets (`agent packet` and `agent repair
+  --phase before`) it is `cargo test --manifest-path <package>/Cargo.toml
+  <filter>` (plus `-p <package>` when the root package is outside
+  `default-members`) when an owning package manifest can be read, or bare
+  `cargo test <filter>` when it cannot. Portable packets keep the rootless
+  `cargo test <filter>` form. It is emitted only for `write_targeted_test`
+  packets and is not expected to select a test until the agent writes the
+  named test.
 - `packets[].suggested_test_command_status` — the explicit value
   `runnable_after_the_suggested_test_exists`; this prevents consumers from
   presenting the proposed filter as an already-executed proof command.
