@@ -178,3 +178,38 @@ fn a_looser_assertion_that_may_run_the_callback_is_not_called_unrun() -> Result<
     }
     Ok(())
 }
+
+/// Review of #22881: a second test runs the callback through a helper of the
+/// test file, so the empty case beside it takes no credit away.
+#[test]
+fn a_test_that_runs_the_callback_through_a_helper_keeps_exposed() -> Result<(), String> {
+    for (label, helper, check) in [
+        (
+            "result helper",
+            "const run = (s: string) => pick('w', s);",
+            "expect(run('q')).toEqual(['w'])",
+        ),
+        (
+            "checking arrow",
+            "const chk = (s: string, o: string[]) => expect(pick('w', s)).toEqual(o);",
+            "chk('q', ['w'])",
+        ),
+        (
+            "checking function",
+            "function chk(s: string, o: string[]) {\n  expect(pick('w', s)).toEqual(o);\n}",
+            "chk('q', ['w'])",
+        ),
+    ] {
+        let assertion = format!(
+            "expect(pick('', '')).toEqual([]);\n}});\n\n{helper}\n\nit('runs it', () => {{\n  {check}"
+        );
+        let finding = finding(label, FILTERED, PLAIN, &assertion)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}

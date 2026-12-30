@@ -15037,6 +15037,8 @@ fn classify_resolved_owner_once(
         workspace_root,
         body_free_members: body_free_members.as_deref(),
         ref_write: context.ref_write.as_ref(),
+        sources_for_other_uses: sources
+            .filter(|_| context.tested_callers.is_empty() && !context.cross_module_fan_in_limited),
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
     // #21282: after every rule that names a shape of its own.
@@ -17026,6 +17028,9 @@ struct TsPostLadderContext<'a> {
     /// body of the returned `Response` changed and no test reads it.
     body_free_members: Option<&'a str>,
     ref_write: Option<&'a RefWriteFacts<'a>>,
+    /// The files' text, to look for a use of the owner outside the judged
+    /// assertions. `None` beside a tested caller, whose rule asks after these.
+    sources_for_other_uses: Option<&'a std::collections::HashMap<PathBuf, String>>,
 }
 
 /// Missing-evidence line for an edit the owner's own tests do not notice,
@@ -17090,8 +17095,18 @@ fn ts_apply_post_ladder_rules(
     }
     // #20152: a changed line in a callback the tested inputs never run. It
     // goes first: the other rules would ask for an input that changes a value
-    // inside code that did not execute.
-    if let Some(shown) = ts_callback_unrun(context) {
+    // inside code that did not execute. A test that calls the owner through a
+    // helper of its file (`const run = (i) => f(i, 1)`) may run the callback.
+    if let Some(shown) = ts_callback_unrun(context)
+        && !context.sources_for_other_uses.is_some_and(|sources| {
+            unseen_change::ts_another_use_may_notice(
+                context.owner,
+                context.candidates,
+                sources,
+                context.alias_map,
+            )
+        })
+    {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![shown.missing(&context.owner.name)];
