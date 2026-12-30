@@ -20441,7 +20441,7 @@ fn receiver_let_binding_ranges(body: &str, receiver: &str) -> Option<Vec<(usize,
     #[cfg(test)]
     RECEIVER_LET_SCANS.with(|n| n.set(n.get() + 1));
     let masked = mask_comments_and_strings(body);
-    if binds_outside_let(&masked, receiver) {
+    if binds_outside_let_for_receiver_let(&masked, receiver) {
         return None;
     }
     let mut bindings = Vec::new();
@@ -23369,6 +23369,61 @@ fn nested_fn_name_at(masked: &str, offset: usize) -> Option<&str> {
         .filter(|text| !text.is_empty())
 }
 
+/// Masked text of a nested `fn` item starting at `offset`, when it has a body.
+fn nested_fn_item_text(masked: &str, offset: usize) -> Option<&str> {
+    let after_keyword = masked.get(offset + "fn".len()..)?.trim_start();
+    let ident_len = after_keyword
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+        .unwrap_or(after_keyword.len());
+    if !after_keyword
+        .get(ident_len..)?
+        .trim_start()
+        .starts_with('(')
+    {
+        return None;
+    }
+    let open = offset + masked.get(offset..)?.find('(')?;
+    let close = matching_close(masked, open, b'(', b')')?;
+    let brace = close + masked.get(close..)?.find(['{', ';'])?;
+    if !masked.get(brace..)?.starts_with('{') {
+        return None;
+    }
+    let end = matching_close(masked, brace, b'{', b'}')?;
+    masked.get(offset..=end)
+}
+
+/// Whether a non-inert nested `fn` blocks reading `let receiver = ..` for
+/// `receiver` in the surrounding test (#22217 vs #19467).
+fn nested_fn_blocks_receiver_let(masked: &str, offset: usize, receiver: &str) -> bool {
+    if nested_fn_is_inert(masked, offset, receiver) {
+        return false;
+    }
+    if nested_fn_name_at(masked, offset) == Some(receiver) {
+        return true;
+    }
+    nested_fn_item_text(masked, offset)
+        .is_some_and(|item| contains_as_whole_word(item, receiver))
+}
+
+enum NestedFnOutsideLetPolicy {
+    Conservative,
+    ReceiverLet,
+}
+
+fn nested_fns_refuse_outside_let(
+    masked: &str,
+    name: &str,
+    nested_fns: &[usize],
+    policy: NestedFnOutsideLetPolicy,
+) -> bool {
+    nested_fns.iter().any(|offset| match policy {
+        NestedFnOutsideLetPolicy::Conservative => !nested_fn_is_inert(masked, *offset, name),
+        NestedFnOutsideLetPolicy::ReceiverLet => {
+            nested_fn_blocks_receiver_let(masked, *offset, name)
+        }
+    })
+}
+
 /// Whether the nested `fn` item whose keyword is at `offset` is inert for a
 /// reading of `name` in the test body `masked` (#19467). Closed form:
 ///
@@ -23453,11 +23508,26 @@ fn nested_fn_is_inert(masked: &str, offset: usize, name: &str) -> bool {
     read().unwrap_or(false)
 }
 
+fn binds_outside_let(masked: &str, name: &str) -> bool {
+    binds_outside_let_with_policy(masked, name, NestedFnOutsideLetPolicy::Conservative)
+}
+
+/// Like [`binds_outside_let`], but allows `let receiver = other()` when the
+/// only active nested `fn` items are differently named callees that never
+/// mention `receiver` (#22217).
+fn binds_outside_let_for_receiver_let(masked: &str, name: &str) -> bool {
+    binds_outside_let_with_policy(masked, name, NestedFnOutsideLetPolicy::ReceiverLet)
+}
+
 /// Whether `name` may be bound by a pattern that is not a `let`: a closure
 /// parameter list, a `for` pattern, a match arm, the test's own or a
 /// nested `fn` that is not inert. Lexical and conservative: a `|` operator or an unrelated
 /// match arm that mentions the name also counts.
-fn binds_outside_let(masked: &str, name: &str) -> bool {
+fn binds_outside_let_with_policy(
+    masked: &str,
+    name: &str,
+    nested_policy: NestedFnOutsideLetPolicy,
+) -> bool {
     // A function-pointer type has no item name: its `fn` is followed by
     // `(`. Its parameter labels bind no values in the surrounding test.
     // Keep the existing conservative refusal for actual nested fn items.
@@ -23476,10 +23546,7 @@ fn binds_outside_let(masked: &str, name: &str) -> bool {
                 .iter()
                 .any(|keyword| contains_as_whole_word(masked, keyword)));
     if implicit_calls
-        || nested_fns.iter().any(|offset| {
-            !nested_fn_is_inert(masked, *offset, name)
-                && nested_fn_name_at(masked, *offset) == Some(name)
-        })
+        || nested_fns_refuse_outside_let(masked, name, nested_fns, nested_policy)
     {
         return true;
     }
@@ -23648,13 +23715,6 @@ fn binding_type(
                 .is_some_and(|closing| masked[closing + 1..].trim().is_empty())
     };
     if !constructor {
-        if let Some(returned) =
-            namesake_field_getter::test_local_call_return_type(test, initializer).or_else(|| {
-                namesake_field_getter::crate_free_fn_call_return_type(test, initializer, index)
-            })
-        {
-            return named_or_slice(&returned, test, test_source, index, imports_foreign, owner);
-        }
         return None;
     }
     named_or_slice(type_name, test, test_source, index, imports_foreign, owner)
