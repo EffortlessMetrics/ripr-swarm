@@ -7440,7 +7440,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showReceiptStatus says no receipt is recorded when LSP returns not_available fields', async () => {
+  test('showReceiptStatus says it has no receipt to show when LSP returns not_available fields', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7456,7 +7456,7 @@ suite('Extension Smoke', () => {
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
       assert.strictEqual(
         context.infoMessages.at(-1),
-        'ripr receipt status: no receipt recorded yet for the top gap.'
+        'ripr receipt status: ripr has no receipt to show for the top gap.'
       );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showReceiptStatus must not write to clipboard');
     } finally {
@@ -7573,7 +7573,7 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('showRouteQuality says no usable report was found when LSP returns not_available', async () => {
+  test('showRouteQuality says it has no report to show when LSP returns not_available', async () => {
     const context = createControllerTestContext({
       lspResult: {
         kind: 'receipt_status',
@@ -7587,7 +7587,7 @@ suite('Extension Smoke', () => {
       assert.ok(context.infoMessages.length > 0, 'expected an info message');
       assert.strictEqual(
         context.infoMessages.at(-1),
-        'ripr route quality: no usable route quality report found yet.'
+        'ripr route quality: ripr has no route quality report to show.'
       );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {
@@ -7612,7 +7612,7 @@ suite('Extension Smoke', () => {
 
       assert.strictEqual(
         context.infoMessages.at(-1),
-        'ripr route quality: no usable route quality report found yet.'
+        'ripr route quality: ripr has no route quality report to show.'
       );
       assert.deepStrictEqual(context.clipboardWrites, [], 'showRouteQuality must not write to clipboard');
     } finally {

@@ -101,24 +101,72 @@ export interface ReceiptStatusFields {
   receiptStatus: string;
   latestOutcome: string;
   missingReason: string;
+  /** The response's own `status`, when the server sent one. */
+  status?: string;
+}
+
+/**
+ * Why the server had nothing to read, for the two response states in which it
+ * did not look at any receipt. Undefined for every other state.
+ */
+function receiptNotCheckedSentence(status: string | undefined): string | undefined {
+  switch (status) {
+    case 'no_snapshot':
+      return 'Nothing has been analyzed yet, so no gap is known and ripr did not look for a receipt.';
+    case 'workspace_root_blocked':
+      return 'ripr did not look for a receipt because it has no single workspace root to read from.';
+    default:
+      return undefined;
+  }
+}
+
+/** A sentence for a known `missing_receipt_reason` token, or undefined. */
+function missingReceiptReasonSentence(reason: string): string | undefined {
+  switch (reason) {
+    case 'no_attempt_recorded':
+      return 'A receipt command is offered for the top gap, but no result from it is recorded.';
+    case 'workspace_root_ambiguous':
+      return 'More than one workspace folder could be analyzed, so ripr has not picked one.';
+    case 'workspace_root_unavailable':
+      return 'The selected workspace folder is not available.';
+    case 'workspace_root_removed':
+      return 'The selected workspace folder was removed.';
+    case 'workspace_root_changed':
+      return 'The selected workspace folder changed.';
+    case 'analysis_snapshot_stale':
+      return 'The saved analysis is out of date for this workspace.';
+    default:
+      return undefined;
+  }
+}
+
+function missingReceiptReasonText(reason: string): string {
+  const sentence = missingReceiptReasonSentence(reason);
+  return sentence ? `${sentence} (reason: ${reason})` : reason;
 }
 
 /**
  * The `ripr: Show Receipt Status` report body (#20306 finding 7): one labelled
- * sentence per field. A value the server reported is printed unchanged; only
- * the `not_available` placeholder is replaced by words, and the reason line is
- * left out when the server gave none.
+ * sentence per field. A value the server reported is printed unchanged. The
+ * `not_available` placeholder means "ripr has no value here", which covers a
+ * server that did not look (several workspace roots, no analysis yet) or could
+ * not read the ledger, so its words never say that no receipt or attempt
+ * exists. A known reason gets a sentence and keeps its token.
  */
 export function receiptStatusReportLines(fields: ReceiptStatusFields): string[] {
   const lines = ['ripr receipt status:'];
+  const notChecked = receiptNotCheckedSentence(fields.status);
+  if (notChecked) {
+    lines.push(`  ${notChecked} (state: ${fields.status})`);
+  }
   lines.push(fields.receiptStatus === NOT_AVAILABLE
-    ? '  Receipt for the top gap: none recorded yet.'
+    ? '  Receipt for the top gap: ripr has no receipt to show.'
     : `  Receipt for the top gap: ${fields.receiptStatus}`);
   lines.push(fields.latestOutcome === NOT_AVAILABLE
-    ? '  Latest repair attempt: none recorded yet.'
+    ? '  Latest repair attempt: ripr has no repair attempt to show.'
     : `  Latest repair attempt: ${fields.latestOutcome}`);
   if (fields.receiptStatus === NOT_AVAILABLE && fields.missingReason !== NOT_AVAILABLE) {
-    lines.push(`  Why there is no receipt: ${fields.missingReason}`);
+    lines.push(`  Why: ${missingReceiptReasonText(fields.missingReason)}`);
   }
   return lines;
 }
@@ -128,22 +176,27 @@ export function receiptStatusSummary(fields: ReceiptStatusFields): string {
   if (fields.receiptStatus !== NOT_AVAILABLE) {
     return `ripr receipt status: ${fields.receiptStatus}`;
   }
+  const notChecked = receiptNotCheckedSentence(fields.status);
+  if (notChecked) {
+    return `ripr receipt status: ${notChecked}`;
+  }
   if (fields.latestOutcome !== NOT_AVAILABLE) {
-    return `ripr receipt status: no receipt recorded yet; latest repair attempt: ${fields.latestOutcome}`;
+    return `ripr receipt status: ripr has no receipt to show for the top gap; latest repair attempt: ${fields.latestOutcome}`;
   }
   if (fields.missingReason !== NOT_AVAILABLE) {
-    return `ripr receipt status: no receipt recorded yet; reason: ${fields.missingReason}`;
+    return `ripr receipt status: ripr has no receipt to show for the top gap. ${missingReceiptReasonText(fields.missingReason)}`;
   }
-  return 'ripr receipt status: no receipt recorded yet for the top gap.';
+  return 'ripr receipt status: ripr has no receipt to show for the top gap.';
 }
 
 /**
  * The `ripr: Show Route Quality` line. `summary` is the formatted report, or
- * undefined when the server had no usable route quality report.
+ * empty when the server sent none. The server also sends none when it did not
+ * look, so the words do not say that no report exists.
  */
-export function routeQualityLine(summary: string | undefined): string {
-  return summary === undefined
-    ? 'ripr route quality: no usable route quality report found yet.'
+export function routeQualityLine(summary: string | null | undefined): string {
+  return !summary
+    ? 'ripr route quality: ripr has no route quality report to show.'
     : `ripr route quality: ${summary}`;
 }
 

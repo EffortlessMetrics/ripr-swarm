@@ -1818,7 +1818,8 @@ export class AgentHandoffController {
       ? packet['missing_receipt_reason']
       : 'not_available';
 
-    const fields = { receiptStatus, latestOutcome, missingReason };
+    const status = typeof packet['status'] === 'string' ? packet['status'] : undefined;
+    const fields = { receiptStatus, latestOutcome, missingReason, status };
     for (const line of receiptStatusReportLines(fields)) {
       this.host.output.appendLine(line);
     }
