@@ -11230,7 +11230,7 @@ fn rust_reads_without_card_custody_are_not_checked() -> Result<(), String> {
 
 /// #21582: a Rust item's related test file edited after the refresh refuses
 /// the three reads and serves again once restored, for an item bound to a
-/// seam and for one that binds none.
+/// seam and for one that binds none (the case the fix is for).
 #[test]
 fn rust_reads_refuse_a_related_test_changed_after_the_snapshot() -> Result<(), String> {
     let repo = &RUST_CUSTODY_REPO;
@@ -11252,60 +11252,67 @@ fn rust_reads_refuse_a_related_test_changed_after_the_snapshot() -> Result<(), S
             repo.test.0,
             &repo.test.1.replace("label(50)", "label(10)"),
         )?;
-        std::fs::write(root.join("notes.txt"), "unrelated\n")
-            .map_err(|error| error.to_string())?;
+        std::fs::write(root.join("notes.txt"), "unrelated\n").map_err(|error| error.to_string())?;
     }
 
-    // Identical guard text: both items read `seam_ambiguous` and bind no seam.
-    // Two related test files: the fix site names at most one of them, so
-    // the other is read only as a related test.
-    let root = install_shared_id_fixture(">=")?;
+    // A changed `println!` text binds no seam: before #21582 only the item
+    // file and the fix site were compared for it. Two related test files, so
+    // at least one is not the fix site.
+    let repo = &RUST_UNBOUND_REPO;
+    let root = repo.install("rust-unbound")?;
     let _guard = FixtureGuard { root: root.clone() };
-    let tests = ["tests/pricing.rs", "tests/second.rs"];
-    std::fs::write(
-        root.join(tests[1]),
-        "use mcp_journey_fixture::tally;\n\n#[test]\nfn far_above() {\n    assert_eq!(tally(90, 10), 1);\n}\n",
-    )
-    .map_err(|error| error.to_string())?;
+    let second = (
+        "tests/second.rs",
+        "use mini::announce;\n\n#[test]\nfn announces_again() {\n    assert_eq!(announce(7), 8);\n}\n",
+    );
+    std::fs::write(root.join(second.0), second.1).map_err(|error| error.to_string())?;
     commit_fixture(&root, "second related test file")?;
     let mut session = SequentialStdio::spawn(&root)?;
-    shared_id_call(
-        &mut session,
-        "refresh",
-        "ripr_refresh",
-        json!({ "base": "main" }),
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let id = preview_refresh(&mut session, "rust-unbound", "committed")?;
+    let reply = session.call_tool(
+        "unbound-card",
+        "ripr_get_repair_card",
+        json!({ "canonical_id": id }),
+        PREVIEW_TIMEOUT,
     )?;
-    let list = shared_id_call(&mut session, "list", "ripr_list_gaps", json!({}))?;
-    let (_, rows) = shared_id_rows(&list)?;
-    for item in list["items"].as_array().into_iter().flatten() {
-        assert_eq!(item["repair_ineligibility"], "seam_ambiguous", "{list}");
+    // Fixture construction: the item is bound to no seam.
+    if reply.pointer("/result/structuredContent/failure/code") != Some(&json!("seam_not_found")) {
+        return Err(format!("the item must bind no seam: {reply}"));
     }
-    let gap = shared_id_call(
-        &mut session,
-        "related",
+    let reply = session.call_tool(
+        "unbound-related",
         "ripr_get_gap",
-        json!({ "canonical_id": rows[0].0 }),
+        json!({ "canonical_id": id }),
+        PREVIEW_TIMEOUT,
     )?;
-    for test in tests {
-        // Precondition: the item names this file among its related tests.
-        let related = gap["item"]["related_tests"].to_string();
-        if !related.contains(test) {
-            return Err(format!("{test} must be a related test file: {gap}"));
+    let gap = structured_tool_success(&reply, "ripr_get_gap")?;
+    for (test, text) in [repo.test, second] {
+        if !gap["item"]["related_tests"].to_string().contains(test) {
+            return Err(format!("{test} must be a listed related test file: {gap}"));
         }
-        let edited = std::fs::read_to_string(root.join(test))
-            .map_err(|error| error.to_string())?
-            .replace(", 10), 1)", ", 11), 1)");
         related_test_edit_refuses_then_serves(
             &mut session,
             &root,
             "unbound",
-            &rows[0].0,
+            &id,
             test,
-            &edited,
+            &text.replace("7), 8)", "0), 1)"),
         )?;
     }
     Ok(())
 }
+
+const RUST_UNBOUND_REPO: PreviewRepo = PreviewRepo {
+    source: "src/lib.rs",
+    before: "pub fn announce(n: u32) -> u32 {\n    println!(\"n is {n}\");\n    n + 1\n}\n",
+    after: "pub fn announce(n: u32) -> u32 {\n    println!(\"the number is {n}\");\n    n + 1\n}\n",
+    test: (
+        "tests/announce.rs",
+        "use mini::announce;\n\n#[test]\nfn announces() {\n    assert_eq!(announce(7), 8);\n}\n",
+    ),
+    manifest: RUST_CUSTODY_REPO.manifest,
+};
 
 /// The reads serve `id` as current, an unrelated edit changes nothing, an
 /// edit to the related `test` file refuses all three, and the restored file

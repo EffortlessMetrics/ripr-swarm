@@ -1553,8 +1553,8 @@ fn related_test_paths(
 }
 
 /// Record, for each item, the first file an evidence read holds no digest to
-/// compare with (#20432): the item file, the fix-site file and its related
-/// test files (#21582). A committed refresh drops the digest
+/// compare with (#20432): the item file, the fix-site file and the files of
+/// the related tests it lists (#21582). A committed refresh drops the digest
 /// of a file that differs on disk, and a Rust item of a snapshot with no card
 /// producers has none. A proposed new test file has nothing to compare yet.
 /// Such an item reads `not_checked`; no read is refused for it.
@@ -1591,9 +1591,9 @@ pub(super) fn record_uncompared_sources(root: &Path, snapshot: &mut super::works
 
 /// The drift half of [`prepare_custody`], shared by the evidence reads
 /// (`ripr_get_gap`, `ripr_get_top_limitation` and their resources): the item
-/// file, its fix-site file and, for a bound seam, the seam's evidence files
-/// (related tests included) must still hash to the bytes the snapshot
-/// captured. A changed file fails with the same typed `stale_snapshot` as the
+/// file, its fix-site file, the files of the related tests the item lists
+/// (#21582) and, for a bound seam, the seam's evidence files must still hash
+/// to the bytes the snapshot captured. A changed file fails with the same typed `stale_snapshot` as the
 /// card and prepare, so an agent that edited a test and skipped
 /// `ripr_refresh` is not served the old "missing discriminator" evidence as
 /// current (#17439). A Python or TypeScript item compares its own file, its
@@ -1667,7 +1667,8 @@ pub(super) fn uncompared_source_note(path: &Path) -> String {
 /// `stale_snapshot` refusal; the server does not watch the worktree.
 /// The refusal precedes the ineligible (negative) documents too. An
 /// item with no bound seam (admission can ready an unbound item) is
-/// checked over its own file and fix-site file instead of skipped.
+/// checked over its own file, its fix-site file and its listed related test
+/// files instead of skipped.
 /// Returns the facts the custody check could not establish, disclosed in
 /// the ready packet's limitations instead of implied current. `root` is
 /// `None` when the server has no workspace root: a snapshot that carries

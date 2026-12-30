@@ -481,7 +481,10 @@ and refuse the same way (#17439), so evidence for a test the agent already
 edited is never served as current; `ripr_list_gaps` and status do not re-read
 files. The check is point-in-time: the server does not lock workspace
 files, so an edit that lands after the check is caught by a later call. The checked files are those with a captured digest among the bound
-seam's evidence files plus, for every item, its own file and fix-site file.
+seam's evidence files plus, for every item, its own file, its fix-site file
+and the files of the related tests it lists (#21582; an item lists at most 8,
+so a file that only an unlisted related test lives in is compared for an item
+bound to a seam and not for one bound to none).
 Seam evidence paths are compared in their native spelling; rendered item and
 fix-site paths drop a leading `./` and decode stable path text, so on Unix a
 literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)
@@ -499,8 +502,8 @@ checked file: run `ripr_refresh` after such a change.
 An item with a file that no read compares is served, and its gap document says
 `source_currentness: "not_checked"`, never `candidate_current`.
 The files looked at are the item's own file, the existing file its fix site
-names and its related test files. A Rust item compares its related test files
-whether or not it is bound to a seam (#21582). A file has nothing to
+names and the files of the related tests it lists. A Rust item compares those
+files whether or not it is bound to a seam (#21582). A file has nothing to
 compare with when a committed refresh found it different on disk from the
 `HEAD` content it analyzed (or it changed during that refresh), and for a Rust
 item when the snapshot bound no Rust custody (for example a committed refresh

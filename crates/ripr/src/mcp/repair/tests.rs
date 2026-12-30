@@ -1212,7 +1212,10 @@ fn unbound_item_is_refused_when_a_related_test_file_changed() -> Result<(), Stri
         session.require_item_sources_unchanged(Some(&dir), "gap:test:1", None, "gap evidence")
     };
     let uncompared = |session: &WorkspaceSession| -> Result<Option<PathBuf>, String> {
-        let snapshot = session.last_good.as_ref().ok_or("fixture lost its snapshot")?;
+        let snapshot = session
+            .last_good
+            .as_ref()
+            .ok_or("fixture lost its snapshot")?;
         let item = snapshot.items.first().ok_or("fixture lost its item")?;
         // Fixture construction: the fix site is not the edited file.
         if item
