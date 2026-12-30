@@ -167,6 +167,22 @@ fn an_unknown_name_alone_does_not_read_a_print_that_always_runs() -> Result<(), 
             "an unknown context that only makes the input",
             "from app.tool import check\nfrom db import session\n\n\ndef test_a():\n    with session() as rows:\n        got = check(rows.all())\n    assert got == 1\n",
         ),
+        (
+            "a checked database connection",
+            "import sqlite3\nfrom app.tool import check\n\n\ndef test_a():\n    with sqlite3.connect(\":memory:\") as db:\n        assert check([1]) == 1\n        assert db.execute(\"select 1\").fetchone() == (1,)\n",
+        ),
+        (
+            "a checked thread pool",
+            "from concurrent.futures import ThreadPoolExecutor\nfrom app.tool import check\n\n\ndef test_a():\n    with ThreadPoolExecutor() as pool:\n        assert check([1]) == 1\n        assert pool.submit(int, 3).result() == 3\n",
+        ),
+        (
+            "a second test that assigns what capsys caught to `_`",
+            "from app.tool import check, main\n\n\ndef test_a():\n    assert check([1]) == 1\n\n\ndef test_b(capsys):\n    assert main([1]) == 1\n    _ = capsys.readouterr()\n",
+        ),
+        (
+            "a second test that turns the capture off",
+            "from app.tool import check, main\n\n\ndef test_a():\n    assert check([1]) == 1\n\n\ndef test_b(capsys):\n    with capsys.disabled():\n        assert main([1]) == 1\n",
+        ),
     ] {
         assert!(unread_when(source, &[value], false)?, "{case}");
     }
@@ -200,6 +216,14 @@ fn a_shown_capture_reads_a_print_that_always_runs() -> Result<(), String> {
         (
             "a context of a file that imports the capture",
             "from tests.again import taped\n\n\ndef test_b():\n    with taped() as tape:\n        check([1])\n    assert tape.text == \"hello\\n\"\n",
+        ),
+        (
+            "an installed package whose name speaks of output",
+            "def test_b():\n    from testfixtures import OutputCapture\n    with OutputCapture() as caught:\n        check([1])\n    caught.compare(\"hello\")\n    assert caught.captured == \"hello\"\n",
+        ),
+        (
+            "capsys text assigned to `_` and read",
+            "def test_b(capsys):\n    from app.tool import main\n    main([1])\n    _ = capsys.readouterr()\n    assert _.out == \"hello\\n\"\n",
         ),
         (
             "capsys text kept in a local",

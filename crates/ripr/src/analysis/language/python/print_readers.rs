@@ -141,6 +141,16 @@ const CAPTURE_WORDS: [&str; 13] = [
     "CliRunner",
 ];
 
+/// Words in the name of an object, or of its module, that captures output.
+const OUTPUT_WORDS: [&str; 8] = [
+    "captur", "console", "output", "print", "stderr", "stdio", "stdout", "tape",
+];
+
+fn speaks_of_output(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    OUTPUT_WORDS.iter().any(|word| name.contains(word))
+}
+
 /// Words of code that runs another process.
 const PROCESS_WORDS: [&str; 8] = [
     "check_output",
@@ -469,19 +479,40 @@ fn drops_capture(test: &PythonTest) -> bool {
         return false;
     };
     let mut dropped: Vec<TextRange> = Vec::new();
-    visit_statements(&body, &mut |statement| {
-        if let Stmt::Expr(statement) = statement
-            && let Expr::Call(call) = statement.value.as_ref()
+    let mut drop_call = |call: &Expr, name: &str| {
+        if let Expr::Call(call) = call
             && let Expr::Attribute(method) = call.func.as_ref()
-            && method.attr.as_str() == "readouterr"
+            && method.attr.as_str() == name
         {
             dropped.push(method.value.range());
         }
+    };
+    visit_statements(&body, &mut |statement| match statement {
+        Stmt::Expr(statement) => drop_call(&statement.value, "readouterr"),
+        // `_ = capsys.readouterr()`; reading `_` afterwards is read below.
+        Stmt::Assign(statement)
+            if statement
+                .targets
+                .iter()
+                .all(|target| matches!(target, Expr::Name(name) if name.id.as_str() == "_")) =>
+        {
+            drop_call(&statement.value, "readouterr");
+        }
+        // `with capsys.disabled():` turns the capture off.
+        Stmt::With(statement) => {
+            for item in &statement.items {
+                if item.optional_vars.is_none() {
+                    drop_call(&item.context_expr, "disabled");
+                }
+            }
+        }
+        _ => {}
     });
     let mut read = false;
     visit_exprs_in_statements(&body, &mut |expr| {
         if let Expr::Name(name) = expr {
-            read |= asked.contains(&name.id.as_str()) && !dropped.contains(&name.range());
+            read |= asked.contains(&name.id.as_str()) && !dropped.contains(&name.range())
+                || name.id.as_str() == "_" && name.ctx.is_load();
         }
     });
     !read
@@ -562,7 +593,7 @@ impl Reader<'_> {
                     }
                     let unread: Vec<String> = names
                         .into_iter()
-                        .filter(|name| !self.file_is_read(name))
+                        .filter(|name| !self.file_is_read(name) && self.may_be_a_capture(name))
                         .collect();
                     reads_unknown_context(&body, &unread, &self.owner.name)
                 })
@@ -581,6 +612,26 @@ impl Reader<'_> {
                 .iter()
                 .any(|class| class.name == name)
                 && rebinding.capturing_helpers.is_empty()
+    }
+
+    /// Whether a name whose maker's file is not in the workspace may be an
+    /// object that captures output. An import from the standard library or an
+    /// installed package is one only when it, or its module, speaks of output:
+    /// `testfixtures.OutputCapture` is, `sqlite3.connect` is not. Any other
+    /// name may be.
+    fn may_be_a_capture(&self, name: &str) -> bool {
+        let mut imports = self
+            .test
+            .imports
+            .iter()
+            .filter(|import| import.alias.split('.').next() == Some(name))
+            .peekable();
+        imports.peek().is_none()
+            || imports.any(|import| {
+                [&import.source_module, &import.imported, &import.alias]
+                    .iter()
+                    .any(|text| speaks_of_output(text))
+            })
     }
 
     /// Whether the file that gives the test an unknown name captures output:
