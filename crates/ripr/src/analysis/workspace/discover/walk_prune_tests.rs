@@ -358,3 +358,60 @@ fn a_declared_module_in_an_ignored_directory_is_read_once() -> Result<(), String
     );
     Ok(())
 }
+
+/// A `mod` line of a test target, or one some build leaves out, admits an
+/// ignored folder like any other: `cargo test` runs the test in it.
+#[test]
+fn a_module_of_a_test_target_in_an_ignored_directory_is_read() -> Result<(), String> {
+    let root = temp_root("test-target-module");
+    let _ = fs::remove_dir_all(&root);
+    seed_package(&root)?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[test]]\nname = \"declared\"\npath = \"checks/declared.rs\"\n",
+    )?;
+    write(
+        &root.join(".gitignore"),
+        "/src/made/\n/more/\n/tests/gen/\n/tests/suite/\n/tests/loose/\n/checks/gen/\n/benches/gen/\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        "pub fn f() -> i32 { 1 }\n#[cfg(test)]\nmod made;\n#[cfg(feature = \"x\")]\n#[path = \"../more/extra.rs\"]\nmod extra;\n",
+    )?;
+    write(&root.join("tests/a.rs"), "mod gen;\n")?;
+    write(&root.join("checks/declared.rs"), "mod gen;\n")?;
+    write(&root.join("benches/speed.rs"), "mod gen;\nfn main() {}\n")?;
+    let test = "#[test]\nfn t() { assert_eq!(p::f(), 1); }\n";
+    for file in [
+        "src/made/mod.rs",
+        "more/extra.rs",
+        "tests/gen/mod.rs",
+        "tests/suite/main.rs",
+        "tests/loose/helper.rs",
+        "checks/gen/mod.rs",
+        "benches/gen/mod.rs",
+    ] {
+        write(&root.join(file), test)?;
+    }
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    let found = discover_rust_files(&root)?;
+    let _ = fs::remove_dir_all(&root);
+    for wanted in [
+        "src/made/mod.rs",
+        "more/extra.rs",
+        "tests/gen/mod.rs",
+        "tests/suite/main.rs",
+        "checks/gen/mod.rs",
+        "benches/gen/mod.rs",
+    ] {
+        assert!(
+            found.contains(&PathBuf::from(wanted)),
+            "{wanted}: {found:?}"
+        );
+    }
+    assert!(
+        !found.contains(&PathBuf::from("tests/loose/helper.rs")),
+        "{found:?}"
+    );
+    Ok(())
+}

@@ -251,9 +251,9 @@ fn linked_package_directory_roots(workspace_root: &Path) -> BTreeSet<String> {
     roots
 }
 
-/// Module files a package's production targets declare, since one may live in
-/// a gitignored directory the inventory must still read. Only packages with an
-/// ignored directory below them are read.
+/// The files in a gitignored directory that a package's targets load, which
+/// the inventory must still read: Cargo compiles them, and runs their tests.
+/// Only packages with an ignored directory below them are read.
 fn module_declared_admit_paths(
     workspace_root: &Path,
     manifest_dirs: &[PathBuf],
@@ -274,20 +274,16 @@ fn module_declared_admit_paths(
         {
             continue;
         }
-        let Ok(text) = crate::bounded_input::read_metadata_toml(manifest_dir.join("Cargo.toml"))
-        else {
-            continue;
-        };
-        for target in &module_graph::manifest_production_roots(workspace_root, &text, manifest_dir)
-        {
-            let modules =
-                module_graph::declared_library_modules(workspace_root, target, None, |_| true);
-            admits.extend(
-                modules
-                    .iter()
-                    .filter_map(|module| workspace_relative_key(workspace_root, module)),
-            );
-        }
+        admits.extend(
+            module_graph::files_targets_may_load(workspace_root, manifest_dir)
+                .iter()
+                .filter_map(|file| workspace_relative_key(workspace_root, file))
+                .filter(|file| {
+                    ignored_directories
+                        .iter()
+                        .any(|ignored| path_under(ignored, file))
+                }),
+        );
     }
     admits
 }
