@@ -40,9 +40,29 @@ impl Drop for Scratch {
     }
 }
 
+/// Raw Cargo puts the temp directory inside this checkout, where Git finds the
+/// checkout above a plain or damaged folder, so take a parent no work tree
+/// encloses.
+fn temp_parent_outside_any_work_tree() -> Result<PathBuf, String> {
+    let inside_repository = |dir: &Path| {
+        crate::git::run_git_output_with_deadline(dir, &["rev-parse", "--is-inside-work-tree"], None)
+            .is_ok_and(|output| output.status.success())
+    };
+    [
+        Some(std::env::temp_dir()),
+        std::env::var_os("RUNNER_TEMP").map(PathBuf::from),
+        std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("Temp")),
+        Some(PathBuf::from("/tmp")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|candidate| candidate.is_dir() && !inside_repository(candidate))
+    .ok_or_else(|| "no temp directory outside a Git work tree".to_string())
+}
+
 fn temp_dir(label: &str) -> Result<Scratch, String> {
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
+    let path = temp_parent_outside_any_work_tree()?.join(format!(
         "ripr-22108-{label}-{}-{}",
         std::process::id(),
         SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
