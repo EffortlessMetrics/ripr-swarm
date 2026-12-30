@@ -41,7 +41,7 @@ use super::super::{
 };
 use super::{LanguageAdapter, LanguageDiffResult, LanguageId, LanguageRepoResult, route};
 use crate::analysis::cancellation;
-use crate::analysis::committed_source::{self, CommittedSourceRead};
+use crate::analysis::committed_source::{self, CommittedSourceRead, is_file_at};
 use crate::analysis::diagnostic_origin::{
     OriginBuildContext, origin_sources, origins_for_rust_findings,
 };
@@ -503,10 +503,8 @@ fn drop_unreached_test_files(
 /// false` when no registration names the file as a custom harness, so
 /// nothing but libtest could have run its `#[test]` functions. Only packages
 /// whose manifest spells `[[test]]` are asked, because only a declaration can
-/// switch these keys. Unavailable metadata is not a skip, and the pass stands
-/// down entirely while a `Cargo.toml` is dirty in a committed-history check:
-/// the metadata probe reads the working tree, not the `HEAD` bytes the files
-/// were loaded from. A crate root or a file another file declares as a module
+/// switch these keys. Unavailable metadata is not a skip. In a
+/// committed-history check the metadata answers for `HEAD` (#21936). A crate root or a file another file declares as a module
 /// is shared with a live target, so it keeps its tests.
 fn cargo_skipped_test_files(
     root: &Path,
@@ -515,13 +513,6 @@ fn cargo_skipped_test_files(
     holds_tests: &dyn Fn(&[u8]) -> bool,
 ) -> BTreeSet<String> {
     let mut skipped = BTreeSet::new();
-    if committed_source::current_overlay().is_some_and(|overlay| {
-        overlay
-            .dirty_paths()
-            .any(|path| path.rsplit('/').next() == Some("Cargo.toml"))
-    }) {
-        return skipped;
-    }
     let mut manifests = BTreeMap::new();
     let mut declares_tests: BTreeMap<PathBuf, bool> = BTreeMap::new();
     let mut inventory = workspace::ManifestInventory::default();
@@ -720,7 +711,7 @@ fn non_root_module_name(
     if matches!(parent_name, Some("tests" | "benches" | "examples"))
         && *manifests
             .entry(grandparent.to_path_buf())
-            .or_insert_with(|| root.join(grandparent).join("Cargo.toml").is_file())
+            .or_insert_with(|| is_file_at(&root.join(grandparent).join("Cargo.toml")))
     {
         return None;
     }
@@ -740,7 +731,7 @@ fn owning_manifest_dir(
     path.ancestors().skip(1).find_map(|dir| {
         let has_manifest = *manifests
             .entry(dir.to_path_buf())
-            .or_insert_with(|| root.join(dir).join("Cargo.toml").is_file());
+            .or_insert_with(|| is_file_at(&root.join(dir).join("Cargo.toml")));
         has_manifest.then(|| dir.to_path_buf())
     })
 }
