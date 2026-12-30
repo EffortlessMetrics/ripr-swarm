@@ -29,12 +29,11 @@ fn run_receipt_deserializes_without_analyzer_version() -> Result<(), String> {
     Ok(())
 }
 
-/// Pre-#21666 completed receipts omit `analyzer_version`; admission stays
-/// independent so consumers such as first-useful-action mixed guidance still
-/// read them. Gate evaluate enforces build identity separately (#21666).
+/// Pre-#21666 completed receipts omit `analyzer_version`; they deserialize but
+/// are not admitted as complete for consumers such as `ripr first-action`
+/// (#21666). Gate evaluate warns separately when scope statements are untrusted.
 #[test]
-fn legacy_completed_receipt_without_analyzer_version_passes_is_completed_receipt()
--> Result<(), String> {
+fn legacy_completed_receipt_without_analyzer_version_is_not_completed() -> Result<(), String> {
     let root_identity = "/data/work/ripr-checkout";
     let base_sha = "cccccccccccccccccccccccccccccccccccccccc";
     let head_sha = "dddddddddddddddddddddddddddddddddddddddd";
@@ -59,9 +58,9 @@ fn legacy_completed_receipt_without_analyzer_version_passes_is_completed_receipt
         "non_claims": ["static review guidance is advisory evidence only"],
         "atomic_write_status": "committed"
     });
-    if !is_completed_receipt(&value) {
+    if is_completed_receipt(&value) {
         return Err(format!(
-            "legacy completed receipt without analyzer_version must pass is_completed_receipt: {value}"
+            "legacy completed receipt without analyzer_version must not pass is_completed_receipt: {value}"
         ));
     }
     Ok(())

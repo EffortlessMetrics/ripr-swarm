@@ -12231,7 +12231,9 @@ Field contract:
   written before #21666; `ripr gate evaluate` warns and does not trust
   build-sensitive `analysis_scope` statements such as
   `cap_omitted_seams_may_include_changed_lines: false` when it is missing or
-  differs from the evaluating binary. `run_receipt.reusable_cache_identity` is a string only when the
+  differs from the evaluating binary. Consumers such as `ripr first-action`
+  treat a terminal receipt without `analyzer_version` as incomplete and answer
+  `stale`; regenerate the guidance with the current ripr build. `run_receipt.reusable_cache_identity` is a string only when the
   tracked files the run read are the `head_sha` commit; otherwise it is `null`
   and the receipt carries a `worktree_differs_from_head` (uncommitted tracked
   edit, or a checkout of another commit) or `worktree_head_unverified`
