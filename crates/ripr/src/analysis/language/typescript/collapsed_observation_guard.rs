@@ -322,7 +322,13 @@ pub(crate) fn ts_changed_literal_of_return(
 ) -> Option<TypeScriptChangedReturnLiteral> {
     let old = returned_literal(old_line?)?;
     let new = returned_literal(new_line)?;
-    (old != new).then_some(TypeScriptChangedReturnLiteral { old, new })
+    (old != new).then(|| TypeScriptChangedReturnLiteral {
+        values: vec![ChangedValue {
+            field: None,
+            old,
+            new,
+        }],
+    })
 }
 
 impl TypeScriptChangedReturnLiteral {
