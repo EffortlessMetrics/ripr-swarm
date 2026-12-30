@@ -1,0 +1,17 @@
+# A constant, function or struct of another file that the changed function uses (#21792).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/items_of_another_file_21792.rs::an_item_of_another_file_is_read_as_one_of_the_same_file",
+]
+fixtures = [
+  "fixtures/item_of_another_file_agreeing",
+  "fixtures/item_of_another_file_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/item_of_another_file_agreeing",
+  "fixtures/item_of_another_file_separating",
+]

@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,7 +4,7 @@ pub struct Counter {
+ 
+ impl Counter {
+     pub fn next(&self) -> Option<u64> {
+-        Some(self.steps * 2)
++        Some(self.steps + 2)
+     }
+ }
+ 
