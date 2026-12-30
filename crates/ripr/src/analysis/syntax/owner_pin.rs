@@ -10,11 +10,11 @@ mod always_failing;
 mod fallible_check;
 mod literal_json;
 mod literal_range;
-mod never_runs;
 pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
 mod local_runner;
+mod never_runs;
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
