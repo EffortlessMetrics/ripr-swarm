@@ -7764,7 +7764,7 @@ suite('Extension Smoke', () => {
       {
         name: 'showReceiptStatus',
         run: (controller) => controller.showReceiptStatus(),
-        includes: 'not_available'
+        includes: 'ripr has no receipt to show'
       }
     ];
     for (const command of cases) {
