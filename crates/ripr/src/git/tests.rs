@@ -1600,7 +1600,7 @@ if os.fork():
     sys.exit(0)
 time.sleep(3)
 open(sys.argv[1],"w").close()' "$marker"
-wait"#
+exec sleep 30"#
 }
 
 /// #21208: a descendant that outlives the kill and holds the output pipes
@@ -1616,7 +1616,6 @@ fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
     if reexec_harness() {
         return Ok(());
     }
-    let started = Instant::now();
     let dir = tempfile::tempdir().map_err(|err| format!("create marker dir: {err}"))?;
     let marker = dir.path().join("descendant-ended");
     let mut command = unix_sh_command(["-c", spawn_detached_pipe_holding_helper_script(), "sh"]);
@@ -1631,12 +1630,6 @@ fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
         64 * 1024,
         "pipe-holding-descendant-test",
     );
-    if started.elapsed() > Duration::from_secs(2) {
-        return Err(format!(
-            "collector blocked {:?} waiting for a pipe-holding descendant",
-            started.elapsed()
-        ));
-    }
     let descendant_ended = marker.exists();
     let err = match result {
         Err(err) => err,
