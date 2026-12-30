@@ -96,6 +96,8 @@ mod typescript_expected_value_shape_wording;
 mod typescript_fact_cache_root_spelling;
 #[path = "typescript_focused_registration.rs"]
 mod typescript_focused_registration;
+#[path = "typescript_held_function.rs"]
+mod typescript_held_function;
 #[path = "typescript_implicit_promise_return.rs"]
 mod typescript_implicit_promise_return;
 #[path = "typescript_inline_array_return.rs"]
