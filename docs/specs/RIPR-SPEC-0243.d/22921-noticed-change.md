@@ -13,7 +13,12 @@ one. This asks for all of the following:
   before it;
 - both values are plain data: no function, class instance, promise or hole;
 - the test file replaces no module, method, clock or built-in, and registers no
-  matcher.
+  matcher;
+- no file without tests of its own (a setup file, a helper, a module the owner
+  loads) replaces a built-in, as `Math.floor = ..` or
+  `Object.assign(Array.prototype, ..)` do.
+
+Rules that ask for an input on which the edit shows step aside for such a test.
 
 A negated matcher, `.resolves` and weaker matchers grant nothing here.
 
@@ -23,3 +28,5 @@ A negated matcher, `.resolves` and weaker matchers grant nothing here.
   `ts_test_that_notices`.
 - `crates/ripr/src/analysis/language/typescript/version_run.rs`:
   `assertion_that_notices`.
+- `crates/ripr/src/analysis/language/typescript/replaced_builtins.rs`:
+  `may_replace_a_builtin`.

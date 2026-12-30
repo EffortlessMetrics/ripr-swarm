@@ -12195,6 +12195,8 @@ pub(crate) struct OwnerLineContext<'a> {
     pub(crate) old_owner: OldOwner,
     /// Another workspace file may replace a member of `Math` (#21469).
     pub(crate) math_patched_elsewhere: bool,
+    /// Another workspace file may replace a built-in (#22921).
+    pub(crate) builtins_patched_elsewhere: bool,
     /// Trimmed removed lines of the changed file that could have thrown the
     /// old side's error (#13827, [`removed_line_may_throw`]). The message pin
     /// needs every one of them to be the changed throw's own paired old line:
@@ -12329,6 +12331,7 @@ pub(crate) fn owner_line_context<'a>(
         single_owner_replacement: false,
         old_owner: OldOwner::Unknown,
         math_patched_elsewhere: false,
+        builtins_patched_elsewhere: false,
         removed_throw_candidates: Vec::new(),
         changes: std::sync::Arc::default(),
         removed_lines_keep_names: false,
@@ -14235,19 +14238,21 @@ fn classify_resolved_owner_once(
     // its inputs. For a finding they leave open, both versions run on what the
     // tests write, and an equality that holds on the changed code alone
     // notices the edit.
-    let noticed_by =
-        (strong_oracle_present && !observation_confirmed && context.single_line_replacement)
-            .then(|| {
-                unseen_change::ts_test_that_notices(
-                    &replaced_line,
-                    owner,
-                    related_candidates,
-                    alias_map,
-                    workspace_root,
-                    &context.changed_paths,
-                )
-            })
-            .flatten();
+    let noticed_by = (strong_oracle_present
+        && !observation_confirmed
+        && context.single_line_replacement
+        && !context.builtins_patched_elsewhere)
+        .then(|| {
+            unseen_change::ts_test_that_notices(
+                &replaced_line,
+                owner,
+                related_candidates,
+                alias_map,
+                workspace_root,
+                &context.changed_paths,
+            )
+        })
+        .flatten();
     let observation_confirmed = observation_confirmed || noticed_by.is_some();
     let boundary_witnessed = boundary_witnessed || noticed_by.is_some();
     let recursive_boundary_unresolved = recursive_boundary_unresolved && noticed_by.is_none();
@@ -14885,6 +14890,7 @@ fn classify_resolved_owner_once(
         reexport_index,
         alias_map,
         new_default_seen,
+        noticed: noticed_by.is_some(),
         workspace_root,
         body_free_members: body_free_members.as_deref(),
         ref_write: context.ref_write.as_ref(),
@@ -15256,7 +15262,8 @@ fn classify_resolved_owner_once(
             });
         } else if let Some(shape) = &unmodeled_shape
             && shape.shape == "default_parameter"
-            && weak
+            // #22921: a test that notices the new default runs it too.
+            && (weak || noticed_by.is_some())
             && ts_default_applied(&post_ladder_context)
         {
             // #14817: every related call this rule reads omits the changed
@@ -16782,6 +16789,8 @@ struct TsLadderVerdict {
 struct TsPostLadderContext<'a> {
     /// A related test records the literal default the change adds.
     new_default_seen: bool,
+    /// An assertion holds on the changed version alone (#22921).
+    noticed: bool,
     single_line_replacement: bool,
     /// #21009: an exact assertion can pass on one version only, so a tested
     /// input tells the versions apart.
@@ -16916,6 +16925,11 @@ fn ts_apply_post_ladder_rules(
             verdict.missing = vec![callee.missing_summary(&context.owner.name)];
             return;
         }
+    }
+    // #22921: both versions ran on what a test writes, and its assertion holds
+    // on the changed one alone. Every rule below asks for such an input.
+    if context.noticed {
+        return;
     }
     // #8569: a changed line under an `if` arm no related test call enters.
     if !matches!(context.probe_shape.family, ProbeFamily::Predicate)
