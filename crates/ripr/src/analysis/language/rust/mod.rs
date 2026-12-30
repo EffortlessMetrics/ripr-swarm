@@ -495,12 +495,16 @@ fn drop_unreached_test_files(
             .iter()
             .filter(|(path, _)| !orphans.contains(&workspace::normalize_path(path)));
         let candidates = loaded_files.iter().filter(|(path, bytes)| {
+            let bytes: &[u8] = bytes.as_ref();
             orphans.contains(&workspace::normalize_path(path))
                 && !spells_test_registration(bytes, &needles)
         });
         let files = kept
             .chain(candidates)
-            .map(|(path, bytes)| (path.as_path(), bytes.as_slice()))
+            .map(|(path, bytes)| {
+                let bytes: &[u8] = bytes.as_ref();
+                (path.as_path(), bytes)
+            })
             .collect::<Vec<_>>();
         for path in crate::analysis::facts::trybuild_pass::runner_selected_pass_files(root, &files)
         {
