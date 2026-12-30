@@ -1379,6 +1379,27 @@ impl CompiledPackageShadowProbe {
         path.is_dir()
     }
 
+    /// Followed metadata read after a readable parent listing already proved
+    /// exact spelling. Errors are not converted into a cacheable `false`
+    /// (#20760).
+    fn followed_is_file(&mut self, path: &Path) -> Result<bool, ()> {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => Ok(metadata.file_type().is_file()),
+            Err(_) => Err(()),
+        }
+    }
+
+    fn followed_is_dir(&mut self, path: &Path) -> Result<bool, ()> {
+        #[cfg(test)]
+        self.record_metadata_probe();
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => Ok(metadata.file_type().is_dir()),
+            Err(_) => Err(()),
+        }
+    }
+
     /// Whether the last path component is listed in its parent with exact
     /// spelling, when the parent's listing is already cached and readable.
     fn leaf_listed_exactly_cached(&mut self, path: &Path) -> Option<bool> {
@@ -1406,20 +1427,23 @@ impl CompiledPackageShadowProbe {
         let listed = self.leaf_listed_exactly_cached(path);
         let present = match listed {
             Some(false) => false,
-            Some(true) => self.path_is_file(path),
+            Some(true) => match self.followed_is_file(path) {
+                Ok(is_file) => {
+                    self.file_exactly.insert(path.to_path_buf(), is_file);
+                    is_file
+                }
+                Err(()) => {
+                    self.record_io_probe();
+                    is_file_exactly(path)
+                }
+            },
             None => {
                 self.record_io_probe();
                 is_file_exactly(path)
             }
         };
-        match listed {
-            Some(true) => {
-                self.file_exactly.insert(path.to_path_buf(), present);
-            }
-            None if present => {
-                self.file_exactly.insert(path.to_path_buf(), true);
-            }
-            _ => {}
+        if matches!(listed, None) && present {
+            self.file_exactly.insert(path.to_path_buf(), true);
         }
         present
     }
@@ -1431,20 +1455,23 @@ impl CompiledPackageShadowProbe {
         let listed = self.leaf_listed_exactly_cached(path);
         let present = match listed {
             Some(false) => false,
-            Some(true) => self.path_is_dir(path),
+            Some(true) => match self.followed_is_dir(path) {
+                Ok(is_dir) => {
+                    self.dir_exactly.insert(path.to_path_buf(), is_dir);
+                    is_dir
+                }
+                Err(()) => {
+                    self.record_io_probe();
+                    is_dir_exactly(path)
+                }
+            },
             None => {
                 self.record_io_probe();
                 is_dir_exactly(path)
             }
         };
-        match listed {
-            Some(true) => {
-                self.dir_exactly.insert(path.to_path_buf(), present);
-            }
-            None if present => {
-                self.dir_exactly.insert(path.to_path_buf(), true);
-            }
-            _ => {}
+        if matches!(listed, None) && present {
+            self.dir_exactly.insert(path.to_path_buf(), true);
         }
         present
     }
