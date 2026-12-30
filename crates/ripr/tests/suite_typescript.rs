@@ -58,6 +58,8 @@ mod typescript_collapsed_condition;
 mod typescript_collapsed_observation;
 #[path = "typescript_collapsed_ternary.rs"]
 mod typescript_collapsed_ternary;
+#[path = "typescript_component_renders_component.rs"]
+mod typescript_component_renders_component;
 #[path = "typescript_default_applied.rs"]
 mod typescript_default_applied;
 #[path = "typescript_default_export_spy.rs"]
@@ -94,6 +96,8 @@ mod typescript_expected_value_shape_wording;
 mod typescript_fact_cache_root_spelling;
 #[path = "typescript_focused_registration.rs"]
 mod typescript_focused_registration;
+#[path = "typescript_followable_advice.rs"]
+mod typescript_followable_advice;
 #[path = "typescript_implicit_promise_return.rs"]
 mod typescript_implicit_promise_return;
 #[path = "typescript_inline_array_return.rs"]
@@ -116,6 +120,8 @@ mod typescript_module_siblings_witnesses;
 mod typescript_module_string_read;
 #[path = "typescript_monorepo_package_alias.rs"]
 mod typescript_monorepo_package_alias;
+#[path = "typescript_mounted_component.rs"]
+mod typescript_mounted_component;
 #[path = "typescript_multiline_object_sibling_field.rs"]
 mod typescript_multiline_object_sibling_field;
 #[path = "typescript_named_object_calls.rs"]
@@ -152,6 +158,8 @@ mod typescript_prototype_replacement;
 mod typescript_push_argument_observation;
 #[path = "typescript_query_string_guard.rs"]
 mod typescript_query_string_guard;
+#[path = "typescript_react_class_component.rs"]
+mod typescript_react_class_component;
 #[path = "typescript_read_budget.rs"]
 mod typescript_read_budget;
 #[path = "typescript_ref_write_later_read.rs"]
