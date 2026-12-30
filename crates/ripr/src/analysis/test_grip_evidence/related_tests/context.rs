@@ -170,6 +170,9 @@ thread_local! {
     /// `Some(false)` when it computed them in line.
     static LAST_CONTEXT_TESTS_FAN_OUT: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
+    /// How many calls `DirectOwnerCalls::read` judged on this thread.
+    static DIRECT_OWNER_CALL_JUDGMENTS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Whether the context's per-test facts map over the rayon pool. A context
@@ -1868,6 +1871,7 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
             .filter(|call| call_text_may_call_free_function(&call.text, &call.name))
             .map(|call| call.name.clone())
             .collect();
+        let direct_owner_calls = std::cell::OnceCell::new();
         let mut owner_calls = function
             .calls
             .iter()
@@ -1883,6 +1887,7 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
                             local_function_names,
                             external_owner_names,
                             allow_fanout_wrappers,
+                            &direct_owner_calls,
                         ))
                     && call_text_contains_named_call(&call.text, &call.name)
                     // `fn route<helpers: Trait>() { helpers::read() }` calls the
@@ -3651,12 +3656,60 @@ pub(in crate::analysis::test_grip_evidence) fn production_owner_names(
         .collect()
 }
 
-pub(in crate::analysis::test_grip_evidence) fn helper_directly_delegates_to_specific_owner(
-    function: &FunctionSummary,
+/// Which calls of one helper may be the owner call it delegates to, and their
+/// names. The answer is the helper's, the same for each of its calls.
+struct DirectOwnerCalls<'a> {
+    /// One answer per `function.calls` entry.
+    may_be_owner_call: Vec<bool>,
+    names: BTreeSet<&'a str>,
+}
+
+impl<'a> DirectOwnerCalls<'a> {
+    fn read(
+        function: &'a FunctionSummary,
+        local_function_names: &BTreeSet<String>,
+        external_owner_names: Option<&BTreeSet<String>>,
+    ) -> Self {
+        let may_be_owner_call: Vec<bool> = function
+            .calls
+            .iter()
+            .map(|candidate| {
+                #[cfg(test)]
+                DIRECT_OWNER_CALL_JUDGMENTS.with(|count| count.set(count.get() + 1));
+                candidate.name != function.name
+                    && supported_helper_owner_call_name(
+                        &candidate.name,
+                        local_function_names,
+                        external_owner_names,
+                    )
+                    && call_text_contains_named_call(&candidate.text, &candidate.name)
+                    && owner_token_is_specific_enough(&candidate.name.to_ascii_lowercase())
+            })
+            .collect();
+        let names = function
+            .calls
+            .iter()
+            .zip(&may_be_owner_call)
+            .filter(|(_, may)| **may)
+            .map(|(candidate, _)| candidate.name.as_str())
+            .collect();
+        Self {
+            may_be_owner_call,
+            names,
+        }
+    }
+}
+
+/// `direct_owner_calls` holds the reading of `function` once the first of its
+/// calls needs it: judging every call again for each call cost the square of
+/// a long helper (#11613).
+fn helper_directly_delegates_to_specific_owner<'a>(
+    function: &'a FunctionSummary,
     call: &CallFact,
     local_function_names: Option<&BTreeSet<String>>,
     external_owner_names: Option<&BTreeSet<String>>,
     allow_fanout_wrappers: bool,
+    direct_owner_calls: &std::cell::OnceCell<DirectOwnerCalls<'a>>,
 ) -> bool {
     if call.name == function.name {
         return false;
@@ -3672,37 +3725,24 @@ pub(in crate::analysis::test_grip_evidence) fn helper_directly_delegates_to_spec
         return false;
     }
 
-    let mut direct_local_owner_call_names = BTreeSet::new();
+    let direct = direct_owner_calls.get_or_init(|| {
+        DirectOwnerCalls::read(function, local_function_names, external_owner_names)
+    });
     let mut delegates_to_call = false;
     let mut has_disallowed_extra_call = false;
-    for candidate in &function.calls {
-        if candidate.name == function.name {
+    for (candidate, may_be_owner_call) in function.calls.iter().zip(&direct.may_be_owner_call) {
+        if candidate.line != call.line || candidate.name == function.name {
             continue;
         }
-        if supported_helper_owner_call_name(
-            &candidate.name,
-            local_function_names,
-            external_owner_names,
-        ) && call_text_contains_named_call(&candidate.text, &candidate.name)
-            && owner_token_is_specific_enough(&candidate.name.to_ascii_lowercase())
-        {
-            direct_local_owner_call_names.insert(candidate.name.clone());
-            delegates_to_call |= candidate.name == call.name
-                && candidate.line == call.line
-                && candidate.text == call.text;
-        } else if candidate.line == call.line
-            && !direct_delegate_extra_call_is_allowed(candidate, call)
-        {
+        if *may_be_owner_call {
+            delegates_to_call |= candidate.name == call.name && candidate.text == call.text;
+        } else if !direct_delegate_extra_call_is_allowed(candidate, call) {
             has_disallowed_extra_call = true;
         }
     }
 
-    let owner_call_is_unique_or_same_file_fanout = if allow_fanout_wrappers {
-        direct_local_owner_call_names.contains(&call.name)
-    } else {
-        direct_local_owner_call_names.len() == 1
-            && direct_local_owner_call_names.contains(&call.name)
-    };
+    let owner_call_is_unique_or_same_file_fanout = direct.names.contains(call.name.as_str())
+        && (allow_fanout_wrappers || direct.names.len() == 1);
 
     owner_call_is_unique_or_same_file_fanout && delegates_to_call && !has_disallowed_extra_call
 }
